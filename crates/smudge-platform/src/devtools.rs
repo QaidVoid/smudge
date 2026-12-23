@@ -1038,6 +1038,13 @@ impl Devtools {
         !self.app_pressed() && (self.captured() || self.over_panel(position))
     }
 
+    /// Returns whether a press at `position` is for the devtools: one on their
+    /// panel, and any while they wait for a node to be picked.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn covers(&self, position: Point) -> bool {
+        self.open && (self.tools.is_picking() || self.over_panel(position))
+    }
+
     /// Sends the keys to the overlay when `overlay` holds, and to `app`
     /// otherwise, and tells the side that loses them that the window lost
     /// its focus, and the side that gains them whether the window has it.

@@ -68,6 +68,8 @@ final class Native {
 
     static native void publish(int handler, String topic, byte[] message);
 
+    static native int viewAt(int view, float x, float y);
+
     static native int viewHeight(int number, int width, int pixels);
 
     static native ByteBuffer ints();

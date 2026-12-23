@@ -119,6 +119,11 @@ impl Bridge {
 }
 
 impl Bridges {
+    /// Returns whether the app has any view.
+    pub(crate) fn has_views(&self) -> bool {
+        !self.views.borrow().is_empty()
+    }
+
     /// Notes how high a view wants to be at a width.
     pub(crate) fn view_height(&self, number: i32, width: i32, pixels: i32) {
         let views = self.views.borrow();
@@ -193,6 +198,11 @@ impl HostedSlot {
         if self.asked.replace(width) != width && width != 0 && number != 0 {
             BRIDGES.with(|bridges| bridges.ask(MEASURE, width, number, "", &[]));
         }
+    }
+
+    /// The number of its view, or zero when that is gone.
+    pub(crate) fn number(&self) -> i32 {
+        self.source.number.get()
     }
 }
 

@@ -2,14 +2,16 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use smudge_core::element::show;
+use smudge_core::geometry::Rect;
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
-use smudge_core::style::{Direction, Length, Overflow, px};
+use smudge_core::style::{Direction, Edges, Length, Overflow, px};
 use smudge_core::widget::panel;
 use smudge_platform::WindowOptions;
 
 use super::{HostedView, hosted_view};
 use crate::bridge::{BRIDGES, END_VIEW, MEASURE, VIEW, bridge};
 use crate::host::Host;
+use crate::motion::Motion;
 use crate::{run, wire};
 
 thread_local! {
@@ -336,4 +338,120 @@ fn a_width_between_two_pixels_finds_its_height_again() {
         phone.frame();
         assert_eq!(phone.places()[0][4..6], [whole, 2 * whole]);
     }
+}
+
+/// A finger on the phone, in physical pixels.
+fn finger(host: &mut Host, action: i32, y: f32) -> bool {
+    host.motion(
+        1,
+        Motion {
+            action,
+            which: if action == wire::MOVED { -1 } else { 0 },
+            buttons: 0,
+            who: &[0, 1],
+            times: &[0],
+            axes: &[100.0, y, 1.0, 0.0, 0.0],
+        },
+    );
+    host.requests() & wire::PANS != 0
+}
+
+/// Opens an app of 100 by 100 logical pixels. A finger scrolls its list, which
+/// starts with a view 60 high if `hosts` says so, and a bar lies above the
+/// rows from 30 to 40. Returns how far the list is scrolled and how often the
+/// bar was pressed.
+fn list(hosts: bool) -> (Host, Rc<RefCell<f32>>, Rc<RefCell<i32>>) {
+    let (offset, presses) = <(Rc<RefCell<f32>>, Rc<RefCell<i32>>)>::default();
+    let (scrolled, pressed) = (Rc::clone(&offset), Rc::clone(&presses));
+    let main = move || {
+        let (scrolled, pressed) = (Rc::clone(&scrolled), Rc::clone(&pressed));
+        let build = move || {
+            let row = if hosts {
+                let view = bridge("com.example.Maps").view("city");
+                panel().child(hosted_view(&view).width(px(100.0)).height(px(60.0)))
+            } else {
+                panel().width(px(100.0)).height(px(60.0))
+            };
+            let bar = panel()
+                .absolute()
+                .inset(Edges {
+                    left: px(0.0),
+                    top: px(30.0),
+                    right: px(0.0),
+                    bottom: Length::Auto,
+                })
+                .height(px(10.0))
+                .on_press(move || *pressed.borrow_mut() += 1);
+            let area = panel()
+                .width(px(100.0))
+                .height(px(50.0))
+                .overflow(Overflow::Clip)
+                .on_pan(
+                    || Rect::new(0.0, -100.0, 0.0, 100.0),
+                    move |step| *scrolled.borrow_mut() += step.y,
+                )
+                .child(row);
+            panel().child(area).child(bar)
+        };
+        run::run(WindowOptions::default(), build).expect("the options are sound");
+    };
+    let mut host = Host::new(main, |_| {}).expect("a pair of sockets");
+    host.create(1, 200, 200, 2.0);
+    host.started(1);
+    host.frame(1, 0);
+    (host, offset, presses)
+}
+
+#[test]
+fn a_finger_is_on_a_view_only_where_the_app_shows_it() {
+    let (mut host, ..) = list(true);
+    let number = host.view_at(1, 100.0, 40.0);
+    assert_ne!(number, 0);
+    assert_eq!(host.view_at(1, 100.0, 90.0), number);
+    assert_eq!(host.view_at(1, 100.0, 70.0), 0, "the bar is above it");
+    assert_eq!(host.view_at(1, 100.0, 110.0), 0, "the list cuts it off");
+    assert_eq!(host.view_at(2, 100.0, 40.0), 0, "no such window");
+    let (mut host, ..) = list(false);
+    assert_eq!(host.view_at(1, 100.0, 40.0), 0);
+}
+
+#[test]
+fn a_finger_that_moves_only_as_it_is_lifted_is_told_to_have_scrolled() {
+    let (mut host, offset, _) = list(true);
+    assert!(!finger(&mut host, wire::HANDED, 90.0));
+    assert!(finger(&mut host, wire::UP, 20.0));
+    assert!(*offset.borrow() > 0.0);
+    host.destroyed(1, true);
+}
+
+#[test]
+fn a_finger_that_came_down_on_a_view_scrolls_the_list_without_a_loss() {
+    let (mut host, offset, presses) = list(true);
+    assert!(!finger(&mut host, wire::HANDED, 90.0));
+    assert!(!finger(&mut host, wire::MOVED, 84.0));
+    assert!(finger(&mut host, wire::MOVED, 40.0), "the list has it now");
+    assert!(finger(&mut host, wire::MOVED, 20.0));
+    assert!(finger(&mut host, wire::UP, 20.0));
+    let viewed = *offset.borrow();
+    host.destroyed(1, true);
+
+    let (mut host, offset, _) = list(false);
+    for (action, y) in [(wire::DOWN, 90.0), (wire::MOVED, 84.0), (wire::MOVED, 40.0)] {
+        assert!(
+            !finger(&mut host, action, y),
+            "an app without views is told nothing"
+        );
+    }
+    finger(&mut host, wire::MOVED, 20.0);
+    assert_eq!(*offset.borrow(), viewed);
+    assert_eq!(*presses.borrow(), 0);
+}
+
+#[test]
+fn a_view_that_claims_its_finger_keeps_the_list_still() {
+    let (mut host, offset, _) = list(true);
+    finger(&mut host, wire::HANDED, 90.0);
+    finger(&mut host, wire::CANCEL, 90.0);
+    assert!(!finger(&mut host, wire::MOVED, 20.0));
+    assert_eq!(*offset.borrow(), 0.0);
 }

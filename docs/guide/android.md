@@ -352,6 +352,161 @@ Ask when the person does something that needs the permission, and not when the a
 
 On the desktop and in the web everything is `Granted` and no dialog comes, so shared code needs no `cfg`. A browser asks the person itself when the app opens the device, so handle a device that does not open.
 
+## Android views in a Smudge app
+
+Some parts of Android exist only as a view, such as a web page, a map or an ad. A handler can make such a view, and the app places it between its own elements. This handler makes web pages, for which the app needs the permission `android.permission.INTERNET`:
+
+```java
+package com.example.news;
+
+import android.app.Activity;
+import android.view.View;
+import android.webkit.WebView;
+import dev.smudge.SmudgeHandler;
+import dev.smudge.SmudgeReply;
+
+public final class Pages implements SmudgeHandler {
+    @Override
+    public void onCall(Activity activity, String method, byte[] message, SmudgeReply reply) {
+        reply.failed("There is nothing to call.");
+    }
+
+    @Override
+    public View onCreateView(Activity activity, String name) {
+        WebView page = new WebView(activity);
+        page.loadUrl("https://example.com/" + name);
+        return page;
+    }
+
+    @Override
+    public void onDestroyView(Activity activity, String name, View view) {
+        ((WebView) view).destroy();
+    }
+}
+```
+
+`Bridge::view` names a view, and `hosted_view` shows it:
+
+```rust
+use std::rc::Rc;
+
+use smudge::android::bridge::{HostedView, bridge, hosted_view};
+use smudge::prelude::*;
+
+fn articles() -> impl IntoElement {
+    let pages = bridge("com.example.news.Pages");
+    let articles: Rc<[HostedView]> = (1..=20)
+        .map(|number| pages.view(&format!("article-{number}")))
+        .collect();
+    let count = articles.len();
+    virtual_list(
+        move || count,
+        240.0,
+        move |row| {
+            hosted_view(&articles[row])
+                .width(pct(100.0))
+                .height(px(240.0))
+        },
+    )
+}
+```
+
+**Make the views outside of the rows,** as the sample does. A list takes away the rows that are out of sight. A view that its row makes ends with the row, and the page loads again when the row comes back. A view from outside only leaves the window meanwhile. Every view that has shown once stays in memory, so an app with hundreds of rows drops the ones that are far away.
+
+**How long it lasts.** `onCreateView` runs when the view is about to show for the first time, or as soon as the layout needs to know its height. When it returns `null`, it is not asked for that view again in the same activity. The view lives until the last clone of its `HostedView` is dropped or the part of the app that called `Bridge::view` goes, and then `onDestroyView` gets it. When the phone turns, the view only gets another size. When the activity goes, `onDestroyView` gets the view too, and the next activity asks for a new one. To tell a view something later, call its handler with the name.
+
+**Its size.** The layout gives the width. With a `height` the layout gives that too. Without one, the view says how high it is at this width, and says it again when that changes. An ad has no height until it has loaded, so what follows it jumps down at that moment, perhaps under a finger that is about to tap. Set a `min_height` that is as high as the ad will be, and nothing moves:
+
+```rust
+use smudge::android::bridge::{HostedView, hosted_view};
+use smudge::prelude::*;
+
+fn banner(ad: HostedView) -> impl IntoElement {
+    hosted_view(&ad).width(px(320.0)).min_height(px(50.0))
+}
+```
+
+A view without a `height` is made as soon as its element is in the layout, also out of sight. A `WebView` keeps the height it had before its page came, which is zero, so always give it a `height`. The height that a view wants must not depend on the height it has, because then it never comes to rest. One that keeps going up and down ends with the larger height, and the log says so.
+
+**Ads** need a handler that also pauses them and lets them go. This one shows a banner of Google's ads library, which the app adds as a library of its own:
+
+```java
+package com.example.news;
+
+import android.app.Activity;
+import android.view.View;
+import android.widget.FrameLayout;
+import com.google.android.gms.ads.AdRequest;
+import com.google.android.gms.ads.AdSize;
+import com.google.android.gms.ads.AdView;
+import dev.smudge.SmudgeHandler;
+import dev.smudge.SmudgeReply;
+
+public final class Ads implements SmudgeHandler {
+    private boolean allowed;
+    private FrameLayout place;
+    private AdView ad;
+
+    @Override
+    public void onCall(Activity activity, String method, byte[] message, SmudgeReply reply) {
+        allowed = true;
+        load(activity);
+        reply.ok(new byte[0]);
+    }
+
+    @Override
+    public View onCreateView(Activity activity, String name) {
+        place = new FrameLayout(activity);
+        load(activity);
+        return place;
+    }
+
+    private void load(Activity activity) {
+        if (!allowed || place == null || ad != null) {
+            return;
+        }
+        ad = new AdView(activity);
+        ad.setAdSize(AdSize.BANNER);
+        ad.setAdUnitId("the ID of your ad unit");
+        place.addView(ad);
+        ad.loadAd(new AdRequest.Builder().build());
+    }
+
+    @Override
+    public void onResume(Activity activity) {
+        if (ad != null) {
+            ad.resume();
+        }
+    }
+
+    @Override
+    public void onPause(Activity activity) {
+        if (ad != null) {
+            ad.pause();
+        }
+    }
+
+    @Override
+    public void onDestroyView(Activity activity, String name, View view) {
+        if (ad != null) {
+            ad.destroy();
+        }
+        ad = null;
+        place = null;
+    }
+}
+```
+
+The app calls the handler once the person has agreed to ads. Until then the view is an empty container. Adding the ad to it changes its height, and the app follows that. Any view that is not ready yet can start this way.
+
+**What lies above.** The app draws what comes after the view above it, such as a menu, a dialog or a toast, and touches there go to the app. Some views, such as ads, must not be covered.
+
+**Touches.** A finger on the view belongs to the view. When it moves and something around the view scrolls that way, the app takes it, and the view hears `ACTION_CANCEL`. A view that needs the movement itself, such as a map, calls `getParent().requestDisallowInterceptTouchEvent(true)` when the finger comes down, as in any scrolling view of Android. It lets the finger go again with `false`. Two fingers always stay with the view, and so do a mouse and a pen that press it. When something of the app comes over the view during a touch, the view hears `ACTION_CANCEL` instead of the end, so nobody taps an ad that a dialog has just covered.
+
+**When a view does not show.** Android cannot fade such a view with what is around it or cut it to round corners. While the view or something around it has an opacity below 1, and wherever round corners are set on it or on an area that cuts it, the view hides and the background of its element shows. A debug build says so once in Android's log, under the tag `smudge`. A view that throws an exception leaves the app until the next activity, and the log names the class and the place in the code. A view also needs a width above zero, and it shows in one place at a time.
+
+**What does not work yet.** A mouse that only hovers does not reach the view. The Tab key does not go from the app into the view and back. A text field in the view takes the keyboard with a tap, and a tap on the app takes it back. Where two views with a `SurfaceView`, such as a map and a video, lie over each other, Android decides which one is on top. Screen readers find the view without its place among the elements of the app.
+
 ## Build an app
 
 ```sh

@@ -3,9 +3,11 @@ package dev.smudge.echo;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Canvas;
+import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.widget.EditText;
 import dev.smudge.SmudgeHandler;
 import dev.smudge.SmudgeReply;
 import dev.smudge.SmudgeSender;
@@ -28,6 +30,15 @@ public final class Views implements SmudgeHandler {
     /** How often the view that never rests got another height. */
     public static final int[] SWINGS = new int[1];
 
+    /** What the plain view hears of fingers, as the actions of the events. */
+    public static final List<Integer> TOUCHES = new ArrayList<>();
+
+    /** Where the last touch on the plain view was, in its own pixels. */
+    public static final float[] AT = new float[1];
+
+    private static final int EVEN = 0xff3060f0;
+    private static final int ODD = 0xfff0a030;
+    private static final int WHITE = 0xfff0f0f0;
     private static final int YELLOW = 0xffd0d010;
     private static final int SWING = 0xff80e020;
     private static final int RED = 0xffd01010;
@@ -37,6 +48,13 @@ public final class Views implements SmudgeHandler {
 
     /** Whether the plain view draws itself for every refresh. */
     private static boolean moves;
+
+    /** Whether the plain view wants fingers, and whether it keeps them from the list. */
+    private static boolean listens = true;
+
+    private static boolean claims;
+
+    private static int keeps;
 
     private static View plain;
 
@@ -69,10 +87,39 @@ public final class Views implements SmudgeHandler {
         plain.setVisibility(visibility);
     }
 
+    /** Moves the plain view in its place, as an animation of the handler does. */
+    public static void shift(int pixels) {
+        plain.setTranslationX(pixels);
+    }
+
+    /** Fades the plain view, which stays visible for Android. */
+    public static void fade(float alpha) {
+        plain.setAlpha(alpha);
+    }
+
+    /** Makes the plain view narrower around its left edge. */
+    public static void scale(float scale) {
+        plain.setPivotX(0);
+        plain.setScaleX(scale);
+    }
+
     /** Has the view that throws while it draws do so now. */
     public static void fail(boolean on) {
         fails = on;
         drawn.invalidate();
+    }
+
+    /** Says what the plain view does with fingers. */
+    public static void touch(boolean wants, boolean keeps) {
+        listens = wants;
+        claims = keeps;
+        Views.keeps = Integer.MAX_VALUE;
+    }
+
+    /** Has the plain view keep fingers only for the first {@code events}. */
+    public static void keep(int events) {
+        claims = true;
+        keeps = events;
     }
 
     /** Has the view that grows ask for another height, as an ad does once it has loaded. */
@@ -109,9 +156,17 @@ public final class Views implements SmudgeHandler {
             case "plain":
                 plain = new Plain(activity);
                 return plain;
+            case "foot":
+                View foot = new View(activity);
+                foot.setBackgroundColor(WHITE);
+                return foot;
             case "late":
                 late = refuses ? null : new Late(activity);
                 return late;
+            case "field":
+                EditText field = new EditText(activity);
+                field.setSingleLine();
+                return field;
             case "swing":
                 return new Swing(activity);
             case "surface":
@@ -119,11 +174,15 @@ public final class Views implements SmudgeHandler {
             case "measure":
             case "layout":
             case "draw":
+            case "touch":
                 View bad = new Bad(activity, name);
                 drawn = name.equals("draw") ? bad : drawn;
                 return bad;
             default:
-                return null;
+                int row = Integer.parseInt(name.replace("row ", ""));
+                View colored = new View(activity);
+                colored.setBackgroundColor(row % 2 == 0 ? EVEN : ODD);
+                return colored;
         }
     }
 
@@ -181,6 +240,12 @@ public final class Views implements SmudgeHandler {
         @Override
         protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
             at("layout");
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            at("touch");
+            return true;
         }
 
         @Override
@@ -248,6 +313,23 @@ public final class Views implements SmudgeHandler {
         @Override
         protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
             COUNTS[1]++;
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            TOUCHES.add(event.getActionMasked());
+            AT[0] = event.getX();
+            if (claims) {
+                boolean ends = TOUCHES.size() >= keeps;
+                getParent().requestDisallowInterceptTouchEvent(!ends);
+            }
+            return listens;
+        }
+
+        @Override
+        public boolean onGenericMotionEvent(MotionEvent event) {
+            TOUCHES.add(event.getActionMasked());
+            return true;
         }
 
         @Override

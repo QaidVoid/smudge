@@ -9,6 +9,7 @@
 //! The surface the app was created with is its root. [`App::surface_mut`]
 //! lends another one, on which every method then acts.
 
+use std::any::Any;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -1716,6 +1717,32 @@ impl App {
         {
             other.handle_event(InputEvent::WindowFocus(false));
         }
+    }
+
+    /// Runs `read` on the widget that shows at `position`, in logical pixels,
+    /// if that is a `W`, and returns what it returns.
+    ///
+    /// The result is `None` where something else lies above the widget, also
+    /// something disabled or fading out and a tooltip, where a clip cuts it off,
+    /// where it is disabled, and while a press there would close a popup. A windowing layer
+    /// that shows a view of the system in the place of a widget asks this
+    /// before it lets the view have a finger, and again when the finger goes up.
+    pub fn widget_under<W: crate::widget::Widget, R>(
+        &self,
+        position: Point,
+        read: impl FnOnce(&W) -> R,
+    ) -> Option<R> {
+        let widget: &dyn Any = self.surface.tree.widget_under(position)?;
+        widget.downcast_ref().map(read)
+    }
+
+    /// Returns whether a finger scrolls something, or did so and was lifted
+    /// since the last call. A quick finger can do both between two calls.
+    ///
+    /// A finger that came with [`InputEvent::PointerHandedOver`] scrolls once
+    /// it has moved far enough, or at once when it stops a fling.
+    pub fn take_panning(&mut self) -> bool {
+        self.surface.tree.take_panning()
     }
 
     /// Returns the pointer position the last pointer or file event reported,

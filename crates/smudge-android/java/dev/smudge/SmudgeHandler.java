@@ -29,8 +29,12 @@ public interface SmudgeHandler {
 
     /**
      * Makes a view that the app places in its layout, once for each view that the app names and
-     * again with each new activity. It comes when the view is about to show. The view has no parent
-     * yet, and the app gives it its size.
+     * again with each new activity. It comes when the view is about to show, or when the app needs to
+     * know how high it is. The view has no parent yet, and the app gives it its size.
+     *
+     * <p>A view that throws an exception while Android measures, lays out, draws or touches it leaves
+     * the app. After that, and after null, this is not called for the view again in this activity. To
+     * show something later, return an empty container now and add it there.
      */
     default View onCreateView(Activity activity, String name) {
         return null;

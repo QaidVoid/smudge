@@ -2,6 +2,7 @@ package dev.smudge;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.FrameLayout;
 
@@ -65,6 +66,18 @@ final class HostedFrame extends FrameLayout {
             }
             canvas.restoreToCount(saved);
         }
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (!broken) {
+            try {
+                return super.dispatchTouchEvent(event);
+            } catch (Exception error) {
+                fail(error);
+            }
+        }
+        return false;
     }
 
     private void fail(Exception error) {

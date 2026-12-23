@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use smudge_core::app::{App, FrameOutput};
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
+use smudge_core::geometry::Point;
 use smudge_core::input::InputEvent;
 use smudge_core::style::Edges;
 use smudge_core::text::TextScale;
@@ -329,6 +330,25 @@ impl DriverHandle {
     /// frame when [`App::needs_frame`] says so.
     pub fn app(&mut self) -> &mut App {
         &mut self.driver.app
+    }
+
+    /// Returns whether a press at `position`, in logical pixels, is for the
+    /// devtools above the app. A build without them has nothing above it.
+    ///
+    /// A backend that lets a view of the system take a press in the place of a
+    /// widget asks this before [`App::widget_under`].
+    pub fn is_covered(&mut self, position: Point) -> bool {
+        #[cfg(feature = "_devtools")]
+        {
+            let root = self.driver.root();
+            let pane = self.driver.pane(root);
+            pane.is_some_and(|pane| pane.devtools.covers(position))
+        }
+        #[cfg(not(feature = "_devtools"))]
+        {
+            _ = position;
+            false
+        }
     }
 
     /// Returns whether something in the app takes the system's back action: an

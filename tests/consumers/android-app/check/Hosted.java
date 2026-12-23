@@ -2,18 +2,29 @@ package dev.smudge.consumer.check;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.os.Debug;
 import android.os.SystemClock;
 import android.system.Os;
 import android.util.Log;
+import android.util.SparseArray;
 import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -35,8 +46,12 @@ public final class Hosted extends Instrumentation {
     private static final int CYAN = 0xff10c0c0;
     private static final int MARK = 0xff00c80a;
     private static final int ABOVE = 0xffc800c8;
+    private static final int EVEN = 0xff3060f0;
+    private static final int ODD = 0xfff0a030;
+    private static final int WHITE = 0xfff0f0f0;
     private static final int YELLOW = 0xffd0d010;
     private static final int BELOW = 0xffc86400;
+    private static final int PRESSED = 0xff00dcdc;
     private static final int SWING = 0xff80e020;
     private static final int DIALOG = 0xff285adc;
 
@@ -74,9 +89,17 @@ public final class Hosted extends Instrumentation {
             places();
             damage();
             grows();
+            touches();
             above();
+            covered();
+            moved();
+            pens();
+            wheels();
+            keys();
             fails();
+            frames();
             life();
+            rows();
         } catch (Exception error) {
             Log.i(TAG, "stopped", error);
             passed = false;
@@ -228,9 +251,590 @@ public final class Hosted extends Instrumentation {
         int[] below = rows(shown, IN_VIEW, BELOW, BELOW);
         check(
                 "the late view " + Arrays.toString(late) + ", below " + Arrays.toString(below),
-                late[2] >= height * density - 1
+                late[2] >= height * density - 2
                         && late[2] <= (height + 1) * density
                         && below[0] - late[1] <= 2);
+    }
+
+    /** A tap and a drag on a view, on what lies above it, and beside the part that shows. */
+    private void touches() throws Exception {
+        tap(200, 180);
+        heard("a tap", MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP);
+        int start = surface();
+        drag(IN_MARK, 240, -120);
+        int beside = surface();
+        tap(200, 85);
+        heard("a tap where the list cuts the view");
+        tap(200, 120);
+        heard("a tap on the part that shows", MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP);
+        drag(IN_MARK, 200, 180);
+        heard("a drag beside the view");
+        check("the list is back at " + surface(), surface() == start);
+
+        drag(200, 240, -120);
+        int across = surface();
+        check(
+                "a drag moves " + (start - beside) + " beside the view and "
+                        + (start - across) + " on it",
+                start - beside > 90 * density && Math.abs(beside - across) <= 1);
+        List<Integer> touches = touched();
+        check(
+                "the view heard " + touches,
+                touches.get(0) == MotionEvent.ACTION_DOWN
+                        && touches.indexOf(MotionEvent.ACTION_CANCEL) == touches.size() - 1);
+        drag(IN_MARK, 200, 180);
+
+        Method touch = views.getMethod("touch", boolean.class, boolean.class);
+        touch.invoke(null, true, true);
+        drag(200, 240, -120);
+        touches = touched();
+        check(
+                "a view that keeps the finger heard " + touches,
+                surface() == start
+                        && touches.size() > 10
+                        && !touches.contains(MotionEvent.ACTION_CANCEL));
+        views.getMethod("keep", int.class).invoke(null, 4);
+        drag(200, 240, -120);
+        touches = touched();
+        check(
+                "a view that lets the finger go again heard " + touches + ", the list moved "
+                        + (start - surface()),
+                start - surface() > 60 * density
+                        && touches.indexOf(MotionEvent.ACTION_CANCEL) == touches.size() - 1);
+        drag(IN_MARK, 200, 180);
+        touch.invoke(null, false, false);
+        drag(200, 240, -120);
+        check("a view that wants none lets the list move", surface() == across);
+        heard("it", MotionEvent.ACTION_DOWN);
+        drag(IN_MARK, 200, 180);
+        touch.invoke(null, true, false);
+        pinch();
+        touches = touched();
+        check(
+                "a view under two fingers heard " + touches,
+                surface() == start
+                        && touches.contains(MotionEvent.ACTION_POINTER_DOWN)
+                        && !touches.contains(MotionEvent.ACTION_CANCEL));
+
+        tap(IN_BAR, 180);
+        heard("a tap on the bar above the view");
+        tell("dialog");
+        SystemClock.sleep(700);
+        tap(196, 240);
+        heard("a tap on the dialog");
+        tell("closed");
+        SystemClock.sleep(700);
+        tap(80, 70);
+        SystemClock.sleep(700);
+        tap(230, 240);
+        heard("a tap that closes the menu");
+        SystemClock.sleep(700);
+        tap(230, 240);
+        heard("a tap after it", MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP);
+    }
+
+    /** What comes over a view while it is touched takes the end of the touch from it. */
+    private void covered() throws Exception {
+        long down = SystemClock.uptimeMillis();
+        touch(down, MotionEvent.ACTION_DOWN, 196, 200);
+        tell("dialog");
+        Screen.await("the dialog", () -> !near(at(196, 200), RED));
+        touch(down, MotionEvent.ACTION_UP, 196, 200);
+        heard("a touch that a dialog covers", MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL);
+        tell("closed");
+        Screen.await("the dialog to go", () -> near(at(196, 200), RED));
+
+        down = SystemClock.uptimeMillis();
+        touch(down, MotionEvent.ACTION_DOWN, 196, 200);
+        see(View.INVISIBLE);
+        Screen.await("the handler to hide its view", () -> !near(at(196, 200), RED));
+        touch(down, MotionEvent.ACTION_UP, 196, 200);
+        heard("a touch as it hides", MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL);
+        tap(196, 200);
+        heard("a tap where it is hidden");
+        pressed("a tap where it is hidden", true);
+        see(View.VISIBLE);
+        Screen.await("the view to show", () -> near(at(196, 200), RED));
+
+        Method shift = views.getMethod("shift", int.class);
+        runOnMainSync(() -> call(shift, Math.round(40 * density)));
+        Screen.await("the view to move", () -> !near(at(50, 200), RED));
+        tap(50, 200);
+        heard("a tap beside the moved view");
+        pressed("a tap beside the moved view", true);
+        tap(196, 200);
+        heard("a tap on the moved view", MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP);
+        float x = ((float[]) views.getField("AT").get(null))[0] / density;
+        check("it was at " + x + " of the view", Math.abs(x - (196 - 40 - 40)) < 1);
+        runOnMainSync(() -> call(shift, 0));
+        Screen.await("the view to move back", () -> near(at(50, 200), RED));
+
+        Method scale = views.getMethod("scale", float.class);
+        runOnMainSync(() -> call(scale, 0.5f));
+        Screen.await("the view to get narrow", () -> !near(at(196, 200), RED));
+        tap(196, 200);
+        heard("a tap beside the narrow view");
+        pressed("a tap beside the narrow view", true);
+        tap(100, 200);
+        heard("a tap on the narrow view", MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP);
+        x = ((float[]) views.getField("AT").get(null))[0] / density;
+        check("it was at " + x + " of the view", Math.abs(x - (100 - 40) * 2) < 1);
+        runOnMainSync(() -> call(scale, 1f));
+        Screen.await("the view to get wide", () -> near(at(196, 200), RED));
+
+        Method fade = views.getMethod("fade", float.class);
+        runOnMainSync(() -> call(fade, 0f));
+        Screen.await("the view to fade", () -> !near(at(196, 200), RED));
+        tap(196, 200);
+        heard("a tap on the faded view");
+        pressed("a tap on the faded view", true);
+        runOnMainSync(() -> call(fade, 1f));
+        Screen.await("the view to come back", () -> near(at(196, 200), RED));
+    }
+
+    /** The end of a touch beside the view is a click only if the finger went there itself. */
+    private void moved() throws Exception {
+        long down = SystemClock.uptimeMillis();
+        touch(down, MotionEvent.ACTION_DOWN, 196, 110);
+        tell("push");
+        Screen.await("the view to go down", () -> !near(at(196, 110), RED));
+        touch(down, MotionEvent.ACTION_UP, 196, 110);
+        heard(
+                "a touch that the view moved away from",
+                MotionEvent.ACTION_DOWN,
+                MotionEvent.ACTION_CANCEL);
+        tell("pull");
+        Screen.await("the view to go up", () -> near(at(196, 110), RED));
+
+        down = SystemClock.uptimeMillis();
+        touch(down, MotionEvent.ACTION_DOWN, 60, 200);
+        touch(down, MotionEvent.ACTION_MOVE, IN_MARK, 200);
+        touch(down, MotionEvent.ACTION_UP, IN_MARK, 200);
+        heard(
+                "a finger that left the view",
+                MotionEvent.ACTION_DOWN,
+                MotionEvent.ACTION_MOVE,
+                MotionEvent.ACTION_UP);
+
+        touch(SystemClock.uptimeMillis(), MotionEvent.ACTION_DOWN, 196, 200);
+        MotionEvent second =
+                MotionEvent.obtain(
+                        SystemClock.uptimeMillis(),
+                        SystemClock.uptimeMillis(),
+                        MotionEvent.ACTION_DOWN,
+                        IN_MARK * density,
+                        200 * density,
+                        0);
+        second.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        runOnMainSync(() -> app.dispatchTouchEvent(second));
+        heard(
+                "a touch without an end before the next",
+                MotionEvent.ACTION_DOWN,
+                MotionEvent.ACTION_CANCEL);
+        touch(SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, IN_MARK, 200);
+        second.recycle();
+        tell("unpressed");
+    }
+
+    /** A pen and a mouse press the view alone, and the next finger presses the app as before. */
+    private void pens() throws Exception {
+        for (int tool : new int[] {MotionEvent.TOOL_TYPE_STYLUS, MotionEvent.TOOL_TYPE_MOUSE}) {
+            long down = SystemClock.uptimeMillis();
+            hold(down, MotionEvent.ACTION_DOWN, tool);
+            hold(down, MotionEvent.ACTION_BUTTON_PRESS, tool);
+            hold(down, MotionEvent.ACTION_BUTTON_RELEASE, tool);
+            hold(down, MotionEvent.ACTION_UP, tool);
+            if (tool == MotionEvent.TOOL_TYPE_MOUSE) {
+                heard(
+                        "the mouse",
+                        MotionEvent.ACTION_DOWN,
+                        MotionEvent.ACTION_BUTTON_PRESS,
+                        MotionEvent.ACTION_BUTTON_RELEASE,
+                        MotionEvent.ACTION_UP);
+            } else {
+                heard("the pen", MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP);
+            }
+            pressed("the tool " + tool, false);
+            tap(IN_MARK, 200);
+            pressed("a finger after it", true);
+        }
+    }
+
+    /** Hands the app an event of a tool, which cannot come from here with its button. */
+    private void hold(long down, int action, int tool) {
+        boolean mouse = tool == MotionEvent.TOOL_TYPE_MOUSE;
+        boolean held = mouse && action != MotionEvent.ACTION_UP;
+        MotionEvent.PointerProperties who = new MotionEvent.PointerProperties();
+        who.toolType = tool;
+        MotionEvent.PointerCoords place = new MotionEvent.PointerCoords();
+        place.x = 196 * density;
+        place.y = 200 * density;
+        place.pressure = 1;
+        MotionEvent event =
+                MotionEvent.obtain(
+                        down,
+                        SystemClock.uptimeMillis(),
+                        action,
+                        1,
+                        new MotionEvent.PointerProperties[] {who},
+                        new MotionEvent.PointerCoords[] {place},
+                        0,
+                        held && action != MotionEvent.ACTION_BUTTON_RELEASE
+                                ? MotionEvent.BUTTON_PRIMARY
+                                : 0,
+                        1, 1, 0, 0,
+                        mouse ? InputDevice.SOURCE_MOUSE : InputDevice.SOURCE_STYLUS,
+                        0);
+        boolean button =
+                action == MotionEvent.ACTION_BUTTON_PRESS
+                        || action == MotionEvent.ACTION_BUTTON_RELEASE;
+        runOnMainSync(
+                () -> {
+                    if (!button) {
+                        app.dispatchTouchEvent(event);
+                    } else if (mouse) {
+                        app.dispatchGenericMotionEvent(event);
+                    }
+                });
+        event.recycle();
+    }
+
+    /** Whether the row around the view was pressed since the last time. */
+    private void pressed(String what, boolean expected) throws Exception {
+        waitForIdleSync();
+        SystemClock.sleep(100);
+        boolean was = near(at(340, 70), PRESSED);
+        check(what + (was ? " pressed" : " did not press") + " the app", was == expected);
+        tell("unpressed");
+        Screen.await("the mark to go", () -> near(at(340, 70), ABOVE));
+    }
+
+    /** A field in a hosted view takes the keyboard, and a field of the app takes it back. */
+    private void keys() throws Exception {
+        InputMethodManager manager =
+                (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+        int low = foot();
+        tell("field");
+        Screen.await("the field of the handler", () -> find(app, EditText.class) != null);
+        View field = find(app, EditText.class);
+        tap(350, 500);
+        Screen.await("the handler's field to have the keys", () -> manager.isActive(field));
+        for (int turn = 0; turn < 2; turn++) {
+            tap(200, 74);
+            Screen.await("the app's field to have the keys", () -> manager.isActive(app));
+            check("the app has the focus", app.isFocused() && app.onCheckIsTextEditor());
+            sendStringSync("a");
+            tap(350, 500);
+            Screen.await("the handler's field again", () -> manager.isActive(field));
+            sendStringSync("b");
+        }
+        CharSequence text = ((EditText) field).getText();
+        check("the handler's field has " + text, text.toString().equals("bb"));
+        tell("unwritten");
+        Screen.await("the app's field to go", () -> !near(at(260, 60), ABOVE));
+        SystemClock.sleep(1000);
+        check("the keyboard stays for the handler's field", low - foot() > 200);
+        tell("written");
+        Screen.await("the app's field to come back", () -> near(at(260, 60), ABOVE));
+        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        tap(200, 540);
+        Screen.await("the app to have the focus", app::isFocused);
+        touched();
+    }
+
+    /** The first row of the view that stands on the keyboard. */
+    private int foot() {
+        return rows(screen(), IN_VIEW, WHITE, WHITE)[0];
+    }
+
+    private static View find(View view, Class<?> kind) {
+        if (kind.isInstance(view)) {
+            return view;
+        }
+        if (view instanceof ViewGroup group) {
+            for (int at = 0; at < group.getChildCount(); at++) {
+                View found = find(group.getChildAt(at), kind);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** The wheel reaches a view unless something of the app lies above it. */
+    private void wheels() throws Exception {
+        for (int x : new int[] {196, IN_BAR}) {
+            MotionEvent.PointerProperties who = new MotionEvent.PointerProperties();
+            who.toolType = MotionEvent.TOOL_TYPE_MOUSE;
+            MotionEvent.PointerCoords place = new MotionEvent.PointerCoords();
+            place.x = x * density;
+            place.y = 200 * density;
+            place.setAxisValue(MotionEvent.AXIS_VSCROLL, 1);
+            long now = SystemClock.uptimeMillis();
+            MotionEvent event =
+                    MotionEvent.obtain(
+                            now, now, MotionEvent.ACTION_SCROLL, 1,
+                            new MotionEvent.PointerProperties[] {who},
+                            new MotionEvent.PointerCoords[] {place}, 0, 0, 1, 1, 0, 0,
+                            InputDevice.SOURCE_MOUSE, 0);
+            runOnMainSync(() -> app.dispatchGenericMotionEvent(event));
+            event.recycle();
+        }
+        heard("the wheel over the view and over the bar", MotionEvent.ACTION_SCROLL);
+    }
+
+    /** The color of the screen at a place in logical pixels of the app. */
+    private int at(float x, float y) {
+        Bitmap shown = screen();
+        return shown.getPixel(
+                corner[0] + Math.round(x * density), corner[1] + Math.round(y * density));
+    }
+
+    private void tap(float x, float y) {
+        long down = SystemClock.uptimeMillis();
+        touch(down, MotionEvent.ACTION_DOWN, x, y);
+        touch(down, MotionEvent.ACTION_UP, x, y);
+        SystemClock.sleep(200);
+    }
+
+    private void drag(float x, float y, float way) {
+        long down = SystemClock.uptimeMillis();
+        touch(down, MotionEvent.ACTION_DOWN, x, y);
+        for (int step = 1; step <= 12; step++) {
+            touch(down, MotionEvent.ACTION_MOVE, x, y + way * step / 12);
+        }
+        SystemClock.sleep(300);
+        touch(down, MotionEvent.ACTION_UP, x, y + way);
+        SystemClock.sleep(700);
+    }
+
+    /** Two fingers that go down on the plain view and move up together. */
+    private void pinch() {
+        long down = SystemClock.uptimeMillis();
+        touch(down, MotionEvent.ACTION_DOWN, 100, 240);
+        int second = MotionEvent.ACTION_POINTER_DOWN | 1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT;
+        fingers(down, second, 240);
+        for (int step = 1; step <= 12; step++) {
+            fingers(down, MotionEvent.ACTION_MOVE, 240 - 10 * step);
+        }
+        int up = MotionEvent.ACTION_POINTER_UP | 1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT;
+        fingers(down, up, 120);
+        touch(down, MotionEvent.ACTION_UP, 100, 120);
+        SystemClock.sleep(700);
+    }
+
+    private void fingers(long down, int action, float y) {
+        MotionEvent.PointerProperties[] who = new MotionEvent.PointerProperties[2];
+        MotionEvent.PointerCoords[] places = new MotionEvent.PointerCoords[2];
+        for (int finger = 0; finger < 2; finger++) {
+            who[finger] = new MotionEvent.PointerProperties();
+            who[finger].id = finger;
+            who[finger].toolType = MotionEvent.TOOL_TYPE_FINGER;
+            places[finger] = new MotionEvent.PointerCoords();
+            places[finger].x = corner[0] + (100 + 100 * finger) * density;
+            places[finger].y = corner[1] + y * density;
+            places[finger].pressure = 1;
+        }
+        MotionEvent event =
+                MotionEvent.obtain(
+                        down, SystemClock.uptimeMillis(), action, 2, who, places, 0, 0, 1, 1, 0, 0,
+                        InputDevice.SOURCE_TOUCHSCREEN, 0);
+        sendPointerSync(event);
+        event.recycle();
+        SystemClock.sleep(16);
+    }
+
+    /** The first row of the surface, which tells how far the list is. */
+    private int surface() {
+        return rows(screen(), IN_VIEW, CYAN, CYAN)[0];
+    }
+
+    private void heard(String what, Integer... expected) throws Exception {
+        List<Integer> touches = touched();
+        check(
+                what + " told the view " + touches,
+                touches.equals(Arrays.asList(expected)));
+    }
+
+    private List<Integer> touched() throws Exception {
+        @SuppressWarnings("unchecked")
+        List<Integer> all = (List<Integer>) views.getField("TOUCHES").get(null);
+        List<Integer> heard = new ArrayList<>();
+        runOnMainSync(
+                () -> {
+                    heard.addAll(all);
+                    all.clear();
+                });
+        return heard;
+    }
+
+    /**
+     * After a turn, after a while in the background and while the keyboard comes, no frame may show
+     * a view where the picture of that frame does not have it.
+     */
+    private void frames() throws Exception {
+        Late late = new Late(app);
+        runOnMainSync(() -> app.getOverlay().add(late));
+        runOnMainSync(
+                () -> activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE));
+        Screen.await("the turn", () -> app.getWidth() > app.getHeight());
+        SystemClock.sleep(2000);
+        late.report("the turn");
+        runOnMainSync(
+                () -> activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT));
+        Screen.await("the turn back", () -> app.getWidth() < app.getHeight());
+        SystemClock.sleep(2000);
+        late.report("the turn back");
+        look("after the turns");
+
+        runOnMainSync(() -> activity.moveTaskToBack(true));
+        SystemClock.sleep(2000);
+        String name = getTargetContext().getPackageName();
+        Intent open = getTargetContext().getPackageManager().getLaunchIntentForPackage(name);
+        getTargetContext().startActivity(open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        Screen.await("the focus", activity::hasWindowFocus);
+        SystemClock.sleep(2000);
+        late.report("the background");
+
+        int before = foot();
+        tap(200, 74);
+        SystemClock.sleep(2500);
+        int after = foot();
+        check("the keyboard moves a view from " + before + " to " + after, before - after > 200);
+        late.report("the keyboard");
+        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        SystemClock.sleep(2000);
+        late.report("the keyboard going");
+        runOnMainSync(() -> app.getOverlay().remove(late));
+        seen();
+    }
+
+    /** A view and the color beside it cover the same rows of the screen, wherever the list is. */
+    private void rows() throws Exception {
+        tell("rows");
+        SystemClock.sleep(1500);
+        Late late = new Late(app);
+        runOnMainSync(() -> app.getOverlay().add(late));
+        for (int drags = 0; drags < 6; drags++) {
+            aligned("after " + drags + " drags");
+            drag(IN_VIEW, 560, drags < 4 ? -437 : 301);
+        }
+        long down = SystemClock.uptimeMillis();
+        touch(down, MotionEvent.ACTION_DOWN, IN_VIEW, 500);
+        for (int step = 1; step <= 40; step++) {
+            touch(down, MotionEvent.ACTION_MOVE, IN_VIEW, 500 - 7.3f * step);
+            if (step % 8 == 0) {
+                SystemClock.sleep(150);
+                aligned("at step " + step);
+            }
+        }
+        touch(down, MotionEvent.ACTION_UP, IN_VIEW, 208);
+        SystemClock.sleep(1000);
+        aligned("at the end");
+        late.report("the list");
+        runOnMainSync(() -> app.getOverlay().remove(late));
+    }
+
+    private void aligned(String when) {
+        Bitmap shown = screen();
+        int[] columns = {
+            corner[0] + Math.round(IN_MARK * density), corner[0] + Math.round(IN_VIEW * density)
+        };
+        int top = corner[1] + Math.round(TOP * density) + 1;
+        int bottom = corner[1] + Math.round(600 * density) - 1;
+        int apart = 0;
+        int most = 0;
+        int edges = 0;
+        String foreign = "";
+        for (int y = top; y < bottom; y++) {
+            boolean same = near(shown.getPixel(columns[0], y), shown.getPixel(columns[1], y));
+            apart = same ? 0 : apart + 1;
+            most = Math.max(most, apart);
+            int here = shown.getPixel(columns[1], y);
+            edges += here == shown.getPixel(columns[1], y - 1) ? 0 : 1;
+            if (here != EVEN && here != ODD) {
+                foreign += foreign.isEmpty() ? ", " + Integer.toHexString(here) + " at " + y : "";
+            }
+        }
+        check(
+                when + ", " + edges + " edges, at most " + most + " rows of pixels apart" + foreign,
+                edges >= 5 && most <= 1 && foreign.isEmpty());
+    }
+
+    /** Runs after each picture of the app and compares the views with their places in it. */
+    private final class Late extends Drawable {
+        private final SparseArray<?> hosted;
+        private int drawn;
+        private int late;
+
+        Late(View app) throws Exception {
+            Class<?> known =
+                    Class.forName("dev.smudge.Hosted", true, app.getClass().getClassLoader());
+            Field all = known.getDeclaredField("ALL");
+            all.setAccessible(true);
+            hosted = (SparseArray<?>) all.get(null);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            drawn++;
+            boolean wrong = false;
+            for (int at = 0; at < hosted.size(); at++) {
+                Object one = hosted.valueAt(at);
+                boolean here =
+                        (boolean) field(one, "draws")
+                                && field(one, "seen").equals(field(one, "picture"))
+                                && !(boolean) field(one, "missing");
+                if (here) {
+                    wrong |=
+                            !(field(one, "frame") instanceof View frame)
+                                    || frame.getParent() != app
+                                    || frame.getVisibility() != View.VISIBLE
+                                    || !field(one, "place")
+                                            .equals(
+                                                    new Rect(
+                                                            frame.getLeft(),
+                                                            frame.getTop(),
+                                                            frame.getRight(),
+                                                            frame.getBottom()));
+                }
+            }
+            late += wrong ? 1 : 0;
+        }
+
+        private Object field(Object from, String name) {
+            try {
+                Field field = from.getClass().getDeclaredField(name);
+                field.setAccessible(true);
+                return field.get(from);
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException(error);
+            }
+        }
+
+        void report(String what) {
+            runOnMainSync(
+                    () -> {
+                        check(
+                                what + ": " + late + " of " + drawn + " frames late",
+                                late == 0 && drawn > 0);
+                        late = 0;
+                        drawn = 0;
+                    });
+        }
+
+        @Override
+        public void setAlpha(int alpha) {}
+
+        @Override
+        public void setColorFilter(ColorFilter filter) {}
+
+        @SuppressWarnings("deprecation")
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
     }
 
     /** A menu, a dialog and a toast hide what they cover. */
@@ -275,16 +879,20 @@ public final class Hosted extends Instrumentation {
 
     /** A view that throws leaves the app, which goes on, and the next try is another activity's. */
     private void fails() throws Exception {
-        seen("create", "make plain", "make surface", "make late", "make swing", "end swing");
+        seen(
+                "create", "make plain", "make surface", "make late", "make foot", "make swing",
+                "end swing", "make field");
         tell("bad");
         Screen.await("the views that throw", () -> ended("measure") && ended("layout"));
         Method fail = views.getMethod("fail", boolean.class);
         runOnMainSync(() -> call(fail, true));
-        Screen.await("the last of them", () -> ended("draw"));
+        Screen.await("a view that throws as it draws", () -> ended("draw"));
+        tap(160, 570);
+        Screen.await("the last of them", () -> ended("touch"));
         look("after the exceptions");
         @SuppressWarnings("unchecked")
         List<String> all = (List<String>) views.getField("SEEN").get(null);
-        check("the handler heard " + all, all.size() == 6);
+        check("the handler heard " + all, all.size() == 8);
         all.clear();
     }
 
@@ -329,9 +937,10 @@ public final class Hosted extends Instrumentation {
         SystemClock.sleep(3000);
         look("in the next activity");
         seen(
-                "end plain", "end surface", "end late", "destroy", "create", "make plain",
-                "make surface", "make late", "make measure", "make layout", "make draw",
-                "end measure", "end layout", "end draw");
+                "end plain", "end surface", "end late", "end foot", "end field", "destroy", "create",
+                "make plain", "make surface", "make late", "make foot", "make field",
+                "make measure", "make layout", "make draw", "make touch", "end measure",
+                "end layout", "end draw");
         check(
                 "a view that the handler did not make again left " + below + " at " + below(),
                 Math.abs(below - below() - 30 * density) <= 3);

@@ -84,7 +84,8 @@ final class SmudgeInput {
 
     /**
      * Tells Android what the last call changed. Android can connect again before one of its methods
-     * returns, and that call writes the header anew, so everything is copied first.
+     * returns, and that call writes the header anew, so everything is copied first. A view inside
+     * this one can have the keys, and the keyboard comes only for the one that has them.
      */
     void answer(int requests) {
         kind = Replay.header(KIND);
@@ -112,9 +113,10 @@ final class SmudgeInput {
             }
         }
         if ((requests & SHOW) != 0) {
+            view.requestFocus();
             manager.showSoftInput(view, 0);
         }
-        if ((requests & HIDE) != 0) {
+        if ((requests & HIDE) != 0 && view.getFocusedChild() == null) {
             manager.hideSoftInputFromWindow(view.getWindowToken(), 0);
         }
     }

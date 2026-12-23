@@ -41,6 +41,7 @@
 //! | `replied` | call, message, failure | What became of a call: the message, the text of the failure, or neither when it was cancelled. A call that has its answer already changes nothing |
 //! | `event` | handler, message | The handler sent an event |
 //! | `publish` | handler, topic, message | The handler published a message, or one that was too long when it is null. This one runs on any thread, and never touches the app |
+//! | `viewAt` | view, x, y | Returns the number of the hosted view at this place, or zero where the app has something above it, also something that fades out. Java asks only while the window has such a view |
 //! | `viewHeight` | number, width, pixels | A hosted view of this number wants to be this high at this width |
 //! | `ints`, `floats` | nothing | Return the memory of a stream as a direct buffer |
 //! | `bitmap` | number | Returns the pixels of a bitmap that the last picture brings or changes as a direct buffer |
@@ -51,7 +52,7 @@
 //! created the next one. An older view that shows again comes with a new
 //! number through `create`. A size is zero until the view has one.
 //!
-//! Every method but `wakes`, `clip`, `service`, `publish`, `systemFonts` and
+//! Every method but `wakes`, `clip`, `service`, `publish`, `viewAt`, `systemFonts` and
 //! those that return a buffer returns the number of the streams' memory, which starts at
 //! one and changes when a stream outgrew its memory or gave it back. The
 //! buffers Java got before then point to freed memory, so it calls `ints` and
@@ -132,6 +133,12 @@
 //! commands where it is drawn, so what follows lies above it. Without such a
 //! view the streams hold nothing about them.
 //!
+//! A finger that goes down on a view enters the app with [`HANDED`] too, so it
+//! can scroll what is around the view. The view keeps the finger until an
+//! answer has [`PANS`]. The app loses it while the view claims it, and a mouse
+//! and a pen do not enter at all. Before the view hears the end of a touch,
+//! Java asks `viewAt` whether the app has put something above it since.
+//!
 //! # The bitmaps and the paths
 //!
 //! Java keeps bitmaps and paths, each under numbers that start at zero, and
@@ -148,7 +155,7 @@
 use std::ffi::CStr;
 
 /// The native methods, by name and signature.
-pub(crate) const METHODS: [(&CStr, &CStr); 36] = [
+pub(crate) const METHODS: [(&CStr, &CStr); 37] = [
     (c"wakes", c"(J)I"),
     (c"create", c"(IIIF)I"),
     (c"started", c"(I)I"),
@@ -180,6 +187,7 @@ pub(crate) const METHODS: [(&CStr, &CStr); 36] = [
     (c"replied", c"(I[BLjava/lang/String;)I"),
     (c"event", c"(I[B)I"),
     (c"publish", c"(ILjava/lang/String;[B)V"),
+    (c"viewAt", c"(IFF)I"),
     (c"viewHeight", c"(III)I"),
     (c"ints", c"()Ljava/nio/ByteBuffer;"),
     (c"floats", c"()Ljava/nio/ByteBuffer;"),
@@ -271,6 +279,9 @@ pub(crate) const BRIDGE: i32 = 4096;
 /// A finger moved the caret or an end of the selection, so give the light
 /// touch of the phone for that.
 pub(crate) const TICK: i32 = 8192;
+/// A finger scrolls the app, which has hosted views, or did so before it was
+/// lifted in this call. The one that has the finger loses it.
+pub(crate) const PANS: i32 = 16384;
 
 /// The item that cuts.
 pub(crate) const MENU_CUT: i32 = 1;

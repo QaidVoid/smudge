@@ -5,16 +5,18 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use smudge_core::animation::Spring;
 use smudge_core::app::App;
-use smudge_core::element::{Element, IntoElement, for_each};
+use smudge_core::element::{Element, IntoElement, Placement, TOOLTIP_DELAY, for_each, show};
 use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::input::{
     Drag, GestureEvent, GesturePhase, Handled, InputEvent, Pointer, PointerButton, PointerId,
     PointerKind,
 };
+use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::style::px;
-use smudge_core::widget::{Panel, panel};
+use smudge_core::style::{Edges, Length, Overflow, px};
+use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_core::window::WindowAttributes;
 use smudge_test::Harness;
 
@@ -1580,4 +1582,194 @@ fn a_drag_after_a_long_press_is_heard_again_when_the_content_scrolls() {
     offset.set(0.0);
     harness.frame();
     assert!(lines(&log).is_empty(), "nothing is dragged any more");
+}
+
+/// A widget that something outside of the app stands in for.
+struct Slot(u8);
+
+impl Widget for Slot {
+    fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+}
+
+#[test]
+fn a_widget_is_under_a_press_only_where_the_press_would_reach_it() {
+    let (enabled, open) = (RwSignal::new(true), RwSignal::new(false));
+    let (allows, shows) = (enabled.clone(), open.clone());
+    let slot = Element::new(Slot(7))
+        .width(px(100.0))
+        .height(px(100.0))
+        .disabled(move || !allows.get())
+        .child(panel().width(px(20.0)).height(px(20.0)));
+    let clip = panel()
+        .width(px(100.0))
+        .height(px(60.0))
+        .overflow(Overflow::Clip)
+        .child(slot);
+    let menu = panel()
+        .width(px(40.0))
+        .height(px(40.0))
+        .overlay(shows, Placement::Below, || {
+            panel().width(px(40.0)).height(px(40.0))
+        });
+    let mut harness = harness(panel().child(clip).child(menu));
+    let under = |harness: &mut Harness, x, y| {
+        harness.frame();
+        harness.app().widget_under(at(x, y), |slot: &Slot| slot.0)
+    };
+    assert_eq!(under(&mut harness, 50.0, 50.0), Some(7));
+    assert_eq!(under(&mut harness, 10.0, 10.0), None, "a child is above it");
+    assert_eq!(under(&mut harness, 50.0, 80.0), None, "it is cut off there");
+    assert_eq!(under(&mut harness, 120.0, 10.0), None, "beside it");
+    enabled.set(false);
+    assert_eq!(under(&mut harness, 50.0, 50.0), None, "it is disabled");
+    enabled.set(true);
+    open.set(true);
+    assert_eq!(
+        under(&mut harness, 50.0, 50.0),
+        None,
+        "this closes the popup"
+    );
+    open.set(false);
+    assert_eq!(under(&mut harness, 50.0, 50.0), Some(7));
+}
+
+#[test]
+fn a_tooltip_keeps_a_press_from_the_widget_that_it_covers() {
+    let slot = Element::new(Slot(7)).width(px(100.0)).height(px(100.0));
+    let top = Rect::new(0.0, 0.0, 100.0, 10.0);
+    let host = panel().child(slot).tooltip_at(
+        move || Some(top),
+        || panel().width(px(100.0)).height(px(20.0)),
+    );
+    let mut harness = harness(host);
+    let under = |harness: &mut Harness| {
+        [20.0, 80.0].map(|y| {
+            let app = harness.app();
+            app.widget_under(at(50.0, y), |slot: &Slot| slot.0)
+        })
+    };
+    assert_eq!(under(&mut harness), [Some(7), Some(7)]);
+    harness.move_to(at(50.0, 50.0));
+    harness.frame();
+    harness.advance(TOOLTIP_DELAY);
+    harness.frame();
+    assert_eq!(under(&mut harness), [None, Some(7)]);
+}
+
+#[test]
+fn a_handed_over_finger_pans_once_it_moved_or_stopped_a_fling() {
+    let offset = RwSignal::new(0.0);
+    let content = panel().width(px(100.0)).height(px(100.0));
+    let mut harness = harness(scroller(&offset, content));
+    let hand = |harness: &mut Harness, id, y| {
+        harness.event(InputEvent::PointerHandedOver {
+            position: at(50.0, y),
+            pointer: finger(id),
+        });
+    };
+    hand(&mut harness, 1, 90.0);
+    assert!(!harness.app().take_panning());
+    for step in 1..=4_u8 {
+        harness.advance(Duration::from_millis(10));
+        let y = 90.0 - 20.0 * f32::from(step);
+        moved(&mut harness, finger(1), at(50.0, y));
+        assert!(harness.app().take_panning());
+    }
+    up(&mut harness, finger(1), at(50.0, 10.0));
+    assert!(harness.app().take_panning(), "it did until now");
+    assert!(!harness.app().take_panning());
+    harness.advance(Duration::from_millis(20));
+    hand(&mut harness, 2, 50.0);
+    assert!(harness.app().take_panning(), "it holds what was moving");
+}
+
+#[test]
+fn a_finger_that_moves_only_as_it_is_lifted_scrolled_too() {
+    let offset = RwSignal::new(0.0);
+    let content = panel().width(px(100.0)).height(px(100.0));
+    let mut harness = harness(scroller(&offset, content));
+    harness.event(InputEvent::PointerHandedOver {
+        position: at(50.0, 90.0),
+        pointer: finger(1),
+    });
+    assert!(!harness.app().take_panning());
+    up(&mut harness, finger(1), at(50.0, 40.0));
+    assert!(offset.get() > 0.0);
+    assert!(harness.app().take_panning());
+    assert!(!harness.app().take_panning());
+}
+
+#[test]
+fn a_pen_that_is_handed_over_leaves_the_next_finger_its_press() {
+    let log = Log::default();
+    let mut harness = harness(target(&log));
+    let pen = Pointer::pen(PointerId(3));
+    harness.event(InputEvent::PointerHandedOver {
+        position: at(50.0, 50.0),
+        pointer: pen,
+    });
+    up(&mut harness, pen, at(50.0, 50.0));
+    assert!(!lines(&log).contains(&String::from("press")));
+    down(&mut harness, finger(1), at(50.0, 50.0));
+    up(&mut harness, finger(1), at(50.0, 50.0));
+    assert!(lines(&log).contains(&String::from("press")));
+}
+
+#[test]
+fn a_disabled_cover_and_one_that_fades_out_keep_a_press_from_the_widget_below() {
+    let [covered, open, noted] = [(); 3].map(|()| RwSignal::new(false));
+    let (covers, opens, notes) = (covered.clone(), open.clone(), noted.clone());
+    let cover = || panel().width(px(100.0)).height(px(50.0)).shrink(0.0);
+    let above = panel()
+        .absolute()
+        .inset(Edges {
+            left: px(0.0),
+            top: px(0.0),
+            right: Length::Auto,
+            bottom: Length::Auto,
+        })
+        .child(show(move || covers.get(), move || cover().disabled(true)))
+        .child(show(
+            move || notes.get(),
+            move || panel().width(px(0.0)).child(cover()).exit(Spring::SMOOTH),
+        ));
+    let slot = Element::new(Slot(7)).width(px(100.0)).height(px(100.0));
+    let mut harness = harness(panel().child(slot).child(above).overlay(
+        opens,
+        Placement::Cover,
+        || {
+            panel()
+                .width(px(100.0))
+                .height(px(100.0))
+                .exit(Spring::SMOOTH)
+        },
+    ));
+    let under = |harness: &mut Harness| {
+        [25.0, 75.0].map(|y| {
+            let app = harness.app();
+            app.widget_under(at(50.0, y), |slot: &Slot| slot.0)
+                .is_some()
+        })
+    };
+    harness.frame();
+    assert_eq!(under(&mut harness), [true, true]);
+    for (cover, seen, what) in [
+        (&covered, [false, true], "disabled"),
+        (&noted, [false, true], "a note"),
+        (&open, [false, false], "a dialog"),
+    ] {
+        cover.set(true);
+        harness.frame();
+        assert_eq!(under(&mut harness), seen, "{what}");
+        cover.set(false);
+        harness.frame();
+        if harness.app().is_animating() {
+            harness.advance(Duration::from_millis(16));
+            assert_eq!(under(&mut harness), seen, "{what} that fades");
+        }
+        while harness.app().is_animating() {
+            harness.advance(Duration::from_millis(16));
+        }
+        assert_eq!(under(&mut harness), [true, true]);
+    }
 }

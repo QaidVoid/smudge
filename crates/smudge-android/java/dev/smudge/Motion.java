@@ -53,6 +53,29 @@ final class Motion {
         }
     }
 
+    /** Tells the app of a finger that goes down on a hosted view. It presses nothing in the app. */
+    int enter(int view, MotionEvent event) {
+        known |= bit(event, 0);
+        return send(view, event, HANDED, 0);
+    }
+
+    /** Takes all pointers from the app. */
+    int cancel(int view, MotionEvent event) {
+        known = 0;
+        return send(view, event, CANCEL, -1);
+    }
+
+    /**
+     * Whether this is a finger, or a tool that Android has no name for. A mouse and a pen scroll
+     * nothing as they are held down.
+     */
+    static boolean isFinger(MotionEvent event) {
+        int tool = tool(event, 0);
+        return tool != MotionEvent.TOOL_TYPE_MOUSE
+                && tool != MotionEvent.TOOL_TYPE_STYLUS
+                && tool != MotionEvent.TOOL_TYPE_ERASER;
+    }
+
     /**
      * The tool of a pointer. A touchpad moves the mouse, but Android calls its tool a finger. Only a
      * swipe and a pinch of two fingers on it come as the fingers of a touch screen do.

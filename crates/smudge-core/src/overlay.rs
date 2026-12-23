@@ -11,6 +11,7 @@ use crate::geometry::{Point, Rect, Size};
 use crate::input::{Key, KeyEvent};
 use crate::reactive::{RwSignal, prelude::*};
 use crate::style::{Edges, WritingDirection};
+use crate::widget::Widget;
 use crate::window::KeyboardMove;
 
 use super::{FocusPoint, WidgetId, WidgetTree};
@@ -556,13 +557,12 @@ impl WidgetTree {
         }
     }
 
-    /// Closes the popups and tooltips a press at `position` lands outside
-    /// of, the topmost first: those whose subtree the press misses, unless it
-    /// lands on the node one hangs off.
-    pub(crate) fn dismiss_outside(&mut self, position: Point) {
+    /// Returns what keeps the popups and tooltips open that a press at
+    /// `position` lands outside of, the topmost first: those whose subtree the
+    /// press misses, unless it lands on the node one hangs off.
+    pub(crate) fn popups_outside(&self, position: Point) -> Vec<RwSignal<bool>> {
         let hit = self.hit_any(position, true);
-        let outside: Vec<RwSignal<bool>> = self
-            .overlays
+        self.overlays
             .iter()
             .rev()
             .filter(|overlay| overlay.transient())
@@ -578,12 +578,52 @@ impl WidgetTree {
                 !inside && !on_anchor
             })
             .map(|overlay| overlay.open.clone())
-            .collect();
-        for open in outside {
+            .collect()
+    }
+
+    /// Closes the popups and tooltips a press at `position` lands outside of.
+    pub(crate) fn dismiss_outside(&mut self, position: Point) {
+        for open in self.popups_outside(position) {
             if open.get() {
                 open.set(false);
             }
         }
+    }
+
+    /// Returns the widget that shows at `position` with nothing above it, unless
+    /// it is disabled or a press there closes a popup.
+    ///
+    /// What fades out counts as above everything, since a press meant for it can
+    /// come a moment late, and so does a tooltip, although a press goes through
+    /// it.
+    pub(crate) fn widget_under(&self, position: Point) -> Option<&dyn Widget> {
+        let hit = self
+            .hit_any(position, true)
+            .filter(|&hit| self.enabled_hit(hit))?;
+        let closes = self.popups_outside(position).iter().any(|open| open.get());
+        let mut moving = self
+            .paint_queue
+            .iter()
+            .chain(&self.animating)
+            .chain(&self.exited);
+        let fades = moving.any(|&id| {
+            let exits = self.nodes.get(id).is_some_and(|node| node.exit.is_some());
+            exits && self.reaches(id, position)
+        });
+        let noted = self
+            .overlays
+            .iter()
+            .any(|overlay| overlay.passes_pointer && self.reaches(overlay.root, position));
+        (!closes && !fades && !noted).then(|| &*self.nodes[hit].widget)
+    }
+
+    /// Returns whether a node of the subtree of `id` lies over `position`.
+    fn reaches(&self, id: WidgetId, position: Point) -> bool {
+        self.nodes.get(id).is_some_and(|node| {
+            node.clip.contains(position)
+                && (node.rect.contains(position)
+                    || node.children.iter().any(|&id| self.reaches(id, position)))
+        })
     }
 
     /// Returns when the topmost open popup or dialog that shows opened, and

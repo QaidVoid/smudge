@@ -244,6 +244,41 @@ mod light {
     }
 }
 
+#[cfg(target_os = "android")]
+mod articles {
+    use std::rc::Rc;
+
+    use smudge::android::bridge::{HostedView, bridge, hosted_view};
+    use smudge::prelude::*;
+
+    fn articles() -> impl IntoElement {
+        let pages = bridge("com.example.news.Pages");
+        let articles: Rc<[HostedView]> = (1..=20)
+            .map(|number| pages.view(&format!("article-{number}")))
+            .collect();
+        let count = articles.len();
+        virtual_list(
+            move || count,
+            240.0,
+            move |row| {
+                hosted_view(&articles[row])
+                    .width(pct(100.0))
+                    .height(px(240.0))
+            },
+        )
+    }
+}
+
+#[cfg(target_os = "android")]
+mod banner {
+    use smudge::android::bridge::{HostedView, hosted_view};
+    use smudge::prelude::*;
+
+    fn banner(ad: HostedView) -> impl IntoElement {
+        hosted_view(&ad).width(px(320.0)).min_height(px(50.0))
+    }
+}
+
 mod binary {
     use super::my_app;
 

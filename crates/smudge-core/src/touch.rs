@@ -299,6 +299,8 @@ pub(crate) struct Touch {
     before: Point,
     /// The node that looks pressed after a short tap, and until when.
     flash: Option<(WidgetId, Instant)>,
+    /// Whether a finger that scrolled was lifted since anybody asked.
+    panned: bool,
     /// How long a long press takes, or none for [`LONG_PRESS`].
     long_press: Option<Duration>,
     /// The node that keeps drags after a long press and was just tapped,
@@ -494,9 +496,12 @@ impl WidgetTree {
     }
 
     /// Lets a finger in that went down in another view at `position`. It
-    /// scrolls and joins a gesture like any other, but presses nothing.
+    /// scrolls and joins a gesture like any other, but presses nothing. A pen
+    /// does none of that, and never comes up as a finger does.
     pub(crate) fn contact_handed_over(&mut self, pointer: Pointer, position: Point, now: Instant) {
-        self.contact_down(pointer, position, now, false);
+        if pointer.kind == PointerKind::Touch {
+            self.contact_down(pointer, position, now, false);
+        }
     }
 
     /// Returns what a press at `position`, whose nodes are `chain`, reaches.
@@ -739,6 +744,7 @@ impl WidgetTree {
                 self.leave_press();
             }
             Hold::Panning(node) => {
+                self.touch.panned = true;
                 let next = self
                     .touch
                     .contacts
@@ -1150,6 +1156,14 @@ impl WidgetTree {
             self.touch.flings.remove(at);
         }
         fling.is_some()
+    }
+
+    /// Returns whether a finger scrolls something, or did and was lifted since
+    /// the last call.
+    pub(crate) fn take_panning(&mut self) -> bool {
+        let panned = std::mem::take(&mut self.touch.panned);
+        let mut contacts = self.touch.contacts.iter();
+        panned || contacts.any(|contact| matches!(contact.hold, Hold::Panning(_)))
     }
 
     pub(super) fn is_flinging(&self) -> bool {

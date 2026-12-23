@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use smudge_core::app::FrameOutput;
 use smudge_core::clipboard::Clipboard;
-use smudge_core::geometry::Rect;
+use smudge_core::geometry::{Point, Rect};
 use smudge_core::input::TextTouch;
 use smudge_core::style::Edges;
 use smudge_core::text::TextScale;
@@ -27,7 +27,7 @@ use smudge_platform::backend::{
 use self::keyboard::{Call, Keyboard, Report, Source};
 use self::services::{Place, Services, SystemClipboard};
 use crate::bitmaps::Pixels;
-use crate::bridge::{Bridges, Reply};
+use crate::bridge::{Bridges, HostedSlot, Reply};
 use crate::encode::Encoder;
 use crate::motion::{Motion, Pointers};
 use crate::{run, wire};
@@ -405,6 +405,27 @@ impl Host {
         })
     }
 
+    /// Returns the number of the hosted view that shows at this place with
+    /// nothing above it, or zero.
+    pub(crate) fn view_at(&mut self, view: i32, x: f32, y: f32) -> i32 {
+        let shows = self.shows(view);
+        let Some((_, scale)) = self.surface.filter(|_| shows) else {
+            return 0;
+        };
+        let position = Point {
+            x: x / scale,
+            y: y / scale,
+        };
+        let Some(app) = &mut self.app else {
+            return 0;
+        };
+        if app.is_covered(position) {
+            return 0;
+        }
+        let number = app.app().widget_under(position, HostedSlot::number);
+        number.unwrap_or(0)
+    }
+
     pub(crate) fn view_height(&mut self, number: i32, width: i32, pixels: i32) -> i32 {
         self.call(|host| {
             host.bridges.view_height(number, width, pixels);
@@ -720,6 +741,12 @@ impl Host {
         }
         if self.bridges.wait() {
             requests |= wire::BRIDGE;
+        }
+        if self.bridges.has_views()
+            && let Some(app) = &mut self.app
+            && app.app().take_panning()
+        {
+            requests |= wire::PANS;
         }
         if self.surface.is_some() && self.canvas.services.awake.get() {
             requests |= wire::SCREEN_ON;

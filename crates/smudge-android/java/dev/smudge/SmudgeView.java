@@ -18,6 +18,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsAnimation;
@@ -36,7 +37,8 @@ import java.util.List;
  * view on the screen. When the view that shows the app ends or leaves the screen, one that is still
  * there takes over.
  */
-final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback {
+final class SmudgeView extends ViewGroup
+        implements Choreographer.FrameCallback, ViewTreeObserver.OnPreDrawListener {
     private static final Handler HANDLER = new Handler(Looper.getMainLooper());
     private static final Runnable TURN = () -> follow(Native.woke());
 
@@ -61,8 +63,12 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
     /** The views whose activity has not ended, oldest first. */
     private static final List<SmudgeView> OPEN = new ArrayList<>();
 
+    /** The header of the last call for a finger on a hosted view. */
+    private static final int[] HEARD = new int[Replay.HEADER];
+
     private final SmudgeActivity activity;
     private final Motion motion = new Motion();
+    private final HostedTouch fingers = new HostedTouch(this, motion);
     private final SmudgeInput input;
     private final SmudgeMenu menu = new SmudgeMenu(this);
 
@@ -113,9 +119,6 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
 
     /** Whether the app wants the screen to stay on. */
     private boolean awake;
-
-    /** Whether {@link #onDraw} runs. */
-    private boolean drawing;
 
     /** Whether the replay holds a picture of this density, drawn since this view started. */
     private boolean fresh;
@@ -358,6 +361,12 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         return follow(memory, null);
     }
 
+    /** Does the same, and returns whether a finger scrolls the app now. */
+    static boolean pans(int memory) {
+        follow(memory, HEARD);
+        return (HEARD[Replay.REQUESTS] & Replay.PANS) != 0;
+    }
+
     /**
      * Does the same, and copies the header of the call to {@code reply} first. What this carries out
      * can make calls of its own, and each of them writes the header anew.
@@ -381,11 +390,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
             Services.run(current);
         }
         if ((requests & Replay.BRIDGE) != 0) {
-            if (current != null && current.drawing) {
-                HANDLER.post(Handlers::run);
-            } else {
-                Handlers.run();
-            }
+            Handlers.run();
         }
         return answer;
     }
@@ -400,15 +405,9 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         if ((requests & Replay.PICTURE) != 0) {
             Hosted.next();
             replay.fetch();
-            if (!drawing) {
-                Hosted.settle(this);
-            } else if (Hosted.any()) {
-                settleSoon();
-            }
+            Hosted.settle(this);
             fresh = true;
-            if (!drawing) {
-                invalidate();
-            }
+            invalidate();
         }
         if ((requests & Replay.FRAME) != 0) {
             askForFrame();
@@ -478,19 +477,38 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         }
     }
 
-    /** Draws the last picture again, or a new one first when that one does not fit this view. */
     @Override
-    protected void onDraw(Canvas canvas) {
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        getViewTreeObserver().addOnPreDrawListener(this);
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        getViewTreeObserver().removeOnPreDrawListener(this);
+        super.onDetachedFromWindow();
+    }
+
+    /**
+     * Makes a new picture when the last one does not fit this view. No view may come or move while
+     * one draws, so this is the last moment for the hosted views to follow that picture.
+     */
+    @Override
+    public boolean onPreDraw() {
         if (current == this && !(fresh && replay.fits(getWidth(), getHeight()))) {
-            drawing = true;
             cancelFrame();
             follow(Native.frame(number, System.nanoTime()));
-            drawing = false;
         }
+        return true;
+    }
+
+    /** Draws the last picture again. */
+    @Override
+    protected void onDraw(Canvas canvas) {
         replay.run(this, canvas);
     }
 
-    /** Settles the hosted views once nothing else runs, because no view may come while one draws. */
+    /** Settles the hosted views once nothing else runs, because a handler may be at work now. */
     static void settleSoon() {
         HANDLER.post(
                 () -> {
@@ -534,10 +552,22 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         return opaque;
     }
 
-    /** Keeps touches from the hosted views. */
+    /** Keeps touches from the hosted views that {@link HostedTouch} left to the app. */
     @Override
     public boolean onInterceptTouchEvent(MotionEvent event) {
         return Hosted.any();
+    }
+
+    @Override
+    public void requestDisallowInterceptTouchEvent(boolean disallow) {
+        super.requestDisallowInterceptTouchEvent(disallow);
+        fingers.claim(disallow);
+    }
+
+    @Override
+    public void onViewRemoved(View child) {
+        super.onViewRemoved(child);
+        fingers.left(child);
     }
 
     @Override
@@ -565,6 +595,9 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
     /** A view inside this one can give a finger up at any time, so its way is noted until then. */
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
+        if (fingers.take(event)) {
+            return true;
+        }
         boolean taken = super.dispatchTouchEvent(event);
         motion.watch(event, getChildCount() > 0);
         return taken;
@@ -572,13 +605,17 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
 
     /**
      * A touch that turns to this window counts in the app too, which draws for this window before it
-     * hears of it.
+     * hears of it. It takes the keys from a view that has them, or no keyboard would come for a field
+     * of the app.
      */
     @Override
     public boolean onTouchEvent(MotionEvent event) {
-        if (event.getActionMasked() == MotionEvent.ACTION_DOWN && started && current != this) {
-            chosen();
-            follow(Native.frame(number, System.nanoTime()));
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            requestFocus();
+            if (started && current != this) {
+                chosen();
+                follow(Native.frame(number, System.nanoTime()));
+            }
         }
         for (int pointer = 0; pointer < event.getPointerCount(); pointer++) {
             if (motion.had(event, pointer)) {
@@ -647,13 +684,26 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         return input.key(number, connection, accent, event);
     }
 
-    /** Takes the buttons of a mouse and of a pen. */
+    /** Shows a wheel and the buttons of a mouse to a hosted view only where nothing lies above it. */
+    @Override
+    protected boolean dispatchGenericPointerEvent(MotionEvent event) {
+        boolean shows =
+                !Hosted.any()
+                        || fingers.isBusy()
+                        || Hosted.under(this, event.getX(), event.getY()) != null;
+        return shows && super.dispatchGenericPointerEvent(event);
+    }
+
+    /** Takes the buttons of a mouse and of a pen, unless a view has the press that they belong to. */
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
         int action = event.getActionMasked();
         if (action != MotionEvent.ACTION_BUTTON_PRESS
                 && action != MotionEvent.ACTION_BUTTON_RELEASE) {
             return super.onGenericMotionEvent(event);
+        }
+        if (fingers.isBusy()) {
+            return true;
         }
         follow(motion.send(number, event));
         return true;

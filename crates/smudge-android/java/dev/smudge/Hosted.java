@@ -275,6 +275,24 @@ final class Hosted {
         return ALL.size() > 0;
     }
 
+    /**
+     * Returns the view that shows at a place, or null where the app has something above it, also
+     * something that is fading out, and where the handler hides the view.
+     */
+    static HostedFrame under(SmudgeView parent, float x, float y) {
+        if (parent.getChildCount() == 0 || !any()) {
+            return null;
+        }
+        Hosted hosted = ALL.get(Native.viewAt(parent.number, x, y));
+        boolean shows =
+                hosted != null
+                        && hosted.isIn(parent)
+                        && hosted.view.isShown()
+                        && hosted.view.getAlpha() > 0
+                        && hosted.place.contains((int) x, (int) y);
+        return shows ? hosted.frame : null;
+    }
+
     private void takeOff() {
         if (frame != null && frame.getParent() != null) {
             ((ViewGroup) frame.getParent()).removeView(frame);

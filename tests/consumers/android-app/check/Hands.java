@@ -7,6 +7,7 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Debug;
 import android.os.SystemClock;
 import android.system.Os;
 import android.util.Log;
@@ -14,11 +15,15 @@ import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 
 /**
  * Drags the list of {@code bands} in {@code src/lib.rs}, first on the list itself and then on a view
  * above it that gives the finger up on the way. Both have to scroll it as far. Then two fingers on
- * a touchpad scroll it, and a drag with the button of the touchpad held does not.
+ * a touchpad scroll it, and a drag with the button of the touchpad held does not. The app has no
+ * hosted view, so no touch may ask for one.
  */
 public final class Hands extends Instrumentation {
     private static final String TAG = "smudge-check";
@@ -62,9 +67,17 @@ public final class Hands extends Instrumentation {
         density = activity.getResources().getDisplayMetrics().density;
         app = find(activity.getWindow().getDecorView());
 
+        File calls = new File(activity.getCacheDir(), "calls.trace");
+        Debug.startMethodTracing(calls.getPath());
         float start = offset();
         drag();
         float alone = offset();
+        Debug.stopMethodTracing();
+        String called = new String(Files.readAllBytes(calls.toPath()), StandardCharsets.ISO_8859_1);
+        boolean plain =
+                called.contains("dev.smudge.Native\tmotion\t")
+                        && !called.contains("dev.smudge.Native\tviewAt\t");
+        Log.i(TAG, "without a hosted view " + (plain ? "no" : "a") + " call asks for one");
         View above = new View(activity);
         int[] heard = new int[1];
         int[] clicks = new int[1];
@@ -99,6 +112,7 @@ public final class Hands extends Instrumentation {
             swiped = swipe - handed > 100 && dragged == swipe;
         }
         return swiped
+                && plain
                 && heard[0] >= STEPS / 2
                 && clicks[0] == 0
                 && alone - start > 100

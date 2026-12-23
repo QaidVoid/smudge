@@ -2209,6 +2209,21 @@ fn a_finger_picks_a_node_without_pressing_it() {
 }
 
 #[test]
+fn the_devtools_cover_the_app_under_their_panel_and_everywhere_while_they_pick() {
+    let (mut app, mut devtools, _) = apps(true);
+    let covers = |devtools: &Devtools| [ON_BODY, OFF_PANEL].map(|at| devtools.covers(at));
+    assert_eq!(covers(&devtools), [true, false]);
+    for tab in ["Inspector", "Pick"] {
+        let at = overlay_text(&devtools, tab);
+        click(&mut devtools, &mut app, at);
+        devtools.app.frame();
+    }
+    assert_eq!(covers(&devtools), [true, true]);
+    devtools.dispatch(&mut app, key("d", Shortcut::default().modifiers));
+    assert_eq!(covers(&devtools), [false, false]);
+}
+
+#[test]
 fn a_finger_on_the_panel_does_not_claim_its_id_after_the_focus_was_lost() {
     let (mut app, mut devtools, heard) = apps(true);
     send_finger(&mut devtools, &mut app, 1, true, ON_BODY);
