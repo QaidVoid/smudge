@@ -75,19 +75,25 @@ final class Screen {
         return two;
     }
 
-    /** Copies what the window of {@code activity} shows. */
+    /**
+     * Copies what the window of {@code activity} shows. Android copies nothing while the window
+     * waits for its first picture in a new size.
+     */
     static Bitmap copy(Activity activity) {
-        View window = activity.getWindow().getDecorView();
-        Bitmap shown =
-                Bitmap.createBitmap(
-                        window.getWidth(), window.getHeight(), Bitmap.Config.ARGB_8888);
-        AtomicInteger answer = new AtomicInteger(-1);
-        PixelCopy.request(
-                activity.getWindow(), shown, answer::set, new Handler(Looper.getMainLooper()));
-        await("the copy of the window", () -> answer.get() != -1);
-        if (answer.get() != PixelCopy.SUCCESS) {
-            throw new IllegalStateException("the window cannot be copied");
+        for (int time = 0; time < 20; time++) {
+            View window = activity.getWindow().getDecorView();
+            Bitmap shown =
+                    Bitmap.createBitmap(
+                            window.getWidth(), window.getHeight(), Bitmap.Config.ARGB_8888);
+            AtomicInteger answer = new AtomicInteger(-1);
+            PixelCopy.request(
+                    activity.getWindow(), shown, answer::set, new Handler(Looper.getMainLooper()));
+            await("the copy of the window", () -> answer.get() != -1);
+            if (answer.get() == PixelCopy.SUCCESS) {
+                return shown;
+            }
+            SystemClock.sleep(250);
         }
-        return shown;
+        throw new IllegalStateException("the window cannot be copied");
     }
 }
