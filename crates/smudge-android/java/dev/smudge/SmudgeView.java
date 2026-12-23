@@ -26,6 +26,8 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsAnimation;
 import android.view.WindowManager;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeProvider;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import java.util.ArrayList;
@@ -74,6 +76,9 @@ final class SmudgeView extends ViewGroup
     private final HostedTouch fingers = new HostedTouch(this, motion);
     private final SmudgeInput input;
     private final SmudgeMenu menu = new SmudgeMenu(this);
+
+    /** Answers a screen reader, unless the app was built without that. */
+    private final SmudgeReader reader;
 
     /** Keeps what the pictures need. Rust sends all of it again to a view that takes over. */
     private Replay replay = new Replay();
@@ -144,6 +149,7 @@ final class SmudgeView extends ViewGroup
         setWillNotDraw(false);
         setForceDarkAllowed(false);
         input = new SmudgeInput(this);
+        reader = Native.reads() ? new SmudgeReader(this) : null;
         setFocusable(true);
         setFocusableInTouchMode(true);
         setDefaultFocusHighlightEnabled(false);
@@ -184,10 +190,11 @@ final class SmudgeView extends ViewGroup
     }
 
     private void takeOver() {
-        if (current != null) {
-            current.rest();
-            current.activity.takeBack(false);
-            current.keepScreenOn(false);
+        SmudgeView before = current;
+        if (before != null) {
+            before.rest();
+            before.activity.takeBack(false);
+            before.keepScreenOn(false);
         }
         current = this;
         lost = false;
@@ -199,6 +206,10 @@ final class SmudgeView extends ViewGroup
         follow(Native.create(number, getWidth(), getHeight(), density));
         tellFontScale();
         tellInsets(getRootWindowInsets(), false);
+        sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
+        if (before != null) {
+            before.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
+        }
     }
 
     /** Lets go of the picture and of everything that was kept for it. */
@@ -291,6 +302,9 @@ final class SmudgeView extends ViewGroup
         }
         ended = true;
         OPEN.remove(this);
+        if (reader != null) {
+            reader.end();
+        }
         boolean last = finishing && OPEN.isEmpty();
         if (last) {
             Handlers.deliver();
@@ -471,6 +485,18 @@ final class SmudgeView extends ViewGroup
         if (limited && fast) {
             hurry(false);
         }
+        if ((requests & Replay.TELL) != 0) {
+            Native.tell(this);
+        }
+    }
+
+    /**
+     * Android also asks for this when nothing reads the screen, to keep what is on it. While another
+     * window has the app, this is a view without content, which a tap gives the app.
+     */
+    @Override
+    public AccessibilityNodeProvider getAccessibilityNodeProvider() {
+        return current == this && reader != null && reader.isOn() ? reader : null;
     }
 
     /**
@@ -628,9 +654,15 @@ final class SmudgeView extends ViewGroup
         fingers.left(child);
     }
 
+    /** Only a finger that explores the screen goes to a hosted view, where nothing lies above it. */
     @Override
     public boolean onInterceptHoverEvent(MotionEvent event) {
-        return Hosted.any();
+        return Hosted.any()
+                && !(explores(event) && Hosted.under(this, event.getX(), event.getY(), true) != null);
+    }
+
+    private boolean explores(MotionEvent event) {
+        return reader != null && reader.explores(event);
     }
 
     @Override
@@ -689,7 +721,11 @@ final class SmudgeView extends ViewGroup
 
     @Override
     public boolean onHoverEvent(MotionEvent event) {
-        follow(motion.send(number, event));
+        if (explores(event)) {
+            reader.hover(event);
+        } else {
+            follow(motion.send(number, event));
+        }
         return true;
     }
 

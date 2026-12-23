@@ -26,6 +26,9 @@ use crate::host::{self, Host, saved};
 use crate::motion::{Motion, newest};
 use crate::wire;
 
+#[cfg(feature = "a11y")]
+mod reader;
+
 /// Android's priority of an error in the log.
 const ERROR: c_int = 6;
 
@@ -141,15 +144,18 @@ pub unsafe fn load<E: Display>(
         bitmap as *mut c_void,
         system_fonts as *mut c_void,
         refresh_rate as *mut c_void,
+        reads as *mut c_void,
     ];
-    let mut methods = wire::METHODS.map(|(name, signature)| JNINativeMethod {
-        name: name.as_ptr().cast_mut(),
-        signature: signature.as_ptr().cast_mut(),
-        fnPtr: ptr::null_mut(),
-    });
-    for (method, function) in methods.iter_mut().zip(functions) {
-        method.fnPtr = function;
-    }
+    let table = wire::METHODS.into_iter().zip(functions);
+    #[cfg(feature = "a11y")]
+    let table = table.chain(wire::READER.into_iter().zip(reader::functions()));
+    let methods: Vec<_> = table
+        .map(|((name, signature), function)| JNINativeMethod {
+            name: name.as_ptr().cast_mut(),
+            signature: signature.as_ptr().cast_mut(),
+            fnPtr: function,
+        })
+        .collect();
     let vm: *mut JavaVM = vm.cast();
     let mut env: *mut c_void = ptr::null_mut();
     // SAFETY: the caller passes the live machine, and `env` is valid for the
@@ -166,7 +172,7 @@ pub unsafe fn load<E: Display>(
     }
     // SAFETY: the class is live, the texts live for the whole process, and
     // each function has the parameters and the result that its signature in
-    // the table names.
+    // its table names.
     let registered = unsafe {
         ((**env).v1_1.RegisterNatives)(env, class, methods.as_ptr(), methods.len() as jint)
     };
@@ -684,6 +690,10 @@ unsafe fn bytes(env: *mut JNIEnv, array: jbyteArray) -> Vec<u8> {
 
 extern "system" fn system_fonts(_: *mut JNIEnv, _: jclass) -> jboolean {
     smudge_text::SYSTEM_FONTS
+}
+
+extern "system" fn reads(_: *mut JNIEnv, _: jclass) -> jboolean {
+    cfg!(feature = "a11y")
 }
 
 /// Returns a direct buffer over `len` bytes at `data`.

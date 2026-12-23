@@ -642,6 +642,23 @@ impl Keyboard {
         self.answer = false;
     }
 
+    /// Notes whether the last call did what a screen reader asked for.
+    #[cfg(all(target_os = "android", feature = "a11y"))]
+    pub(crate) fn did(&mut self, done: bool) {
+        self.answer = done;
+    }
+
+    /// Shows the keyboard for `field` as a tap on it does, and returns whether
+    /// it is the field that has the focus.
+    #[cfg(feature = "a11y")]
+    pub(crate) fn call_up(&mut self, app: &mut App, field: WidgetId) -> bool {
+        app.apply_updates();
+        let key = app.editor_key(app.root_surface());
+        let focused = key.is_some_and(|key| key.node == field);
+        self.show |= focused;
+        focused
+    }
+
     /// Lends the focused field, unless `source` is a connection to another.
     fn field<'a>(&self, app: &'a App, source: Source) -> Option<FocusedEditor<'a>> {
         match source {

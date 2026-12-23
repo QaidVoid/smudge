@@ -1,5 +1,8 @@
 package dev.smudge;
 
+import android.os.Bundle;
+import android.view.View;
+import android.view.accessibility.AccessibilityNodeInfo;
 import java.nio.ByteBuffer;
 
 /** The methods that Rust implements. The module {@code wire} of the crate describes them. */
@@ -89,4 +92,20 @@ final class Native {
     static native boolean systemFonts();
 
     static native int refreshRate(float rate);
+
+    static native boolean reads();
+
+    static native AccessibilityNodeInfo node(View host, int view, int id);
+
+    static native AccessibilityNodeInfo focused(View host, int view, int kind);
+
+    static native int act(int view, int id, int action, Bundle arguments);
+
+    static native int hover(int view, int action, float x, float y);
+
+    static native boolean reaches(int view, int number);
+
+    static native void tell(View host);
+
+    static native void unread();
 }

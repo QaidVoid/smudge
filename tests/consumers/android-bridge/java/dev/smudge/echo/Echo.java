@@ -9,11 +9,15 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.Supplier;
 
 /** Answers the app in every way there is, and notes what it is told. */
 public final class Echo implements SmudgeHandler {
     /** What happened, oldest first. */
     public static final List<String> SEEN = Collections.synchronizedList(new ArrayList<>());
+
+    /** Says what the accessibility tree answers while a handler of the app runs. */
+    public static Supplier<String> screen = () -> "nobody looks";
 
     /** When the class was used first. */
     public static final long FIRST_USE = SystemClock.uptimeMillis();
@@ -40,6 +44,11 @@ public final class Echo implements SmudgeHandler {
     public static void answerLate() {
         held.ok(new byte[0]);
         held = null;
+    }
+
+    /** The app calls this from a handler, without waiting for its own call to end. */
+    public static String askForTheScreen() {
+        return screen.get();
     }
 
     @Override

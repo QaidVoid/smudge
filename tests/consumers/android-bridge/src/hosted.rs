@@ -41,6 +41,13 @@ fn slot(content: impl IntoElement + 'static) -> Element<Panel> {
         .child(content)
 }
 
+/// Shows a colored view that says `name`, which is `row` and a number.
+pub fn named(name: &str) -> impl IntoElement + 'static {
+    hosted_view(&bridge("dev.smudge.echo.Views").view(name))
+        .width(px(40.0))
+        .height(px(40.0))
+}
+
 /// Shows four views or a list of them, and does what the events of their handler say.
 pub fn scene() -> impl IntoElement + 'static {
     let views = bridge("dev.smudge.echo.Views");

@@ -43,12 +43,6 @@ use smudge_core::window::{
 use smudge_core::window::{SurfaceError, SurfaceState, WindowChange};
 use web_time::Instant;
 
-#[cfg(all(
-    feature = "a11y",
-    feature = "embed",
-    not(any(target_arch = "wasm32", target_os = "android"))
-))]
-use crate::a11y_delivery::ReaderEvent;
 use crate::backend::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, Waker};
 #[cfg(all(
     feature = "window",
@@ -1110,27 +1104,34 @@ impl Driver {
         self.on(surface, Pane::let_go);
     }
 
-    /// Returns the accessibility update of `surface` its host is due.
-    #[cfg(all(
-        feature = "a11y",
-        feature = "embed",
-        not(any(target_arch = "wasm32", target_os = "android"))
-    ))]
-    pub(crate) fn take_a11y_update(&mut self, surface: SurfaceId) -> Option<accesskit::TreeUpdate> {
-        self.on(surface, |pane, app| pane.take_a11y_update(app))?
+    /// Returns the accessibility update that the owner of `surface` is due,
+    /// which is the whole tree when it wants it `anew`.
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    pub(crate) fn take_a11y_update(
+        &mut self,
+        surface: SurfaceId,
+        anew: bool,
+    ) -> Option<accesskit::TreeUpdate> {
+        self.on(surface, |pane, app| pane.take_a11y_update(app, anew))?
     }
 
-    /// Carries out `request` of the host's assistive tool on `surface`.
-    #[cfg(all(
-        feature = "a11y",
-        feature = "embed",
-        not(any(target_arch = "wasm32", target_os = "android"))
-    ))]
-    pub(crate) fn a11y_action(&mut self, surface: SurfaceId, request: accesskit::ActionRequest) {
-        self.on(surface, |pane, app| {
-            pane.handle_a11y_event(app, 0, ReaderEvent::ActionRequested(request));
-        });
+    /// Leaves out what does not show from the accessibility tree of `surface`.
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    pub(crate) fn leave_out_hidden(&mut self, surface: SurfaceId) {
+        self.on(surface, |pane, _| pane.a11y.leave_out_hidden());
+    }
+
+    /// Carries out `request` of an assistive tool on `surface`, and returns
+    /// whether the app did what it asks for.
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    pub(crate) fn a11y_action(
+        &mut self,
+        surface: SurfaceId,
+        request: accesskit::ActionRequest,
+    ) -> bool {
+        let done = self.on(surface, |pane, app| pane.run_a11y_action(app, request));
         self.settle(surface);
+        done.unwrap_or(false)
     }
 
     /// Tells the app where it stands, which its effects hear at once. It is

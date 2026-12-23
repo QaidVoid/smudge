@@ -1216,7 +1216,7 @@ impl Pane {
     /// incremental update sends the whole tree.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     pub(super) fn update_a11y(&mut self, app: &mut App, app_woke: bool, before_wait: bool) {
-        if self.presenter.is_none() || self.backend.is_embedded() {
+        if self.presenter.is_none() || self.backend.asks_for_a11y() {
             return;
         }
         match self.delivery.work(
@@ -1251,18 +1251,19 @@ impl Pane {
         }
     }
 
-    /// Returns the accessibility update a host program is due. The first call
-    /// starts to follow the tree and returns all of it.
-    #[cfg(all(
-        feature = "a11y",
-        feature = "embed",
-        not(any(target_arch = "wasm32", target_os = "android"))
-    ))]
-    pub(super) fn take_a11y_update(&mut self, app: &mut App) -> Option<accesskit::TreeUpdate> {
+    /// Returns the accessibility update that the owner of the surface is due.
+    /// The first call starts to follow the tree and returns all of it, and so
+    /// does one that wants it `anew`.
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    pub(super) fn take_a11y_update(
+        &mut self,
+        app: &mut App,
+        anew: bool,
+    ) -> Option<accesskit::TreeUpdate> {
         if self.presenter.is_none() || !self.rendered {
             return None;
         }
-        if !self.delivery.is_active() {
+        if anew || !self.delivery.is_active() {
             self.delivery = A11yDelivery::activate(app);
         }
         let woke = self.app_woke.get();
@@ -1272,6 +1273,23 @@ impl Pane {
         }
         self.delivery
             .update(&mut self.a11y, app, self.physical, self.scale, woke)
+    }
+
+    /// Carries out `request` for the owner of the surface, and returns whether
+    /// the app did what it asks for. Nobody has seen the tree it speaks of
+    /// before [`Pane::take_a11y_update`] returned one.
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    pub(super) fn run_a11y_action(
+        &mut self,
+        app: &mut App,
+        request: accesskit::ActionRequest,
+    ) -> bool {
+        if !self.delivery.is_active() {
+            return false;
+        }
+        let done = crate::a11y_actions::dispatch(app, &self.a11y, request);
+        self.redraw_if_needed(app);
+        done
     }
 
     /// Returns whether the script or the window's present limit is complete.

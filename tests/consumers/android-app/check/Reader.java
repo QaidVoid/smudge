@@ -1,0 +1,657 @@
+package dev.smudge.consumer.check;
+
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.app.UiAutomation;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.graphics.Rect;
+import android.os.Bundle;
+import android.os.ParcelFileDescriptor.AutoCloseInputStream;
+import android.os.SystemClock;
+import android.system.Os;
+import android.text.TextUtils;
+import android.util.Log;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityManager;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityNodeProvider;
+import android.view.accessibility.AccessibilityWindowInfo;
+import android.view.inputmethod.InputMethodManager;
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Scanner;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+
+/**
+ * Reads the scene of {@code src/reader.rs} as a screen reader does, through the connection that
+ * Android gives to tests, and acts in it. It needs no reader and changes no setting. The calls that
+ * newer versions of Android replaced are the ones that Android 10 has.
+ */
+@SuppressWarnings("deprecation")
+public final class Reader extends Instrumentation {
+    private static final String TAG = "smudge-check";
+    private static final int CLICK = AccessibilityNodeInfo.ACTION_CLICK;
+    private static final int READ = AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS;
+
+    private final List<AccessibilityEvent> events = Collections.synchronizedList(new ArrayList<>());
+
+    private UiAutomation system;
+    private Activity activity;
+    private volatile Activity newest;
+    private View view;
+    private String failure;
+
+    @Override
+    public void onCreate(Bundle arguments) {
+        super.onCreate(arguments);
+        start();
+    }
+
+    /** Notes the newest activity. */
+    @Override
+    public void callActivityOnCreate(Activity created, Bundle state) {
+        super.callActivityOnCreate(created, state);
+        newest = created;
+    }
+
+    @Override
+    public void onStart() {
+        super.onStart();
+        Bundle result = new Bundle();
+        try {
+            Os.setenv("SMUDGE_SCENE", "reader", true);
+            system = getUiAutomation();
+            AccessibilityServiceInfo info = system.getServiceInfo();
+            info.eventTypes = AccessibilityEvent.TYPES_ALL_MASK;
+            info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+            system.setServiceInfo(info);
+            system.setOnAccessibilityEventListener(
+                    event -> events.add(AccessibilityEvent.obtain(event)));
+            open();
+            names();
+            whole();
+            presses();
+            explores();
+            behind();
+            passwords();
+            keyboard();
+            scrolls();
+            handler();
+            beside();
+        } catch (Exception error) {
+            failure = "stopped by " + error;
+        }
+        result.putString("result", failure == null ? "PASSED" : "FAILED: " + failure);
+        finish(failure == null ? Activity.RESULT_OK : Activity.RESULT_CANCELED, result);
+    }
+
+    private void open() {
+        Intent launch =
+                getTargetContext()
+                        .getPackageManager()
+                        .getLaunchIntentForPackage(getTargetContext().getPackageName());
+        activity = startActivitySync(launch);
+        view = shown(activity);
+        await("the focus", activity::hasWindowFocus);
+    }
+
+    private static View shown(Activity activity) {
+        return ((ViewGroup) activity.findViewById(android.R.id.content)).getChildAt(0);
+    }
+
+    /** Without a focus in the app Android finds the whole view, with what is around and in it. */
+    private void whole() {
+        AccessibilityNodeInfo focus = system.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        holds(focus != null && focus.getParent() != null, "the whole view is in the window");
+        boolean hosts = search(focus, node -> says(node, "row 1")) != null;
+        holds(hosts, "the whole view has the hosted one");
+    }
+
+    /**
+     * A finger that explores goes from the app to a hosted view and back, and only one of them has
+     * it. A mouse hovers for the app, also while a reader is on.
+     */
+    private void explores() {
+        explore(true);
+        int enter = AccessibilityEvent.TYPE_VIEW_HOVER_ENTER;
+        int exit = AccessibilityEvent.TYPE_VIEW_HOVER_EXIT;
+        events.clear();
+        hover(MotionEvent.ACTION_HOVER_ENTER, "Settings", InputDevice.SOURCE_TOUCHSCREEN);
+        hears(enter, "Settings");
+        hover(MotionEvent.ACTION_HOVER_MOVE, "row 1", InputDevice.SOURCE_TOUCHSCREEN);
+        hears(exit, "Settings");
+        hears(enter, "row 1");
+        SystemClock.sleep(500);
+        holds(count(enter) == 2, "nothing else is entered");
+        hover(MotionEvent.ACTION_HOVER_MOVE, "Settings", InputDevice.SOURCE_TOUCHSCREEN);
+        hears(exit, "row 1");
+        await("Settings again", () -> count(enter) == 3);
+        hover(MotionEvent.ACTION_HOVER_EXIT, "Settings", InputDevice.SOURCE_TOUCHSCREEN);
+        await("the end", () -> count(exit) == 3);
+        events.clear();
+        hover(MotionEvent.ACTION_HOVER_ENTER, "Settings", InputDevice.SOURCE_MOUSE);
+        hover(MotionEvent.ACTION_HOVER_EXIT, "Settings", InputDevice.SOURCE_MOUSE);
+        SystemClock.sleep(500);
+        holds(count(enter) == 0, "a mouse explores nothing");
+        explore(false);
+    }
+
+    /** While a finger explores, Android keeps each tap and each swipe from the app. */
+    private void explore(boolean on) {
+        AccessibilityServiceInfo info = system.getServiceInfo();
+        int explores = AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE;
+        info.flags = on ? info.flags | explores : info.flags & ~explores;
+        system.setServiceInfo(info);
+        AccessibilityManager manager =
+                getTargetContext().getSystemService(AccessibilityManager.class);
+        await("the exploring finger", () -> manager.isTouchExplorationEnabled() == on);
+    }
+
+    private void hover(int action, String over, int source) {
+        Rect place = new Rect();
+        named(over).getBoundsInScreen(place);
+        int[] at = new int[2];
+        view.getLocationOnScreen(at);
+        long now = SystemClock.uptimeMillis();
+        float x = place.exactCenterX() - at[0];
+        float y = place.exactCenterY() - at[1];
+        MotionEvent event = MotionEvent.obtain(now, now, action, x, y, 0);
+        event.setSource(source);
+        main(() -> view.dispatchGenericMotionEvent(event));
+    }
+
+    private int count(int type) {
+        synchronized (events) {
+            return (int) events.stream().filter(event -> event.getEventType() == type).count();
+        }
+    }
+
+    private void hears(int type, String name) {
+        heard(
+                AccessibilityEvent.eventTypeToString(type) + " of " + name,
+                event -> event.getEventType() == type && says(event.getSource(), name));
+    }
+
+    private static boolean says(AccessibilityNodeInfo node, String name) {
+        return node != null && name.contentEquals(orEmpty(node.getContentDescription()));
+    }
+
+    /** A dialog hides the hosted view behind it, and not the one inside it. */
+    private void behind() {
+        named("row 1");
+        holds(named("Delete").performAction(CLICK), "the dialog opens");
+        named("row 2");
+        holds(sees("Keep it") && !sees("row 1"), "the dialog hides the view behind it");
+        holds(named("Keep it").performAction(CLICK), "the dialog closes");
+        named("row 1");
+        holds(!sees("row 2"), "the view of the dialog is gone");
+    }
+
+    private boolean sees(String name) {
+        Predicate<AccessibilityNodeInfo> says = node -> says(node, name);
+        return windows().stream().anyMatch(window -> search(window, says) != null);
+    }
+
+    /**
+     * Of two windows beside each other the one without the app is a plain view, and a tap there gives
+     * it the app and the reader. The first window then ends without taking the reader along.
+     */
+    private void beside() throws Exception {
+        ComponentName app = activity.getComponentName();
+        Activity[] two = Screen.openTwo(app, this::shell, () -> newest);
+        tap(shown(two[1]));
+        await("the window that opened last", () -> reads(two[1]) && !reads(two[0]));
+        tap(shown(two[0]));
+        await("the other window", () -> reads(two[0]) && !reads(two[1]));
+        activity = two[0];
+        view = shown(activity);
+        holds(text("Account") != null, "the reader reads it");
+        main(two[1]::finish);
+        await("the end of the first window", two[1]::isDestroyed);
+        events.clear();
+        holds(named("Settings").performAction(CLICK), "the press is taken there");
+        heard(
+                "the change there",
+                event -> event.getEventType() == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
+    }
+
+    /** Whether the view of {@code activity} has more to say than that it is there. */
+    private boolean reads(Activity activity) {
+        AtomicBoolean reads = new AtomicBoolean();
+        main(() -> reads.set(shown(activity).getAccessibilityNodeProvider() != null));
+        return reads.get();
+    }
+
+    /** Taps where the app has nothing, so that no keyboard moves the windows. */
+    private void tap(View tapped) {
+        int[] at = new int[2];
+        tapped.getLocationOnScreen(at);
+        float x = at[0] + tapped.getWidth() * 0.9f;
+        float y = at[1] + tapped.getHeight() * 0.2f;
+        shell("input tap " + x + " " + y);
+        SystemClock.sleep(1500);
+    }
+
+    private String shell(String command) {
+        try (InputStream said = new AutoCloseInputStream(system.executeShellCommand(command))) {
+            Scanner all = new Scanner(said, "UTF-8").useDelimiter("\\A");
+            return all.hasNext() ? all.next().trim() : "";
+        } catch (IOException error) {
+            throw new IllegalStateException(command, error);
+        }
+    }
+
+    /** Everything has its name and its kind, and lies where it is drawn. */
+    private void names() {
+        holds(text("Account") != null, "a heading");
+        AccessibilityNodeInfo settings = named("Settings");
+        kind(settings, "android.widget.Button");
+        Rect place = new Rect();
+        settings.getBoundsInScreen(place);
+        float side = 40 * activity.getResources().getDisplayMetrics().density;
+        holds(Math.abs(place.width() - side) <= 2, "the button is " + place + " wide");
+        kind(field("Name"), "android.widget.EditText");
+        kind(field("Password"), "android.widget.EditText");
+        holds(field("Password").isPassword(), "the password is one");
+        AccessibilityNodeInfo check = named("Show the password");
+        kind(check, "android.widget.CheckBox");
+        holds(check.isCheckable() && !check.isChecked(), "the box is not checked");
+        holds(!named("Rows").getPackageName().toString().isEmpty(), "the list has a package");
+    }
+
+    /** A press runs the handler, and the reader hears of what it changed. */
+    private void presses() {
+        holds(text("Pressed 0") != null, "no press");
+        events.clear();
+        holds(named("Settings").performAction(CLICK), "the press is taken");
+        holds(text("Pressed 1") != null, "one press");
+        heard("the press", event -> event.getEventType() == AccessibilityEvent.TYPE_VIEW_CLICKED);
+        heard(
+                "the change",
+                event -> event.getEventType() == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
+        AccessibilityNodeInfo settings = named("Settings");
+        holds(settings.performAction(READ), "the reader goes there");
+        await("the focus of the reader", () -> named("Settings").isAccessibilityFocused());
+        AccessibilityNodeInfo read = system.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
+        holds(read != null && read.equals(named("Settings")), "Android finds the reader's focus");
+    }
+
+    /** What is typed into a hidden field shows up nowhere, not even as its length. */
+    private void passwords() {
+        String secret = "quixotry";
+        holds(field("Password").performAction(CLICK), "the field takes the focus");
+        await("the field", () -> field("Password").isFocused());
+        SystemClock.sleep(1000);
+        events.clear();
+        sendStringSync(secret);
+        SystemClock.sleep(1000);
+        holds(TextUtils.isEmpty(field("Password").getText()), "the field gives no text");
+        holds(!spilled(secret), "no event has the text or its length");
+        carets(secret);
+        holds(named("Show the password").performAction(CLICK), "the box is pressed");
+        await("the text", () -> secret.contentEquals(orEmpty(field("Password").getText())));
+        holds(!field("Password").isPassword(), "a password that shows is a text");
+        SystemClock.sleep(1000);
+        events.clear();
+        holds(named("Show the password").performAction(CLICK), "the box is pressed again");
+        await("no text", () -> TextUtils.isEmpty(field("Password").getText()));
+        SystemClock.sleep(1000);
+        holds(!spilled(secret), "hiding the text tells nobody what it was");
+        heard(
+                "the hidden field",
+                event -> event.getEventType() == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
+    }
+
+    /** Moves the caret of the hidden field in each way that there is. */
+    private void carets(String secret) {
+        events.clear();
+        sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT);
+        sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT);
+        Bundle letter = new Bundle();
+        letter.putInt(
+                AccessibilityNodeInfo.ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT,
+                AccessibilityNodeInfo.MOVEMENT_GRANULARITY_CHARACTER);
+        field("Password")
+                .performAction(
+                        AccessibilityNodeInfo.ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY, letter);
+        field("Password")
+                .performAction(AccessibilityNodeInfo.ACTION_NEXT_AT_MOVEMENT_GRANULARITY, letter);
+        Bundle all = new Bundle();
+        all.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0);
+        all.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, secret.length());
+        field("Password").performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, all);
+        SystemClock.sleep(1000);
+        holds(!spilled(secret), "the caret does not say where it is");
+        AccessibilityNodeInfo field = field("Password");
+        holds(
+                field.getTextSelectionStart() <= 0 && field.getTextSelectionEnd() <= 0,
+                "the field has no selection");
+    }
+
+    /** Whether an event has the text, a bullet for a letter, or a number that tells the length. */
+    private boolean spilled(String secret) {
+        synchronized (events) {
+            for (AccessibilityEvent event : events) {
+                int type = event.getEventType();
+                boolean moves =
+                        type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
+                                || type
+                                        == AccessibilityEvent
+                                                .TYPE_VIEW_TEXT_TRAVERSED_AT_MOVEMENT_GRANULARITY;
+                boolean counts =
+                        moves
+                                && (event.getItemCount() > 0
+                                        || event.getFromIndex() > 0
+                                        || event.getToIndex() > 0);
+                String all = event.toString();
+                if (type == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
+                        || counts
+                        || all.contains(secret)
+                        || all.contains("\u2022")) {
+                    Log.i(TAG, "this event spills: " + event);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Only a double tap on a field shows the keyboard, and the reader's own focus does not. */
+    private void keyboard() {
+        hideKeyboard();
+        await("no keyboard", () -> !keyboardShows());
+        field("Name").performAction(READ);
+        field("Name").performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        await("the field", () -> field("Name").isFocused());
+        SystemClock.sleep(1500);
+        holds(!keyboardShows(), "the focus shows no keyboard");
+        field("Name").performAction(CLICK);
+        await("the keyboard", this::keyboardShows);
+        hideKeyboard();
+        await("no keyboard again", () -> !keyboardShows());
+    }
+
+    private void hideKeyboard() {
+        InputMethodManager keyboard =
+                getTargetContext().getSystemService(InputMethodManager.class);
+        main(() -> keyboard.hideSoftInputFromWindow(view.getWindowToken(), 0));
+    }
+
+    private boolean keyboardShows() {
+        AtomicBoolean shows = new AtomicBoolean();
+        main(
+                () -> {
+                    WindowInsets insets = view.getRootWindowInsets();
+                    shows.set(insets.getSystemWindowInsetBottom() > insets.getStableInsetBottom());
+                });
+        return shows.get();
+    }
+
+    /** A list goes by the page to its last row, and says when it is there. */
+    private void scrolls() {
+        int down = AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
+        holds(named("Rows").isScrollable(), "the list scrolls");
+        await(
+                "the rows below the keyboard",
+                () -> {
+                    forget();
+                    List<AccessibilityNodeInfo> rows = rows();
+                    return rows.size() > 5
+                            && rows.stream().allMatch(AccessibilityNodeInfo::isVisibleToUser);
+                });
+        inside();
+        SystemClock.sleep(500);
+        events.clear();
+        int pages = 0;
+        while (named("Rows").performAction(down)) {
+            pages++;
+            SystemClock.sleep(200);
+            if (pages > 100) {
+                break;
+            }
+        }
+        holds(pages > 2 && pages <= 100, "the list ends after " + pages + " pages");
+        holds(text("Row 99") != null, "the last row is there");
+        heard("the scroll", event -> event.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED);
+        holds(count(AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) == 0, "a row that comes is no change");
+        inside();
+        holds(
+                named("Rows").performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD),
+                "the list goes back");
+        fling();
+        header();
+    }
+
+    /**
+     * Drops the answers that Android keeps. One from the moment in which the keyboard goes can still
+     * say that the keyboard covers a row, and Android does not ask again.
+     */
+    private void forget() {
+        system.setServiceInfo(system.getServiceInfo());
+    }
+
+    /** Every row that is there lies inside the list, and the list has no other. */
+    private void inside() {
+        Rect list = new Rect();
+        named("Rows").getBoundsInScreen(list);
+        List<AccessibilityNodeInfo> rows = rows();
+        holds(!rows.isEmpty(), "the list has rows");
+        for (AccessibilityNodeInfo row : rows) {
+            Rect place = new Rect();
+            row.getBoundsInScreen(place);
+            if (!row.isVisibleToUser() || place.isEmpty() || !list.contains(place)) {
+                holds(false, row.getText() + " at " + place + " lies in " + list);
+            }
+        }
+        holds(true, rows.size() + " rows lie in " + list);
+    }
+
+    private List<AccessibilityNodeInfo> rows() {
+        List<AccessibilityNodeInfo> rows = new ArrayList<>();
+        rows(named("Rows"), rows);
+        return rows;
+    }
+
+    private static void rows(AccessibilityNodeInfo node, List<AccessibilityNodeInfo> found) {
+        if (orEmpty(node.getText()).toString().startsWith("Row ")) {
+            found.add(node);
+        }
+        for (int at = 0; at < node.getChildCount(); at++) {
+            AccessibilityNodeInfo child = node.getChild(at);
+            if (child != null) {
+                rows(child, found);
+            }
+        }
+    }
+
+    /** Notes what is left of the reader's focus once a fling took its row away. */
+    private void fling() {
+        SystemClock.sleep(1000);
+        AccessibilityNodeInfo read = rows().get(1);
+        String name = read.getText().toString();
+        holds(read.performAction(READ), "the reader goes to " + name);
+        await("its focus", () -> says(readers()).startsWith(name));
+        Rect list = new Rect();
+        named("Rows").getBoundsInScreen(list);
+        String way = list.centerX() + " " + (list.top + 8) + " " + list.centerX() + " ";
+        shell("input touchscreen swipe " + way + (list.bottom - 8) + " 60");
+        SystemClock.sleep(3000);
+        String first = rows().get(0).getText().toString();
+        holds(
+                rows().stream().noneMatch(row -> name.contentEquals(row.getText())),
+                "it flew to " + first);
+        AccessibilityNodeInfo focus = readers();
+        boolean here = focus != null && focus.isVisibleToUser();
+        holds(focus == null || here, "after the fling the reader has " + says(focus));
+        inside();
+    }
+
+    /** What the reader is on. */
+    private AccessibilityNodeInfo readers() {
+        return system.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
+    }
+
+    private static String says(AccessibilityNodeInfo node) {
+        return node == null ? "nothing" : node.getText() + " / " + node.getContentDescription();
+    }
+
+    /** What lies above a list that has scrolled is found there, and not a row behind it. */
+    private void header() {
+        int enter = AccessibilityEvent.TYPE_VIEW_HOVER_ENTER;
+        explore(true);
+        events.clear();
+        hover(MotionEvent.ACTION_HOVER_ENTER, "Ask Java", InputDevice.SOURCE_TOUCHSCREEN);
+        hears(enter, "Ask Java");
+        hover(MotionEvent.ACTION_HOVER_EXIT, "Ask Java", InputDevice.SOURCE_TOUCHSCREEN);
+        holds(count(enter) == 1, "only the button is under the finger");
+        explore(false);
+    }
+
+    /** A question in the middle of a handler gets no answer, and the app goes on. */
+    private void handler() throws Exception {
+        Class<?> echo =
+                getTargetContext().getClassLoader().loadClass("dev.smudge.echo.Echo");
+        Field screen = echo.getField("screen");
+        Supplier<String> ask =
+                () -> {
+                    AccessibilityNodeProvider tree = view.getAccessibilityNodeProvider();
+                    return tree.createAccessibilityNodeInfo(View.NO_ID)
+                            + " "
+                            + tree.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                            + " "
+                            + tree.performAction(View.NO_ID, CLICK, null);
+                };
+        screen.set(null, ask);
+        holds(named("Ask Java").performAction(CLICK), "the handler runs");
+        holds(text("null null false") != null, "no answer inside the handler");
+        holds(named("Settings").performAction(CLICK), "the app goes on");
+        holds(text("Pressed 2") != null, "the second press");
+    }
+
+    private static CharSequence orEmpty(CharSequence text) {
+        return text == null ? "" : text;
+    }
+
+    private void kind(AccessibilityNodeInfo node, String name) {
+        holds(name.contentEquals(node.getClassName()), node.getClassName() + " is " + name);
+    }
+
+    /** The node with this description, which has to be there soon. */
+    private AccessibilityNodeInfo named(String name) {
+        return find("the node " + name, node -> name.contentEquals(orEmpty(node.getContentDescription())));
+    }
+
+    /** The field with this name, which a label beside it can have too. */
+    private AccessibilityNodeInfo field(String name) {
+        return find(
+                "the field " + name,
+                node -> node.isEditable() && name.contentEquals(orEmpty(node.getContentDescription())));
+    }
+
+    /** The node with this text or description, or null when none comes. */
+    private AccessibilityNodeInfo text(String text) {
+        try {
+            return find(
+                    "the text " + text,
+                    node ->
+                            text.contentEquals(orEmpty(node.getText()))
+                                    || text.contentEquals(orEmpty(node.getContentDescription())));
+        } catch (IllegalStateException error) {
+            return null;
+        }
+    }
+
+    private AccessibilityNodeInfo find(String what, Predicate<AccessibilityNodeInfo> fits) {
+        long end = SystemClock.uptimeMillis() + 5000;
+        while (SystemClock.uptimeMillis() < end) {
+            for (AccessibilityNodeInfo window : windows()) {
+                AccessibilityNodeInfo found = search(window, fits);
+                if (found != null) {
+                    return found;
+                }
+            }
+            SystemClock.sleep(50);
+        }
+        windows().forEach(window -> list(window, ""));
+        throw new IllegalStateException("no sign of " + what);
+    }
+
+    /** The windows of the app, also of an activity beside the one that Android calls active. */
+    private List<AccessibilityNodeInfo> windows() {
+        List<AccessibilityNodeInfo> own = new ArrayList<>();
+        for (AccessibilityWindowInfo window : system.getWindows()) {
+            AccessibilityNodeInfo root = window.getRoot();
+            if (root != null
+                    && getTargetContext().getPackageName().contentEquals(root.getPackageName())) {
+                own.add(root);
+            }
+        }
+        return own;
+    }
+
+    private static void list(AccessibilityNodeInfo node, String indent) {
+        if (node == null) {
+            Log.i(TAG, indent + "nothing");
+            return;
+        }
+        String name = node.getText() + " / " + node.getContentDescription();
+        Log.i(TAG, indent + node.getClassName() + " " + name);
+        for (int at = 0; at < node.getChildCount(); at++) {
+            list(node.getChild(at), indent + "  ");
+        }
+    }
+
+    private static AccessibilityNodeInfo search(
+            AccessibilityNodeInfo node, Predicate<AccessibilityNodeInfo> fits) {
+        if (node == null || fits.test(node)) {
+            return node;
+        }
+        for (int at = 0; at < node.getChildCount(); at++) {
+            AccessibilityNodeInfo found = search(node.getChild(at), fits);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    private void heard(String what, Predicate<AccessibilityEvent> fits) {
+        await(
+                "the event of " + what,
+                () -> {
+                    synchronized (events) {
+                        return events.stream().anyMatch(fits);
+                    }
+                });
+    }
+
+    private void main(Runnable work) {
+        runOnMainSync(work);
+    }
+
+    private static void await(String what, BooleanSupplier reached) {
+        Screen.await(what, reached);
+    }
+
+    private void holds(boolean holds, String what) {
+        Log.i(TAG, (holds ? "    ok " : "FAILED ") + what);
+        if (!holds && failure == null) {
+            failure = what;
+        }
+    }
+}

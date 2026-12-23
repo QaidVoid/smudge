@@ -39,6 +39,8 @@ pub(crate) mod appearance;
 mod bars;
 pub(crate) mod keyboard;
 mod menu;
+#[cfg(feature = "a11y")]
+mod reader;
 pub(crate) mod saved;
 mod services;
 
@@ -65,6 +67,8 @@ pub(crate) struct Host {
     /// What the pointers over the view hold.
     pointers: Pointers,
     keyboard: Keyboard,
+    #[cfg(feature = "a11y")]
+    reader: reader::Reader,
     /// Whether the app knows itself as paused.
     paused: bool,
     /// What the app knows of the bars and the keyboard, in logical pixels.
@@ -144,6 +148,8 @@ impl Host {
             surface: None,
             pointers: Pointers::default(),
             keyboard: Keyboard::default(),
+            #[cfg(feature = "a11y")]
+            reader: reader::Reader::default(),
             paused: false,
             insets: NO_INSETS,
             pulled: false,
@@ -180,6 +186,8 @@ impl Host {
             host.turn();
             host.canvas.encoder.borrow_mut().forget();
             host.keyboard.leave_view(host.app.as_mut());
+            #[cfg(feature = "a11y")]
+            host.unread();
             host.view = Some(View {
                 number: view,
                 size: size(width, height),
@@ -216,6 +224,8 @@ impl Host {
         self.call(|host| {
             if host.shows(view) {
                 host.view = None;
+                #[cfg(feature = "a11y")]
+                host.unread();
                 host.follow();
             }
             if finishing
@@ -308,6 +318,7 @@ impl Host {
             {
                 app.event(ExternalEvent::Redraw { refreshed });
                 host.keyboard.drawn(app.app());
+                host.tell_reader();
             }
             host.turn();
         })
@@ -601,6 +612,15 @@ impl Host {
         }
     }
 
+    /// Tells a screen reader what the app changed. The places of the widgets are
+    /// right after a frame, and as long as none is due.
+    fn tell_reader(&mut self) {
+        #[cfg(feature = "a11y")]
+        if let Some(app) = &mut self.app {
+            self.reader.follow(app);
+        }
+    }
+
     /// Asks for the frame that shows what the keyboard changed.
     fn follow_changes(&mut self) {
         if let Some(app) = &mut self.app
@@ -761,6 +781,9 @@ impl Host {
     /// the number of the streams' memory. A frame that is asked for runs what
     /// is due already, so a time that has passed is [`LATE`] with it.
     fn answer(&mut self) -> i32 {
+        if !self.canvas.redraw.get() {
+            self.tell_reader();
+        }
         let scale = self.view.as_ref().map_or(1.0, |view| view.scale);
         let app = self.app.as_mut().map(DriverHandle::app);
         let keyboard = app.map_or_else(Report::default, |app| self.keyboard.report(app, scale));
@@ -802,6 +825,10 @@ impl Host {
             && app.app().take_panning()
         {
             requests |= wire::PANS;
+        }
+        #[cfg(feature = "a11y")]
+        if self.reader.has_events() {
+            requests |= wire::TELL;
         }
         if self.surface.is_some() && self.canvas.services.awake.get() {
             requests |= wire::SCREEN_ON;
@@ -882,6 +909,16 @@ impl Host {
             ));
         }
     }
+}
+
+/// Runs `call` with the host of a thread, or returns `None` while another call
+/// has it.
+#[cfg(feature = "a11y")]
+pub(crate) fn lend<R>(
+    host: &RefCell<Option<Host>>,
+    call: impl FnOnce(&mut Host) -> R,
+) -> Option<R> {
+    host.try_borrow_mut().ok()?.as_mut().map(call)
 }
 
 /// Returns the line about a panic for the log. A message can quote what

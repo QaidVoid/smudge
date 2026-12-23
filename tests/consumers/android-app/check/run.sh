@@ -3,9 +3,9 @@
 # they found.
 # Usage: run.sh SERIAL [--pixels | --scroll SECONDS | --cards SECONDS |
 # --idle SECONDS | --motion SECONDS | --chart SECONDS | --around | --hands |
-# --looks | --services | --menu | --typing COUNT | --edits | --quiet | --bridge |
-# --permissions | --files | --hosted | --step | --surfaces | --tenth SECONDS]
-# [--release].
+# --looks | --services | --reader | --menu | --typing COUNT | --edits | --quiet |
+# --bridge | --permissions | --files | --hosted | --step | --surfaces |
+# --tenth SECONDS] [--release].
 # The tools come from ANDROID_HOME and JAVA_HOME, as for `cargo smudge android
 # build`. With --pixels it compares pages of cells with the CPU renderer. An
 # emulator has to keep its own density for that, because the one of Android 10
@@ -25,7 +25,8 @@
 # sets them to Android's own values at the end, which runs only on an emulator.
 # With --services it checks the
 # clipboard, links and a screen that stays on, which runs only on an emulator,
-# and one without a mail app. With --menu it opens the menu over the fields of
+# and one without a mail app. With --reader it reads the app as a screen reader
+# does and acts in it, which takes a debug build. With --menu it opens the menu over the fields of
 # the app and over an EditText with a finger, and compares when it opens, what
 # it holds and what each item does. It also selects text outside of a field, and
 # runs only on an emulator too. With --typing it sends as many random sequences
@@ -92,6 +93,10 @@ case "${1:-}" in
         ;;
     --services)
         check=.Services
+        shift
+        ;;
+    --reader)
+        check=.Reader
         shift
         ;;
     --menu)

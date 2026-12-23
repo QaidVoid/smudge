@@ -185,6 +185,7 @@ public final class Views implements SmudgeHandler {
                 int row = Integer.parseInt(name.replace("row ", ""));
                 View colored = new View(activity);
                 colored.setBackgroundColor(row % 2 == 0 ? EVEN : ODD);
+                colored.setContentDescription(name);
                 return colored;
         }
     }

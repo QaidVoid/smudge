@@ -3870,6 +3870,22 @@ impl WidgetTree {
         )
     }
 
+    /// Returns whether a widget that `is` picks out shows in a subtree of
+    /// [`WidgetTree::a11y_tops`].
+    pub(crate) fn reaches_widget(&self, is: &dyn Fn(&dyn Widget) -> bool) -> bool {
+        let mut stack: Vec<_> = self.a11y_tops().collect();
+        while let Some(id) = stack.pop() {
+            let Some(node) = self.nodes.get(id).filter(|node| !node.withdrawn()) else {
+                continue;
+            };
+            if is(&*node.widget) {
+                return true;
+            }
+            stack.extend(&node.children);
+        }
+        false
+    }
+
     /// Returns whether a screen reader and the keyboard reach `id`: whether
     /// the top node it hangs from is one of [`WidgetTree::a11y_tops`], so no
     /// dialog drawn above it hides it.

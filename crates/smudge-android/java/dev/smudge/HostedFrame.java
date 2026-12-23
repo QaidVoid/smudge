@@ -13,7 +13,7 @@ import android.widget.FrameLayout;
  * shift that its handler gave it. An exception from the view ends here, and the view then leaves.
  */
 final class HostedFrame extends FrameLayout {
-    private final Hosted hosted;
+    final Hosted hosted;
 
     /** Whether the view threw, so nothing calls it any more. */
     private boolean broken;

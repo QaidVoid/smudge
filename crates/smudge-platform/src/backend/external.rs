@@ -378,6 +378,43 @@ impl DriverHandle {
         }
     }
 
+    /// Returns what changed in the accessibility tree since the last call, or
+    /// `None` when nothing did. The first call returns the whole tree, and so
+    /// does one that wants it `anew`, for a reader that has seen nothing.
+    ///
+    /// The tree follows the frames, and there is none before the first one. The
+    /// backend asks after each of its calls while a reader is on. Once it stops
+    /// asking, the app does no work for a reader anymore.
+    #[cfg(feature = "a11y")]
+    pub fn accessibility(&mut self, anew: bool) -> Option<accesskit::TreeUpdate> {
+        let root = self.driver.root();
+        self.driver.take_a11y_update(root, anew)
+    }
+
+    /// Leaves out of the tree what the views around it cut off, and cuts the
+    /// bounds of what shows in part.
+    ///
+    /// This is for a system whose readers take everything in the tree for
+    /// something on the screen, and scroll to get to the rest. Call it before
+    /// [`DriverHandle::accessibility`], or ask for the tree anew after it.
+    #[cfg(feature = "a11y")]
+    pub fn leave_out_hidden(&mut self) {
+        let root = self.driver.root();
+        self.driver.leave_out_hidden(root);
+    }
+
+    /// Carries out what a reader asks for, and returns whether the app did it.
+    /// A view that is at its end already does not scroll, for example.
+    ///
+    /// It does nothing before [`DriverHandle::accessibility`] returned a tree.
+    #[cfg(feature = "a11y")]
+    pub fn accessibility_action(&mut self, request: accesskit::ActionRequest) -> bool {
+        let root = self.driver.root();
+        let done = self.driver.a11y_action(root, request);
+        self.refuse_windows();
+        done
+    }
+
     /// Returns whether something in the app takes the system's back action: an
     /// open popup or dialog, or a handler. The answer can change with every call
     /// of the handle.

@@ -1829,6 +1829,19 @@ impl App {
         widget.downcast_ref().map(read)
     }
 
+    /// Returns whether a screen reader reaches a `W` that `is` picks out.
+    ///
+    /// It reaches none that is hidden, fading out or behind a modal dialog,
+    /// and one that a scroll view cuts off it does. A windowing layer that
+    /// shows views of the system in the place of widgets keeps those from the
+    /// reader that this rules out.
+    pub fn reaches_widget<W: crate::widget::Widget>(&self, is: impl Fn(&W) -> bool) -> bool {
+        self.surface.tree.reaches_widget(&|widget| {
+            let widget: &dyn Any = widget;
+            widget.downcast_ref().is_some_and(&is)
+        })
+    }
+
     /// Returns whether a finger scrolls something, or did so and was lifted
     /// since the last call. A quick finger can do both between two calls.
     ///

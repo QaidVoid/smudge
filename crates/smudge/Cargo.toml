@@ -28,7 +28,7 @@ window = ["dep:smudge-platform", "smudge-platform/window", "dep:smudge-android"]
 # The accessibility projection that screen readers read. Implies `window`,
 # which feeds it. It has no effect on the web, which has no accessibility
 # backend.
-a11y = ["window", "smudge-platform/a11y"]
+a11y = ["window", "smudge-platform/a11y", "smudge-android/a11y"]
 # Running an app inside a host program that draws its surfaces, through the
 # `embed` module. It has no effect on the web and on Android.
 embed = ["dep:smudge-platform", "smudge-platform/embed"]

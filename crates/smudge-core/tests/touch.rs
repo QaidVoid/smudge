@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use smudge_core::animation::Spring;
 use smudge_core::app::App;
-use smudge_core::element::{Element, IntoElement, Placement, TOOLTIP_DELAY, for_each, show};
+use smudge_core::element::{Element, IntoElement, Layer, Placement, TOOLTIP_DELAY, for_each, show};
 use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::input::{
     Drag, GestureEvent, GesturePhase, Handled, InputEvent, Pointer, PointerButton, PointerId,
@@ -1633,6 +1633,36 @@ fn a_widget_is_under_a_press_only_where_the_press_would_reach_it() {
     );
     open.set(false);
     assert_eq!(under(&mut harness, 50.0, 50.0), Some(7));
+}
+
+#[test]
+fn a_dialog_keeps_a_reader_from_the_widgets_behind_it_only() {
+    let [open, hidden] = [(); 2].map(|()| RwSignal::new(false));
+    let (opens, hides) = (open.clone(), hidden.clone());
+    let view = panel()
+        .width(px(100.0))
+        .height(px(10.0))
+        .overflow(Overflow::Scroll)
+        .child(panel().height(px(50.0)).shrink(0.0))
+        .child(Element::new(Slot(7)).height(px(50.0)).shrink(0.0))
+        .hidden(move || hides.get());
+    let host = panel()
+        .child(view)
+        .overlay_in(Layer::Dialog, opens, Placement::Cover, || {
+            panel().child(Element::new(Slot(8)))
+        });
+    let mut harness = harness(host);
+    let mut reached = || {
+        harness.frame();
+        [7, 8].map(|number| harness.app().reaches_widget(|slot: &Slot| slot.0 == number))
+    };
+    assert_eq!(reached(), [true, false], "it is only cut off");
+    open.set(true);
+    assert_eq!(reached(), [false, true]);
+    open.set(false);
+    assert_eq!(reached(), [true, false]);
+    hidden.set(true);
+    assert_eq!(reached(), [false, false]);
 }
 
 #[test]

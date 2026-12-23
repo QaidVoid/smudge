@@ -179,6 +179,11 @@ final class Hosted {
         picture++;
     }
 
+    /** Whether a screen reader may go to the view, and not only to a dialog of the app above it. */
+    boolean isReached(SmudgeView parent) {
+        return Native.reaches(parent.number, number);
+    }
+
     private boolean isIn(SmudgeView parent) {
         return frame != null && frame.getParent() == parent;
     }

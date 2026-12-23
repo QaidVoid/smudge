@@ -10,6 +10,8 @@ use std::rc::Rc;
 use std::thread;
 use std::time::Duration;
 
+use jni::objects::JString;
+use jni::{JavaVM, jni_sig, jni_str};
 use smudge::android::bridge::{Bridge, Reply, bridge};
 use smudge::core::channel::channel;
 use smudge::core::reactive::{Owner, RenderEffect};
@@ -93,6 +95,27 @@ fn report(echo: &Bridge, reply: &Reply) {
 
 fn say(echo: &Bridge, text: &str) {
     echo.call("report", text.as_bytes(), |_| {});
+}
+
+/// Calls Java at once, in the middle of a handler, and returns what the class
+/// says about the accessibility tree of the app.
+pub fn ask_for_the_screen() -> String {
+    let asked = JavaVM::singleton().and_then(|vm| {
+        vm.attach_current_thread(|env| -> jni::errors::Result<String> {
+            let class = env.find_class(jni_str!("dev/smudge/echo/Echo"))?;
+            let said = env
+                .call_static_method(
+                    &class,
+                    jni_str!("askForTheScreen"),
+                    jni_sig!("()Ljava/lang/String;"),
+                    &[],
+                )?
+                .l()?;
+            let said = env.cast_local::<JString>(said)?;
+            said.try_to_string(env)
+        })
+    });
+    asked.unwrap_or_else(|error| error.to_string())
 }
 
 fn permission(name: &str) -> Permission {

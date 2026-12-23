@@ -11,7 +11,8 @@
 //! times a second. The scenes `services` and `bridge` show nothing and answer
 //! `check/Services.java`, and `check/Bridge.java` with `check/Permissions.java`.
 //! `check/Step.java` flings the lists of `step`, `tenth` and `surfaces`, whose
-//! rows hold views of Android. With `restores` a page comes back after Android
+//! rows hold views of Android. With `reader` there is something of each kind
+//! that a screen reader reads. With `restores` a page comes back after Android
 //! ended the process. With `form` the form is there for typing, and with
 //! `typing` it has a field for each kind of text. With `reading` a list has
 //! text to select. The variable names the scene for a person too, who opens the
@@ -26,6 +27,7 @@ mod files;
 mod form;
 mod motion;
 mod notes;
+mod reader;
 mod reading;
 mod restores;
 mod services;
@@ -75,6 +77,7 @@ pub fn main() -> Result<(), PlatformError> {
         Some("dialog") => around::run_dialog(options),
         Some("bands") => run(options, bands),
         Some("services") => services::run(options),
+        Some("reader") => reader::run_scene(options),
         Some("form") => form::run_form(options),
         Some("typing") => typing::run_fields(options),
         #[cfg(target_os = "android")]

@@ -6,6 +6,7 @@ version = "0.1.0"
 publish = false
 
 [dependencies]
+jni = { version = "0.22", default-features = false }
 smudge = { version = "0.6.0", path = "../../../crates/smudge", default-features = false, features = ["window", "system-fonts"] }
 
 [package.metadata.smudge.android]

@@ -19,7 +19,7 @@ pub(crate) enum A11yWork {
 /// What the reader's side of the accessibility bridge asks of the window.
 #[cfg_attr(
     target_os = "android",
-    expect(dead_code, reason = "no adapter runs there yet")
+    expect(dead_code, reason = "the backend asks for the tree there")
 )]
 pub(crate) enum ReaderEvent {
     /// A reader arrived and needs the whole tree.
@@ -61,10 +61,6 @@ impl A11yDelivery {
     }
 
     /// Returns whether a reader is being served.
-    #[cfg(all(
-        feature = "embed",
-        not(any(target_arch = "wasm32", target_os = "android"))
-    ))]
     pub(crate) fn is_active(&self) -> bool {
         self.active
     }

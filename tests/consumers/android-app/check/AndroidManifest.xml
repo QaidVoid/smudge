@@ -49,6 +49,9 @@
         android:name="dev.smudge.consumer.check.Menus"
         android:targetPackage="dev.smudge.consumer" />
     <instrumentation
+        android:name="dev.smudge.consumer.check.Reader"
+        android:targetPackage="dev.smudge.consumer" />
+    <instrumentation
         android:name="dev.smudge.consumer.check.Services"
         android:targetPackage="dev.smudge.consumer" />
     <instrumentation

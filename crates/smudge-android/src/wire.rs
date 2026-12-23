@@ -1,10 +1,12 @@
 //! What crosses the boundary between Java and Rust.
 //!
 //! Only Java calls Rust, through the class `dev.smudge.Native`, and always on
-//! Android's UI thread except for `publish`. A call returns after its work is done and never calls
-//! back. What the app wants from Android waits in the header of the integer
-//! stream, and `SmudgeView.java` carries it out after the call returned, so
-//! no call can meet a driver that still runs another one.
+//! Android's UI thread except for `publish`. A call returns after its work is
+//! done and never calls back, apart from those of a screen reader, which make
+//! objects of Android and raise its events. What the app wants from Android
+//! waits in the header of the integer stream, and `SmudgeView.java` carries it
+//! out after the call returned, so no call can meet a driver that still runs
+//! another one.
 //!
 //! # The methods
 //!
@@ -51,17 +53,30 @@
 //! | `bitmap` | number | Returns the pixels of a bitmap that the last picture brings or changes as a direct buffer |
 //! | `systemFonts` | nothing | Returns whether text can use the fonts of the system. Java asks before the first `create`, so that it can name an emoji font first |
 //! | `refreshRate` | rate | How many times a second the display refreshes now. Java tells it before a frame while the app asks for [`LIMITED`] |
+//! | `reads` | nothing | Returns whether the app has the methods below |
+//! | `node` | the view, view, id | Returns what Android calls the node with this number of the app's accessibility tree, or null without one. The number -1 stands for the whole view |
+//! | `focused` | the view, view, kind | Returns the node that has the focus of the keyboard (1) or of the reader (2), or null |
+//! | `act` | view, id, action, arguments | The reader does something to a node. The numbers of the actions are Android's |
+//! | `hover` | view, action, x, y | A finger explores the view, in physical pixels. The action is Android's for a mouse that hovers |
+//! | `reaches` | view, number | Returns whether the reader may go to the hosted view with this number, which it must not while a dialog lies above it |
+//! | `tell` | the view | Raises the events that wait after a call that asked for [`TELL`]. Android can ask for a node meanwhile |
+//! | `unread` | nothing | No reader is on anymore |
 //!
 //! The view that shows the app has the highest number. A call with any other
 //! number changes nothing, because Android can destroy an activity after it
 //! created the next one. An older view that shows again comes with a new
 //! number through `create`. A size is zero until the view has one.
 //!
-//! Every method but `wakes`, `restore`, `save`, `forget`, `clip`, `service`, `publish`, `viewAt`, `systemFonts` and
-//! those that return a buffer returns the number of the streams' memory, which starts at
-//! one and changes when a stream outgrew its memory or gave it back. The
-//! buffers Java got before then point to freed memory, so it calls `ints` and
-//! `floats` again before it reads.
+//! Every method but `wakes`, `restore`, `save`, `forget`, `clip`, `service`,
+//! `publish`, `viewAt`, `systemFonts`, `reads`, `reaches`, `tell`, `unread` and
+//! those that return a buffer or a node returns the number of the streams'
+//! memory, which starts at one and changes when a stream outgrew its memory or
+//! gave it back. The buffers Java got before then point to freed memory, so it
+//! calls `ints` and `floats` again before it reads.
+//!
+//! The methods below `reads` are the only ones that Android can cause while
+//! another call runs, when a handler of the app calls Java and that asks for the
+//! accessibility tree. They change nothing then, and return null or zero.
 //!
 //! # The pointers
 //!
@@ -166,7 +181,7 @@
 use std::ffi::CStr;
 
 /// The native methods, by name and signature.
-pub(crate) const METHODS: [(&CStr, &CStr); 42] = [
+pub(crate) const METHODS: [(&CStr, &CStr); 43] = [
     (c"wakes", c"(J)I"),
     (c"create", c"(IIIF)I"),
     (c"restore", c"(Ljava/lang/String;Ljava/lang/String;[B[I)Z"),
@@ -209,6 +224,25 @@ pub(crate) const METHODS: [(&CStr, &CStr); 42] = [
     (c"bitmap", c"(I)Ljava/nio/ByteBuffer;"),
     (c"systemFonts", c"()Z"),
     (c"refreshRate", c"(F)I"),
+    (c"reads", c"()Z"),
+];
+
+/// The native methods that only an app has that a screen reader can read.
+#[cfg(any(feature = "a11y", test))]
+pub(crate) const READER: [(&CStr, &CStr); 7] = [
+    (
+        c"node",
+        c"(Landroid/view/View;II)Landroid/view/accessibility/AccessibilityNodeInfo;",
+    ),
+    (
+        c"focused",
+        c"(Landroid/view/View;II)Landroid/view/accessibility/AccessibilityNodeInfo;",
+    ),
+    (c"act", c"(IIILandroid/os/Bundle;)I"),
+    (c"hover", c"(IIFF)I"),
+    (c"reaches", c"(II)Z"),
+    (c"tell", c"(Landroid/view/View;)V"),
+    (c"unread", c"()V"),
 ];
 
 /// Where the length of the integer stream is, with its header.
@@ -219,7 +253,7 @@ pub(crate) const FLOATS: usize = 1;
 pub(crate) const WIDTH: usize = 2;
 /// Where the height is that the picture was drawn for.
 pub(crate) const HEIGHT: usize = 3;
-/// Where the requests are, the constants from [`FRAME`] to [`DARK_ICONS_BELOW`], added up.
+/// Where the requests are, the constants from [`FRAME`] to [`TELL`], added up.
 pub(crate) const REQUESTS: usize = 4;
 /// Where the time is after which to call `woke`, in milliseconds, or -1 to
 /// wait for another thread.
@@ -309,6 +343,9 @@ pub(crate) const LIMITED: i32 = 32768;
 pub(crate) const DARK_ICONS: i32 = 65536;
 /// The same for the bar at the bottom.
 pub(crate) const DARK_ICONS_BELOW: i32 = 131072;
+/// Call `tell`, because a screen reader has something to hear.
+#[cfg(feature = "a11y")]
+pub(crate) const TELL: i32 = 262144;
 
 /// The item that cuts.
 pub(crate) const MENU_CUT: i32 = 1;

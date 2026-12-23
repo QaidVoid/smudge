@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::METHODS;
+use super::{METHODS, READER};
 
 const NATIVE: &str = include_str!("../java/dev/smudge/Native.java");
 const REPLAY: &str = include_str!("../java/dev/smudge/Replay.java");
@@ -32,7 +32,7 @@ fn java_and_rust_agree_on_every_number() {
     java.append(&mut numbers(INPUT, "static final int "));
     java.append(&mut numbers(CONNECTION, "static final int "));
     java.append(&mut numbers(MENU, "static final int "));
-    assert_eq!(rust.len(), 124, "a constant was added, or one is not read");
+    assert_eq!(rust.len(), 125, "a constant was added, or one is not read");
     assert_eq!(java, rust);
 }
 
@@ -62,6 +62,9 @@ fn java_declares_every_method_with_its_signature() {
         "float[]" => "[F",
         "void" => "V",
         "String" => "Ljava/lang/String;",
+        "View" => "Landroid/view/View;",
+        "Bundle" => "Landroid/os/Bundle;",
+        "AccessibilityNodeInfo" => "Landroid/view/accessibility/AccessibilityNodeInfo;",
         "ByteBuffer" => "Ljava/nio/ByteBuffer;",
         _ => panic!("the test does not know the type {name}"),
     };
@@ -84,9 +87,11 @@ fn java_declares_every_method_with_its_signature() {
             )
         })
         .collect();
-    let registered = METHODS.map(|(name, signature)| {
-        let text = |text: &std::ffi::CStr| String::from(text.to_str().expect("plain text"));
-        (text(name), text(signature))
-    });
+    let text = |text: &std::ffi::CStr| String::from(text.to_str().expect("plain text"));
+    let registered: Vec<_> = METHODS
+        .iter()
+        .chain(&READER)
+        .map(|(name, signature)| (text(name), text(signature)))
+        .collect();
     assert_eq!(declared, registered);
 }

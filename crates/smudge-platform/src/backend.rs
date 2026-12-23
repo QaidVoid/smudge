@@ -93,6 +93,9 @@ mod monitors;
 #[cfg(all(feature = "window", not(target_os = "android")))]
 pub(crate) mod winit;
 
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+pub use accesskit;
+
 #[cfg(not(target_arch = "wasm32"))]
 pub use crate::driver::Setup;
 #[cfg(not(target_arch = "wasm32"))]
@@ -859,6 +862,13 @@ impl Backend {
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => drop(update),
         }
+    }
+
+    /// Returns whether the owner of the surface asks for the accessibility
+    /// updates itself, after each of its calls.
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    pub(crate) fn asks_for_a11y(&self) -> bool {
+        self.is_embedded() || matches!(self, Backend::External(_))
     }
 
     /// Returns whether a host program draws the surface.

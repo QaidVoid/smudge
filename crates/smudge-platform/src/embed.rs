@@ -941,7 +941,7 @@ impl Embedded {
     /// The tree follows the frames, so the host asks after each one.
     #[cfg(feature = "a11y")]
     pub fn accessibility(&mut self, surface: SurfaceId) -> Option<accesskit::TreeUpdate> {
-        self.driver.take_a11y_update(surface)
+        self.driver.take_a11y_update(surface, false)
     }
 
     /// Carries out an action that the user of an assistive tool asked for.
