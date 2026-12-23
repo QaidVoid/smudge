@@ -58,9 +58,7 @@ use smudge_core::text::TextScale;
 use smudge_core::window::SurfaceId;
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::window::{BackProgress, Capability};
-use smudge_core::window::{
-    Cursor, Output, OutputId, UrlRequest, WindowCommand, WindowState as Geometry,
-};
+use smudge_core::window::{Cursor, OutputId, UrlRequest, WindowCommand, WindowState as Geometry};
 use web_time::Instant;
 
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
@@ -219,8 +217,6 @@ pub(crate) struct SurfaceInfo {
     pub(crate) scale: f32,
     /// The window's geometry on the desktop.
     pub(crate) geometry: Geometry,
-    /// The monitors, which the app learns with its first surface.
-    pub(crate) outputs: Vec<Output>,
     /// The monitor the window is on.
     pub(crate) output: Option<OutputId>,
     /// Whether the window system ignores the purpose of a text field, so a
@@ -251,7 +247,6 @@ impl SurfaceInfo {
             size,
             scale,
             geometry: Geometry::default().with_size(logical_size(size, scale)),
-            outputs: Vec::new(),
             output: None,
             ime_off_for_passwords: false,
             #[cfg(all(

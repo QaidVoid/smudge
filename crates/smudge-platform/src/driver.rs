@@ -30,15 +30,15 @@ use smudge_core::timer::Clock;
     not(any(target_arch = "wasm32", target_os = "android"))
 ))]
 use smudge_core::widget::panel;
-use smudge_core::window::{
-    Activity, Capability, SurfaceId, SurfaceRole, WindowAttributes, WindowCommand,
-    WindowState as Geometry,
-};
 #[cfg(all(
     feature = "window",
     not(any(target_arch = "wasm32", target_os = "android"))
 ))]
-use smudge_core::window::{Output, OutputId};
+use smudge_core::window::OutputId;
+use smudge_core::window::{
+    Activity, Capability, Output, SurfaceId, SurfaceRole, WindowAttributes, WindowCommand,
+    WindowState as Geometry,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::window::{SurfaceError, SurfaceState, WindowChange};
 use web_time::Instant;
@@ -425,6 +425,18 @@ pub(crate) fn script_redraw_allowed(script: Option<&FrameScript>, loop_exiting: 
     script.is_none_or(|script| !loop_exiting && !script.finished)
 }
 
+/// Returns the extent in physical pixels, the scale and the geometry of a window
+/// that opens with `surface`, or of one with `attributes` that has none yet.
+fn placed(
+    surface: Option<&SurfaceInfo>,
+    attributes: &WindowAttributes,
+) -> ((u32, u32), f32, Geometry) {
+    match surface {
+        Some(surface) => (surface.size, surface.scale, surface.geometry),
+        None => ((0, 0), 1.0, Geometry::default().with_size(attributes.size)),
+    }
+}
+
 /// Refuses a first `window` that a backend cannot show, which is that of a
 /// desktop shell and one that stays hidden.
 pub(crate) fn require_ordinary(window: &WindowAttributes) -> Result<(), PlatformError> {
@@ -505,6 +517,9 @@ pub(crate) struct Driver {
     host: Option<Rc<Host>>,
     /// When closing a window ends the run.
     run_until: RunUntil,
+    /// Whether the app has or had a window that shows.
+    #[cfg(not(target_arch = "wasm32"))]
+    any_shown: bool,
     /// Follows desktop sheets for the user's app, never for the devtools panel.
     #[cfg(all(
         feature = "window",
@@ -598,8 +613,8 @@ struct Deadline {
 pub(crate) struct DeadlineId(u64);
 
 impl Driver {
-    /// Creates the app and, when `backend` has a surface already, its
-    /// presentation path.
+    /// Creates the app, which knows the monitors `outputs` from the start, and,
+    /// when `backend` has a surface already, its presentation path.
     ///
     /// An app that starts without one is laid out at the size its options
     /// ask for until [`BackendEvent::SurfaceCreated`] tells the real one.
@@ -607,6 +622,7 @@ impl Driver {
         setup: Setup,
         mut backend: Backend,
         waker: Waker,
+        outputs: Vec<Output>,
         surface: Option<SurfaceInfo>,
     ) -> Result<Driver, PlatformError> {
         let options = WindowOptions {
@@ -621,14 +637,7 @@ impl Driver {
             Backend::Embedded(window) => Some(Rc::clone(&window.host)),
             _ => None,
         };
-        let (physical, scale, geometry) = match &surface {
-            Some(surface) => (surface.size, surface.scale, surface.geometry),
-            None => (
-                (0, 0),
-                1.0,
-                Geometry::default().with_size(options.window.size),
-            ),
-        };
+        let (physical, scale, geometry) = placed(surface.as_ref(), &options.window);
         let viewport = match &surface {
             Some(_) => logical_size(physical, scale),
             None => options.window.size,
@@ -644,8 +653,8 @@ impl Driver {
             app.set_capabilities(backend.capabilities().iter().copied());
             app.set_window_title(options.window.title.clone());
             app.set_role(&options.window.role);
+            app.set_outputs(outputs.clone());
             if let Some(surface) = &surface {
-                app.set_outputs(surface.outputs.clone());
                 app.set_output(surface.output);
             }
         });
@@ -700,6 +709,8 @@ impl Driver {
             on_frame: options.on_frame.clone(),
         };
         let run_until = options.run_until;
+        #[cfg(not(target_arch = "wasm32"))]
+        let any_shown = options.window.visible;
         let pane = Pane::new(
             app.root_surface(),
             &mut app,
@@ -726,6 +737,8 @@ impl Driver {
             ))]
             host,
             run_until,
+            #[cfg(not(target_arch = "wasm32"))]
+            any_shown,
             #[cfg(all(
                 feature = "window",
                 not(any(target_family = "wasm", target_os = "android"))
@@ -1099,7 +1112,8 @@ impl Driver {
                     continue;
                 }
                 let ends = self.run_until == RunUntil::LastWindowCloses
-                    && self.panes.is_empty()
+                    && self.any_shown
+                    && self.panes.iter().all(|pane| pane.hidden)
                     && self.wanted.is_empty();
                 if !ends {
                     return;
@@ -1311,12 +1325,12 @@ impl Driver {
     }
 
     /// Takes the window the backend opened for `wanted`, and shows its
-    /// surface in it.
+    /// surface in it. One that stays hidden has no `info`.
     #[cfg(all(
         any(feature = "window", feature = "embed"),
         not(any(target_arch = "wasm32", target_os = "android"))
     ))]
-    pub(crate) fn opened(&mut self, wanted: Wanted, backend: Backend, info: SurfaceInfo) {
+    pub(crate) fn opened(&mut self, wanted: Wanted, backend: Backend, info: Option<SurfaceInfo>) {
         let surface = wanted.surface;
         let options = WindowOptions {
             window: *wanted.attributes,
@@ -1330,9 +1344,10 @@ impl Driver {
         let shown = self.app.surface_mut(surface).map(|mut app| {
             #[cfg(feature = "window")]
             backend.lend_handles(surface);
-            app.set_window_state(info.geometry);
-            if info.output.is_some() {
-                app.set_output(info.output);
+            let placed = placed(info.as_ref(), &options.window);
+            app.set_window_state(placed.2);
+            if let Some(output) = info.as_ref().and_then(|info| info.output) {
+                app.set_output(Some(output));
             }
             let mut pane = Pane::new(
                 surface,
@@ -1340,15 +1355,18 @@ impl Driver {
                 backend,
                 options,
                 None,
-                (info.size, info.scale, info.geometry),
+                placed,
                 #[cfg(feature = "_devtools")]
-                true,
+                info.is_some(),
             );
-            pane.surface_event(&mut app, BackendEvent::SurfaceCreated(info))?;
+            if let Some(info) = info {
+                pane.surface_event(&mut app, BackendEvent::SurfaceCreated(info))?;
+            }
             Ok::<Pane, PlatformError>(pane)
         });
         match shown {
             Some(Ok(pane)) => {
+                self.any_shown |= !pane.hidden;
                 self.panes.push(pane);
                 self.update_activity();
                 self.app.set_surface_state(surface, SurfaceState::Open);

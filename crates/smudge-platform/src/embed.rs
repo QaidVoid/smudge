@@ -267,7 +267,7 @@ impl Embedded {
         let window = EmbeddedWindow::new(Rc::clone(&host), None, &attributes);
         let posted = Arc::clone(&inbox);
         let waker = Waker::new(move |_| posted.post());
-        let driver = Driver::open(setup, Backend::Embedded(window), waker, None)
+        let driver = Driver::open(setup, Backend::Embedded(window), waker, Vec::new(), None)
             .expect("an app without a surface opens nothing that can fail");
         let mut embedded = Embedded {
             driver,
@@ -427,7 +427,8 @@ impl Embedded {
             window.is_empty = is_empty;
             self.host.asked(surface, &wanted.attributes);
             let info = self.host.info(surface, size, scale);
-            self.driver.opened(wanted, Backend::Embedded(window), info);
+            self.driver
+                .opened(wanted, Backend::Embedded(window), Some(info));
         } else if let Some(pane) = self.driver.pane(surface) {
             let event = if pane.is_shown() {
                 BackendEvent::Configured {

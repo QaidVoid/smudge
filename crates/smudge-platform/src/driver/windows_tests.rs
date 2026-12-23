@@ -556,6 +556,94 @@ fn closing_windows_ends_the_run_as_the_options_say() {
     }
 }
 
+/// What a window system can do that keeps windows from showing.
+const HIDING: &[Capability] = &[
+    Capability::SeveralWindows,
+    Capability::Toplevel,
+    Capability::Hide,
+];
+
+/// Starts an app on a window system that knows `monitors`, whose first window
+/// never shows.
+fn start_hidden(
+    run_until: RunUntil,
+    monitors: Vec<Output>,
+    build: impl FnOnce() -> Element<Panel> + 'static,
+) -> (FakeLoop, Driver) {
+    let mut system = FakeLoop::with_capabilities(HIDING);
+    system.outputs = monitors;
+    let options = WindowOptions {
+        window: small("Hidden").visible(false),
+        run_until,
+        ..WindowOptions::default()
+    };
+    let driver = system.start_with(options, build, |_| {});
+    (system, driver)
+}
+
+#[test]
+fn only_windows_that_show_count_for_the_end_of_the_run() {
+    for (run_until, ends) in [
+        (RunUntil::FirstWindowCloses, false),
+        (RunUntil::LastWindowCloses, true),
+        (RunUntil::Quit, false),
+    ] {
+        let (mut system, mut driver) = start_hidden(run_until, Vec::new(), pad);
+        system.pass(&mut driver, 1000 * MS);
+        assert!(!driver.closing(), "nothing has shown yet: {run_until:?}");
+        let secret = small("Hidden too").visible(false);
+        let secret = open(&mut system, &mut driver, secret, pad);
+        assert_eq!(secret.state(), SurfaceState::Open);
+        let shown = open(&mut system, &mut driver, small("Shown"), pad);
+        assert!(!driver.closing());
+        shown.close();
+        system.settle(&mut driver);
+        assert_eq!(driver.closing(), ends, "{run_until:?}");
+        let last = driver.finish();
+        assert!(last.is_ok());
+    }
+}
+
+#[test]
+fn an_app_whose_first_window_never_shows_runs_and_sleeps() {
+    let ticks = Rc::new(Cell::new(0));
+    let count = Rc::clone(&ticks);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&seen);
+    let left = monitor("left");
+    let sender = Rc::new(Cell::new(None));
+    let kept = Rc::clone(&sender);
+    let word = RwSignal::new(0);
+    let heard = word.clone();
+    let (mut system, mut driver) = start_hidden(RunUntil::Quit, vec![left.clone()], move || {
+        timer::after(5 * MS, move || count.set(count.get() + 1));
+        kept.set(Some(channel(move |sent| heard.set(sent))));
+        RenderEffect::new(move || {
+            let names = window::outputs().into_iter().map(|output| output.name);
+            log.borrow_mut()
+                .push((word.get(), names.collect::<Vec<_>>()));
+        });
+        pad()
+    });
+    let known = vec![Some("left".to_owned())];
+    assert_eq!(
+        seen.take(),
+        [(0, known.clone())],
+        "the first build knows them"
+    );
+    system.pass(&mut driver, 10 * MS);
+    assert_eq!(ticks.get(), 1);
+    assert_eq!(system.settle(&mut driver), None, "the loop sleeps");
+
+    let sender = sender.take().expect("the build ran");
+    assert!(sender.send(7).is_ok());
+    assert_eq!(system.sleep(&mut driver, None), None);
+    assert_eq!(seen.take(), [(7, known)]);
+    assert_eq!(system.screen.redraws.get(), 0);
+    assert_eq!(system.screen.presenters.get(), 0);
+    assert!(system.screen.requests.borrow().is_empty());
+}
+
 #[test]
 fn commands_and_titles_reach_the_window_they_are_for() {
     let (mut system, mut driver) = start(RunUntil::default(), pad);

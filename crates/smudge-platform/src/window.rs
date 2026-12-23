@@ -67,6 +67,10 @@ pub enum RunUntil {
     FirstWindowCloses,
     /// The run ends when no window is left. The first window can close before
     /// the others, and what its root holds lives on until the run ends.
+    ///
+    /// A window that is not
+    /// [`visible`](smudge_core::window::WindowAttributes::visible) does not
+    /// count, and the run does not end before one that is has opened.
     LastWindowCloses,
     /// The run goes on without a window, and only the app ends it.
     Quit,

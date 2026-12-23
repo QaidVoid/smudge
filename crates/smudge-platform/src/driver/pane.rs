@@ -58,6 +58,9 @@ pub(crate) struct Pane {
     pub(crate) id: SurfaceId,
     /// Whether this is the first window, whose frames run the app's tick.
     first: bool,
+    /// Whether the window never shows.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) hidden: bool,
     /// The last reported geometry, including the size before maximization.
     pub(super) geometry: Geometry,
     /// The renderer and presentation path the frames go through, while the
@@ -255,6 +258,8 @@ impl Pane {
         Pane {
             id,
             first: id == app.root_surface(),
+            #[cfg(not(target_arch = "wasm32"))]
+            hidden: !options.window.visible,
             geometry,
             presenter: None,
             renderer: options.renderer,

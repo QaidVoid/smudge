@@ -19,7 +19,7 @@ use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, PixelRect, Size};
 use smudge_core::timer::VirtualClock;
 use smudge_core::window::{
-    Capability, SurfaceError, SurfaceId, UrlRequest, WindowState as Geometry,
+    Capability, Output, SurfaceError, SurfaceId, UrlRequest, WindowState as Geometry,
 };
 use web_time::Instant;
 
@@ -252,6 +252,8 @@ pub(crate) struct FakeLoop {
     pub(crate) refuses_windows: bool,
     /// Whether creating a presenter for a further window fails.
     pub(crate) refuses_presenters: bool,
+    /// The monitors that an app knows from the start.
+    pub(crate) outputs: Vec<Output>,
     pub(crate) clock: VirtualClock,
     pub(crate) waker: Waker,
     posted: Receiver<PlatformEvent>,
@@ -290,6 +292,7 @@ impl FakeLoop {
             refused: Vec::new(),
             refuses_windows: false,
             refuses_presenters: false,
+            outputs: Vec::new(),
             clock: VirtualClock::new(Instant::now()),
             waker: Waker::new(move |event| {
                 let _ = post.send(event);
@@ -368,6 +371,7 @@ impl FakeLoop {
                 handles: Arc::default(),
             }),
             self.waker.clone(),
+            self.outputs.clone(),
             surface,
         )
     }
@@ -379,7 +383,6 @@ impl FakeLoop {
             scale,
             geometry: Geometry::default()
                 .with_size(Size::new(size.0 as f32 / scale, size.1 as f32 / scale)),
-            outputs: Vec::new(),
             output: None,
             ime_off_for_passwords: false,
             #[cfg(all(
@@ -466,11 +469,12 @@ impl FakeLoop {
                 continue;
             }
             let screen = Rc::new(Screen::default());
-            screen.open.set(true);
+            screen.open.set(wanted.attributes.visible);
             screen.refuses.set(self.refuses_presenters);
             self.others.push((wanted.surface, Rc::clone(&screen)));
             let Size { width, height } = wanted.attributes.size;
-            let info = self.surface((width as u32, height as u32), 1.0);
+            let visible = wanted.attributes.visible;
+            let info = visible.then(|| self.surface((width as u32, height as u32), 1.0));
             let window = FakeWindow {
                 screen,
                 handles: Arc::default(),

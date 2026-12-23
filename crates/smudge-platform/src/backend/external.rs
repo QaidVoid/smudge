@@ -232,7 +232,7 @@ impl DriverHandle {
                 wake();
             }
         });
-        let driver = Driver::open(setup, Backend::External(window), waker, None)?;
+        let driver = Driver::open(setup, Backend::External(window), waker, Vec::new(), None)?;
         Ok(DriverHandle { driver, posted })
     }
 

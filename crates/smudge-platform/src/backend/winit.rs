@@ -366,10 +366,15 @@ impl Platform {
             });
             window.data_device = self.data_device.clone();
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let outputs = self.monitors.borrow().outputs();
+        #[cfg(target_arch = "wasm32")]
+        let outputs = Vec::new();
         Driver::open(
             setup,
             Backend::Winit(window),
             self.waker.clone(),
+            outputs,
             Some(surface),
         )
     }
@@ -407,7 +412,7 @@ impl Platform {
             match opened {
                 Ok((window, surface)) => {
                     report_monitors(driver, &self.monitors);
-                    driver.opened(wanted, Backend::Winit(window), surface);
+                    driver.opened(wanted, Backend::Winit(window), Some(surface));
                 }
                 Err(error) => driver.refused(wanted.surface, SurfaceError::Refused, &error),
             }
@@ -698,11 +703,7 @@ fn open_window(
         scale,
         geometry,
         #[cfg(not(target_arch = "wasm32"))]
-        outputs: monitors.borrow().outputs(),
-        #[cfg(not(target_arch = "wasm32"))]
         output: window.output(),
-        #[cfg(target_arch = "wasm32")]
-        outputs: Vec::new(),
         #[cfg(target_arch = "wasm32")]
         output: None,
         ime_off_for_passwords: ime_off_for_passwords(event_loop),
