@@ -632,3 +632,31 @@ fn disposing_deferred_inspector_effects_bounds_storage_and_preserves_wake_order(
     assert_eq!(*order.borrow(), [1, 2]);
     assert!(!super::has_pending_effects());
 }
+
+#[test]
+fn a_handle_that_keeps_nothing_alive_returns_to_the_owner_until_its_cleanup() {
+    use crate::reactive::{Owner, provide_context, use_context};
+    use std::{cell::Cell, rc::Rc};
+
+    let owner = Owner::root();
+    let cleaned = Rc::new(Cell::new(false));
+    let seen = cleaned.clone();
+    owner.with(|| {
+        provide_context(7_u32);
+        Owner::on_cleanup(move || seen.set(true));
+    });
+    let handle = owner.downgrade();
+
+    let last = handle.with(|| {
+        drop(owner);
+        (use_context::<u32>(), cleaned.get())
+    });
+    assert_eq!(last, Some((Some(7), false)), "it lives through the call");
+    assert!(cleaned.get(), "the handle keeps nothing alive");
+    assert_eq!(handle.with(|| ()), None);
+
+    let owner = Owner::root();
+    let handle = owner.downgrade();
+    owner.cleanup();
+    assert_eq!(handle.with(|| ()), None, "a held owner is over as well");
+}

@@ -86,7 +86,7 @@
 use std::any::TypeId;
 use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 pub(crate) mod runtime;
 
@@ -985,6 +985,12 @@ impl Owner {
         fun()
     }
 
+    /// Returns a handle that does not keep the owner alive, for work that
+    /// comes back to it later.
+    pub fn downgrade(&self) -> WeakOwner {
+        WeakOwner(Rc::downgrade(&self.inner))
+    }
+
     /// Cleans each child before its parent. Registration closes as each
     /// owner's teardown begins.
     /// Each owner disposes its signals, memos and effects before running
@@ -1066,6 +1072,25 @@ impl Drop for Owner {
         if Rc::strong_count(&self.inner) == 1 {
             runtime::finish_cleanup(self.inner.cleanup());
         }
+    }
+}
+
+/// An [`Owner`] that this handle does not keep alive.
+///
+/// Code that hands a callback to the system keeps one next to it, and runs the
+/// callback in the scope that asked, or not at all once that scope is gone.
+#[derive(Clone)]
+pub struct WeakOwner(Weak<OwnerData>);
+
+impl WeakOwner {
+    /// Runs `fun` with the owner current, like [`Owner::with`]. Returns `None`
+    /// without a call once the owner's cleanup has started.
+    ///
+    /// The owner stays alive until `fun` has returned, also when `fun` drops
+    /// the last handle to it.
+    pub fn with<T>(&self, fun: impl FnOnce() -> T) -> Option<T> {
+        let inner = self.0.upgrade().filter(|owner| !owner.cleaned.get())?;
+        Some(Owner { inner }.with(fun))
     }
 }
 
