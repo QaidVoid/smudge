@@ -734,6 +734,30 @@ fn an_assistive_tool_focuses_and_clicks_through_the_host() {
 }
 
 #[test]
+fn an_advance_runs_a_timer_without_a_period_once() {
+    for animated in [false, true] {
+        let fired = Rc::new(Cell::new(0));
+        let count = Rc::clone(&fired);
+        let (mut app, time) = clocked(move || {
+            timer::every(Duration::ZERO, move || count.set(count.get() + 1)).detach();
+            panel()
+        });
+        if animated {
+            app.driver.app.set_tick(|_| {});
+        }
+        let root = shown(&mut app, 1.0);
+        show(&mut app, root);
+        app.advance();
+        for _ in 0..20 {
+            time.set(time.get() + Duration::from_millis(30));
+            let before = fired.get();
+            app.advance();
+            assert_eq!(fired.get() - before, 1, "animated {animated}");
+        }
+    }
+}
+
+#[test]
 fn a_timer_fires_when_the_host_reaches_its_deadline() {
     let fired = Rc::new(Cell::new(0));
     let count = Rc::clone(&fired);

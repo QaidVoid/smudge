@@ -751,6 +751,19 @@ fn a_timer_that_came_due_without_a_view_runs_at_the_return() {
 }
 
 #[test]
+fn a_time_that_passes_while_a_frame_is_asked_for_still_wakes_the_app() {
+    let mut phone = Phone::new(Acts::Never);
+    phone.show(1, (200, 100));
+    phone.refresh(1);
+    phone.host.until = Some(Instant::now());
+    for (redraw, wait) in [(true, 100), (false, 0)] {
+        phone.host.canvas.redraw.set(redraw);
+        phone.host.answer();
+        assert_eq!(phone.header(wire::WAIT), wait);
+    }
+}
+
+#[test]
 fn a_timer_is_due_when_the_wait_that_java_was_told_is_over() {
     let mut phone = Phone::new(Acts::After(Duration::from_millis(20)));
     phone.show(1, (200, 100));

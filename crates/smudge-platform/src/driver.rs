@@ -541,6 +541,8 @@ pub(crate) struct Driver {
     /// When what waits for a frame runs without one.
     #[cfg(not(target_arch = "wasm32"))]
     late: Option<Instant>,
+    /// Since when the only window waits for a frame that it asked for.
+    asked: Option<Instant>,
     /// How the last look at the app's windows went.
     #[cfg(not(target_arch = "wasm32"))]
     requests: Requests,
@@ -584,9 +586,9 @@ struct Shared {
     on_frame: Option<FrameHook>,
 }
 
-/// How long messages and effects wait for a frame before they run without
-/// one, because a covered window may not draw for as long as it is covered.
-#[cfg(not(target_arch = "wasm32"))]
+/// How long messages, effects and timers wait for a frame before they run
+/// without one, because a covered window may not draw for as long as it is
+/// covered.
 const FRAME_PATIENCE: Duration = Duration::from_millis(100);
 
 /// How many times in a row the driver takes the windows and commands of the app
@@ -754,6 +756,7 @@ impl Driver {
             deadlines_added: 0,
             #[cfg(not(target_arch = "wasm32"))]
             late: None,
+            asked: None,
             #[cfg(not(target_arch = "wasm32"))]
             requests: Requests::default(),
             closing: false,
@@ -880,6 +883,9 @@ impl Driver {
                         | BackendEvent::SurfaceLost
                         | BackendEvent::Paused(_)
                 );
+                if matches!(event, BackendEvent::SurfaceLost) {
+                    self.asked = None;
+                }
                 let result = self.on(surface, |pane, app| pane.surface_event(app, event));
                 if moves {
                     self.update_activity();
@@ -933,6 +939,7 @@ impl Driver {
             {
                 self.late = None;
             }
+            self.asked = None;
             if let Some(drawn) = drawn.flatten() {
                 self.watch_motion();
                 self.on(surface, |pane, app| pane.schedule(app, &drawn));
@@ -1222,6 +1229,7 @@ impl Driver {
         self.wanted.retain(|wanted| wanted.surface != surface);
         let open = self.panes.len();
         self.panes.retain(|pane| pane.id != surface);
+        self.asked = None;
         #[cfg(all(
             feature = "embed",
             not(any(target_arch = "wasm32", target_os = "android"))
@@ -1645,7 +1653,9 @@ impl Driver {
     /// a timer due at once would ask for a redraw the hold answers with
     /// nothing.
     ///
-    /// A window that draws frame after frame runs the timers in its frames.
+    /// A window that draws frame after frame runs the timers in its frames, until
+    /// one does not come for [`FRAME_PATIENCE`], as while the window is covered.
+    /// If its next frame is further away than the display's, they run before it.
     /// With several windows they run here as well, because the one that draws
     /// may be covered, and then its frames can stand still. The same holds for
     /// one window whose backend tells that the window system holds its frames
@@ -1671,31 +1681,59 @@ impl Driver {
             driven |= pace == Pace::Driven;
             soonest = earliest(soonest, at);
         });
-        let alone = matches!(&self.panes[..], [pane] if !pane.backend.is_blocked());
-        if held || driven && alone || self.is_stopped() {
+        if held || self.is_stopped() {
             return soonest;
+        }
+        let alone = matches!(&self.panes[..], [pane] if !pane.backend.is_blocked())
+            && !self.misses_a_frame();
+        if driven && alone {
+            let Some(next) = soonest else {
+                return self.await_frame();
+            };
+            let period = self.panes[0].pacing.frame_period;
+            if next <= self.app.now() + period.unwrap_or(DEFAULT_PERIOD) {
+                return soonest;
+            }
         }
         if !runs_timers {
             return earliest(soonest, self.next_deadline());
         }
         if wait_decision(self.next_deadline(), self.app.now()) == WaitDecision::Now {
-            self.app.run_due_timers();
-            self.each(|pane, app| {
-                pane.run_overlay_timers();
-                pane.redraw_if_needed(app);
-            });
+            self.run_timers();
         }
         let now = self.app.now();
         let next = match wait_decision(self.next_deadline(), now) {
-            WaitDecision::Now if alone && self.panes.iter().all(Pane::is_shown) => {
+            WaitDecision::Now if alone && !driven && self.panes.iter().all(Pane::is_shown) => {
                 self.request_redraws();
-                return None;
+                return self.await_frame();
             }
             WaitDecision::Now => Some(now + DEFAULT_PERIOD),
             WaitDecision::Until(deadline) => Some(deadline),
             WaitDecision::Wait => None,
         };
         earliest(soonest, next)
+    }
+
+    /// Runs the timers that are due, those of a devtools overlay as well.
+    pub(crate) fn run_timers(&mut self) {
+        self.app.run_due_timers();
+        self.each(|pane, app| {
+            pane.run_overlay_timers();
+            pane.redraw_if_needed(app);
+        });
+    }
+
+    /// Notes that the only window waits for a frame, and returns when a timer
+    /// runs without it.
+    fn await_frame(&mut self) -> Option<Instant> {
+        let at = *self.asked.get_or_insert(self.app.now()) + FRAME_PATIENCE;
+        self.next_deadline().map(|deadline| deadline.max(at))
+    }
+
+    /// Returns whether the frame that the only window waits for is overdue.
+    fn misses_a_frame(&self) -> bool {
+        let overdue = |since| since + FRAME_PATIENCE <= self.app.now();
+        self.asked.is_some_and(overdue)
     }
 
     /// Returns the soonest deadline of the app's timers, or of a devtools

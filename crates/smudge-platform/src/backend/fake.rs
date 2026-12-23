@@ -45,6 +45,11 @@ pub(crate) struct Screen {
     pub(crate) refuses: Cell<bool>,
     /// Whether the window is covered, so a redraw waits until it is not.
     pub(crate) covered: Cell<bool>,
+    /// Whether the window system holds back each redraw after the first until
+    /// the display took the last one.
+    pub(crate) paced: Cell<bool>,
+    /// Whether the display has not taken the last redraw.
+    pub(crate) shows: Cell<bool>,
     /// Whether the presenter fails to take a new size.
     pub(crate) breaks: Cell<bool>,
     /// Whether the app stops while the window has no surface.
@@ -72,7 +77,7 @@ pub(crate) struct Screen {
 impl Screen {
     /// Returns whether the window system answers a redraw request now.
     fn may_redraw(&self) -> bool {
-        !self.covered.get()
+        !self.covered.get() && !self.shows.get()
     }
 }
 
@@ -506,6 +511,7 @@ impl FakeLoop {
             for (surface, screen) in self.windows(driver) {
                 if !driver.closing() && screen.may_redraw() && screen.redraw.take() {
                     screen.redraws.set(screen.redraws.get() + 1);
+                    screen.shows.set(screen.paced.get());
                     driver.event(surface, BackendEvent::Redraw(None));
                 }
             }

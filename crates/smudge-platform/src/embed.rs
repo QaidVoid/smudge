@@ -778,12 +778,12 @@ impl Embedded {
         if self.inbox.waiting.swap(false, Ordering::AcqRel) {
             self.driver.app.deliver_messages();
         }
-        self.driver.app.run_due_timers();
+        self.driver.run_timers();
         if self.driver.app.has_waiting_work() {
             self.driver.app.run_waiting_work();
         }
         self.driver.redraw_if_needed();
-        self.until = self.driver.turn();
+        self.until = self.driver.catch_up();
         self.tell_field();
         self.tell_wanted();
     }

@@ -31,17 +31,19 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use std::cell::Cell;
     use std::collections::BTreeMap;
     use std::fs;
     use std::io::Read;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::process::{Command, ExitCode};
+    use std::rc::Rc;
     use std::thread;
     use std::time::{Duration, Instant};
 
     use smudge_core::channel::channel;
     use smudge_core::element::IntoElement;
-    use smudge_core::geometry::Size;
+    use smudge_core::geometry::{Color, Size};
     use smudge_core::input::Handled;
     use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
     use smudge_core::style::{Align, px};
@@ -50,7 +52,7 @@ mod linux {
     use smudge_core::window::{self, Capability, LayerAttributes, WindowAttributes};
     use smudge_platform::{RunUntil, WindowOptions, run_with};
     use smudge_text::label;
-    use smudge_widgets::{button, column};
+    use smudge_widgets::{button, column, row};
 
     use crate::server::{Client, Wayland, private, private_dir, required, wait_for};
 
@@ -120,6 +122,10 @@ mod linux {
         (
             "an_x11_window_opens_on_a_monitor_and_moves_to_another_one",
             an_x11_window_opens_on_a_monitor_and_moves_to_another_one,
+        ),
+        (
+            "timers_go_on_while_an_animated_wayland_window_is_covered",
+            timers_go_on_while_an_animated_wayland_window_is_covered,
         ),
     ];
 
@@ -257,12 +263,20 @@ mod linux {
             window: WindowAttributes::new()
                 .title(TITLE)
                 .size(Size::new(200.0, 100.0)),
-            on_frame: Some(std::rc::Rc::new(|_, _| println!("presented"))),
+            on_frame: Some(Rc::new(|_, _| println!("presented"))),
             ..WindowOptions::default()
         };
         if name == "windows" {
             return two_windows(options);
         }
+        if name == "animates-window" {
+            return animates();
+        }
+        let fullscreen = name == "covers";
+        let options = WindowOptions {
+            window: options.window.fullscreen(fullscreen),
+            ..options
+        };
         let name = name.to_owned();
         let build = move || match name.as_str() {
             "keys" => key_log().into_any(),
@@ -279,6 +293,34 @@ mod linux {
             });
         });
         println!("{ended:?}");
+        ExitCode::from(u8::from(ended.is_err()))
+    }
+
+    /// Moves a box in every frame, and prints every 100 milliseconds how many
+    /// frames came since the last time.
+    fn animates() -> ExitCode {
+        let left = RwSignal::new(0.0);
+        let shown = left.clone();
+        let build = move || {
+            row()
+                .child(panel().width(move || px(shown.get())))
+                .child(panel().size(Size::new(20.0, 20.0)).background(Color::BLACK))
+        };
+        let attributes = WindowAttributes::new().size(Size::new(200.0, 100.0));
+        let ended = run_with(attributes, build, move |app| {
+            let frames = Rc::new(Cell::new(0));
+            let drawn = Rc::clone(&frames);
+            app.set_tick(move |_| {
+                drawn.set(drawn.get() + 1);
+                left.update(|left| *left = (*left + 1.0) % 100.0);
+            });
+            let mut count = 0;
+            timer::every(Duration::from_millis(100), move || {
+                count += 1;
+                println!("{count} {}", frames.replace(0));
+            })
+            .detach();
+        });
         ExitCode::from(u8::from(ended.is_err()))
     }
 
@@ -448,6 +490,40 @@ mod linux {
             before = wanted;
         }
         assert!(client.finish(), "the client ended with an error");
+        Ok(())
+    }
+
+    fn timers_go_on_while_an_animated_wayland_window_is_covered() -> Result<(), String> {
+        let session = Wayland::start("covered", UNION)?;
+        let client = Client::start(session.client(&this("animates-window")));
+        let mut last = 0;
+        let mut frames = || {
+            let line = client.line().expect("the timer runs");
+            let (count, frames) = line.split_once(' ').expect("two numbers");
+            last += 1;
+            assert_eq!(count, last.to_string(), "each once");
+            frames.parse::<u32>().expect("a number of frames")
+        };
+        let until = |frames: &mut dyn FnMut() -> u32, wanted: fn(u32) -> bool| {
+            assert!((0..100).any(|_| wanted(frames())), "it draws the same");
+        };
+        until(&mut frames, |frames| frames > 1);
+
+        let cover = Client::start(session.client(&this("covers")));
+        assert_eq!(cover.line().as_deref(), Some("presented"));
+        until(&mut frames, |frames| frames == 0);
+        let process = format!("/proc/{}", client.id());
+        let (before, started) = (busy_ticks(&process), Instant::now());
+        for _ in 0..20 {
+            assert_eq!(frames(), 0, "it is covered");
+        }
+        let took = started.elapsed();
+        assert!(took > Duration::from_millis(1500), "too often: {took:?}");
+        let ticks = busy_ticks(&process) - before;
+        assert!(ticks < 20, "it does not sleep: {ticks} ticks in {took:?}");
+
+        assert!(cover.finish(), "the client ended with an error");
+        until(&mut frames, |frames| frames > 1);
         Ok(())
     }
 

@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use smudge_core::channel::channel;
 use smudge_core::element::Element;
@@ -24,7 +24,7 @@ use smudge_core::window::{
 
 use crate::backend::fake::{FakeLoop, Screen};
 use crate::backend::{BackendEvent, SurfaceInfo};
-use crate::driver::Driver;
+use crate::driver::{DEFAULT_PERIOD, Driver};
 use crate::error::BackendError;
 use crate::handle::raw_window_handle::HandleError;
 use crate::handle::with_window_handles;
@@ -1166,6 +1166,164 @@ fn what_a_timer_writes_reaches_its_effects_behind_a_covered_window() {
         let within = if tick == 1 { 1500 * MS } else { 1000 * MS };
         system.pass(&mut driver, within);
         assert_eq!(seen.get(), tick);
+    }
+}
+
+type Times = Rc<RefCell<Vec<Instant>>>;
+
+/// Returns a timer that runs every `period`, and the times at which it did.
+fn timed(driver: &mut Driver, period: Duration) -> Times {
+    let runs = Times::default();
+    let log = Rc::clone(&runs);
+    driver.app.configure(|_| {
+        timer::every(period, move || log.borrow_mut().push(timer::now())).detach();
+    });
+    runs
+}
+
+/// Starts an app that draws something new in every frame, and returns the times
+/// of the frames.
+fn animated() -> (FakeLoop, Driver, Times) {
+    let width = RwSignal::new(0.0);
+    let shown = width.clone();
+    let (system, mut driver) = start(RunUntil::default(), move || bar(&shown));
+    let frames = Times::default();
+    let log = Rc::clone(&frames);
+    driver.app.set_tick(move |at| {
+        log.borrow_mut().push(at);
+        width.update(|width| *width = (*width + 1.0) % 50.0);
+    });
+    driver.request_redraws();
+    (system, driver, frames)
+}
+
+#[test]
+fn timers_go_on_while_the_animated_window_is_covered() {
+    let (mut system, mut driver, frames) = animated();
+    system.pass(&mut driver, 500 * MS);
+    let runs = timed(&mut driver, 1000 * MS);
+    system.screen.covered.set(true);
+    let covered = system.clock.now();
+    let drawn = frames.borrow().len();
+    system.pass(&mut driver, 5500 * MS);
+    let ran: Vec<_> = runs.borrow().iter().map(|at| *at - covered).collect();
+    assert_eq!(ran, [1, 2, 3, 4, 5].map(|second| second * 1000 * MS));
+    assert_eq!(frames.borrow().len(), drawn);
+
+    system.screen.covered.set(false);
+    system.pass(&mut driver, 100 * MS);
+    assert!(frames.borrow().len() > drawn);
+    assert_eq!(runs.borrow().len(), 5, "no frame runs one again");
+}
+
+#[test]
+fn a_timer_that_is_always_due_does_not_spin_behind_a_covered_window() {
+    let still = start(RunUntil::default(), pad);
+    let (system, driver, _) = animated();
+    for (mut system, mut driver) in [still, (system, driver)] {
+        system.screen.covered.set(true);
+        let runs = timed(&mut driver, Duration::ZERO);
+        system.pass(&mut driver, 200 * MS);
+        let before = runs.borrow().len();
+        system.pass(&mut driver, 60 * DEFAULT_PERIOD);
+        let ran = runs.borrow().len() - before;
+        assert!((50..=70).contains(&ran), "ran {ran} times");
+    }
+}
+
+#[test]
+fn a_window_that_draws_runs_its_timers_in_its_frames() {
+    for paced in [false, true] {
+        let (mut system, mut driver, frames) = animated();
+        if paced {
+            system.screen.paced.set(true);
+            driver.panes[0].pacing.frame_period = None;
+        }
+        let runs = timed(&mut driver, 40 * MS);
+        for _ in 0..60 {
+            system.screen.shows.set(false);
+            system.pass(&mut driver, 16 * MS);
+        }
+        let (runs, frames) = (runs.borrow(), frames.borrow());
+        assert!(runs.len() > 15, "ran {} times", runs.len());
+        assert!(runs.iter().all(|at| frames.contains(at)), "paced {paced}");
+    }
+}
+
+#[test]
+fn a_due_timer_waits_100_milliseconds_for_the_frame() {
+    let (mut system, mut driver, _) = animated();
+    system.screen.covered.set(true);
+    system.pass(&mut driver, 50 * MS);
+    let asked = driver.asked.expect("it waits for a frame");
+    let runs = timed(&mut driver, 10 * MS);
+    system.pass(&mut driver, asked + 99 * MS - system.clock.now());
+    assert_eq!(*runs.borrow(), []);
+    system.pass(&mut driver, MS);
+    assert_eq!(*runs.borrow(), [asked + 100 * MS]);
+}
+
+#[test]
+fn a_covered_window_that_hears_something_runs_its_timers() {
+    let (mut system, mut driver, _) = animated();
+    let runs = timed(&mut driver, 200 * MS);
+    system.screen.covered.set(true);
+    for _ in 0..100 {
+        system.send(&mut driver, click());
+        system.pass(&mut driver, 30 * MS);
+    }
+    let runs = runs.borrow().len();
+    assert!((14..=15).contains(&runs), "ran {runs} times");
+}
+
+#[test]
+fn a_wait_for_a_frame_ends_with_the_window_that_asked() {
+    let (mut system, mut driver, _) = animated();
+    system.screen.covered.set(true);
+    system.pass(&mut driver, 500 * MS);
+    system.lose(&mut driver);
+    system.pass(&mut driver, 500 * MS);
+    let runs = timed(&mut driver, 10 * MS);
+    let shown = system.clock.now();
+    system.create(&mut driver, 120, 80, 1.0);
+    system.pass(&mut driver, 90 * MS);
+    assert_eq!(*runs.borrow(), [], "the new surface has its own patience");
+    system.pass(&mut driver, 50 * MS);
+    assert!(runs.borrow()[0] >= shown + 100 * MS);
+
+    system.pass(&mut driver, 500 * MS);
+    let other = open(&mut system, &mut driver, small("Other").visible(false), pad);
+    system.pass(&mut driver, 500 * MS);
+    system.send_to(&mut driver, other.id(), BackendEvent::Closed);
+    runs.take();
+    system.pass(&mut driver, 90 * MS);
+    assert_eq!(*runs.borrow(), [], "one window waits anew");
+}
+
+#[test]
+fn a_timer_does_not_wait_for_a_frame_that_is_far_away() {
+    for (period, expected) in [(100 * MS, 9), (Duration::ZERO, 60)] {
+        let (mut system, mut driver, frames) = animated();
+        system.pass(&mut driver, 500 * MS);
+        let runs = timed(&mut driver, period);
+        let start = system.clock.now();
+        driver.panes[0].pacing.next_frame = Some(start + 1000 * MS);
+        let drawn = frames.borrow().len();
+        system.pass(&mut driver, 990 * MS);
+        assert_eq!(frames.borrow().len(), drawn, "no frame comes sooner");
+        let runs = runs.take();
+        assert!(
+            runs.len().abs_diff(expected) < 3,
+            "ran {} times",
+            runs.len()
+        );
+        if period > Duration::ZERO {
+            let ran: Vec<_> = runs.iter().map(|at| *at - start).collect();
+            let wanted: Vec<_> = (1..10).map(|count| count * period).collect();
+            assert_eq!(ran, wanted);
+        }
+        system.pass(&mut driver, 20 * MS);
+        assert!(frames.borrow().len() > drawn, "the frame comes in time");
     }
 }
 

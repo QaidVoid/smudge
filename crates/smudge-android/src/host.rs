@@ -43,6 +43,10 @@ const NO_INSETS: (Edges<f32>, f32) = (Edges::all(0.0), 0.0);
 /// says so.
 const SLOW: Duration = Duration::from_millis(16);
 
+/// How long a time that has passed waits for the frame that is asked for. The
+/// frame runs what is due, and may not come.
+const LATE: Duration = Duration::from_millis(100);
+
 /// The app and the view of this process.
 pub(crate) struct Host {
     canvas: Rc<Canvas>,
@@ -680,7 +684,7 @@ impl Host {
 
     /// Writes what the app wants from Android into the header, and returns
     /// the number of the streams' memory. A frame that is asked for runs what
-    /// is due already, so the header names no time that has passed with it.
+    /// is due already, so a time that has passed is [`LATE`] with it.
     fn answer(&mut self) -> i32 {
         let scale = self.view.as_ref().map_or(1.0, |view| view.scale);
         let app = self.app.as_mut().map(DriverHandle::app);
@@ -711,10 +715,12 @@ impl Host {
             requests |= wire::SCREEN_ON;
         }
         let now = Instant::now();
-        let until = self.until.filter(|until| !redraw || *until > now);
-        let wait = until.map_or(-1, |until| {
-            let wait = until.saturating_duration_since(now).as_nanos();
-            i32::try_from(wait.div_ceil(1_000_000)).unwrap_or(i32::MAX)
+        let wait = self.until.map_or(-1, |until| {
+            let wait = match until.saturating_duration_since(now) {
+                Duration::ZERO if redraw => LATE,
+                wait => wait,
+            };
+            i32::try_from(wait.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX)
         });
         encoder.ask(requests, wait, keyboard.numbers, menu);
         let (skipped, memory) = (encoder.skipped(), encoder.memory());
