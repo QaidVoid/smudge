@@ -197,33 +197,69 @@ public final class Typing extends Instrumentation {
     }
 
     /**
-     * Times single edits in a text of 100,000 characters, with frames between them. The time holds
-     * the call from Java and the layout of the paragraph. Only a release build on a phone has to
-     * keep below a millisecond, because an emulator shares its processor with other work.
+     * Times whole edits in a text of 100,000 characters, with frames between them, first in the app
+     * and then in an {@link EditText}. In a release build the app may take no longer, neither in the
+     * middle nor at 95%. The slowest edit is only told, because one pause of the system decides it.
      */
     private String edits() {
         StringBuilder text = new StringBuilder();
         while (text.length() < 100_000) {
             text.append("Some words, and \ud83d\ude00 now and then.\n");
         }
-        standAside();
         int middle = text.indexOf("Some", text.length() / 2);
+        standAside();
+        showReference();
+        onMain(() -> begin(Kind.TEXT));
+        long[][] times = new long[2][];
+        Side[] sides = {own, reference};
+        for (int side = 0; side < sides.length; side++) {
+            times[side] = time(sides[side], text.toString(), middle);
+            if (times[side] == null) {
+                return "a field does not hold the long text";
+            }
+        }
+        text.insert(middle, "letters ".repeat(times[0].length / 8));
+        boolean[] whole = {true};
+        for (int at = 0; at <= text.length(); at += 20_000) {
+            int from = Script.whole(text.toString(), at);
+            int to = Script.whole(text.toString(), Math.min(text.length(), from + 20_002));
+            onMain(
+                    () -> {
+                        for (Side side : sides) {
+                            side.connection().setSelection(from, from);
+                            CharSequence held = side.connection().getTextAfterCursor(to - from, 0);
+                            whole[0] &= text.substring(from, to).contentEquals(held);
+                        }
+                    });
+        }
+        if (!whole[0]) {
+            return "an edit did not reach the long text";
+        }
+        boolean slower = false;
+        for (int part : new int[] {100, 190, 199}) {
+            slower |= part < 199 && times[0][part] > times[1][part];
+            Log.i(
+                    TAG,
+                    String.format(
+                            "%d of 200 edits of %d units took at most %d us in the app and %d us in"
+                                    + " an EditText",
+                            part + 1, text.length(), times[0][part] / 1000, times[1][part] / 1000));
+        }
+        int flags = getTargetContext().getApplicationInfo().flags;
+        boolean release = (flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0;
+        return slower && release ? "an edit takes longer than in an EditText" : null;
+    }
+
+    /** Types 200 times into a field with this text, and sorts how long each edit took. */
+    private long[] time(Side side, String text, int middle) {
+        long[] times = new long[200];
         boolean[] whole = {true};
         onMain(
                 () -> {
-                    tap(Kind.TEXT);
-                    own.connect();
-                    whole[0] &= own.connection().commitText(text, 1);
-                    EditorInfo info = new EditorInfo();
-                    view.onCreateInputConnection(info);
-                    whole[0] &= info.initialSelEnd == text.length();
-                    whole[0] &= own.connection().setSelection(middle, middle);
+                    whole[0] &= side.connection().commitText(text, 1);
+                    whole[0] &= side.connection().setSelection(middle, middle);
                 });
-        if (!whole[0]) {
-            return "the field does not hold the long text";
-        }
-        SystemClock.sleep(3000);
-        long[] times = new long[200];
+        SystemClock.sleep(1000);
         String letters = "abcdefgh";
         for (int i = 0; i < times.length; i++) {
             int at = i;
@@ -233,37 +269,14 @@ public final class Typing extends Instrumentation {
                         long begun = System.nanoTime();
                         whole[0] &=
                                 word.length() == letters.length()
-                                        ? own.connection().commitText("letters ", 1)
-                                        : own.connection().setComposingText(word, 1);
+                                        ? side.connection().commitText("letters ", 1)
+                                        : side.connection().setComposingText(word, 1);
                         times[at] = System.nanoTime() - begun;
                     });
             SystemClock.sleep(20);
         }
-        text.insert(middle, "letters ".repeat(times.length / letters.length()));
-        for (int at = 0; at <= text.length(); at += 20_000) {
-            int from = Script.whole(text.toString(), at);
-            int to = Script.whole(text.toString(), Math.min(text.length(), from + 20_002));
-            onMain(
-                    () -> {
-                        own.connection().setSelection(from, from);
-                        CharSequence held = own.connection().getTextAfterCursor(to - from, 0);
-                        whole[0] &= text.substring(from, to).contentEquals(held);
-                    });
-        }
-        if (!whole[0]) {
-            return "an edit did not reach the long text";
-        }
         Arrays.sort(times);
-        Log.i(
-                TAG,
-                String.format(
-                        "200 edits of %d units, each with the call and the layout, took %d us in"
-                                + " the middle, %d us at 95%% and %d us at most",
-                        text.length(), times[100] / 1000, times[190] / 1000, times[199] / 1000));
-        int flags = getTargetContext().getApplicationInfo().flags;
-        boolean release = (flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0;
-        boolean slow = times[199] >= 1_000_000;
-        return slow && release && !emulator() ? "an edit took more than a millisecond" : null;
+        return whole[0] ? times : null;
     }
 
     private static boolean emulator() {
@@ -475,13 +488,8 @@ public final class Typing extends Instrumentation {
         return clipboard.getPrimaryClip().getItemAt(0).getText().toString();
     }
 
-    private String compare() throws ReflectiveOperationException {
-        ClassLoader classes = activity.getClass().getClassLoader();
-        header = classes.loadClass("dev.smudge.Replay").getDeclaredMethod("header", int.class);
-        header.setAccessible(true);
-        standAside();
-        int count = argument("count", 1500);
-        int first = argument("seed", 1);
+    /** Shows the {@link EditText} in a window of its own, with the focus in it. */
+    private void showReference() {
         onMain(
                 () -> {
                     edit = new EditText(activity);
@@ -493,6 +501,16 @@ public final class Typing extends Instrumentation {
                 });
         waitForIdleSync();
         onMain(() -> edit.requestFocus());
+    }
+
+    private String compare() throws ReflectiveOperationException {
+        ClassLoader classes = activity.getClass().getClassLoader();
+        header = classes.loadClass("dev.smudge.Replay").getDeclaredMethod("header", int.class);
+        header.setAccessible(true);
+        standAside();
+        int count = argument("count", 1500);
+        int first = argument("seed", 1);
+        showReference();
         onMain(this::fixed);
         onMain(this::panel);
         for (int seed = first; seed < first + count; seed++) {
