@@ -44,6 +44,8 @@ mod recipe_worker;
 #[rustfmt::skip]
 mod rendering;
 #[rustfmt::skip]
+mod shells;
+#[rustfmt::skip]
 mod signals;
 #[rustfmt::skip]
 mod styling;

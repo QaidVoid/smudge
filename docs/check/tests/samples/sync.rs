@@ -122,6 +122,11 @@ const PAGES: &[(&str, &str, &str)] = &[
         include_str!("rendering.rs"),
     ),
     (
+        "docs/guide/shells.md",
+        include_str!("../../../guide/shells.md"),
+        include_str!("shells.rs"),
+    ),
+    (
         "docs/guide/signals.md",
         include_str!("../../../guide/signals.md"),
         include_str!("signals.rs"),
