@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::Key;
-use smudge_core::style::Align;
+use smudge_core::style::{Align, Edges, Length};
 use smudge_core::theme::{ColorToken, SpaceToken};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
@@ -271,6 +271,48 @@ fn stack_children_overlap_across_the_stack() {
     assert_eq!(rects[2], stack_rect, "the first layer covers the stack");
     assert_eq!(rects[3], stack_rect, "the second layer covers the stack");
     harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_stack_keeps_the_inset_a_child_sets_for_itself() {
+    TextSystem::bundled_only().install();
+    let corner = Edges {
+        left: Length::auto(),
+        top: Length::px(4.0),
+        right: Length::px(6.0),
+        bottom: Length::auto(),
+    };
+    let badge = || {
+        panel().size(Size {
+            width: 10.0,
+            height: 8.0,
+        })
+    };
+    let mut harness = Harness::new(200.0, 100.0, 1.0, move || {
+        panel().child(
+            stack()
+                .size(Size {
+                    width: 80.0,
+                    height: 40.0,
+                })
+                .child(badge().inset(corner))
+                .child(badge().inset(move || corner))
+                .child(panel().absolute()),
+        )
+    });
+    harness.frame();
+
+    let rects = node_rects(&mut harness);
+    let stack = rects[1];
+    let placed = Rect::new(
+        stack.x1 - 16.0,
+        stack.y0 + 4.0,
+        stack.x1 - 6.0,
+        stack.y0 + 12.0,
+    );
+    assert_eq!(rects[2], placed, "a fixed inset stays");
+    assert_eq!(rects[3], placed, "a bound inset stays");
+    assert_eq!(rects[4], stack, "a child without an inset covers the stack");
 }
 
 #[test]

@@ -10,7 +10,7 @@ For a workspace users can rearrange, see [Docking](/guide/docking).
 |---|---|
 | `column()` | Lays children out top to bottom. |
 | `row()` | Lays children out horizontally in writing order. |
-| `stack()` | Layers children on top of each other in the same box. |
+| `stack()` | Layers children on top of each other in the same box. A child that sets its own `inset` is placed by it instead. |
 | `spacer()` | Takes the leftover space on the main axis, pushing its neighbors apart. |
 | `panel()` | The plain box: style, children, no behavior. |
 
