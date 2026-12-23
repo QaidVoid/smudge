@@ -5,9 +5,10 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use smudge_core::app::FrameOutput;
-
 use smudge_core::input::InputEvent;
-use smudge_core::window::{Capability, SurfaceError};
+use smudge_core::style::Edges;
+use smudge_core::text::TextScale;
+use smudge_core::window::{BackProgress, Capability, SurfaceError};
 
 use super::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker};
 use crate::driver::{Driver, Setup, usable};
@@ -60,6 +61,26 @@ pub enum ExternalEvent {
     /// How long a finger rests before it is a long press, which the person can
     /// choose on some systems.
     LongPressTime(Duration),
+    /// What the system covers of the window changed. Lengths are logical
+    /// pixels. It can come without a surface too, best before the first one, and
+    /// holds until the next one.
+    ///
+    /// While the keyboard moves this comes for each frame, before its
+    /// [`ExternalEvent::Redraw`].
+    Insets {
+        /// What the system's bars and the display's cutout cover at each edge.
+        safe_area: Edges<f32>,
+        /// How far the on-screen keyboard reaches above the bottom of that.
+        keyboard: f32,
+    },
+    /// The person wants text at another size. It can come without a surface
+    /// too, best before the first one, and holds until the next one.
+    TextScale(TextScale),
+    /// The gesture that leads to the back action moved, or ended without it
+    /// when there is no progress anymore.
+    BackProgress(Option<BackProgress>),
+    /// The person asked to go back, with a gesture or without one.
+    Back,
     /// The input of one event of the window system, in order. It can be
     /// empty, for an event that concerns input but carries none.
     /// [`DriverHandle::spare_inputs`] returns a buffer to fill.
@@ -214,6 +235,16 @@ impl DriverHandle {
             ExternalEvent::Redraw { refreshed } => BackendEvent::Redraw(Some(refreshed)),
             ExternalEvent::Paused(paused) => BackendEvent::Paused(paused),
             ExternalEvent::LongPressTime(time) => BackendEvent::LongPressTime(time),
+            ExternalEvent::Insets {
+                safe_area,
+                keyboard,
+            } => BackendEvent::Insets {
+                safe_area,
+                keyboard,
+            },
+            ExternalEvent::TextScale(scale) => BackendEvent::TextScale(scale),
+            ExternalEvent::BackProgress(progress) => BackendEvent::BackProgress(progress),
+            ExternalEvent::Back => BackendEvent::Back,
             ExternalEvent::Input(inputs) => BackendEvent::Input(inputs),
             ExternalEvent::Closed => BackendEvent::Closed,
         };
@@ -261,6 +292,13 @@ impl DriverHandle {
         while let Some(wanted) = self.driver.take_wanted() {
             self.driver.refused(wanted.surface, missing, &missing);
         }
+    }
+
+    /// Returns whether something in the app takes the system's back action: an
+    /// open popup or dialog, or a handler. The answer can change with every call
+    /// of the handle.
+    pub fn takes_back(&self) -> bool {
+        self.driver.takes_back()
     }
 
     /// Returns whether the run is over, because the window or the app closed

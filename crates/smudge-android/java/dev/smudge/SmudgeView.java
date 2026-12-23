@@ -1,17 +1,22 @@
 package dev.smudge;
 
-import android.app.Activity;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
+import android.graphics.Insets;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.DisplayMetrics;
+import android.util.TypedValue;
 import android.view.Choreographer;
 import android.view.Display;
+import android.view.DisplayCutout;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsAnimation;
 import android.view.WindowManager;
 import java.util.ArrayList;
 import java.util.List;
@@ -49,7 +54,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
     /** The views whose activity has not ended, oldest first. */
     private static final List<SmudgeView> OPEN = new ArrayList<>();
 
-    private final Activity activity;
+    private final SmudgeActivity activity;
     private final Motion motion = new Motion();
 
     /** Keeps what the pictures need. Rust sends all of it again to a view that takes over. */
@@ -88,17 +93,26 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
     /** Whether the window asks for the fastest mode. */
     private boolean fast;
 
+    /** The movement of the keyboard that Android announced and that has not ended. */
+    private Object moving;
+
+    /** Whether that movement has begun. */
+    private boolean begun;
+
     /** Whether {@link #onDraw} runs. */
     private boolean drawing;
 
     /** Whether the replay holds a picture of this density, drawn since this view started. */
     private boolean fresh;
 
-    SmudgeView(Activity activity) {
+    SmudgeView(SmudgeActivity activity) {
         super(activity);
         this.activity = activity;
         setWillNotDraw(false);
         setForceDarkAllowed(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            setWindowInsetsAnimationCallback(new Movement());
+        }
     }
 
     void create() {
@@ -109,12 +123,15 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
     private void takeOver() {
         if (current != null) {
             current.rest();
+            current.activity.takeBack(false);
         }
         current = this;
         forget();
         number = ++last;
         density = density();
         follow(Native.create(number, getWidth(), getHeight(), density));
+        tellFontScale();
+        tellInsets(getRootWindowInsets(), false);
     }
 
     /** Lets go of the picture and of everything that was kept for it. */
@@ -134,6 +151,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
     private void show() {
         trimming = false;
         fresh = false;
+        tellInsets(getRootWindowInsets(), false);
         follow(Native.started(number));
         tellLongPress();
     }
@@ -154,6 +172,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
 
     void stopped() {
         started = false;
+        moving = null;
         rest();
         follow(Native.stopped(number));
         if (trimming || current != this) {
@@ -189,6 +208,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         rest();
         if (current == this) {
             current = null;
+            activity.takeBack(false);
         }
         follow(Native.destroyed(number, finishing && OPEN.isEmpty()));
         for (SmudgeView view : new ArrayList<>(OPEN)) {
@@ -305,9 +325,22 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
                 hurryNoLonger();
             }
         }
+        activity.takeBack((requests & Replay.BACK) != 0);
         if ((requests & Replay.FINISH) != 0) {
             activity.finish();
         }
+    }
+
+    void back() {
+        follow(Native.back(number));
+    }
+
+    void backMoves(float progress, int edge) {
+        follow(Native.backMoves(number, progress, edge));
+    }
+
+    void backStops() {
+        follow(Native.backStops(number));
     }
 
     /**
@@ -356,6 +389,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
 
     @Override
     protected void onConfigurationChanged(Configuration configuration) {
+        tellFontScale();
         resized();
         tellLongPress();
     }
@@ -408,6 +442,122 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         }
         follow(motion.send(number, event));
         return true;
+    }
+
+    /**
+     * Tells what text sizes become with the size of text that the person chose. Since version 14
+     * large text grows less than small text, so one factor cannot say it.
+     */
+    private void tellFontScale() {
+        follow(
+                Native.fontScale(
+                        scaled(8), scaled(10), scaled(12), scaled(14), scaled(16), scaled(18),
+                        scaled(20), scaled(24), scaled(30), scaled(48), scaled(64), scaled(96)));
+    }
+
+    /** Leaves a size exactly as it is when the person chose no other. */
+    private float scaled(float size) {
+        DisplayMetrics metrics = getResources().getDisplayMetrics();
+        float wanted = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size, metrics);
+        return size * (wanted / TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, size, metrics));
+    }
+
+    @Override
+    public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+        tellInsets(insets, moving != null);
+        return insets;
+    }
+
+    /**
+     * Tells what covers the view. Before version 11 the insets have one bottom edge for the bar and
+     * the keyboard, and the keyboard is what goes beyond the bar. Only the window's own insets still
+     * say how high the bar is, because the window takes that out for its views.
+     */
+    @SuppressWarnings("deprecation")
+    private void tellInsets(WindowInsets insets, boolean ahead) {
+        if (insets == null || current != this) {
+            return;
+        }
+        int left = insets.getSystemWindowInsetLeft();
+        int top = insets.getSystemWindowInsetTop();
+        int right = insets.getSystemWindowInsetRight();
+        int bar = getRootWindowInsets().getStableInsetBottom();
+        int bottom = Math.min(insets.getSystemWindowInsetBottom(), bar);
+        int keyboard = insets.getSystemWindowInsetBottom();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Insets bars =
+                    insets.getInsets(
+                            WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            left = bars.left;
+            top = bars.top;
+            right = bars.right;
+            bottom = bars.bottom;
+            keyboard = insets.getInsets(WindowInsets.Type.ime()).bottom;
+        } else if (insets.getDisplayCutout() != null) {
+            DisplayCutout cutout = insets.getDisplayCutout();
+            left = Math.max(left, cutout.getSafeInsetLeft());
+            top = Math.max(top, cutout.getSafeInsetTop());
+            right = Math.max(right, cutout.getSafeInsetRight());
+            bottom = Math.max(bottom, cutout.getSafeInsetBottom());
+        }
+        follow(Native.insets(number, left, top, right, bottom, keyboard, ahead));
+    }
+
+    /**
+     * Follows the keyboard while it moves. Android tells where it will end up before it moves, and
+     * then where it is at each refresh, after the frames of that refresh ran.
+     */
+    private final class Movement extends WindowInsetsAnimation.Callback {
+        Movement() {
+            super(DISPATCH_MODE_STOP);
+        }
+
+        @Override
+        public void onPrepare(WindowInsetsAnimation animation) {
+            if ((animation.getTypeMask() & WindowInsets.Type.ime()) != 0) {
+                moving = animation;
+                begun = false;
+                postOnAnimation(() -> postOnAnimation(() -> endUnlessBegun(animation)));
+            }
+        }
+
+        @Override
+        public WindowInsetsAnimation.Bounds onStart(
+                WindowInsetsAnimation animation, WindowInsetsAnimation.Bounds bounds) {
+            if ((animation.getTypeMask() & WindowInsets.Type.ime()) != 0) {
+                moving = animation;
+                begun = true;
+            }
+            return bounds;
+        }
+
+        /**
+         * Ends a movement that was cancelled before it began, because Android 11 does not tell. One
+         * that goes on begins before the first frame after its announcement is drawn.
+         */
+        private void endUnlessBegun(WindowInsetsAnimation animation) {
+            if (!begun) {
+                onEnd(animation);
+            }
+        }
+
+        @Override
+        public WindowInsets onProgress(WindowInsets insets, List<WindowInsetsAnimation> running) {
+            tellInsets(insets, false);
+            if (posted) {
+                fresh = false;
+                invalidate();
+            }
+            return insets;
+        }
+
+        @Override
+        public void onEnd(WindowInsetsAnimation animation) {
+            if (animation == moving) {
+                moving = null;
+                tellInsets(getRootWindowInsets(), false);
+            }
+        }
     }
 
     private void resized() {

@@ -12,6 +12,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use smudge_core::app::FrameOutput;
+use smudge_core::style::Edges;
+use smudge_core::text::TextScale;
+use smudge_core::window::{BackEdge, BackProgress};
 use smudge_platform::PlatformError;
 use smudge_platform::backend::{
     DriverHandle, ExternalEvent, ExternalPresenter, ExternalWindow, Outcome, SurfaceRequest,
@@ -21,6 +24,9 @@ use crate::bitmaps::Pixels;
 use crate::encode::Encoder;
 use crate::motion::{Motion, Pointers};
 use crate::{run, wire};
+
+/// What the app assumes before a view says anything.
+const NO_INSETS: (Edges<f32>, f32) = (Edges::all(0.0), 0.0);
 
 /// The app and the view of this process.
 pub(crate) struct Host {
@@ -34,6 +40,10 @@ pub(crate) struct Host {
     pointers: Pointers,
     /// Whether the app knows itself as paused.
     paused: bool,
+    /// What the app knows of the bars and the keyboard, in logical pixels.
+    insets: (Edges<f32>, f32),
+    /// Whether the app shows how far a back gesture has come.
+    pulled: bool,
     /// When the app wants to turn again.
     until: Option<Instant>,
     /// Calls the app's `main`, which hands the app over.
@@ -57,6 +67,10 @@ struct View {
     started: bool,
     /// Whether something else has the person's attention.
     paused: bool,
+    /// What the system's bars and the cutout cover, in physical pixels.
+    bars: Edges<i32>,
+    /// How far the keyboard reaches from the bottom of the view.
+    keyboard: i32,
 }
 
 impl Host {
@@ -85,6 +99,8 @@ impl Host {
             surface: None,
             pointers: Pointers::default(),
             paused: false,
+            insets: NO_INSETS,
+            pulled: false,
             until: None,
             main: Box::new(main),
             log,
@@ -118,6 +134,8 @@ impl Host {
                 scale: scale(density),
                 started: false,
                 paused: false,
+                bars: Edges::all(0),
+                keyboard: 0,
             });
             if host.app.is_none() {
                 host.launch();
@@ -160,6 +178,57 @@ impl Host {
 
     pub(crate) fn paused(&mut self, view: i32, paused: bool) -> i32 {
         self.change(view, |view| view.paused = paused)
+    }
+
+    pub(crate) fn insets(
+        &mut self,
+        view: i32,
+        bars: Edges<i32>,
+        keyboard: i32,
+        ahead: bool,
+    ) -> i32 {
+        self.change(view, |view| {
+            view.bars = bars;
+            if !ahead {
+                view.keyboard = keyboard;
+            }
+        })
+    }
+
+    pub(crate) fn font_scale(&mut self, sizes: [f32; TextScale::SAMPLED.len()]) -> i32 {
+        self.call(|host| {
+            if let Some(app) = &mut host.app {
+                app.event(ExternalEvent::TextScale(TextScale::sampled(sizes)));
+            }
+            host.turn();
+        })
+    }
+
+    pub(crate) fn back_moves(&mut self, view: i32, progress: f32, edge: i32) -> i32 {
+        let edge = match edge {
+            0 => Some(BackEdge::Left),
+            1 => Some(BackEdge::Right),
+            _ => None,
+        };
+        self.back_event(view, |host, app| {
+            host.pulled = true;
+            let progress = BackProgress::new(progress, edge);
+            app.event(ExternalEvent::BackProgress(Some(progress)));
+        })
+    }
+
+    pub(crate) fn back_stops(&mut self, view: i32) -> i32 {
+        self.back_event(view, |host, app| {
+            host.pulled = false;
+            app.event(ExternalEvent::BackProgress(None));
+        })
+    }
+
+    pub(crate) fn back(&mut self, view: i32) -> i32 {
+        self.back_event(view, |host, app| {
+            host.pulled = false;
+            app.event(ExternalEvent::Back);
+        })
     }
 
     pub(crate) fn frame(&mut self, view: i32, time: i64) -> i32 {
@@ -309,6 +378,24 @@ impl Host {
         })
     }
 
+    /// Runs `event` with an app that takes the back action in this view and
+    /// has a surface there. A gesture can go on after the last handler or the
+    /// surface went, and then it changes nothing.
+    fn back_event(&mut self, view: i32, event: impl FnOnce(&mut Host, &mut DriverHandle)) -> i32 {
+        self.call(|host| {
+            if host.shows(view)
+                && host.surface.is_some()
+                && let Some(mut app) = host.app.take()
+            {
+                if app.takes_back() {
+                    event(host, &mut app);
+                }
+                host.app = Some(app);
+            }
+            host.turn();
+        })
+    }
+
     /// Starts the app that `main` hands over.
     fn launch(&mut self) {
         (self.main)();
@@ -324,15 +411,44 @@ impl Host {
         }
     }
 
-    /// Gives the app the surface that the view has now, or takes it away, and
-    /// tells it whether it is paused. The surface comes first, so an app that
-    /// goes from a paused view to a new one never counts as active between.
+    /// Gives the app what covers the view and the surface that it has now, or
+    /// takes that away, and tells it whether it is paused. The surface comes
+    /// before the pause, so an app that goes from a paused view to a new one
+    /// never counts as active between.
     fn follow(&mut self) {
+        self.follow_insets();
         self.follow_surface();
         let paused = self.view.as_ref().map_or(self.paused, |view| view.paused);
         if let Some(app) = self.app.as_mut().filter(|_| paused != self.paused) {
             self.paused = paused;
             app.event(ExternalEvent::Paused(paused));
+        }
+    }
+
+    fn follow_insets(&mut self) {
+        let Some((view, app)) = self.view.as_ref().zip(self.app.as_mut()) else {
+            return;
+        };
+        let logical = |pixels: i32| pixels.max(0) as f32 / view.scale;
+        let Edges {
+            top,
+            right,
+            bottom,
+            left,
+        } = view.bars;
+        let safe_area = Edges {
+            top: logical(top),
+            right: logical(right),
+            bottom: logical(bottom),
+            left: logical(left),
+        };
+        let keyboard = logical(view.keyboard.saturating_sub(bottom.max(0)));
+        if self.insets != (safe_area, keyboard) {
+            self.insets = (safe_area, keyboard);
+            app.event(ExternalEvent::Insets {
+                safe_area,
+                keyboard,
+            });
         }
     }
 
@@ -352,15 +468,25 @@ impl Host {
             (Some(_), Some((size, scale))) => ExternalEvent::Configured { size, scale },
         });
         if surface.is_none() {
+            if std::mem::take(&mut self.pulled) {
+                app.event(ExternalEvent::BackProgress(None));
+            }
             self.pointers = Pointers::default();
             self.canvas.redraw.set(false);
         }
         self.surface = surface;
     }
 
-    /// Runs what is due in the app, and ends it once it closes.
+    /// Runs what is due in the app, and ends it once it closes. A back gesture
+    /// that nothing takes anymore ends as well.
     fn turn(&mut self) {
         self.until = self.app.as_mut().and_then(DriverHandle::turn);
+        if self.pulled
+            && let Some(app) = self.app.as_mut().filter(|app| !app.takes_back())
+        {
+            self.pulled = false;
+            app.event(ExternalEvent::BackProgress(None));
+        }
         if let Some(app) = self.app.take_if(|app| app.closing()) {
             if let Err(error) = app.finish() {
                 (self.log)(&format!("the app ended: {error}"));
@@ -369,6 +495,8 @@ impl Host {
             self.canvas.redraw.set(false);
             self.surface = None;
             self.paused = false;
+            self.insets = NO_INSETS;
+            self.pulled = false;
             self.until = None;
         }
     }
@@ -388,6 +516,9 @@ impl Host {
         }
         if self.app.is_none() && self.view.is_some() {
             requests |= wire::FINISH;
+        }
+        if self.app.as_ref().is_some_and(DriverHandle::takes_back) {
+            requests |= wire::BACK;
         }
         let now = Instant::now();
         let until = self.until.filter(|until| !redraw || *until > now);

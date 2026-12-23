@@ -14,10 +14,13 @@ use smudge_core::input::{Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, px};
+use smudge_core::text::TextScale;
 use smudge_core::widget::panel;
 use smudge_core::window::Cursor;
 use smudge_test::Harness;
-use smudge_text::{FontWeight, RichText, RichTextWrapExt, Span, SpanStyle, TextSystem, rich_text};
+use smudge_text::{
+    FontWeight, RichText, RichTextExt, RichTextWrapExt, Span, SpanStyle, TextSystem, rich_text,
+};
 
 /// The window the paragraphs sit in.
 const WINDOW: (f32, f32) = (320.0, 120.0);
@@ -1657,4 +1660,77 @@ fn horizontal_reveal_exposes_the_slanted_run_without_overscrolling() {
             );
         }
     }
+}
+
+#[test]
+fn every_size_of_a_paragraph_grows_with_the_text_the_person_wants() {
+    let paragraph = |times: f32, sheet: bool| {
+        let mut harness = shaped_harness(
+            move || {
+                let span = |text, monospace, size| {
+                    let style = SpanStyle {
+                        monospace,
+                        size,
+                        ..SpanStyle::default()
+                    };
+                    Span::new(text, style)
+                };
+                Rc::new([
+                    span("one ", false, None),
+                    span("two ", false, Some(14.0 * times)),
+                    span("three", true, None),
+                ])
+            },
+            move |paragraph| {
+                let paragraph = paragraph.font_size(px(10.0 * times));
+                if sheet {
+                    paragraph
+                } else {
+                    paragraph.code_size(px(8.0 * times))
+                }
+            },
+        );
+        if sheet {
+            let size = 9.0 * times;
+            let rules = format!("rich-text::code {{ font-size: {size}px; }}");
+            harness
+                .app()
+                .add_stylesheet(Stylesheet::parse("code.css", &rules));
+        }
+        harness
+    };
+    for sheet in [false, true] {
+        let mut wanted = paragraph(2.0, sheet);
+        wanted.frame();
+        let mut scaled = paragraph(1.0, sheet);
+        scaled.frame();
+        let twice = TextScale::sampled(TextScale::SAMPLED.map(|size| 2.0 * size));
+        scaled.app().set_text_scale(twice);
+        scaled.frame();
+        scaled.assert_matches(&wanted);
+    }
+}
+
+#[test]
+fn a_span_follows_the_setting_when_the_text_around_it_keeps_its_size() {
+    let paragraph = |size: f32| {
+        shaped_harness(
+            move || {
+                let small = SpanStyle {
+                    size: Some(size),
+                    ..SpanStyle::default()
+                };
+                Rc::new([plain("large "), Span::new("small", small)])
+            },
+            |paragraph| paragraph.font_size(px(48.0)),
+        )
+    };
+    let mut wanted = paragraph(24.0);
+    wanted.frame();
+    let mut scaled = paragraph(12.0);
+    scaled.frame();
+    let curve = TextScale::SAMPLED.map(|size| if size < 48.0 { 2.0 * size } else { size });
+    scaled.app().set_text_scale(TextScale::sampled(curve));
+    scaled.frame();
+    scaled.assert_matches(&wanted);
 }

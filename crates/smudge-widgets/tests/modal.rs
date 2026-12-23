@@ -10,7 +10,7 @@ use smudge_core::geometry::{Color, Point};
 use smudge_core::input::{Handled, Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
-use smudge_core::style::{pct, px};
+use smudge_core::style::{Edges, pct, px};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::ColorToken;
 use smudge_core::widget::panel;
@@ -671,4 +671,24 @@ fn an_open_dialog_keeps_the_check_and_applies_the_same_state_to_both_names() {
         assert_eq!(h.pixel(x + 21, 60) == Some([32, 64, 96, 255]), active);
         h.assert_matches_full_repaint();
     }
+}
+
+#[test]
+fn a_dialog_is_centered_above_the_keyboard_and_the_back_action_closes_it() {
+    let open = RwSignal::new(false);
+    let (mut harness, _) = scene(open.clone());
+    open_it(&mut harness);
+    let rules = Stylesheet::parse("app.css", "backdrop { padding-top: 10px; }");
+    assert!(rules.diagnostics().is_empty());
+    harness.app().add_stylesheet(rules);
+    let bars = Edges {
+        top: 20.0,
+        ..Edges::all(0.0)
+    };
+    harness.app().set_insets(bars, 70.0);
+    harness.settle();
+    let dialog = named(&mut harness, "Unsaved changes").expect("the dialog shows");
+    assert_eq!((dialog.bounds.x0, dialog.bounds.y0), (90.0, 50.0));
+    assert!(harness.app().go_back());
+    assert!(!open.get());
 }

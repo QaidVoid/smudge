@@ -18,6 +18,10 @@ import android.system.Os;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager.LayoutParams;
+import android.window.BackEvent;
+import android.window.OnBackAnimationCallback;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import java.io.File;
 
 /** The activity of an app, which shows it in one view that covers the whole window. */
@@ -26,6 +30,11 @@ public final class SmudgeActivity extends Activity {
     private static ParcelFileDescriptor wakes;
 
     private SmudgeView view;
+
+    /** Whether the app takes the back action, and what Android calls for it since version 13. */
+    private boolean takesBack;
+
+    private Object callback;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -82,6 +91,73 @@ public final class SmudgeActivity extends Activity {
         super.onTrimMemory(level);
         if (level >= TRIM_MEMORY_UI_HIDDEN) {
             view.trim();
+        }
+    }
+
+    /**
+     * Lets the app take the back action, or leaves it to Android with its own animation. Android
+     * asks a callback only while it is registered.
+     */
+    void takeBack(boolean takes) {
+        if (takes == takesBack) {
+            return;
+        }
+        takesBack = takes;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return;
+        }
+        if (takes) {
+            OnBackInvokedCallback added = view::back;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                added = new Gesture(view);
+            }
+            getOnBackInvokedDispatcher()
+                    .registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, added);
+            callback = added;
+        } else {
+            getOnBackInvokedDispatcher()
+                    .unregisterOnBackInvokedCallback((OnBackInvokedCallback) callback);
+            callback = null;
+        }
+    }
+
+    /** Tells the app how far the back gesture has come. */
+    private static final class Gesture implements OnBackAnimationCallback {
+        private final SmudgeView view;
+
+        Gesture(SmudgeView view) {
+            this.view = view;
+        }
+
+        @Override
+        public void onBackStarted(BackEvent event) {
+            onBackProgressed(event);
+        }
+
+        @Override
+        public void onBackProgressed(BackEvent event) {
+            view.backMoves(event.getProgress(), event.getSwipeEdge());
+        }
+
+        @Override
+        public void onBackCancelled() {
+            view.backStops();
+        }
+
+        @Override
+        public void onBackInvoked() {
+            view.back();
+        }
+    }
+
+    /** Android calls this up to version 12. */
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (takesBack) {
+            view.back();
+        } else {
+            super.onBackPressed();
         }
     }
 

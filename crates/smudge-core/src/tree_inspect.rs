@@ -196,6 +196,7 @@ impl WidgetTree {
                     variants: node.variants.as_deref().unwrap_or(&Variants::default()),
                     state: node.interaction,
                     direction: node.resolved_direction,
+                    font: self.font_below(node.parent),
                 },
                 &mut details,
                 &|child| {
@@ -205,6 +206,7 @@ impl WidgetTree {
                         Parent {
                             id,
                             text: &node.text,
+                            font: self.font_below(Some(id)),
                             style: &node.resolved,
                             direction: node.resolved_direction,
                             theme: &node.theme,

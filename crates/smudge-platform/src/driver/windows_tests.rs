@@ -11,7 +11,8 @@ use smudge_core::input::{
     Handled, InputEvent, Key, KeyEvent, Modifiers, Pointer, PointerButton, PointerId,
 };
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
-use smudge_core::style::{pct, px};
+use smudge_core::style::{Edges, pct, px};
+use smudge_core::text::{TextRole, TextScale, text_scale};
 use smudge_core::theme::{ColorScheme, ColorToken};
 use smudge_core::timer;
 use smudge_core::widget::{Panel, panel};
@@ -254,6 +255,52 @@ fn the_app_is_active_while_one_of_its_windows_is() {
     system.send_to(&mut driver, root, BackendEvent::Closed);
     assert_eq!(run(&mut system, &mut driver), (vec![Stopped], false, false));
     assert!(!driver.closing(), "a window is left");
+}
+
+#[test]
+fn insets_and_the_back_action_concern_one_window_and_the_text_scale_all() {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let watch = |name: &'static str| {
+        let (reads, backs) = (Rc::clone(&heard), Rc::clone(&heard));
+        move || {
+            window::on_back(move || backs.borrow_mut().push((name, "back", 0.0)));
+            RenderEffect::new(move || {
+                let mut reads = reads.borrow_mut();
+                reads.push((name, "keyboard", window::keyboard_inset()));
+            });
+            pad()
+                .width(|| px(text_scale().scaled(10.0, TextRole::Body)))
+                .background(Color::BLACK)
+        }
+    };
+    let (mut system, mut driver) = start(RunUntil::default(), watch("first"));
+    let other = open(&mut system, &mut driver, small("Other"), watch("other")).id();
+    let (screen, root) = (system.screen_of(other), driver.root());
+    heard.take();
+
+    let insets = |keyboard| BackendEvent::Insets {
+        safe_area: Edges::all(0.0),
+        keyboard,
+    };
+    system.send_to(&mut driver, other, insets(30.0));
+    system.send_to(&mut driver, root, insets(20.0));
+    system.send_to(&mut driver, other, BackendEvent::Back);
+    system.send_to(&mut driver, root, BackendEvent::Back);
+    assert_eq!(
+        heard.take(),
+        [
+            ("other", "keyboard", 30.0),
+            ("first", "keyboard", 20.0),
+            ("other", "back", 0.0),
+            ("first", "back", 0.0),
+        ]
+    );
+
+    let before = [presents(&system.screen), presents(&screen)];
+    let twice = TextScale::sampled(TextScale::SAMPLED.map(|size| size * 2.0));
+    system.send_to(&mut driver, other, BackendEvent::TextScale(twice));
+    let after = [presents(&system.screen), presents(&screen)];
+    assert_eq!(after, before.map(|count| count + 1), "both draw it");
 }
 
 #[test]

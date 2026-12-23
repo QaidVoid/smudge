@@ -758,6 +758,33 @@ impl Driver {
                 });
                 Ok(())
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            BackendEvent::Insets {
+                safe_area,
+                keyboard,
+            } => {
+                self.on(surface, |pane, app| {
+                    app.set_insets(safe_area, keyboard);
+                    pane.redraw_if_needed(app);
+                });
+                Ok(())
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            BackendEvent::TextScale(scale) => {
+                self.app.set_text_scale(scale);
+                self.redraw_if_needed();
+                Ok(())
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            BackendEvent::BackProgress(progress) => {
+                self.on(surface, |_, app| app.set_back_progress(progress));
+                Ok(())
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            BackendEvent::Back => {
+                self.on(surface, |_, app| app.go_back());
+                Ok(())
+            }
             BackendEvent::Closed => {
                 self.close(surface);
                 Ok(())
@@ -970,6 +997,13 @@ impl Driver {
             pane.backend
                 .watch_reduced_motion(&mut self.app, &self.waker);
         }
+    }
+
+    /// Returns whether something in the first window takes the system's back
+    /// action.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn takes_back(&self) -> bool {
+        !self.closing && self.app.takes_back()
     }
 
     /// Carries out what the app asked for and shows the cursor `surface` asks

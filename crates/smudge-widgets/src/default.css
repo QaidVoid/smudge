@@ -479,7 +479,8 @@ color-popup slider.alpha slider-track {
 }
 
 color-popup text-input.hex {
-    height: 28px;
+    height: 2em;
+    min-height: 28px;
     padding: var(--space-small) var(--space-medium);
     background: var(--surface);
     border: 1px solid var(--border);

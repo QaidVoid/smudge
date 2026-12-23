@@ -2,14 +2,18 @@
 # Builds the app and its checks, installs both on one device and prints what
 # they found.
 # Usage: run.sh SERIAL [--pixels | --scroll SECONDS | --cards SECONDS |
-# --idle SECONDS | --motion SECONDS] [--release].
+# --idle SECONDS | --motion SECONDS | --around | --hands] [--release].
 # The tools come from ANDROID_HOME and JAVA_HOME, as for
 # `cargo smudge android build`. With --pixels it compares pages of cells with
 # the CPU renderer. With --scroll or --cards it measures the memory and the
 # frames of a list of text or of cards that scrolls. With --idle it counts what
 # wakes an app that has nothing to do, and with --motion the refreshes that a
-# moving list misses. Otherwise it checks the life of the app and turns the
-# screen, which suits an emulator.
+# moving list misses. With --around it compares the insets, the size of text and
+# the way of the back action with what Android says. On an emulator it changes
+# the font scale for that and puts it back, and a phone keeps its own. With
+# --hands a view inside the app gives a finger up, which has to scroll the list
+# behind it, and a touchpad scrolls the list and drags on it. Otherwise it checks
+# the life of the app and turns the screen, which suits an emulator.
 set -eu
 serial="$1"
 shift
@@ -32,6 +36,14 @@ case "${1:-}" in
         check=.Pace
         extras="-e scene ${1#--} -e seconds $2"
         shift 2
+        ;;
+    --around)
+        check=.Around
+        shift
+        ;;
+    --hands)
+        check=.Hands
+        shift
         ;;
 esac
 here="$(cd "$(dirname "$0")" && pwd)"

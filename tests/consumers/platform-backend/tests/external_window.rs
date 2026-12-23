@@ -8,15 +8,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use consumer_platform_backend::{BAR, Loop};
-use smudge_core::element::{Element, IntoElement};
+use smudge_core::element::{Element, IntoElement, show};
 use smudge_core::geometry::{Color, Corners, PixelRect, Rect, Size};
 use smudge_core::input::InputEvent;
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
-use smudge_core::style::px;
+use smudge_core::style::{Edges, px};
+use smudge_core::text::{TextRole, TextScale, text_scale};
 use smudge_core::widget::{PaintCx, Widget, panel};
 use smudge_core::window::Activity::{Active, Paused, Stopped};
-use smudge_core::window::{self, WindowAttributes};
+use smudge_core::window::{self, BackProgress, WindowAttributes};
 use smudge_core::{channel as messages, timer};
 use smudge_platform::backend::{ExternalEvent, Outcome, Setup};
 use smudge_platform::{PlatformError, PresentStatsHandle, WindowOptions};
@@ -400,6 +401,57 @@ fn requests_and_input_pass_between_the_app_and_the_window() {
     );
     run.send(ExternalEvent::Input(vec![InputEvent::WindowFocus(false)]));
     assert_eq!(run.shown()[0].bars, [10.0]);
+}
+
+#[test]
+fn insets_and_the_text_scale_that_come_early_hold_for_the_first_frame() {
+    let width = move || {
+        let covered = window::safe_area().left + window::keyboard_inset();
+        px(covered + text_scale().scaled(10.0, TextRole::Body))
+    };
+    let mut run = Loop::start(
+        move || panel().child(panel().width(width).height(px(20.0)).background(BAR)),
+        |_| {},
+    );
+    let insets = |left, keyboard| ExternalEvent::Insets {
+        safe_area: Edges {
+            left,
+            ..Edges::all(0.0)
+        },
+        keyboard,
+    };
+    run.send(insets(7.0, 0.0));
+    let scale = TextScale::sampled(TextScale::SAMPLED.map(|size| 2.0 * size));
+    run.send(ExternalEvent::TextScale(scale));
+    run.open(200, 100, 1.0);
+    let bars: Vec<_> = run.shown().into_iter().map(|shown| shown.bars).collect();
+    assert_eq!(bars, [[27.0]]);
+    run.send(insets(7.0, 30.0));
+    run.send(ExternalEvent::TextScale(TextScale::default()));
+    let bars: Vec<_> = run.shown().into_iter().map(|shown| shown.bars).collect();
+    assert_eq!(bars, [[57.0], [47.0]], "each change brings its frame");
+}
+
+#[test]
+fn the_back_action_is_the_apps_while_it_has_a_handler() {
+    let page = RwSignal::new(false);
+    let shown = page.clone();
+    let mut run = Loop::start(
+        move || panel().child(show(move || shown.get(), || panel().on_back(window::close))),
+        |_| {},
+    );
+    run.open(200, 100, 1.0);
+    assert!(!run.driver.takes_back());
+    page.set(true);
+    run.settle();
+    assert!(run.driver.takes_back());
+    let progress = BackProgress::new(0.5, None);
+    run.send(ExternalEvent::BackProgress(Some(progress)));
+    run.send(ExternalEvent::BackProgress(None));
+    assert!(run.driver.takes_back() && !run.driver.closing());
+    run.driver.event(ExternalEvent::Back);
+    assert!(run.driver.closing());
+    assert!(!run.driver.takes_back(), "an app that closes takes nothing");
 }
 
 #[test]

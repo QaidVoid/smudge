@@ -12,6 +12,7 @@
 use std::rc::Rc;
 
 use crate::geometry::{Color, Point};
+use crate::text::{TextRole, TextScale};
 use crate::theme::{ColorToken, ColorValue, CornerValues, LengthValue, Spacing, Theme};
 
 /// A painted detail that is styled separately from its node.
@@ -1064,7 +1065,12 @@ impl Style {
         bounded_or(size, parent).max(0.0)
     }
 
-    pub(crate) fn compute_text(&self, parent: &ComputedText, theme: &Theme) -> ComputedText {
+    pub(crate) fn compute_text(
+        &self,
+        parent: &ComputedText,
+        font: FontSize,
+        theme: &Theme,
+    ) -> ComputedText {
         ComputedText {
             color: self
                 .text
@@ -1077,7 +1083,7 @@ impl Style {
                 .or(parent.family.as_ref())
                 .filter(|families| !families.is_empty())
                 .cloned(),
-            size: self.computed_size(parent.size),
+            size: font.scaled(self),
             weight: self.text.weight.unwrap_or(parent.weight),
             italic: self.text.italic.unwrap_or(parent.italic),
             line_height: bounded_or(
@@ -1086,6 +1092,34 @@ impl Style {
             )
             .max(0.0),
         }
+    }
+}
+
+/// What a node's font size comes from: the size its parent's style names, and
+/// how large the person wants text to be.
+///
+/// The authored size is what descendants inherit and multiply, because a scale
+/// that is not one factor must apply once, to the size a text ends up with.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct FontSize {
+    /// The size the parent's style names, before the scale.
+    pub(crate) parent: f32,
+    /// How large the person wants text to be.
+    pub(crate) scale: TextScale,
+}
+
+impl FontSize {
+    /// The size a node with no parent starts from.
+    pub(crate) const INITIAL: f32 = 14.0;
+
+    /// The size `style` names.
+    pub(crate) fn authored(self, style: &Style) -> f32 {
+        style.computed_size(self.parent)
+    }
+
+    /// The size a node of `style` shows its text at.
+    pub(crate) fn scaled(self, style: &Style) -> f32 {
+        self.scale.scaled(self.authored(style), TextRole::Body)
     }
 }
 
@@ -1113,7 +1147,7 @@ impl ComputedText {
         Self {
             color: theme.lookup_color(ColorToken::TEXT, false),
             family: None,
-            size: 14.0,
+            size: FontSize::INITIAL,
             weight: 400,
             italic: false,
             line_height: 1.3,

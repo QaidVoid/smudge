@@ -25,6 +25,7 @@
 //! ```
 
 use smudge_core::stylesheet::Stylesheet;
+use smudge_core::text::{TextRole, text_scale};
 
 mod button;
 mod canvas;
@@ -115,6 +116,13 @@ pub fn default_stylesheet() -> Stylesheet {
             Stylesheet::parse_default("smudge-widgets/default.css", include_str!("default.css"));
     }
     DEFAULTS.with(Clone::clone)
+}
+
+/// Returns how high a box around one line of text has to be that is `height`
+/// logical pixels high while the person wants no larger text.
+pub(crate) fn height_for_text(height: f32) -> f32 {
+    const BODY: f32 = 14.0;
+    height * (text_scale().scaled(BODY, TextRole::Body) / BODY).max(1.0)
 }
 
 /// Creates a signal the library keeps for itself, such as a widget's own

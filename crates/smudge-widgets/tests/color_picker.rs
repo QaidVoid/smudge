@@ -14,6 +14,7 @@ use smudge_core::reactive::{RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, WritingDirection, px};
 use smudge_core::stylesheet::Stylesheet;
+use smudge_core::text::TextScale;
 use smudge_core::theme::ColorScheme;
 use smudge_core::theme::{ColorToken, Theme};
 use smudge_core::widget::panel;
@@ -1290,4 +1291,17 @@ fn a_late_color_an_outside_write_and_an_edit_each_settle_once() {
     open_picker(&mut harness);
     assert_eq!(color.get(), gray);
     assert_eq!(*writes.borrow(), [outside, gray]);
+}
+
+#[test]
+fn the_hex_field_grows_with_the_text_the_person_wants() {
+    let (mut harness, _) = light_window();
+    open_picker(&mut harness);
+    for (times, height) in [(2.0, 56.0), (0.5, 28.0), (1.0, 28.0)] {
+        let scale = TextScale::sampled(TextScale::SAMPLED.map(|size| times * size));
+        harness.app().set_text_scale(scale);
+        harness.settle();
+        let field = named(&mut harness, "Hex color").bounds;
+        assert_eq!(field.height(), height, "{times}");
+    }
 }

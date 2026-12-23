@@ -16,6 +16,16 @@ final class Native {
 
     static native int paused(int view, boolean paused);
 
+    static native int insets(int view, int left, int top, int right, int bottom, int keyboard, boolean ahead);
+
+    static native int fontScale(float of8, float of10, float of12, float of14, float of16, float of18, float of20, float of24, float of30, float of48, float of64, float of96);
+
+    static native int backMoves(int view, float progress, int edge);
+
+    static native int backStops(int view);
+
+    static native int back(int view);
+
     static native int frame(int view, long time);
 
     static native int motion(int view, int action, int which, int buttons, int pointers, int samples, int[] who, long[] times, float[] axes);

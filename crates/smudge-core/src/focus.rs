@@ -1311,6 +1311,12 @@ impl WidgetTree {
         start
     }
 
+    /// Returns whether the node `id` is mounted and neither it nor one of its
+    /// ancestors is hidden or fading out.
+    pub(crate) fn shown(&self, id: WidgetId) -> bool {
+        self.nodes.contains_key(id) && !self.hidden_in_tree(id)
+    }
+
     /// Returns whether the live node `id` or one of its ancestors is hidden.
     ///
     /// A stale id counts as visible, so a caller that resolves it finds
@@ -1615,10 +1621,11 @@ impl WidgetTree {
     /// absolutely positioned, moves its offset on each axis by the least
     /// that brings the target inside its content box. An oversized target
     /// aligns to the box's top or horizontal reading start, with the offset
-    /// clamped to the scroll range. The target starts as the focused node's
-    /// rectangle. After each scroll, the next ancestor reveals only the
-    /// part the inner ancestor shows. Each ancestor's handler runs in its
-    /// owner with the new offset, and only if that offset changed.
+    /// clamped to the scroll range. What the system's bars and the on-screen
+    /// keyboard cover does not count as part of the box. The target starts as
+    /// the focused node's rectangle. After each scroll, the next ancestor
+    /// reveals only the part the inner ancestor shows. Each ancestor's handler
+    /// runs in its owner with the new offset, and only if that offset changed.
     ///
     /// A focused node that cannot hold the focus, because it or an ancestor
     /// is hidden or it is disabled, scrolls nothing. A later pass in this
@@ -2200,7 +2207,7 @@ impl WidgetTree {
         false
     }
 
-    fn measured_reveal_pending(&self) -> bool {
+    pub(super) fn measured_reveal_pending(&self) -> bool {
         self.prepared_reveal
             .as_ref()
             .is_some_and(|(order, origin)| order.retired.strong_count() != 0 && origin.live(self))
@@ -2417,7 +2424,7 @@ impl WidgetTree {
                 next = None;
             }
             let row_span = indexed_span.take();
-            let view = node.content;
+            let view = self.uncovered(node.content);
             if matches!(mode, RevealScroll::Check(_))
                 && !target.is_empty()
                 && target.intersect(view) == target

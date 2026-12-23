@@ -27,6 +27,7 @@ use smudge_core::paint::{GlyphRun, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics, TextSelection};
 use smudge_core::style::{ComputedText, FontFamily, Length, Part, Style, WritingDirection};
+use smudge_core::text::{TextRole, TextScale, text_scale};
 use smudge_core::theme::{ColorValue, RadiusToken};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Widget};
@@ -222,7 +223,8 @@ pub struct SpanStyle {
     /// the view builds the spans again. [`Span::link`] wraps its handler so
     /// it runs the newest code after every hot patch.
     pub link: Option<Rc<dyn Fn()>>,
-    /// The font size in logical pixels. Without one, a monospace span
+    /// The font size in logical pixels, before the size of text the person
+    /// chose in the system's settings. Without one, a monospace span
     /// uses [`RichTextExt::code_size`] when set, then the `::code` size.
     /// Other spans use the paragraph's font size.
     ///
@@ -318,6 +320,8 @@ pub struct RichText {
     code_size: Length,
     code_family: Option<parley::FontFamily<'static>>,
     part_size: Option<f32>,
+    /// How large the person wants the sizes that spans name.
+    scale: TextScale,
     /// The font generation the shaped text was laid out under.
     font_generation: u64,
     /// The layout of the spans, shared with the pointer handlers that look
@@ -653,6 +657,7 @@ impl RichText {
             code_size: Length::Auto,
             code_family: None,
             part_size: None,
+            scale: TextScale::default(),
             font_generation: 0,
             layout,
             direction: WritingDirection::default(),
@@ -685,7 +690,7 @@ impl RichText {
 
     fn inline_code_size(&self) -> Option<f32> {
         match self.code_size {
-            Length::Px(size) => Some(size),
+            Length::Px(size) => Some(self.scale.scaled(size, TextRole::Body)),
             Length::Em(factor) => Some(self.style.size * factor),
             _ => None,
         }
@@ -708,6 +713,9 @@ impl RichText {
                     .zip(self.spans.iter())
                     .map(|(range, span)| {
                         let mut font = span_font(span);
+                        font.size = font
+                            .size
+                            .map(|size| self.scale.scaled(size, TextRole::Body));
                         if font.monospace {
                             has_code = true;
                             font.size = font.size.or(code_size);
@@ -906,13 +914,15 @@ impl Widget for RichText {
 
     fn text_changed(&mut self, text: &ComputedText) -> Dirty {
         let changed = self.style.update(text);
+        let scale = text_scale();
+        let rescaled = std::mem::replace(&mut self.scale, scale) != scale;
         if let Some(observer) = &mut self.metrics_observer
             && (observer.initial || changed)
         {
             observer.initial = false;
             (observer.notify)(text);
         }
-        if changed {
+        if changed || rescaled {
             self.invalidate_layout();
             Dirty::Layout
         } else {

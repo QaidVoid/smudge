@@ -7,17 +7,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use smudge_core::channel::{UiSender, channel};
-use smudge_core::element::{Element, IntoElement};
+use smudge_core::element::{Element, IntoElement, Layer, Placement, show};
 use smudge_core::geometry::{Color, Corners, Point};
 use smudge_core::image::Image;
 use smudge_core::paint::PaintOp;
 use smudge_core::path::{Path, PathPaint};
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
-use smudge_core::style::{Direction, px};
+use smudge_core::style::{Direction, Edges, px};
+use smudge_core::text::{TextRole, TextScale, text_scale};
 use smudge_core::timer;
 use smudge_core::widget::{PaintCx, Widget, panel};
 use smudge_core::window::{
-    self, Activity, Capability, SurfaceError, SurfaceState, WindowAttributes,
+    self, Activity, BackEdge, Capability, SurfaceError, SurfaceState, WindowAttributes,
 };
 use smudge_platform::{PlatformError, WindowOptions};
 use smudge_text::label;
@@ -801,6 +802,320 @@ fn a_signal_written_between_two_calls_makes_the_descriptor_readable() {
     assert!(phone.asks(wire::FRAME));
     assert!(phone.refresh(1));
     assert_eq!(phone.bar(), 80.0);
+}
+
+/// Starts an app that notes the insets and the back progress of each frame.
+fn noting<T: PartialEq + 'static>(read: fn() -> T) -> (Host, Rc<RefCell<Vec<T>>>) {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let noted = Rc::clone(&seen);
+    let main = move || {
+        let noted = Rc::clone(&noted);
+        let view = move || {
+            panel()
+                .width(move || {
+                    noted.borrow_mut().push(read());
+                    px(10.0)
+                })
+                .on_back(|| {})
+        };
+        run::run_with(WindowOptions::default(), view, |_| {}).expect("the options are sound");
+    };
+    (Host::new(main, log).expect("a pair of sockets"), seen)
+}
+
+const BARS: Edges<i32> = Edges {
+    top: 60,
+    right: 0,
+    bottom: 40,
+    left: 10,
+};
+
+#[test]
+fn the_first_frame_knows_the_insets_in_logical_pixels() {
+    let (mut host, seen) = noting(|| (window::safe_area(), window::keyboard_inset()));
+    host.create(1, 0, 0, 2.0);
+    host.insets(1, BARS, 30, false);
+    host.started(1);
+    seen.take();
+    host.resized(1, 400, 800, 2.0);
+    host.frame(1, 0);
+    let bars = Edges {
+        top: 30.0,
+        right: 0.0,
+        bottom: 20.0,
+        left: 5.0,
+    };
+    assert_eq!(seen.take(), [], "the first layout knew them already");
+    host.insets(1, BARS, 640, false);
+    host.frame(1, 0);
+    assert_eq!(seen.take(), [(bars, 300.0)], "above the bar at the bottom");
+    host.resized(1, 400, 800, 4.0);
+    host.frame(1, 0);
+    let half = Edges {
+        top: 15.0,
+        right: 0.0,
+        bottom: 10.0,
+        left: 2.5,
+    };
+    assert_eq!(seen.take(), [(half, 150.0)], "at another density");
+}
+
+#[test]
+fn a_keyboard_that_android_announces_waits_until_it_moves() {
+    let (mut host, seen) = noting(window::keyboard_inset);
+    host.create(1, 400, 800, 2.0);
+    host.started(1);
+    host.frame(1, 0);
+    let mut place = |keyboard, ahead| {
+        host.insets(1, BARS, keyboard, ahead);
+        host.frame(1, 0);
+    };
+    place(0, false);
+    place(640, true);
+    for keyboard in [0, 140, 440, 640] {
+        place(keyboard, false);
+    }
+    place(0, true);
+    place(340, false);
+    place(0, false);
+    assert_eq!(seen.take(), [0.0, 50.0, 200.0, 300.0, 150.0, 0.0]);
+}
+
+/// An activity that follows the answers as `SmudgeActivity` does, on one level
+/// of Android.
+struct Follower {
+    host: Host,
+    level: u32,
+    /// Whether a callback is registered, and how often that changed.
+    registered: bool,
+    changes: u32,
+    /// How often Android's own way back ran.
+    left: u32,
+}
+
+impl Follower {
+    /// Follows the last answer, and the one to a refresh after it.
+    fn follow(&mut self) {
+        self.follow_answer();
+        self.host.frame(1, 0);
+        self.follow_answer();
+    }
+
+    fn follow_answer(&mut self) {
+        let wanted = self.wanted();
+        if self.level >= 33 && wanted != self.registered {
+            self.registered = wanted;
+            self.changes += 1;
+        }
+    }
+
+    fn wanted(&self) -> bool {
+        header(&self.host, wire::REQUESTS) & wire::BACK != 0
+    }
+
+    fn go_back(&mut self) {
+        let taken = match self.level {
+            33.. => self.registered,
+            _ => self.wanted(),
+        };
+        if taken {
+            self.host.back(1);
+            assert!(
+                !self.wanted(),
+                "the answer says at once that nothing is left"
+            );
+            self.follow();
+        } else {
+            self.left += 1;
+        }
+    }
+}
+
+#[test]
+fn the_back_action_is_the_systems_until_a_dialog_opens_and_after_it_closed() {
+    for level in [29, 32, 33, 34, 36] {
+        let open = RwSignal::new(false);
+        let shown = open.clone();
+        let main = move || {
+            let open = shown.clone();
+            let view = move || {
+                panel().overlay_in(Layer::Dialog, open, Placement::Cover, || {
+                    panel().opacity(|| {
+                        let pulled = window::back_progress().map_or(0.0, |back| back.progress);
+                        1.0 - pulled / 2.0
+                    })
+                })
+            };
+            run::run_with(WindowOptions::default(), view, |_| {}).expect("the options are sound");
+        };
+        let mut host = Host::new(main, log).expect("a pair of sockets");
+        host.create(1, 400, 800, 2.0);
+        host.started(1);
+        let mut activity = Follower {
+            host,
+            level,
+            registered: false,
+            changes: 0,
+            left: 0,
+        };
+        activity.follow();
+        activity.go_back();
+        assert_eq!((activity.left, activity.changes), (1, 0), "level {level}");
+
+        open.set(true);
+        activity.host.woke();
+        activity.follow();
+        if level >= 34 {
+            activity.host.back_moves(1, 0.0, 0);
+            activity.host.back_moves(1, 0.6, 0);
+            activity.follow();
+            activity.host.back_stops(1);
+            activity.follow();
+        }
+        assert!(
+            open.get(),
+            "level {level}: a gesture let go of closes nothing"
+        );
+        assert_eq!(activity.changes, u32::from(level >= 33), "level {level}");
+        activity.go_back();
+        assert!(!open.get(), "level {level}");
+        assert_eq!(activity.left, 1, "level {level}: the dialog took it");
+        assert_eq!(
+            activity.changes,
+            2 * u32::from(level >= 33),
+            "level {level}"
+        );
+        activity.go_back();
+        assert_eq!(activity.left, 2, "level {level}");
+    }
+}
+
+#[test]
+fn a_back_gesture_ends_with_the_last_handler_and_reaches_no_other_view() {
+    let page = RwSignal::new(true);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let (shown, noted) = (page.clone(), Rc::clone(&seen));
+    let main = move || {
+        let (shown, noted) = (shown.clone(), Rc::clone(&noted));
+        let view = move || {
+            RenderEffect::new(move || {
+                let pulled = window::back_progress();
+                noted
+                    .borrow_mut()
+                    .push(pulled.map(|back| (back.progress, back.edge)));
+            });
+            panel().child(show(move || shown.get(), || panel().on_back(|| {})))
+        };
+        run::run_with(WindowOptions::default(), view, |_| {}).expect("the options are sound");
+    };
+    let mut host = Host::new(main, log).expect("a pair of sockets");
+    host.create(1, 400, 800, 2.0);
+    host.started(1);
+    host.frame(1, 0);
+    host.back_moves(2, 0.9, 1);
+    host.back_moves(1, 0.5, 1);
+    host.frame(1, 0);
+    page.set(false);
+    host.woke();
+    host.frame(1, 0);
+    host.back_moves(1, 0.7, 1);
+    host.frame(1, 0);
+    let moved = Some((0.5, Some(BackEdge::Right)));
+    assert_eq!(seen.take(), [None, moved, None]);
+}
+
+#[test]
+fn a_back_gesture_ends_with_the_surface_it_moved_over() {
+    for recreated in [false, true] {
+        let (mut host, seen) = noting(|| window::back_progress().map(|back| back.progress));
+        host.create(1, 400, 800, 2.0);
+        host.started(1);
+        host.frame(1, 0);
+        host.back_moves(1, 0.5, 0);
+        host.frame(1, 0);
+        host.stopped(1);
+        let view = if recreated {
+            host.create(2, 400, 800, 2.0);
+            2
+        } else {
+            1
+        };
+        host.back_stops(1);
+        host.started(view);
+        host.frame(view, 0);
+        assert_eq!(
+            seen.take(),
+            [None, Some(0.5), None],
+            "recreated: {recreated}"
+        );
+    }
+}
+
+#[test]
+fn a_view_without_a_surface_takes_no_back_action() {
+    let open = RwSignal::new(true);
+    let shown = open.clone();
+    let main = move || {
+        let open = shown.clone();
+        let view = move || panel().overlay_in(Layer::Dialog, open, Placement::Cover, panel);
+        run::run_with(WindowOptions::default(), view, |_| {}).expect("the options are sound");
+    };
+    let mut host = Host::new(main, log).expect("a pair of sockets");
+    host.create(1, 400, 800, 2.0);
+    host.started(1);
+    host.frame(1, 0);
+    host.stopped(1);
+    host.back_moves(1, 0.5, 0);
+    host.back(1);
+    assert!(open.get(), "nobody sees what would close");
+    host.started(1);
+    host.back(1);
+    assert!(!open.get());
+}
+
+#[test]
+fn text_of_a_new_font_scale_is_drawn_like_text_of_that_size() {
+    let show = |size: f32, scales: [f32; 2]| {
+        let main = move || {
+            let view = move || label("Hello").font_size(size);
+            run::run(WindowOptions::default(), view).expect("the options are sound");
+        };
+        let mut host = Host::new(main, log).expect("a pair of sockets");
+        host.create(1, 400, 200, 2.0);
+        host.started(1);
+        for scale in scales {
+            host.font_scale(TextScale::SAMPLED.map(|size| scale * size));
+            host.frame(1, 0);
+        }
+        picture(&host)
+    };
+    let (_, wanted, _) = show(32.0, [1.0, 1.0]);
+    let (_, changed, _) = show(16.0, [1.0, 2.0]);
+    let (_, small, _) = show(16.0, [1.0, 1.0]);
+    let parts = |floats: &[f32]| {
+        let (view, atlas) = floats.split_at(floats.len() / 2);
+        let sides = |corners: &[f32; 8]| (corners[2] - corners[0], corners[5] - corners[1]);
+        let sizes = |all: &[f32]| all.as_chunks::<8>().0.iter().map(sides).collect::<Vec<_>>();
+        (view.to_vec(), sizes(view), sizes(atlas))
+    };
+    let (view, on_view, in_atlas) = parts(&changed);
+    assert_eq!(on_view.len(), 5, "one part for each letter");
+    assert_eq!(view, parts(&wanted).0);
+    assert_eq!(
+        on_view, in_atlas,
+        "every letter has a glyph of its new size"
+    );
+    assert_ne!(view, parts(&small).0);
+}
+
+#[test]
+fn the_font_scale_reaches_the_app_before_its_first_frame() {
+    let (mut host, seen) = noting(|| text_scale().scaled(14.0, TextRole::Body));
+    host.create(1, 400, 800, 2.0);
+    host.font_scale(TextScale::SAMPLED.map(|size| 1.5 * size));
+    host.started(1);
+    host.frame(1, 0);
+    assert_eq!(seen.borrow().last(), Some(&21.0));
 }
 
 #[test]

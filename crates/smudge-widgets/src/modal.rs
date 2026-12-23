@@ -48,6 +48,7 @@ impl<W: Widget + 'static> IntoElement for Modal<W> {
                     .style_name("backdrop")
                     .align_items(Align::Center)
                     .justify_content(Justify::Center)
+                    .safe_area_padding()
                     .child(
                         content()
                             .style_slot("dialog")
@@ -67,6 +68,9 @@ impl<W: Widget + 'static> IntoElement for Modal<W> {
 /// Creates a modal dialog that shows the element `content` builds, centered
 /// over the window on a dimmed backdrop, while `open` reads `true`.
 ///
+/// It is centered in the part that the system's bars and the on-screen
+/// keyboard leave, while the backdrop covers the whole window.
+///
 /// The dialog draws over everything opened before it, wherever it is
 /// placed in the tree, so one inside a scroll view still covers the whole
 /// window, and what opens from inside it draws above it. While it shows,
@@ -74,7 +78,8 @@ impl<W: Widget + 'static> IntoElement for Modal<W> {
 /// stays inside it, and nothing behind it hears a key. The first node
 /// inside it that can take the focus takes it as it opens, unless a node
 /// asks for it with [`autofocus`](Element::autofocus). Escape closes it, by
-/// writing `false` to `open`, and the focus goes back to the node that held
+/// writing `false` to `open`, as does the system's back action where there is
+/// one, and the focus goes back to the node that held
 /// it before it opened, or nowhere when that node is gone. A press on the
 /// backdrop does not close it, since a dialog often holds work in progress.
 ///

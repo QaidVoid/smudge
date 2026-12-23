@@ -30,7 +30,9 @@ use smudge_core::window::Cursor;
 use smudge_text::{LabelExt, label};
 
 /// The height of the header and of every row, in logical pixels. Cells
-/// truncate to one line, so every row measures the same.
+/// truncate to one line, so every row measures the same. When the person
+/// wants larger text, as [`text_scale`](smudge_core::text::text_scale) tells,
+/// the header and the rows are as much higher as body text is larger.
 pub const ROW_HEIGHT: f32 = 28.0;
 
 /// How wide the strip at a header cell's right edge is, where a press
@@ -368,7 +370,7 @@ where
     let list = keyed(
         move || list_view.with(|rows| Rc::clone(&rows.0.items)),
         |indexed: &IndexedRow<T, K>| indexed.key.clone(),
-        ROW_HEIGHT,
+        || crate::height_for_text(ROW_HEIGHT),
         move |indexed: &IndexedRow<T, K>| {
             let row_index = indexed.index;
             let item = &indexed.row;
@@ -433,14 +435,7 @@ where
                 current_rows.with(|rows| rows.0.items.len())
             })
             .accessible_column_count(column_count)
-            .child(
-                panel()
-                    .row()
-                    .clip(true)
-                    .height(px(ROW_HEIGHT))
-                    .shrink(0.0)
-                    .child(header),
-            )
+            .child(panel().row().clip(true).shrink(0.0).child(header))
             .child(
                 table_origin(scroll(list))
                     .axis(ScrollAxis::Horizontal)
@@ -467,9 +462,9 @@ fn table_strip<W: Widget>(element: Element<W>) -> Element<W> {
     table_origin(element)
         .row()
         .gap(Size::default())
-        .height(px(ROW_HEIGHT))
+        .height(|| px(crate::height_for_text(ROW_HEIGHT)))
         .min_height(px(ROW_HEIGHT))
-        .max_height(px(ROW_HEIGHT))
+        .max_height(Length::Auto)
         .shrink(0.0)
 }
 
@@ -489,7 +484,7 @@ fn cell_slot(index: usize, declared: f32, widths: &RwSignal<Vec<f32>>) -> Elemen
     let widths = widths.clone();
     panel()
         .width(move || px(widths.with(|all| slot_width(requested_width(all, index, declared)))))
-        .height(px(ROW_HEIGHT))
+        .height(pct(100.0))
         .shrink(0.0)
         .clip(true)
 }
@@ -499,9 +494,9 @@ fn cell_box(alignment: Align) -> Element<Panel> {
         .width(pct(100.0))
         .min_width(Length::Auto)
         .max_width(Length::Auto)
-        .height(px(ROW_HEIGHT))
-        .min_height(px(ROW_HEIGHT))
-        .max_height(px(ROW_HEIGHT))
+        .height(pct(100.0))
+        .min_height(pct(100.0))
+        .max_height(pct(100.0))
         .basis(Length::Auto)
         .grow(0.0)
         .shrink(0.0)
@@ -802,7 +797,8 @@ where
                             let page = navigation
                                 .visible
                                 .read(|height| {
-                                    height.map(|height| ((height / ROW_HEIGHT) as usize).max(1))
+                                    let row = crate::height_for_text(ROW_HEIGHT);
+                                    height.map(|height| ((height / row) as usize).max(1))
                                 })
                                 .unwrap_or(1);
                             if event.key == Key::PageUp {
@@ -1016,9 +1012,9 @@ fn resize_strip(
         .width(px(RESIZE_ZONE))
         .min_width(px(RESIZE_ZONE))
         .max_width(px(RESIZE_ZONE))
-        .height(px(ROW_HEIGHT))
-        .min_height(px(ROW_HEIGHT))
-        .max_height(px(ROW_HEIGHT))
+        .height(pct(100.0))
+        .min_height(pct(100.0))
+        .max_height(pct(100.0))
         .margin(px(0.0))
         .padding(px(0.0))
         .border(0.0)

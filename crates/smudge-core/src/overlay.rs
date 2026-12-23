@@ -10,7 +10,8 @@
 use crate::geometry::{Point, Rect, Size};
 use crate::input::{Key, KeyEvent};
 use crate::reactive::{RwSignal, prelude::*};
-use crate::style::WritingDirection;
+use crate::style::{Edges, WritingDirection};
+use crate::window::KeyboardMove;
 
 use super::{FocusPoint, WidgetId, WidgetTree};
 
@@ -18,7 +19,11 @@ use super::{FocusPoint, WidgetId, WidgetTree};
 ///
 /// Each placement flips to the other side when the window has no room for
 /// the overlay on the first and does on the other, and then shifts the
-/// overlay along as little as it takes to keep it inside the window.
+/// overlay along as little as it takes to keep it inside the window. What the
+/// system's bars and the on-screen keyboard cover, as
+/// [`window::safe_area`](crate::window::safe_area) and
+/// [`window::keyboard_inset`](crate::window::keyboard_inset) tell, counts as
+/// outside the window for every placement but [`Cover`](Self::Cover).
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Placement {
@@ -244,6 +249,9 @@ pub(crate) struct Overlay {
     /// toast, then its rank in that dialog's layers, then the order it
     /// opened in.
     pub(crate) order: (u64, u8, u64),
+    /// When it last opened, in the count that also orders the handlers of
+    /// the back action. A handler inside it is newer than it.
+    pub(crate) opened: u64,
     /// The node that held the focus when the focus last moved into the
     /// overlay from outside it, where the focus goes back when the node
     /// inside that holds it is removed.
@@ -398,7 +406,33 @@ impl WidgetTree {
                     ),
                 })
                 .unwrap_or_default();
-            let origin = placement.place(anchor, size, viewport, direction);
+            let free = self.uncovered(window);
+            let origin = match placement {
+                Placement::Cover => Point::default(),
+                placement => {
+                    let start = free.origin();
+                    let placement = match placement {
+                        Placement::Window(at) => Placement::Window(Point {
+                            x: at.x - start.x,
+                            y: at.y - start.y,
+                        }),
+                        placement => placement,
+                    };
+                    let anchor = anchor.translated(Point {
+                        x: -start.x,
+                        y: -start.y,
+                    });
+                    let room = Size {
+                        width: free.width(),
+                        height: free.height(),
+                    };
+                    let at = placement.place(anchor, size, room, direction);
+                    Point {
+                        x: at.x + start.x,
+                        y: at.y + start.y,
+                    }
+                }
+            };
             if !all && origin == self.overlays[at].origin {
                 continue;
             }
@@ -407,6 +441,58 @@ impl WidgetTree {
             changed |= self.update_overlay(root, origin, window, hidden);
         }
         changed
+    }
+
+    /// Returns the part of `area` that no bar of the system and no keyboard
+    /// covers, or all of it when nothing would be left.
+    pub(crate) fn uncovered(&self, area: Rect) -> Rect {
+        let Some(viewport) = self.viewport else {
+            return area;
+        };
+        let covered = self.covered;
+        let mut free = area;
+        if covered.left > 0.0 {
+            free.x0 = free.x0.max(covered.left);
+        }
+        if covered.top > 0.0 {
+            free.y0 = free.y0.max(covered.top);
+        }
+        if covered.right > 0.0 {
+            free.x1 = free.x1.min(viewport.width - covered.right);
+        }
+        if covered.bottom > 0.0 {
+            free.y1 = free.y1.min(viewport.height - covered.bottom);
+        }
+        if free.is_empty() { area } else { free }
+    }
+
+    /// Takes what the system covers at each edge of the window, and moves the
+    /// overlays out of its way. A keyboard that comes scrolls the focused node
+    /// into view again, and one that grows does while a part of it shows. A
+    /// finger that scrolls the node goes before both.
+    pub(crate) fn set_covered(&mut self, covered: Edges<f32>, keyboard: KeyboardMove) {
+        let reveals = match keyboard {
+            KeyboardMove::Rests => false,
+            KeyboardMove::Comes => true,
+            KeyboardMove::Grows => self.focused().is_some_and(|id| {
+                let node = &self.nodes[id];
+                let shown = node.rect.intersect(node.clip);
+                let window = self.viewport.unwrap_or_default();
+                let window = Rect::new(0.0, 0.0, window.width, window.height);
+                !shown.intersect(self.uncovered(window)).is_empty()
+            }),
+        };
+        self.covered = covered;
+        self.move_overlays();
+        if reveals
+            && !self.measured_reveal_pending()
+            && self
+                .focused()
+                .is_some_and(|id| !self.is_scrolled_by_touch(id))
+        {
+            self.reveal_focus = true;
+            self.reveal_pending = true;
+        }
     }
 
     /// Places the overlay whose top node is `root` by `placement` from now
@@ -424,13 +510,19 @@ impl WidgetTree {
             // Covering the window, or no longer covering it, changes the
             // size the root resolves to.
             self.re_resolve(root);
-            if self.place_overlays(false) && self.pointer_inside() {
-                if !self.holds_pointer() {
-                    self.refresh_hover();
-                }
-                self.deliver_drag_over();
-                self.redeliver_dnd();
+            self.move_overlays();
+        }
+    }
+
+    /// Moves each overlay whose place changed, and tells what the pointer is
+    /// over now.
+    fn move_overlays(&mut self) {
+        if self.place_overlays(false) && self.pointer_inside() {
+            if !self.holds_pointer() {
+                self.refresh_hover();
             }
+            self.deliver_drag_over();
+            self.redeliver_dnd();
         }
     }
 
@@ -462,6 +554,20 @@ impl WidgetTree {
                 open.set(false);
             }
         }
+    }
+
+    /// Returns when the topmost open popup or dialog that shows opened, and
+    /// the signal that keeps it open.
+    pub(crate) fn open_overlay_for_back(&self) -> Option<(u64, RwSignal<bool>)> {
+        self.overlays
+            .iter()
+            .rev()
+            .find(|overlay| {
+                matches!(overlay.layer, Layer::Popup | Layer::Dialog)
+                    && self.overlay_shown(overlay)
+                    && overlay.open.get()
+            })
+            .map(|overlay| (overlay.opened, overlay.open.clone()))
     }
 
     /// Closes the last opened overlay that shows when `event` is a fresh
@@ -601,6 +707,20 @@ impl WidgetTree {
         }
         self.overlays.sort_by_key(|overlay| overlay.order);
         self.requeue_focus_first(top);
+    }
+
+    /// When each overlay that is `top` or opened inside it last opened.
+    pub(crate) fn opened_within(&mut self, top: WidgetId) -> Vec<&mut u64> {
+        let inside: Vec<bool> = self
+            .overlays
+            .iter()
+            .map(|overlay| self.is_within(overlay.root, top))
+            .collect();
+        self.overlays
+            .iter_mut()
+            .zip(inside)
+            .filter_map(|(overlay, inside)| inside.then_some(&mut overlay.opened))
+            .collect()
     }
 
     /// Closes the popups and tooltips, which the window losing the input

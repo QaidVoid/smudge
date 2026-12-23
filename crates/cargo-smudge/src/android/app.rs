@@ -235,11 +235,13 @@ impl App {
         android:allowBackup="false"
         android:debuggable="{debuggable}"
         android:extractNativeLibs="false"
+        android:enableOnBackInvokedCallback="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity
             android:name="dev.smudge.SmudgeActivity"
             android:exported="true"
             android:launchMode="singleTop"
+            android:windowSoftInputMode="stateHidden|adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|fontScale|uiMode|locale|layoutDirection">
             <meta-data android:name="android.app.lib_name" android:value="{library}" />
             <intent-filter>

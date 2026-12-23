@@ -13,35 +13,36 @@ import android.os.Bundle;
 import android.os.Debug;
 import android.os.Handler;
 import android.os.HandlerThread;
-import android.os.Looper;
+import android.os.ParcelFileDescriptor.AutoCloseInputStream;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Display;
 import android.view.FrameMetrics;
-import android.view.PixelCopy;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewGroup.LayoutParams;
 import android.view.Window.OnFrameMetricsAvailableListener;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.Scanner;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BooleanSupplier;
 
 /**
  * Compares what the app shows with the shapes that its {@code src/lib.rs} places, after its start,
- * in the background and back, turned, behind another activity, in two activities at once, in one
- * that Android made anew, and closed and opened. With the argument {@code pixels} it compares pages
- * of cells with the CPU renderer instead, for which {@code src/pixels.rs} is the app's side. With
- * the argument {@code scroll} it measures a list that scrolls for that many seconds, of cards with
- * the argument {@code cards} and of text without. It runs in the app's process.
+ * in the background and back, turned, behind another activity, in two activities at once, behind
+ * each other and beside each other, in one that Android made anew, and closed and opened. With the
+ * argument {@code pixels} it compares pages of cells with the CPU renderer instead, for which
+ * {@code src/pixels.rs} is the app's side. With the argument {@code scroll} it measures a list that
+ * scrolls for that many seconds, of cards with the argument {@code cards} and of text without. It
+ * runs in the app's process.
  */
 public final class Check extends Instrumentation {
     private static final String TAG = "smudge-check";
@@ -77,8 +78,15 @@ public final class Check extends Instrumentation {
     };
 
     private Activity activity;
+
+    /** The activity that Android created last. */
+    private volatile Activity newest;
+
     private String failure;
     private int count;
+
+    /** How far a press moves the count. */
+    private static final int PRESS = 20;
 
     /** How many points of the current step had the wrong color. */
     private int wrong;
@@ -140,7 +148,7 @@ public final class Check extends Instrumentation {
         Files.createDirectories(folder.toPath());
         try {
             activity = startActivitySync(launch());
-            await("the focus", () -> activity.hasWindowFocus());
+            Screen.await("the focus", () -> activity.hasWindowFocus());
             work.run();
         } finally {
             empty();
@@ -182,7 +190,7 @@ public final class Check extends Instrumentation {
         runOnMainSync(() -> activity.addContentView(cover, whole));
         compareCells("kept, ");
         replace(activity::recreate);
-        await(
+        Screen.await(
                 "the size of the new view",
                 () -> activity.hasWindowFocus() && view().getHeight() == cover.getHeight());
         ask("0");
@@ -353,7 +361,7 @@ public final class Check extends Instrumentation {
     private boolean compareCells(String prefix) throws Exception {
         waitForIdleSync();
         SystemClock.sleep(300);
-        Bitmap shown = copy(view().getWidth(), view().getHeight());
+        Bitmap shown = Screen.copy(activity);
         ByteBuffer bytes = ByteBuffer.allocate(shown.getByteCount());
         shown.copyPixelsToBuffer(bytes);
         write("shown", bytes.array());
@@ -376,7 +384,7 @@ public final class Check extends Instrumentation {
     /** Waits for a file of the app, and returns its text. */
     private String read(String name) throws Exception {
         File file = new File(folder, name);
-        await("the app's " + name, file::exists);
+        Screen.await("the app's " + name, file::exists);
         String text = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
         Files.delete(file.toPath());
         return text;
@@ -392,7 +400,7 @@ public final class Check extends Instrumentation {
         leave();
         SystemClock.sleep(3000);
         getTargetContext().startActivity(open);
-        await("the return", () -> activity.hasWindowFocus());
+        Screen.await("the return", () -> activity.hasWindowFocus());
         compare("returned from the background");
 
         turn(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, true);
@@ -401,10 +409,10 @@ public final class Check extends Instrumentation {
         compare("turned to portrait");
 
         runOnMainSync(() -> activity.startActivity(new Intent(Settings.ACTION_SETTINGS)));
-        await("the other activity", () -> !activity.hasWindowFocus());
+        Screen.await("the other activity", () -> !activity.hasWindowFocus());
         SystemClock.sleep(3000);
         getTargetContext().startActivity(open.setFlags(CLEAR_TOP));
-        await("the end of the other activity", () -> activity.hasWindowFocus());
+        Screen.await("the end of the other activity", () -> activity.hasWindowFocus());
         compare("uncovered");
 
         firstDrawingAfterASize();
@@ -412,6 +420,7 @@ public final class Check extends Instrumentation {
         expect(!activity.isDestroyed(), "the activity is still the first one");
 
         two(open);
+        beside(open.setFlags(CLEAR_TOP));
 
         replace(activity::recreate);
         compare("recreated");
@@ -426,7 +435,7 @@ public final class Check extends Instrumentation {
 
     private void leave() throws Exception {
         runOnMainSync(() -> activity.moveTaskToBack(true));
-        await("the background", () -> !activity.hasWindowFocus());
+        Screen.await("the background", () -> !activity.hasWindowFocus());
     }
 
     /**
@@ -447,29 +456,111 @@ public final class Check extends Instrumentation {
 
         Intent cover = new Intent().setClassName(getContext(), "android.app.Activity");
         runOnMainSync(() -> first.startActivityForResult(cover, 1));
-        await("what covers the first activity", () -> !second.hasWindowFocus());
+        Screen.await("what covers the first activity", () -> !second.hasWindowFocus());
         SystemClock.sleep(1500);
         runOnMainSync(() -> first.finishActivity(1));
-        await("the first activity", first::hasWindowFocus);
+        Screen.await("the first activity", first::hasWindowFocus);
         activity = first;
         compare("back in the first activity");
         turn(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, true);
         compare("the first activity turned to landscape");
         turn(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, false);
         runOnMainSync(second::finish);
-        await("the end of the second activity", second::isDestroyed);
+        Screen.await("the end of the second activity", second::isDestroyed);
         compare("the first activity alone");
+    }
+
+    /**
+     * Opens two activities beside each other. The app shows in the one that the person touched
+     * last, and in the other one when that one ends.
+     */
+    private void beside(Intent open) throws Exception {
+        Activity alone = activity;
+        String start = "am start -f 0x18000000 -n " + open.getComponent().flattenToString();
+        boolean modes = Build.VERSION.SDK_INT < Build.VERSION_CODES.S;
+        leave();
+        replace(() -> shell(start + (modes ? " --windowingMode 3" : "")));
+        Activity one = activity;
+        SystemClock.sleep(3000);
+        shell("input keyevent KEYCODE_HOME");
+        SystemClock.sleep(2000);
+        replace(() -> shell(start + (modes ? " --windowingMode 4" : "")));
+        Activity other = activity;
+        SystemClock.sleep(3000);
+        if (!modes) {
+            shell(SPLIT + one.getTaskId() + " 1");
+        }
+        Screen.await(
+                "two activities beside each other",
+                () -> one.isInMultiWindowMode() && other.isInMultiWindowMode());
+        SystemClock.sleep(3000);
+        touch(other, one);
+        showsIn(other, one, "the one that opened last");
+        touch(one, other);
+        showsIn(one, other, "the older one after a touch");
+        touch(other, one);
+        showsIn(other, one, "the other one after a touch");
+        runOnMainSync(other::finish);
+        Screen.await("the end of the other one", other::isDestroyed);
+        expect(goesOn(one), "the app goes on in the one that is left");
+        runOnMainSync(one::finish);
+        Screen.await("the end of the older one", one::isDestroyed);
+        SystemClock.sleep(2000);
+        getTargetContext().startActivity(open);
+        Screen.await("the first activity", alone::hasWindowFocus);
+        activity = alone;
+        compare("the first activity after the two");
+    }
+
+    /** Puts a task beside the one on the screen. Its number and the side follow. */
+    private static final String SPLIT =
+            "dumpsys activity service SystemUIService WMShell splitscreen moveToSideStage ";
+
+    private void showsIn(Activity shown, Activity still, String which) throws Exception {
+        expect(goesOn(shown), "the app shows in " + which);
+        expect(!goesOn(still), "the app shows in no other than " + which);
+    }
+
+    private boolean goesOn(Activity seen) throws Exception {
+        int before = bar(Screen.copy(seen));
+        SystemClock.sleep(2500);
+        return bar(Screen.copy(seen)) > before;
+    }
+
+    /** Touches one of two activities, which presses what is there whichever showed the app. */
+    private void touch(Activity touched, Activity beside) throws Exception {
+        int before = Math.max(bar(Screen.copy(touched)), bar(Screen.copy(beside)));
+        View view = touched.getWindow().getDecorView();
+        int[] at = new int[2];
+        view.getLocationOnScreen(at);
+        shell("input tap " + (at[0] + view.getWidth() / 2) + " " + (at[1] + view.getHeight() / 2));
+        SystemClock.sleep(1500);
+        int after = bar(Screen.copy(touched));
+        expect(after >= before + PRESS, "a touch presses: from " + before + " to " + after);
+    }
+
+    private void shell(String command) {
+        try (InputStream said =
+                new AutoCloseInputStream(getUiAutomation().executeShellCommand(command))) {
+            Scanner all = new Scanner(said, "UTF-8").useDelimiter("\\A");
+            Log.i(TAG, command + ": " + (all.hasNext() ? all.next().trim() : "done"));
+        } catch (IOException error) {
+            throw new IllegalStateException(command, error);
+        }
     }
 
     /** Runs {@code change} on the UI thread, and takes over the activity that it leads to. */
     private void replace(Runnable change) {
-        ActivityMonitor monitor = addMonitor(activity.getClass().getName(), null, false);
+        Activity old = newest;
         runOnMainSync(change);
-        activity = waitForMonitorWithTimeout(monitor, 20000);
-        removeMonitor(monitor);
-        if (activity == null) {
-            throw new IllegalStateException("no activity followed");
-        }
+        Screen.await("another activity", () -> newest != old);
+        activity = newest;
+    }
+
+    @Override
+    public void callActivityOnCreate(Activity created, Bundle state) {
+        super.callActivityOnCreate(created, state);
+        newest = created;
     }
 
     private static final int CLEAR_TOP =
@@ -480,18 +571,8 @@ public final class Check extends Instrumentation {
     private void turn(int orientation, boolean wide) throws Exception {
         activity.setRequestedOrientation(orientation);
         View view = view();
-        await("a turn", () -> view.getWidth() > view.getHeight() == wide);
+        Screen.await("a turn", () -> view.getWidth() > view.getHeight() == wide);
         SystemClock.sleep(1500);
-    }
-
-    private void await(String what, BooleanSupplier reached) throws Exception {
-        long end = SystemClock.uptimeMillis() + 20000;
-        while (!reached.getAsBoolean()) {
-            if (SystemClock.uptimeMillis() > end) {
-                throw new IllegalStateException("waiting for " + what);
-            }
-            SystemClock.sleep(50);
-        }
     }
 
     /** The view of the app. */
@@ -508,28 +589,16 @@ public final class Check extends Instrumentation {
         expect(
                 view.getWidth() == window.getWidth() && view.getHeight() == window.getHeight(),
                 step + ": the view covers the window");
-        Bitmap shown = copy(window.getWidth(), window.getHeight());
+        Bitmap shown = Screen.copy(activity);
         colors(step, shown);
         int now = bar(shown);
         expect(now >= count, step + ": the count went from " + count + " to " + now);
         long end = SystemClock.uptimeMillis() + 5000;
         for (count = now; count <= now && SystemClock.uptimeMillis() < end; ) {
             SystemClock.sleep(100);
-            count = bar(copy(window.getWidth(), window.getHeight()));
+            count = bar(Screen.copy(activity));
         }
         expect(count > now, step + ": the count goes on to " + count);
-    }
-
-    private Bitmap copy(int width, int height) throws Exception {
-        Bitmap shown = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-        AtomicInteger answer = new AtomicInteger(-1);
-        PixelCopy.request(
-                activity.getWindow(), shown, answer::set, new Handler(Looper.getMainLooper()));
-        await("the copy of the window", () -> answer.get() != -1);
-        if (answer.get() != PixelCopy.SUCCESS) {
-            throw new IllegalStateException("the window cannot be copied");
-        }
-        return shown;
     }
 
     /** Compares the points and the corners. A short window ends above the last points. */

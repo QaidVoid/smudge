@@ -14,6 +14,8 @@ use jni_sys::{
     jfloatArray, jint, jintArray, jlong, jlongArray, jobject,
 };
 
+use smudge_core::style::Edges;
+
 use crate::host::Host;
 use crate::motion::{Motion, newest};
 use crate::wire;
@@ -91,6 +93,11 @@ pub unsafe fn load<E: Display>(
         started as *mut c_void,
         resized as *mut c_void,
         paused as *mut c_void,
+        insets as *mut c_void,
+        font_scale as *mut c_void,
+        back_moves as *mut c_void,
+        back_stops as *mut c_void,
+        back as *mut c_void,
         frame as *mut c_void,
         motion as *mut c_void,
         long_press as *mut c_void,
@@ -196,6 +203,66 @@ extern "system" fn resized(
 
 extern "system" fn paused(_: *mut JNIEnv, _: jclass, view: jint, paused: jboolean) -> jint {
     with(|host| host.paused(view, paused))
+}
+
+extern "system" fn insets(
+    _: *mut JNIEnv,
+    _: jclass,
+    view: jint,
+    left: jint,
+    top: jint,
+    right: jint,
+    bottom: jint,
+    keyboard: jint,
+    ahead: jboolean,
+) -> jint {
+    let bars = Edges {
+        top,
+        right,
+        bottom,
+        left,
+    };
+    with(|host| host.insets(view, bars, keyboard, ahead))
+}
+
+extern "system" fn font_scale(
+    _: *mut JNIEnv,
+    _: jclass,
+    of_8: jfloat,
+    of_10: jfloat,
+    of_12: jfloat,
+    of_14: jfloat,
+    of_16: jfloat,
+    of_18: jfloat,
+    of_20: jfloat,
+    of_24: jfloat,
+    of_30: jfloat,
+    of_48: jfloat,
+    of_64: jfloat,
+    of_96: jfloat,
+) -> jint {
+    let sizes = [
+        of_8, of_10, of_12, of_14, of_16, of_18, of_20, of_24, of_30, of_48, of_64, of_96,
+    ];
+    with(|host| host.font_scale(sizes))
+}
+
+extern "system" fn back_moves(
+    _: *mut JNIEnv,
+    _: jclass,
+    view: jint,
+    progress: jfloat,
+    edge: jint,
+) -> jint {
+    with(|host| host.back_moves(view, progress, edge))
+}
+
+extern "system" fn back_stops(_: *mut JNIEnv, _: jclass, view: jint) -> jint {
+    with(|host| host.back_stops(view))
+}
+
+extern "system" fn back(_: *mut JNIEnv, _: jclass, view: jint) -> jint {
+    with(|host| host.back(view))
 }
 
 extern "system" fn frame(_: *mut JNIEnv, _: jclass, view: jint, time: jlong) -> jint {

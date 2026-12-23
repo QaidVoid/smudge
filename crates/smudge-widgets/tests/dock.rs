@@ -13,6 +13,7 @@ use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 use smudge_core::semantics::{Politeness, Role, SemanticsNode};
 use smudge_core::style::{Direction, WritingDirection, pct, px};
 use smudge_core::stylesheet::Stylesheet;
+use smudge_core::text::TextScale;
 use smudge_core::theme::{ColorToken, Theme};
 use smudge_core::widget::panel;
 use smudge_test::{FrameReport, Harness};
@@ -2916,4 +2917,26 @@ fn a_held_tab_of_an_overflowing_strip_is_dragged_or_opens_its_menu() {
     harness.settle();
     assert!(!shows(&mut harness, Role::MenuItem, "Move left"));
     floating_rect(&model, "Panel 1");
+}
+
+#[test]
+fn the_tabs_grow_with_the_text_the_person_wants() {
+    let model = RwSignal::new(layout(&["One", "Two"], "One"));
+    let mut harness = window(model, Builds::default());
+    for (times, height) in [(2.0, 72.0), (0.5, 36.0), (1.0, 36.0)] {
+        let scale = TextScale::sampled(TextScale::SAMPLED.map(|size| times * size));
+        harness.app().set_text_scale(scale);
+        harness.settle();
+        let tab = named(&mut harness, Role::Tab, "One").bounds;
+        let strip = harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| node.role == Role::TabList)
+            .expect("the group has tabs")
+            .bounds;
+        assert!(strip.height() >= height - 1.0, "{times}: {strip:?}");
+        assert_eq!(tab.height(), strip.height(), "{times}");
+        assert!(strip.height() <= height, "{times}: {strip:?}");
+    }
 }

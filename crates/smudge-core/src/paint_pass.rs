@@ -24,7 +24,7 @@ use crate::animation::{ClipCorners, ClipSource};
 use crate::damage::DamageAccumulator;
 use crate::geometry::{Corners, Point, Rect};
 use crate::paint::PaintOp;
-use crate::style::{Part, shown_opacity};
+use crate::style::{FontSize, Part, shown_opacity};
 use crate::stylesheet::Ink;
 use crate::stylesheet::cascade::Parent;
 use crate::theme::ColorValue;
@@ -466,6 +466,10 @@ impl WidgetTree {
                         id,
                         style: &node.resolved,
                         text: &node.text,
+                        font: FontSize {
+                            parent: node.font_size,
+                            scale: self.text_scale,
+                        },
                         direction: node.resolved_direction,
                         theme: &node.theme,
                     };

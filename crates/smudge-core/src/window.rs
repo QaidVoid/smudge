@@ -31,6 +31,12 @@
 //! a reactive read of the physical pixels per logical pixel. [`activity`]
 //! tells whether the app is in front, paused or off the screen.
 //!
+//! On a phone the app draws under the system's bars and the on-screen
+//! keyboard. [`safe_area`] and [`keyboard_inset`] tell how much they cover, and
+//! [`Element::safe_area_padding`](crate::element::Element::safe_area_padding)
+//! keeps content clear of them. [`on_back`] takes the system's back action, and
+//! [`back_progress`] follows the gesture that leads to it.
+//!
 //! [`Cursor`] chooses the pointer's look over a node, set with the
 //! [`cursor`](crate::element::Element::cursor) builder. The cursor shows
 //! wherever the pointer is over the node, and setting one does not change
@@ -39,8 +45,9 @@
 //! Code that runs with no live application above it, such as an owner whose
 //! application was dropped, queues nothing: the commands do nothing there,
 //! [`size`] reads as zero, [`position`] reads `None`, [`maximized`] reads
-//! `false`, [`focused`] reads `true`, [`activity`] reads `Active` and
-//! [`scale`] reads `1.0`.
+//! `false`, [`focused`] reads `true`, [`activity`] reads `Active`,
+//! [`scale`] reads `1.0`, the insets read as zero and [`back_progress`] reads
+//! `None`.
 //!
 //! On the web the windowing layer reports the canvas size with no desktop
 //! position. The canvas cannot be maximized, and the window commands have
@@ -73,8 +80,9 @@ use crate::element::{AnyElement, IntoElement, UpdateQueue, WeakUpdateQueue};
 use crate::geometry::{Point, Size};
 use crate::image::Image;
 use crate::reactive::{DeferredWakes, Owner, RwSignal, prelude::*, runtime};
-use crate::style::WritingDirection;
+use crate::style::{Edges, WritingDirection};
 use crate::stylesheet::Stylesheet;
+use crate::text::TextScale;
 use crate::theme::{ColorScheme, ColorToken, ColorValue};
 use crate::tree::WidgetTree;
 
@@ -272,6 +280,44 @@ pub enum Activity {
     /// threads arrive and effects run, while its timers wait for the return.
     /// The system can end the process at any time.
     Stopped,
+}
+
+/// The edge of the screen a back gesture started from.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BackEdge {
+    /// The left edge.
+    Left,
+    /// The right edge.
+    Right,
+}
+
+/// How far the person has pulled a back gesture, as [`back_progress`] returns
+/// it.
+#[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct BackProgress {
+    /// How far the gesture is, from 0.0 at its start to 1.0 where the finger
+    /// cannot pull it any further.
+    pub progress: f32,
+    /// The edge the gesture started from, or `None` when something other than a
+    /// gesture leads the way, such as a button.
+    pub edge: Option<BackEdge>,
+}
+
+impl BackProgress {
+    /// Creates the state of a gesture that is `progress` far, which is held
+    /// between 0.0 and 1.0, and started from `edge`.
+    pub fn new(progress: f32, edge: Option<BackEdge>) -> Self {
+        Self {
+            progress: if progress > 0.0 {
+                progress.min(1.0)
+            } else {
+                0.0
+            },
+            edge,
+        }
+    }
 }
 
 /// The look of the pointer over a node.
@@ -594,6 +640,86 @@ pub fn activity() -> Activity {
         .map_or(Activity::Active, |activity| activity.get())
 }
 
+/// Returns how much the system's bars and the display's cutout cover at each
+/// edge of the window, in logical pixels.
+///
+/// A binding that reads this runs again when it changes, for example when the
+/// device turns. The on-screen keyboard is not part of it. A desktop window and
+/// the web cover nothing, so this returns zero there, and so it does with no
+/// live application.
+///
+/// ```
+/// use smudge_core::style::px;
+/// use smudge_core::widget::panel;
+/// use smudge_core::window;
+///
+/// // A strip of color behind the status bar.
+/// let strip = panel().height(move || px(window::safe_area().top));
+/// ```
+pub fn safe_area() -> Edges<f32> {
+    running_book().map_or_else(|| Edges::all(0.0), |book| book.borrow().safe_area.get())
+}
+
+/// Returns how far the on-screen keyboard reaches above the bottom of the
+/// [`safe_area`], in logical pixels, or zero while it is hidden.
+///
+/// The two add up: `safe_area().bottom + keyboard_inset()` is all that is
+/// covered at the bottom. While the keyboard moves, the value follows it with
+/// every frame where the system reports that. With no live application this
+/// returns zero.
+pub fn keyboard_inset() -> f32 {
+    running_book().map_or(0.0, |book| book.borrow().keyboard.get())
+}
+
+/// Returns how far the person has pulled the back gesture that the app would
+/// take, or `None` while there is none.
+///
+/// The value goes back to `None` when the gesture ends, whether the person
+/// finished it or let go. A dialog that reads it can follow the finger. Some
+/// systems report no progress, and then a back action comes without any.
+///
+/// ```
+/// use smudge_core::widget::panel;
+/// use smudge_core::window;
+///
+/// let dialog = panel().opacity(|| {
+///     let pulled = window::back_progress().map_or(0.0, |back| back.progress);
+///     1.0 - pulled * 0.4
+/// });
+/// ```
+pub fn back_progress() -> Option<BackProgress> {
+    running_book().and_then(|book| book.borrow().back_progress.get())
+}
+
+/// Runs `handler` when the person asks the system to go back, for as long as
+/// the scope that calls this lives.
+///
+/// The action goes to what was added last: an open popup or dialog, which it
+/// closes, a handler of [`Element::on_back`](crate::element::Element::on_back)
+/// on an element that shows, or one of these. While there is any of them, the
+/// action is the app's and the system does nothing of its own. With none, the
+/// system leaves the app the way it always does.
+///
+/// Call it where the state begins that the action should end, for example in the
+/// element of an opened page. With no live application the handler is dropped.
+///
+/// ```
+/// use smudge_core::reactive::{RwSignal, prelude::*};
+/// use smudge_core::widget::panel;
+/// use smudge_core::window;
+///
+/// let page = RwSignal::new(Some("settings"));
+/// let details = move || {
+///     let page = page.clone();
+///     window::on_back(move || page.set(None));
+///     panel()
+/// };
+/// # let _ = details;
+/// ```
+pub fn on_back(handler: impl FnMut() + 'static) {
+    crate::back::add(None, crate::hot::wrap_mut(handler));
+}
+
 /// Returns the current application's physical pixels per logical pixel.
 ///
 /// A binding that reads this runs again when the scale changes through
@@ -712,8 +838,15 @@ pub fn current() -> Option<SurfaceId> {
 }
 
 /// Returns the window book selected by the shared app lookup.
-fn running_book() -> Option<Rc<RefCell<WindowBook>>> {
+pub(crate) fn running_book() -> Option<Rc<RefCell<WindowBook>>> {
     runtime::app_service(|root| &root.window_book).map(|(_, book)| book)
+}
+
+/// Reads the text scale of the running application.
+pub(crate) fn read_text_scale() -> TextScale {
+    running_book()
+        .and_then(|book| book.borrow().shared.borrow().text_scale.clone())
+        .map_or_else(TextScale::default, |scale| scale.get())
 }
 
 /// Wakes the bindings that read the activity, and returns whether it changed.
@@ -726,6 +859,73 @@ pub(crate) fn set_activity(book: &RefCell<SharedBook>, activity: Activity) -> bo
         }
         changed
     })
+}
+
+/// How the keyboard moved since the last report.
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(crate) enum KeyboardMove {
+    /// It covers as much as before, or less.
+    Rests,
+    /// It covered nothing before.
+    Comes,
+    /// It covers more than before.
+    Grows,
+}
+
+/// Stores what covers the window. When that changed, `apply` gets all that is
+/// covered and how the keyboard moved, ahead of the wakes.
+pub(crate) fn set_insets(
+    book: &RefCell<WindowBook>,
+    safe_area: Edges<f32>,
+    keyboard: f32,
+    apply: impl FnOnce(Edges<f32>, KeyboardMove),
+) {
+    let sound = |length: f32| {
+        if length.is_finite() {
+            length.max(0.0)
+        } else {
+            0.0
+        }
+    };
+    let safe_area = Edges {
+        top: sound(safe_area.top),
+        right: sound(safe_area.right),
+        bottom: sound(safe_area.bottom),
+        left: sound(safe_area.left),
+    };
+    let keyboard = sound(keyboard);
+    let (bars, keys) = {
+        let book = book.borrow();
+        (book.safe_area.clone(), book.keyboard.clone())
+    };
+    let before = keys.get();
+    if bars.get() == safe_area && before == keyboard {
+        return;
+    }
+    crate::reactive::DeferredWakes::run(|writes| {
+        writes.set(&bars, safe_area);
+        writes.set(&keys, keyboard);
+        let all = Edges {
+            bottom: safe_area.bottom + keyboard,
+            ..safe_area
+        };
+        let moved = if keyboard <= before {
+            KeyboardMove::Rests
+        } else if before == 0.0 {
+            KeyboardMove::Comes
+        } else {
+            KeyboardMove::Grows
+        };
+        apply(all, moved);
+    });
+}
+
+/// Wakes the bindings that read the back gesture when it changed.
+pub(crate) fn set_back_progress(book: &RefCell<WindowBook>, progress: Option<BackProgress>) {
+    let signal = book.borrow().back_progress.clone();
+    if signal.get() != progress {
+        signal.set(progress);
+    }
 }
 
 /// Wakes only bindings whose window geometry values changed.
@@ -803,6 +1003,10 @@ pub(crate) fn new_book(
             tiled: Shown::new(TiledEdges::default()),
             resizable: Shown::new(true),
             focused: RwSignal::new(true),
+            safe_area: RwSignal::new(Edges::all(0.0)),
+            keyboard: RwSignal::new(0.0),
+            back_progress: RwSignal::new(None),
+            back: Vec::new(),
             reduced_motion: RwSignal::new(false),
             color_scheme: RwSignal::new(ColorScheme::Light),
             read_reduced_motion: Cell::new(false),
@@ -884,6 +1088,14 @@ pub(crate) struct WindowBook {
     /// Whether the window held the input focus when the windowing layer
     /// last reported it.
     pub(crate) focused: RwSignal<bool>,
+    /// What the system's bars and the cutout cover.
+    pub(crate) safe_area: RwSignal<Edges<f32>>,
+    /// How far the keyboard reaches above the bottom of the safe area.
+    pub(crate) keyboard: RwSignal<f32>,
+    /// The back gesture that is under way.
+    pub(crate) back_progress: RwSignal<Option<BackProgress>>,
+    /// The handlers of the back action, oldest first.
+    pub(crate) back: Vec<crate::back::Handler>,
     /// Whether animations of the application stand still, as
     /// [`App::set_reduced_motion`](crate::app::App::set_reduced_motion)
     /// last set it. A binding that reads it runs again when it flips.

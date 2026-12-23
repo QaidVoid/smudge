@@ -9,7 +9,7 @@ use super::interaction::Interaction;
 use super::{Dirty, WidgetId, WidgetTree};
 use crate::widget::Widget;
 
-use crate::style::{Part, Style};
+use crate::style::{FontSize, Part, Style};
 use crate::variants::Variants;
 
 pub(super) enum StyleChange {
@@ -44,6 +44,7 @@ fn resolve(tree: &WidgetTree, id: WidgetId, variants: &Variants) -> Option<Casca
             id,
             style: &parent.resolved,
             text: &parent.text,
+            font: tree.font_below(Some(id)),
             direction: parent.resolved_direction,
             theme: &parent.theme,
         })
@@ -58,6 +59,7 @@ fn resolve(tree: &WidgetTree, id: WidgetId, variants: &Variants) -> Option<Casca
             variants,
             state: node.interaction,
             direction: node.resolved_direction,
+            font: tree.font_below(node.parent),
         },
         parent,
         &tree.theme,
@@ -400,6 +402,10 @@ impl WidgetTree {
                 id,
                 style: &node.resolved,
                 text: &node.text,
+                font: FontSize {
+                    parent: node.font_size,
+                    scale: self.text_scale,
+                },
                 direction: node.resolved_direction,
                 theme: &node.theme,
             };
@@ -465,19 +471,28 @@ impl WidgetTree {
             }
             let parent = node.parent.and_then(|id| {
                 let node = self.nodes.get(id)?;
-                let (style, theme, text) = hypothetical.get(&id).map_or(
-                    (&node.resolved, &node.theme, &node.text),
-                    |(style, theme, text)| (style, theme, text),
+                let (style, theme, text, font) = hypothetical.get(&id).map_or(
+                    (
+                        &node.resolved,
+                        &node.theme,
+                        &node.text,
+                        self.font_below(Some(id)),
+                    ),
+                    |(style, theme, text, font)| (style, theme, text, *font),
                 );
                 Some(Parent {
                     id,
                     style,
                     text,
+                    font,
                     direction: node.resolved_direction,
                     theme,
                 })
             });
             let parent_text = parent.as_ref().map(|parent| parent.text);
+            let font = parent
+                .as_ref()
+                .map_or_else(|| self.font_below(None), |parent| parent.font);
             let variants = node.variants.as_deref().unwrap_or(&no_variants);
             let result = cascade.resolve_with_lookup(
                 id,
@@ -489,6 +504,7 @@ impl WidgetTree {
                     variants,
                     state,
                     direction: node.resolved_direction,
+                    font,
                 },
                 parent,
                 &self.theme,
@@ -498,7 +514,11 @@ impl WidgetTree {
                 .style
                 .unwrap_or_else(|| crate::variants::resolve(&node.base, variants, state));
             let initial = crate::style::ComputedText::initial(&self.theme);
-            let text = alternate.compute_text(parent_text.unwrap_or(&initial), &result.theme);
+            let text = alternate.compute_text(parent_text.unwrap_or(&initial), font, &result.theme);
+            let below = FontSize {
+                parent: font.authored(&alternate),
+                ..font
+            };
             alternate.layout.compute_lengths(&text);
             self.constrain_sheet_viewport(id, &mut alternate);
             if !node.text.same_metrics(&text)
@@ -524,6 +544,7 @@ impl WidgetTree {
                         id,
                         style: &alternate,
                         text: &text,
+                        font: below,
                         direction: node.resolved_direction,
                         theme: &result.theme,
                     };
@@ -541,7 +562,7 @@ impl WidgetTree {
                     }
                 }
             }
-            hypothetical.insert(id, (alternate, result.theme, text));
+            hypothetical.insert(id, (alternate, result.theme, text, below));
             pending.extend(self.style_children_of(id));
         }
         false

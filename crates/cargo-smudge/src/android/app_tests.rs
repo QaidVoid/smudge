@@ -47,6 +47,8 @@ fn an_id_alone_names_the_app_after_its_package() {
         r#"android:label="\u006dy-app""#,
         r#"android:name="android.app.lib_name" android:value="\u006dy_app""#,
         r#"android:debuggable="false""#,
+        r#"android:enableOnBackInvokedCallback="true""#,
+        r#"android:windowSoftInputMode="stateHidden|adjustResize""#,
         r#"android:minSdkVersion="29" android:targetSdkVersion="36""#,
     ] {
         assert!(manifest.contains(part), "{part} is not in\n{manifest}");

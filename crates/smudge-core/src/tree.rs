@@ -30,8 +30,10 @@ use crate::semantics::{
 #[cfg(feature = "devtools")]
 use crate::style::Length;
 use crate::style::{
-    ComputedText, Display, LayoutProps, PaintProps, PropSet, Style, WritingDirection,
+    ComputedText, Display, Edges, FontSize, LayoutProps, PaintProps, PropSet, Style,
+    WritingDirection,
 };
+use crate::text::TextScale;
 use crate::theme::{ColorScheme, Theme};
 use crate::variants::{Variants, resolve};
 use crate::widget::{AvailableSpace, MeasureInput, Widget};
@@ -232,6 +234,11 @@ struct Node {
     resolved: Style,
     /// The inherited text used by measurement and this frame's paint.
     text: ComputedText,
+    /// The font size the style names, before the person's text scale, which
+    /// descendants inherit.
+    font_size: f32,
+    /// Whether the padding grows by what the system covers of the window.
+    clears_covered: bool,
     /// Whether paint consulted [`crate::widget::PaintCx::text`].
     uses_text: bool,
     /// Whether the winning token is unresolved in its defining scope.
@@ -929,6 +936,14 @@ impl MeasuredReveal {
     }
 }
 
+/// The padding of `style`, unless a side is a share of the box around it.
+fn fixed_padding(style: &taffy::Style) -> Option<taffy::Rect<f32>> {
+    let padding =
+        |width: f32| taffy::ResolveOrZero::resolve_or_zero(style.padding, Some(width), |_, _| 0.0);
+    let fixed: taffy::Rect<f32> = padding(0.0);
+    (fixed == padding(1.0)).then_some(fixed)
+}
+
 /// Spends a focus request and returns whether it still stands.
 type FocusClaim = Rc<dyn Fn() -> bool>;
 
@@ -954,6 +969,12 @@ pub(crate) struct WidgetTree {
     sheet_hover_dirty: bool,
     sheet_hover_pins: Vec<WidgetId>,
     cascade: Option<Box<dyn crate::stylesheet::cascade::StyleEngine>>,
+    /// How large the person wants text to be.
+    text_scale: TextScale,
+    /// What the system covers at each edge of the window.
+    covered: Edges<f32>,
+    /// The nodes whose padding grows by that.
+    clearing: Vec<WidgetId>,
     /// The application default for nodes without an overriding ancestor.
     writing_direction: WritingDirection,
     /// Keyed panels whose mount outlives a placement.
@@ -1214,13 +1235,14 @@ impl WidgetTree {
 
     /// Creates an empty tree that looks like this one: the stylesheets, the
     /// color scheme, the system's colors, the writing direction, the motion
-    /// setting and the time of a long press. The two share the rules the
+    /// setting, the text scale and the time of a long press. The two share the rules the
     /// stylesheets were indexed to.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn beside(&self) -> WidgetTree {
         WidgetTree {
             style_hooks: self.style_hooks,
             cascade: self.cascade.as_ref().map(|cascade| cascade.beside()),
+            text_scale: self.text_scale,
             writing_direction: self.writing_direction,
             theme: self.theme.clone(),
             scheme: self.scheme,
@@ -1252,6 +1274,8 @@ impl WidgetTree {
             sheet_hover_dirty: false,
             sheet_hover_pins: Vec::new(),
             cascade: None,
+            text_scale: TextScale::default(),
+            covered: Edges::all(0.0),
             writing_direction: WritingDirection::default(),
             retained: retained::Retained::default(),
             overlays: Vec::new(),
@@ -1330,6 +1354,7 @@ impl WidgetTree {
             nearest_reveals: Vec::new(),
             focus_traps: Vec::new(),
             following: Vec::new(),
+            clearing: Vec::new(),
             pinned: Vec::new(),
             theme: Theme::light(),
             scheme: ColorScheme::Light,
@@ -1476,9 +1501,10 @@ impl WidgetTree {
             .and_then(|id| self.nodes.get(id))
             .map_or(&self.theme, |node| &node.theme)
             .clone();
+        let font = self.font_below(parent);
         let text = match parent {
-            Some(id) => style.compute_text(&self.nodes[id].text, &theme),
-            None => style.compute_text(&ComputedText::initial(&theme), &theme),
+            Some(id) => style.compute_text(&self.nodes[id].text, font, &theme),
+            None => style.compute_text(&ComputedText::initial(&theme), font, &theme),
         };
         let missing_text = style.text.color.map_or_else(
             || parent.is_some_and(|id| self.nodes[id].missing_text),
@@ -1511,6 +1537,7 @@ impl WidgetTree {
             widget,
             parent,
             children: Vec::new(),
+            font_size: font.authored(&style),
             resolved,
             text,
             uses_text: false,
@@ -1521,6 +1548,7 @@ impl WidgetTree {
             inline_fields: PropSet::default(),
             variants: None,
             uses_tokens: false,
+            clears_covered: false,
             theme,
             taffy,
             measures: Vec::new(),
@@ -1603,6 +1631,7 @@ impl WidgetTree {
                 passes_pointer: opening.passes_pointer,
                 layer: opening.layer,
                 order,
+                opened: crate::reactive::runtime::next_gesture(),
                 entered_from: None,
             },
         );
@@ -2278,8 +2307,8 @@ impl WidgetTree {
     }
 
     /// Stops the exit of the node `id`, which fades in again from where it
-    /// is, and returns the owner the exit kept, or `None` when the node is
-    /// not exiting.
+    /// is and takes the back action first, and returns the owner the exit
+    /// kept, or `None` when the node is not exiting.
     pub(crate) fn cancel_exit(&mut self, id: WidgetId) -> Option<Owner> {
         let node = self.nodes.get_mut(id)?;
         let exit = node.exit.take()?;
@@ -2296,6 +2325,7 @@ impl WidgetTree {
         if let Some(parent) = parent {
             self.push_a11y(parent);
         }
+        crate::back::renew(self, id, &exit.owner);
         Some(exit.owner)
     }
 
@@ -2553,12 +2583,59 @@ impl WidgetTree {
     /// layout properties and its parent.
     fn node_taffy_style(&self, id: WidgetId) -> taffy::Style {
         let node = &self.nodes[id];
-        self.taffy_style(
+        let mut style = self.taffy_style(
             &node.resolved.layout,
             node.resolved_direction,
             node.parent,
             &node.theme,
-        )
+        );
+        if node.clears_covered
+            && let Some(own) = fixed_padding(&style)
+        {
+            style.padding = self.padding_around_covered(own);
+        }
+        style
+    }
+
+    /// The nodes that add what the system covers to a padding that is a share
+    /// of the box around them, each with its style before that. Only a layout
+    /// tells how large such a share is.
+    pub(super) fn covered_shares(&mut self) -> Vec<(taffy::NodeId, taffy::Style)> {
+        let nodes = &self.nodes;
+        self.clearing.retain(|&id| nodes.contains_key(id));
+        if self.covered == Edges::all(0.0) {
+            return Vec::new();
+        }
+        self.clearing
+            .iter()
+            .map(|&id| (self.nodes[id].taffy, self.node_taffy_style(id)))
+            .filter(|(_, style)| fixed_padding(style).is_none())
+            .collect()
+    }
+
+    /// Adds what the system covers of the window to the padding `own`.
+    pub(super) fn padding_around_covered(
+        &self,
+        own: taffy::Rect<f32>,
+    ) -> taffy::Rect<taffy::LengthPercentage> {
+        let covered = self.covered;
+        taffy::Rect {
+            left: taffy::LengthPercentage::length(own.left + covered.left),
+            right: taffy::LengthPercentage::length(own.right + covered.right),
+            top: taffy::LengthPercentage::length(own.top + covered.top),
+            bottom: taffy::LengthPercentage::length(own.bottom + covered.bottom),
+        }
+    }
+
+    /// Adds what the system covers of the window to the node's padding, as it
+    /// is now.
+    pub(crate) fn clear_covered(&mut self, id: WidgetId) {
+        if let Some(node) = self.nodes.get_mut(id) {
+            if !std::mem::replace(&mut node.clears_covered, true) {
+                self.clearing.push(id);
+            }
+            self.sync_layout_style(id);
+        }
     }
 
     /// The layout engine's style for `layout` under `parent`.
@@ -2728,9 +2805,11 @@ impl WidgetTree {
                 .is_some_and(|t| t.text_paint != text_paint);
         let mut resolved =
             cascaded_style.unwrap_or_else(|| resolve(&node.base, variants, node.interaction));
+        let font = self.font_below(node.parent);
+        let font_size = font.authored(&resolved);
         let mut text = match node.parent {
-            Some(parent) => resolved.compute_text(&self.nodes[parent].text, &next_theme),
-            None => resolved.compute_text(&ComputedText::initial(&self.theme), &next_theme),
+            Some(parent) => resolved.compute_text(&self.nodes[parent].text, font, &next_theme),
+            None => resolved.compute_text(&ComputedText::initial(&self.theme), font, &next_theme),
         };
         let target = text.color;
         let ink = text_paint
@@ -2746,7 +2825,7 @@ impl WidgetTree {
             |value| value.unresolved(target, &next_theme),
         );
         let validity_changed = missing_text != node.missing_text;
-        let text_changed = text != node.text || validity_changed;
+        let text_changed = text != node.text || font_size != node.font_size || validity_changed;
         let scope_changed = next_theme != node.theme;
         let scope_paint = scope_changed && node.uses_tokens;
         let scope_layout =
@@ -2931,6 +3010,7 @@ impl WidgetTree {
         node.missing_text = missing_text;
         let requested = if text_changed {
             node.text = text;
+            node.font_size = font_size;
             node.owner.with(|| node.widget.text_changed(&node.text))
         } else {
             Dirty::Clean
@@ -2981,6 +3061,33 @@ impl WidgetTree {
                 self.mark(child, Dirty::Paint);
             }
             i += 1;
+        }
+    }
+
+    /// What the parts and children of `parent` take their font size from.
+    fn font_below(&self, parent: Option<WidgetId>) -> FontSize {
+        FontSize {
+            parent: parent
+                .and_then(|id| self.nodes.get(id))
+                .map_or(FontSize::INITIAL, |node| node.font_size),
+            scale: self.text_scale,
+        }
+    }
+
+    /// Shows every text at the size `scale` gives it from the next layout on.
+    ///
+    /// Each widget hears of it, also where the size its node names stays the
+    /// same, because it can hold text of other sizes.
+    pub(crate) fn set_text_scale(&mut self, scale: TextScale) {
+        if self.text_scale != scale {
+            self.text_scale = scale;
+            let ids: Vec<WidgetId> = self.nodes.keys().collect();
+            for id in ids {
+                let node = &mut self.nodes[id];
+                let dirty = node.owner.with(|| node.widget.text_changed(&node.text));
+                self.mark(id, dirty);
+            }
+            self.rematch_all();
         }
     }
 

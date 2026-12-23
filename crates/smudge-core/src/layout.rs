@@ -731,12 +731,6 @@ impl WidgetTree {
             width: TaffySpace::Definite(viewport.width),
             height: TaffySpace::Definite(viewport.height),
         };
-        // An overlay is laid out against no box of its own, so its size
-        // comes from its content alone.
-        let content_sized = TaffySize {
-            width: TaffySpace::MaxContent,
-            height: TaffySpace::MaxContent,
-        };
         // An overlay that covers the window resolves to the window's size,
         // which a resize changes.
         for at in 0..self.overlays.len() {
@@ -745,6 +739,73 @@ impl WidgetTree {
                 self.re_resolve(cover);
             }
         }
+        let shares = self.covered_shares();
+        if !shares.is_empty() {
+            self.taffy.disable_rounding();
+            for (node, style) in &shares {
+                self.set_engine_style(*node, style.clone());
+            }
+            self.run_engine(root, available);
+            for (node, mut style) in shares {
+                let own = self
+                    .taffy
+                    .layout(node)
+                    .expect("every node has a live layout node")
+                    .padding;
+                style.padding = self.padding_around_covered(own);
+                self.set_engine_style(node, style);
+            }
+            self.taffy.enable_rounding();
+        }
+        self.run_engine(root, available);
+
+        self.layout_runs += 1;
+
+        let clip = Rect::new(0.0, 0.0, viewport.width, viewport.height);
+        let rects_changed =
+            self.update_subtree(root, Point::default(), clip, false, Point::default());
+        let settled: Vec<WidgetId> = self
+            .nodes
+            .iter_mut()
+            .filter_map(|(id, node)| node.settle_measure().then_some(id))
+            .collect();
+        for id in settled {
+            self.mark(id, Dirty::Paint);
+        }
+        let rects_changed = self.place_overlays(true) || rects_changed;
+
+        self.layout_dirty = false;
+        for (id, node) in &mut self.nodes {
+            if node.handlers.on_reveal.is_some()
+                && !node.owner.data().cleaned.get()
+                && let Some(limit) = node.widget.scroll_range_child_limit()
+            {
+                let end = scroll_end(&self.taffy, node, limit);
+                let offset = node.with_widget(|widget| widget.scroll_end_laid_out(end));
+                self.range_offsets.extend(offset.map(|offset| (id, offset)));
+            }
+            if node.dirty == Dirty::Layout {
+                node.dirty = Dirty::Paint;
+            }
+        }
+        Some(rects_changed)
+    }
+
+    fn set_engine_style(&mut self, node: taffy::NodeId, style: taffy::Style) {
+        self.taffy
+            .set_style(node, style)
+            .expect("every node has a live layout node");
+    }
+
+    /// Lets the layout engine size and place `root` in `available`, and every
+    /// overlay.
+    fn run_engine(&mut self, root: WidgetId, available: TaffySize<TaffySpace>) {
+        // An overlay is laid out against no box of its own, so its size
+        // comes from its content alone.
+        let content_sized = TaffySize {
+            width: TaffySpace::MaxContent,
+            height: TaffySpace::MaxContent,
+        };
         let WidgetTree {
             nodes,
             taffy,
@@ -814,37 +875,6 @@ impl WidgetTree {
                 )
                 .expect("the root is a live layout node");
         }
-
-        self.layout_runs += 1;
-
-        let clip = Rect::new(0.0, 0.0, viewport.width, viewport.height);
-        let rects_changed =
-            self.update_subtree(root, Point::default(), clip, false, Point::default());
-        let settled: Vec<WidgetId> = self
-            .nodes
-            .iter_mut()
-            .filter_map(|(id, node)| node.settle_measure().then_some(id))
-            .collect();
-        for id in settled {
-            self.mark(id, Dirty::Paint);
-        }
-        let rects_changed = self.place_overlays(true) || rects_changed;
-
-        self.layout_dirty = false;
-        for (id, node) in &mut self.nodes {
-            if node.handlers.on_reveal.is_some()
-                && !node.owner.data().cleaned.get()
-                && let Some(limit) = node.widget.scroll_range_child_limit()
-            {
-                let end = scroll_end(&self.taffy, node, limit);
-                let offset = node.with_widget(|widget| widget.scroll_end_laid_out(end));
-                self.range_offsets.extend(offset.map(|offset| (id, offset)));
-            }
-            if node.dirty == Dirty::Layout {
-                node.dirty = Dirty::Paint;
-            }
-        }
-        Some(rects_changed)
     }
 
     /// Writes the absolute rectangle and clip of `id` and its subtree, given
@@ -1234,9 +1264,10 @@ impl WidgetTree {
             .parent
             .and_then(|parent| self.nodes.get(parent))
             .map_or(&initial, |parent| &parent.text);
+        let font = self.font_below(node.parent);
         let compute = |state| {
             let mut style = crate::variants::resolve(&node.base, variants, state);
-            let text = style.compute_text(parent_text, &node.theme);
+            let text = style.compute_text(parent_text, font, &node.theme);
             style.layout.compute_lengths(&text);
             if let Some(viewport) = self.viewport
                 && self

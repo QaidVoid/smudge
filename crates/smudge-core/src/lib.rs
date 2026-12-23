@@ -12,6 +12,7 @@
 
 pub mod animation;
 pub mod app;
+mod back;
 pub mod channel;
 pub mod clipboard;
 mod damage;
@@ -32,6 +33,7 @@ pub mod renderer;
 pub mod semantics;
 pub mod style;
 pub mod stylesheet;
+pub mod text;
 pub mod theme;
 pub mod timer;
 pub mod tree;

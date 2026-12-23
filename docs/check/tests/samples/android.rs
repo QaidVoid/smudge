@@ -37,6 +37,49 @@ mod life {
     }
 }
 
+mod insets {
+    use smudge::prelude::*;
+
+    fn screen(form: impl IntoElement) -> impl IntoElement {
+        column()
+            .width(pct(100.0))
+            .height(pct(100.0))
+            .background(ColorToken::SURFACE)
+            .safe_area_padding()
+            .child(scroll(form).grow(1.0))
+    }
+}
+
+mod back {
+    use smudge::prelude::*;
+
+    fn details(open: RwSignal<bool>) -> impl IntoElement {
+        column()
+            .child(label("Details"))
+            .on_back(move || open.set(false))
+    }
+}
+
+mod progress {
+    use smudge::core::window;
+    use smudge::prelude::*;
+
+    fn sheet(content: impl IntoElement) -> impl IntoElement {
+        panel().child(content).opacity(|| {
+            let pulled = window::back_progress().map_or(0.0, |back| back.progress);
+            1.0 - 0.5 * pulled
+        })
+    }
+}
+
+mod text_size {
+    use smudge::core::text::{TextRole, text_scale};
+
+    fn axis_label_size() -> f32 {
+        text_scale().scaled(11.0, TextRole::Caption)
+    }
+}
+
 mod binary {
     use super::my_app;
 

@@ -15,7 +15,7 @@ let hint = label("Changes save automatically").text_color(ColorToken::TEXT_MUTED
 
 | Method | Effect |
 |---|---|
-| `font_size(18.0)` | Font size in logical pixels. Use `em(1.5)` for one and a half times the parent's size. |
+| `font_size(18.0)` | Font size in logical pixels, before [the size of text the person chose](/guide/android#the-size-of-text). Use `em(1.5)` for one and a half times the parent's size. |
 | `text_color(...)` | Glyph color, either a `Color` or a theme token. |
 | `font_family(...)` | A named or generic `FontFamily`, or a `FontFamilies` list in fallback order. |
 | `font_weight(700)` | Numeric weight. Regular is 400 and bold is 700. |

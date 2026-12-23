@@ -1106,6 +1106,22 @@ impl WidgetTree {
         !self.touch.flings.is_empty()
     }
 
+    /// Returns whether a finger scrolls something around `id`, or its fling
+    /// still does.
+    pub(super) fn is_scrolled_by_touch(&self, id: WidgetId) -> bool {
+        let panned = self
+            .touch
+            .contacts
+            .iter()
+            .filter_map(|contact| match contact.hold {
+                Hold::Panning(node) => Some(node),
+                _ => None,
+            });
+        panned
+            .chain(self.touch.flings.iter().map(|fling| fling.node))
+            .any(|node| self.is_within(id, node))
+    }
+
     pub(super) fn has_fresh_fling(&self) -> bool {
         self.touch.flings.iter().any(|fling| fling.fresh)
     }

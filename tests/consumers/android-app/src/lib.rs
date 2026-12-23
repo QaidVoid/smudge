@@ -1,16 +1,19 @@
 //! Shapes at fixed places, a marker in each corner, and a bar that grows each
-//! second. `check/Check.java` knows the same places and colors, and compares
-//! them with what an Android device shows.
+//! second and by twenty units with every press. `check/Check.java` knows the
+//! same places and colors, and compares them with what an Android device shows.
 //!
-//! `check/Pace.java` sets the variable `SMUDGE_SCENE` before the app starts.
-//! With `idle` the bar does not grow, with `motion` rows of shapes move, and
-//! with `rests` they move for five seconds and rest for five in turn. The
-//! variable names the scene for a person too, who opens the app from the
-//! launcher, when it is set while the app is built.
+//! The other checks set the variable `SMUDGE_SCENE` before the app starts. With
+//! `idle` the bar does not grow, with `motion` rows of shapes move, and with
+//! `rests` they move for five seconds and rest for five in turn. With `around`
+//! bars show what the system covers and the sizes of its text, and `dialog`
+//! opens a dialog over a form. With `bands` a list of colored bands scrolls
+//! under a finger. The variable names the scene for a person too, who opens the
+//! app from the launcher, when it is set while the app is built.
 #![forbid(unsafe_code)]
 
 use std::time::Duration;
 
+mod around;
 mod motion;
 
 use smudge::core::style::{Edges, Length};
@@ -43,9 +46,26 @@ pub fn main() -> Result<(), PlatformError> {
     match scene.as_deref().or(option_env!("SMUDGE_SCENE")) {
         Some("motion") => motion::run(options),
         Some("rests") => motion::run_and_rest(options),
+        Some("around") => around::run_bars(options),
+        Some("dialog") => around::run_dialog(options),
+        Some("bands") => run(options, bands),
         Some("idle") => run(options, || shapes(false)),
         _ => run(options, || shapes(true)),
     }
+}
+
+/// A list of bands that are 100 logical pixels high. The red part of the color
+/// counts them in steps of four.
+fn bands() -> impl IntoElement + 'static {
+    let band = |number| {
+        panel()
+            .height(px(100.0))
+            .shrink(0.0)
+            .background(Color::rgb(number * 4, 60, 160))
+    };
+    scroll(column().children((0..60_u8).map(band)))
+        .width(pct(100.0))
+        .height(pct(100.0))
 }
 
 /// A rectangle of one color.
@@ -81,7 +101,7 @@ fn marker(edges: [Length; 4], color: Color) -> impl IntoElement + 'static {
 
 fn shapes(counts: bool) -> impl IntoElement + 'static {
     let count = RwSignal::new(1);
-    let ticks = count.clone();
+    let (ticks, presses) = (count.clone(), count.clone());
     if counts {
         timer::every(Duration::from_secs(1), move || {
             ticks.update(|count| *count += 1);
@@ -98,6 +118,7 @@ fn shapes(counts: bool) -> impl IntoElement + 'static {
     panel()
         .width(pct(100.0))
         .height(pct(100.0))
+        .on_press(move || presses.update(|count| *count += 20))
         .child(shape(40.0, 40.0, 100.0, 60.0, red))
         .child(shape(100.0, 70.0, 80.0, 60.0, blue))
         .child(

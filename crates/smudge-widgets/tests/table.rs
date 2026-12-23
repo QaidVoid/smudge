@@ -11,6 +11,7 @@ use smudge_core::input::InputEvent;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, px};
+use smudge_core::text::TextScale;
 use smudge_core::widget::panel;
 use smudge_core::window;
 use smudge_test::Harness;
@@ -559,4 +560,26 @@ fn a_prebuilt_table_reads_its_rows_inside_the_app_that_mounts_it() {
 
     drop(harness);
     assert!(retained.upgrade().is_none());
+}
+
+#[test]
+fn the_rows_and_the_header_grow_with_the_text_the_person_wants() {
+    let rows: Rc<[u64]> = (0..ROWS).collect();
+    let mut harness = table_window(RwSignal::new(rows), 2);
+    for (times, height) in [(2.0, 56.0), (0.5, 28.0), (1.0, 28.0)] {
+        let scale = TextScale::sampled(TextScale::SAMPLED.map(|size| times * size));
+        harness.app().set_text_scale(scale);
+        harness.settle();
+        let header = first_role(&mut harness, Role::ColumnHeader).bounds;
+        let rows = with_role(&mut harness, Role::Row);
+        assert_eq!(header.height(), height, "{times}");
+        for (at, row) in rows.iter().enumerate() {
+            let top = header.y1 + at as f32 * height;
+            assert_eq!([row.bounds.y0, row.bounds.y1], [top, top + height]);
+        }
+        let cell = first_role(&mut harness, Role::Cell).bounds;
+        assert_eq!(cell.height(), height, "{times}");
+        let text = first_role(&mut harness, Role::Label).bounds;
+        assert!(text.height() <= height, "{text:?} is cut off");
+    }
 }

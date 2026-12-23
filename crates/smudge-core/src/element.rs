@@ -1910,6 +1910,45 @@ impl<W: Widget> Element<W> {
         })
     }
 
+    /// Adds what the system covers at each edge of the window to the node's
+    /// padding, so its children stay clear of the bars, the cutout and the
+    /// on-screen keyboard.
+    ///
+    /// It is meant for a node that fills the window, such as the root. Its
+    /// background still reaches the edges of the screen. A scroll view inside it
+    /// ends above the keyboard, so its last field can be reached. What is covered
+    /// is [`window::safe_area`](crate::window::safe_area), and
+    /// [`window::keyboard_inset`](crate::window::keyboard_inset) above it at the
+    /// bottom. On a desktop and on the web it is nothing.
+    ///
+    /// ```
+    /// use smudge_core::geometry::Color;
+    /// use smudge_core::style::{pct, px};
+    /// use smudge_core::widget::panel;
+    ///
+    /// let root = panel()
+    ///     .width(pct(100.0))
+    ///     .height(pct(100.0))
+    ///     .background(Color::rgb(24, 26, 32))
+    ///     .padding(px(16.0))
+    ///     .safe_area_padding()
+    ///     .child(panel());
+    /// ```
+    pub fn safe_area_padding(mut self) -> Self {
+        self.bindings.push(Binding {
+            key: None,
+            install: Box::new(|id, queue| {
+                let queue = queue.clone();
+                RenderEffect::new_unwrapped(move || {
+                    crate::window::safe_area();
+                    crate::window::keyboard_inset();
+                    queue.push(Box::new(move |tree| tree.clear_covered(id)));
+                })
+            }),
+        });
+        self
+    }
+
     /// Sets the same margin on all four sides from a length or a theme token.
     pub fn margin(self, margin: impl Into<Value<LengthValue>>) -> Self {
         self.layout_value(Prop::Margin, margin, |layout, margin| {
@@ -2542,6 +2581,9 @@ impl<W: Widget> Element<W> {
     /// Sets the inherited font size. A number is in logical pixels.
     /// An `em` length is relative to the parent's computed size. Other
     /// units besides `px` and `em` inherit unchanged.
+    ///
+    /// Where the system lets the person choose how large text is, the text shows
+    /// at the size that [`text_scale`](crate::text::text_scale) makes of it.
     pub fn font_size(self, size: impl Into<FontSize>) -> Self {
         self.text_value(Prop::FontSize, size.into().0, Style::set_size)
     }
@@ -4966,6 +5008,42 @@ impl<W: Widget> Element<W> {
     /// ```
     pub fn on_reveal(mut self, handler: impl FnMut(Point) + 'static) -> Self {
         self.handlers.on_reveal = Some(Box::new(crate::hot::wrap1_mut(handler)));
+        self
+    }
+
+    /// Runs `handler` when the person asks the system to go back, while this
+    /// node is mounted and shows.
+    ///
+    /// The action goes to what was added last: an open popup or dialog, which it
+    /// closes, or a handler of a mounted element or of
+    /// [`window::on_back`](crate::window::on_back). A hidden element and one that
+    /// fades out are passed over. While anything takes the action, the system does
+    /// nothing of its own.
+    ///
+    /// ```
+    /// use smudge_core::element::show;
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_core::widget::panel;
+    ///
+    /// let details = RwSignal::new(true);
+    /// let (open, close) = (details.clone(), details);
+    /// let page = show(
+    ///     move || open.get(),
+    ///     move || {
+    ///         let close = close.clone();
+    ///         panel().on_back(move || close.set(false))
+    ///     },
+    /// );
+    /// ```
+    pub fn on_back(mut self, handler: impl FnMut() + 'static) -> Self {
+        let handler = crate::hot::wrap_mut(handler);
+        self.bindings.push(Binding {
+            key: None,
+            install: Box::new(move |id, _| {
+                crate::back::add(Some(id), handler);
+                RenderEffect::new_unwrapped(|| {})
+            }),
+        });
         self
     }
 

@@ -13,4 +13,10 @@
     <instrumentation
         android:name="dev.smudge.consumer.check.Pace"
         android:targetPackage="dev.smudge.consumer" />
+    <instrumentation
+        android:name="dev.smudge.consumer.check.Around"
+        android:targetPackage="dev.smudge.consumer" />
+    <instrumentation
+        android:name="dev.smudge.consumer.check.Hands"
+        android:targetPackage="dev.smudge.consumer" />
 </manifest>

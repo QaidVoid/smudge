@@ -1,0 +1,173 @@
+package dev.smudge.consumer.check;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.system.Os;
+import android.util.Log;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+
+/**
+ * Drags the list of {@code bands} in {@code src/lib.rs}, first on the list itself and then on a view
+ * above it that gives the finger up on the way. Both have to scroll it as far. Then two fingers on
+ * a touchpad scroll it, and a drag with the button of the touchpad held does not.
+ */
+public final class Hands extends Instrumentation {
+    private static final String TAG = "smudge-check";
+    private static final int STEPS = 12;
+    private static final int API_WITH_KINDS = 35;
+
+    private Activity activity;
+    private ViewGroup app;
+    private float density;
+    private int source = InputDevice.SOURCE_TOUCHSCREEN;
+    private int kind;
+    private int buttons;
+
+    @Override
+    public void onCreate(Bundle arguments) {
+        super.onCreate(arguments);
+        start();
+    }
+
+    @Override
+    public void onStart() {
+        super.onStart();
+        Bundle result = new Bundle();
+        boolean passed = false;
+        try {
+            passed = drags();
+        } catch (Exception error) {
+            Log.i(TAG, "stopped by " + error);
+        }
+        result.putString("result", passed ? "PASSED" : "FAILED");
+        finish(passed ? Activity.RESULT_OK : Activity.RESULT_CANCELED, result);
+    }
+
+    private boolean drags() throws Exception {
+        Os.setenv("SMUDGE_SCENE", "bands", true);
+        String name = getTargetContext().getPackageName();
+        Intent open = getTargetContext().getPackageManager().getLaunchIntentForPackage(name);
+        activity = startActivitySync(open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        Screen.await("the focus", activity::hasWindowFocus);
+        SystemClock.sleep(2000);
+        density = activity.getResources().getDisplayMetrics().density;
+        app = find(activity.getWindow().getDecorView());
+
+        float start = offset();
+        drag();
+        float alone = offset();
+        View above = new View(activity);
+        int[] heard = new int[1];
+        above.setOnTouchListener(
+                (view, event) -> {
+                    view.performClick();
+                    if (++heard[0] == STEPS / 2) {
+                        app.removeView(view);
+                    }
+                    return true;
+                });
+        runOnMainSync(
+                () -> {
+                    app.addView(above);
+                    above.layout(0, 0, app.getWidth(), app.getHeight());
+                });
+        drag();
+        float handed = offset();
+        Log.i(TAG, "alone " + (alone - start) + ", handed over " + (handed - alone));
+        boolean swiped = true;
+        if (Build.VERSION.SDK_INT >= API_WITH_KINDS) {
+            source = InputDevice.SOURCE_MOUSE;
+            kind = MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE;
+            drag();
+            float swipe = offset();
+            kind = MotionEvent.CLASSIFICATION_NONE;
+            buttons = MotionEvent.BUTTON_PRIMARY;
+            drag();
+            float dragged = offset();
+            Log.i(TAG, "swiped " + (swipe - handed) + ", dragged " + (dragged - swipe));
+            swiped = swipe - handed > 100 && dragged == swipe;
+        }
+        return swiped
+                && heard[0] >= STEPS / 2
+                && alone - start > 100
+                && Math.abs((handed - alone) - (alone - start)) <= 1.5f / density;
+    }
+
+    /** Moves a finger up by 240 logical pixels, holds it there and lets the system take it. */
+    private void drag() {
+        long down = SystemClock.uptimeMillis();
+        float x = app.getWidth() * 0.5f;
+        float y = app.getHeight() * 0.8f;
+        touch(down, MotionEvent.ACTION_DOWN, x, y);
+        for (int step = 1; step <= STEPS; step++) {
+            SystemClock.sleep(20);
+            touch(down, MotionEvent.ACTION_MOVE, x, y - 20 * density * step);
+        }
+        SystemClock.sleep(300);
+        touch(down, MotionEvent.ACTION_CANCEL, 0, 0);
+        SystemClock.sleep(1000);
+    }
+
+    private void touch(long down, int action, float x, float y) {
+        long now = SystemClock.uptimeMillis();
+        MotionEvent event;
+        if (Build.VERSION.SDK_INT >= API_WITH_KINDS) {
+            MotionEvent.PointerProperties finger = new MotionEvent.PointerProperties();
+            finger.toolType = MotionEvent.TOOL_TYPE_FINGER;
+            MotionEvent.PointerCoords place = new MotionEvent.PointerCoords();
+            place.x = x;
+            place.y = y;
+            place.pressure = 1;
+            event =
+                    MotionEvent.obtain(
+                            down, now, action, 1, new MotionEvent.PointerProperties[] {finger},
+                            new MotionEvent.PointerCoords[] {place}, 0, buttons, 1, 1, 0, 0, source,
+                            0, 0, kind);
+        } else {
+            event = MotionEvent.obtain(down, now, action, x, y, 0);
+            event.setSource(source);
+        }
+        runOnMainSync(() -> app.dispatchTouchEvent(event));
+        event.recycle();
+    }
+
+    /** How far the list has scrolled, in logical pixels, by the end of the band in the middle. */
+    private float offset() {
+        Bitmap shown = Screen.copy(activity);
+        int[] place = new int[2];
+        app.getLocationInWindow(place);
+        int x = place[0] + app.getWidth() / 2;
+        int first = place[1] + app.getHeight() / 2;
+        int y = first;
+        while (shown.getPixel(x, y) == shown.getPixel(x, first)) {
+            y++;
+        }
+        int band = Color.red(shown.getPixel(x, first)) / 4;
+        return (band + 1) * 100 - (y - place[1]) / density;
+    }
+
+    private static ViewGroup find(View view) {
+        if (view.getClass().getName().equals("dev.smudge.SmudgeView")) {
+            return (ViewGroup) view;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int at = 0; at < group.getChildCount(); at++) {
+                ViewGroup found = find(group.getChildAt(at));
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+}

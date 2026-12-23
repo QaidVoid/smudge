@@ -4,8 +4,7 @@
 
 Android support is not finished. An app opens, draws, and keeps its state while the phone turns or another app is in front. This does not work yet:
 
-- The keyboard, the wheel of a mouse, the back gesture and the clipboard do not reach the app.
-- Nothing tells the app how much room the status bar, the navigation bar and a camera take. The app draws behind them.
+- The keyboard, the wheel of a mouse and the clipboard do not reach the app.
 - The system's dark mode, its reduced motion setting and screen readers have no effect.
 - There are no app bundles for Google Play, no icons and no permissions.
 
@@ -133,7 +132,7 @@ fn save_when_hidden(draft: RwSignal<String>, save: impl Fn(&str) + 'static) {
 
 Create the effect inside the app's view or its setup, which keep it alive. It reads the draft only while the app is stopped, so typing does not run it.
 
-An app that comes back goes on where it was. Its state is the same, its animations continue without a jump, and timers that came due meanwhile run before the first frame. This also holds when the phone turns, when the person opens the app from the launcher again, and when Android replaces the activity. The app ends when its activity finishes, which the back gesture does on some versions of Android. The next start runs `main` again.
+An app that comes back goes on where it was. Its state is the same, its animations continue without a jump, and timers that came due meanwhile run before the first frame. This also holds when the phone turns, when the person opens the app from the launcher again, and when Android replaces the activity. The app ends when its activity finishes, which [the back action](#insets-and-the-back-action) does on some versions of Android. The next start runs `main` again.
 
 An app that was opened twice, in two windows of the recent apps, is still one app. It shows in the window that was opened last or returned to last.
 
@@ -149,6 +148,78 @@ Fingers press, scroll, fling and pinch as [Touch, pens and gestures](/guide/text
 - A mouse hovers and presses with all its buttons, so its right button opens a context menu.
 
 A fling takes its speed from the times at which the screen noticed the finger, so it is the same when the app is busy for a moment.
+
+## Insets and the back action
+
+The app covers the whole screen, behind the status bar, the navigation bar and the camera. `safe_area_padding()` on the root keeps its children clear of them and of the on-screen keyboard, while the background still reaches every edge:
+
+```rust
+use smudge::prelude::*;
+
+fn screen(form: impl IntoElement) -> impl IntoElement {
+    column()
+        .width(pct(100.0))
+        .height(pct(100.0))
+        .background(ColorToken::SURFACE)
+        .safe_area_padding()
+        .child(scroll(form).grow(1.0))
+}
+```
+
+While the keyboard moves, the padding moves with it, and the focused element scrolls into the part that stays visible, unless a finger scrolls it at that moment. On Android 10 the keyboard has no movement to follow, so both happen at once. Dialogs, menus and other overlays keep clear of the same edges by themselves.
+
+An app that wants to draw closer reads the numbers, in logical pixels, in a binding or an effect. `window::safe_area()` returns what the bars and the camera cover at each edge, and `window::keyboard_inset()` how far the keyboard reaches above the bottom of that. Both are zero on other systems.
+
+**The back action** belongs to Android as long as nothing in the app wants it, with Android's own animation. An open dialog or menu closes on it. For a page of your own, add a handler with `on_back`:
+
+```rust
+use smudge::prelude::*;
+
+fn details(open: RwSignal<bool>) -> impl IntoElement {
+    column()
+        .child(label("Details"))
+        .on_back(move || open.set(false))
+}
+```
+
+The handler counts while the element shows. `window::on_back` adds one that lives as long as the scope it is called in, such as the app's view. Whatever was opened or added last gets the action first, so a dialog closes before the page under it does.
+
+| Android | While something in the app takes the action | Otherwise |
+|---|---|---|
+| 10 and 11 | It gets the action. | The activity finishes, and the app ends. |
+| 12 | It gets the action. | An app that was opened from the launcher goes to the background and keeps its state. |
+| 13 | It gets the action. | The same, with Android's own animation where the person turned that on. |
+| 14 and later | It gets the action, and before that the progress of the gesture. | The same, with Android's own animation. |
+
+While the finger pulls on Android 14 and later, `window::back_progress()` returns how far the gesture has come and from which edge, so the app can show where it leads. It returns `None` again when the person lets go, whether or not the action followed:
+
+```rust
+use smudge::core::window;
+use smudge::prelude::*;
+
+fn sheet(content: impl IntoElement) -> impl IntoElement {
+    panel().child(content).opacity(|| {
+        let pulled = window::back_progress().map_or(0.0, |back| back.progress);
+        1.0 - 0.5 * pulled
+    })
+}
+```
+
+## The size of text
+
+People choose the size of text in Android's settings, and every font size in the app follows it, whether a builder, a stylesheet or a span of a rich text names it. A change of the setting lays the text out again while the app runs. Lengths in `em` grow with the text, and lengths in pixels stay, so give a box that holds text a height that can grow.
+
+Since Android 14, large text grows less than small text. At the setting that doubles small text, text of 14 pixels becomes 26 pixels, and text of 96 pixels keeps its size. Something that draws text itself, such as a canvas, asks `text_scale()` for the size:
+
+```rust
+use smudge::core::text::{TextRole, text_scale};
+
+fn axis_label_size() -> f32 {
+    text_scale().scaled(11.0, TextRole::Caption)
+}
+```
+
+The role says what the text is for. Android treats all roles alike.
 
 ## The debug key
 

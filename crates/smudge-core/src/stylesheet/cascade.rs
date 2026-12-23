@@ -20,8 +20,10 @@ use std::rc::Rc;
 use crate::animation::TextPaint;
 use crate::geometry::Color;
 use crate::style::{
-    ComputedPart, ComputedText, Part, PropSet, Style, StyleField, TextProps, WritingDirection,
+    ComputedPart, ComputedText, FontSize, Part, PropSet, Style, StyleField, TextProps,
+    WritingDirection,
 };
+use crate::text::TextScale;
 use crate::theme::{ColorValue, Theme};
 use crate::tree::WidgetId;
 use crate::tree::interaction::Interaction;
@@ -86,6 +88,8 @@ pub(crate) struct CascadeResult {
 pub(crate) struct Parent<'a> {
     pub(crate) id: WidgetId,
     pub(crate) text: &'a ComputedText,
+    /// What the parts and children of this node take their font size from.
+    pub(crate) font: FontSize,
     pub(crate) style: &'a Style,
     pub(crate) direction: WritingDirection,
     pub(crate) theme: &'a Theme,
@@ -209,6 +213,7 @@ pub(crate) struct Inline<'a> {
     pub(crate) variants: &'a Variants,
     pub(crate) state: Interaction,
     pub(crate) direction: WritingDirection,
+    pub(crate) font: FontSize,
 }
 
 impl Inline<'_> {
@@ -540,6 +545,7 @@ impl Cascade {
                 variants: &Variants::default(),
                 state,
                 direction: node.direction,
+                font: node.font,
             },
             Some(node),
             system,
@@ -549,7 +555,7 @@ impl Cascade {
         let mut style = result.style.unwrap_or_default();
         #[cfg(debug_assertions)]
         let inherits_color = style.text.color.is_none();
-        let text = style.compute_text(node.text, &result.theme);
+        let text = style.compute_text(node.text, node.font, &result.theme);
         style.paint.background = style
             .paint
             .background
@@ -789,7 +795,7 @@ impl Cascade {
                 direction: inline.direction,
                 current: inherited_color,
                 initial_color: initial_text.color,
-                em: parent_text.size,
+                em: inline.font.parent,
                 accent,
                 accent_text,
             },
@@ -799,7 +805,7 @@ impl Cascade {
             .walk(matched, &inline, active, &mut colors, &computed, true)
             .color;
         let color = colors.text.color;
-        computed.context.em = colors.computed_size(parent_text.size);
+        computed.context.em = inline.font.scaled(&colors);
         let target = color.map_or(inherited_color, |value| cascade_color(value, &theme));
         let text = if color.is_some() {
             computed.ink(source, color, &theme, incoming, || Ink::Independent)
@@ -964,6 +970,10 @@ pub(crate) fn synthetic_part(
     let node = Parent {
         id: WidgetId::default(),
         text,
+        font: FontSize {
+            parent: text.size,
+            scale: TextScale::default(),
+        },
         style,
         direction,
         theme,

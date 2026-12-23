@@ -15,6 +15,11 @@
 //! | `started` | view | The activity of the view is on the screen |
 //! | `resized` | view, width, height, density | The view has this size in pixels, and this number of pixels per logical pixel |
 //! | `paused` | view, paused | Whether something else has the person's attention while the view may still show |
+//! | `insets` | view, left, top, right, bottom, keyboard, ahead | What the system's bars and the cutout cover at each edge of the view, and how far the keyboard reaches from its bottom, in pixels. When it is ahead, the keyboard is still on its way there, and only the edges count |
+//! | `fontScale` | twelve sizes | What the sizes of `TextScale::SAMPLED` are on this device with the person's text size, in logical pixels |
+//! | `backMoves` | view, progress, edge | The back gesture has come this far, from 0 to 1, from the left edge (0), the right one (1) or none |
+//! | `backStops` | view | The person let go of the back gesture |
+//! | `back` | view | The person asked to go back while the last answer had [`BACK`] |
 //! | `frame` | view, time | The display refreshed at this value of `System.nanoTime`. Draws a frame if the app asked for one |
 //! | `motion` | view, action, which, buttons, pointers, samples, who, times, axes | Pointers did something, as described below |
 //! | `longPress` | milliseconds | A finger rests this long before it is a long press |
@@ -82,12 +87,17 @@
 use std::ffi::CStr;
 
 /// The native methods, by name and signature.
-pub(crate) const METHODS: [(&CStr, &CStr); 15] = [
+pub(crate) const METHODS: [(&CStr, &CStr); 20] = [
     (c"wakes", c"(J)I"),
     (c"create", c"(IIIF)I"),
     (c"started", c"(I)I"),
     (c"resized", c"(IIIF)I"),
     (c"paused", c"(IZ)I"),
+    (c"insets", c"(IIIIIIZ)I"),
+    (c"fontScale", c"(FFFFFFFFFFFF)I"),
+    (c"backMoves", c"(IFI)I"),
+    (c"backStops", c"(I)I"),
+    (c"back", c"(I)I"),
     (c"frame", c"(IJ)I"),
     (c"motion", c"(IIIIII[I[J[F)I"),
     (c"longPress", c"(I)I"),
@@ -108,7 +118,8 @@ pub(crate) const FLOATS: usize = 1;
 pub(crate) const WIDTH: usize = 2;
 /// Where the height is that the picture was drawn for.
 pub(crate) const HEIGHT: usize = 3;
-/// Where the requests are: [`FRAME`], [`PICTURE`] and [`FINISH`], added up.
+/// Where the requests are: [`FRAME`], [`PICTURE`], [`FINISH`] and [`BACK`],
+/// added up.
 pub(crate) const REQUESTS: usize = 4;
 /// Where the time is after which to call `woke`, in milliseconds, or -1 to
 /// wait for another thread.
@@ -125,6 +136,8 @@ pub(crate) const FRAME: i32 = 1;
 pub(crate) const PICTURE: i32 = 2;
 /// The app has ended, so finish the activity.
 pub(crate) const FINISH: i32 = 4;
+/// The app takes the back action. Without it the action is the system's.
+pub(crate) const BACK: i32 = 8;
 
 /// Fills the view. Integers: the color.
 pub(crate) const CLEAR: i32 = 1;

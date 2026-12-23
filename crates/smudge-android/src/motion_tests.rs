@@ -367,10 +367,11 @@ impl List {
             let view = move || {
                 let offset = RwSignal::new(0.0_f32);
                 let (read, at) = (offset.clone(), Rc::clone(&at));
-                let [press, down, cancel, held] = [(); 4].map(|()| Rc::clone(&log));
+                let [press, down, cancel, held, back] = [(); 5].map(|()| Rc::clone(&log));
                 panel()
                     .width(px(100.0))
                     .height(px(100.0))
+                    .on_back(move || back.borrow_mut().push("back"))
                     .on_pan(
                         move || Rect::new(0.0, -read.get(), 0.0, 2000.0 - read.get()),
                         move |step| {
@@ -466,6 +467,31 @@ fn a_finger_that_the_system_takes_presses_nothing() {
     list.finger(wire::CANCEL, -1, &[(now, 100.0)]);
     list.finger(wire::UP, 0, &[(now, 100.0)]);
     assert!(list.heard().is_empty());
+}
+
+#[test]
+fn a_back_gesture_from_the_edge_goes_back_and_presses_nothing() {
+    for finishes in [true, false] {
+        let mut list = List::new();
+        let now = list.now();
+        list.finger(wire::DOWN, 0, &[(now, 100.0)]);
+        list.finger(wire::MOVED, -1, &[(now, 104.0)]);
+        list.host.back_moves(1, 0.0, 0);
+        list.finger(wire::CANCEL, -1, &[(now, 104.0)]);
+        list.host.back_moves(1, 0.4, 0);
+        list.refresh();
+        if finishes {
+            list.host.back(1);
+        } else {
+            list.host.back_stops(1);
+        }
+        list.refresh();
+        let heard: &[_] = if finishes { &["back"] } else { &[] };
+        assert_eq!(list.heard(), heard);
+        list.finger(wire::DOWN, 0, &[(now, 100.0)]);
+        list.finger(wire::UP, 0, &[(now, 100.0)]);
+        assert_eq!(list.heard(), ["down", "press"], "the next finger presses");
+    }
 }
 
 #[test]

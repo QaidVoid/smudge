@@ -15,7 +15,8 @@ use crate::input::{Handled, ImePurpose, KeyEvent};
 use crate::paint::{External, ExternalId, ExternalTable, PaintOp};
 use crate::path::{Dash, Path, PathPaint, Stroke};
 use crate::semantics::{Role, Semantics, TextSelection};
-use crate::style::{ComputedPart, ComputedText, Part, Style, WritingDirection};
+use crate::style::{ComputedPart, ComputedText, FontSize, Part, Style, WritingDirection};
+use crate::text::TextScale;
 use crate::theme::Theme;
 use crate::tree::Dirty;
 
@@ -572,7 +573,14 @@ impl<'a> PaintCx<'a> {
         reduced_motion: bool,
         externals: &'a RefCell<ExternalTable>,
     ) -> Self {
-        let text = style.compute_text(&ComputedText::initial(theme), theme);
+        let text = style.compute_text(
+            &ComputedText::initial(theme),
+            FontSize {
+                parent: FontSize::INITIAL,
+                scale: TextScale::default(),
+            },
+            theme,
+        );
         #[cfg(debug_assertions)]
         let missing_text = match style.text.color {
             Some(value @ crate::theme::ColorValue::Token(token))

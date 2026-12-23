@@ -33,6 +33,9 @@
 //!   the function that ends its sleep.
 //! - A window can stay visible while a dialog of the system has the person's
 //!   attention. [`ExternalEvent::Paused`] says so, and the surface stays.
+//! - A system with a back action asks [`DriverHandle::takes_back`] after every
+//!   call. While that is `false`, the action stays with the system, and while it
+//!   is `true`, the backend hands it over with [`ExternalEvent::Back`].
 //! - Once [`DriverHandle::closing`] says so, the backend hands over nothing
 //!   more and ends the run with [`DriverHandle::finish`].
 
@@ -48,9 +51,13 @@ use smudge_core::geometry::{Point, Rect};
 use smudge_core::image::Image;
 use smudge_core::input::{ImePurpose, InputEvent};
 #[cfg(not(target_arch = "wasm32"))]
-use smudge_core::window::Capability;
+use smudge_core::style::Edges;
+#[cfg(not(target_arch = "wasm32"))]
+use smudge_core::text::TextScale;
 #[cfg(not(target_os = "android"))]
 use smudge_core::window::SurfaceId;
+#[cfg(not(target_arch = "wasm32"))]
+use smudge_core::window::{BackProgress, Capability};
 use smudge_core::window::{Cursor, WindowCommand, WindowState as Geometry};
 use web_time::Instant;
 
@@ -295,6 +302,23 @@ pub(crate) enum BackendEvent {
     /// shows.
     #[cfg(feature = "gpu")]
     Covered(bool),
+    /// What the system covers of the window changed, in logical pixels.
+    #[cfg(not(target_arch = "wasm32"))]
+    Insets {
+        /// What the bars and the cutout cover at each edge.
+        safe_area: Edges<f32>,
+        /// How far the on-screen keyboard reaches above the safe area.
+        keyboard: f32,
+    },
+    /// The person wants text at another size.
+    #[cfg(not(target_arch = "wasm32"))]
+    TextScale(TextScale),
+    /// The gesture of the back action moved, or ended without the action.
+    #[cfg(not(target_arch = "wasm32"))]
+    BackProgress(Option<BackProgress>),
+    /// The person asked to go back.
+    #[cfg(not(target_arch = "wasm32"))]
+    Back,
     /// The input of one event of the window system, in order. It can be
     /// empty, for an event that concerns input but carries none.
     Input(Vec<InputEvent>),

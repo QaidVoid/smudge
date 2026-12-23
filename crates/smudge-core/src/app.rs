@@ -1191,6 +1191,82 @@ impl App {
         self.flush_effects();
     }
 
+    /// Reports what covers the window: `safe_area` is what the system's bars and
+    /// the display's cutout cover at each edge, and `keyboard` how far the
+    /// on-screen keyboard reaches above the bottom of that, both in logical
+    /// pixels.
+    ///
+    /// [`window::safe_area`](crate::window::safe_area) and
+    /// [`window::keyboard_inset`](crate::window::keyboard_inset) return them.
+    /// When the keyboard covers more than before, the next frame scrolls the
+    /// focused element into the part that stays visible, unless a finger scrolls
+    /// it meanwhile. The windowing layer
+    /// calls this, once for each frame while the keyboard moves. A length that is
+    /// negative or not finite counts as zero.
+    ///
+    /// # Panics
+    ///
+    /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
+    pub fn set_insets(&mut self, safe_area: crate::style::Edges<f32>, keyboard: f32) {
+        let surface: &mut Surface = &mut self.surface;
+        crate::window::set_insets(&surface.window, safe_area, keyboard, |covered, keyboard| {
+            surface.tree.set_covered(covered, keyboard);
+        });
+    }
+
+    /// Reports how large the person wants text to be, which
+    /// [`text_scale`](crate::text::text_scale) returns.
+    ///
+    /// Every text of every surface has its new size in the next frame, and a
+    /// surface that opens later starts with it. The windowing layer calls this
+    /// when the system's setting changes.
+    ///
+    /// # Panics
+    ///
+    /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
+    pub fn set_text_scale(&mut self, scale: crate::text::TextScale) {
+        let signal = self.shared.borrow().text_scale.clone();
+        DeferredWakes::run(|writes| {
+            if let Some(known) = signal {
+                writes.set(&known, scale);
+            }
+            self.each_surface(|surface| surface.tree.set_text_scale(scale));
+        });
+    }
+
+    /// Returns whether [`App::go_back`] would reach anything: an open popup or
+    /// dialog, or a handler of the back action.
+    ///
+    /// While this is `false`, a windowing layer leaves the back action to the
+    /// system. The answer can change with every event and every frame. A surface
+    /// that a modal dialog blocks, as [`App::is_inert`] tells, takes nothing.
+    pub fn takes_back(&self) -> bool {
+        !self.is_inert() && crate::back::taken(&self.surface.window, &self.surface.tree)
+    }
+
+    /// Reports how far the person has pulled the back gesture, or `None` when
+    /// they let go of it, which
+    /// [`window::back_progress`](crate::window::back_progress) returns.
+    pub fn set_back_progress(&mut self, progress: Option<crate::window::BackProgress>) {
+        crate::window::set_back_progress(&self.surface.window, progress);
+    }
+
+    /// Hands the system's back action to the app, and returns whether anything
+    /// took it.
+    ///
+    /// What was opened or added last gets it: the topmost open popup or dialog,
+    /// which closes, or a handler added with
+    /// [`window::on_back`](crate::window::on_back) or
+    /// [`Element::on_back`](crate::element::Element::on_back) whose element shows.
+    /// A gesture that led to the action ends with it. The windowing layer calls
+    /// this, and a test can take its place.
+    pub fn go_back(&mut self) -> bool {
+        self.set_back_progress(None);
+        let taken = !self.is_inert() && crate::back::go(&self.surface.window, &self.surface.tree);
+        self.note_handled();
+        taken
+    }
+
     /// Returns the cursor the pointer should show.
     ///
     /// This is the cursor of the deepest enabled node under the pointer that
