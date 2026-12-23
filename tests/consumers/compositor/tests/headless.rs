@@ -1,6 +1,7 @@
 //! Runs the compositor without a screen, with clients in the same process.
 
 mod host;
+mod typing;
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -15,6 +16,7 @@ use smithay::input::keyboard::{Keysym, ModifiersState};
 use smithay::input::pointer::AxisFrame;
 use smithay::reexports::calloop::EventLoop;
 use smudge::core::input::Key;
+use typing::{Heard, Typist};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{
     wl_buffer::WlBuffer,
@@ -38,6 +40,7 @@ use wayland_client::protocol::{
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
 };
+use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::xdg::shell::client::xdg_popup::{self, XdgPopup};
 use wayland_protocols::xdg::shell::client::xdg_positioner::{self, XdgPositioner};
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
@@ -65,7 +68,11 @@ struct Desk {
     events: EventLoop<'static, Compositor>,
     compositor: Compositor,
     clients: Vec<Client>,
+    /// The input method, if a test has one.
+    typist: Option<Typist>,
     scale: f64,
+    /// The time of the last key.
+    time: u32,
 }
 
 /// A client with one window.
@@ -79,6 +86,7 @@ struct Client {
     seat: WlSeat,
     clipboards: WlDataDeviceManager,
     clipboard: WlDataDevice,
+    text_inputs: ZwpTextInputManagerV3,
     shm: wl_shm::WlShm,
     surface: WlSurface,
     role: XdgSurface,
@@ -126,6 +134,10 @@ struct Told {
     /// The pointer's buttons and the keys that went down and up, in order.
     buttons: Vec<bool>,
     keys: Vec<(u32, bool)>,
+    /// The keys that the client takes for held.
+    held: Held,
+    /// A keyboard that the client bound later, and what is held on that.
+    second: Option<(wl_keyboard::WlKeyboard, Held)>,
     /// How far the wheel turned down.
     scrolled: f64,
     /// The kinds of data that the clipboard offers.
@@ -135,6 +147,25 @@ struct Told {
     /// How often the pointer moved over the client, and where it was last.
     motions: usize,
     pointer: (f64, f64),
+    /// What the input method sent to the client's field.
+    heard: Heard,
+}
+
+/// The keys that a program takes for held. It fails the test when a key goes
+/// down twice, or comes up without having been down.
+#[derive(Debug, Default, PartialEq)]
+struct Held(Vec<u32>);
+
+impl Held {
+    fn hears(&mut self, code: u32, pressed: bool) {
+        let index = self.0.iter().position(|held| *held == code);
+        match (pressed, index) {
+            (true, None) => self.0.push(code),
+            (false, Some(index)) => drop(self.0.remove(index)),
+            (true, Some(_)) => panic!("the key {code} went down twice"),
+            (false, None) => panic!("the key {code} came up and was not down"),
+        }
+    }
 }
 
 /// A popup of a client.
@@ -184,7 +215,9 @@ impl Desk {
             events,
             compositor,
             clients: Vec::new(),
+            typist: None,
             scale,
+            time: 0,
         }
     }
 
@@ -227,15 +260,20 @@ impl Desk {
         for client in &mut self.clients {
             client.answer();
         }
+        if let Some(typist) = &mut self.typist {
+            typist.answer();
+        }
     }
 
-    /// Runs the event loop until nothing is planned any more.
+    /// Runs the event loop until nothing is planned any more, except for the
+    /// next blink of a caret.
     fn rest(&mut self) {
         let start = Instant::now();
         let mut quiet = 0;
         while quiet < 3 {
             self.round(Duration::from_millis(1));
-            let sleeps = self.compositor.next_frame().is_none();
+            let soon = Instant::now() + Duration::from_millis(50);
+            let sleeps = self.compositor.next_frame().is_none_or(|due| due > soon);
             quiet = if sleeps { quiet + 1 } else { 0 };
             assert!(start.elapsed() < Duration::from_secs(5), "it never rests");
         }
@@ -348,7 +386,8 @@ impl Desk {
     }
 
     fn key_goes(&mut self, code: u32, state: KeyState) {
-        self.compositor.key(Keycode::new(code), state, 0);
+        self.time += 1;
+        self.compositor.key(Keycode::new(code), state, self.time);
         self.compositor.settle();
     }
 
@@ -399,6 +438,7 @@ impl Client {
         let _: WlOutput = globals.bind(&handle, 1..=1, ()).expect("an output");
         let clipboards: WlDataDeviceManager = globals.bind(&handle, 1..=3, ()).expect("clipboards");
         let clipboard = clipboards.get_data_device(&seat, &handle, ());
+        let text_inputs = globals.bind(&handle, 1..=1, ()).expect("text input");
         seat.get_pointer(&handle, ());
         seat.get_keyboard(&handle, ());
 
@@ -422,6 +462,7 @@ impl Client {
             seat,
             clipboards,
             clipboard,
+            text_inputs,
             shm,
             surface,
             role,
@@ -533,12 +574,15 @@ impl Client {
 }
 
 /// Creates a buffer of a size and a color in shared memory.
-fn buffer(
+fn buffer<S>(
     shm: &wl_shm::WlShm,
     (width, height): (i32, i32),
     color: [u8; 4],
-    handle: &QueueHandle<Told>,
-) -> WlBuffer {
+    handle: &QueueHandle<S>,
+) -> WlBuffer
+where
+    S: Dispatch<WlShmPool, ()> + Dispatch<WlBuffer, ()> + 'static,
+{
     let name = format!("{}/{:p}", env!("CARGO_TARGET_TMPDIR"), &width);
     let mut file = std::fs::File::options()
         .read(true)
@@ -658,24 +702,43 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Told {
 impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
     fn event(
         told: &mut Told,
-        _: &wl_keyboard::WlKeyboard,
+        keyboard: &wl_keyboard::WlKeyboard,
         event: wl_keyboard::Event,
         (): &(),
         _: &Connection,
         _: &QueueHandle<Told>,
     ) {
+        let second = told.second.as_mut().filter(|second| second.0 == *keyboard);
+        let is_second = second.is_some();
+        let held = second.map_or(&mut told.held, |second| &mut second.1);
         match event {
-            wl_keyboard::Event::Enter { surface, .. } => {
+            wl_keyboard::Event::Enter { surface, keys, .. } => {
+                let codes = keys
+                    .as_chunks()
+                    .0
+                    .iter()
+                    .map(|code| u32::from_ne_bytes(*code) + 8);
+                *held = Held(codes.collect());
+                if is_second {
+                    return;
+                }
                 told.typed = Some(surface);
                 told.has_keys = true;
                 told.keys_given += 1;
             }
-            wl_keyboard::Event::Leave { .. } => told.has_keys = false,
+            wl_keyboard::Event::Leave { .. } => {
+                told.has_keys = false;
+                *held = Held::default();
+            }
             wl_keyboard::Event::Key {
                 key, state, serial, ..
             } => {
-                told.serials.push(serial);
                 let pressed = WEnum::Value(wl_keyboard::KeyState::Pressed);
+                held.hears(key + 8, state == pressed);
+                if is_second {
+                    return;
+                }
+                told.serials.push(serial);
                 told.keys.push((key + 8, state == pressed));
             }
             wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
@@ -811,6 +874,7 @@ delegate_noop!(Told: ignore WlSeat);
 delegate_noop!(Told: WlSubcompositor);
 delegate_noop!(Told: WlSubsurface);
 delegate_noop!(Told: XdgPositioner);
+delegate_noop!(Told: ZwpTextInputManagerV3);
 delegate_noop!(Told: ignore WlBuffer);
 delegate_noop!(Told: ignore wl_shm::WlShm);
 delegate_noop!(Told: ignore XdgWmBase);

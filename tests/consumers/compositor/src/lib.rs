@@ -3,17 +3,22 @@
 //! It stacks the windows of its clients on one output in memory, and gives
 //! each a title bar and a window menu. A drag on the title moves the window,
 //! and one on its edges resizes it. The menus of the clients show above their
-//! windows.
+//! windows. An input method types into the clients and into the field that gives
+//! a window another name.
+//!
 //! Everything runs on one event loop: input reaches either a client or a
 //! title bar, a timer draws the next frame once something asks for one, and an
 //! idle compositor sleeps.
 
 mod drawing;
+mod input_method;
 pub mod keyboard;
 mod pointer;
 mod popups;
 mod protocols;
+mod text_input;
 mod title_bars;
+mod virtual_keyboard;
 mod windows;
 
 use std::os::unix::net::UnixStream;
@@ -21,7 +26,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use smithay::desktop::{PopupGrab, PopupManager};
-use smithay::input::keyboard::Keycode;
 use smithay::input::{Seat, SeatState};
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::generic::Generic;
@@ -36,16 +40,21 @@ use smithay::wayland::selection::data_device::DataDeviceState;
 use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
 use smithay::wayland::shell::xdg::{PopupSurface, XdgShellState};
 use smithay::wayland::shm::ShmState;
-use smudge::commands::{SurfaceId, WindowCommand};
+use smudge::commands::WindowCommand;
 use smudge::embed::HostRequest;
 
 use drawing::Screen;
+use input_method::InputMethod;
+use keyboard::{HeldKey, LentKey};
 use pointer::{Hold, Target};
 use protocols::ClientState;
 use title_bars::TitleBars;
 use windows::{Framed, Menu};
 
 pub use pointer::{LEFT_BUTTON, RIGHT_BUTTON};
+
+/// How many times a second a held key repeats, and after how many milliseconds.
+const KEY_REPEAT: (i32, i32) = (30, 400);
 
 /// What can go wrong between the compositor and its libraries.
 pub type Error = Box<dyn std::error::Error>;
@@ -87,8 +96,11 @@ pub struct Compositor {
     /// that only the user may set off.
     clicks: Vec<(Serial, WlSurface)>,
     strokes: Vec<(Serial, WlSurface)>,
-    /// The held keys that no client heard of, with the menu that did.
-    taken_keys: Vec<(Keycode, Option<SurfaceId>)>,
+    /// The keys that are down, and who heard of them.
+    held_keys: Vec<HeldKey>,
+    /// The presses that the input method has not handed back.
+    lent_keys: Vec<LentKey>,
+    input_method: InputMethod,
     output: Output,
     screen: Screen,
 }
@@ -120,7 +132,8 @@ impl Compositor {
 
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&display, "seat");
-        seat.add_keyboard(Default::default(), 400, 30)?;
+        let (rate, delay) = KEY_REPEAT;
+        seat.add_keyboard(Default::default(), delay, rate)?;
         seat.add_pointer();
 
         let properties = PhysicalProperties {
@@ -129,6 +142,7 @@ impl Compositor {
             make: "Memory".into(),
             model: "Memory".into(),
         };
+        let input_method = InputMethod::new(&display)?;
         let output = Output::new("memory".into(), properties);
         output.create_global::<Compositor>(&display);
         set_mode(&output, size, scale);
@@ -160,7 +174,9 @@ impl Compositor {
             hold: None,
             clicks: Vec::new(),
             strokes: Vec::new(),
-            taken_keys: Vec::new(),
+            held_keys: Vec::new(),
+            lent_keys: Vec::new(),
+            input_method,
             screen: Screen::new(&output)?,
             output,
         })
@@ -194,6 +210,18 @@ impl Compositor {
         self.display.insert_client(stream, data).map(drop)
     }
 
+    /// Takes the program that is the input method. It gets the keys before
+    /// the clients do and types into all of them, so the compositor starts it
+    /// itself and trusts nothing else that connects.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the connection is already broken.
+    pub fn connect_input_method(&mut self, stream: UnixStream) -> std::io::Result<()> {
+        let data = Arc::new(ClientState::of_input_method());
+        self.display.insert_client(stream, data).map(drop)
+    }
+
     /// Ends a round of the event loop: does what the title bars asked for,
     /// plans the next frame and sends the clients what is waiting for them.
     pub fn settle(&mut self) {
@@ -223,11 +251,22 @@ impl Compositor {
                     self.fit_menu();
                     continue;
                 }
+                HostRequest::TextInput(_, field) => {
+                    self.input_method.follow(field);
+                    self.screen.changed = true;
+                    continue;
+                }
                 _ => continue,
             };
             let menu = self.menu.as_ref().filter(|menu| menu.drawn.id() == from);
             match (command, menu.map(|menu| menu.owner)) {
-                (WindowCommand::Close, Some(_)) => self.close_menu(),
+                (WindowCommand::Close, Some(owner)) => {
+                    let menu = self.menu.as_ref();
+                    if let Some(name) = menu.and_then(|menu| menu.name.take()) {
+                        self.name_window(owner, name);
+                    }
+                    self.close_menu();
+                }
                 (WindowCommand::Close, None) => {
                     if let Some(framed) = self.window(from) {
                         framed.toplevel.send_close();

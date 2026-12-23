@@ -1488,7 +1488,7 @@ impl Editor {
                 *self.mark.borrow_mut() = mark;
                 return;
             }
-            let (kind, grouping) = if marked.is_some() || mark.is_some() {
+            let (kind, mut grouping) = if marked.is_some() || mark.is_some() {
                 (EditKind::Compose, Grouping::Joins)
             } else if deltas.iter().all(|delta| delta.inserted.is_empty()) {
                 (EditKind::Delete, Grouping::Joins)
@@ -1499,22 +1499,26 @@ impl Editor {
                     Grouping::of_insert(inserted.next(), inserted.next()),
                 )
             };
-            let continues = batch
-                || match kind {
+            if edit.alone {
+                grouping = Grouping::Alone;
+            }
+            let joins = grouping == Grouping::Joins
+                && match kind {
                     EditKind::Compose => composing && marked.is_some(),
-                    _ => grouping == Grouping::Joins && open == Some((kind, starts)),
+                    _ => open == Some((kind, starts)),
                 };
             let kept = history.record(
                 deltas,
                 before,
                 self.history_selection(),
-                continues,
+                batch || joins,
                 previous_len,
             );
             let open = match kind {
                 EditKind::Compose => mark.is_some(),
-                _ => grouping != Grouping::Alone,
+                _ => true,
             };
+            let open = open && grouping != Grouping::Alone;
             history.open = (kept && open).then(|| (kind, self.selection()));
             history.continues = kept;
             drop(history);

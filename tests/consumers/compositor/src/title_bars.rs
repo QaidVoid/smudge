@@ -1,6 +1,8 @@
 //! The title bars and the window menu, which are the surfaces of one embedded
 //! app.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Instant;
 
 use smithay::backend::allocator::Fourcc;
@@ -12,6 +14,7 @@ use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Size as Extent, Transform};
 use smithay::wayland::shell::xdg::ToplevelSurface;
 use smudge::commands::{self, Capability, SurfaceId, WindowHandle};
+use smudge::core::input::{Handled, Key};
 use smudge::core::window::PopupPlace;
 use smudge::embed::{EmbedError, Embedded, PixelFormat, PixelTarget, Presentation};
 use smudge::prelude::*;
@@ -44,6 +47,7 @@ impl TitleBars {
             Capability::SeveralWindows,
             Capability::Maximize,
             Capability::WindowMenu,
+            Capability::InputMethod,
         ];
         let mut app = Embedded::new(Instant::now, can, WindowAttributes::new(), panel);
         app.set_waker(wake);
@@ -71,6 +75,29 @@ impl TitleBars {
                 .children(other_size)
                 .child(item("Close", move || window.send_close()))
         })
+    }
+
+    /// Opens a field for another name of a window. The new one is in the cell
+    /// once Enter asks to close the surface.
+    pub fn open_field(&mut self, name: String) -> (Drawn, Rc<Cell<Option<String>>>) {
+        let chosen = Rc::new(Cell::new(None));
+        let choice = Rc::clone(&chosen);
+        let field = self.open(move || {
+            let name = RwSignal::new(name);
+            let current = name.clone();
+            let field = text_input(name).autofocus().width(px(180.0));
+            field.on_key_first(move |event| {
+                if event.key != Key::Enter {
+                    return Handled::No;
+                }
+                if event.pressed {
+                    choice.set(Some(current.get()));
+                    commands::close();
+                }
+                Handled::Yes
+            })
+        });
+        (field, chosen)
     }
 
     /// Gives a surface the size that its content wants, and returns its area

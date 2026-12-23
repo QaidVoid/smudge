@@ -17,7 +17,7 @@ use smudge_core::style::{Edges, px};
 use smudge_core::text::{TextRole, TextScale, text_scale};
 use smudge_core::widget::{PaintCx, Widget, panel};
 use smudge_core::window::Activity::{Active, Paused, Stopped};
-use smudge_core::window::{self, BackProgress, WindowAttributes};
+use smudge_core::window::{self, BackProgress, Capability, WindowAttributes};
 use smudge_core::{channel as messages, timer};
 use smudge_platform::backend::{ExternalEvent, Outcome, Setup};
 use smudge_platform::{PlatformError, PresentStatsHandle, WindowOptions};
@@ -46,6 +46,19 @@ fn whole(width: u32, height: u32) -> Vec<PixelRect> {
         width,
         height,
     }]
+}
+
+#[test]
+fn a_window_that_says_nothing_of_an_input_method_has_none() {
+    let (hand, composes) = channel();
+    let count = RwSignal::new(1);
+    let _run = Loop::start(
+        move || bar(&count),
+        move |_| {
+            let _ = hand.send(window::supports(Capability::InputMethod));
+        },
+    );
+    assert_eq!(composes.recv(), Ok(false));
 }
 
 #[test]

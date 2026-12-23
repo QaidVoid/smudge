@@ -313,6 +313,7 @@ impl EditorSpan {
             selection: self.selection,
             composing: self.composing.clone(),
             continues: false,
+            alone: false,
         }
     }
 }
@@ -339,6 +340,10 @@ pub struct EditorEdit {
     /// word and then writes another. It means nothing when something else
     /// changed the editor in between.
     pub continues: bool,
+    /// Whether undo takes this edit back by itself, as for a word that the
+    /// input method sent as a whole. Otherwise an editor may join it with its
+    /// neighbors, as it joins letters that are typed one after the other.
+    pub alone: bool,
 }
 
 /// The part of a text that a change replaced.

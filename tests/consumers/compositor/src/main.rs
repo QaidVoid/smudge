@@ -1,11 +1,16 @@
 //! Runs the compositor in a window on the desktop, for programs that connect
-//! to the display it names.
+//! to the display it names. The first argument is the input method to start.
 
 mod nested;
+
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
+use std::process::Command;
 
 use consumer_compositor::{Compositor, Error};
 use nested::Nested;
 use smithay::reexports::calloop::EventLoop;
+use smithay::reexports::rustix;
 use smithay::wayland::socket::ListeningSocketSource;
 
 fn main() -> Result<(), Error> {
@@ -24,6 +29,16 @@ fn main() -> Result<(), Error> {
                 eprintln!("a client did not connect: {error}");
             }
         })?;
+
+    if let Some(program) = std::env::args_os().nth(1) {
+        let (ours, theirs) = UnixStream::pair()?;
+        compositor.connect_input_method(ours)?;
+        rustix::io::fcntl_setfd(&theirs, rustix::io::FdFlags::empty())?;
+        let socket = theirs.as_raw_fd().to_string();
+        Command::new(program)
+            .env("WAYLAND_SOCKET", socket)
+            .spawn()?;
+    }
 
     while nested.hand_over(&mut compositor)? {
         compositor.settle();

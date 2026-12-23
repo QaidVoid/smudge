@@ -480,6 +480,9 @@ impl Backend {
         match *self {
             #[cfg(all(feature = "window", not(target_os = "android")))]
             Backend::Winit(ref window) => window.capabilities(),
+            Backend::External(ref window) if window.has_input_method() => {
+                &[Capability::InputMethod]
+            }
             Backend::External(_) => &[],
             #[cfg(all(
                 feature = "embed",

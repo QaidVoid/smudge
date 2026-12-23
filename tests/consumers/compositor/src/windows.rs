@@ -1,5 +1,8 @@
 //! The windows with their title bars: their order, their size and their menu.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use smithay::desktop::space::SpaceElement;
 use smithay::desktop::utils::under_from_surface_tree;
 use smithay::desktop::{PopupKind, Window, WindowSurfaceType};
@@ -43,6 +46,8 @@ pub struct Framed {
     pub role: XdgSurface,
     /// The title bar, whose surface names the window everywhere.
     pub bar: Drawn,
+    /// What the window is called, by its client or by the user.
+    pub title: String,
     /// The first configuration since the window opened or hid. The client
     /// answers it, or a later one, before it shows pixels.
     pub configured_from: Option<Serial>,
@@ -71,7 +76,7 @@ struct Pulled {
     last: Option<Serial>,
 }
 
-/// The menu of a window.
+/// The menu of a window, or the field for its name.
 pub struct Menu {
     /// The surface that shows it.
     pub drawn: Drawn,
@@ -81,9 +86,19 @@ pub struct Menu {
     pub place: Point<i32, Logical>,
     /// The title bar of the window.
     pub owner: SurfaceId,
+    /// The name that the field chose for the window.
+    pub name: Rc<Cell<Option<String>>>,
 }
 
 impl Compositor {
+    /// Gives a window a name.
+    pub fn name_window(&mut self, bar: SurfaceId, title: String) {
+        self.bars.app.set_title(bar, title.clone());
+        if let Some(framed) = self.window_mut(bar) {
+            framed.title = title;
+        }
+    }
+
     /// Finds the window with a title bar.
     pub fn window(&self, bar: SurfaceId) -> Option<&Framed> {
         self.windows.iter().find(|framed| framed.bar.id() == bar)
@@ -149,7 +164,8 @@ impl Compositor {
         let mut windows = self.windows.iter_mut();
         if let Some(framed) = windows.find(|framed| framed.bar.id() == bar) {
             self.bars.resize(&mut framed.bar, (0, 0), 1.0);
-            self.bars.app.set_title(framed.bar.id(), "");
+            self.bars.app.set_title(bar, "");
+            framed.title.clear();
             framed.window.output_leave(&self.output);
             framed.unmap();
         }
@@ -229,9 +245,32 @@ impl Compositor {
         };
         let size = framed.can_toggle().then_some(framed.state.maximized);
         let window = framed.toplevel.clone();
+        let menu = self.bars.open_menu(window, size);
+        self.show_menu(bar, at, menu, Rc::default());
+    }
+
+    /// Opens the field for another name of a window below its title bar.
+    pub fn open_rename(&mut self, bar: SurfaceId) {
+        self.close_menu();
+        let Some(framed) = self.window(bar) else {
+            return;
+        };
+        let name = framed.title.clone();
+        let (field, name) = self.bars.open_field(name);
+        self.show_menu(bar, (0, HEIGHT), field, name);
+    }
+
+    fn show_menu(
+        &mut self,
+        bar: SurfaceId,
+        at: (i32, i32),
+        drawn: Drawn,
+        name: Rc<Cell<Option<String>>>,
+    ) {
         let (x, y) = (at.0 as f32, at.1 as f32);
         self.menu = Some(Menu {
-            drawn: self.bars.open_menu(window, size),
+            drawn,
+            name,
             anchor: PopupPlace::new(Rect::new(x, y, x, y)).grab(true),
             place: Point::default(),
             owner: bar,
@@ -282,6 +321,7 @@ impl Framed {
             toplevel,
             role,
             bar,
+            title: String::new(),
             configured_from: None,
             is_mapped: false,
             location,

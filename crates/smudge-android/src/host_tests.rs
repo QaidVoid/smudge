@@ -261,6 +261,7 @@ fn a_further_window_fails_with_the_reason() {
             kept.replace(Some((
                 further,
                 window::supports(Capability::SeveralWindows),
+                window::supports(Capability::InputMethod),
             )));
         })
         .expect("the options are sound");
@@ -268,10 +269,11 @@ fn a_further_window_fails_with_the_reason() {
     let mut host = Host::new(main, log).expect("a pair of sockets");
     host.create(1, 200, 100, 2.0);
     host.started(1);
-    let (further, supported) = opened.take().expect("the setup ran");
+    let (further, supported, composes) = opened.take().expect("the setup ran");
     let missing = SurfaceError::Unsupported(Capability::SeveralWindows);
     assert_eq!(further.state(), SurfaceState::Failed(missing));
     assert!(!supported);
+    assert!(composes, "the keyboard on the screen is an input method");
 }
 
 #[test]

@@ -263,3 +263,65 @@ mod popups {
         assert_eq!(app.pixel_size(popup.id()), Some((90, 50)));
     }
 }
+
+mod input_methods {
+    use smudge::core::window::SurfaceId;
+    use smudge::embed::{Embedded, HostTextInput, InputMethodEdit};
+
+    /// The field that the host's input method types into.
+    #[derive(Default)]
+    struct Typing {
+        field: Option<HostTextInput>,
+    }
+
+    impl Typing {
+        /// Answers `HostRequest::TextInput`.
+        fn follow(&mut self, _surface: SurfaceId, field: Option<HostTextInput>) {
+            self.field = field;
+        }
+
+        /// Takes what the input method sent in one go.
+        fn write(&mut self, app: &mut Embedded, commit: String, preedit: String) {
+            let Some(field) = &self.field else { return };
+            let mut edit = InputMethodEdit::default();
+            edit.preedit_cursor = Some((preedit.len(), preedit.len()));
+            (edit.commit, edit.preedit) = (commit, preedit);
+            app.compose(field.key, edit);
+        }
+    }
+
+    #[test]
+    fn an_answer_of_the_input_method_goes_into_the_field() {
+        use smudge::core::window::Capability;
+        use smudge::embed::HostRequest;
+        use smudge::prelude::*;
+
+        let name = RwSignal::new(String::new());
+        let shown = name.clone();
+        let can = [Capability::InputMethod];
+        let build = || text_input(shown).autofocus();
+        let now = std::time::Instant::now;
+        let mut app = Embedded::new(now, can, WindowAttributes::new(), build);
+        let window = app.surfaces().next().expect("the app has a surface");
+        app.configure(window, Size::new(200.0, 40.0), 1.0);
+        app.set_focus(Some(window));
+        let mut pixels = vec![0; 200 * 40 * 4];
+        let mut target = smudge::embed::PixelTarget {
+            pixels: &mut pixels,
+            width: 200,
+            height: 40,
+            stride: 200 * 4,
+            format: smudge::embed::PixelFormat::Xrgb8888,
+            age: 0,
+        };
+        app.render_cpu(window, &mut target).expect("the target fits");
+        let mut typing = Typing::default();
+        for request in app.take_requests() {
+            if let HostRequest::TextInput(surface, field) = request {
+                typing.follow(surface, field);
+            }
+        }
+        typing.write(&mut app, "日本".to_owned(), "go".to_owned());
+        assert_eq!(name.get(), "日本");
+    }
+}

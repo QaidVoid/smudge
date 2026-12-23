@@ -10,12 +10,12 @@ use smudge_core::window::{
 };
 
 use super::{SurfaceInfo, SurfaceRequest};
-use crate::embed::HostRequest;
+use crate::embed::{HostRequest, HostTextInput};
 
 /// What the surfaces of an embedded app tell their host.
 pub(crate) struct Host {
     /// What the host can do.
-    pub(super) capabilities: Vec<Capability>,
+    pub(crate) capabilities: Vec<Capability>,
     /// What the host has not taken yet, oldest first.
     pub(crate) requests: RefCell<Vec<HostRequest>>,
     /// The surface with the host's keyboard focus.
@@ -28,6 +28,9 @@ pub(crate) struct Host {
     pub(crate) own: RefCell<HashSet<SurfaceId>>,
     /// The surfaces whose wanted size the host knows.
     pub(crate) measured: RefCell<Vec<SurfaceId>>,
+    /// The field that the host knows of, or hears of with a request that
+    /// waits.
+    pub(crate) field: RefCell<Option<HostTextInput>>,
 }
 
 impl Host {
@@ -41,6 +44,7 @@ impl Host {
             states: RefCell::default(),
             own: RefCell::default(),
             measured: RefCell::default(),
+            field: RefCell::default(),
         }
     }
 
@@ -92,6 +96,41 @@ impl Host {
             .retain(|request| !matches!(*request, HostRequest::WantedSize(of) if of == surface));
     }
 
+    /// Tells the host which field takes text `now`, unless it knows that. Only
+    /// the newest state of a field waits.
+    pub(crate) fn tell_field(&self, mut now: Option<HostTextInput>) {
+        let mut requests = self.requests.borrow_mut();
+        let stays = |one: &HostTextInput, other: &Option<HostTextInput>| {
+            let other = other.as_ref();
+            other.is_some_and(|other| one.key.stay == other.key.stay)
+        };
+        let waits = requests.iter().find_map(|request| match request {
+            HostRequest::TextInput(_, Some(field)) => Some(field),
+            _ => None,
+        });
+        if let Some(waits) = waits.filter(|waits| stays(waits, &now))
+            && let Some(now) = &mut now
+        {
+            now.by_input_method &= waits.by_input_method;
+        }
+        let before = self.field.replace(now.clone());
+        if before == now {
+            return;
+        }
+        requests.retain(|request| !matches!(*request, HostRequest::TextInput(_, Some(_))));
+        if let Some(before) = before.filter(|before| !stays(before, &now)) {
+            let ended = before.key.editor.surface;
+            let waits = |request: &HostRequest| matches!(*request, HostRequest::TextInput(surface, None) if surface == ended);
+            if !requests.iter().any(waits) {
+                requests.push(HostRequest::TextInput(ended, None));
+            }
+        }
+        if let Some(now) = now {
+            let surface = now.key.editor.surface;
+            requests.push(HostRequest::TextInput(surface, Some(now)));
+        }
+    }
+
     /// Tells the host that `surface` is gone, unless it never heard of it or
     /// ended it.
     pub(crate) fn end(&self, surface: SurfaceId) {
@@ -111,6 +150,7 @@ impl Host {
         });
         if self.focused.get() == Some(surface) {
             self.focused.set(None);
+            self.tell_field(None);
         }
         if !unheard && self.ending.get() != Some(surface) {
             self.push(HostRequest::CloseSurface(surface));

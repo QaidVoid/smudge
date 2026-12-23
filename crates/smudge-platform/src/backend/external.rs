@@ -127,6 +127,14 @@ pub trait ExternalWindow {
     /// that input, such as the text of a paste, takes it back here.
     fn input_done(&self) {}
 
+    /// Returns whether text can be composed here, which the app reads with
+    /// [`supports`](smudge_core::window::supports) and
+    /// [`Capability::InputMethod`](smudge_core::window::Capability::InputMethod).
+    /// The driver asks once when the app starts. The default is that it cannot.
+    fn has_input_method(&self) -> bool {
+        false
+    }
+
     /// Asks for one [`ExternalEvent::Redraw`] at the next refresh of the
     /// display.
     ///

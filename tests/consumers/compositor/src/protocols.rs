@@ -13,18 +13,22 @@ use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::Xdg
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_wm_base::{self, XdgWmBase};
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId};
 use smithay::reexports::wayland_server::protocol::{
-    wl_buffer, wl_output::WlOutput, wl_seat, wl_surface::WlSurface,
+    wl_buffer, wl_keyboard::WlKeyboard, wl_output::WlOutput, wl_pointer::WlPointer,
+    wl_seat::{self, WlSeat}, wl_surface::WlSurface, wl_touch::WlTouch,
 };
 use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, Resource, delegate_dispatch, delegate_global_dispatch,
 };
-use smithay::utils::Serial;
+use smithay::utils::{SERIAL_COUNTER, Serial};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     CompositorClientState, CompositorHandler, CompositorState, get_parent, is_sync_subsurface,
     with_states,
 };
 use smithay::wayland::output::OutputHandler;
+use smithay::wayland::seat::{
+    KeyboardUserData, PointerUserData, SeatGlobalData, SeatUserData, TouchUserData,
+};
 use smithay::wayland::selection::SelectionHandler;
 use smithay::wayland::selection::data_device::{
     ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
@@ -37,7 +41,7 @@ use smithay::wayland::shell::xdg::{
 };
 use smithay::wayland::shm::{ShmHandler, ShmState};
 use smithay::{
-    delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm, delegate_xdg_decoration,
+    delegate_compositor, delegate_data_device, delegate_output, delegate_shm, delegate_xdg_decoration,
 };
 
 use smudge::commands::SurfaceId;
@@ -49,6 +53,18 @@ use crate::windows::Framed;
 #[derive(Default)]
 pub struct ClientState {
     compositor_state: CompositorClientState,
+    /// Whether the client may be the input method.
+    pub is_input_method: bool,
+}
+
+impl ClientState {
+    /// The state of the program that is the input method.
+    pub fn of_input_method() -> ClientState {
+        ClientState {
+            is_input_method: true,
+            ..ClientState::default()
+        }
+    }
 }
 
 impl ClientData for ClientState {}
@@ -74,7 +90,9 @@ impl CompositorHandler for Compositor {
         while let Some(parent) = get_parent(&root) {
             root = parent;
         }
-        if let Some(bar) = self.bar_of(&root) {
+        if self.is_suggestions(&root) {
+            self.screen.changed = true;
+        } else if let Some(bar) = self.bar_of(&root) {
             self.window_committed(bar, surface == &root);
         } else {
             self.popup_committed(&root);
@@ -105,13 +123,12 @@ impl XdgShellHandler for Compositor {
     }
 
     fn title_changed(&mut self, surface: ToplevelSurface) {
-        if let Some(framed) = self
-            .bar_of(surface.wl_surface())
-            .and_then(|bar| self.window(bar))
-        {
+        let Some(bar) = self.bar_of(surface.wl_surface()) else {
+            return;
+        };
+        if let Some(framed) = self.window(bar) {
             let title = framed.with_attributes(|attributes| attributes.title.clone());
-            let bar = framed.bar.id();
-            self.bars.app.set_title(bar, title.unwrap_or_default());
+            self.name_window(bar, title.unwrap_or_default());
         }
     }
 
@@ -351,9 +368,40 @@ impl SeatHandler for Compositor {
     fn focus_changed(&mut self, seat: &Seat<Compositor>, focused: Option<&WlSurface>) {
         let client = focused.and_then(Resource::client);
         set_data_device_focus(&self.display, seat, client);
+        self.input_method.follow_client(focused);
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Compositor>, _image: CursorImageStatus) {}
+}
+
+/// The seat tells a new keyboard of its client which keys the user holds. The
+/// client may have heard of others, because the input method takes and types
+/// some, so the keyboard goes away and comes back with those that it heard of.
+impl Dispatch<WlSeat, SeatUserData<Compositor>> for Compositor {
+    fn request(
+        compositor: &mut Compositor,
+        client: &Client,
+        seat: &WlSeat,
+        request: wl_seat::Request,
+        data: &SeatUserData<Compositor>,
+        display: &DisplayHandle,
+        init: &mut DataInit<'_, Compositor>,
+    ) {
+        let binds = matches!(request, wl_seat::Request::GetKeyboard { .. });
+        let keyboard = compositor.seat.get_keyboard().filter(|_| binds);
+        let moves = keyboard.filter(|keyboard| keyboard.pressed_keys() != compositor.keys_heard());
+        let focus = moves.and_then(|keyboard| Some((keyboard.current_focus()?, keyboard)));
+        let focus = focus.filter(|(focus, _)| focus.id().same_client_as(&seat.id()));
+        if let Some((_, keyboard)) = &focus {
+            keyboard.set_focus(compositor, None, SERIAL_COUNTER.next_serial());
+        }
+        <SeatState<Compositor> as Dispatch<WlSeat, _, Compositor>>::request(
+            compositor, client, seat, request, data, display, init,
+        );
+        if let Some((focus, keyboard)) = focus {
+            keyboard.set_focus(compositor, Some(focus), SERIAL_COUNTER.next_serial());
+        }
+    }
 }
 
 /// The clipboard, which passes from client to client along with the keyboard.
@@ -386,7 +434,10 @@ impl OutputHandler for Compositor {}
 delegate_compositor!(Compositor);
 delegate_data_device!(Compositor);
 delegate_output!(Compositor);
-delegate_seat!(Compositor);
+delegate_global_dispatch!(Compositor: [WlSeat: SeatGlobalData<Compositor>] => SeatState<Compositor>);
+delegate_dispatch!(Compositor: [WlPointer: PointerUserData<Compositor>] => SeatState<Compositor>);
+delegate_dispatch!(Compositor: [WlKeyboard: KeyboardUserData<Compositor>] => SeatState<Compositor>);
+delegate_dispatch!(Compositor: [WlTouch: TouchUserData<Compositor>] => SeatState<Compositor>);
 delegate_shm!(Compositor);
 delegate_xdg_decoration!(Compositor);
 delegate_global_dispatch!(Compositor: [XdgWmBase: ()] => XdgShellState);

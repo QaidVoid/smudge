@@ -251,6 +251,10 @@ pub enum Capability {
     WindowMenu,
     /// Showing a popup that extends past its window.
     Popup,
+    /// Composing text with an input method, as many languages need it. Without
+    /// one, a field takes what the keys type. The web composes text too, but
+    /// [`supports`](super::supports) knows nothing of it there.
+    InputMethod,
 }
 
 impl std::fmt::Display for Capability {
@@ -262,6 +266,7 @@ impl std::fmt::Display for Capability {
             Capability::Minimize => "minimizing a window",
             Capability::WindowMenu => "showing the menu of a window",
             Capability::Popup => "showing a popup outside of its window",
+            Capability::InputMethod => "composing text with an input method",
         })
     }
 }

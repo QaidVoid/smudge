@@ -827,6 +827,10 @@ impl ExternalWindow for Window {
         self.0.services.input_done();
     }
 
+    fn has_input_method(&self) -> bool {
+        true
+    }
+
     fn clipboard(&self) -> Box<dyn Clipboard> {
         Box::new(SystemClipboard(Rc::clone(&self.0.services)))
     }

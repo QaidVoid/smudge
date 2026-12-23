@@ -247,7 +247,7 @@ The build closure returns what the host keeps beside the view, here the signal b
 
 The first surface of such an app needs no size, and then it costs nothing.
 
-The repository has a small Wayland compositor that does this, in `tests/consumers/compositor`. Its title bars are the `title_bar` widget, it opens the window menu as a surface that fits its items, and it resizes windows at the edges it finds around them. It also shows how a waker, a timer and a keyboard of the host's own reach the app. `cargo run` there opens it in a window on your desktop, and prints how to start a program inside of it.
+The repository has a small Wayland compositor that does this, in `tests/consumers/compositor`. Its title bars are the `title_bar` widget, it opens the window menu as a surface that fits its items, and it resizes windows at the edges it finds around them. It also shows how a waker, a timer, a keyboard and an [input method](#input-methods) of the host's own reach the app. `cargo run` there opens it in a window on your desktop, and prints how to start a program inside of it.
 
 The menus that the programs open themselves are popups of the window system, and a compositor has rules to keep for them. The example has each of these in one place, and a window manager needs them too:
 
@@ -314,9 +314,72 @@ if let Some(key) = key_from_keysym(keysym, character) {
 }
 ```
 
-A host gets no requests from text fields yet, so it cannot place the window of an input method. Text typed on a keyboard works, and so does committed text the host sends as `InputEvent::ImeCommit`.
-
 What the app copies stays inside it until the host gives it a clipboard with `set_clipboard`.
+
+### Input methods
+
+An input method composes text that no single key types, such as Chinese, or it is the keyboard on a screen. A host that has one names `Capability::InputMethod`. Then `HostRequest::TextInput` tells it which field of the focused surface takes text:
+
+| Field of `HostTextInput` | What it says |
+|---|---|
+| `key` | Names the field and the state of its text. The host sends it back with each answer. |
+| `purpose`, `multiline` | What the text is for, and whether it may have several lines. |
+| `sensitive` | The text is a secret, as every password is. The input method should not learn from it and suggest nothing. |
+| `area` | Where the suggestions go, in the logical pixels of the surface. The host adds the place of the surface, on every output and for a popup too. |
+| `text` | The text around the cursor, with the cursor and the other end of the selection in bytes. It has at most 4,000 bytes, which is the limit of one message of the Wayland protocols, and never cuts a character. For a secret it is `None`, and the input method cannot delete there. |
+| `by_input_method` | Whether the input method alone changed the field since the last request. After another change it starts over. |
+
+The request comes again whenever one of these changed, also after a frame that moved the caret, and only the newest one waits. `None` says that the surface has no field any more. The app has dropped the composed text then, and the host resets its input method. When the focus goes from one field to another, `None` comes first.
+
+`compose` takes the answer. An `InputMethodEdit` has the parts that `zwp_input_method_v2` sends before its `commit`: how much to delete around the selection, the finished text and the text that is still composed. They apply in the order of the protocol and together, so the app sees one change and the user takes back one step, which joins no other:
+
+```rust
+use smudge::core::window::SurfaceId;
+use smudge::embed::{Embedded, HostTextInput, InputMethodEdit};
+
+/// The field that the host's input method types into.
+#[derive(Default)]
+struct Typing {
+    field: Option<HostTextInput>,
+}
+
+impl Typing {
+    /// Answers `HostRequest::TextInput`.
+    fn follow(&mut self, _surface: SurfaceId, field: Option<HostTextInput>) {
+        self.field = field;
+    }
+
+    /// Takes what the input method sent in one go.
+    fn write(&mut self, app: &mut Embedded, commit: String, preedit: String) {
+        let Some(field) = &self.field else { return };
+        let mut edit = InputMethodEdit::default();
+        edit.preedit_cursor = Some((preedit.len(), preedit.len()));
+        (edit.commit, edit.preedit) = (commit, preedit);
+        app.compose(field.key, edit);
+    }
+}
+```
+
+A real host also fills in `delete_before` and `delete_after`. The composed text shows in the field, and the value of the app gets it once it is finished.
+
+`compose` returns the key for the next answer, so a host can send several in a row before it reads its requests. An input method runs beside the app, so its answer can be late:
+
+- The field changed in between, because the user typed or the app wrote. The deletion was counted in the old text and is left out. The rest applies, and no word is lost.
+- The field lost the focus. `compose` changes nothing and returns `None`, also when the field has the focus again, because it has a new key then.
+- The field takes no text at the moment, as while a number is dragged. `compose` changes nothing and returns `None` here too.
+
+Nothing waits for an answer. Without one, the app goes on and the fields take what the keys type. Keys that the input method gets first are the host's to hand on, once it knows that the input method has no use for them.
+
+A host with an input method of another shape can send the events of a window to `handle_event` instead: `ImePreedit`, `ImeCommit`, and `ImeEdit` with the latest key. A widget of your own that takes text needs an [`EditorState`](./text-and-input#your-own-editor) for all of this.
+
+The example compositor plays both parts that a window manager has. `text_input.rs` answers its clients through `zwp_text_input_v3`, `input_method.rs` answers the input method through `zwp_input_method_v2`, `virtual_keyboard.rs` takes its keys through `zwp_virtual_keyboard_v1`, and `keyboard.rs` decides who gets each key. Start it with the command of an input method as its argument:
+
+- **One place knows what was told.** The compositor counts each `done` and remembers which field and which state of its text it was for. An answer goes to that field alone, or nowhere. A client that ends leaves the field of another one alone.
+- **A client cannot send anything that ends the session.** An unknown purpose or a cursor outside of the text counts as left out.
+- **The keys** go to an input method that asked for them, and come back through a virtual keyboard. The compositor remembers for each held key who heard it go down, so that the same one hears it come up and no key repeats for good.
+- **Only the program that the compositor started** can be the input method, because it reads every key and types everywhere.
+
+Four things are left for a window manager. The suggestions get no pointer. Of several windows with suggestions only the newest shows. A keyboard of the input method with a keymap of its own types nothing, because the clients get one keymap. And the example loads the bundled font alone, which has no Chinese letters, so a window manager needs the fonts of the system.
 
 ## Screen readers
 

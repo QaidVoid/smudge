@@ -15,7 +15,7 @@ use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::backend::renderer::{Bind, Color32F, ExportMem, Offscreen};
 use smithay::desktop::space::SpaceElement;
 use smithay::desktop::utils::{
-    surface_primary_scanout_output, update_surface_primary_scanout_output,
+    send_frames_surface_tree, surface_primary_scanout_output, update_surface_primary_scanout_output,
 };
 use smithay::output::Output;
 use smithay::reexports::calloop::RegistrationToken;
@@ -23,6 +23,8 @@ use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::pixman;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Physical, Point, Rectangle};
+
+use smithay::wayland::compositor::SurfaceData;
 
 use crate::{Compositor, Error};
 
@@ -171,6 +173,7 @@ impl Compositor {
 
         let scale = self.output.current_scale().fractional_scale();
         let whole = Rectangle::from_size(self.output_size());
+        let suggestions = self.suggestions();
         let Screen {
             renderer,
             image,
@@ -181,6 +184,10 @@ impl Compositor {
             ..
         } = &mut self.screen;
         let mut shown: Vec<Shown> = Vec::new();
+        if let Some((surface, corner)) = &suggestions {
+            let corner = corner.to_physical_precise_round(scale);
+            shown.extend(surface_elements(renderer, surface, corner, scale));
+        }
         if let Some(menu) = &mut self.menu {
             let corner = menu.place.to_physical_precise_round(scale);
             let element = self.bars.element(&mut menu.drawn, corner, renderer)?;
@@ -215,6 +222,10 @@ impl Compositor {
         *is_fresh |= !changes.is_empty();
 
         let (output, time) = (&self.output, started.elapsed());
+        if let Some((surface, _)) = &suggestions {
+            let on_output = |_: &WlSurface, _: &SurfaceData| Some(output.clone());
+            send_frames_surface_tree(surface, output, time, None, on_output);
+        }
         for framed in self.windows.iter().filter(|framed| framed.is_mapped) {
             let origin = framed.content_area().loc - framed.window.geometry().loc;
             let visible = Rectangle::new(whole.loc - origin, whole.size);

@@ -745,6 +745,7 @@ impl WinitWindow {
                 Capability::Maximize,
                 Capability::Minimize,
                 Capability::WindowMenu,
+                Capability::InputMethod,
             ]
         } else if matches!(handle, Ok(RawWindowHandle::Wayland(_))) {
             &[
@@ -752,12 +753,14 @@ impl WinitWindow {
                 Capability::Maximize,
                 Capability::Minimize,
                 Capability::WindowMenu,
+                Capability::InputMethod,
             ]
         } else {
             &[
                 Capability::SeveralWindows,
                 Capability::Maximize,
                 Capability::Minimize,
+                Capability::InputMethod,
             ]
         }
     }

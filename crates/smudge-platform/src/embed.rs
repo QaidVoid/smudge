@@ -62,6 +62,7 @@ use std::time::{Duration, Instant};
 
 use smudge_core::app::App;
 use smudge_core::clipboard::Clipboard;
+use smudge_core::editor::EditorKey;
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::Size;
 use smudge_core::image::Image;
@@ -82,11 +83,14 @@ use crate::window::{RunUntil, WindowOptions};
 
 mod keysym;
 pub(crate) mod target;
+pub(crate) mod text_input;
 
 #[cfg(feature = "a11y")]
 pub use accesskit;
 pub use keysym::key_from_keysym;
 pub use target::{BadTarget, FrameToken, PixelFormat, PixelTarget, Presentation, Rendered};
+use text_input::News;
+pub use text_input::{HostTextInput, InputMethodEdit, TextInputKey};
 
 /// What an embedded app asks of its host. The host decides what each request
 /// means, and it may ignore any but the first two.
@@ -126,6 +130,15 @@ pub enum HostRequest {
     /// [`Embedded::wanted_size`] returned last. This comes once, and again
     /// only after the host asked for the new size.
     WantedSize(SurfaceId),
+    /// The field that takes text on the surface with the focus is another one
+    /// or has changed. Only a host with [`Capability::InputMethod`] gets this.
+    ///
+    /// The host passes the field to its input method and hands what that sends
+    /// to [`Embedded::compose`]. `None` says that no field takes text on the
+    /// surface any more. The app has dropped what was being composed, and the
+    /// host resets its input method. When the focus goes from one field to
+    /// another, `None` comes before the new one.
+    TextInput(SurfaceId, Option<HostTextInput>),
 }
 
 /// Why a surface was not drawn.
@@ -196,6 +209,11 @@ pub struct Embedded {
     now: Box<dyn Fn() -> Instant>,
     inbox: Arc<Inbox>,
     renderer: PixelRenderer,
+    /// The state that the field has if the input method alone changed it since
+    /// the host heard of it.
+    composed: Option<EditorKey>,
+    /// The number of the next field that the host hears of.
+    next_stay: u64,
     /// When the driver has work again, as it said last.
     until: Option<Instant>,
 }
@@ -257,6 +275,8 @@ impl Embedded {
             now: Box::new(now),
             inbox,
             renderer: PixelRenderer::new(),
+            composed: None,
+            next_stay: 0,
             until: None,
         };
         embedded.catch_up();
@@ -625,8 +645,128 @@ impl Embedded {
             return;
         };
         let mut inputs = std::mem::take(&mut pane.spare_inputs);
-        inputs.push(event);
+        if matches!(
+            event,
+            InputEvent::ImeEdit { .. }
+                | InputEvent::ImePreedit { .. }
+                | InputEvent::ImeCommit { .. }
+        ) {
+            let before = self.newest(surface);
+            let after = self.driver.on(surface, |pane, app| {
+                pane.input(app, event);
+                app.editor_key(surface)
+            });
+            let told = self.host.field.borrow();
+            let told = told.as_ref().map(|told| told.key.editor);
+            if before == self.composed || before == told {
+                self.composed = after.flatten();
+            }
+        } else {
+            inputs.push(event);
+        }
         self.driver.event(surface, BackendEvent::Input(inputs));
+    }
+
+    /// Returns the key of the focused field of a surface, with all that the
+    /// app wrote in it.
+    fn newest(&mut self, surface: SurfaceId) -> Option<EditorKey> {
+        self.driver.app.surface_mut(surface)?.apply_updates();
+        self.driver.app.editor_key(surface)
+    }
+
+    /// Applies what the input method sent in one go to the field that `key`
+    /// names, and returns the key for what it sends next.
+    ///
+    /// `key` is that of the newest [`HostTextInput`] the input method knew
+    /// when it sent this. The parts apply in the order of the Wayland
+    /// protocols: the composed text goes, then the text around the selection
+    /// is deleted, the finished text replaces the selection, and the new
+    /// composed text shows behind it. What changes the text of the field is
+    /// one change for the app and at most one step to undo. The composed text
+    /// is drawn and stays out of the app's value until it is finished.
+    ///
+    /// When something else changed the field since `key`, the input method
+    /// counted its deletion in an old text. The deletion is left out then, and
+    /// the rest applies, so no word is lost. On either side of the selection it
+    /// is also left out when it reaches past the text that the host got or cuts
+    /// a character. The host gets no text of a secret, so nothing is deleted
+    /// there.
+    ///
+    /// Returns `None` and changes nothing when the field `key` names no longer
+    /// has the focus or takes no text now, as while a number is dragged. The
+    /// host resets its input method then. It also returns `None` when the field
+    /// is gone after the change.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use smudge_platform::embed::{Embedded, HostTextInput, InputMethodEdit};
+    ///
+    /// fn finish(app: &mut Embedded, field: &mut HostTextInput, word: &str) {
+    ///     let mut edit = InputMethodEdit::default();
+    ///     edit.commit = word.to_owned();
+    ///     if let Some(key) = app.compose(field.key, edit) {
+    ///         field.key = key;
+    ///     }
+    /// }
+    /// ```
+    pub fn compose(&mut self, key: TextInputKey, edit: InputMethodEdit) -> Option<TextInputKey> {
+        self.tell_time();
+        let surface = key.editor.surface;
+        let current = self.field_of(key)?;
+        let purpose = self.driver.app.surface_mut(surface)?.ime_purpose();
+        let field = self.driver.app.focused_editor(current.editor)?;
+        let known = text_input::shared(&field, purpose).filter(|_| current == key);
+        let text = edit.of_text(&field.span(), known.as_ref());
+        let changes = text.is_some();
+        if let Some(edit) = text {
+            let key = current.editor;
+            self.input(surface, InputEvent::ImeEdit { key, edit });
+            if self.driver.app.editor_key(surface) == Some(key) {
+                self.catch_up();
+                return None;
+            }
+        }
+        if (!changes || !edit.preedit.is_empty()) && self.field_of(key).is_some() {
+            let cursor = edit.preedit_cursor.filter(|_| !edit.preedit.is_empty());
+            let text = edit.preedit;
+            self.input(surface, InputEvent::ImePreedit { text, cursor });
+        }
+        self.catch_up();
+        self.field_of(key)
+    }
+
+    /// Returns the newest key of the field that `key` names, if that takes
+    /// text.
+    fn field_of(&mut self, key: TextInputKey) -> Option<TextInputKey> {
+        let surface = key.editor.surface;
+        let told = self.host.field.borrow().as_ref().map(|told| told.key.stay);
+        if told != Some(key.stay) {
+            return None;
+        }
+        let editor = self.newest(surface)?;
+        text_input::is_same_field(editor, key.editor).then_some(TextInputKey { editor, ..key })
+    }
+
+    /// Tells the host which field takes text now.
+    fn tell_field(&mut self) {
+        if !self.host.capabilities.contains(&Capability::InputMethod) {
+            return;
+        }
+        let told = self.host.field.take();
+        self.next_stay += 1;
+        let stay = self.next_stay;
+        let field = self.host.focused.get().and_then(|surface| {
+            self.driver.pane(surface)?.pixel_size()?;
+            let mut app = self.driver.app.surface_mut(surface)?;
+            text_input::read(&mut app, surface, told.as_ref(), self.composed, stay)
+        });
+        self.host.field.replace(told);
+        match field {
+            Some(News::None) => {}
+            Some(News::Field(field)) => self.host.tell_field(Some(field)),
+            None => self.host.tell_field(None),
+        }
     }
 
     /// Lets the app catch up: fires the timers that are due, delivers what
@@ -642,6 +782,7 @@ impl Embedded {
         }
         self.driver.redraw_if_needed();
         self.until = self.driver.turn();
+        self.tell_field();
         self.tell_wanted();
     }
 
@@ -655,6 +796,7 @@ impl Embedded {
     /// [`advance`](Self::advance).
     fn catch_up(&mut self) {
         self.until = self.driver.catch_up();
+        self.tell_field();
         self.tell_wanted();
     }
 
