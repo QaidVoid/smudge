@@ -1774,6 +1774,7 @@ dependencies = [
  "smudge-core",
  "smudge-cpu",
  "smudge-platform",
+ "smudge-text",
 ]
 
 [[package]]
@@ -1805,6 +1806,7 @@ name = "smudge-platform"
 version = "0.6.0"
 dependencies = [
  "arboard",
+ "bytemuck",
  "objc2-app-kit 0.3.2",
  "raw-window-handle",
  "rustix 1.1.5",
@@ -1819,6 +1821,7 @@ dependencies = [
  "web-time",
  "windows-sys 0.61.2",
  "winit",
+ "xcursor",
 ]
 
 [[package]]
