@@ -8,8 +8,10 @@
 # The tests run in the workspace's target directory, while lint, docs, the
 # wasm check and the Android check run beside them, each in a target
 # directory of its own, so cargo's build lock does not make them wait for the
-# tests. The consumer check builds in target/consumers already. Each log goes
-# to target/gates/<step>.log, and a failing step prints its log.
+# tests. The consumer check builds in target/consumers already. The hot reload
+# suite takes longer than every other test together, so when it is needed, the
+# tests are built once and the suite runs beside the others. Each log goes to
+# target/gates/<step>.log, and the logs of the failed steps end the output.
 set -uo pipefail
 
 if ! root="$(cd "$(dirname "$0")/.." && pwd)" || ! cd "$root"; then
@@ -56,6 +58,14 @@ print("\n".join(sorted(seen)))
 '
 }
 
+# The hot reload tests that limit how long a patch may take. They run last and
+# one at a time, so no other step takes their processors.
+timed=(
+    patches_a_function_body
+    patches_a_branching_recursive_layout_in_time
+    patches_a_dense_recursive_layout_in_time
+)
+
 full=true
 tests=()
 hot=true
@@ -90,8 +100,8 @@ if ! $full; then
     while IFS= read -r crate; do
         [[ -n "$crate" ]] && tests+=("$crate")
     done <<<"$crates"
-    # The hot reload suite builds fixture apps one at a time, so it runs when
-    # the builder or the code a patch goes through changed.
+    # The hot reload suite builds a fixture app for nearly every test, so it
+    # runs when the builder or the code a patch goes through changed.
     hot=false
     if grep -qE '^crates/cargo-smudge/|^crates/smudge-core/src/(hot|reactive/carry)|^crates/smudge-platform/src/hot|^crates/smudge/examples/hot' <<<"$files"; then
         hot=true
@@ -120,7 +130,22 @@ if ! $full; then
     fi
 fi
 
-failed=0
+# The packages whose tests run, as cargo's arguments.
+selected=()
+if $full; then
+    selected=(--workspace)
+else
+    if $hot && ! grep -qx cargo-smudge <<<"$crates"; then
+        tests+=(cargo-smudge)
+    fi
+    if ((${#tests[@]})); then
+        for crate in "${tests[@]}"; do
+            selected+=(-p "$crate")
+        done
+    fi
+fi
+
+failed=()
 step() {
     local name="$1"
     shift
@@ -128,12 +153,19 @@ step() {
         echo "ok    $name"
     else
         echo "FAIL  $name"
-        tail -n 60 "$logs/$name.log"
         return 1
     fi
 }
 
-step fmt cargo fmt --all -- --check || failed=1
+pids=()
+names=()
+begin() {
+    step "$@" &
+    pids+=($!)
+    names+=("$1")
+}
+
+step fmt cargo fmt --all -- --check || failed+=(fmt)
 
 # The hot reload suite builds its fixture apps offline, from lockfiles of
 # their own, so their dependencies are fetched first.
@@ -144,42 +176,106 @@ fetch_fixtures() {
     done
 }
 
-run_tests() {
-    if $hot; then
-        fetch_fixtures || return 1
-    fi
-    if $full; then
-        cargo test --workspace --all-features || return 1
-    else
-        local args=() cli=false
-        for crate in "${tests[@]}"; do
-            if [[ $crate == cargo-smudge ]]; then
-                cli=true
-            else
-                args+=(-p "$crate")
+# The arguments that select every test target of the named packages, or of the
+# whole workspace, but the hot reload suite.
+other_targets() {
+    python3 -I -c '
+import json, subprocess, sys
+meta = json.loads(subprocess.run(
+    ["cargo", "metadata", "--format-version", "1", "--no-deps"],
+    capture_output=True, text=True, check=True).stdout)
+found = set()
+for package in meta["packages"]:
+    if sys.argv[1:] and package["name"] not in sys.argv[1:]:
+        continue
+    for target in package["targets"]:
+        kind = target["kind"][0]
+        if not target["test"] or (kind, target["name"]) == ("test", "dev"):
+            continue
+        if kind in ("bin", "test", "example", "bench"):
+            found.add("--%s=%s" % (kind, target["name"]))
+        else:
+            found.add("--lib")
+print("\n".join(sorted(found)))
+' "$@"
+}
+
+build_tests() {
+    fetch_fixtures || return 1
+    cargo test "${selected[@]}" --all-features --no-run || return 1
+    if $timing; then
+        cargo test "${selected[@]}" --all-features --test dev -- --list >"$logs/hot.list" || return 1
+        local name
+        for name in "${timed[@]}"; do
+            if ! grep -qxF "$name: test" "$logs/hot.list"; then
+                echo "the hot reload suite has no test $name, which this script runs alone"
+                return 1
             fi
         done
-        if ((${#args[@]})); then
-            cargo test "${args[@]}" --all-features || return 1
-        fi
-        if $hot; then
-            cargo test -p cargo-smudge --all-features || return 1
-        elif $cli; then
-            # The builder changed only where the hot reload suite does not
-            # reach, so its unit tests and every other test file run.
-            local files=(--bins)
-            for file in crates/cargo-smudge/tests/*.rs; do
-                file="$(basename "$file" .rs)"
-                if [[ $file != dev ]]; then
-                    files+=(--test "$file")
-                fi
-            done
-            cargo test -p cargo-smudge --all-features "${files[@]}" || return 1
-        fi
     fi
-    if $frame; then
-        cargo test --release -p smudge-core --test frame || return 1
+}
+
+# Runs every test, or all but the hot reload suite when that runs beside them.
+run_tests() {
+    if ! $hot; then
+        if ((${#selected[@]})); then
+            cargo test "${selected[@]}" --all-features || return 1
+        fi
+        return
     fi
+    local found targets=() target
+    if $full; then
+        found="$(other_targets)" || return 1
+    else
+        found="$(other_targets "${tests[@]}")" || return 1
+    fi
+    while IFS= read -r target; do
+        targets+=("$target")
+    done <<<"$found"
+    cargo test "${selected[@]}" --all-features "${targets[@]}" || return 1
+    if grep -qx -- --lib <<<"$found"; then
+        cargo test "${selected[@]}" --all-features --doc || return 1
+    fi
+}
+
+# The suite limits how many of its tests build at once, and its other tests
+# wait. The threads are given here because a test runner may set fewer in the
+# environment than the suite allows.
+run_hot() {
+    local options=(--test-threads=8) name
+    if $timing; then
+        options+=(--exact)
+        for name in "${timed[@]}"; do
+            options+=(--skip "$name")
+        done
+    fi
+    cargo test "${selected[@]}" --all-features --test dev -- "${options[@]}"
+}
+
+run_timed() {
+    cargo test "${selected[@]}" --all-features --test dev -- --exact --test-threads=1 "${timed[@]}"
+}
+
+# Fails when a test program was built that no step ran.
+check_ran() {
+    local built ran program missed=0
+    built="$(sed -n 's/^ *Executable .*(\(.*\))$/\1/p' "$logs/build.log")"
+    ran="$(sed -n 's/^ *Running .*(\(.*\))$/\1/p' "$logs/tests.log" "$logs/hot.log")"
+    if [[ -z "$built" ]]; then
+        echo "the build named no test program"
+        return 1
+    fi
+    while IFS= read -r program; do
+        if ! grep -qxF -- "$program" <<<"$ran"; then
+            echo "built but not run: $program"
+            missed=1
+        fi
+    done <<<"$built"
+    return "$missed"
+}
+
+run_frame() {
+    cargo test --release -p smudge-core --test frame
 }
 
 lint() {
@@ -218,41 +314,67 @@ check_window() {
         cargo test --manifest-path "$consumer/Cargo.toml"
 }
 
-step tests run_tests &
-pids=($!)
-step lint lint &
-pids+=($!)
+check_lockfile() {
+    ! grep 'source = "git+' Cargo.lock
+}
+
+begin lint lint
 if $wasm; then
-    step wasm check_wasm &
-    pids+=($!)
+    begin wasm check_wasm
 fi
 if $android; then
-    step android check_android &
-    pids+=($!)
+    begin android check_android
 fi
 if $consumers; then
-    step consumers env CARGO_BUILD_JOBS=4 tests/consumers/check.sh &
-    pids+=($!)
+    begin consumers env CARGO_BUILD_JOBS=4 tests/consumers/check.sh
 fi
 if $window; then
-    step window check_window &
-    pids+=($!)
+    begin window check_window
 fi
-for pid in "${pids[@]}"; do
-    wait "$pid" || failed=1
-done
+if $frame; then
+    begin frame run_frame
+fi
 
-if grep -q 'source = "git+' Cargo.lock; then
-    echo "FAIL  lockfile: a git source"
-    failed=1
+# The hot reload suite is empty on every other system.
+timing=false
+if $hot && [[ "$(uname -sm)" == "Linux x86_64" ]]; then
+    timing=true
 fi
+built=true
+if $hot; then
+    step build build_tests || built=false
+fi
+if $built; then
+    begin tests run_tests
+    if $hot; then
+        begin hot run_hot
+    fi
+else
+    failed+=(build)
+    echo "skip  tests, hot, timed: the build step failed"
+fi
+for index in "${!pids[@]}"; do
+    wait "${pids[index]}" || failed+=("${names[index]}")
+done
+if $built && $timing; then
+    step timed run_timed || failed+=(timed)
+fi
+if $hot && ((${#failed[@]} == 0)); then
+    step ran check_ran || failed+=(ran)
+fi
+step lockfile check_lockfile || failed+=(lockfile)
 
 if $full; then
     echo "scope: every gate"
 else
     echo "scope: tests of ${tests[*]:-nothing}; hot reload suite $hot; wasm $wasm; Android $android; consumers $consumers; window consumer $window"
 fi
-if ((failed)); then
+if ((${#failed[@]})); then
+    for name in "${failed[@]}"; do
+        echo
+        echo "FAIL  $name, from $logs/$name.log:"
+        tail -n 60 "$logs/$name.log"
+    done
     exit 1
 fi
 echo GATES_OK

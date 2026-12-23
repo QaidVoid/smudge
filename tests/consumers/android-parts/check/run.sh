@@ -16,8 +16,11 @@ apk="$target/android/release/consumer-android-parts.apk"
 copy="$target/android-parts"
 export XDG_DATA_HOME="$target/android-parts-data"
 
-cargo build -q --manifest-path "$root/Cargo.toml" -p cargo-smudge
-smudge="${CARGO_TARGET_DIR:-$root/target}/debug/cargo-smudge"
+# The tests of the workspace run beside this check and start the
+# `cargo-smudge` in the workspace's target directory, so this one is built
+# elsewhere.
+cargo build -q --manifest-path "$root/Cargo.toml" --target-dir "$target/packer" -p cargo-smudge
+smudge="$target/packer/debug/cargo-smudge"
 rm -rf "$copy"
 mkdir -p "$target"
 cp -r "$here/.." "$copy"

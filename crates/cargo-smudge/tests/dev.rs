@@ -15,12 +15,61 @@ use std::io::{self, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
-/// The tests share one build lock, so the cargo builds of one test never
-/// hold a lock another test's patch step waits behind.
-static BUILD: Mutex<()> = Mutex::new(());
+/// How many tests build at the same time. Every session compiles and links an
+/// app, so the machine's memory sets the limit long before its processors do.
+const SLOTS: usize = 2;
+
+/// The build slots, each held by one test at a time. A slot knows whether this
+/// run has emptied its directory.
+static BUILDS: [Mutex<bool>; SLOTS] = [const { Mutex::new(false) }; SLOTS];
+
+/// A test's turn to build. Every slot has target directories of its own, so
+/// the cargo builds of one test never hold a lock another test's patch step
+/// waits behind.
+struct Turn {
+    /// The index of the held slot.
+    slot: usize,
+    /// Keeps the slot until the test ends.
+    held: MutexGuard<'static, bool>,
+}
+
+impl Turn {
+    /// Waits for a free slot and takes it. The first test of a slot empties
+    /// its directory: a session also watches the sources that a recording of
+    /// an earlier run names, and another slot's test may be writing them.
+    fn take() -> Turn {
+        loop {
+            for (slot, build) in BUILDS.iter().enumerate() {
+                let held = match build.try_lock() {
+                    Ok(held) => held,
+                    Err(TryLockError::Poisoned(held)) => held.into_inner(),
+                    Err(TryLockError::WouldBlock) => continue,
+                };
+                let mut turn = Turn { slot, held };
+                if !*turn.held {
+                    let _ = fs::remove_dir_all(turn.dir());
+                    *turn.held = true;
+                }
+                return turn;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The directory that holds what the tests of this slot share.
+    fn dir(&self) -> PathBuf {
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("slot-{}", self.slot))
+    }
+
+    /// The target directory the tests of this slot share, so its dependency
+    /// artifacts are built once.
+    fn shared_target(&self) -> PathBuf {
+        self.dir().join("shared-target")
+    }
+}
 
 /// How long a cold fat build of the fixture may take.
 const FAT_TIMEOUT: Duration = Duration::from_secs(300);
@@ -469,9 +518,9 @@ fn gate_label_on_cfg(ws: &Path) {
 }
 
 /// Starts a session for a fresh fixture copy and waits for it to run.
-fn start(name: &str) -> (PathBuf, Session) {
+fn start(turn: &Turn, name: &str) -> (PathBuf, Session) {
     let app = fixture(name);
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -567,10 +616,10 @@ const GREETED: &str = "    let (sender, frames) = mpsc::channel();";
 
 /// Starts a session for a fresh fixture copy that runs `step` at the
 /// `place` its `main` names.
-fn start_ending(name: &str, place: &str, step: &str) -> Session {
+fn start_ending(turn: &Turn, name: &str, place: &str, step: &str) -> Session {
     let app = fixture(name);
     edit(&app, &[(place, &format!("    {step}\n{place}"))]);
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     Session::start(&app, &target)
 }
@@ -672,7 +721,7 @@ fn files_of(dir: &Path) -> std::collections::BTreeMap<PathBuf, SystemTime> {
 #[test]
 fn refuses_a_second_session_on_one_target() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let app = fixture("one-owner");
     let linker = HeldLinker::install(&app);
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("one-owner-target");
@@ -718,10 +767,10 @@ fn refuses_a_second_session_on_one_target() {
 #[test]
 fn an_ended_session_leaves_its_target_free() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let app = fixture("freed-owner");
     let linker = HeldLinker::install(&app);
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("one-owner-target");
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("freed-owner-target");
     fs::create_dir_all(&target).expect("the target could not be made");
     edit(&app, &[("\"alpha-1\"", "\"alpha-1\" +")]);
     let mut failed = Session::start(&app, &target);
@@ -745,13 +794,13 @@ fn an_ended_session_leaves_its_target_free() {
 #[test]
 fn fails_when_the_app_fails() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     for (name, place) in [
         ("fails-unconnected", MAIN_START),
         ("fails-unannounced", CONNECTED),
         ("fails-connected", GREETED),
     ] {
-        let mut session = start_ending(name, place, "if true { std::process::exit(3) }");
+        let mut session = start_ending(&turn, name, place, "if true { std::process::exit(3) }");
         let status = session.wait_to_end(FAT_TIMEOUT);
         let errors = session.errors();
         assert_eq!(status.code(), Some(1), "{name} ended otherwise:\n{errors}");
@@ -769,8 +818,8 @@ fn fails_when_the_app_fails() {
 #[test]
 fn fails_when_a_signal_ends_the_app() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
-    let (_app, mut session) = start("fails-signaled");
+    let turn = Turn::take();
+    let (_app, mut session) = start(&turn, "fails-signaled");
     let line = line_of(&session.output(), "app running as pid");
     let pid = line.rsplit(' ').next().expect("the line names the pid");
     let killed = Command::new("kill")
@@ -787,8 +836,8 @@ fn fails_when_a_signal_ends_the_app() {
 #[test]
 fn fails_when_the_restarted_app_fails() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
-    let (app, mut session) = start("fails-restarted");
+    let turn = Turn::take();
+    let (app, mut session) = start(&turn, "fails-restarted");
     edit(
         &app,
         &[(
@@ -814,13 +863,13 @@ fn fails_when_the_restarted_app_fails() {
 #[test]
 fn succeeds_when_the_app_exits_successfully() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     for (name, place) in [
         ("ends-unconnected", MAIN_START),
         ("ends-unannounced", CONNECTED),
         ("ends-connected", GREETED),
     ] {
-        let mut session = start_ending(name, place, "if true { return }");
+        let mut session = start_ending(&turn, name, place, "if true { return }");
         let status = session.wait_to_end(FAT_TIMEOUT);
         let errors = session.errors();
         assert!(status.success(), "{name} ended with {status}:\n{errors}");
@@ -835,8 +884,9 @@ fn succeeds_when_the_app_exits_successfully() {
 #[test]
 fn tells_a_running_app_that_never_connects() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let mut session = start_ending(
+        &turn,
         "never-connects",
         MAIN_START,
         "if true { std::thread::sleep(std::time::Duration::from_secs(60)) }",
@@ -855,9 +905,9 @@ fn tells_a_running_app_that_never_connects() {
 #[test]
 fn compiles_and_replays_with_native_environment_entries() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let app = fixture("native-env");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let seen = app.join("seen.txt");
     let rustc = app.join("rustc");
@@ -900,9 +950,9 @@ fn compiles_and_replays_with_native_environment_entries() {
 #[test]
 fn native_build_values_do_not_share_recordings() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let app = fixture("native-flags");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     for (value, renews) in [(b"\xff", true), (b"\xfe", true), (b"\xfe", false)] {
         let mut command = Session::command(&app, Some(&target), &[]);
@@ -921,8 +971,8 @@ fn native_build_values_do_not_share_recordings() {
 #[test]
 fn patches_a_function_body() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
-    let (app, mut session) = start("body");
+    let turn = Turn::take();
+    let (app, mut session) = start(&turn, "body");
     edit(&app, &[("\"alpha-1\"", "\"alpha-2\"")]);
     let out = session.wait("patch 1: applied", 1, STEP_TIMEOUT);
     let line = line_of(&out, "patch 1: applied");
@@ -942,7 +992,7 @@ fn patches_a_function_body() {
 #[test]
 fn patches_a_build_with_dwarf_5() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let app = fixture("dwarf5");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-dwarf5-target");
     fs::create_dir_all(&target).expect("the target could not be made");
@@ -965,8 +1015,8 @@ fn patches_a_build_with_dwarf_5() {
 #[test]
 fn maps_an_added_function() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
-    let (app, mut session) = start("added");
+    let turn = Turn::take();
+    let (app, mut session) = start(&turn, "added");
     // The added function must be reached from patched code, not merely
     // linked beside it: alpha's new body calls gamma, so a patch whose
     // new code could not reach the added function crashes the probe
@@ -1071,7 +1121,7 @@ fn refuses_a_folded_alias_the_replay_drops() {
     if !icf_available() {
         return;
     }
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let app = fixture("folded-alias");
     // The two probes must spell one body, so the link folds them and
     // the running process captures one address for both names.
@@ -1130,8 +1180,8 @@ fn refuses_a_folded_alias_the_replay_drops() {
 #[test]
 fn leaves_a_removed_function_out_of_the_table() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
-    let (app, mut session) = start("removed");
+    let turn = Turn::take();
+    let (app, mut session) = start(&turn, "removed");
     edit(&app, &[("\"alpha-1\"", "\"alpha-2\"")]);
     let out = session.wait("patch 1: applied", 1, STEP_TIMEOUT);
     let entries = entries_of(&line_of(&out, "patch 1: applied"));
@@ -1176,7 +1226,7 @@ fn leaves_a_removed_function_out_of_the_table() {
 #[test]
 fn omits_a_runner_whose_closure_type_changed_its_layout() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let app = fixture("closure-layout");
     // A runner that takes the closure as an erased pointer names the closure
     // type only as a type parameter, which is how a hot shim reads its
@@ -1191,7 +1241,7 @@ fn omits_a_runner_whose_closure_type_changed_its_layout() {
             "/// Two numbers a closure captures.\n#[derive(Clone, Copy)]\n#[repr(C)]\nstruct Captured {\n    first: u32,\n    second: u64,\n}\n\n/// Runs the closure behind an erased pointer.\n#[inline(never)]\nfn erased<F: Fn() -> u64>(env: *const ()) -> u64 {\n    // SAFETY: the fixture only hands its own closure of this type.\n    unsafe { (*env.cast::<F>())() }\n}\n\n/// Runs `f` through its erased runner.\nfn run_erased<F: Fn() -> u64>(f: &F) -> u64 {\n    erased::<F>(std::ptr::from_ref(f).cast())\n}\n\nfn main() {\n    let captured = Captured { first: 1, second: 2 };\n    let read = move || {\n        let whole = captured;\n        u64::from(whole.first) + whole.second\n    };\n    let _ = run_erased(&read);",
         )],
     );
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
     edit(
@@ -1223,7 +1273,7 @@ fn omits_a_runner_whose_closure_type_changed_its_layout() {
 #[test]
 fn names_the_app_statics_a_patch_starts_fresh_once() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let app = fixture("app-static");
     // A private static of the app crate is reached by a 32-bit distance,
     // so the patched code gets its own copy; the session says so, once.
@@ -1234,7 +1284,7 @@ fn names_the_app_statics_a_patch_starts_fresh_once() {
             "/// The value the app configured at startup.\nstatic CONFIG: std::sync::OnceLock<u32> = std::sync::OnceLock::new();\n\n/// Reads the configured value.\n#[inline(never)]\nfn configured() -> u32 {\n    CONFIG.get().copied().unwrap_or(0)\n}\n\nfn main() {\n    let _ = CONFIG.set(5);\n    let _ = configured();",
         )],
     );
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
     edit(&app, &[("\"alpha-1\"", "\"alpha-2\"")]);
@@ -1262,7 +1312,7 @@ fn names_the_app_statics_a_patch_starts_fresh_once() {
 #[test]
 fn omits_closures_an_inserted_closure_renumbered() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let app = fixture("closure-renumbered");
     edit(
         &app,
@@ -1271,7 +1321,7 @@ fn omits_closures_an_inserted_closure_renumbered() {
             "/// Runs the closure behind an erased pointer.\n#[inline(never)]\nfn erased<F: Fn() -> u64>(env: *const ()) -> u64 {\n    // SAFETY: the fixture only hands its own closure of this type.\n    unsafe { (*env.cast::<F>())() }\n}\n\n/// Runs `f` through its erased runner.\nfn run_erased<F: Fn() -> u64>(f: &F) -> u64 {\n    erased::<F>(std::ptr::from_ref(f).cast())\n}\n\nfn main() {\n    let seed = 3_u64;\n    // FIRST\n    let read = move || seed + 1;\n    let _ = run_erased(&read);",
         )],
     );
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
     // An edit of a closure's body keeps every closure's number.
@@ -1303,7 +1353,7 @@ fn omits_closures_an_inserted_closure_renumbered() {
 #[test]
 fn omits_the_runners_of_a_closure_whose_capture_changed_type() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let app = fixture("closure-capture");
     edit(
         &app,
@@ -1312,7 +1362,7 @@ fn omits_the_runners_of_a_closure_whose_capture_changed_type() {
             "/// Runs the closure behind an erased pointer.\n#[inline(never)]\nfn erased<F: Fn() -> u64>(env: *const ()) -> u64 {\n    // SAFETY: the fixture only hands its own closure of this type.\n    unsafe { (*env.cast::<F>())() }\n}\n\n/// Runs `f` through its erased runner.\nfn run_erased<F: Fn() -> u64>(f: &F) -> u64 {\n    erased::<F>(std::ptr::from_ref(f).cast())\n}\n\nfn main() {\n    let seed = 3_u32;\n    let read = move || u64::from(seed) + 1;\n    let _ = run_erased(&read);",
         )],
     );
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
     // A capture retyped at the same size keeps the closure's size, its
@@ -1342,7 +1392,7 @@ fn omits_the_runners_of_a_closure_whose_capture_changed_type() {
 #[test]
 fn refuses_a_state_type_whose_layout_changed_until_it_is_restored() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let app = fixture("state-layout");
     // The state probe the hello announces names the state type as its type
     // parameter, as the probe `run_view` compiles for the app's state does.
@@ -1356,7 +1406,7 @@ fn refuses_a_state_type_whose_layout_changed_until_it_is_restored() {
             ("state_shape::<()>", "state_shape::<State>"),
         ],
     );
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
     // A type the state reaches, retyped at the same size.
@@ -1417,7 +1467,7 @@ fn refuses_a_state_type_whose_layout_changed_until_it_is_restored() {
 #[test]
 fn refuses_a_state_type_of_a_library_crate_whose_layout_changed() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-state-layout");
     let app = ws.join("app");
     edit_in(
@@ -1429,7 +1479,7 @@ fn refuses_a_state_type_of_a_library_crate_whose_layout_changed() {
         )],
     );
     edit(&app, &[("state_shape::<()>", "state_shape::<ui::State>")]);
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
     // The edit replays the library and the app, and the app's objects
@@ -1454,7 +1504,7 @@ fn refuses_a_state_type_of_a_library_crate_whose_layout_changed() {
 #[test]
 fn carries_the_library_that_holds_the_state_probe() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-state-probe");
     let app = ws.join("app");
     // The library compiles the probe, as a library that calls `run_view`
@@ -1474,7 +1524,7 @@ fn carries_the_library_that_holds_the_state_probe() {
             "(ui::state_probe() as u64)",
         )],
     );
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
     // An edit to the app alone still replays the library that holds the
@@ -1537,7 +1587,7 @@ fn carries_the_library_that_holds_the_state_probe() {
 #[test]
 fn patches_without_a_probe_library_the_replay_cannot_serve() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-state-probe-tls");
     let app = ws.join("app");
     // The library that holds the probe keeps a thread-local, so no patch
@@ -1558,7 +1608,7 @@ fn patches_without_a_probe_library_the_replay_cannot_serve() {
             "(tls::state_probe() as u64)",
         )],
     );
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
     session.wait(
@@ -1586,7 +1636,7 @@ fn patches_without_a_probe_library_the_replay_cannot_serve() {
 #[test]
 fn drops_a_probe_library_whose_dependent_the_replay_cannot_serve() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-state-probe-dependent");
     let app = ws.join("app");
     // The probe sits in the deepest library, so carrying it replays the
@@ -1614,7 +1664,7 @@ fn drops_a_probe_library_whose_dependent_the_replay_cannot_serve() {
             "(ui::state_probe() as u64)",
         )],
     );
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
     edit(&app, &[("\"view-1\"", "\"view-2\"")]);
@@ -1652,7 +1702,7 @@ fn drops_a_probe_library_whose_dependent_the_replay_cannot_serve() {
 #[test]
 fn lists_the_type_probes_a_patch_kept() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let app = fixture("type-probes");
     // Every instance of the announced probe's function probes its type.
     edit(
@@ -1668,7 +1718,7 @@ fn lists_the_type_probes_a_patch_kept() {
             ),
         ],
     );
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
     edit(&app, &[("\"alpha-1\"", "\"alpha-2\"")]);
@@ -1724,7 +1774,7 @@ fn lists_the_type_probes_a_patch_kept() {
 #[test]
 fn never_keeps_a_type_that_holds_a_trait_object() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let app = fixture("type-probes-erased");
     // What a trait object holds has a layout no digest of the holder covers.
     edit(
@@ -1740,7 +1790,7 @@ fn never_keeps_a_type_that_holds_a_trait_object() {
             ),
         ],
     );
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
     edit(&app, &[("\"alpha-1\"", "\"alpha-2\"")]);
@@ -1752,7 +1802,7 @@ fn never_keeps_a_type_that_holds_a_trait_object() {
 #[test]
 fn turns_on_the_packages_hot_reload_feature() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let app = fixture("own-feature");
     // A package that declares the feature, as the template does, gets it
     // on under a plain `cargo smudge dev`.
@@ -1768,7 +1818,7 @@ fn turns_on_the_packages_hot_reload_feature() {
             "fn main() {\n    println!(\"fixture hot-feature={}\", cfg!(feature = \"hot-reload\"));",
         )],
     );
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
     session.wait("fixture hot-feature=true", 1, STEP_TIMEOUT);
@@ -1778,8 +1828,8 @@ fn turns_on_the_packages_hot_reload_feature() {
 #[test]
 fn omits_a_changed_signature_and_applies_the_rest() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
-    let (app, mut session) = start("helper-signature");
+    let turn = Turn::take();
+    let (app, mut session) = start(&turn, "helper-signature");
     edit(
         &app,
         &[(
@@ -1810,8 +1860,8 @@ fn omits_a_changed_signature_and_applies_the_rest() {
 #[test]
 fn refuses_a_view_signature_change_and_keeps_running() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
-    let (app, mut session) = start("view-signature");
+    let turn = Turn::take();
+    let (app, mut session) = start(&turn, "view-signature");
     edit(
         &app,
         &[(
@@ -1837,8 +1887,8 @@ fn refuses_a_view_signature_change_and_keeps_running() {
 #[test]
 fn recovers_from_a_compile_error() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
-    let (app, mut session) = start("compile-error");
+    let turn = Turn::take();
+    let (app, mut session) = start(&turn, "compile-error");
     edit(
         &app,
         &[("\"alpha-1\"", "\"alpha-2\" } fn broken() -> u32 {")],
@@ -1867,10 +1917,10 @@ fn recovers_from_a_compile_error() {
 #[test]
 fn patches_an_edit_in_a_library_crate() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-lib");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -1892,10 +1942,10 @@ fn patches_an_edit_in_a_library_crate() {
 #[test]
 fn patches_an_edit_in_an_indirect_dependency() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-indirect");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -1917,10 +1967,10 @@ fn patches_an_edit_in_an_indirect_dependency() {
 #[test]
 fn patches_a_tip_edit_after_a_library_edit() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-tip-after-lib");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -1941,10 +1991,10 @@ fn patches_a_tip_edit_after_a_library_edit() {
 #[test]
 fn patches_after_a_cached_restart() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-cached");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -1968,10 +2018,10 @@ fn patches_after_a_cached_restart() {
 #[test]
 fn patches_edits_in_two_crates_saved_together() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-two");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -1987,10 +2037,10 @@ fn patches_edits_in_two_crates_saved_together() {
 #[test]
 fn keeps_a_library_edit_that_shared_a_failing_patch() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-pending");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -2024,10 +2074,10 @@ fn keeps_a_library_edit_that_shared_a_failing_patch() {
 #[test]
 fn rebuilds_from_clean_after_a_feature_switch() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-features");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A first session on the default features records the default units.
     let mut session = Session::start(&app, &target);
@@ -2059,10 +2109,10 @@ fn rebuilds_from_clean_after_a_feature_switch() {
 #[test]
 fn attributes_sources_of_a_package_with_a_library() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-package");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -2091,10 +2141,10 @@ fn attributes_sources_of_a_package_with_a_library() {
 #[test]
 fn replays_a_thread_local_helper_of_a_macro() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-macro");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -2119,10 +2169,10 @@ fn replays_a_thread_local_helper_of_a_macro() {
 #[test]
 fn keeps_other_edits_behind_a_refused_one() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-mixed");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -2149,7 +2199,7 @@ fn keeps_other_edits_behind_a_refused_one() {
 #[test]
 fn rebuilds_when_the_target_dir_changes() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-targets");
     let app = ws.join("app");
     let target_a = Path::new(env!("CARGO_TARGET_TMPDIR")).join("target-requests-a");
@@ -2188,10 +2238,10 @@ fn rebuilds_when_the_target_dir_changes() {
 #[test]
 fn refuses_a_source_two_units_compile() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-shared");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -2218,10 +2268,10 @@ fn refuses_a_source_two_units_compile() {
 #[test]
 fn patches_a_module_created_after_the_build() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-late");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -2249,10 +2299,10 @@ fn patches_a_module_created_after_the_build() {
 #[test]
 fn refuses_a_thread_local_crate_and_keeps_running() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-tls");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -2286,10 +2336,10 @@ fn refuses_a_thread_local_crate_and_keeps_running() {
 #[test]
 fn shares_a_librarys_public_static_with_the_running_app() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-shared-static");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // The library keeps a public static the app writes once at startup.
     // Every reference to it goes through a full address, so the patched
@@ -2339,10 +2389,10 @@ fn shares_a_librarys_public_static_with_the_running_app() {
 #[test]
 fn refuses_a_public_static_whose_type_changed_layout() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-static-layout");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A public static whose type swaps two fields keeps its size, but the
     // running app's data stands in the old layout: the patched code must
@@ -2384,10 +2434,10 @@ fn refuses_a_public_static_whose_type_changed_layout() {
 #[test]
 fn refuses_a_public_static_whose_element_type_changed_layout() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-static-element");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A vector reaches its elements through an erased pointer, so only
     // its element type tells that the running app's elements stand in the
@@ -2429,10 +2479,10 @@ fn refuses_a_public_static_whose_element_type_changed_layout() {
 #[test]
 fn refuses_an_immutable_static_an_edit_makes_writable() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-static-mut");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // An immutable static sits in read-only memory in the running app, so
     // an edit that makes it writable cannot share it: the edit refuses.
@@ -2479,10 +2529,10 @@ fn refuses_an_immutable_static_an_edit_makes_writable() {
 #[test]
 fn patches_an_edited_immutable_static() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-static-edit");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // An immutable public static carries the edit's new contents, so the
     // patched code reads the new value and not the running app's old one.
@@ -2505,10 +2555,10 @@ fn patches_an_edited_immutable_static() {
 #[test]
 fn refuses_a_writable_static_an_edit_adds_to_a_library() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-static-added");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -2534,7 +2584,7 @@ fn refuses_a_writable_static_an_edit_adds_to_a_library() {
 #[test]
 fn a_generic_method_used_anew_keeps_its_types_signature() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-generic-method");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-generic-method-target");
@@ -2584,10 +2634,10 @@ fn a_generic_method_used_anew_keeps_its_types_signature() {
 #[test]
 fn refuses_a_librarys_private_writable_static() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-private-static");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // The library keeps a private static the app writes once at startup.
     // The library's code reaches it by a 32-bit distance, which the
@@ -2672,10 +2722,10 @@ fn refuses_common_assembly_storage() {
 /// the running app, and refuses for its writable state otherwise.
 fn assembly_storage(shared: bool, name: &str, directives: &str) {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace(name);
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // Storage that assembly defines is as much state as a static the
     // compiler types, whatever symbol type or section it carries.
@@ -2715,10 +2765,10 @@ fn assembly_storage(shared: bool, name: &str, directives: &str) {
 #[test]
 fn restarts_when_a_library_gains_a_build_script() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-script-gained");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -2734,8 +2784,8 @@ fn restarts_when_a_library_gains_a_build_script() {
 #[test]
 fn keeps_the_session_through_a_failed_rebuild() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
-    let (app, mut session) = start("failed-rebuild");
+    let turn = Turn::take();
+    let (app, mut session) = start(&turn, "failed-rebuild");
     // A manifest edit rebuilds the app, and a compile error in that
     // build waits for the next edit instead of ending the session.
     edit(&app, &[("\"alpha-1\"", "\"alpha-1\" +")]);
@@ -2795,7 +2845,7 @@ enum Layout {
 /// app refuses for it.
 fn refuses_a_thread_local_of_tls(name: &str, as_core: bool, layout: Layout) {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace(name);
     if as_core {
         edit_in(
@@ -2816,7 +2866,7 @@ fn refuses_a_thread_local_of_tls(name: &str, as_core: bool, layout: Layout) {
     let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let mut env: Vec<(&str, Option<String>)> = Vec::new();
     let target = match layout {
-        Layout::Shared => scratch.join("shared-target"),
+        Layout::Shared => turn.shared_target(),
         Layout::Linked => {
             let real = scratch.join("ws-tls-linked-real");
             let link = scratch.join("ws-tls-linked-link");
@@ -2869,8 +2919,8 @@ fn refuses_a_thread_local_of_tls(name: &str, as_core: bool, layout: Layout) {
 #[test]
 fn sees_a_fix_beside_a_file_dated_ahead() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
-    let (app, mut session) = start("failed-rebuild-ahead");
+    let turn = Turn::take();
+    let (app, mut session) = start(&turn, "failed-rebuild-ahead");
     // A file whose time stands an hour ahead must not hide the save that
     // fixes the build, which lands earlier than it.
     let ahead = app.join("notes.txt");
@@ -2894,7 +2944,7 @@ fn sees_a_fix_beside_a_file_dated_ahead() {
 #[test]
 fn sees_a_fix_in_a_module_named_target() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let app = fixture("failed-rebuild-module");
     // A module of the app lives in `src/target`, which is source, not the
     // build's output, and its fix must wake the wait after a failed build.
@@ -2911,7 +2961,7 @@ fn sees_a_fix_in_a_module_named_target() {
             "mod target;\n\nfn main() {\n    let _ = target::number();",
         )],
     );
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
     let module = app.join("src").join("target").join("mod.rs");
@@ -2934,7 +2984,7 @@ fn sees_a_fix_in_a_module_named_target() {
 #[test]
 fn waits_once_when_the_target_dir_has_another_name() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let app = fixture("failed-rebuild-out");
     // The target directory sits inside the package under a name of its
     // own, and what the failing build writes there is no edit to wait for.
@@ -2962,13 +3012,13 @@ fn waits_once_when_the_target_dir_has_another_name() {
 #[test]
 fn recovers_when_only_a_configuration_above_the_workspace_is_repaired() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let app = fixture("failed-rebuild-ancestor");
     let cargo = app.with_file_name(".cargo");
     let config = cargo.join("config.toml");
     fs::create_dir_all(&cargo).expect("the cargo directory could not be made");
     fs::write(&config, "[term]\nquiet = false\n").expect("the configuration could not be written");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.stdin = None;
@@ -2988,7 +3038,7 @@ fn recovers_when_only_a_configuration_above_the_workspace_is_repaired() {
 #[test]
 fn recovers_when_the_home_configuration_goes_during_the_failing_build() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let app = fixture("failed-rebuild-home");
     let home = app.with_file_name("cargo-home");
     fs::create_dir_all(&home).expect("the cargo home could not be made");
@@ -3017,7 +3067,7 @@ fn recovers_when_the_home_configuration_goes_during_the_failing_build() {
         .permissions();
     std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
     fs::set_permissions(&gate, permissions).expect("the gate could not be made runnable");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let env = [("CARGO_HOME", home.to_str())];
     let mut session = Session::start_env(&app, Some(&target), &[], &env);
@@ -3046,8 +3096,8 @@ fn recovers_when_the_home_configuration_goes_during_the_failing_build() {
 #[test]
 fn restarts_on_a_manifest_change() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
-    let (app, mut session) = start("manifest");
+    let turn = Turn::take();
+    let (app, mut session) = start(&turn, "manifest");
     let path = app.join("Cargo.toml");
     let manifest = fs::read_to_string(&path).expect("the manifest could not be read");
     fs::write(&path, format!("{manifest}\n# a test touched this\n"))
@@ -3114,10 +3164,10 @@ fn add_hnum_probe(ws: &Path) {
 #[test]
 fn patches_a_source_outside_the_crate_directories() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-outside");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // The ui crate root names a file its own directory does not contain,
     // which no watched directory covers.
@@ -3170,10 +3220,10 @@ fn patches_a_source_outside_the_crate_directories() {
 #[test]
 fn patches_modules_the_dep_info_names_oddly() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-odd");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A module whose file name carries a space and one whose `#[path]`
     // climbs out of a directory: rustc's dep-info escapes the first and
@@ -3238,10 +3288,10 @@ fn patches_modules_the_dep_info_names_oddly() {
 #[test]
 fn patches_an_edit_a_replay_taught_the_session() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-late-lib");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -3279,11 +3329,11 @@ fn patches_an_edit_a_replay_taught_the_session() {
 #[test]
 fn refuses_an_edit_whose_chain_needs_an_ambiguous_crate() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-ambchain");
     make_helper_ambiguous(&ws);
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start_with(&app, &target, &["--features", "ui/fancy"]);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -3326,11 +3376,11 @@ fn refuses_an_edit_whose_chain_needs_an_ambiguous_crate() {
 #[test]
 fn retires_a_pending_edit_that_can_never_patch() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-ambpending");
     make_helper_ambiguous(&ws);
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start_with(&app, &target, &["--features", "ui/fancy"]);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -3371,10 +3421,10 @@ fn retires_a_pending_edit_that_can_never_patch() {
 #[test]
 fn replays_both_libraries_of_a_shared_source() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-two-owners");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // Both core2 and helper compile the same source, and the macro bakes
     // the helper's reading of it into ui. One owner alone would leave
@@ -3439,10 +3489,10 @@ fn replays_both_libraries_of_a_shared_source() {
 #[test]
 fn rebuilds_when_the_rustflags_change() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-flags");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let flags_a = "-Cdebuginfo=1";
     let flags_b = "-Cdebuginfo=2";
@@ -3475,7 +3525,7 @@ fn rebuilds_when_the_rustflags_change() {
 #[test]
 fn uses_the_workspaces_target_directory() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-wstarget");
     let app = ws.join("app");
     // With no CARGO_TARGET_DIR, cargo builds the member into the
@@ -3518,10 +3568,10 @@ fn uses_the_workspaces_target_directory() {
 #[test]
 fn refuses_a_chain_through_the_package_library() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-libchain");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // The library of the app's own package becomes a macro consumer, so
     // an edit in the macro's helper would have to recompile it, which
@@ -3583,10 +3633,10 @@ fn refuses_a_chain_through_the_package_library() {
 #[test]
 fn patches_an_included_source() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-included");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A file the `.rs` walk skips, because an `include_str!` pulls it in,
     // belongs to the library all the same, an extension of its own or
@@ -3635,9 +3685,9 @@ fn patches_an_included_source() {
 #[test]
 fn patches_a_learned_include_once_and_again_only_when_it_changes() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let app = fixture("learned-include");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let gate = app.with_file_name("gate");
     fs::create_dir_all(&gate).expect("the gate could not be made");
@@ -3708,10 +3758,10 @@ fn patches_a_learned_include_once_and_again_only_when_it_changes() {
 #[test]
 fn patches_a_module_behind_a_symlink() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-symlink");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A `#[path]` through a symlinked directory opens a file whose
     // spelled path and real path differ, and only the file system can
@@ -3768,10 +3818,10 @@ fn patches_a_module_behind_a_symlink() {
 #[test]
 fn patches_an_outside_source_a_replay_taught() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-late-out");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -3809,10 +3859,10 @@ fn patches_an_outside_source_a_replay_taught() {
 #[test]
 fn refuses_a_chain_a_build_script_reads() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-buildscript");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // The build script bakes what it reads from core2 into ui's own
     // source at compile time, and a patch replays ui against the files
@@ -3895,10 +3945,10 @@ fn refuses_a_chain_a_build_script_reads() {
 #[test]
 fn refuses_a_chain_a_binary_only_build_script_reads() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-binbuild");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // The app package is binary only, so the build script belongs to the
     // tip's own package, which no library record stands for; the guard
@@ -3952,10 +4002,10 @@ fn retarget(target: &Path, link: &Path) {
 #[test]
 fn patches_a_retargeted_symlink() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-retarget");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // The module's dep-info names the link, and the link later points at
     // another file; the retarget must reach the session even when the
@@ -4038,10 +4088,10 @@ fn patches_a_retargeted_symlink() {
 #[test]
 fn watches_a_source_a_failed_patch_taught() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-failed-out");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -4093,10 +4143,10 @@ fn watches_a_source_a_failed_patch_taught() {
 #[test]
 fn watches_a_source_a_failed_link_taught() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-linkfail");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -4141,10 +4191,10 @@ fn watches_a_source_a_failed_link_taught() {
 #[test]
 fn rebuilds_when_the_build_target_changes() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-buildtarget");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let triple = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
     // An explicit target triple selects cargo's cached units of its own,
@@ -4177,10 +4227,10 @@ fn rebuilds_when_the_build_target_changes() {
 #[test]
 fn rebuilds_when_the_compiler_changes() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-compiler");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A compiler cargo selects by path belongs to the build request,
     // even when it answers `rustc -vV` exactly like the one the search
@@ -4223,10 +4273,10 @@ fn rebuilds_when_the_compiler_changes() {
 #[test]
 fn rebuilds_when_the_search_path_compiler_changes() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-pathc");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // Two compilers under the same name in two search-path directories
     // answer `rustc -vV` exactly alike but bake different cfg values in,
@@ -4286,10 +4336,10 @@ fn rebuilds_when_the_search_path_compiler_changes() {
 #[test]
 fn tells_compiler_aliases_apart() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-alias");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // Two search-path names can be links to one dispatcher, which picks
     // the compiler by the name it was called by: canonicalizing both
@@ -4347,10 +4397,10 @@ fn tells_compiler_aliases_apart() {
 #[test]
 fn resolves_relative_search_path_entries_like_cargo() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-relpath");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A relative search-path entry resolves where the compiler invocation
     // runs, which is the workspace root, not the app directory the
@@ -4407,10 +4457,10 @@ fn resolves_relative_search_path_entries_like_cargo() {
 #[test]
 fn rebuilds_when_the_configured_compiler_changes() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-cfgrc");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // The config file selects the compiler when no environment variable
     // does, so a switch inside it must reach the request the same way a
@@ -4492,10 +4542,10 @@ fn rebuilds_when_the_configured_compiler_changes() {
 #[test]
 fn rebuilds_when_the_configured_name_is_escaped() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-escname");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A basic string may spell its name with TOML's escapes, which
     // cargo decodes before the lookup: the request must resolve the
@@ -4546,10 +4596,10 @@ fn rebuilds_when_the_configured_name_is_escaped() {
 #[test]
 fn rebuilds_when_the_env_table_selects_the_compiler() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-envpath");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // Cargo's own `[env]` table reaches the processes it runs, and a
     // bare compiler name resolves through the PATH a forced entry gives
@@ -4598,10 +4648,10 @@ fn rebuilds_when_the_env_table_selects_the_compiler() {
 #[test]
 fn rebuilds_when_a_bare_configured_name_changes() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-barec");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A configured `rustc` without a separator is a search-path lookup
     // for cargo, not a file beside the config, so the request must
@@ -4650,10 +4700,10 @@ fn rebuilds_when_a_bare_configured_name_changes() {
 #[test]
 fn rebuilds_when_the_home_config_compiler_changes() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-homerc");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // With no CARGO_HOME of its own, cargo reads the config in the
     // `.cargo` directory of the user's home, so a switch inside it must
@@ -4712,10 +4762,10 @@ fn rebuilds_when_the_home_config_compiler_changes() {
 #[test]
 fn reads_the_legacy_config_file_first() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-legacy");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // When both configuration file names stand in one directory, cargo
     // reads the legacy `config` and warns about it, so the request must
@@ -4757,10 +4807,10 @@ fn reads_the_legacy_config_file_first() {
 #[test]
 fn refuses_a_chain_a_build_dependency_script_reads() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-genbuild");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // The generator is only a build dependency, of ui's build script, so
     // no library of the app's extern graph names its package; its own
@@ -4820,10 +4870,10 @@ fn refuses_a_chain_a_build_dependency_script_reads() {
 #[test]
 fn refuses_an_edit_a_build_script_compiles_from() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-scriptin");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // The script compiles the same module the library does, so an edit
     // to the constant moves the expansion the script generates and the
@@ -4886,10 +4936,10 @@ fn refuses_an_edit_a_build_script_compiles_from() {
 #[test]
 fn watches_a_build_scripts_content_input() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-scripttxt");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // The script reads a content file no library reads: the session
     // knows the input from the script's dep-info, so it watches it and
@@ -4937,10 +4987,10 @@ fn watches_a_build_scripts_content_input() {
 #[test]
 fn guards_a_build_script_under_another_name() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-scriptname");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A script under a name of its own compiles as `build_script_codegen`
     // instead of `build_script_build`, and the wrapper must still record
@@ -5006,10 +5056,10 @@ fn guards_a_build_script_under_another_name() {
 #[test]
 fn watches_an_input_the_script_reads_at_run_time() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-rerunif");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A file the script reads while it runs never appears in the
     // dep-info of the script's own compile; the run's declared inputs
@@ -5059,10 +5109,10 @@ fn watches_an_input_the_script_reads_at_run_time() {
 #[test]
 fn refuses_a_value_a_script_without_declared_inputs_made_from_a_changed_file() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-undeclared");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     fs::write(ws.join("ui").join("label.txt"), "file-1").expect("the label could not be written");
     fs::write(
@@ -5135,10 +5185,10 @@ fn refuses_a_value_a_script_without_declared_inputs_made_from_a_changed_file() {
 #[test]
 fn patches_past_a_file_a_script_with_declared_inputs_leaves_out() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-leftout");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     fs::write(ws.join("ui").join("label.txt"), "file-1").expect("the label could not be written");
     fs::write(ws.join("ui").join("notes.txt"), "one").expect("the notes could not be written");
@@ -5169,10 +5219,10 @@ fn patches_past_a_file_a_script_with_declared_inputs_leaves_out() {
 #[test]
 fn guards_a_script_input_beside_a_recording_of_the_other_build_layout() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-layouts");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A target directory that two cargo versions built in keeps the
     // recordings of both layouts of the build directory. One of the
@@ -5271,10 +5321,10 @@ fn guards_a_script_input_beside_a_recording_of_the_other_build_layout() {
 #[test]
 fn watches_a_directory_the_script_declares() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-rerundir");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A declared directory's content moves one file at a time, which no
     // watched path follows by itself; the newest time under the
@@ -5326,10 +5376,10 @@ fn watches_a_directory_the_script_declares() {
 #[test]
 fn refuses_when_a_declared_directory_hides_behind_a_future_stamp() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-rerundir-future");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A declared directory's guard answers every entry it carries, not
     // the newest stamp among them: a file stamped an hour ahead of the
@@ -5381,10 +5431,10 @@ fn refuses_when_a_declared_directory_hides_behind_a_future_stamp() {
 #[test]
 fn refuses_when_a_script_input_vanishes() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-scriptgone");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A removed input produces no save the watcher could report: the
     // disappearance itself must mark the session's scripts stale, or a
@@ -5426,10 +5476,10 @@ fn refuses_when_a_script_input_vanishes() {
 #[test]
 fn keeps_the_active_script_of_a_feature_switch() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-scriptfeat");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // The script reads core2 only under the feature that turns its
     // build dependency on; the recording that feature set left behind
@@ -5499,10 +5549,10 @@ fn keeps_the_active_script_of_a_feature_switch() {
 #[test]
 fn watches_a_second_variant_of_the_same_script() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-scripttwo");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // Resolver two builds a package's script once per feature set the
     // build names it with, and each run declares its own inputs: the
@@ -5586,10 +5636,10 @@ fn watches_a_second_variant_of_the_same_script() {
 #[test]
 fn watches_a_nested_directory_input() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-rerunsub");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A removal inside a declared directory moves only the time of the
     // directory the file sat in, which no scan of the surviving files
@@ -5648,10 +5698,10 @@ fn watches_a_nested_directory_input() {
 #[test]
 fn watches_a_declared_directory_itself() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-rerundirgone");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A declared directory that is gone answers no content time at all,
     // which reads as still: the disappearance itself must mark the
@@ -5709,10 +5759,10 @@ fn watches_a_declared_directory_itself() {
 #[test]
 fn watches_a_declared_input_it_spells_through_a_parent() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-rerunparent");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A declared input spelled `src/../extra.rs` answers outside `src`,
     // where no walk of the watched directories reaches it, and while it
@@ -5763,10 +5813,10 @@ fn watches_a_declared_input_it_spells_through_a_parent() {
 #[test]
 fn watches_a_symlink_an_inner_link_carries() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-linkinner");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // The watched name holds a link of its own, whose target holds
     // another: retargeting the inner link changes what the compile
@@ -5804,10 +5854,10 @@ fn watches_a_symlink_an_inner_link_carries() {
 #[test]
 fn watches_a_library_input_that_vanishes() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-libgone");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A library input that is gone produces no save the watcher could
     // report, and its owners must hear of the loss: the patch that
@@ -5846,10 +5896,10 @@ fn watches_a_library_input_that_vanishes() {
 #[test]
 fn rebuilds_when_a_manifest_moves_a_feature() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-scriptdefault");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // The feature that turns the script's dependency on can move into
     // the manifest's defaults instead of the command line: the request
@@ -5920,10 +5970,10 @@ fn rebuilds_when_a_manifest_moves_a_feature() {
 #[test]
 fn drops_the_guard_of_a_script_the_package_loses() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-scriptgone2");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A package that no longer carries a build script keeps no guard
     // from a recording of another request: the library still belongs to
@@ -5997,10 +6047,10 @@ fn drops_the_guard_of_a_script_the_package_loses() {
 #[test]
 fn keeps_the_request_when_a_terminal_variable_moves() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-envnoise");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A cargo variable that only names how cargo talks decides nothing
     // about the units the build makes: the request must not follow it,
@@ -6033,10 +6083,10 @@ fn keeps_the_request_when_a_terminal_variable_moves() {
 #[test]
 fn watches_a_lookup_path_through_a_symlink() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-linkdotdot");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A dep-info entry that climbs through a link with `..` spells the
     // link itself, and the link's retarget changes what the compile
@@ -6083,10 +6133,10 @@ fn watches_a_lookup_path_through_a_symlink() {
 #[test]
 fn keeps_installed_edits_through_a_refused_patch() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-refusal");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -6126,10 +6176,10 @@ fn keeps_installed_edits_through_a_refused_patch() {
 #[test]
 fn watches_a_source_a_failed_lex_taught() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-lexfail");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -6174,10 +6224,10 @@ fn watches_a_source_a_failed_lex_taught() {
 #[test]
 fn watches_a_source_without_an_rs_extension() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-incfail");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -6216,10 +6266,10 @@ fn watches_a_source_without_an_rs_extension() {
 #[test]
 fn watches_a_missing_include_content() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-missinc");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -6250,10 +6300,10 @@ fn watches_a_missing_include_content() {
 #[test]
 fn patches_through_a_stripped_profile() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-strip");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A profile that strips the debug information takes the signatures
     // the patch builder reads out of the binary the session runs, so
@@ -6296,10 +6346,10 @@ fn host_triple() -> String {
 #[test]
 fn watches_the_script_inputs_of_an_explicit_target() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-scripttarget");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // An explicit target moves the runs of the scripts the app's units
     // consume to a build tree of the target's own, while the scripts
@@ -6360,10 +6410,10 @@ fn watches_the_script_inputs_of_an_explicit_target() {
 #[test]
 fn restarts_when_the_configuration_changes() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-cfgwatch");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A configuration file is a build input as much as a manifest is:
     // the flags it gives the compiler reach the next build only, so the
@@ -6401,10 +6451,10 @@ fn restarts_when_the_configuration_changes() {
 #[test]
 fn watches_an_input_that_turns_into_a_directory() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-dirinput");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A watched input that retargets from a file to a directory stops
     // being a file the walk would visit, and its content cannot compile
@@ -6441,10 +6491,10 @@ fn watches_an_input_that_turns_into_a_directory() {
 #[test]
 fn drops_the_guard_of_an_automatic_script_the_package_loses() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-autogone");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A script the manifest never names rides on the bare `build.rs`,
     // and the request it belongs to never changes when the file goes:
@@ -6516,10 +6566,10 @@ fn drops_the_guard_of_an_automatic_script_the_package_loses() {
 #[test]
 fn replays_a_library_named_like_a_script() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
-    let ws = fixture_workspace("ws-scriptname");
+    let turn = Turn::take();
+    let ws = fixture_workspace("ws-scriptlib");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A library whose crate name carries the prefix cargo gives build
     // scripts is no script: the unit compiles a library, and the chain
@@ -6548,10 +6598,10 @@ fn replays_a_library_named_like_a_script() {
 #[test]
 fn keeps_quiet_when_a_retired_input_vanishes() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-retired");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A watched file an edit retires, say an include a library stops
     // reading, belongs to no patch anymore: its later deletion must
@@ -6596,10 +6646,10 @@ fn keeps_quiet_when_a_retired_input_vanishes() {
 #[test]
 fn guards_an_indented_directive() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-indent");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // Cargo reads a directive after trimming the line it stands on, so
     // an indent hides nothing: the input the indented line declares
@@ -6645,10 +6695,10 @@ fn guards_an_indented_directive() {
 #[test]
 fn watches_an_input_replaced_by_a_directory() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-filedir");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A watched source that a directory of the same name replaces stops
     // being a file any walk below would visit, and its content cannot
@@ -6683,7 +6733,7 @@ fn watches_an_input_replaced_by_a_directory() {
 #[test]
 fn refuses_a_profile_that_links_with_lto() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-lto");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-lto-target");
@@ -6719,10 +6769,10 @@ fn refuses_a_profile_that_links_with_lto() {
 #[test]
 fn rebuilds_from_clean_when_the_request_markers_vanish() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-vanishmark");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     let mut session = Session::start(&app, &target);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
@@ -6749,10 +6799,10 @@ fn rebuilds_from_clean_when_the_request_markers_vanish() {
 #[test]
 fn patches_an_unmangled_function() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-nomangle");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // An unmangled export carries its plain name for the symbol table
     // and the debug information alike, so rustc leaves the linkage name
@@ -6796,7 +6846,7 @@ fn patches_an_unmangled_function() {
 #[test]
 fn refuses_a_paired_codegen_lto() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-lto-paired");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-lto-paired-target");
@@ -6831,7 +6881,7 @@ fn refuses_a_paired_codegen_lto() {
 #[test]
 fn accepts_a_disabled_plugin_lto() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-plugin-off");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-plugin-off-target");
@@ -6853,7 +6903,7 @@ fn accepts_a_disabled_plugin_lto() {
 #[test]
 fn accepts_a_rustc_false_lto_spelling() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-lto-no");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-lto-no-target");
@@ -6876,7 +6926,7 @@ fn accepts_a_rustc_false_lto_spelling() {
 #[test]
 fn accepts_an_overridden_lto_value() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-lto-override");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-lto-override-target");
@@ -6899,9 +6949,9 @@ fn accepts_an_overridden_lto_value() {
 #[test]
 fn patches_a_save_that_lets_a_future_stamp_fall() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let app = fixture("future-stamp");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A source may carry a stamp an hour ahead of the session, and the
     // ordinary save that follows pulls it back under: the scan answers
@@ -6931,7 +6981,7 @@ fn patches_a_save_that_lets_a_future_stamp_fall() {
 #[test]
 fn restarts_a_custom_profiles_feature_selection() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-hot-profile");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-hot-profile-target");
@@ -7003,7 +7053,7 @@ fn restarts_a_custom_profiles_feature_selection() {
 #[test]
 fn guards_the_inputs_of_a_scripts_build_dependencies() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-buildonly");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-buildonly-target");
@@ -7081,11 +7131,11 @@ fn guards_the_inputs_of_a_scripts_build_dependencies() {
 }
 
 /// Copies the fixture workspace with a held linker, and answers it with the
-/// target directory the tests of saves during a build share.
-fn held_workspace(name: &str) -> (PathBuf, HeldLinker, PathBuf) {
+/// target directory the tests of saves during a build share in this slot.
+fn held_workspace(turn: &Turn, name: &str) -> (PathBuf, HeldLinker, PathBuf) {
     let ws = fixture_workspace(name);
     let linker = HeldLinker::install(&ws);
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("late-save-target");
+    let target = turn.dir().join("late-save-target");
     fs::create_dir_all(&target).expect("the target could not be made");
     (ws, linker, target)
 }
@@ -7101,8 +7151,8 @@ fn release_after(linker: &HeldLinker, save: impl FnOnce()) {
 #[test]
 fn patches_saves_made_while_the_app_links() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
-    let (ws, linker, target) = held_workspace("ws-late-save");
+    let turn = Turn::take();
+    let (ws, linker, target) = held_workspace(&turn, "ws-late-save");
     let app = ws.join("app");
     linker.hold();
     let mut session = Session::start(&app, &target);
@@ -7150,8 +7200,8 @@ fn patches_saves_made_while_the_app_links() {
 #[test]
 fn rebuilds_for_a_lockfile_saved_before_the_first_workspace_compile() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
-    let (ws, linker, _) = held_workspace("ws-late-lock");
+    let turn = Turn::take();
+    let (ws, linker, _) = held_workspace(&turn, "ws-late-lock");
     for leaf in ["core2", "helper", "tls"] {
         let path = ws.join(leaf).join("Cargo.toml");
         let manifest = fs::read_to_string(&path).expect("the manifest could not be read");
@@ -7185,8 +7235,8 @@ fn rebuilds_for_a_lockfile_saved_before_the_first_workspace_compile() {
 #[test]
 fn reports_inputs_deleted_while_the_app_links() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
-    let (ws, linker, target) = held_workspace("ws-late-loss");
+    let turn = Turn::take();
+    let (ws, linker, target) = held_workspace(&turn, "ws-late-loss");
     let app = ws.join("app");
     let note = ws.join("ui/src/note.txt");
     fs::write(&note, "note-1").expect("the note could not be written");
@@ -7228,8 +7278,8 @@ fn reports_inputs_deleted_while_the_app_links() {
 #[test]
 fn rebuilds_for_build_inputs_saved_while_the_app_links() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
-    let (ws, linker, target) = held_workspace("ws-late-input");
+    let turn = Turn::take();
+    let (ws, linker, target) = held_workspace(&turn, "ws-late-input");
     let app = ws.join("app");
     edit_in(
         &ws,
@@ -7282,8 +7332,8 @@ fn rebuilds_for_build_inputs_saved_while_the_app_links() {
 #[test]
 fn refuses_patches_after_a_script_input_saved_while_the_app_links() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
-    let (ws, linker, target) = held_workspace("ws-late-script");
+    let turn = Turn::take();
+    let (ws, linker, target) = held_workspace(&turn, "ws-late-script");
     let assets = ws.join("ui/assets");
     fs::create_dir_all(&assets).expect("the assets could not be made");
     fs::write(assets.join("label.txt"), "script-1\n").expect("the label could not be written");
@@ -7329,8 +7379,8 @@ fn refuses_patches_after_a_script_input_saved_while_the_app_links() {
 #[test]
 fn a_build_that_writes_its_own_inputs_sends_no_patch() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
-    let (ws, _linker, target) = held_workspace("ws-quiet-start");
+    let turn = Turn::take();
+    let (ws, _linker, target) = held_workspace(&turn, "ws-quiet-start");
     let app = ws.join("app");
     fs::create_dir_all(ws.join("ui/generated")).expect("the directory could not be made");
     fs::write(
@@ -7377,8 +7427,8 @@ fn a_build_that_writes_its_own_inputs_sends_no_patch() {
 #[test]
 fn an_edit_the_build_compiled_leaves_patches_open_after_another_profile() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
-    let (ws, linker, _) = held_workspace("ws-compiled-edit");
+    let turn = Turn::take();
+    let (ws, linker, _) = held_workspace(&turn, "ws-compiled-edit");
     let app = ws.join("app");
     let target = ws.join("target");
     for (file, added) in [
@@ -7413,7 +7463,7 @@ fn an_edit_the_build_compiled_leaves_patches_open_after_another_profile() {
 #[test]
 fn guards_an_edit_that_lands_while_the_app_connects() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-startup-edit");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-startup-edit-target");
@@ -7461,7 +7511,7 @@ fn guards_an_edit_that_lands_while_the_app_connects() {
 #[test]
 fn keeps_a_layout_change_out_of_the_table() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-layout");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-layout-target");
@@ -7525,7 +7575,7 @@ fn keeps_a_layout_change_out_of_the_table() {
 #[test]
 fn keeps_a_swapped_tag_out_of_the_table() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-swapped-tag");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-swapped-tag-target");
@@ -7583,7 +7633,7 @@ fn keeps_a_swapped_tag_out_of_the_table() {
 #[test]
 fn keeps_a_swapped_negative_tag_out_of_the_table() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-negative-tag");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-negative-tag-target");
@@ -7640,7 +7690,7 @@ fn keeps_a_swapped_negative_tag_out_of_the_table() {
 #[test]
 fn keeps_a_borrowed_owned_swap_out_of_the_table() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-ptr-own");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-ptr-own-target");
@@ -7698,7 +7748,7 @@ fn keeps_a_borrowed_owned_swap_out_of_the_table() {
 #[test]
 fn keeps_an_array_length_swap_out_of_the_table() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-array-len");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-array-len-target");
@@ -7755,7 +7805,7 @@ fn keeps_an_array_length_swap_out_of_the_table() {
 #[test]
 fn keeps_a_nested_layout_change_out_of_the_table() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-nested-layout");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-nested-layout-target");
@@ -7816,7 +7866,7 @@ fn keeps_a_nested_layout_change_out_of_the_table() {
 #[test]
 fn starts_from_a_package_subdirectory() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-subdir-start");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-subdir-start-target");
     fs::create_dir_all(&target).expect("the target could not be made");
@@ -7833,7 +7883,7 @@ fn starts_from_a_package_subdirectory() {
 #[test]
 fn keeps_a_recursive_layout_change_out_of_the_table() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-recursive-layout");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-recursive-layout-target");
@@ -7897,7 +7947,7 @@ fn keeps_a_recursive_layout_change_out_of_the_table() {
 #[test]
 fn patches_a_recursive_pointee_that_stands_still() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-recursive-still");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-recursive-still-target");
@@ -7950,7 +8000,7 @@ fn patches_a_recursive_pointee_that_stands_still() {
 #[test]
 fn keeps_a_mutual_layout_change_out_of_the_table() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-mutual-layout");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-mutual-layout-target");
@@ -8020,10 +8070,10 @@ fn keeps_a_mutual_layout_change_out_of_the_table() {
 #[test]
 fn refuses_a_script_input_that_stands_behind_an_alias() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-alias-script");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     // The declared input names the file through a link that re-enters
     // an ancestor, whose descent the walk rightly refuses: the saved
     // spelling and the declared one must still meet, or a patch bakes
@@ -8061,10 +8111,10 @@ fn refuses_a_script_input_that_stands_behind_an_alias() {
 #[test]
 fn restarts_when_a_package_manifest_outside_the_watch_moves() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-outside-manifest");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     // The package's crate root sits outside its package directory, so
     // no ancestor of the watched source directories names its
     // manifest: the manifests cargo's own answer carries must join the
@@ -8121,10 +8171,10 @@ fn restarts_when_a_package_manifest_outside_the_watch_moves() {
 #[test]
 fn patches_a_source_spelling_that_rides_an_ancestor_alias() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-alias-source");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A module spelled through a link back to an ancestor is a spelling
     // the walk refuses to descend, and whose retarget moves no watched
@@ -8184,10 +8234,10 @@ fn patches_a_source_spelling_that_rides_an_ancestor_alias() {
 #[test]
 fn refuses_a_dylib_dependency_the_replay_cannot_serve() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-dylib");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A library whose crate type names no rlib replays as a dynamic
     // library, which the chain's `--extern` arguments and the object
@@ -8244,10 +8294,10 @@ fn refuses_a_dylib_dependency_the_replay_cannot_serve() {
 #[test]
 fn patches_with_an_operand_that_spells_extra_filename() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-remap-extra");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A remapping whose value spells `-Cextra-filename=` is that
     // option's operand, which the replay must carry through untouched:
@@ -8274,10 +8324,10 @@ fn patches_with_an_operand_that_spells_extra_filename() {
 #[test]
 fn patches_with_an_operand_that_spells_crate_type() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-remap-cratetype");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // A remapping whose value spells `--crate-type=proc-macro` is that
     // option's operand: the recorded crate types must stay the ones
@@ -8304,10 +8354,10 @@ fn patches_with_an_operand_that_spells_crate_type() {
 #[test]
 fn retries_a_missing_input_whose_name_carries_a_backtick() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let turn = Turn::take();
     let ws = fixture_workspace("ws-backtick");
     let app = ws.join("app");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    let target = turn.shared_target();
     fs::create_dir_all(&target).expect("the shared target could not be made");
     // Rustc writes a backtick of the name literally in its read error,
     // so the learned name must run to the last backtick on the line:
@@ -8331,7 +8381,7 @@ fn retries_a_missing_input_whose_name_carries_a_backtick() {
 #[test]
 fn patches_a_source_that_rides_a_link_future_stamped() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-alias-future");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-alias-future-target");
@@ -8381,7 +8431,7 @@ fn patches_a_source_that_rides_a_link_future_stamped() {
 #[test]
 fn patches_a_branching_recursive_layout_in_time() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-ring");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-ring-target");
@@ -8426,7 +8476,7 @@ fn patches_a_branching_recursive_layout_in_time() {
 #[test]
 fn patches_a_deep_acyclic_type_chain() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-deep-chain");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-deep-chain-target");
@@ -8492,7 +8542,7 @@ fn patches_a_deep_acyclic_type_chain() {
 #[test]
 fn patches_a_dense_recursive_layout_in_time() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-dense-ring");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-dense-target");
@@ -8541,7 +8591,7 @@ fn patches_a_dense_recursive_layout_in_time() {
 #[test]
 fn keeps_an_inner_retarget_out_of_the_table() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-inner-retarget");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-inner-retarget-target");
@@ -8600,7 +8650,7 @@ fn keeps_an_inner_retarget_out_of_the_table() {
 #[test]
 fn keeps_an_outer_retarget_out_of_the_table() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-outer-retarget");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-outer-retarget-target");
@@ -8654,7 +8704,7 @@ fn keeps_an_outer_retarget_out_of_the_table() {
 #[test]
 fn keeps_a_shared_member_name_out_of_the_table() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-shared-name");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-shared-name-target");
@@ -8711,7 +8761,7 @@ fn keeps_a_shared_member_name_out_of_the_table() {
 #[test]
 fn maps_a_signature_another_function_does_not_reorder() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-digest-order");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-digest-order-target");
@@ -8765,7 +8815,7 @@ fn maps_a_signature_another_function_does_not_reorder() {
 #[test]
 fn retries_an_outside_source_a_remap_hides() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-remap-span");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-remap-span-target");
@@ -8807,7 +8857,7 @@ fn retries_an_outside_source_a_remap_hides() {
 #[test]
 fn patches_with_a_clustered_operand_taker() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-cluster-op");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-cluster-op-target");
@@ -8837,7 +8887,7 @@ fn patches_with_a_clustered_operand_taker() {
 #[test]
 fn patches_through_a_deep_function_type_chain() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-fn-chain");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-fn-chain-target");
@@ -8878,7 +8928,7 @@ fn patches_through_a_deep_function_type_chain() {
 #[test]
 fn watches_the_scripts_dependencies_the_selection_names() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-script-variant");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-script-variant-target");
@@ -8968,7 +9018,7 @@ fn watches_the_scripts_dependencies_the_selection_names() {
 #[test]
 fn watches_a_source_the_walk_reaches_only_deep() {
     require_linker();
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let ws = fixture_workspace("ws-deep-source");
     let app = ws.join("app");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ws-deep-source-target");
@@ -9132,7 +9182,7 @@ fn patches_the_view_of_an_app_made_for_android() {
             return;
         }
     };
-    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let _turn = Turn::take();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let root = root.canonicalize().expect("the repository");
     fs::write(dir.join("Cargo.toml"), "[workspace]\nresolver = \"3\"\n").expect("a workspace");
