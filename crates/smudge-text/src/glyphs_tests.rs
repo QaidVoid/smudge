@@ -172,6 +172,129 @@ fn a_slanted_bold_run_claims_the_ink_of_its_widened_sheared_outlines() {
     }
 }
 
+/// Returns the box around the outlines of `run`, drawn at its own size and
+/// instance.
+fn drawn_box(run: &smudge_core::paint::GlyphRun) -> smudge_core::geometry::Rect {
+    use skrifa::MetadataProvider;
+    use skrifa::instance::{LocationRef, Size};
+    use skrifa::outline::DrawSettings;
+
+    let face = skrifa::FontRef::from_index(run.font.data.as_ref().as_ref(), run.font.index)
+        .expect("the run's font parses");
+    let location = super::location(&run.coords);
+    let settings = || DrawSettings::unhinted(Size::new(run.size), LocationRef::new(&location));
+    let mut ink = smudge_core::geometry::Rect::default();
+    for glyph in &run.glyphs {
+        let mut points = Points::default();
+        if let Some(outline) = face.outline_glyphs().get(skrifa::GlyphId::new(glyph.id)) {
+            outline
+                .draw(settings(), &mut points)
+                .expect("the outline draws");
+        }
+        let across = points.0.iter().map(|point| glyph.x + point.0);
+        let down = points.0.iter().map(|point| glyph.y - point.1);
+        ink = ink.union(smudge_core::geometry::Rect::new(
+            across.clone().fold(f32::MAX, f32::min),
+            down.clone().fold(f32::MAX, f32::min),
+            across.fold(f32::MIN, f32::max),
+            down.fold(f32::MIN, f32::max),
+        ));
+    }
+    ink
+}
+
+#[test]
+fn ink_follows_the_size_and_the_weight_of_text_painted_before() {
+    setup();
+    TextSystem::with(|system| system.register_font(smudge_test::VARIABLE_FONT))
+        .expect("the test font is a font");
+
+    let mut widths = Vec::new();
+    for (size, weight) in [
+        (16.0, 400.0),
+        (64.0, 400.0),
+        (64.0, 900.0),
+        (64.0, 100.0),
+        (16.0, 900.0),
+        (16.0, 400.0),
+    ] {
+        let style = TextStyle {
+            family: parley::FontFamily::named(smudge_test::VARIABLE_FAMILY),
+            weight: parley::FontWeight::new(weight),
+            size,
+            ..TextStyle::default()
+        };
+        let layout = TextLayout::new("m", &style, None);
+        let runs = layout.glyph_runs_at(Point { x: 10.0, y: 10.0 }, Color::BLACK);
+        assert_eq!(runs.len(), 1);
+        let (claimed, drawn) = (runs[0].ink_bounds, drawn_box(&runs[0]));
+        for (claimed, drawn) in [
+            (claimed.x0, drawn.x0 - 1.0),
+            (claimed.y0, drawn.y0 - 1.0),
+            (claimed.x1, drawn.x1 + 1.0),
+            (claimed.y1, drawn.y1 + 1.0),
+        ] {
+            assert!(
+                (claimed - drawn).abs() < 0.05,
+                "{size} at {weight} claims {claimed} and not {drawn}"
+            );
+        }
+        widths.push(drawn.x1 - drawn.x0);
+    }
+    assert!(
+        widths[2] > widths[3] + 1.0,
+        "the weight changes the outline"
+    );
+}
+
+#[test]
+fn ink_of_color_glyphs_follows_the_size_when_they_are_painted_again() {
+    for (font, family) in [
+        (smudge_test::COLR_FONT, smudge_test::COLR_FAMILY),
+        (smudge_test::CBDT_FONT, smudge_test::CBDT_FAMILY),
+    ] {
+        setup();
+        TextSystem::with(|system| system.register_font(font)).expect("the test font is a font");
+        let heights = [20.0, 20.0, 60.0].map(|size| {
+            let style = TextStyle {
+                family: parley::FontFamily::named(family),
+                size,
+                ..TextStyle::default()
+            };
+            let layout = TextLayout::new("\u{1f600}", &style, None);
+            let runs = layout.glyph_runs_at(Point { x: 0.0, y: 0.0 }, Color::BLACK);
+            runs[0].ink_bounds.y1 - runs[0].ink_bounds.y0 - 2.0
+        });
+        assert!(heights[0] > 10.0, "{family} claims {heights:?}");
+        assert_eq!(heights[0], heights[1], "{family}");
+        assert!(
+            (heights[2] - 3.0 * heights[0]).abs() < 0.05,
+            "{family} claims {heights:?}"
+        );
+    }
+}
+
+#[test]
+fn glyph_extents_do_not_pile_up_while_a_weight_animates() {
+    let font = parley::FontData::new(smudge_test::VARIABLE_FONT.to_vec().into(), 0);
+    let extent = super::GlyphExtent {
+        outline: None,
+        colored: false,
+    };
+    let mut kept = super::Extents::default();
+    for weight in 0..5000 {
+        kept.with(
+            &font,
+            &[weight],
+            || 0.0,
+            |instance| instance.glyphs.extend((0..30).map(|glyph| (glyph, extent))),
+        );
+        let instances = kept.faces.values().flat_map(|face| face.values());
+        let glyphs: usize = instances.map(|instance| instance.glyphs.len()).sum();
+        assert!(glyphs <= super::EXTENTS_MOST + 30, "{glyphs} are kept");
+    }
+}
+
 /// A link span of the whole `text`.
 fn link_span(text: &str) -> crate::rich_text::Span {
     use std::rc::Rc;

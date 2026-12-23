@@ -8,7 +8,7 @@
 //! pixel on every side for anti-aliasing, which is the area renderers may
 //! rely on for damage.
 
-use std::cell::RefCell;
+use std::cell::{LazyCell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -44,6 +44,73 @@ thread_local! {
     /// Entries hold the font bytes alive for the life of the thread. Fonts are
     /// few and outlive layouts in practice, so nothing collects them.
     static FONT_BLOBS: RefCell<HashMap<(u64, u32), FontBlob>> = RefCell::new(HashMap::new());
+
+    static EXTENTS: RefCell<Extents> = RefCell::default();
+}
+
+/// The most glyphs whose extents are kept, which take 1 to 2 MiB.
+const EXTENTS_MOST: usize = 28_672;
+
+/// What a glyph covers, of which nothing depends on the size of the text.
+#[derive(Clone, Copy)]
+struct GlyphExtent {
+    /// The box of the outline in font units, if there is one.
+    outline: Option<BoundingBox<f32>>,
+    /// Whether the glyph also has a color form or a bitmap.
+    colored: bool,
+}
+
+/// The glyphs of one instance of a face that were painted.
+struct InstanceExtents {
+    /// How much of the font size one font unit is, or 0 for a font that does
+    /// not say it.
+    unit: f32,
+    glyphs: HashMap<u32, GlyphExtent>,
+}
+
+/// The extents of the glyphs that were painted.
+///
+/// A CFF or variable font has no exact boxes in its tables, so each one takes
+/// running the whole outline of its glyph, and every font takes a search
+/// through its color tables. All extents go together once there are more than
+/// [`EXTENTS_MOST`], which also ends those of fonts and instances that nothing
+/// uses anymore.
+#[derive(Default)]
+struct Extents {
+    /// The instances by font and index, then by [`GlyphRun::coords`].
+    faces: HashMap<(u64, u32), HashMap<Vec<i16>, InstanceExtents>>,
+    /// How many glyphs and instances there are.
+    count: usize,
+}
+
+impl Extents {
+    /// Runs `with` on the instance `coords` of `font`, to whose glyphs it may
+    /// add. `unit` tells the share of a font unit when the instance is new.
+    fn with<R>(
+        &mut self,
+        font: &FontData,
+        coords: &[i16],
+        unit: impl FnOnce() -> f32,
+        with: impl FnOnce(&mut InstanceExtents) -> R,
+    ) -> R {
+        if self.count > EXTENTS_MOST {
+            *self = Extents::default();
+        }
+        let face = self.faces.entry((font.data.id(), font.index)).or_default();
+        if !face.contains_key(coords) {
+            let new = InstanceExtents {
+                unit: unit(),
+                glyphs: HashMap::new(),
+            };
+            face.insert(coords.to_vec(), new);
+            self.count += 1;
+        }
+        let instance = face.get_mut(coords).expect("the instance was just added");
+        let before = instance.glyphs.len();
+        let result = with(instance);
+        self.count += instance.glyphs.len() - before;
+        result
+    }
 }
 
 impl TextLayout {
@@ -336,9 +403,9 @@ fn location(coords: &[i16]) -> Vec<NormalizedCoord> {
 /// variable instance `coords` name, emboldened and slanted as `synthesis`
 /// asks.
 ///
-/// Every glyph's ink is measured with skrifa against that font, size and
-/// instance, then grown by the farthest a mitered corner of the embolden
-/// reaches and sheared by the slant. A color glyph also claims the extent of
+/// Every glyph's ink is measured with skrifa against that font and instance,
+/// once for all sizes, then grown by the farthest a mitered corner of the
+/// embolden reaches and sheared by the slant. A color glyph also claims the extent of
 /// each color form it has, sheared but not emboldened, since a renderer may
 /// draw any of them.
 fn paint_run(
@@ -357,51 +424,81 @@ fn paint_run(
     let skew = synthesis.skew().unwrap_or(0.0);
     let slope = skew.to_radians().tan();
     let reach = embolden * EMBOLDEN_MITER_LIMIT;
-    // skrifa reads the font once per run, not once per glyph.
-    let location = location(&coords);
-    let face = skrifa::FontRef::from_index(font.data.as_ref(), font.index).ok();
-    let metrics = face
-        .as_ref()
-        .map(|face| face.glyph_metrics(Size::new(size), LocationRef::new(&location)));
-    let colors = face.as_ref().map(|face| ColorExtents::new(face, size));
+    // Only a glyph that was never painted before, or one with a color form,
+    // makes skrifa read the font, and then once per run.
+    let location = LazyCell::new(|| location(&coords));
+    let face = LazyCell::new(|| skrifa::FontRef::from_index(font.data.as_ref(), font.index).ok());
+    let metrics = LazyCell::new(|| {
+        let location = LocationRef::new(&location);
+        Some(face.as_ref()?.glyph_metrics(Size::unscaled(), location))
+    });
+    let colors = LazyCell::new(|| Some(ColorExtents::new(face.as_ref()?, size)));
     let mut painted = Vec::new();
     let mut ink = Rect::default();
-    for (id, x, y) in glyphs {
-        let mut claim = |x_min: f32, y_min: f32, x_max: f32, y_max: f32, reach: f32| {
-            let (x_min, y_min) = (x_min - reach, y_min - reach);
-            let (x_max, y_max) = (x_max + reach, y_max + reach);
-            // The slant moves a point right by its height above the baseline
-            // times the slope.
-            let (low, high) = (y_min * slope, y_max * slope);
-            // Font coordinates grow up, window coordinates down.
-            ink = ink.union(Rect::new(
-                x + x_min + low.min(high),
-                y - y_max,
-                x + x_max + low.max(high),
-                y - y_min,
-            ));
-        };
-        let glyph = GlyphId::new(id);
-        if let Some(bounds) = metrics.as_ref().and_then(|metrics| metrics.bounds(glyph)) {
-            claim(
-                bounds.x_min,
-                bounds.y_min,
-                bounds.x_max,
-                bounds.y_max,
-                reach,
-            );
+    let unit = || {
+        let head = face.as_ref().and_then(|face| face.head().ok());
+        let per_em = head.map_or(0, |head| head.units_per_em());
+        if per_em == 0 {
+            0.0
+        } else {
+            f32::from(per_em).recip()
         }
-        if let Some(colors) = &colors {
-            colors.each(
-                glyph,
-                LocationRef::new(&location),
-                |x_min, y_min, x_max, y_max| {
-                    claim(x_min, y_min, x_max, y_max, 0.0);
-                },
-            );
-        }
-        painted.push(PositionedGlyph { id, x, y });
-    }
+    };
+    EXTENTS.with_borrow_mut(|extents| {
+        extents.with(font, &coords, unit, |instance| {
+            let units = instance.unit * size;
+            for (id, x, y) in glyphs {
+                let mut claim = |x_min: f32, y_min: f32, x_max: f32, y_max: f32, reach: f32| {
+                    let (x_min, y_min) = (x_min - reach, y_min - reach);
+                    let (x_max, y_max) = (x_max + reach, y_max + reach);
+                    // The slant moves a point right by its height above the baseline
+                    // times the slope.
+                    let (low, high) = (y_min * slope, y_max * slope);
+                    // Font coordinates grow up, window coordinates down.
+                    ink = ink.union(Rect::new(
+                        x + x_min + low.min(high),
+                        y - y_max,
+                        x + x_max + low.max(high),
+                        y - y_min,
+                    ));
+                };
+                let glyph = GlyphId::new(id);
+                let extent = *instance.glyphs.entry(id).or_insert_with(|| {
+                    let mut colored = false;
+                    if let Some(colors) = &*colors {
+                        colors.each(glyph, LocationRef::new(&location), |_, _, _, _| {
+                            colored = true;
+                        });
+                    }
+                    GlyphExtent {
+                        outline: metrics.as_ref().and_then(|metrics| metrics.bounds(glyph)),
+                        colored,
+                    }
+                });
+                if let Some(bounds) = extent.outline {
+                    claim(
+                        bounds.x_min * units,
+                        bounds.y_min * units,
+                        bounds.x_max * units,
+                        bounds.y_max * units,
+                        reach,
+                    );
+                }
+                if extent.colored
+                    && let Some(colors) = &*colors
+                {
+                    colors.each(
+                        glyph,
+                        LocationRef::new(&location),
+                        |x_min, y_min, x_max, y_max| {
+                            claim(x_min, y_min, x_max, y_max, 0.0);
+                        },
+                    );
+                }
+                painted.push(PositionedGlyph { id, x, y });
+            }
+        })
+    });
     GlyphRun {
         font: font_blob(font),
         size,
