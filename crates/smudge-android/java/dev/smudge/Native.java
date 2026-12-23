@@ -55,4 +55,6 @@ final class Native {
     static native ByteBuffer floats();
 
     static native ByteBuffer bitmap(int number);
+
+    static native boolean systemFonts();
 }

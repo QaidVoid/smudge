@@ -655,3 +655,81 @@ fn a_page_of_scattered_glyphs_draws_from_each_bitmap_once() {
     let bitmaps = java.bitmaps.iter().flatten().count();
     assert!(draws.count() <= bitmaps + 2, "{bitmaps} bitmaps");
 }
+
+/// Letters of one size that no other step has, from `y` down.
+fn alphabet(step: usize, y: f32) -> Vec<GlyphRun> {
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let style = sized(30.0 + step as f32 / 8.0);
+    text(letters, &style, 4.0, y, Color::BLACK)
+}
+
+#[test]
+fn text_beside_a_blinking_caret_sends_one_page_at_most_and_then_none() {
+    fonts();
+    let mut encoder = Encoder::new();
+    let mut java = Java::default();
+    let (mut runs, mut joined) = (Vec::new(), 0);
+    for step in 0..24 {
+        runs.extend(alphabet(step, 60.0 * step as f32));
+        let mut still = |caret: bool| {
+            let mut list = list(runs.clone());
+            if caret {
+                list.push_op(PaintOp::FillRect {
+                    rect: Rect::new(2.0, 4.0, 3.0, 40.0),
+                    radius: smudge_core::geometry::Corners::ZERO,
+                    color: Color::BLACK,
+                });
+            }
+            list.finish();
+            shown(&mut encoder, &mut java, &list, (1600, 1500), 1.0).changes
+        };
+        assert!(still(true) > 0, "step {step} has new glyphs");
+        let first = still(false);
+        assert!(first <= 1, "step {step} sent {first} pages");
+        joined += first;
+        for time in 0..6 {
+            assert_eq!(still(time % 2 == 0), 0, "step {step}, frame {time}");
+        }
+    }
+    assert!(joined > 0, "no strips ever became a page");
+}
+
+/// Emoji of up to 330 sizes, of which only every `every`th shows.
+fn sizes(every: usize) -> (DisplayList, (u32, u32)) {
+    let mut list = DisplayList::new();
+    for step in (0..330).step_by(every) {
+        let style = TextStyle {
+            family: FontFamily::named(smudge_test::COLR_FAMILY),
+            ..sized(80.0 + step as f32 / 32.0)
+        };
+        let (x, y) = ((step % 22) as f32 * 120.0, (step / 22) as f32 * 120.0);
+        for run in text("\u{1F600}", &style, x, y, Color::BLACK) {
+            list.push_op(PaintOp::Glyphs(Arc::new(run)));
+        }
+    }
+    list.finish();
+    (list, (2700, 1900))
+}
+
+#[test]
+fn a_picture_that_uses_little_of_many_pages_packs_them_once() {
+    fonts();
+    let mut encoder = Encoder::new();
+    let mut java = Java::default();
+    for every in [1, 4, 9, 20] {
+        let (list, size) = sizes(every);
+        let pictures: Vec<_> = (0..5)
+            .map(|_| shown(&mut encoder, &mut java, &list, size, 1.0))
+            .collect();
+        let sent: Vec<_> = pictures.iter().map(|picture| picture.sent).collect();
+        assert_eq!(sent[2..], [0; 3], "every {every}: {sent:?}");
+        let whole = reference(&list, size, 1.0);
+        for picture in &pictures[1..] {
+            assert_eq!(picture.glyphs(), 330_usize.div_ceil(every));
+            assert!(picture.draw() == whole, "every {every}");
+        }
+        if every > 1 {
+            assert!(java.copy() <= LIMIT, "every {every}: {} bytes", java.copy());
+        }
+    }
+}

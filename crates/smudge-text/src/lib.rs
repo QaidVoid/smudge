@@ -42,22 +42,23 @@ mod chrome;
 mod document;
 mod fallback;
 
-/// Whether the build carries a font source of its own: the bundled faces,
-/// or the system fonts on a target where the font collection can discover
-/// them. Elsewhere, the web included, it finds none.
-const BUILT_IN_FONTS: bool = cfg!(any(
-    feature = "bundled-fonts",
-    all(
-        feature = "system-fonts",
-        any(
-            target_os = "linux",
-            target_os = "freebsd",
-            target_os = "windows",
-            target_os = "android",
-            target_vendor = "apple",
-        ),
+/// Whether text can use the fonts of the system, because the `system-fonts`
+/// feature is on and the target is one where they can be found. Elsewhere,
+/// the web included, text finds none.
+pub const SYSTEM_FONTS: bool = cfg!(all(
+    feature = "system-fonts",
+    any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "windows",
+        target_os = "android",
+        target_vendor = "apple",
     ),
 ));
+
+/// Whether the build carries a font source of its own: the bundled faces or
+/// the system fonts.
+const BUILT_IN_FONTS: bool = cfg!(feature = "bundled-fonts") || SYSTEM_FONTS;
 
 // The build fails when no font source reaches this crate, because text
 // would draw nothing: every glyph would lay out as missing. The app's own

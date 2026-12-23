@@ -113,6 +113,7 @@ pub unsafe fn load<E: Display>(
         ints as *mut c_void,
         floats as *mut c_void,
         bitmap as *mut c_void,
+        system_fonts as *mut c_void,
     ];
     let mut methods = wire::METHODS.map(|(name, signature)| JNINativeMethod {
         name: name.as_ptr().cast_mut(),
@@ -415,6 +416,10 @@ unsafe fn string(env: *mut JNIEnv, text: jstring) -> String {
     // SAFETY: as above, and the vector has room for the whole string.
     unsafe { ((**env).v1_2.GetStringRegion)(env, text, 0, len, units.as_mut_ptr()) };
     String::from_utf16_lossy(&units)
+}
+
+extern "system" fn system_fonts(_: *mut JNIEnv, _: jclass) -> jboolean {
+    smudge_text::SYSTEM_FONTS
 }
 
 /// Returns a direct buffer over `len` bytes at `data`.

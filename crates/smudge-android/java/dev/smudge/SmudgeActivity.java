@@ -173,7 +173,6 @@ public final class SmudgeActivity extends Activity {
         if (wakes != null) {
             return;
         }
-        nameUpdatedEmojiFont();
         try {
             ActivityInfo info =
                     getPackageManager()
@@ -181,6 +180,9 @@ public final class SmudgeActivity extends Activity {
             System.loadLibrary(info.metaData.getString("android.app.lib_name"));
         } catch (PackageManager.NameNotFoundException error) {
             throw new IllegalStateException(error);
+        }
+        if (Native.systemFonts()) {
+            nameUpdatedEmojiFont();
         }
         int descriptor = Native.wakes(System.nanoTime());
         if (descriptor < 0) {

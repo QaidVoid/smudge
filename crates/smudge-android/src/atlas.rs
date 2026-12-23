@@ -64,6 +64,8 @@ struct Pages {
     bytes: usize,
     /// The most memory that they take together.
     limit: usize,
+    /// Whether new coverage, and new colors, go into whole pages in this frame.
+    whole: [bool; 2],
 }
 
 /// What is known of a glyph.
@@ -103,6 +105,8 @@ struct Page {
     /// Whether it becomes a part of a whole page once it is full.
     strip: bool,
     bytes: usize,
+    /// The bytes of its glyphs.
+    filled: usize,
     /// The bytes of its glyphs that the frame [`Page::used`] drew.
     drawn: usize,
     /// The last frame that drew from it.
@@ -243,26 +247,61 @@ impl Pages {
     /// them.
     ///
     /// When the last frame needed at most half of the limit but drew from more
-    /// pages than it allows, the ones it drew least from go too. Its glyphs
-    /// then fit into fewer pages.
+    /// pages than it allows, the ones it drew least from go too, until their
+    /// glyphs fit into the limit in new pages. A page whose glyphs all show
+    /// stays, so a picture that does not change packs its glyphs once.
     fn begin(&mut self, bitmaps: &mut Bitmaps) {
-        for color in [false, true] {
-            while self.join(color, bitmaps) {}
-        }
+        self.join(bitmaps);
         let last = self.frame;
         self.frame += 1;
         let drawn = |page: &Page| if page.used == last { page.drawn } else { 0 };
         let all: usize = self.list.iter().flatten().map(drawn).sum();
-        while self.bytes > self.limit && all <= self.limit / 2 {
+        if self.bytes <= self.limit || all > self.limit / 2 {
+            return;
+        }
+        let mut again = [0; 2];
+        while self.bytes + self.needs(again) > self.limit {
             let least = self
                 .numbered()
+                .filter(|(_, page)| drawn(page) < page.filled)
                 .min_by_key(|(_, page)| (drawn(page), page.used))
-                .map(|(number, _)| number);
-            let Some(number) = least else {
-                return;
+                .map(|(number, page)| (number, usize::from(page.color), drawn(page)));
+            let Some((number, kind, drawn)) = least else {
+                break;
             };
+            again[kind] += drawn;
             self.remove(number, bitmaps);
         }
+        self.whole = [0, 1].map(|kind| again[kind] > 0 && self.rows(kind, again[kind]) >= PAGE);
+        for kind in [0, 1] {
+            self.open[kind].take_if(|_| self.whole[kind]);
+        }
+        self.join(bitmaps);
+    }
+
+    /// Returns the memory that glyphs of these sizes, of coverage and of
+    /// colors, take at most in new pages, if they fill half of them.
+    fn needs(&self, glyphs: [usize; 2]) -> usize {
+        let needs = |kind: usize| {
+            let row = PAGE as usize * depth(kind == 1);
+            let rows = (2 * glyphs[kind]).div_ceil(row);
+            if self.rows(kind, glyphs[kind]) >= PAGE {
+                rows.next_multiple_of(PAGE as usize) * row
+            } else {
+                rows * row
+            }
+        };
+        needs(0) + needs(1)
+    }
+
+    /// Returns how high all strips of one kind are together, with new ones for
+    /// glyphs of this size.
+    fn rows(&self, kind: usize, glyphs: usize) -> u32 {
+        let color = kind == 1;
+        let pages = self.list.iter().flatten();
+        let strips = pages.filter(|page| page.strip && page.color == color);
+        let new = (2 * glyphs).div_ceil(PAGE as usize * depth(color));
+        strips.map(|page| page.height).sum::<u32>() + new as u32
     }
 
     /// Lets the pages that the frame did not draw from go, the ones that were
@@ -272,6 +311,13 @@ impl Pages {
             && let Some(number) = self.oldest(self.frame)
         {
             self.remove(number, bitmaps);
+        }
+        for kind in [0, 1] {
+            if std::mem::take(&mut self.whole[kind])
+                && let Some(number) = self.open[kind].take()
+            {
+                bitmaps.close(number);
+            }
         }
     }
 
@@ -284,9 +330,16 @@ impl Pages {
             .map(|(number, _)| number)
     }
 
+    /// Copies strips that are full into new pages, as many as they fill.
+    fn join(&mut self, bitmaps: &mut Bitmaps) {
+        for color in [false, true] {
+            while self.join_page(color, bitmaps) {}
+        }
+    }
+
     /// Copies strips that are full into a new page, if they fill one, and
     /// returns whether they did.
-    fn join(&mut self, color: bool, bitmaps: &mut Bitmaps) -> bool {
+    fn join_page(&mut self, color: bool, bitmaps: &mut Bitmaps) -> bool {
         let open = self.open[usize::from(color)];
         let full =
             |number: usize, page: &Page| page.strip && page.color == color && Some(number) != open;
@@ -300,6 +353,7 @@ impl Pages {
             height: 0,
             strip: false,
             bytes: pixels.len(),
+            filled: 0,
             drawn: 0,
             used: 0,
             color,
@@ -326,6 +380,7 @@ impl Pages {
                 0
             };
             whole.height += strip.height;
+            whole.filled += strip.filled;
             self.bytes -= strip.bytes;
         }
         self.bytes += whole.bytes;
@@ -464,6 +519,9 @@ impl Pages {
             }
             (page, (x, y))
         };
+        if let Some(page) = &mut self.list[page] {
+            page.filled += mask.pixels.len();
+        }
         Slot {
             page,
             x,
@@ -495,7 +553,11 @@ impl Pages {
             }
         }
         let line = (size.1.max(line.min(LARGEST)) + 2).next_multiple_of(8);
-        let height = line * (STRIP / line).max(1);
+        let height = if self.whole[kind] {
+            PAGE
+        } else {
+            line * (STRIP / line).max(1)
+        };
         let pixels = blank(PAGE * height, color);
         let number = self.add(bitmaps, (PAGE, height), color, pixels, true);
         self.open[kind] = Some(number);
@@ -530,6 +592,7 @@ impl Pages {
             height: size.1,
             strip: kept && size.1 <= JOINED,
             bytes,
+            filled: 0,
             drawn: 0,
             used: self.frame,
             color,

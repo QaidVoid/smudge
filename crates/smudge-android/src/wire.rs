@@ -34,17 +34,18 @@
 //! | `opened` | opened | Whether an app took the link that `service` returned |
 //! | `ints`, `floats` | nothing | Return the memory of a stream as a direct buffer |
 //! | `bitmap` | number | Returns the pixels of a bitmap that the last picture brings or changes as a direct buffer |
+//! | `systemFonts` | nothing | Returns whether text can use the fonts of the system. Java asks before the first `create`, so that it can name an emoji font first |
 //!
 //! The view that shows the app has the highest number. A call with any other
 //! number changes nothing, because Android can destroy an activity after it
 //! created the next one. An older view that shows again comes with a new
 //! number through `create`. A size is zero until the view has one.
 //!
-//! Every method but `wakes`, `clip`, `service` and those that return a buffer
-//! returns the number of the streams' memory, which starts at one and changes
-//! when a stream outgrew its memory or gave it back. The buffers Java got
-//! before then point to freed memory, so it calls `ints` and `floats` again
-//! before it reads.
+//! Every method but `wakes`, `clip`, `service`, `systemFonts` and those that
+//! return a buffer returns the number of the streams' memory, which starts at
+//! one and changes when a stream outgrew its memory or gave it back. The
+//! buffers Java got before then point to freed memory, so it calls `ints` and
+//! `floats` again before it reads.
 //!
 //! # The pointers
 //!
@@ -93,7 +94,7 @@
 use std::ffi::CStr;
 
 /// The native methods, by name and signature.
-pub(crate) const METHODS: [(&CStr, &CStr); 25] = [
+pub(crate) const METHODS: [(&CStr, &CStr); 26] = [
     (c"wakes", c"(J)I"),
     (c"create", c"(IIIF)I"),
     (c"started", c"(I)I"),
@@ -119,6 +120,7 @@ pub(crate) const METHODS: [(&CStr, &CStr); 25] = [
     (c"ints", c"()Ljava/nio/ByteBuffer;"),
     (c"floats", c"()Ljava/nio/ByteBuffer;"),
     (c"bitmap", c"(I)Ljava/nio/ByteBuffer;"),
+    (c"systemFonts", c"()Z"),
 ];
 
 /// Where the length of the integer stream is, with its header.
