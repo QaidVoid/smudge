@@ -185,6 +185,49 @@ app.set_focus(Some(bar.id()));
 
 The resize edges are not part of the bar, because they lie around the whole window. The host finds them itself.
 
+### Menus and other popups
+
+A menu that extends past its window is a surface of its own. The app opens it with the role `Popup` and says what it belongs to, in the logical pixels of the surface that opens it. This works in a host that names `Capability::Popup` next to `Capability::SeveralWindows`. In every other one, and in a window of the desktop, the open fails with `SurfaceError::Unsupported`:
+
+```rust
+use smudge::commands;
+use smudge::core::window::{PopupPlace, SurfaceRole};
+
+let button = Rect::new(8.0, 4.0, 48.0, 28.0);
+let place = PopupPlace::new(button).grab(true);
+commands::open(WindowAttributes::new().role(SurfaceRole::Popup(place)), || {
+    column().child(label("Restore")).child(label("Close"))
+});
+```
+
+`PopupSide` and `PopupAlign` put the popup above or beside that rectangle, or line it up with the other edge. They follow the writing direction, as the menus inside a window do. `grab` says that the popup wants the pointer and the keyboard until it closes.
+
+The host gets `HostRequest::OpenSurface` with the role in the attributes and with the parent. `wanted_size` returns the size that the content would like to have, and `PopupPlace::place` finds the place. The room is what the output covers, in the coordinates of the parent:
+
+```rust
+use smudge::core::window::{PopupPlace, SurfaceId};
+use smudge::embed::Embedded;
+use smudge::prelude::*;
+
+fn place_popup(
+    app: &mut Embedded,
+    popup: SurfaceId,
+    place: PopupPlace,
+    room: Rect,
+) -> Option<Rect> {
+    let size = app.wanted_size(popup, Size::new(room.width(), room.height()))?;
+    let area = place.place(size, room);
+    app.configure(popup, Size::new(area.width(), area.height()), 1.0);
+    Some(area)
+}
+```
+
+A popup that does not fit on its side goes to the other one, then it moves along, and one that is larger than the room gets the size of the room. A host with rules of its own reads the fields of `PopupPlace` instead.
+
+`wanted_size` works for every surface, and before its first `configure`. It draws nothing, but it lays the surface out, a second time when the content wraps, and a third time when the root element has a padding or a margin in percent. What the surface shows stays as it is. Until the first `configure` a popup measures its text at the scale of the surface that opens it. The same question is cheap until something changes the size. `HostRequest::WantedSize` says once when that may be so, and the host asks again.
+
+When the user presses outside of a popup with a grab, the host closes it with `close_surface`.
+
 ### One app or several
 
 One `Embedded` with many surfaces is the way to draw many small things, such as the title bars of a compositor. They share the signals, the timers and the renderer with its glyphs. The host opens such surfaces itself with `open_surface`, sizes them, and gets no request for them:
@@ -205,6 +248,14 @@ The build closure returns what the host keeps beside the view, here the signal b
 The first surface of such an app needs no size, and then it costs nothing.
 
 The repository has a small Wayland compositor that does this, in `tests/consumers/compositor`. Its title bars are the `title_bar` widget, it opens the window menu as a surface of its own, and it resizes windows at the edges it finds around them. It also shows how a waker, a timer and a keyboard of the host's own reach the app. `cargo run` there opens it in a window on your desktop, and prints how to start a program inside of it.
+
+The menus that the programs open themselves are popups of the window system, and a compositor has rules to keep for them. The example has each of these in one place, and a window manager needs them too:
+
+- A press, the moves after it and its release go to one surface, wherever the pointer is meanwhile. Nothing hears of the rest once that surface is gone. The one exception is a press that opens a menu, because it may end on a choice in there. The program names the serial of that press for it. A menu that a key opened leaves a held press where it began. `Hold` in `pointer.rs` is that rule.
+- When the screen loses the mouse or the keyboard, for example because the user switches to another console, whatever is down comes up. Otherwise a program waits for a release that never arrives. A press on a surface of the compositor's own app ends with `PointerCancelled` instead, because a release there clicks what is below it.
+- A popup gets the pointer and the keyboard only when its program names the last press that the program heard of. The toolkit behind the example does not check that by itself.
+- While a menu is open, all windows of its program still hear of the pointer. The example leaves their order as it is, and a window manager may raise the one that is pressed as long as the menu keeps the keyboard.
+- The newest popup is on top, and each is above the one it belongs to. A program that closes them in another order gets an error.
 
 Several `Embedded` fit apps that have nothing to do with each other. All of them stay on the thread that created them.
 

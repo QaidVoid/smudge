@@ -18,8 +18,8 @@ use super::*;
 /// handler has returned, and [`WindowHandle::state`] tells when the window is
 /// there. With no live application above the running code nothing opens and
 /// the state is [`SurfaceState::Closed`]. Where the window system shows only
-/// one window, as the web and Android do, `build` never runs and the state is
-/// [`SurfaceState::Failed`].
+/// one window, as the web and Android do, or has no popups while the role asks
+/// for one, `build` never runs and the state is [`SurfaceState::Failed`].
 ///
 /// # Examples
 ///
@@ -48,9 +48,9 @@ pub fn open<E: IntoElement>(
     };
     let book = book.borrow();
     let handle = WindowHandle::new(&book.shared);
-    if !book.shared.borrow().shows_several() {
-        let missing = SurfaceError::Unsupported(Capability::SeveralWindows);
-        handle.report(SurfaceState::Failed(missing));
+    let missing = book.shared.borrow().lacks(&attributes.role);
+    if let Some(missing) = missing {
+        handle.report(SurfaceState::Failed(SurfaceError::Unsupported(missing)));
         book.shared.borrow_mut().forget(handle.id());
         return handle;
     }
@@ -255,15 +255,26 @@ impl SharedBook {
         handles.find(|handle| handle.id() == surface).cloned()
     }
 
-    /// Returns whether the window system shows more than one window, without
-    /// subscribing the running effect to it.
-    pub(crate) fn shows_several(&self) -> bool {
+    /// Returns what the window system lacks to open another surface with
+    /// `role`, without subscribing the running effect to it.
+    pub(crate) fn lacks(&self, role: &SurfaceRole) -> Option<Capability> {
         #[cfg(target_arch = "wasm32")]
-        return false;
+        {
+            let _ = role;
+            Some(Capability::SeveralWindows)
+        }
         #[cfg(not(target_arch = "wasm32"))]
-        self.capabilities
-            .as_ref()
-            .is_some_and(|known| known.read(|known| known.contains(&Capability::SeveralWindows)))
+        {
+            let has = |wanted: Capability| {
+                let known = self.capabilities.as_ref();
+                known.is_some_and(|known| known.read(|known| known.contains(&wanted)))
+            };
+            let popup = matches!(role, SurfaceRole::Popup(_)).then_some(Capability::Popup);
+            let mut needed = [Some(Capability::SeveralWindows), popup]
+                .into_iter()
+                .flatten();
+            needed.find(|wanted| !has(*wanted))
+        }
     }
 
     /// Takes back what waits to be built or reported of `surface`, which is

@@ -28,7 +28,6 @@ use crate::reactive::{Owner, RwSignal};
 use crate::semantics::{
     A11yChanges, Announcement, Checked, Role, Semantics, SemanticsNode, SortDirection, ValueRange,
 };
-#[cfg(feature = "devtools")]
 use crate::style::Length;
 use crate::style::{
     ComputedText, Display, Edges, FontSize, LayoutProps, PaintProps, PropSet, Style,
@@ -446,6 +445,30 @@ impl Node {
         }
         self.measures.push((input, size));
         size
+    }
+
+    /// Sets aside the answers of the widget, and what they left in it where a
+    /// window has `shown` that.
+    fn set_measures_aside(&mut self, shown: bool) -> MeasuresAside {
+        MeasuresAside {
+            answers: std::mem::take(&mut self.measures),
+            widget: shown
+                .then(|| self.owner.with(|| self.widget.set_measured_aside()))
+                .flatten(),
+        }
+    }
+
+    /// Goes back to what [`Node::set_measures_aside`] returned. A widget that
+    /// kept nothing itself is asked the same once more.
+    fn restore_measures(&mut self, aside: MeasuresAside) {
+        if let Some(kept) = aside.widget {
+            self.owner.with(|| self.widget.restore_measured(kept));
+        } else if !self.measures.is_empty() {
+            for (input, _) in &aside.answers {
+                self.owner.with(|| self.widget.measure(*input));
+            }
+        }
+        self.measures = aside.answers;
     }
 
     /// Measures the widget again at the width its content box was laid
@@ -947,6 +970,15 @@ fn fixed_padding(style: &taffy::Style) -> Option<taffy::Rect<f32>> {
     (fixed == padding(1.0)).then_some(fixed)
 }
 
+/// What the layout of a window left in one node, while its widget is measured
+/// for something else.
+struct MeasuresAside {
+    /// The answers the widget gave.
+    answers: Vec<(MeasureInput, Option<Size>)>,
+    /// What [`Widget::set_measured_aside`] returned.
+    widget: Option<Box<dyn Any>>,
+}
+
 /// Spends a focus request and returns whether it still stands.
 type FocusClaim = Rc<dyn Fn() -> bool>;
 
@@ -960,10 +992,6 @@ pub(crate) struct WidgetTree {
     taffy: taffy::TaffyTree<WidgetId>,
     /// The root node, when the tree has one.
     root: Option<WidgetId>,
-    /// Layout writes the viewport into the root's base. Keep the two
-    /// builder values separately so inspection can distinguish them.
-    #[cfg(feature = "devtools")]
-    root_dimensions: (Length, Length),
     part_styles: HashMap<WidgetId, crate::widget::PartStyles>,
     style_nodes: Option<Box<dyn crate::stylesheet::cascade::StyleMetadata>>,
     #[cfg(feature = "devtools")]
@@ -993,6 +1021,12 @@ pub(crate) struct WidgetTree {
     externals: ExternalTable,
     /// Whether any node needs a new layout pass.
     layout_dirty: bool,
+    /// The room that the size of the content was last asked for, and the
+    /// answer while nothing changed it.
+    wanted: Option<(Size, Option<Size>)>,
+    /// The width and height that the root resolves to by itself, which those
+    /// of the viewport replace in its resolved style.
+    root_size: (Length, Length),
     /// The painted bounds the next frame must repaint: the nodes removed
     /// since the last frame, and the subtrees a child reorder restacked.
     pending_damage: Vec<PaintedBounds>,
@@ -1272,8 +1306,6 @@ impl WidgetTree {
             nodes: SlotMap::with_key(),
             taffy: taffy::TaffyTree::new(),
             root: None,
-            #[cfg(feature = "devtools")]
-            root_dimensions: (Length::Auto, Length::Auto),
             part_styles: HashMap::new(),
             style_nodes: None,
             #[cfg(feature = "devtools")]
@@ -1291,6 +1323,8 @@ impl WidgetTree {
             paint_queue: Vec::new(),
             externals: ExternalTable::default(),
             layout_dirty: false,
+            wanted: None,
+            root_size: (Length::Auto, Length::Auto),
             pending_damage: Vec::new(),
             laid_out: Vec::new(),
             layout_previous: HashMap::new(),
@@ -1481,11 +1515,8 @@ impl WidgetTree {
             }
             None => {
                 self.root = Some(id);
-                #[cfg(feature = "devtools")]
-                {
-                    let layout = &self.nodes[id].base.layout;
-                    self.root_dimensions = (layout.width, layout.height);
-                }
+                let layout = &self.nodes[id].resolved.layout;
+                self.root_size = (layout.width, layout.height);
             }
         }
 
@@ -2425,6 +2456,9 @@ impl WidgetTree {
     }
 
     fn mark_render(&mut self, id: WidgetId, dirty: Dirty) {
+        if dirty == Dirty::Layout {
+            self.forget_wanted_size();
+        }
         let Some(node) = self.nodes.get_mut(id) else {
             return;
         };
@@ -2792,6 +2826,21 @@ impl WidgetTree {
         }
     }
 
+    /// Gives the root and an overlay that covers the window the size of the
+    /// window, over whatever size their base asks for. An overlay gets that one
+    /// back once it stops covering, and a window can ask the root for it.
+    fn take_window_size(&self, id: WidgetId, style: &mut Style) {
+        if let Some(viewport) = self.viewport
+            && (self.root == Some(id)
+                || self.overlays.iter().any(|overlay| {
+                    overlay.root == id && overlay.placement == overlay::Placement::Cover
+                }))
+        {
+            style.layout.width = Length::px(viewport.width);
+            style.layout.height = Length::px(viewport.height);
+        }
+    }
+
     fn re_resolve_one(&mut self, id: WidgetId) -> (Dirty, bool) {
         let Some(node) = self.nodes.get(id) else {
             return (Dirty::Clean, false);
@@ -2842,18 +2891,16 @@ impl WidgetTree {
         let scope_paint = scope_changed && node.uses_tokens;
         let scope_layout =
             scope_changed && resolved.layout.spacing_changed(&node.theme, &next_theme);
-        // An overlay that covers the window takes the window's size, over
-        // whatever size its base asks for, which comes back once it stops
-        // covering.
-        if let Some(viewport) = self.viewport
-            && self
-                .overlays
-                .iter()
-                .any(|overlay| overlay.root == id && overlay.placement == overlay::Placement::Cover)
-        {
-            resolved.layout.width = crate::style::Length::px(viewport.width);
-            resolved.layout.height = crate::style::Length::px(viewport.height);
+        if self.root == Some(id) {
+            let size = (resolved.layout.width, resolved.layout.height);
+            if size != self.root_size {
+                self.root_size = size;
+                if let Some((_, answer)) = &mut self.wanted {
+                    *answer = None;
+                }
+            }
         }
+        self.take_window_size(id, &mut resolved);
         if resolved == node.resolved && !scope_changed && !text_changed && !links_changed {
             let parts = self.refresh_parts(id);
             self.mark(id, parts);

@@ -301,11 +301,13 @@ type BindingUpdate = Box<dyn FnOnce(&mut WidgetTree)>;
 pub(crate) enum Update {
     Binding(BindingUpdate, crate::reactive::runtime::Trigger),
     /// The update of a [late](Element::bind_late) binding, with the node and
-    /// the property it writes.
+    /// the property it writes. The flag tells whether an earlier
+    /// [`UpdateQueue::apply`] left it here for the frame.
     Late(
         (WidgetId, Key),
         BindingUpdate,
         crate::reactive::runtime::Trigger,
+        bool,
     ),
     Announcements(Box<StagedAnnouncements>),
 }
@@ -319,7 +321,7 @@ impl Update {
                     tree.apply_hover_binding(trigger, update)
                 });
             }
-            Self::Late(_, update, trigger) => Self::Binding(update, trigger).run(tree),
+            Self::Late(_, update, trigger, _) => Self::Binding(update, trigger).run(tree),
             Self::Announcements(batch) => tree.announce(batch.widget, batch.messages),
         }
     }
@@ -429,6 +431,16 @@ impl UpdateQueue {
         !self.0.borrow().is_empty()
     }
 
+    /// Returns the nodes whose late bindings wait for the next frame.
+    pub(crate) fn late_nodes(&self) -> Vec<WidgetId> {
+        let updates = self.0.borrow();
+        let late = updates.iter().filter_map(|update| match update {
+            Update::Late((id, _), ..) => Some(*id),
+            _ => None,
+        });
+        late.collect()
+    }
+
     /// Queues an update to run in the next apply step.
     pub(crate) fn push(&self, update: BindingUpdate) {
         let trigger = crate::reactive::runtime::current_trigger();
@@ -441,7 +453,7 @@ impl UpdateQueue {
         let trigger = crate::reactive::runtime::current_trigger();
         self.0
             .borrow_mut()
-            .push_back(Update::Late(target, update, trigger));
+            .push_back(Update::Late(target, update, trigger, false));
     }
 
     /// Queues work for a mounted host. A pending mount borrows the queue
@@ -500,7 +512,10 @@ impl UpdateQueue {
         loop {
             let next = self.0.borrow_mut().pop_front();
             match next {
-                Some(Update::Late(target, update, trigger)) if ahead => {
+                Some(Update::Late(target, update, trigger, waits)) if ahead => {
+                    if !waits {
+                        tree.forget_wanted_size();
+                    }
                     late.retain(|(other, ..)| *other != target);
                     late.push((target, update, trigger));
                 }
@@ -515,7 +530,7 @@ impl UpdateQueue {
         self.0.borrow_mut().extend(
             late.into_iter()
                 .filter(|((id, _), ..)| tree.contains(*id))
-                .map(|(target, update, trigger)| Update::Late(target, update, trigger)),
+                .map(|(target, update, trigger)| Update::Late(target, update, trigger, true)),
         );
         applied
     }
@@ -924,11 +939,7 @@ impl Binding {
                     let value = get();
                     let queue = queue.clone();
                     queue.push(Box::new(move |tree| {
-                        #[cfg(feature = "devtools")]
-                        let before = tree.style_revision;
                         tree.apply_layout(id, move |layout| write(layout, value));
-                        #[cfg(feature = "devtools")]
-                        tree.record_root_binding(id, prop.field(), before);
                     }));
                 })
             }),

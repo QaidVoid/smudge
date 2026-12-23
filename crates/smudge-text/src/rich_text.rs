@@ -11,6 +11,7 @@
 //! Create one with [`rich_text`]. The paragraph inherits its text properties
 //! from its parent. Each span can override the paragraph's defaults.
 
+use std::any::Any;
 use std::cell::{Cell, Ref, RefCell};
 use std::fmt;
 use std::ops::Range;
@@ -358,6 +359,16 @@ pub struct RichText {
     /// up the link under the pointer, whose positions are relative to the
     /// node.
     inset: Rc<Cell<Point>>,
+}
+
+/// The lines of a paragraph that a window shows, while the paragraph is
+/// measured for something else.
+struct RichAside {
+    layout: Option<RichLayout>,
+    broken_width: Option<Option<f32>>,
+    aligned_width: Option<f32>,
+    link_geometry: Option<Vec<Vec<Rect>>>,
+    painted: Option<Painted>,
 }
 
 /// The paint operations of one layout, with the origin and the resolved
@@ -1053,6 +1064,28 @@ impl Widget for RichText {
             self.shape_and_break(max_width);
         }
         self.layout.borrow().as_ref().map(RichLayout::size)
+    }
+
+    fn set_measured_aside(&mut self) -> Option<Box<dyn Any>> {
+        let mut layout = self.layout.borrow_mut();
+        let copy = layout.clone();
+        Some(Box::new(RichAside {
+            layout: std::mem::replace(&mut *layout, copy),
+            broken_width: self.broken_width,
+            aligned_width: self.aligned_width.get(),
+            link_geometry: self.link_geometry.take(),
+            painted: self.painted.take(),
+        }))
+    }
+
+    fn restore_measured(&mut self, kept: Box<dyn Any>) {
+        if let Ok(kept) = kept.downcast::<RichAside>() {
+            self.layout.replace(kept.layout);
+            self.broken_width = kept.broken_width;
+            self.aligned_width.set(kept.aligned_width);
+            self.link_geometry.replace(kept.link_geometry);
+            self.painted.replace(kept.painted);
+        }
     }
 
     /// Appends the glyph runs of every span, each in its span's color, and

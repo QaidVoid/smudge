@@ -22,7 +22,7 @@ impl App {
     /// frames and events at once. The windowing layer opens a window for it
     /// when it next takes [`App::take_window_changes`].
     ///
-    /// Where the window system shows only one window, `build` never runs and
+    /// Where the window system cannot show the surface, `build` never runs and
     /// the handle fails like that of [`window::open`](crate::window::open).
     ///
     /// # Panics
@@ -34,9 +34,9 @@ impl App {
         build: impl FnOnce() -> E,
     ) -> WindowHandle {
         let handle = WindowHandle::new(&self.shared);
-        let several = self.shared.borrow().shows_several();
-        if !several {
-            let missing = SurfaceError::Unsupported(Capability::SeveralWindows);
+        let missing = self.shared.borrow().lacks(&attributes.role);
+        if let Some(missing) = missing {
+            let missing = SurfaceError::Unsupported(missing);
             self.set_surface_state(handle.id(), SurfaceState::Failed(missing));
             return handle;
         }
@@ -52,9 +52,15 @@ impl App {
         id: SurfaceId,
         parent: SurfaceId,
         owner: Owner,
-        attributes: WindowAttributes,
+        mut attributes: WindowAttributes,
         build: impl FnOnce() -> E,
     ) {
+        if let SurfaceRole::Popup(place) = &mut attributes.role {
+            let window = self.surface.window.borrow();
+            place.direction = place
+                .direction
+                .or(Some(window.direction.read(|direction| *direction)));
+        }
         let (from, to) = (self.root.data(), owner.data());
         to.timer_book.replace(from.timer_book.borrow().clone());
         to.channel_book.replace(from.channel_book.borrow().clone());
@@ -64,6 +70,7 @@ impl App {
             .replace(from.hot_patch_book.borrow().clone());
         let config = AppConfig {
             viewport: attributes.size,
+            scale: self.scale_of(parent),
             clear_color: attributes.clear_color,
             ..self.surface.config
         };
@@ -95,6 +102,14 @@ impl App {
             parent,
             attributes: Box::new(attributes),
         });
+    }
+
+    /// Returns the scale of the surface `id`, or that of the first one when it
+    /// is gone.
+    fn scale_of(&self, id: SurfaceId) -> f32 {
+        let other = self.place(id).filter(|_| id != self.surface.id);
+        let surface = other.map_or(&self.surface, |at| &self.others[at].surface);
+        surface.config.scale
     }
 
     /// Ends every hold the user has on the surface, whose end it may never

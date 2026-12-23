@@ -26,6 +26,8 @@ pub(crate) struct Host {
     pub(crate) states: RefCell<HashMap<SurfaceId, WindowState>>,
     /// The open surfaces that the host opened, which only it closes.
     pub(crate) own: RefCell<HashSet<SurfaceId>>,
+    /// The surfaces whose wanted size the host knows.
+    pub(crate) measured: RefCell<Vec<SurfaceId>>,
 }
 
 impl Host {
@@ -38,6 +40,7 @@ impl Host {
             ending: Cell::default(),
             states: RefCell::default(),
             own: RefCell::default(),
+            measured: RefCell::default(),
         }
     }
 
@@ -77,19 +80,33 @@ impl Host {
         requests.len() < before
     }
 
+    /// Notes that the host knows the size that `surface` wants, and withdraws
+    /// the news that it has another one.
+    pub(crate) fn measured(&self, surface: SurfaceId) {
+        let mut measured = self.measured.borrow_mut();
+        if !measured.contains(&surface) {
+            measured.push(surface);
+        }
+        let mut requests = self.requests.borrow_mut();
+        requests
+            .retain(|request| !matches!(*request, HostRequest::WantedSize(of) if of == surface));
+    }
+
     /// Tells the host that `surface` is gone, unless it never heard of it or
     /// ended it.
     pub(crate) fn end(&self, surface: SurfaceId) {
         let unheard = self.answered(surface);
         self.states.borrow_mut().remove(&surface);
         self.own.borrow_mut().remove(&surface);
+        self.measured.borrow_mut().retain(|of| *of != surface);
         self.requests.borrow_mut().retain(|request| match *request {
             HostRequest::Window(of, ref command) => {
                 of != surface || *command == WindowCommand::Quit
             }
-            HostRequest::Title(of, _) | HostRequest::Icon(of, _) | HostRequest::Cursor(of, _) => {
-                of != surface
-            }
+            HostRequest::Title(of, _)
+            | HostRequest::Icon(of, _)
+            | HostRequest::Cursor(of, _)
+            | HostRequest::WantedSize(of) => of != surface,
             _ => true,
         });
         if self.focused.get() == Some(surface) {

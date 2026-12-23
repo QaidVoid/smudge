@@ -1815,6 +1815,63 @@ impl App {
         (width.max(0.0) as u32, height.max(0.0) as u32)
     }
 
+    /// Returns the size in logical pixels that the content of the surface would
+    /// like to have, at most `room`, for a window that fits its content, such
+    /// as a menu.
+    ///
+    /// The content takes the width it has without wrapping, and wraps where
+    /// that is more than the room. The width and height of the root element
+    /// count, which a frame replaces by those of the window.
+    ///
+    /// This runs the effects that wait and then the layout. It lays out twice
+    /// when the content wraps, and three times when the padding or the margin
+    /// of the root element is a share of the width of the window. It paints
+    /// nothing, and it works before the first frame. Until something changes
+    /// the layout, the same question gets the same answer without a layout.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use smudge_core::app::{App, AppConfig, RepaintMode};
+    /// use smudge_core::geometry::{Color, Size};
+    /// use smudge_core::widget::panel;
+    ///
+    /// let config = AppConfig {
+    ///     viewport: Size::new(400.0, 300.0),
+    ///     scale: 1.0,
+    ///     clear_color: Color::WHITE.into(),
+    ///     repaint: RepaintMode::Damage,
+    /// };
+    /// let mut app = App::new(config, || panel().size(Size::new(120.0, 60.0)));
+    /// let room = Size::new(100.0, 100.0);
+    /// assert_eq!(app.wanted_size(room), Size::new(100.0, 60.0));
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics in debug builds when one effect keeps waking itself, as
+    /// [`flush`](crate::reactive::flush) does.
+    pub fn wanted_size(&mut self, room: Size) -> Size {
+        self.apply_updates();
+        let late = self.surface.queue.late_nodes();
+        self.surface.tree.wanted_size(room, &late)
+    }
+
+    /// Returns whether [`App::wanted_size`] may have another answer than the
+    /// last time. It says so once, and then not until the next question.
+    ///
+    /// This runs the effects that wait, but no layout. A windowing layer asks
+    /// it after it handed events over and after a frame.
+    ///
+    /// # Panics
+    ///
+    /// Panics in debug builds when one effect keeps waking itself, as
+    /// [`flush`](crate::reactive::flush) does.
+    pub fn take_wanted_change(&mut self) -> bool {
+        self.apply_updates();
+        self.surface.tree.take_wanted_change()
+    }
+
     /// Runs one frame and returns what the renderer has to draw.
     ///
     /// The frame runs these steps in order:

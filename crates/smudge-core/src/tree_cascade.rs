@@ -9,7 +9,7 @@ use super::interaction::Interaction;
 use super::{Dirty, WidgetId, WidgetTree};
 use crate::widget::Widget;
 
-use crate::style::{FontSize, Part, Style};
+use crate::style::{FontSize, Part};
 use crate::variants::Variants;
 
 pub(super) enum StyleChange {
@@ -49,7 +49,7 @@ fn resolve(tree: &WidgetTree, id: WidgetId, variants: &Variants) -> Option<Casca
             theme: &parent.theme,
         })
     });
-    let mut resolved = tree.cascade.as_deref()?.resolve(
+    Some(tree.cascade.as_deref()?.resolve(
         id,
         Inline {
             sample: &|style, target, ink| tree.sample_text(id, style, target, ink),
@@ -63,15 +63,7 @@ fn resolve(tree: &WidgetTree, id: WidgetId, variants: &Variants) -> Option<Casca
         },
         parent,
         &tree.theme,
-    );
-    if tree.root == Some(id)
-        && let Some(viewport) = tree.viewport
-        && let Some(style) = resolved.style.as_mut()
-    {
-        style.layout.width = crate::style::Length::px(viewport.width);
-        style.layout.height = crate::style::Length::px(viewport.height);
-    }
-    Some(resolved)
+    ))
 }
 
 fn apply_change(tree: &mut WidgetTree, change: StyleChange) -> bool {
@@ -520,7 +512,7 @@ impl WidgetTree {
                 ..font
             };
             alternate.layout.compute_lengths(&text);
-            self.constrain_sheet_viewport(id, &mut alternate);
+            self.take_window_size(id, &mut alternate);
             if !node.text.same_metrics(&text)
                 || ((alternate.layout != node.resolved.layout
                     || alternate.layout.spacing_changed(&node.theme, &result.theme))
@@ -566,19 +558,6 @@ impl WidgetTree {
             pending.extend(self.style_children_of(id));
         }
         false
-    }
-
-    fn constrain_sheet_viewport(&self, id: WidgetId, style: &mut Style) {
-        if let Some(viewport) = self.viewport
-            && (self.root == Some(id)
-                || self.overlays.iter().any(|overlay| {
-                    overlay.root == id
-                        && overlay.placement == crate::tree::overlay::Placement::Cover
-                }))
-        {
-            style.layout.width = crate::style::Length::px(viewport.width);
-            style.layout.height = crate::style::Length::px(viewport.height);
-        }
     }
 
     pub(super) fn rematch_all(&mut self) {

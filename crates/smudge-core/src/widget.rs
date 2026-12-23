@@ -111,6 +111,25 @@ pub trait Widget: Any + type_name::TypeName {
         None
     }
 
+    /// Takes out what [`Widget::measure`] left in this widget for paint and for
+    /// its handlers, such as the lines of a text, and returns it.
+    ///
+    /// A window that asks for the size of its content measures the widgets for
+    /// a size it does not show. Whatever the widget keeps of that is gone once
+    /// [`Widget::restore_measured`] gets the returned value back, even when a
+    /// change made the lines out of date before. The widget may leave a copy in
+    /// place to spare itself work.
+    ///
+    /// The default returns `None`, which suits a widget whose `measure` keeps
+    /// nothing. One that does keep something gets its last inputs measured
+    /// again instead.
+    fn set_measured_aside(&mut self) -> Option<Box<dyn Any>> {
+        None
+    }
+
+    /// Puts back what [`Widget::set_measured_aside`] returned.
+    fn restore_measured(&mut self, _kept: Box<dyn Any>) {}
+
     /// Returns the height the containing virtual list currently uses for this
     /// row, including its estimate before the first measurement arrives.
     /// Measured reveals use it to keep the row mounted until its index updates.

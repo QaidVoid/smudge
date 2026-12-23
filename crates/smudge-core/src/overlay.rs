@@ -123,31 +123,9 @@ impl Placement {
         direction: WritingDirection,
     ) -> Point {
         let (width, height) = (size.width, size.height);
-        let fits_below = |y: f32| y + height <= viewport.height;
-        let below = || {
-            let above = anchor.y0 - height;
-            if !fits_below(anchor.y1) && above >= 0.0 {
-                above
-            } else {
-                anchor.y1
-            }
-        };
-        let above = || {
-            let above = anchor.y0 - height;
-            if above < 0.0 && fits_below(anchor.y1) {
-                anchor.y1
-            } else {
-                above
-            }
-        };
-        let start = || match direction {
-            WritingDirection::LeftToRight => anchor.x0,
-            WritingDirection::RightToLeft => anchor.x1 - width,
-        };
-        let end = || match direction {
-            WritingDirection::LeftToRight => anchor.x1 - width,
-            WritingDirection::RightToLeft => anchor.x0,
-        };
+        let across = (anchor.x0, anchor.x1);
+        let below = |after| beside((anchor.y0, anchor.y1), height, viewport.height, after);
+        let is_mirrored = direction == WritingDirection::RightToLeft;
         let (x, y) = match self {
             Placement::BelowRect(rect) => {
                 let rect = Rect::new(
@@ -158,27 +136,12 @@ impl Placement {
                 );
                 return Placement::Below.place(rect, size, viewport, direction);
             }
-            Placement::Below => (start(), below()),
-            Placement::Above => (start(), above()),
-            Placement::BelowEnd => (end(), below()),
-            Placement::AboveEnd => (end(), above()),
+            Placement::Below => (aligned(across, width, is_mirrored), below(true)),
+            Placement::Above => (aligned(across, width, is_mirrored), below(false)),
+            Placement::BelowEnd => (aligned(across, width, !is_mirrored), below(true)),
+            Placement::AboveEnd => (aligned(across, width, !is_mirrored), below(false)),
             Placement::After => {
-                let right = anchor.x1;
-                let left = anchor.x0 - width;
-                let x = match direction {
-                    WritingDirection::LeftToRight
-                        if right + width > viewport.width && left >= 0.0 =>
-                    {
-                        left
-                    }
-                    WritingDirection::LeftToRight => right,
-                    WritingDirection::RightToLeft
-                        if left < 0.0 && right + width <= viewport.width =>
-                    {
-                        right
-                    }
-                    WritingDirection::RightToLeft => left,
-                };
+                let x = beside(across, width, viewport.width, !is_mirrored);
                 (x, anchor.y0)
             }
             Placement::Window(at) => {
@@ -194,16 +157,8 @@ impl Placement {
             Placement::TopLeft => (0.0, 0.0),
             Placement::At(at) => {
                 let (px, py) = (anchor.x0 + at.x, anchor.y0 + at.y);
-                let x = if px + width > viewport.width && px - width >= 0.0 {
-                    px - width
-                } else {
-                    px
-                };
-                let y = if !fits_below(py) && py - height >= 0.0 {
-                    py - height
-                } else {
-                    py
-                };
+                let x = beside((px, px), width, viewport.width, true);
+                let y = beside((py, py), height, viewport.height, true);
                 (x, y)
             }
         };
@@ -212,6 +167,27 @@ impl Placement {
             y: y.min(viewport.height - height).max(0.0),
         }
     }
+}
+
+/// Returns where something of `length` starts next to an anchor that spans
+/// `start` to `end`, after it or before it. It goes to the other side when only
+/// that one has the room.
+pub(crate) fn beside((start, end): (f32, f32), length: f32, room: f32, after: bool) -> f32 {
+    let before = start - length;
+    let fits_after = end + length <= room;
+    let fits_before = before >= 0.0;
+    let goes_after = if after {
+        fits_after || !fits_before
+    } else {
+        !fits_before && fits_after
+    };
+    if goes_after { end } else { before }
+}
+
+/// Returns where something of `length` starts whose start, or with `at_end`
+/// whose end, is that of an anchor from `start` to `end`.
+pub(crate) fn aligned((start, end): (f32, f32), length: f32, at_end: bool) -> f32 {
+    if at_end { end - length } else { start }
 }
 
 /// How an overlay opens: where it goes, what keeps it open, and whether the

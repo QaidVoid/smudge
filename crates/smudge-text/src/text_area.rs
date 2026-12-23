@@ -14,6 +14,7 @@
 //! shorter than one line or [`TextAreaExt::min_lines`] lines. Give it a
 //! height to make it clip and scroll instead.
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
@@ -536,6 +537,16 @@ impl Widget for Body {
             width: offered.unwrap_or(0.0).max(0.0),
             height,
         })
+    }
+
+    fn set_measured_aside(&mut self) -> Option<Box<dyn Any>> {
+        Some(Box::new(self.measured.get()))
+    }
+
+    fn restore_measured(&mut self, kept: Box<dyn Any>) {
+        if let Ok(height) = kept.downcast::<f32>() {
+            self.measured.set(*height);
+        }
     }
 
     fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}

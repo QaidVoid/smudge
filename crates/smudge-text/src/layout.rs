@@ -29,6 +29,7 @@ use smudge_core::style::WritingDirection;
 /// afterwards. A new layout replaces an old one rather than being edited. It
 /// carries no color: layout runs without a theme, and the caller paints the
 /// glyph runs in whatever color it resolves when it paints.
+#[derive(Clone)]
 pub struct TextLayout {
     /// The shaped and line-broken text.
     pub(crate) layout: parley::Layout<()>,
@@ -1066,6 +1067,7 @@ pub(crate) struct SpanFont {
 /// so parley splits the runs where a span ends, even between two spans that
 /// differ only in color, and paint colors each run by its span. Like
 /// [`TextLayout`], it carries no color itself.
+#[derive(Clone)]
 pub(crate) struct RichLayout {
     /// The shaped and line-broken text.
     pub(crate) layout: parley::Layout<u32>,
@@ -1080,6 +1082,7 @@ pub(crate) struct RichLayout {
 }
 
 /// The source and shaped byte ranges occupied by one inline image.
+#[derive(Clone)]
 struct InlineOffsets {
     source: Range<usize>,
     shaped: Range<usize>,

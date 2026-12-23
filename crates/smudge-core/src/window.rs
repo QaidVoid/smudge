@@ -91,11 +91,13 @@ use crate::theme::{ColorScheme, ColorToken, ColorValue};
 use crate::tree::WidgetTree;
 
 mod attributes;
+mod popup;
 mod shared;
 
 pub use attributes::{
     Capability, SurfaceError, SurfaceRole, SurfaceState, ToplevelKind, WindowAttributes,
 };
+pub use popup::{PopupAlign, PopupPlace, PopupSide};
 pub(crate) use shared::SharedBook;
 pub use shared::{WindowChange, WindowHandle, open};
 

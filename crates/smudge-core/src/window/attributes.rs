@@ -201,11 +201,14 @@ impl std::fmt::Debug for WindowAttributes {
 }
 
 /// What a surface is for, which decides what the window system makes of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum SurfaceRole {
     /// A window of its own.
     Toplevel(ToplevelKind),
+    /// A popup beside the surface whose code opens it, such as a menu that
+    /// extends past its window. It needs [`Capability::Popup`].
+    Popup(PopupPlace),
 }
 
 impl Default for SurfaceRole {
@@ -246,6 +249,8 @@ pub enum Capability {
     Minimize,
     /// Showing the window system's own menu for a window.
     WindowMenu,
+    /// Showing a popup that extends past its window.
+    Popup,
 }
 
 impl std::fmt::Display for Capability {
@@ -256,6 +261,7 @@ impl std::fmt::Display for Capability {
             Capability::Maximize => "maximizing a window",
             Capability::Minimize => "minimizing a window",
             Capability::WindowMenu => "showing the menu of a window",
+            Capability::Popup => "showing a popup outside of its window",
         })
     }
 }

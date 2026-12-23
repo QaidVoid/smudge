@@ -101,6 +101,8 @@ impl Widget for Sparkline {
 }
 ```
 
+A widget whose `measure` keeps something for `paint` or for its handlers, such as the lines of a text, also implements `set_measured_aside` and `restore_measured`. A window that asks for the size of its content measures the widgets for a size it does not show, and with these two methods what it does show stays as it is.
+
 The constructor binds the samples to the widget and asks for a repaint when they change, not a layout: the samples change nothing about the size `measure` returns. A binding whose write does change the measure returns `Dirty::Layout` instead, and the node is laid out and painted again:
 
 ```rust

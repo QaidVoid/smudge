@@ -10,6 +10,7 @@
 //! unless a stylesheet or a builder such as [`Element::font_size`] sets
 //! them. Import [`LabelExt`] to set a line cap.
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -94,6 +95,15 @@ impl LabelLayout {
         self.storage.as_mut().filter(|_| self.valid)
     }
 
+    /// Takes the layout out and leaves a copy of a current one to break again.
+    fn set_aside(&mut self) -> LabelLayout {
+        let copy = LabelLayout {
+            storage: self.as_ref().cloned(),
+            valid: self.valid,
+        };
+        std::mem::replace(self, copy)
+    }
+
     /// Hides obsolete geometry and releases the old buffers when the text
     /// shrinks, so shorter text does not hold on to a larger layout.
     fn invalidate(&mut self, text_len: usize) {
@@ -106,6 +116,15 @@ impl LabelLayout {
             self.storage = None;
         }
     }
+}
+
+/// The lines of a label that a window shows, while the label is measured for
+/// something else.
+struct LabelAside {
+    layout: LabelLayout,
+    broken_width: Option<Option<f32>>,
+    aligned_width: Option<f32>,
+    runs: Option<CachedRuns>,
 }
 
 /// Where a label keeps its layout: in itself, or, once a selection scope
@@ -330,6 +349,25 @@ impl Widget for Label {
                 .expect("the layout was just built or is cached")
                 .size()
         }))
+    }
+
+    fn set_measured_aside(&mut self) -> Option<Box<dyn Any>> {
+        Some(Box::new(LabelAside {
+            layout: self.layout.with_mut(LabelLayout::set_aside),
+            broken_width: self.broken_width,
+            aligned_width: self.aligned_width.get(),
+            runs: self.runs.take(),
+        }))
+    }
+
+    fn restore_measured(&mut self, kept: Box<dyn Any>) {
+        if let Ok(kept) = kept.downcast::<LabelAside>() {
+            let kept = *kept;
+            self.layout.with_mut(|layout| *layout = kept.layout);
+            self.broken_width = kept.broken_width;
+            self.aligned_width.set(kept.aligned_width);
+            self.runs.replace(kept.runs);
+        }
     }
 
     /// Appends one [`PaintOp::Glyphs`] per run of the current layout.

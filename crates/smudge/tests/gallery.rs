@@ -868,3 +868,47 @@ fn a_start_aligned_menu_in_the_right_to_left_dark_theme() {
     harness.assert_matches_full_repaint();
     assert_binary_snapshot!(".png", harness.png());
 }
+
+#[test]
+fn asking_for_the_wanted_size_leaves_every_section_as_it_is() {
+    type Section = fn(&Gallery) -> Element<Panel>;
+    let sections: [(f32, Section); 9] = [
+        (580.0, view::text_section),
+        (180.0, view::buttons_section),
+        (440.0, view::toggles_section),
+        (600.0, view::values_section),
+        (190.0, view::choosers_section),
+        (465.0, view::overlays_section),
+        (815.0, view::lists_section),
+        (595.0, view::layout_section),
+        (185.0, view::images_section),
+    ];
+    for (height, section) in sections {
+        let [untouched, asked] = [false, true].map(|asks| {
+            let ask = |harness: &mut Harness| {
+                for width in [2000.0, 90.0].into_iter().filter(|_| asks) {
+                    harness.app().wanted_size(Size::new(width, 4000.0));
+                }
+            };
+            let theme = ColorScheme::Light;
+            let mut harness = mount(&Gallery::new(), theme, SECTION_WIDTH, height, section);
+            ask(&mut harness);
+            harness.app().set_color_scheme(Some(ColorScheme::Dark));
+            harness.frame();
+            ask(&mut harness);
+            harness
+                .app()
+                .set_viewport(Size::new(SECTION_WIDTH - 90.0, height), 1.0);
+            ask(&mut harness);
+            harness.frame();
+            ask(&mut harness);
+            harness.move_to(Point { x: 40.0, y: 60.0 });
+            harness.press_key(Key::Tab);
+            harness.frame();
+            harness
+        });
+        asked.assert_matches(&untouched);
+        asked.assert_matches_full_repaint();
+        assert_eq!(asked.layout_dump(), untouched.layout_dump());
+    }
+}

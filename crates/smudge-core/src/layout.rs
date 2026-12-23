@@ -14,6 +14,7 @@ use taffy::{
 use crate::geometry::{Corners, Point, Rect, Size};
 use crate::reactive::{Read, RwSignal};
 use crate::style::{Length, Overflow, Position, WritingDirection, bounded_or};
+use crate::theme::LengthValue;
 use crate::widget::{AvailableSpace, MeasureInput};
 
 use super::overlay::Placement;
@@ -22,6 +23,21 @@ use super::{
     ClipCauses, ClipRetest, Dirty, HoverResponseChanges, HoverRetarget, Interaction,
     MeasuredBounds, Node, PaintedBounds, WidgetId, WidgetTree, retain_inset_clip_outer,
 };
+
+/// The space of something laid out against no box of its own, such as an
+/// overlay, whose size comes from its content alone.
+const CONTENT_SIZED: TaffySize<TaffySpace> = TaffySize {
+    width: TaffySpace::MaxContent,
+    height: TaffySpace::MaxContent,
+};
+
+/// The space of something laid out in a box of `size`.
+fn definite(size: Size) -> TaffySize<TaffySpace> {
+    TaffySize {
+        width: TaffySpace::Definite(size.width),
+        height: TaffySpace::Definite(size.height),
+    }
+}
 
 /// Converts the engine's space variant to the type a widget's measure sees.
 fn from_engine(space: TaffySpace) -> AvailableSpace {
@@ -50,6 +66,7 @@ impl WidgetTree {
         }
         self.scale = scale;
         self.layout_dirty = true;
+        self.forget_wanted_size();
         for (_, node) in self.nodes.iter_mut() {
             node.measures.clear();
             self.taffy
@@ -718,20 +735,14 @@ impl WidgetTree {
         };
 
         let size = (Length::px(viewport.width), Length::px(viewport.height));
-        let node = &mut self.nodes[root];
-        let base = &mut node.base.layout;
-        let resolved = &node.resolved.layout;
-        if (base.width, base.height) != size
-            || (viewport_changed && (resolved.width, resolved.height) != size)
-        {
-            (base.width, base.height) = size;
+        let resolved = &self.nodes[root].resolved.layout;
+        if (resolved.width, resolved.height) != size {
+            let wanted = self.wanted;
             self.re_resolve(root);
+            self.wanted = wanted;
         }
 
-        let available = TaffySize {
-            width: TaffySpace::Definite(viewport.width),
-            height: TaffySpace::Definite(viewport.height),
-        };
+        let available = definite(viewport);
         // An overlay that covers the window resolves to the window's size,
         // which a resize changes.
         for at in 0..self.overlays.len() {
@@ -740,25 +751,18 @@ impl WidgetTree {
                 self.re_resolve(cover);
             }
         }
-        let shares = self.covered_shares();
-        if !shares.is_empty() {
-            self.taffy.disable_rounding();
-            for (node, style) in &shares {
-                self.set_engine_style(*node, style.clone());
+        self.run_beside_covered(|tree| {
+            tree.run_engine(root, available);
+            for at in 0..tree.overlays.len() {
+                let overlay = &tree.overlays[at];
+                let space = if overlay.placement == Placement::Cover {
+                    available
+                } else {
+                    CONTENT_SIZED
+                };
+                tree.run_engine(overlay.root, space);
             }
-            self.run_engine(root, available);
-            for (node, mut style) in shares {
-                let own = self
-                    .taffy
-                    .layout(node)
-                    .expect("every node has a live layout node")
-                    .padding;
-                style.padding = self.padding_around_covered(own);
-                self.set_engine_style(node, style);
-            }
-            self.taffy.enable_rounding();
-        }
-        self.run_engine(root, available);
+        });
 
         self.layout_runs += 1;
 
@@ -792,90 +796,238 @@ impl WidgetTree {
         Some(rects_changed)
     }
 
+    /// Gives the layout engine `style` for `node`.
     fn set_engine_style(&mut self, node: taffy::NodeId, style: taffy::Style) {
         self.taffy
             .set_style(node, style)
             .expect("every node has a live layout node");
     }
 
-    /// Lets the layout engine size and place `root` in `available`, and every
-    /// overlay.
-    fn run_engine(&mut self, root: WidgetId, available: TaffySize<TaffySpace>) {
-        // An overlay is laid out against no box of its own, so its size
-        // comes from its content alone.
-        let content_sized = TaffySize {
-            width: TaffySpace::MaxContent,
-            height: TaffySpace::MaxContent,
+    /// Lays out with `run`. Where what the system covers is added to a padding
+    /// that is a share of the box around it, it runs a first time to tell how
+    /// large that share is.
+    fn run_beside_covered(&mut self, run: impl Fn(&mut WidgetTree)) {
+        let shares = self.covered_shares();
+        if !shares.is_empty() {
+            self.taffy.disable_rounding();
+            for (node, style) in &shares {
+                self.set_engine_style(*node, style.clone());
+            }
+            run(self);
+            for (node, mut style) in shares {
+                let own = self
+                    .taffy
+                    .layout(node)
+                    .expect("every node has a live layout node")
+                    .padding;
+                style.padding = self.padding_around_covered(own);
+                self.set_engine_style(node, style);
+            }
+            self.taffy.enable_rounding();
+        }
+        run(self);
+    }
+
+    /// Returns the size with its margin that the root takes in a window of the
+    /// width `window`, or for its content alone, in whole pixels that hold all
+    /// of it.
+    fn content_size(&mut self, root: WidgetId, window: Option<f32>) -> Size {
+        let node = self.nodes[root].taffy;
+        self.set_engine_style(node, self.node_taffy_style(root));
+        let width = window.map_or(CONTENT_SIZED.width, TaffySpace::Definite);
+        let space = TaffySize {
+            width,
+            ..CONTENT_SIZED
         };
+        self.run_beside_covered(|tree| tree.run_engine(root, space));
+        let layout = self.taffy.unrounded_layout(node);
+        let margin = layout.margin;
+        Size {
+            width: (layout.size.width + margin.left + margin.right).ceil(),
+            height: (layout.size.height + margin.top + margin.bottom).ceil(),
+        }
+    }
+
+    /// Runs the layout engine for the subtree of `id` in `space`.
+    ///
+    /// The leaf algorithm resolves the node's own size, limits, padding and
+    /// border before it measures, and offers the space inside them. The sizes
+    /// it treats as fixed are the node's outer ones, so they lose the same
+    /// insets here and the widget is offered the content box on every axis. Its
+    /// result is used only for an axis the style leaves open, but the engine
+    /// calls it on the final pass regardless.
+    fn run_engine(&mut self, id: WidgetId, space: TaffySize<TaffySpace>) {
         let WidgetTree {
             nodes,
             taffy,
-            overlays,
             measure_queries,
+            scale,
             ..
         } = self;
-        let roots = std::iter::once((root, available)).chain(overlays.iter().map(|overlay| {
-            let space = if overlay.placement == Placement::Cover {
-                available
-            } else {
-                content_sized
-            };
-            (overlay.root, space)
-        }));
-        for (id, space) in roots {
-            let layout_root = nodes[id].taffy;
-            taffy
-                .compute_layout_with_measure(
-                    layout_root,
-                    space,
-                    |inputs: LayoutInput,
-                     _node: taffy::NodeId,
-                     context: Option<&mut WidgetId>,
-                     style: &taffy::Style|
-                     -> LayoutOutput {
-                        let node = context.and_then(|id| nodes.get_mut(*id));
-                        // The leaf algorithm resolves the node's own size, limits,
-                        // padding and border before it measures, and offers the
-                        // space inside them. The sizes it treats as fixed are the
-                        // node's outer ones, so they lose the same insets here and
-                        // the widget is offered the content box on every axis. Its
-                        // result is used only for an axis the style leaves open,
-                        // but the engine calls it on the final pass regardless.
-                        let parent_width = inputs.parent_size.width;
-                        let inset = (style.padding.resolve_or_zero(parent_width, |_, _| 0.0)
-                            + style.border.resolve_or_zero(parent_width, |_, _| 0.0))
-                        .sum_axes();
-                        taffy::compute_leaf_layout(
-                            inputs,
-                            style,
-                            |_, _| 0.0,
-                            |known, available| {
-                                *measure_queries += 1;
-                                let measured = node.and_then(|node| {
-                                    node.measure(MeasureInput {
-                                        known_width: known
-                                            .width
-                                            .map(|width| (width - inset.width).max(0.0)),
-                                        known_height: known
-                                            .height
-                                            .map(|height| (height - inset.height).max(0.0)),
-                                        available_width: from_engine(available.width),
-                                        available_height: from_engine(available.height),
-                                        scale: self.scale,
-                                    })
-                                });
-                                measured
-                                    .map(|size| TaffySize {
-                                        width: size.width,
-                                        height: size.height,
-                                    })
-                                    .unwrap_or(TaffySize::ZERO)
-                            },
-                        )
-                    },
-                )
-                .expect("the root is a live layout node");
+        let layout_root = nodes[id].taffy;
+        taffy
+            .compute_layout_with_measure(
+                layout_root,
+                space,
+                |inputs: LayoutInput,
+                 _node: taffy::NodeId,
+                 context: Option<&mut WidgetId>,
+                 style: &taffy::Style|
+                 -> LayoutOutput {
+                    let node = context.and_then(|id| nodes.get_mut(*id));
+                    let parent_width = inputs.parent_size.width;
+                    let inset = (style.padding.resolve_or_zero(parent_width, |_, _| 0.0)
+                        + style.border.resolve_or_zero(parent_width, |_, _| 0.0))
+                    .sum_axes();
+                    taffy::compute_leaf_layout(
+                        inputs,
+                        style,
+                        |_, _| 0.0,
+                        |known, available| {
+                            *measure_queries += 1;
+                            let measured = node.and_then(|node| {
+                                node.measure(MeasureInput {
+                                    known_width: known
+                                        .width
+                                        .map(|width| (width - inset.width).max(0.0)),
+                                    known_height: known
+                                        .height
+                                        .map(|height| (height - inset.height).max(0.0)),
+                                    available_width: from_engine(available.width),
+                                    available_height: from_engine(available.height),
+                                    scale: *scale,
+                                })
+                            });
+                            measured
+                                .map(|size| TaffySize {
+                                    width: size.width,
+                                    height: size.height,
+                                })
+                                .unwrap_or(TaffySize::ZERO)
+                        },
+                    )
+                },
+            )
+            .expect("the root is a live layout node");
+    }
+
+    /// Returns the size that the content takes in a window that offers it
+    /// `room`: that of the root with its margin, laid out like an overlay, and
+    /// wrapped where it is wider than the room. The answer stays until a node
+    /// needs layout. The layout of the window stays as it is.
+    ///
+    /// The next frame may lay the children of the `late` nodes out again,
+    /// such as the text of a field that got a line, so they are measured
+    /// afresh.
+    pub(crate) fn wanted_size(&mut self, room: Size, late: &[WidgetId]) -> Size {
+        if let Some((asked, Some(size))) = self.wanted
+            && asked == room
+        {
+            return size;
         }
+        let Some(root) = self.root else {
+            return Size::default();
+        };
+        let shown = self.viewport.is_some();
+        let before: Vec<(WidgetId, _)> = self
+            .nodes
+            .iter_mut()
+            .map(|(id, node)| (id, node.set_measures_aside(shown)))
+            .collect();
+        let engine = self.taffy.clone();
+        for node in late.iter().filter_map(|id| self.nodes.get(*id)) {
+            for id in &node.children {
+                self.taffy
+                    .mark_dirty(self.nodes[*id].taffy)
+                    .expect("every node has a live layout node");
+            }
+        }
+        let layout = self.nodes[root].resolved.layout.clone();
+        let mut size = self.fit_root(root, room.width);
+        size.width = size.width.min(room.width).max(0.0);
+        size.height = size.height.min(room.height).max(0.0);
+
+        self.nodes[root].resolved.layout = layout;
+        self.taffy = engine;
+        for (id, aside) in before {
+            self.nodes[id].restore_measures(aside);
+        }
+        self.wanted = Some((room, Some(size)));
+        size
+    }
+
+    /// Lays the root out at its own size, at most `room` wide, and returns what
+    /// [`WidgetTree::content_size`] returns for it.
+    ///
+    /// A padding or a margin that is a share of the width of the window makes
+    /// the window wider, and its share with it. Without that share the content
+    /// is as wide as the rest of the window, which tells the width of both. A
+    /// limit of the root can take some of that back.
+    fn fit_root(&mut self, root: WidgetId, room: f32) -> Size {
+        let layout = &mut self.nodes[root].resolved.layout;
+        (layout.width, layout.height) = self.root_size;
+        let (padding, margin) = (layout.padding, layout.margin);
+        let mut size = self.content_size(root, None);
+
+        let style = self.node_taffy_style(root);
+        let spacing = |window: f32| {
+            let window = Some(window);
+            (
+                style.padding.resolve_or_zero(window, |_, _| 0.0),
+                style.margin.resolve_or_zero(window, |_, _| 0.0),
+            )
+        };
+        let has_shares = spacing(0.0) != spacing(1.0);
+        if has_shares {
+            let across = |window| {
+                let (padding, margin) = spacing(window);
+                padding.left + padding.right + margin.left + margin.right
+            };
+            let share = across(1.0) - across(0.0);
+            size.width = if share < 1.0 {
+                let window = size.width / (1.0 - share);
+                let Node {
+                    resolved, theme, ..
+                } = &mut self.nodes[root];
+                let part = |value: LengthValue| match value.resolve(theme) {
+                    Length::Percent(part) => Length::px(part / 100.0 * window).into(),
+                    _ => value,
+                };
+                resolved.layout.padding = padding.map(part);
+                resolved.layout.margin = margin.map(part);
+                self.content_size(root, None).width
+            } else {
+                room
+            };
+        }
+        if has_shares || size.width > room {
+            let window = size.width.min(room);
+            let (_, around) = spacing(window);
+            let layout = &mut self.nodes[root].resolved.layout;
+            (layout.padding, layout.margin) = (padding, margin);
+            layout.width = Length::px((window - around.left - around.right).max(0.0));
+            size = self.content_size(root, Some(window));
+        }
+        size
+    }
+
+    /// Notes that the last answer of [`WidgetTree::wanted_size`] is out of
+    /// date.
+    pub(crate) fn forget_wanted_size(&mut self) {
+        if let Some((_, answer)) = &mut self.wanted {
+            *answer = None;
+        }
+    }
+
+    /// Returns whether something changed the size that
+    /// [`WidgetTree::wanted_size`] returned last. It says so once for each
+    /// answer.
+    pub(crate) fn take_wanted_change(&mut self) -> bool {
+        let changed = matches!(self.wanted, Some((_, None)));
+        if changed {
+            self.wanted = None;
+        }
+        changed
     }
 
     /// Writes the absolute rectangle and clip of `id` and its subtree, given
@@ -1274,15 +1426,7 @@ impl WidgetTree {
             let mut style = crate::variants::resolve(&node.base, variants, state);
             let text = style.compute_text(parent_text, font, &node.theme);
             style.layout.compute_lengths(&text);
-            if let Some(viewport) = self.viewport
-                && self
-                    .overlays
-                    .iter()
-                    .any(|overlay| overlay.root == id && overlay.placement == Placement::Cover)
-            {
-                style.layout.width = Length::px(viewport.width);
-                style.layout.height = Length::px(viewport.height);
-            }
+            self.take_window_size(id, &mut style);
             (style.layout, text)
         };
         let (with_layout, with_text) = compute(node.interaction);

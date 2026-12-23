@@ -8,18 +8,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use smudge_core::channel::channel;
-use smudge_core::clipboard::MemoryClipboard;
+use smudge_core::clipboard::{Clipboard, MemoryClipboard};
 use smudge_core::element::{Element, IntoElement};
-use smudge_core::geometry::{Color, PixelRect, Point, Size};
+use smudge_core::geometry::{Color, PixelRect, Point, Rect, Size};
 use smudge_core::input::{Handled, InputEvent, KeyEvent, Modifiers, Pointer, PointerButton};
+use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
-use smudge_core::style::{Edges, Length, px};
+use smudge_core::style::{Edges, Length, WritingDirection, px};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::timer;
-use smudge_core::widget::{Panel, panel};
+use smudge_core::widget::{MeasureInput, PaintCx, Panel, Widget, panel};
 use smudge_core::window::{
-    self, Capability, Cursor, ResizeEdge, SurfaceError, SurfaceId, SurfaceState, TiledEdges,
-    WindowAttributes, WindowCommand, WindowHandle, WindowState,
+    self, Capability, Cursor, OpenUrlError, PopupPlace, PopupSide, ResizeEdge, SurfaceError,
+    SurfaceId, SurfaceRole, SurfaceState, TiledEdges, WindowAttributes, WindowCommand,
+    WindowHandle, WindowState,
 };
 
 use super::{
@@ -896,11 +898,61 @@ fn a_frame_that_closes_its_own_surface_draws_nothing_to_show() {
 fn the_clipboard_of_the_host_replaces_the_app_s_own() {
     let mut app = embed(panel);
     let mut clipboard = MemoryClipboard::default();
-    smudge_core::clipboard::Clipboard::set(&mut clipboard, "from outside".to_owned());
+    Clipboard::set(&mut clipboard, "from outside".to_owned());
     app.set_clipboard(Box::new(clipboard));
     let read =
         app.with_app(|_| smudge_core::clipboard::with(|clipboard| clipboard.get()).flatten());
     assert_eq!(read.as_deref(), Some("from outside"));
+}
+
+#[test]
+fn an_app_without_a_clipboard_of_the_host_copies_and_pastes_in_memory() {
+    let mut app = embed(panel);
+    let mut with_clipboard = |act: &dyn Fn(&mut dyn Clipboard) -> Option<String>| {
+        app.with_app(|_| smudge_core::clipboard::with(|clipboard| act(clipboard)).flatten())
+    };
+    assert_eq!(with_clipboard(&|clipboard| clipboard.get()), None);
+    with_clipboard(&|clipboard| {
+        clipboard.set("copied".to_owned());
+        None
+    });
+    let pasted = with_clipboard(&|clipboard| clipboard.get());
+    assert_eq!(pasted.as_deref(), Some("copied"));
+}
+
+#[test]
+fn a_link_of_an_embedded_app_is_unavailable_and_the_screen_may_go_off() {
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let heard = Rc::clone(&answers);
+    let asks = RwSignal::new(false);
+    let asked = asks.clone();
+    let mut app = embed(move || {
+        let awake = Cell::new(None);
+        RenderEffect::new(move || {
+            awake.set(asked.get().then(window::inhibit_idle));
+            if asked.get() {
+                let heard = Rc::clone(&heard);
+                window::open_url("https://example.com", move |answer| {
+                    heard.borrow_mut().push(answer);
+                });
+            }
+        });
+        panel()
+    });
+    let root = shown(&mut app, 1.0);
+    show(&mut app, root);
+
+    asks.set(true);
+    show(&mut app, root);
+    app.advance();
+    assert_eq!(*answers.borrow(), [Err(OpenUrlError::Unavailable)]);
+    assert!(app.take_requests().is_empty(), "the host is asked nothing");
+
+    asks.set(false);
+    show(&mut app, root);
+    app.advance();
+    assert!(app.take_requests().is_empty());
+    assert_eq!(answers.borrow().len(), 1);
 }
 
 /// A panel that fills its surface, starts a timer of half a second with a
@@ -1506,4 +1558,218 @@ fn what_the_host_tells_before_the_first_size_holds_after_it() {
             .iter()
             .any(|request| matches!(request, HostRequest::Title(_, title) if title == "Notes"))
     );
+}
+
+/// Opens a surface whose content is as high as the returned signal says, on
+/// the color that the other one holds.
+fn growing(app: &mut Embedded) -> (SurfaceId, RwSignal<f32>, RwSignal<Color>) {
+    let build = || {
+        let height = RwSignal::new(20.0);
+        let color = RwSignal::new(Color::WHITE);
+        let (tall, shade) = (height.clone(), color.clone());
+        let view = panel()
+            .background(move || shade.get().into())
+            .child(panel().width(px(60.0)).height(move || px(tall.get())));
+        ((height, color), view)
+    };
+    let opened = app.open_surface(attributes(), build);
+    let (window, (height, color)) = opened.expect("the host shows several surfaces");
+    app.take_requests();
+    (window.id(), height, color)
+}
+
+const ROOM: Size = Size::new(500.0, 400.0);
+
+#[test]
+fn a_surface_is_measured_before_it_has_a_size_and_says_when_that_changes() {
+    let mut app = embed(panel);
+    let (menu, height, color) = growing(&mut app);
+    let wanted = app.wanted_size(menu, ROOM);
+    assert_eq!(wanted, Some(Size::new(60.0, 20.0)));
+    app.configure(menu, Size::new(60.0, 20.0), 1.0);
+    show(&mut app, menu);
+    color.set(Color::BLACK);
+    app.advance();
+    show(&mut app, menu);
+    assert!(app.take_requests().is_empty(), "the size is still right");
+
+    height.set(50.0);
+    app.advance();
+    let requests = app.take_requests();
+    assert!(matches!(requests[..], [HostRequest::WantedSize(of)] if of == menu));
+    height.set(60.0);
+    app.advance();
+    show(&mut app, menu);
+    assert!(app.take_requests().is_empty(), "the host did not ask again");
+
+    assert_eq!(app.wanted_size(menu, ROOM), Some(Size::new(60.0, 60.0)));
+    height.set(70.0);
+    show(&mut app, menu);
+    assert_eq!(app.wanted_size(menu, ROOM), Some(Size::new(60.0, 70.0)));
+    assert!(app.take_requests().is_empty(), "the host knows it already");
+}
+
+#[test]
+fn another_scale_asks_the_host_to_measure_again() {
+    let mut app = embed(panel);
+    let (menu, ..) = growing(&mut app);
+    app.wanted_size(menu, ROOM);
+    app.configure(menu, SIZE, 1.5);
+    show(&mut app, menu);
+    let requests = app.take_requests();
+    assert!(matches!(requests[..], [HostRequest::WantedSize(of)] if of == menu));
+}
+
+#[test]
+fn a_surface_that_nobody_measured_or_that_is_gone_says_nothing_of_its_size() {
+    let mut app = embed(panel);
+    let (menu, height, _) = growing(&mut app);
+    height.set(50.0);
+    app.advance();
+    assert!(app.take_requests().is_empty());
+    app.wanted_size(menu, ROOM);
+    height.set(60.0);
+    app.advance();
+    app.close_surface(menu);
+    let requests = app.take_requests();
+    assert!(
+        !requests
+            .iter()
+            .any(|request| matches!(request, HostRequest::WantedSize(_)))
+    );
+    assert_eq!(app.wanted_size(menu, ROOM), None);
+}
+
+#[test]
+fn a_popup_reaches_the_host_with_its_place_in_the_direction_of_the_app() {
+    let capabilities = [Capability::SeveralWindows, Capability::Popup];
+    let mut app = Embedded::new(Instant::now, capabilities, attributes(), panel);
+    let root = shown(&mut app, 1.0);
+    let anchor = Rect::new(4.0, 2.0, 24.0, 12.0);
+    let place = PopupPlace::new(anchor).side(PopupSide::After).grab(true);
+    let popup = attributes().role(SurfaceRole::Popup(place));
+    let handle = app.with_app(|app| {
+        app.set_writing_direction(WritingDirection::RightToLeft);
+        let mut popup = Some(popup);
+        let mut handle = None;
+        app.configure(|_| handle = popup.take().map(|popup| window::open(popup, panel)));
+        handle.expect("the configure step ran")
+    });
+    let requests = app.take_requests();
+    let [
+        HostRequest::OpenSurface {
+            surface,
+            parent,
+            attributes,
+        },
+    ] = &requests[..]
+    else {
+        panic!("the host hears of one popup");
+    };
+    assert_eq!((*surface, *parent), (handle.id(), Some(root)));
+    let mirrored = place.direction(WritingDirection::RightToLeft);
+    assert_eq!(attributes.role, SurfaceRole::Popup(mirrored));
+}
+
+#[test]
+fn a_host_without_popups_hears_of_none() {
+    let mut app = embed(panel);
+    let missing = SurfaceError::Unsupported(Capability::Popup);
+    let place = PopupPlace::new(Rect::new(0.0, 0.0, 10.0, 10.0));
+    let popup = attributes().role(SurfaceRole::Popup(place));
+    app.take_requests();
+    let refused = app.open_surface(popup.clone(), || ((), panel()));
+    assert_eq!(refused.err(), Some(missing));
+    let handle = app.with_app(|app| app.open_surface(popup, panel));
+    assert_eq!(handle.state(), SurfaceState::Failed(missing));
+    assert!(app.take_requests().is_empty());
+}
+
+/// A widget that is ten physical pixels wide for each unit of its scale.
+struct Scaled;
+
+impl Widget for Scaled {
+    fn measure(&mut self, input: MeasureInput) -> Option<Size> {
+        Some(Size::new(10.0 * input.scale, 10.0))
+    }
+
+    fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+}
+
+#[test]
+fn a_popup_is_measured_at_the_scale_of_the_surface_that_opens_it() {
+    let capabilities = [Capability::SeveralWindows, Capability::Popup];
+    let mut app = Embedded::new(Instant::now, capabilities, attributes(), panel);
+    shown(&mut app, 1.0);
+    let place = PopupPlace::new(Rect::new(0.0, 0.0, 10.0, 10.0));
+    let popup = attributes().role(SurfaceRole::Popup(place));
+    let opener = Rc::new(RefCell::new(None));
+    let opened = Rc::clone(&opener);
+    let bar = open(&mut app, move || {
+        panel().on_press(move || {
+            let handle = window::open(popup.clone(), || Element::new(Scaled));
+            *opened.borrow_mut() = Some(handle);
+        })
+    });
+    app.configure(bar.id(), SIZE, 2.0);
+    show(&mut app, bar.id());
+    let (position, pointer) = (Point { x: 4.0, y: 4.0 }, Pointer::MOUSE);
+    let button = PointerButton::Primary;
+    for event in [
+        InputEvent::PointerMoved { position, pointer },
+        InputEvent::PointerDown {
+            position,
+            button,
+            pointer,
+        },
+        InputEvent::PointerUp {
+            position,
+            button,
+            pointer,
+        },
+    ] {
+        app.handle_event(bar.id(), event);
+    }
+    let popup = opener.borrow().clone().expect("the press opened it").id();
+    app.take_requests();
+    assert_eq!(app.wanted_size(popup, ROOM), Some(Size::new(20.0, 10.0)));
+    app.configure(popup, SIZE, 2.0);
+    assert!(app.take_requests().is_empty(), "nothing changed");
+    app.configure(popup, SIZE, 1.0);
+    let requests = app.take_requests();
+    assert!(matches!(requests[..], [HostRequest::WantedSize(of)] if of == popup));
+}
+
+#[test]
+fn a_surface_that_closes_while_it_is_measured_has_no_size() {
+    let done = RwSignal::new(false);
+    let closes = done.clone();
+    let mut app = embed(move || {
+        let menu = window::open(attributes(), panel);
+        RenderEffect::new(move || {
+            if closes.get() {
+                menu.close();
+            }
+        });
+        panel()
+    });
+    let root = shown(&mut app, 1.0);
+    let menu = app
+        .surfaces()
+        .find(|surface| *surface != root)
+        .expect("the app opened a menu");
+    assert_eq!(app.wanted_size(menu, ROOM), Some(Size::default()));
+    done.set(true);
+    assert_eq!(app.wanted_size(menu, ROOM), None);
+}
+
+#[test]
+fn a_closed_first_surface_has_no_size_and_says_nothing_of_it() {
+    let mut app = embed(|| panel().size(SIZE));
+    let root = shown(&mut app, 1.0);
+    assert_eq!(app.wanted_size(root, ROOM), Some(SIZE));
+    app.close_surface(root);
+    app.advance();
+    assert!(app.take_requests().is_empty());
+    assert_eq!(app.wanted_size(root, ROOM), None);
 }

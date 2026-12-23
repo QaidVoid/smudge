@@ -68,8 +68,8 @@ use smudge_core::image::Image;
 use smudge_core::input::InputEvent;
 use smudge_core::timer::VirtualClock;
 use smudge_core::window::{
-    Capability, Cursor, SurfaceError, SurfaceId, WindowAttributes, WindowCommand, WindowHandle,
-    WindowState,
+    Capability, Cursor, SurfaceError, SurfaceId, SurfaceState, WindowAttributes, WindowCommand,
+    WindowHandle, WindowState,
 };
 use smudge_cpu::PixelRenderer;
 
@@ -122,6 +122,10 @@ pub enum HostRequest {
     Icon(SurfaceId, Option<Image>),
     /// The pointer looks like this while it is over the surface.
     Cursor(SurfaceId, Cursor),
+    /// The content of a surface may want another size than
+    /// [`Embedded::wanted_size`] returned last. This comes once, and again
+    /// only after the host asked for the new size.
+    WantedSize(SurfaceId),
 }
 
 /// Why a surface was not drawn.
@@ -332,7 +336,8 @@ impl Embedded {
     /// # Errors
     ///
     /// Returns [`SurfaceError::Unsupported`] and never runs `build` when the
-    /// host was created without [`Capability::SeveralWindows`].
+    /// host was created without [`Capability::SeveralWindows`], or without
+    /// [`Capability::Popup`] for a popup.
     pub fn open_surface<S: 'static, E: IntoElement>(
         &mut self,
         attributes: WindowAttributes,
@@ -355,7 +360,10 @@ impl Embedded {
             Some(state) => Ok((window, state)),
             None => {
                 self.host.own.borrow_mut().remove(&window.id());
-                Err(SurfaceError::Unsupported(Capability::SeveralWindows))
+                Err(match window.state() {
+                    SurfaceState::Failed(reason) => reason,
+                    _ => SurfaceError::Unsupported(Capability::SeveralWindows),
+                })
             }
         }
     }
@@ -414,6 +422,60 @@ impl Embedded {
             self.input(surface, InputEvent::WindowFocus(true));
         }
         self.catch_up();
+    }
+
+    /// Returns the size in logical pixels that the content of a surface would
+    /// like to have, at most `room`, or `None` when the surface is closed. A
+    /// host gives it to [`configure`](Self::configure) for a menu that fits its
+    /// items.
+    ///
+    /// The width and height of the surface's root element count, and content
+    /// that is wider than the room wraps. The host may ask before the first
+    /// [`configure`](Self::configure). Until then a surface that the app opened
+    /// measures its text at the scale of the one whose code opened it, and one
+    /// that the host opened at that of the app's first.
+    ///
+    /// The app draws nothing for this, but it lays the surface out, which
+    /// takes as long as the layout of a frame, twice that when the content
+    /// wraps, and three times that when the root element has a padding or a
+    /// margin in percent. What the surface shows stays as it is. The same
+    /// question gets its answer without a layout until something changes the
+    /// size.
+    /// [`HostRequest::WantedSize`] says when that may be so.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::time::Instant;
+    /// # use smudge_core::widget::panel;
+    /// use smudge_core::geometry::{Rect, Size};
+    /// use smudge_core::window::{Capability, PopupPlace, WindowAttributes};
+    /// use smudge_platform::embed::Embedded;
+    ///
+    /// # let several = [Capability::SeveralWindows];
+    /// # let mut app = Embedded::new(Instant::now, several, WindowAttributes::new(), panel);
+    /// let (menu, ()) = app.open_surface(WindowAttributes::new(), || {
+    ///     ((), panel().size(Size::new(120.0, 60.0)))
+    /// })?;
+    /// let output = Rect::new(0.0, 0.0, 800.0, 600.0);
+    /// let room = Size::new(output.width(), output.height());
+    /// let size = app.wanted_size(menu.id(), room).expect("the menu is open");
+    /// let button = Rect::new(700.0, 4.0, 760.0, 24.0);
+    /// let place = PopupPlace::new(button).place(size, output);
+    /// assert_eq!(place, Rect::new(680.0, 24.0, 800.0, 84.0));
+    /// app.configure(menu.id(), Size::new(place.width(), place.height()), 1.0);
+    /// # Ok::<(), smudge_core::window::SurfaceError>(())
+    /// ```
+    pub fn wanted_size(&mut self, surface: SurfaceId, room: Size) -> Option<Size> {
+        self.tell_time();
+        let is_open = |app: &Embedded| app.surfaces().any(|open| open == surface);
+        if !is_open(self) {
+            return None;
+        }
+        let size = self.driver.app.surface_mut(surface)?.wanted_size(room);
+        self.host.measured(surface);
+        self.catch_up();
+        is_open(self).then_some(size)
     }
 
     /// Tells a surface the state of the window it stands for, such as that of
@@ -579,6 +641,7 @@ impl Embedded {
         }
         self.driver.redraw_if_needed();
         self.until = self.driver.turn();
+        self.tell_wanted();
     }
 
     /// Moves the app's time to that of the host's clock.
@@ -591,6 +654,23 @@ impl Embedded {
     /// [`advance`](Self::advance).
     fn catch_up(&mut self) {
         self.until = self.driver.catch_up();
+        self.tell_wanted();
+    }
+
+    /// Tells the host which of the sizes it asked for are out of date.
+    fn tell_wanted(&mut self) {
+        let mut measured = self.host.measured.take();
+        measured.retain(|&surface| {
+            let Some(mut app) = self.driver.app.surface_mut(surface) else {
+                return false;
+            };
+            let changed = app.take_wanted_change();
+            if changed {
+                self.host.push(HostRequest::WantedSize(surface));
+            }
+            !changed
+        });
+        self.host.measured.replace(measured);
     }
 
     /// Returns when the host goes round its loop again if nothing happens
