@@ -88,6 +88,10 @@
 //! the constants from [`CLEAR`] on, then its integers, while its floats are
 //! the next ones of the float stream.
 //!
+//! Java counts the pictures it copies. When [`COUNT`] says another number, one
+//! got lost, and the picture can draw with something that never came. Java then
+//! takes only the places of the hosted views from it and creates the view anew.
+//!
 //! Lengths are physical pixels from the top left corner of the view. Four
 //! edges are the left, the top, the right and the bottom one. Four radii go
 //! around the shape from its top left corner. A color is `0xAARRGGBB` with
@@ -144,13 +148,14 @@
 //! and a pen do not enter at all. Before the view hears the end of a touch,
 //! Java asks `viewAt` whether the app has put something above it since.
 //!
-//! # The bitmaps and the paths
+//! # The bitmaps, the paths and the parts
 //!
-//! Java keeps bitmaps and paths, each under numbers that start at zero, and
-//! the commands draw from them. What changes in them with a picture stands after its commands,
-//! from [`BITMAPS`] to the end of the integer stream. Java applies it when it
-//! copies the picture, before any other call, because Rust lets the pixels go
-//! after that. The records are the constants from [`BITMAP`] on.
+//! Java keeps bitmaps, paths and parts of the picture, each under numbers that
+//! start at zero, and the commands draw from them. What changes in them with a
+//! picture stands after its commands, from [`BITMAPS`] to the end of the integer
+//! stream. Java applies it when it copies the picture, before any other call,
+//! because Rust lets the pixels go after that. The records are the constants
+//! from [`BITMAP`] on.
 //!
 //! A pixel is one byte of coverage or four bytes of premultiplied RGBA, in
 //! rows without padding. Android's render thread may still draw an earlier
@@ -255,8 +260,11 @@ pub(crate) const MENU_BOTTOM: usize = 19;
 pub(crate) const MENU_TEXT_X: usize = 20;
 /// Where it starts from the top.
 pub(crate) const MENU_TEXT_Y: usize = 21;
+/// Where the number of the picture is, which is one for the first picture after
+/// Java started with nothing kept, and one more for each that follows.
+pub(crate) const COUNT: usize = 22;
 /// How many integers come before the commands.
-pub(crate) const HEADER: usize = 22;
+pub(crate) const HEADER: usize = 23;
 
 /// Call `frame` at the next refresh of the display.
 pub(crate) const FRAME: i32 = 1;
@@ -444,6 +452,13 @@ pub(crate) const STROKE_PATH: i32 = 16;
 /// number.
 pub(crate) const HOSTED: i32 = 17;
 
+/// Draws a part that Java keeps. Integers: its number, and where its own pixels
+/// start from the left and from the top.
+pub(crate) const PIECE: i32 = 18;
+/// Stands before the commands of a part that Java keeps from this picture on,
+/// and draws nothing. Integers: how many integers and how many floats they take.
+pub(crate) const KEPT: i32 = 19;
+
 /// The most glyphs of one [`GLYPHS`]. Java counts their corners in a short.
 pub(crate) const GLYPHS_MOST: usize = 4096;
 
@@ -469,6 +484,13 @@ pub(crate) const PATH_FREE: i32 = 5;
 /// the width at which Java asks the view for its height and tells `viewHeight`,
 /// or zero.
 pub(crate) const PLACE: i32 = 6;
+
+/// Keeps a part, whose lengths count from the top left corner of its own pixels.
+/// Integers: its number, where its commands start among all integers and how many
+/// they are, the same for its floats, its width and its height.
+pub(crate) const KEEP: i32 = 7;
+/// Lets a part go. Integers: its number.
+pub(crate) const DROP: i32 = 8;
 
 /// Ends the segments of a path.
 pub(crate) const END: i32 = 0;

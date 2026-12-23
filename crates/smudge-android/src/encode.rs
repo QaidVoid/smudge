@@ -14,13 +14,33 @@ use smudge_core::image::Image;
 use smudge_core::paint::{DisplayItem, ExternalTable, GlyphRun, PaintOp, Shift};
 use smudge_core::path::{LineCap, LineJoin, PathPaint};
 use smudge_core::style::Edges;
+use smudge_core::tree::WidgetId;
 use smudge_cpu::shadows::{REACH, ShadowKey};
 
 use crate::atlas::{self, Atlas, Quad};
 use crate::bitmaps::{Bitmaps, Pixels};
 use crate::paths::Paths;
 use crate::pictures::{self, Pictures};
+use crate::pieces::{Piece, Pieces};
 use crate::wire;
+
+/// The fewest operations of a part that Java keeps. A smaller one, such as a line
+/// of text, can cost the render thread more to place than to draw.
+const FEWEST: usize = 4;
+
+/// How many times as wide and as high as the surface a part may be that Java
+/// keeps. It holds all of its glyphs, and only the ones that show are drawn
+/// without it.
+const LONGEST: f64 = 2.0;
+
+/// How near an edge of a part comes to the end of the layout before the part is
+/// drawn anew, because that edge stretches to the end of the surface there.
+const END: f32 = 1e-3;
+
+/// By how much of a pixel an edge may miss the end or the middle of one and
+/// still count as there, because it is rounded a little differently in the part
+/// that holds it and on the surface.
+const ROUNDING: f32 = 1e-3;
 
 /// Writes frames into streams that it keeps and reuses.
 pub(crate) struct Encoder {
@@ -28,8 +48,13 @@ pub(crate) struct Encoder {
     floats: Stream<f32>,
     scopes: Vec<Scope>,
     offsets: Vec<(Shift, Point)>,
-    /// The surface in physical pixels.
+    /// What the current commands draw on, in physical pixels: the surface, or
+    /// the pixels of a part that Java keeps.
     surface: PixelRect,
+    /// Where these pixels start on the surface.
+    origin: [f64; 2],
+    /// Where the surface ends, from there.
+    far: [f32; 2],
     /// The number of physical pixels per logical pixel.
     scale: f32,
     /// How far the open scopes move what is drawn. The offsets are rounded to
@@ -44,7 +69,8 @@ pub(crate) struct Encoder {
     end: Point,
     skipped: u32,
     bitmaps: Bitmaps,
-    atlas: Atlas,
+    /// Reachable for the tests of the parts, which give it a smaller limit.
+    pub(crate) atlas: Atlas,
     /// Reachable for its tests, which give it a smaller limit.
     pub(crate) pictures: Pictures,
     paths: Paths,
@@ -57,6 +83,25 @@ pub(crate) struct Encoder {
     places: Vec<[i32; 7]>,
     /// Whether a hosted view is left out because of what is around it.
     hides: bool,
+    pieces: Pieces,
+    /// How many pictures Java got since it started with nothing kept.
+    count: i32,
+    /// Where the commands of the last new part of this picture end.
+    recorded: usize,
+    /// Whether this picture can use parts that Java keeps.
+    keeps: bool,
+    /// Whether it did.
+    kept: bool,
+    /// The size of the last picture and its scale.
+    shown: ((u32, u32), f32),
+    /// The bitmaps and the paths that commands drew from since the last part
+    /// began.
+    bitmaps_used: Vec<usize>,
+    paths_used: Vec<usize>,
+    /// The open clips while a part is measured.
+    clips: Vec<Rect>,
+    /// The right and bottom ends of the last measured part.
+    rims: Vec<[f32; 2]>,
 }
 
 /// Numbers in memory that grows and never shrinks.
@@ -130,6 +175,8 @@ struct Soft {
     /// The pixels its operations drew on, rounded to whole ones, so shapes
     /// that only meet do not overlap.
     drawn: PixelRect,
+    /// The part of them that two of them drew on.
+    twice: PixelRect,
     /// Whether it needs the layer.
     layer: bool,
     /// Whether it clips to whole pixels, because it holds a hosted view. Such a
@@ -138,18 +185,32 @@ struct Soft {
 }
 
 impl Soft {
+    fn new(edges: [f32; 4], radii: [f32; 4]) -> Soft {
+        Soft {
+            edges,
+            radii,
+            drawn: PixelRect::default(),
+            twice: PixelRect::default(),
+            layer: false,
+            whole: false,
+        }
+    }
+
     /// Notes an operation on `area`.
     fn drew(&mut self, area: PixelRect) {
-        let overlap = self.drawn.intersect(area);
-        self.layer |= overlap.is_some_and(|overlap| self.cuts(overlap));
+        if let Some(overlap) = self.drawn.intersect(area) {
+            self.layer |= self.cuts(overlap);
+            self.twice = self.twice.union(overlap);
+        }
         self.drawn = self.drawn.union(area);
     }
 
     /// Returns whether the outline covers some pixel of `area` in part.
     fn cuts(&self, area: PixelRect) -> bool {
         let [left, top, right, bottom] = self.edges;
-        let [x0, y0] = [area.x, area.y].map(|edge| edge as f32);
-        let [x1, y1] = [area.x + area.width, area.y + area.height].map(|edge| edge as f32);
+        let [x0, y0] = [area.x, area.y].map(|edge| edge as f32 + ROUNDING);
+        let [x1, y1] =
+            [area.x + area.width, area.y + area.height].map(|edge| edge as f32 - ROUNDING);
         let side = x0 < left || y0 < top || x1 > right || y1 > bottom;
         let [top_left, top_right, bottom_right, bottom_left] = self.radii;
         side || (x0 < left + top_left && y0 < top + top_left)
@@ -166,6 +227,8 @@ enum Kind {
     Clip,
     /// A layer, whose bounds are written when it ends.
     Group,
+    /// A part that Java keeps, which has pixels of its own.
+    Piece,
 }
 
 /// What the content of a [`PaintOp::External`] is that Java draws as a view.
@@ -217,6 +280,18 @@ impl Encoder {
             waiting: PixelRect::default(),
             places: Vec::new(),
             hides: false,
+            origin: [0.0; 2],
+            far: [0.0; 2],
+            pieces: Pieces::default(),
+            count: 0,
+            recorded: 0,
+            keeps: false,
+            kept: false,
+            shown: Default::default(),
+            bitmaps_used: Vec::new(),
+            paths_used: Vec::new(),
+            clips: Vec::new(),
+            rims: Vec::new(),
         }
     }
 
@@ -236,6 +311,8 @@ impl Encoder {
         self.atlas = Atlas::new(atlas::LIMIT);
         self.pictures = Pictures::new(pictures::LIMIT);
         self.paths = Paths::default();
+        self.pieces = Pieces::default();
+        self.count = 0;
     }
 
     /// Replaces the picture with `frame` for a surface of `size` physical
@@ -251,6 +328,9 @@ impl Encoder {
         self.skipped = 0;
         self.places.clear();
         self.hides = false;
+        self.recorded = 0;
+        self.bitmaps_used.clear();
+        self.paths_used.clear();
         self.surface = PixelRect {
             x: 0,
             y: 0,
@@ -258,7 +338,13 @@ impl Encoder {
             height: size.1,
         };
         self.bitmaps.begin();
-        self.atlas.begin(&mut self.bitmaps);
+        self.pieces.begin();
+        self.keeps = self.atlas.begin(&mut self.bitmaps, !self.kept);
+        self.kept = false;
+        if !self.keeps || self.shown != (size, frame.scale) {
+            self.pieces.clear();
+        }
+        self.shown = (size, frame.scale);
         self.pictures.begin(&mut self.bitmaps);
         self.paths.begin();
         self.list(frame);
@@ -267,17 +353,20 @@ impl Encoder {
         }
         self.atlas.end(&mut self.bitmaps);
         self.ints.set(wire::BITMAPS, [self.ints.len as i32]);
-        self.pictures.end(&mut self.bitmaps);
-        self.bitmaps.write(&mut self.ints);
-        self.paths.write(&mut self.ints, &mut self.floats);
         for place in &self.places {
             self.ints.put([wire::PLACE]);
             self.ints.put(*place);
         }
+        self.pictures.end(&mut self.bitmaps);
+        self.bitmaps.write(&mut self.ints);
+        self.paths.write(&mut self.ints, &mut self.floats);
+        self.pieces.write(&self.bitmaps, &mut self.ints);
         self.ints.set(wire::INTS, [self.ints.len as i32]);
         self.ints.set(wire::FLOATS, [self.floats.len as i32]);
         self.ints.set(wire::WIDTH, [size.0 as i32]);
         self.ints.set(wire::HEIGHT, [size.1 as i32]);
+        self.count = self.count.wrapping_add(1);
+        self.ints.set(wire::COUNT, [self.count]);
     }
 
     /// Writes what the app asks of Android into the header, and the numbers
@@ -287,7 +376,7 @@ impl Encoder {
         requests: i32,
         wait: i32,
         keyboard: [i32; wire::MENU - wire::ANSWER],
-        menu: [i32; wire::HEADER - wire::MENU],
+        menu: [i32; wire::COUNT - wire::MENU],
     ) {
         self.ints.set(wire::REQUESTS, [requests]);
         self.ints.set(wire::WAIT, [wait]);
@@ -332,6 +421,8 @@ impl Encoder {
         self.scale = frame.scale;
         self.shift = Shift::default();
         self.exact = Point::default();
+        self.origin = [0.0; 2];
+        self.far = [self.surface.width, self.surface.height].map(|side| side as f32);
         self.end = Point {
             x: (self.surface.width as f32 / self.scale).round(),
             y: (self.surface.height as f32 / self.scale).round(),
@@ -342,37 +433,342 @@ impl Encoder {
         if frame.clear_color.a > 0 {
             self.ints.put([wire::CLEAR, argb(frame.clear_color)]);
         }
-        for item in frame.list.items() {
-            match item {
-                DisplayItem::Op(op) => self.op(op, frame.externals),
-                DisplayItem::PushClip(rect) => self.clip(*rect, Corners::ZERO),
-                DisplayItem::PushRoundedClip { rect, radii } => self.clip(*rect, *radii),
-                DisplayItem::PushGroup(opacity) => self.group(*opacity),
-                DisplayItem::PopClip | DisplayItem::PopGroup => self.close(),
-                DisplayItem::PushOffset(by) => {
-                    self.offsets.push((self.shift, self.exact));
-                    let whole = |length: f32| (length * self.scale).round() / self.scale;
-                    self.exact.x += by.x;
-                    self.exact.y += by.y;
-                    self.shift.offset.x = whole(self.exact.x);
-                    self.shift.offset.y = whole(self.exact.y);
+        let mut items = frame.list.items();
+        while let Some((item, rest)) = items.split_first() {
+            items = rest;
+            if let DisplayItem::Piece { id, version, len } = *item {
+                let (piece, rest) = items.split_at(len.min(items.len()));
+                if self.keeps && is_large(piece) && self.piece(id, version, piece, frame.externals)
+                {
+                    items = rest;
                 }
-                DisplayItem::PushPlace(by) => {
-                    self.offsets.push((self.shift, self.exact));
-                    self.shift.push_place(*by);
-                }
-                DisplayItem::PopOffset | DisplayItem::PopPlace => {
-                    if let Some(before) = self.offsets.pop() {
-                        (self.shift, self.exact) = before;
-                    }
-                }
-                _ => self.skipped += 1,
+                continue;
             }
+            self.item(item, frame.externals);
         }
         while self.scopes.len() > 1 {
             self.close();
         }
         self.flush();
+    }
+
+    fn item(&mut self, item: &DisplayItem, externals: &ExternalTable) {
+        match item {
+            DisplayItem::Op(op) => self.op(op, externals),
+            DisplayItem::PushClip(rect) => self.clip(*rect, Corners::ZERO),
+            DisplayItem::PushRoundedClip { rect, radii } => self.clip(*rect, *radii),
+            DisplayItem::PushGroup(opacity) => self.group(*opacity),
+            DisplayItem::PopClip | DisplayItem::PopGroup => self.close(),
+            DisplayItem::PushOffset(_)
+            | DisplayItem::PushPlace(_)
+            | DisplayItem::PopOffset
+            | DisplayItem::PopPlace => self.moves(item),
+            _ => self.skipped += 1,
+        }
+    }
+
+    /// Opens or ends an offset or a place.
+    fn moves(&mut self, item: &DisplayItem) {
+        match item {
+            DisplayItem::PushOffset(by) => {
+                self.offsets.push((self.shift, self.exact));
+                self.exact.x += by.x;
+                self.exact.y += by.y;
+                self.shift.offset = self.offset();
+            }
+            DisplayItem::PushPlace(by) => {
+                self.offsets.push((self.shift, self.exact));
+                self.shift.push_place(*by);
+            }
+            _ => {
+                if let Some(before) = self.offsets.pop() {
+                    (self.shift, self.exact) = before;
+                }
+            }
+        }
+    }
+
+    /// Returns the open offsets in whole physical pixels, from the pixels that
+    /// the current commands draw on.
+    fn offset(&self) -> Point {
+        let scale = f64::from(self.scale);
+        let [x, y] = [0, 1].map(|axis| {
+            let exact = [self.exact.x, self.exact.y][axis];
+            let pixels = f64::from((exact * self.scale).round()) - self.origin[axis];
+            (pixels / scale) as f32
+        });
+        Point { x, y }
+    }
+
+    /// Returns the place of the current node on the surface in physical pixels.
+    fn place(&self) -> [f64; 2] {
+        let Shift { place, .. } = self.shift;
+        let pixels = |place: f32, exact: f32| {
+            f64::from(place) * f64::from(self.scale) + f64::from((exact * self.scale).round())
+        };
+        [pixels(place.x, self.exact.x), pixels(place.y, self.exact.y)]
+    }
+
+    /// Draws `items`, the subtree of `id`, as a part that Java keeps, and
+    /// returns whether it did. If not, they are drawn like any others.
+    fn piece(
+        &mut self,
+        id: WidgetId,
+        version: u64,
+        items: &[DisplayItem],
+        externals: &ExternalTable,
+    ) -> bool {
+        let place = self.place();
+        if self.place_piece(id, version, place) {
+            return true;
+        }
+        let Some(bounds) = self.measure(items) else {
+            return false;
+        };
+        let scale = f64::from(self.scale);
+        let edges =
+            [bounds.x0, bounds.y0, bounds.x1, bounds.y1].map(|edge| f64::from(edge) * scale);
+        let start = [0, 1].map(|axis| edges[axis].floor() - 1.0);
+        let sides = [0, 1].map(|axis| (edges[axis + 2] + scale).ceil() + 1.0 - start[axis]);
+        let surface = [self.surface.width, self.surface.height].map(f64::from);
+        if (0..2).any(|axis| sides[axis] > surface[axis] * LONGEST) {
+            return false;
+        }
+        let Some(visible) = self.visible() else {
+            return true;
+        };
+        let from = [visible.x, visible.y].map(f64::from);
+        let sizes = [visible.width, visible.height].map(f64::from);
+        let to = [0, 1].map(|axis| from[axis] + sizes[axis]);
+        if (0..2).any(|axis| edges[axis] >= to[axis] || edges[axis + 2] + scale <= from[axis]) {
+            return true;
+        }
+        let node = self.node();
+        let ends = [self.end.x, self.end.y];
+        let piece = Piece {
+            version,
+            number: self.pieces.number(),
+            start: [0, 1].map(|axis| start[axis] - place[axis]),
+            bound: [0, 1]
+                .map(|axis| meets(&self.rims, axis, ends[axis] - node[axis]).then_some(node[axis])),
+            rims: self.rims.clone(),
+            ..Piece::default()
+        };
+        self.record(id, piece, start, sides, items, externals);
+        self.place_piece(id, version, place)
+    }
+
+    /// Returns the place of the current node in logical pixels.
+    fn node(&self) -> [f32; 2] {
+        let place = self.shift.place;
+        [self.exact.x + place.x, self.exact.y + place.y]
+    }
+
+    /// Draws the part that Java has of `id` in this version, whose place in
+    /// physical pixels is `place`, and returns whether there is one.
+    fn place_piece(&mut self, id: WidgetId, version: u64, place: [f64; 2]) -> bool {
+        let node = self.node();
+        let Some(piece) = self.pieces.find(id, version, &self.bitmaps) else {
+            return false;
+        };
+        let ends = [self.end.x, self.end.y];
+        let fits = (0..2).all(|axis| match piece.bound[axis] {
+            Some(at) => at == node[axis],
+            None => !meets(&piece.rims, axis, ends[axis] - node[axis]),
+        });
+        let Some(origin) = piece.origin(place).filter(|_| fits) else {
+            self.pieces.remove(id);
+            return false;
+        };
+        let (number, areas) = (piece.number, [piece.drawn, piece.twice, piece.shape]);
+        let skipped = piece.skipped;
+        let [drawn, twice, shape] = areas.map(|area| self.moved(area, origin));
+        let Some(drawn) = drawn else {
+            return true;
+        };
+        self.pieces.shows(id, &mut self.bitmaps, &mut self.paths);
+        self.skipped += skipped;
+        self.kept = true;
+        if self.waiting.intersect(drawn).is_some() {
+            self.flush();
+        }
+        self.ints.put([wire::PIECE, number, origin[0], origin[1]]);
+        self.drew(drawn);
+        for area in [twice, twice, shape].into_iter().flatten() {
+            self.overlap(area);
+        }
+        true
+    }
+
+    /// Writes the commands of `items` for `piece`, whose own pixels start at
+    /// `start` on the surface and have the length `sides`.
+    fn record(
+        &mut self,
+        id: WidgetId,
+        mut piece: Piece,
+        start: [f64; 2],
+        sides: [f64; 2],
+        items: &[DisplayItem],
+        externals: &ExternalTable,
+    ) {
+        self.flush();
+        let before = (self.surface, self.far, self.shift, self.skipped);
+        self.ints.put([wire::KEPT, 0, 0]);
+        let first = (self.ints.len, self.floats.len);
+        self.surface = PixelRect {
+            x: 0,
+            y: 0,
+            width: sides[0] as u32,
+            height: sides[1] as u32,
+        };
+        self.origin = start;
+        self.far = [0, 1].map(|axis| (f64::from(before.1[axis]) - start[axis]) as f32);
+        self.shift.offset = self.offset();
+        self.bitmaps_used.clear();
+        self.paths_used.clear();
+        let depth = self.scopes.len();
+        self.open(Some(self.surface), Kind::Piece);
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.soft = Some(Soft::new([0.0; 4], [0.0; 4]));
+        }
+        for item in items {
+            self.item(item, externals);
+        }
+        while self.scopes.len() > depth + 1 {
+            self.close();
+        }
+        self.flush();
+        if let Some(scope) = self.scopes.pop() {
+            piece.drawn = scope.drawn;
+            (piece.shape, piece.twice) = scope
+                .soft
+                .map_or_else(Default::default, |soft| (soft.drawn, soft.twice));
+        }
+        piece.skipped = self.skipped - before.3;
+        (self.surface, self.far, self.shift, self.skipped) = before;
+        self.origin = [0.0; 2];
+        for used in [&mut self.bitmaps_used, &mut self.paths_used] {
+            used.sort_unstable();
+            used.dedup();
+        }
+        let bitmaps = self.bitmaps_used.iter();
+        let bitmaps = bitmaps.filter_map(|&number| Some((number, self.bitmaps.made(number)?)));
+        piece.bitmaps = bitmaps.collect();
+        piece.paths.clone_from(&self.paths_used);
+        let [ints, floats] = [self.ints.len - first.0, self.floats.len - first.1];
+        self.ints.set(first.0 - 2, [ints as i32, floats as i32]);
+        let made = [
+            piece.number,
+            first.0 as i32,
+            ints as i32,
+            first.1 as i32,
+            floats as i32,
+            sides[0] as i32,
+            sides[1] as i32,
+        ];
+        self.recorded = self.ints.len;
+        self.pieces.keep(id, piece, made);
+    }
+
+    /// Returns whether an operation looks the same wherever it is drawn. A
+    /// shadow whose mask is too large to stretch has one only for the pixels
+    /// that show.
+    fn keepable(&self, op: &PaintOp) -> bool {
+        match *op {
+            PaintOp::External { .. } => false,
+            PaintOp::Shadow {
+                rect, radius, blur, ..
+            } if blur > 0.0 => {
+                let unit = blur * 0.5;
+                let [width, height] = [rect.x1 - rect.x0, rect.y1 - rect.y0];
+                let radius = radius.min(width / 2.0).min(height / 2.0).max(0.0);
+                ShadowKey::new(width / unit, height / unit, radius / unit).is_some()
+            }
+            _ => true,
+        }
+    }
+
+    /// Returns the pixels that `area` of a part covers inside the innermost
+    /// scope, when the part starts at `origin`.
+    fn moved(&self, area: PixelRect, origin: [i32; 2]) -> Option<PixelRect> {
+        let side = |at: u32, length: u32, origin: i32| {
+            let start = i64::from(at) + i64::from(origin);
+            let [start, end] = [start, start + i64::from(length)]
+                .map(|edge| edge.clamp(0, i64::from(u32::MAX)) as u32);
+            (start, end - start)
+        };
+        let (x, width) = side(area.x, area.width, origin[0]);
+        let (y, height) = side(area.y, area.height, origin[1]);
+        let area = PixelRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        area.intersect(self.visible()?)
+    }
+
+    /// Returns what the operations of `items` cover, in logical pixels of the
+    /// surface, and notes where each of them and each clip ends from the place
+    /// of the current node. Returns `None` when they cover nothing, or when one
+    /// of them is only right for the pixels that show.
+    fn measure(&mut self, items: &[DisplayItem]) -> Option<Rect> {
+        let depth = self.offsets.len();
+        let (shift, exact) = (self.shift, self.exact);
+        let mut bounds: Option<Rect> = None;
+        let mut whole = true;
+        let node = self.node();
+        self.clips.clear();
+        self.rims.clear();
+        for item in items {
+            let rect = match item {
+                DisplayItem::Op(op) => {
+                    whole &= self.keepable(op);
+                    op.bounds()
+                }
+                DisplayItem::PushClip(rect) | DisplayItem::PushRoundedClip { rect, .. } => *rect,
+                DisplayItem::PopClip => {
+                    self.clips.pop();
+                    continue;
+                }
+                DisplayItem::PushOffset(_)
+                | DisplayItem::PushPlace(_)
+                | DisplayItem::PopOffset
+                | DisplayItem::PopPlace => {
+                    self.moves(item);
+                    continue;
+                }
+                _ => continue,
+            };
+            let place = self.node();
+            let mut ends = |rect: Rect| {
+                let rim = [place[0] - node[0] + rect.x1, place[1] - node[1] + rect.y1];
+                if self.rims.last() != Some(&rim) {
+                    self.rims.push(rim);
+                }
+            };
+            ends(rect);
+            if let DisplayItem::Op(PaintOp::Shadow { rect, .. }) = item {
+                ends(*rect);
+            }
+            let mut rect = self.shift.rect(rect);
+            if let Some(clip) = self.clips.last() {
+                rect = Rect::new(
+                    rect.x0.max(clip.x0),
+                    rect.y0.max(clip.y0),
+                    rect.x1.min(clip.x1),
+                    rect.y1.min(clip.y1),
+                );
+            }
+            if !matches!(item, DisplayItem::Op(_)) {
+                self.clips.push(rect);
+            } else if !rect.is_empty() {
+                bounds = Some(bounds.map_or(rect, |bounds| bounds.union(rect)));
+            }
+        }
+        self.offsets.truncate(depth);
+        (self.shift, self.exact) = (shift, exact);
+        bounds.filter(|_| whole)
     }
 
     fn open(&mut self, visible: Option<PixelRect>, kind: Kind) {
@@ -404,7 +800,9 @@ impl Encoder {
         };
         let area = scope.drawn;
         if area.area() == 0 {
-            if scope.kind != Kind::Plain {
+            if scope.kind != Kind::Plain && scope.start.0 < self.recorded {
+                self.ints.put([wire::RESTORE]);
+            } else if scope.kind != Kind::Plain {
                 (self.ints.len, self.floats.len) = scope.start;
             }
             return;
@@ -445,17 +843,21 @@ impl Encoder {
     /// the innermost group, which is a shape of its own when it ends.
     fn overlap(&mut self, area: PixelRect) {
         let scopes = self.scopes.iter_mut().rev();
-        let scopes = scopes.take_while(|scope| scope.kind != Kind::Group);
-        for soft in scopes.filter_map(|scope| scope.soft.as_mut()) {
-            soft.drew(area);
+        for scope in scopes.take_while(|scope| scope.kind != Kind::Group) {
+            if let Some(soft) = &mut scope.soft {
+                soft.drew(area);
+            }
+            if scope.kind == Kind::Piece {
+                break;
+            }
         }
     }
 
     /// Returns `area` without the pixels that `rect` covers by less than half.
     fn rounded(&self, rect: Rect, area: PixelRect) -> Option<PixelRect> {
         let rect = self.shift.rect(rect);
-        let [x0, y0, x1, y1] =
-            [rect.x0, rect.y0, rect.x1, rect.y1].map(|edge| (edge * self.scale).round() as u32);
+        let [x0, y0, x1, y1] = [rect.x0, rect.y0, rect.x1, rect.y1]
+            .map(|edge| (edge * self.scale + ROUNDING).round() as u32);
         let whole = PixelRect {
             x: x0,
             y: y0,
@@ -465,7 +867,8 @@ impl Encoder {
         whole.intersect(area)
     }
 
-    /// Returns the pixels that `rect` touches inside the innermost scope.
+    /// Returns the pixels inside the innermost scope that `rect` touches with more
+    /// than its rounding.
     fn touched(&self, rect: Rect) -> Option<PixelRect> {
         if rect.is_empty() {
             return None;
@@ -473,11 +876,18 @@ impl Encoder {
         let [right, bottom] = self.ends(rect);
         let mut rect = self.shift.rect(rect);
         if right {
-            rect.x1 = self.surface.width as f32 / self.scale;
+            rect.x1 = self.far[0] / self.scale;
         }
         if bottom {
-            rect.y1 = self.surface.height as f32 / self.scale;
+            rect.y1 = self.far[1] / self.scale;
         }
+        let missed = ROUNDING / self.scale;
+        let rect = Rect::new(
+            rect.x0 + missed,
+            rect.y0 + missed,
+            rect.x1 - missed,
+            rect.y1 - missed,
+        );
         PixelRect::from_logical(rect, self.scale, self.surface.width, self.surface.height)?
             .intersect(self.visible()?)
     }
@@ -504,10 +914,10 @@ impl Encoder {
         let rect = self.shift.rect(rect);
         let mut edges = [rect.x0, rect.y0, rect.x1, rect.y1].map(|edge| edge * self.scale);
         if right {
-            edges[2] = self.surface.width as f32;
+            edges[2] = self.far[0];
         }
         if bottom {
-            edges[3] = self.surface.height as f32;
+            edges[3] = self.far[1];
         }
         solid(edges)
     }
@@ -539,13 +949,7 @@ impl Encoder {
             return;
         }
         if let Some(scope) = self.scopes.last_mut() {
-            scope.soft = Some(Soft {
-                edges,
-                radii,
-                drawn: PixelRect::default(),
-                layer: false,
-                whole: false,
-            });
+            scope.soft = Some(Soft::new(edges, radii));
         }
         if radii == [0.0; 4] {
             self.ints.put([wire::CLIP_PART, 0]);
@@ -732,6 +1136,7 @@ impl Encoder {
             .chunk_by(|quad, next| quad.bitmap == next.bitmap && quad.tint == next.tint)
             .flat_map(|group| group.chunks(wire::GLYPHS_MOST))
         {
+            self.bitmaps_used.push(group[0].bitmap);
             let (bitmap, count) = (group[0].bitmap as i32, group.len() as i32);
             self.ints
                 .put([wire::GLYPHS, bitmap, argb(group[0].tint), count]);
@@ -771,6 +1176,7 @@ impl Encoder {
             let bitmap = self
                 .pictures
                 .sharp(&mut self.bitmaps, edges, radius, unit, area);
+            self.bitmaps_used.push(bitmap);
             self.ints
                 .put([wire::STRETCH, bitmap as i32, argb(color), 1]);
             let [x, y, width, height] =
@@ -780,6 +1186,7 @@ impl Encoder {
             return true;
         };
         let bitmap = self.pictures.shadow(&mut self.bitmaps, key);
+        self.bitmaps_used.push(bitmap);
         let (span, size) = (key.span(), key.size());
         let reach = REACH * unit;
         let across = thirds(
@@ -818,6 +1225,7 @@ impl Encoder {
         let bitmap = self
             .pictures
             .image(&mut self.bitmaps, image, tint.is_some());
+        self.bitmaps_used.push(bitmap);
         let size = [edges[2] - edges[0], edges[3] - edges[1]];
         let shader = self.pictures.shader(bitmap, size) as i32;
         self.ints
@@ -843,6 +1251,7 @@ impl Encoder {
             self.overlap(area);
         }
         let (number, start) = self.paths.number(paint);
+        self.paths_used.push(number);
         let number = number as i32;
         let start = self.shift.point(start);
         let place = [start.x * self.scale, start.y * self.scale, self.scale];
@@ -964,6 +1373,19 @@ impl Encoder {
 fn solid(edges: [f32; 4]) -> Option<[f32; 4]> {
     let finite = edges.iter().all(|edge| edge.is_finite());
     (finite && edges[0] < edges[2] && edges[1] < edges[3]).then_some(edges)
+}
+
+/// Returns whether `items` have enough operations for a part that Java keeps.
+fn is_large(items: &[DisplayItem]) -> bool {
+    let operations = items
+        .iter()
+        .filter(|item| matches!(item, DisplayItem::Op(_)));
+    operations.take(FEWEST).count() == FEWEST
+}
+
+/// Returns whether one of `rims` lies at `end` in a direction.
+fn meets(rims: &[[f32; 2]], axis: usize, end: f32) -> bool {
+    rims.iter().any(|rim| (rim[axis] - end).abs() <= END)
 }
 
 /// Splits one direction of a shadow between `ends` into the two sides that

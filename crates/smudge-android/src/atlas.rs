@@ -109,7 +109,7 @@ struct Page {
     filled: usize,
     /// The bytes of its glyphs that the frame [`Page::used`] drew.
     drawn: usize,
-    /// The last frame that drew from it.
+    /// The last frame with a command that draws from it.
     used: u64,
     color: bool,
     shelves: Vec<Shelf>,
@@ -153,9 +153,13 @@ impl Atlas {
         }
     }
 
-    /// Starts the next frame.
-    pub(crate) fn begin(&mut self, bitmaps: &mut Bitmaps) {
-        self.pages.begin(bitmaps);
+    /// Starts the next frame. `whole` tells whether the last one asked for all
+    /// glyphs that it showed, or left out the ones of kept parts. Returns
+    /// whether the pages are within the limit. If not, the frame has to ask for
+    /// all of them, so the next one knows what it can let go.
+    pub(crate) fn begin(&mut self, bitmaps: &mut Bitmaps, whole: bool) -> bool {
+        self.pages.begin(bitmaps, whole);
+        self.pages.bytes <= self.pages.limit
     }
 
     /// Ends the frame, and lets pages go that it did not draw from until the
@@ -250,13 +254,13 @@ impl Pages {
     /// pages than it allows, the ones it drew least from go too, until their
     /// glyphs fit into the limit in new pages. A page whose glyphs all show
     /// stays, so a picture that does not change packs its glyphs once.
-    fn begin(&mut self, bitmaps: &mut Bitmaps) {
+    fn begin(&mut self, bitmaps: &mut Bitmaps, whole: bool) {
         self.join(bitmaps);
         let last = self.frame;
-        self.frame += 1;
+        self.frame = bitmaps.picture();
         let drawn = |page: &Page| if page.used == last { page.drawn } else { 0 };
         let all: usize = self.list.iter().flatten().map(drawn).sum();
-        if self.bytes <= self.limit || all > self.limit / 2 {
+        if self.bytes <= self.limit || !whole || all > self.limit / 2 {
             return;
         }
         let mut again = [0; 2];
@@ -308,7 +312,7 @@ impl Pages {
     /// unused for the longest time first, until the rest is within the limit.
     fn end(&mut self, bitmaps: &mut Bitmaps) {
         while self.bytes > self.limit
-            && let Some(number) = self.oldest(self.frame)
+            && let Some(number) = self.oldest(bitmaps, self.frame)
         {
             self.remove(number, bitmaps);
         }
@@ -323,11 +327,12 @@ impl Pages {
 
     /// Returns the page that was unused for the longest time, if no frame from
     /// `since` on drew from it.
-    fn oldest(&self, since: u64) -> Option<usize> {
+    fn oldest(&self, bitmaps: &Bitmaps, since: u64) -> Option<usize> {
         self.numbered()
-            .filter(|(_, page)| page.used < since)
-            .min_by_key(|(_, page)| page.used)
-            .map(|(number, _)| number)
+            .map(|(number, page)| (page.used.max(bitmaps.used(number)), number))
+            .filter(|(used, _)| *used < since)
+            .min_by_key(|(used, _)| *used)
+            .map(|(_, number)| number)
     }
 
     /// Copies strips that are full into new pages, as many as they fill.
@@ -584,7 +589,7 @@ impl Pages {
     ) -> usize {
         let bytes = pixels.len();
         while self.bytes + bytes > self.limit
-            && let Some(number) = self.oldest(self.frame - 1)
+            && let Some(number) = self.oldest(bitmaps, self.frame - 1)
         {
             self.remove(number, bitmaps);
         }

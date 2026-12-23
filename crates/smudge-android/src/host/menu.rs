@@ -21,7 +21,7 @@ const HANDLES: f32 = 20.0;
 
 /// The items of the menu, the edges of the text that it stands beside, and
 /// where the text of the field starts.
-pub(super) type Report = [i32; wire::HEADER - wire::MENU];
+pub(super) type Report = [i32; wire::COUNT - wire::MENU];
 
 /// Returns the menu that the focused field wants, or zeros for none, as while
 /// its selection lies outside `room`. That is the part of the surface that

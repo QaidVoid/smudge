@@ -18,6 +18,7 @@ smudge-platform = { version = "0.6.0", path = "../smudge-platform", default-feat
 smudge-text = { version = "0.6.0", path = "../smudge-text", default-features = false }
 
 [dev-dependencies]
+proptest = "1.12.0"
 smudge-core = { path = "../smudge-core" }
 smudge-cpu = { path = "../smudge-cpu" }
 smudge-platform = { path = "../smudge-platform", default-features = false }

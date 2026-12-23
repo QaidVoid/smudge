@@ -120,6 +120,12 @@ final class SmudgeView extends ViewGroup
     /** Whether that movement has begun. */
     private boolean begun;
 
+    /** Whether the last picture was not whole. */
+    private boolean refused;
+
+    /** Whether nothing is kept while Rust counts on it, until this view takes over anew. */
+    private boolean lost;
+
     /** Whether the app wants the screen to stay on. */
     private boolean awake;
 
@@ -151,7 +157,7 @@ final class SmudgeView extends ViewGroup
      * at once, in any order, and calls the one that the person turned to the top one.
      */
     private void takeOverIfUnseen() {
-        if (current == null || (current != this && !current.started)) {
+        if (current == null || (current == this ? lost : !current.started)) {
             takeOver();
         }
     }
@@ -178,6 +184,7 @@ final class SmudgeView extends ViewGroup
             current.keepScreenOn(false);
         }
         current = this;
+        lost = false;
         forget();
         number = ++last;
         density = density();
@@ -212,9 +219,23 @@ final class SmudgeView extends ViewGroup
     /** Takes over from a view beside this one, because the person turned to this one. */
     void chosen() {
         if (started && current != this) {
+            again();
+        }
+    }
+
+    /** Starts with nothing kept on either side. */
+    private void again() {
+        if (started) {
             takeOver();
             follow(Native.paused(number, paused));
             show();
+        }
+    }
+
+    /** Does so after a picture that was not whole. A view that has stopped does so at its start. */
+    private void recover() {
+        if (lost && current == this) {
+            again();
         }
     }
 
@@ -407,11 +428,20 @@ final class SmudgeView extends ViewGroup
     }
 
     private void answer(int requests) {
-        if ((requests & Replay.PICTURE) != 0) {
+        if ((requests & Replay.PICTURE) != 0 && !lost) {
             Hosted.next();
-            replay.fetch();
+            boolean whole = replay.fetch();
             Hosted.settle(this);
-            fresh = true;
+            if (!whole && refused) {
+                throw new IllegalStateException("the pictures are not whole");
+            }
+            if (!whole) {
+                lost = true;
+                forget();
+                HANDLER.post(this::recover);
+            }
+            refused = !whole;
+            fresh = whole;
             activity.darkenIcons(requests & (Replay.DARK_ICONS | Replay.DARK_ICONS_BELOW));
             invalidate();
         }

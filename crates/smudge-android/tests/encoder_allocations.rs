@@ -36,6 +36,9 @@ mod paths;
 #[path = "../src/pictures.rs"]
 mod pictures;
 
+#[path = "../src/pieces.rs"]
+mod pieces;
+
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 

@@ -420,7 +420,7 @@ fn text_that_returns_in_any_order_stays_near_the_limit() {
     let (mut random, mut quads) = (7_u32, Vec::new());
     for _ in 0..60 {
         bitmaps.begin();
-        atlas.begin(&mut bitmaps);
+        atlas.begin(&mut bitmaps, true);
         for _ in 0..150 {
             quads.clear();
             random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);

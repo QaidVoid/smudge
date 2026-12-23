@@ -167,8 +167,9 @@ public final class Check extends Instrumentation {
     }
 
     /**
-     * Compares every page, then the first one again as it was recorded before many others, and at
-     * last the first one in a new activity.
+     * Compares every page, drawn for the first time, from the parts that Java keeps, and from the
+     * same parts after a scroll. Then it compares the first one again as it was recorded before many
+     * others, and at last the first one in a new activity.
      */
     private void cells() throws Exception {
         View view = view();
@@ -184,7 +185,13 @@ public final class Check extends Instrumentation {
                         });
             }
             objects(page);
-            if (!compareCells("")) {
+            boolean more = compareCells("");
+            ask("again");
+            objects(page);
+            compareCells("again, ");
+            ask("moved");
+            compareCells("moved, ");
+            if (!more) {
                 break;
             }
         }

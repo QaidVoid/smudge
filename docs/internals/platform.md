@@ -216,7 +216,7 @@ A tap sends the activity an intent whose action is Smudge's own and whose identi
 
 **The last pixels.** The layout ends at a whole logical pixel, which can be up to half of one before the edge of the surface. At a density of 2.625 that leaves a strip of one physical pixel on many phones. The encoder moves every edge that lies at the end of the layout to the end of the surface, so a background covers the strip.
 
-**Memory.** When Android asks an app to free memory because it is hidden, which can come before the activity stops, both sides drop the picture, the memory of the streams, and every page, image and path, and the first frame back makes them anew.
+**Memory.** When Android asks an app to free memory because it is hidden, which can come before the activity stops, both sides drop the picture, the memory of the streams, and every page, image, path and part, and the first frame back makes them anew.
 
 **Another thread** wakes the app through a pair of sockets, whose one end the UI thread's message queue watches. A signal that other native code writes between two calls takes the same way.
 
@@ -261,6 +261,12 @@ Android 10 clips without soft edges, so a pixel at the edge of a rounded clip wo
 **Scrolling** moves content by whole physical pixels, as text always does, so an icon and its label keep their distance.
 
 An operation that the encoder does not know draws nothing. The log says so once.
+
+**Parts that stay the same.** The display list names the parts of the picture that draw the same as in the list before, as [the frame](frame.md) describes. The first picture that shows such a part brings its commands under a number, measured from a corner of its own. Java records them once into a `RenderNode`, and each later picture only says where that node goes. A list that scrolls therefore sends the new row and one short command for each of the others, and Android's render thread gets the operations of the new row alone.
+
+A part is drawn anew when its version, its size, the scale or the size of the surface changes. It is also drawn anew when it moves by less than a whole pixel, when it reaches the end of the layout, where edges move to the end of the surface, or when a bitmap goes that it draws from. A part does not keep a bitmap from going. Without showing, it stays for eight pictures, so a list that turns back finds its last rows. A part with a path goes at once, since paths live as long as the picture that draws them.
+
+Some parts are drawn like everything else, because keeping them would gain nothing or be wrong: a part with fewer than four paint operations, such as a row of text, a part more than twice as wide or as high as the surface, whose glyphs would all be made at once, and a shadow that is only right for the pixels that show. Rows of text take the render thread longer to place on a phone than to draw. When the glyphs of a picture do not fit into the limit of the pages, no part is kept until they do.
 
 ## The end of a run
 

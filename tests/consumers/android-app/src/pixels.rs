@@ -29,6 +29,24 @@ struct Placed {
     y: f32,
 }
 
+/// How the cells of a page are drawn, which the check asks for by a name.
+#[derive(Clone, Copy, PartialEq)]
+enum Drawn {
+    /// For the first time.
+    First,
+    /// Again, beside something that changes.
+    Again,
+    /// Moved up by a length that is no whole number of pixels.
+    Moved,
+}
+
+impl Drawn {
+    /// Returns how far up the cells are, in logical pixels.
+    fn up(self) -> f32 {
+        if self == Drawn::Moved { 7.3 } else { 0.0 }
+    }
+}
+
 /// What the app shows.
 #[derive(Clone, Copy, PartialEq)]
 enum Shown {
@@ -69,7 +87,8 @@ pub(crate) fn run() -> Result<(), PlatformError> {
         .clear_color(Color::WHITE);
     smudge::prelude::run(window, || {
         let shown = RwSignal::new(Shown::Nothing);
-        follow(shown.clone());
+        let drawn = RwSignal::new(Drawn::First);
+        follow(shown.clone(), drawn.clone());
         panel().width(pct(100.0)).height(pct(100.0)).child(for_each(
             move || vec![shown.get()],
             |shown| match shown {
@@ -79,24 +98,26 @@ pub(crate) fn run() -> Result<(), PlatformError> {
                 Shown::Kept(_) => (3, 0, None),
                 Shown::Rows(list, _) => (4, 0, Some(*list)),
             },
-            element,
+            move |shown| element(shown, &drawn),
         ))
     })
 }
 
 /// Looks for the files of the check again and again, and only rarely while a
 /// list is measured.
-fn follow(shown: RwSignal<Shown>) {
-    step(&shown);
+fn follow(shown: RwSignal<Shown>, drawn: RwSignal<Drawn>) {
+    step(&shown, &drawn);
     let pause = match shown.get() {
         Shown::Rows(..) => 500,
         _ => 16,
     };
-    timer::after(Duration::from_millis(pause), move || follow(shown.clone()));
+    timer::after(Duration::from_millis(pause), move || {
+        follow(shown.clone(), drawn.clone());
+    });
 }
 
 /// Answers the files of the check, and goes on with the letters.
-fn step(shown: &RwSignal<Shown>) {
+fn step(shown: &RwSignal<Shown>, drawn: &RwSignal<Drawn>) {
     if let Shown::Letters(step, surface) = shown.get() {
         if step < 60 {
             shown.set(Shown::Letters(step + 1, surface));
@@ -117,7 +138,15 @@ fn step(shown: &RwSignal<Shown>) {
             scale: scale.parse().unwrap_or(1.0),
             jagged: next() == "jagged",
         };
-        if let Ok(number) = what.parse() {
+        let again = match what {
+            "again" => Some(Drawn::Again),
+            "moved" => Some(Drawn::Moved),
+            _ => None,
+        };
+        drawn.set(again.unwrap_or(Drawn::First));
+        if again.is_some() {
+            answer("ready", "");
+        } else if let Ok(number) = what.parse() {
             shown.set(Shown::Page(number, surface));
             answer("ready", "");
         } else if let Some(list) = Rows::named(what) {
@@ -135,7 +164,7 @@ fn step(shown: &RwSignal<Shown>) {
         _ => return,
     };
     if let Some(copy) = take("shown") {
-        answer("result", &compare(number, surface, &copy));
+        answer("result", &compare(number, surface, drawn.get(), &copy));
     }
 }
 
@@ -155,10 +184,10 @@ fn answer(name: &str, text: &str) {
     written.expect("the app can write its own files");
 }
 
-fn element(shown: Shown) -> AnyElement {
+fn element(shown: Shown, drawn: &RwSignal<Drawn>) -> AnyElement {
     match shown {
         Shown::Nothing | Shown::Kept(_) => panel().into_any(),
-        Shown::Page(number, surface) => page(number, surface),
+        Shown::Page(number, surface) => page(number, surface, drawn),
         Shown::Letters(step, _) => label("ABCDEFGHJKLMNOPRSTUVXYZabdefgh")
             .font_size(60.0 + step as f32 / 8.0)
             .into_any(),
@@ -166,8 +195,9 @@ fn element(shown: Shown) -> AnyElement {
     }
 }
 
-/// Builds the cells of a page at their places.
-fn page(number: usize, surface: Surface) -> AnyElement {
+/// Builds the cells of a page at their places, over a white bar that is another
+/// one each time they are drawn.
+fn page(number: usize, surface: Surface, drawn: &RwSignal<Drawn>) -> AnyElement {
     let cells = pages(surface).into_iter().nth(number).unwrap_or_default();
     let cells = cells.into_iter().map(|Placed { cell, x, y }| {
         panel()
@@ -179,10 +209,28 @@ fn page(number: usize, surface: Surface) -> AnyElement {
             .child((cell.build)())
             .into_any()
     });
-    panel()
+    let (bar, up) = (drawn.clone(), drawn.clone());
+    let bar = panel()
+        .absolute()
+        .inset(at(0.0, 0.0))
+        .width(move || px(1.0 + bar.get() as u8 as f32))
+        .height(px(1.0))
+        .background(Color::WHITE);
+    let cells = panel()
         .width(pct(100.0))
-        .height(pct(100.0))
-        .children(cells)
+        .height(px(surface.height as f32 / surface.scale + 20.0))
+        .shrink(0.0)
+        .children(cells);
+    panel()
+        .width(px(surface.width as f32 / surface.scale))
+        .height(px(surface.height as f32 / surface.scale))
+        .overflow(Overflow::Scroll)
+        .scroll_offset(move || Point {
+            x: 0.0,
+            y: up.get().up(),
+        })
+        .child(bar)
+        .child(cells)
         .into_any()
 }
 
@@ -212,7 +260,7 @@ fn pages(surface: Surface) -> Vec<Vec<Placed>> {
 
 /// Draws a page with the CPU renderer, and returns its pixels and how many
 /// characters no font has.
-fn reference(number: usize, surface: Surface) -> (Vec<u8>, usize) {
+fn reference(number: usize, surface: Surface, drawn: Drawn) -> (Vec<u8>, usize) {
     let config = AppConfig {
         viewport: Size::new(
             surface.width as f32 / surface.scale,
@@ -222,11 +270,11 @@ fn reference(number: usize, surface: Surface) -> (Vec<u8>, usize) {
         clear_color: Color::WHITE.into(),
         repaint: RepaintMode::Full,
     };
-    let mut app = App::new(config, || page(number, surface));
+    let mut app = App::new(config, || page(number, surface, &RwSignal::new(drawn)));
     let mut renderer = CpuRenderer::new(surface.width, surface.height);
     app.frame();
     let mut frame = app.frame();
-    let list = reach_the_end(frame.list, surface);
+    let list = as_a_window_shows(frame.list, surface);
     frame.list = &list;
     renderer.render(&frame);
     let missing = frame.list.items().iter().map(|item| match item {
@@ -239,11 +287,11 @@ fn reference(number: usize, surface: Surface) -> (Vec<u8>, usize) {
 }
 
 /// Returns `list` with what ends where the layout does drawn up to the end of
-/// the surface.
+/// the surface, and with a scroll by whole pixels.
 ///
 /// The layout ends on a whole logical pixel, which can be a pixel before the
 /// surface does. An Android window leaves no line there.
-fn reach_the_end(list: &DisplayList, surface: Surface) -> DisplayList {
+fn as_a_window_shows(list: &DisplayList, surface: Surface) -> DisplayList {
     let ends = [surface.width, surface.height].map(|length| length as f32 / surface.scale);
     let mut shift = Shift::default();
     let mut shifts = Vec::new();
@@ -280,8 +328,13 @@ fn reach_the_end(list: &DisplayList, surface: Surface) -> DisplayList {
             DisplayItem::PopGroup => reaching.pop_group(),
             DisplayItem::PushOffset(by) => {
                 shifts.push(shift);
-                shift.push_offset(*by);
-                reaching.push_offset(*by);
+                let whole = |by: f32| (by * surface.scale).round() / surface.scale;
+                let by = Point {
+                    x: whole(by.x),
+                    y: whole(by.y),
+                };
+                shift.push_offset(by);
+                reaching.push_offset(by);
             }
             DisplayItem::PushPlace(by) => {
                 shifts.push(shift);
@@ -305,8 +358,8 @@ fn reach_the_end(list: &DisplayList, surface: Surface) -> DisplayList {
 
 /// Compares every cell of a page with the copy of the window. Returns a line
 /// for each, and a last one that says whether another page follows.
-fn compare(number: usize, surface: Surface, copy: &[u8]) -> String {
-    let (wanted, missing) = reference(number, surface);
+fn compare(number: usize, surface: Surface, drawn: Drawn, copy: &[u8]) -> String {
+    let (wanted, missing) = reference(number, surface, drawn);
     let mut lines = String::new();
     if missing > 0 {
         let _ = writeln!(lines, "FAILED no font has {missing} of the characters");
@@ -317,6 +370,7 @@ fn compare(number: usize, surface: Surface, copy: &[u8]) -> String {
     let mut pages = pages(surface).into_iter().skip(number);
     for Placed { cell, x, y } in pages.next().unwrap_or_default() {
         let edge = |length: f32, most: u32| ((length * surface.scale) as u32).min(most) as usize;
+        let y = y - drawn.up();
         let area = Area {
             left: edge(x, surface.width),
             top: edge(y, surface.height),

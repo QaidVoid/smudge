@@ -9,7 +9,9 @@ import android.graphics.DashPathEffect;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RecordingCanvas;
 import android.graphics.RectF;
+import android.graphics.RenderNode;
 import android.graphics.Shader;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -31,7 +33,8 @@ final class Replay {
     static final int REQUESTS = 4;
     static final int WAIT = 5;
     static final int BITMAPS = 6;
-    static final int HEADER = 22;
+    static final int COUNT = 22;
+    static final int HEADER = 23;
 
     static final int FRAME = 1;
     static final int PICTURE = 2;
@@ -61,6 +64,8 @@ final class Replay {
     static final int FILL_PATH = 15;
     static final int STROKE_PATH = 16;
     static final int HOSTED = 17;
+    static final int PIECE = 18;
+    static final int KEPT = 19;
 
     static final int GLYPHS_MOST = 4096;
 
@@ -70,6 +75,8 @@ final class Replay {
     static final int PATH = 4;
     static final int PATH_FREE = 5;
     static final int PLACE = 6;
+    static final int KEEP = 7;
+    static final int DROP = 8;
 
     static final int END = 0;
     static final int MOVE = 1;
@@ -117,6 +124,9 @@ final class Replay {
     private static IntBuffer intBuffer;
     private static FloatBuffer floatBuffer;
 
+    /** The number of the last picture. */
+    private int last;
+
     private int[] ints = new int[HEADER];
     private float[] floats = new float[0];
 
@@ -144,6 +154,9 @@ final class Replay {
     private Path[] paths = new Path[0];
     private DashPathEffect[] dashes = new DashPathEffect[0];
 
+    /** The parts of the picture that later ones only place. */
+    private Piece[] pieces = new Piece[0];
+
     /** Copies the pixels of a bitmap one to one. */
     private final Paint glyphs = new Paint();
 
@@ -162,6 +175,24 @@ final class Replay {
     private int[] scopes = new int[32];
 
     private int open;
+
+    /** A part of the picture with commands of its own. */
+    private static final class Piece {
+        final RenderNode node = new RenderNode("piece");
+
+        /** The commands, which can be longer than they are now. */
+        int[] ints = new int[0];
+
+        float[] floats = new float[0];
+        int count;
+        int width;
+        int height;
+
+        Piece() {
+            node.setClipToBounds(false);
+            node.setForceDarkAllowed(false);
+        }
+    }
 
     Replay() {
         glyphs.setAntiAlias(false);
@@ -224,8 +255,12 @@ final class Replay {
         intBuffer.get(to, 0, HEADER);
     }
 
-    /** Copies the picture with its bitmaps and paths, so it can be drawn at any time. */
-    void fetch() {
+    /**
+     * Copies the picture with its bitmaps and paths, so it can be drawn at any time.
+     *
+     * @return whether it is whole. If not, nothing can be drawn with this object anymore.
+     */
+    boolean fetch() {
         int intCount = header(INTS);
         int floatCount = header(FLOATS);
         if (ints.length < intCount) {
@@ -238,14 +273,23 @@ final class Replay {
         intBuffer.get(ints, 0, intCount);
         floatBuffer.position(0);
         floatBuffer.get(floats, 0, floatCount);
-        changes(ints[BITMAPS], intCount);
+        last++;
+        return changes(ints[BITMAPS], intCount, ints[COUNT] == last);
     }
 
-    /** Applies the changes of bitmaps and paths between two places of the integers. */
-    private void changes(int from, int end) {
+    /**
+     * Applies the changes between two places of the integers. A picture that does not follow the
+     * last one can count on what never came, so only the places of its hosted views apply.
+     *
+     * @return whether the picture is whole
+     */
+    private boolean changes(int from, int end, boolean follows) {
         int at = from;
         while (at < end) {
             int change = ints[at++];
+            if (!follows && change != PLACE) {
+                return false;
+            }
             int number = ints[at++];
             switch (change) {
                 case BITMAP:
@@ -279,7 +323,7 @@ final class Replay {
                     break;
                 case PLACE:
                     if (at + 6 > end) {
-                        return;
+                        return false;
                     }
                     Hosted.place(
                             number,
@@ -291,14 +335,71 @@ final class Replay {
                             ints[at + 5]);
                     at += 6;
                     break;
+                case KEEP:
+                    if (!keep(number, at, end)) {
+                        return false;
+                    }
+                    at += 6;
+                    break;
+                case DROP:
+                    pieces[number].node.discardDisplayList();
+                    pieces[number] = null;
+                    break;
                 default:
                     throw new IllegalStateException("unknown change " + change);
             }
         }
+        return follows;
+    }
+
+    /**
+     * Copies the commands of a part, whose record is at this place. Leaves everything as it is when
+     * the record or the commands are not all there.
+     *
+     * @return whether they are
+     */
+    private boolean keep(int number, int at, int end) {
+        if (number < 0
+                || end - at < 6
+                || !holds(ints[at], ints[at + 1], ints[BITMAPS])
+                || !holds(ints[at + 2], ints[at + 3], ints[FLOATS])) {
+            return false;
+        }
+        if (number >= pieces.length) {
+            pieces = Arrays.copyOf(pieces, Math.max(number + 16, 2 * pieces.length));
+        }
+        if (pieces[number] == null) {
+            pieces[number] = new Piece();
+        }
+        Piece piece = pieces[number];
+        piece.count = ints[at + 1];
+        int floatCount = ints[at + 3];
+        if (piece.ints.length < piece.count) {
+            piece.ints = new int[piece.count];
+        }
+        if (piece.floats.length < floatCount) {
+            piece.floats = new float[floatCount];
+        }
+        System.arraycopy(ints, ints[at], piece.ints, 0, piece.count);
+        System.arraycopy(floats, ints[at + 2], piece.floats, 0, floatCount);
+        piece.width = ints[at + 4];
+        piece.height = ints[at + 5];
+        piece.node.discardDisplayList();
+        return true;
+    }
+
+    /** Returns whether so many numbers from a place on lie before the end. */
+    private static boolean holds(int from, int count, int end) {
+        return from >= 0 && count >= 0 && count <= end - from;
     }
 
     /** Lets the pixels of all bitmaps go. The picture cannot be drawn after this. */
     void free() {
+        for (Piece piece : pieces) {
+            if (piece != null) {
+                piece.node.discardDisplayList();
+            }
+        }
         for (int number = 0; number < bitmaps.length; number++) {
             free(number);
         }
@@ -403,12 +504,16 @@ final class Replay {
     }
 
     void run(SmudgeView view, Canvas canvas) {
+        open = 0;
+        run(view, canvas, HEADER, ints[BITMAPS]);
+    }
+
+    /** Runs the commands between two places, whose floats start at the first one. */
+    private void run(SmudgeView view, Canvas canvas, int from, int end) {
         final int[] ints = this.ints;
         final float[] floats = this.floats;
-        final int end = ints[BITMAPS];
-        int at = HEADER;
+        int at = from;
         int f = 0;
-        open = 0;
         while (at < end) {
             int command = ints[at++];
             switch (command) {
@@ -518,10 +623,54 @@ final class Replay {
                 case HOSTED:
                     Hosted.draw(view, canvas, ints[at++]);
                     break;
+                case PIECE:
+                    piece(canvas, pieces[ints[at]], ints[at + 1], ints[at + 2]);
+                    at += 3;
+                    break;
+                case KEPT:
+                    f += ints[at + 1];
+                    at += 2 + ints[at];
+                    break;
                 default:
                     throw new IllegalStateException("unknown command " + command);
             }
         }
+    }
+
+    /**
+     * Draws a part with its upper left corner at this place. Android keeps what a hardware canvas
+     * recorded of it, until the part changes or the window lets go of its memory.
+     */
+    private void piece(Canvas canvas, Piece piece, int left, int top) {
+        if (!canvas.isHardwareAccelerated()) {
+            canvas.save();
+            canvas.translate(left, top);
+            commands(canvas, piece);
+            canvas.restore();
+            return;
+        }
+        RenderNode node = piece.node;
+        node.setPosition(left, top, left + piece.width, top + piece.height);
+        if (!node.hasDisplayList()) {
+            RecordingCanvas recording = node.beginRecording();
+            try {
+                commands(recording, piece);
+            } finally {
+                node.endRecording();
+            }
+        }
+        canvas.drawRenderNode(node);
+    }
+
+    /** Runs the commands of a part, which holds no hosted view. */
+    private void commands(Canvas canvas, Piece piece) {
+        int[] ownInts = ints;
+        float[] ownFloats = floats;
+        ints = piece.ints;
+        floats = piece.floats;
+        run(null, canvas, 0, piece.count);
+        ints = ownInts;
+        floats = ownFloats;
     }
 
     /**

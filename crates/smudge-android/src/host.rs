@@ -638,6 +638,7 @@ impl Host {
         match DriverHandle::open(setup, window, move || ring(&*wake)) {
             Ok(mut app) => {
                 app.app().point_by_finger();
+                app.app().mark_pieces();
                 self.keyboard.watch(app.app());
                 self.app = Some(app);
             }

@@ -3241,6 +3241,7 @@ name = "smudge-android"
 version = "0.6.0"
 dependencies = [
  "jni-sys 0.4.1",
+ "proptest",
  "smudge-core",
  "smudge-cpu",
  "smudge-platform",

@@ -53,8 +53,15 @@ type Sharp = ([i32; 6], (u32, u32));
 struct Entry {
     bitmap: usize,
     bytes: usize,
-    /// The number of the last picture that drew it.
+    /// The number of the last picture with a command that draws it.
     used: u64,
+}
+
+impl Entry {
+    /// Returns the number of the last picture that shows it.
+    fn used(&self, bitmaps: &Bitmaps) -> u64 {
+        self.used.max(bitmaps.used(self.bitmap))
+    }
 }
 
 /// The bitmaps by what they show.
@@ -108,7 +115,7 @@ impl Pictures {
 
     /// Starts the next picture, and lets the images go that the app dropped.
     pub(crate) fn begin(&mut self, bitmaps: &mut Bitmaps) {
-        self.picture += 1;
+        self.picture = bitmaps.picture();
         let dropped = self.images.extract_if(|_, image| !image.is_shared());
         for number in dropped.map(|(number, _)| number).collect::<Vec<_>>() {
             for key in [Key::Colors(number), Key::Alpha(number)] {
@@ -221,15 +228,16 @@ impl Pictures {
     /// rest is within the limit.
     pub(crate) fn end(&mut self, bitmaps: &mut Bitmaps) {
         let picture = self.picture;
-        let drawn = self.entries.values().filter(|entry| entry.used == picture);
+        let drawn = self.entries.values();
+        let drawn = drawn.filter(|entry| entry.used(bitmaps) == picture);
         let drawn: usize = drawn.map(|entry| entry.bytes).sum();
         let limit = (TIMES * drawn).max(LEAST).min(self.limit);
         while self.bytes > limit {
             let unused = self
                 .entries
                 .iter()
-                .filter(|(_, entry)| entry.used < picture);
-            let Some((&key, _)) = unused.min_by_key(|(_, entry)| entry.used) else {
+                .filter(|(_, entry)| entry.used(bitmaps) < picture);
+            let Some((&key, _)) = unused.min_by_key(|(_, entry)| entry.used(bitmaps)) else {
                 break;
             };
             self.remove(bitmaps, key);

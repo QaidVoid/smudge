@@ -18,6 +18,8 @@ pub(crate) struct Bitmaps {
     places: Vec<Place>,
     /// The places whose change Java learns with the next picture.
     changed: Vec<usize>,
+    /// The number of the current picture.
+    picture: u64,
 }
 
 /// One number.
@@ -25,6 +27,10 @@ pub(crate) struct Bitmaps {
 struct Place {
     bitmap: Option<Bitmap>,
     change: Change,
+    /// The picture that brought the bitmap.
+    made: u64,
+    /// The last picture with a part that Java kept and that draws from it.
+    used: u64,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -77,6 +83,7 @@ impl Bitmaps {
     /// Starts the next picture. Java has copied the last one, so its
     /// pixels are let go, unless they are kept.
     pub(crate) fn begin(&mut self) {
+        self.picture += 1;
         for place in self.changed.drain(..) {
             let place = &mut self.places[place];
             place.change = Change::None;
@@ -100,7 +107,9 @@ impl Bitmaps {
         if free.is_none() {
             self.places.push(Place::default());
         }
-        self.places[number].bitmap = Some(Bitmap {
+        let place = &mut self.places[number];
+        (place.made, place.used) = (self.picture, 0);
+        place.bitmap = Some(Bitmap {
             width,
             height,
             color,
@@ -109,6 +118,27 @@ impl Bitmaps {
         });
         self.change(number, Change::Replaced);
         number
+    }
+
+    /// Returns the number of the current picture.
+    pub(crate) fn picture(&self) -> u64 {
+        self.picture
+    }
+
+    /// Returns the picture that brought a bitmap, or `None` when it is gone.
+    pub(crate) fn made(&self, number: usize) -> Option<u64> {
+        let place = self.places.get(number)?;
+        place.bitmap.as_ref().map(|_| place.made)
+    }
+
+    /// Returns the last picture with a kept part that draws from a bitmap.
+    pub(crate) fn used(&self, number: usize) -> u64 {
+        self.places[number].used
+    }
+
+    /// Notes that the picture shows a kept part that draws from a bitmap.
+    pub(crate) fn keep(&mut self, number: usize) {
+        self.places[number].used = self.picture;
     }
 
     /// Lends the pixels of a bitmap that keeps them, which are about to change.

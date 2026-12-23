@@ -66,17 +66,13 @@ fn parts(segment: &Segment) -> (i32, impl Iterator<Item = Point>) {
     (kind, points.into_iter().take(count))
 }
 
-/// The place of a path in Java's table.
-struct Slot {
-    number: usize,
-    /// The number of the last picture that drew it.
-    used: u64,
-}
-
-/// The paths of the last picture by what [`describe`] writes for them.
+/// The paths of the last picture.
 #[derive(Default)]
 pub(crate) struct Paths {
-    slots: HashMap<Box<[i32]>, Slot>,
+    /// The number of each by what [`describe`] writes for it.
+    numbers: HashMap<Box<[i32]>, usize>,
+    /// The last picture that drew each number.
+    used: Vec<u64>,
     /// The description of the current path.
     key: Vec<i32>,
     /// The paths that the picture brings, with their numbers.
@@ -98,17 +94,24 @@ impl Paths {
     pub(crate) fn number(&mut self, paint: &Arc<PathPaint>) -> (usize, Point) {
         let start = first(paint);
         describe(paint, start, &mut self.key);
-        if let Some(slot) = self.slots.get_mut(self.key.as_slice()) {
-            slot.used = self.picture;
-            return (slot.number, start);
+        if let Some(&number) = self.numbers.get(self.key.as_slice()) {
+            self.used[number] = self.picture;
+            return (number, start);
         }
-        let count = self.slots.len() + self.free.len();
-        let number = self.free.pop().unwrap_or(count);
-        let used = self.picture;
-        self.slots
-            .insert(self.key.as_slice().into(), Slot { number, used });
+        let number = self.free.pop().unwrap_or(self.used.len());
+        if number == self.used.len() {
+            self.used.push(0);
+        }
+        self.used[number] = self.picture;
+        self.numbers.insert(self.key.as_slice().into(), number);
         self.made.push((number, paint.clone()));
         (number, start)
+    }
+
+    /// Notes that a part which Java kept in the last picture draws the path
+    /// `number` in this one.
+    pub(crate) fn keep(&mut self, number: usize) {
+        self.used[number] = self.picture;
     }
 
     /// Ends the picture, and writes which paths it brings and which it lets
@@ -117,12 +120,12 @@ impl Paths {
         for (number, paint) in self.made.drain(..) {
             write(&paint, number, ints, floats);
         }
-        let (free, picture) = (&mut self.free, self.picture);
-        self.slots.retain(|_, slot| {
-            let kept = slot.used == picture;
+        let (free, used, picture) = (&mut self.free, &self.used, self.picture);
+        self.numbers.retain(|_, number| {
+            let kept = used[*number] == picture;
             if !kept {
-                ints.put([wire::PATH_FREE, slot.number as i32]);
-                free.push(slot.number);
+                ints.put([wire::PATH_FREE, *number as i32]);
+                free.push(*number);
             }
             kept
         });

@@ -25,7 +25,7 @@ fn only_what_ends_with_the_layout_is_drawn_to_the_end_of_the_surface() {
     list.pop_clip();
     list.finish();
 
-    let ends = reach_the_end(&list, SURFACE);
+    let ends = as_a_window_shows(&list, SURFACE);
     let ends = ends.items().iter().filter_map(|item| match item {
         DisplayItem::PushClip(rect) => Some(rect.x1),
         DisplayItem::Op(op) => Some(op.bounds().x1 + 40.0),

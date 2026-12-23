@@ -384,15 +384,16 @@ fn a_new_or_trimmed_view_gets_the_whole_picture_again() {
         host.create(view, 1200, 2000, 2.0);
         host.started(view);
         host.frame(view, 0);
-        let shown = picture(&host);
-        host.stopped(view);
-        host.trim();
-        host.started(view);
-        host.frame(view, 0);
-        assert!(
-            shown == picture(&host),
-            "a trimmed view draws something else"
-        );
+        let bitmaps = picture(&host).2;
+        let [shown, again] = [(); 2].map(|()| {
+            host.stopped(view);
+            host.trim();
+            host.started(view);
+            host.frame(view, 0);
+            picture(&host)
+        });
+        assert!(shown.2 == bitmaps, "a trimmed view has all bitmaps");
+        assert!(shown == again, "a trimmed view draws the same");
         host.destroyed(view, false);
         shown
     };
@@ -400,6 +401,27 @@ fn a_new_or_trimmed_view_gets_the_whole_picture_again() {
     assert!(first.2.len() > 4, "{} bitmaps", first.2.len());
     assert!(first.0.contains(&wire::PATH));
     assert!(first == show(2), "the second view draws something else");
+}
+
+#[test]
+fn pictures_are_counted_from_the_first_one_of_a_new_or_trimmed_view() {
+    let mut phone = Phone::new(Acts::EachFrame);
+    for view in 1..=2 {
+        phone.show(view, (400, 100));
+        for count in 1..=3 {
+            assert!(phone.refresh(view));
+            assert_eq!(phone.header(wire::COUNT), count);
+        }
+        phone.host.stopped(view);
+        phone.host.started(view);
+        assert!(phone.refresh(view));
+        assert_eq!(phone.header(wire::COUNT), 4, "a stop alone lets nothing go");
+        phone.host.stopped(view);
+        phone.host.trim();
+        phone.host.started(view);
+        assert!(phone.refresh(view));
+        assert_eq!(phone.header(wire::COUNT), 1);
+    }
 }
 
 #[test]
