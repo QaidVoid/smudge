@@ -41,6 +41,8 @@ struct Objects {
     layer: ZwlrLayerSurfaceV1,
     /// What it opened as, which is fixed while it is open.
     namespace: String,
+    /// Whether the compositor knows that nothing shows through.
+    opaque: Cell<bool>,
     viewport: Option<WpViewport>,
     fractional: Option<WpFractionalScaleV1>,
 }
@@ -147,6 +149,7 @@ impl Shown {
             surface,
             layer: object,
             namespace: layer.namespace.clone(),
+            opaque: Cell::new(false),
             viewport,
             fractional,
         }));
@@ -344,12 +347,18 @@ impl Shown {
         }
     }
 
-    /// Shows `buffer`, which differs in `changed` from what shows now.
-    pub(super) fn present(&self, buffer: &WlBuffer, changed: &[PixelRect]) {
+    /// Shows `buffer`, which differs in `changed` from what shows now. What is
+    /// behind an `opaque` one need not be drawn. A window that has shown an
+    /// opaque one shows no other, because its clear color is fixed while it is
+    /// open.
+    pub(super) fn present(&self, buffer: &WlBuffer, changed: &[PixelRect], opaque: bool) {
         self.await_next_frame();
         let objects = self.objects.borrow();
         let Some(Objects {
-            surface, viewport, ..
+            surface,
+            viewport,
+            opaque: known,
+            ..
         }) = objects.as_ref()
         else {
             return;
@@ -359,6 +368,12 @@ impl Shown {
             viewport.set_destination(width as i32, height as i32);
         } else {
             surface.set_buffer_scale((self.scale.get() / SCALE_STEPS) as i32);
+        }
+        if opaque && !known.replace(true) {
+            let region = self.shell.compositor.create_region(&self.shell.queue, ());
+            region.add(0, 0, i32::MAX, i32::MAX);
+            surface.set_opaque_region(Some(&region));
+            region.destroy();
         }
         surface.attach(Some(buffer), 0, 0);
         for rect in changed {

@@ -34,6 +34,18 @@ const HISTORY: usize = 3;
 /// only a fourth present in a row at age 0 shows that the ages are unknown.
 const UNKNOWN_AGE_PRESENTS: u8 = 4;
 
+/// The bits of a word that hold the colors and not the alpha.
+pub(crate) const COLORS: u32 = 0x00ff_ffff;
+
+/// Returns what draws straight into a window buffer that takes the bits of
+/// `kept`.
+fn direct(kept: u32, width: u32, height: u32) -> CpuTarget {
+    CpuTarget::Direct(match kept {
+        COLORS => XrgbRenderer::new(width, height),
+        _ => XrgbRenderer::with_alpha(width, height),
+    })
+}
+
 /// Where the CPU renderer draws a frame before the window shows it.
 enum CpuTarget {
     /// Straight into the window buffer, which then holds the only copy of
@@ -71,6 +83,8 @@ pub(crate) struct CpuFrames {
     height: u32,
     /// Whether every present tints the frame's damage in the window buffer.
     show_damage: bool,
+    /// The bits of a word that the window takes: all, or only the colors.
+    kept: u32,
     /// The damage the overlay tints, each pixel once.
     cover: Cover,
     /// The damage of the frames the window presented, most recent first.
@@ -166,16 +180,28 @@ impl CpuFrames {
     /// age, and from then on through a pixmap, as [`CpuTarget`] explains.
     /// With `show_damage`, they always go through the pixmap.
     pub(crate) fn new(width: u32, height: u32, show_damage: bool) -> CpuFrames {
+        CpuFrames::keeping(COLORS, width, height, show_damage)
+    }
+
+    /// Creates the renderer for a surface that shows what is behind it. Its
+    /// words are `0xAARRGGBB` with the colors multiplied by the alpha.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn with_alpha(width: u32, height: u32, show_damage: bool) -> CpuFrames {
+        CpuFrames::keeping(u32::MAX, width, height, show_damage)
+    }
+
+    fn keeping(kept: u32, width: u32, height: u32, show_damage: bool) -> CpuFrames {
         let target = if show_damage {
             CpuTarget::Pixmap(CpuRenderer::new(width, height))
         } else {
-            CpuTarget::Direct(XrgbRenderer::new(width, height))
+            direct(kept, width, height)
         };
         CpuFrames {
             target,
             width,
             height,
             show_damage,
+            kept,
             cover: Cover::default(),
             history: DamageHistory::default(),
             region: Vec::new(),
@@ -221,7 +247,7 @@ impl CpuFrames {
         } else {
             self.overlay = None;
             if !self.show_damage && self.unknown_ages < UNKNOWN_AGE_PRESENTS {
-                self.target = CpuTarget::Direct(XrgbRenderer::new(self.width, self.height));
+                self.target = direct(self.kept, self.width, self.height);
             }
         }
         self.history.clear();
@@ -370,10 +396,10 @@ impl CpuFrames {
                 let mut bytes_copied = 0;
                 for &rect in &self.region {
                     bytes_copied += u64::from(rect.width) * u64::from(rect.height) * 4;
-                    copy_rect(renderer.pixels(), self.width, buffer, rect);
+                    copy_rect(renderer.pixels(), self.width, buffer, rect, self.kept);
                 }
                 if self.show_damage {
-                    tint_rects(buffer, self.width, self.cover.of(frame.damage));
+                    tint_rects(buffer, self.width, self.cover.of(frame.damage), self.kept);
                 }
                 let copy = copy_start.elapsed();
                 #[cfg(feature = "_devtools")]
@@ -389,7 +415,7 @@ impl CpuFrames {
                         } else {
                             overlay.renderer.render(over);
                         }
-                        composite_over(overlay.renderer.pixels(), buffer);
+                        composite_over(overlay.renderer.pixels(), buffer, self.kept);
                     }
                     overlay_start.elapsed()
                 };
@@ -570,9 +596,8 @@ impl PresentStatsHandle {
 /// `source` is the renderer's pixmap as premultiplied RGBA8, row-major with no
 /// padding between rows, `source_width` pixels per row. `destination` is the
 /// window buffer, one `u32` per pixel, with the same width as the pixmap. Each
-/// destination entry becomes `0x00RRGGBB`: the alpha channel is dropped, so a
-/// non-opaque clear color is unsupported and the copy would lose it. Pixels
-/// outside `rect` are left alone.
+/// destination entry becomes `0xAARRGGBB`, of which the bits of `kept` stay.
+/// Pixels outside `rect` are left alone.
 ///
 /// # Panics
 ///
@@ -584,44 +609,45 @@ pub(crate) fn copy_rect(
     source_width: u32,
     destination: &mut [u32],
     rect: PixelRect,
+    kept: u32,
 ) {
     let stride = source_width as usize;
     let width = rect.width as usize;
     for y in rect.y..rect.y + rect.height {
         let source_row = &source[(y as usize * stride + rect.x as usize) * 4..][..width * 4];
         let destination_row = &mut destination[y as usize * stride + rect.x as usize..][..width];
-        for (pixel, rgba) in destination_row
+        for (pixel, [red, green, blue, alpha]) in destination_row
             .iter_mut()
             .zip(source_row.as_chunks::<4>().0)
         {
-            *pixel = u32::from(rgba[0]) << 16 | u32::from(rgba[1]) << 8 | u32::from(rgba[2]);
+            *pixel = u32::from_be_bytes([*alpha, *red, *green, *blue]) & kept;
         }
     }
 }
 
 /// Blends `source`, premultiplied RGBA pixels, over `destination`, which
-/// holds one `0x00RRGGBB` entry per pixel of the same surface, as
-/// [`copy_rect`] writes it.
+/// holds one entry per pixel of the same surface, as [`copy_rect`] writes it.
 ///
 /// A pixel the source leaves transparent keeps the destination's.
 #[cfg(feature = "_devtools")]
-pub(crate) fn composite_over(source: &[u8], destination: &mut [u32]) {
+pub(crate) fn composite_over(source: &[u8], destination: &mut [u32], kept: u32) {
     for (pixel, rgba) in destination.iter_mut().zip(source.as_chunks::<4>().0) {
         if rgba[3] != 0 {
-            *pixel = over(*pixel, *rgba);
+            *pixel = over(*pixel, *rgba) & kept;
         }
     }
 }
 
 /// Returns `rgba`, a premultiplied RGBA pixel, blended over `pixel`, a
-/// `0x00RRGGBB` entry.
+/// premultiplied `0xAARRGGBB` entry.
 fn over(pixel: u32, rgba: [u8; 4]) -> u32 {
     let keep = 255 - u32::from(rgba[3]);
     let blend = |source: u8, shift: u32| {
         let under = (pixel >> shift) & 0xff;
         (u32::from(source) + (under * keep + 127) / 255).min(255)
     };
-    blend(rgba[0], 16) << 16 | blend(rgba[1], 8) << 8 | blend(rgba[2], 0)
+    let colors = blend(rgba[0], 16) << 16 | blend(rgba[1], 8) << 8 | blend(rgba[2], 0);
+    blend(rgba[3], 24) << 24 | colors
 }
 
 /// Draws everything a window buffer of `age` is missing for `frame` straight
@@ -668,8 +694,8 @@ pub(crate) fn draw_direct(
 
 /// Blends the damage overlay's tint over the frame's damage rectangles.
 ///
-/// `buffer` holds one `0x00RRGGBB` entry per pixel with `surface_width` entries
-/// per row, as [`copy_rect`] writes it. Only the pixels inside `rects` change.
+/// `buffer` holds one entry per pixel with `surface_width` entries per row, as
+/// [`copy_rect`] writes it with the same `kept`. Only the pixels inside `rects` change.
 /// The tint lives in the window buffer alone: the next present copies the whole
 /// pixmap again, so no tint reaches the renderer's pixmap and none survives in
 /// a reused window buffer.
@@ -679,14 +705,14 @@ pub(crate) fn draw_direct(
 /// Panics when a rect reaches outside the surface, which means the frame was
 /// produced for a surface of a different size. That is a broken invariant of
 /// the caller, not input from outside the library.
-pub(crate) fn tint_rects(buffer: &mut [u32], surface_width: u32, rects: &[PixelRect]) {
+pub(crate) fn tint_rects(buffer: &mut [u32], surface_width: u32, rects: &[PixelRect], kept: u32) {
     for rect in rects {
         let row_width = rect.width as usize;
         for y in rect.y..rect.y + rect.height {
             let row =
                 &mut buffer[y as usize * surface_width as usize + rect.x as usize..][..row_width];
             for pixel in row {
-                *pixel = over(*pixel, TINT);
+                *pixel = over(*pixel, TINT) & kept;
             }
         }
     }

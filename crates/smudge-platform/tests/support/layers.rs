@@ -26,6 +26,7 @@ use smudge_platform::{PlatformError, RendererChoice, RunUntil, WindowOptions, ru
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_server::protocol::wl_pointer::{Axis, ButtonState, WlPointer};
+use wayland_server::protocol::wl_shm::Format;
 use wayland_server::protocol::wl_surface::WlSurface;
 
 use crate::linux::{Check, busy_ticks, this};
@@ -121,6 +122,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_buffer_that_the_compositor_holds_is_never_written",
         a_buffer_that_the_compositor_holds_is_never_written,
+    ),
+    (
+        "a_strip_shows_what_is_behind_it",
+        a_strip_shows_what_is_behind_it,
     ),
     (
         "a_strip_that_the_compositor_closes_is_closed_for_the_app",
@@ -545,6 +550,44 @@ fn assert_boxed((width, height): (i32, i32), pixels: &[u8], left: i32) {
         };
         assert_eq!(&pixel[..3], color, "pixel {x} of {width} x {height}");
     }
+}
+
+fn a_strip_shows_what_is_behind_it() -> Result<(), String> {
+    let compositor = Scripted::start("glass", offer(&[PLAIN]));
+    let mut client = start(&compositor, "glass");
+    shown(&compositor, 0);
+    for left in [0, 10, 20] {
+        if left > 0 {
+            step(&compositor, &mut client, 0);
+        }
+        let picture = compositor.with(|desk| desk.surfaces[0].picture.clone());
+        let picture = picture.expect("it shows something");
+        assert!(!picture.opaque, "what is behind would be left out");
+        assert_eq!(picture.format, Format::Argb8888);
+        let at = |x: i32| &picture.pixels.as_chunks::<4>().0[x as usize];
+        assert_eq!(at(left + 5), &[0, 0, 255, 255], "the box");
+        for clear in [left + 15, (left - 5).rem_euclid(800)] {
+            assert_eq!(at(clear), &[51, 0, 0, 51], "pixel {clear} beside the box");
+        }
+    }
+    assert!(client.finish());
+
+    let client = start(&compositor, "strip");
+    let picture = compositor.wait("no strip", |desk| desk.surfaces.get(1)?.picture.clone());
+    assert!(picture.opaque);
+    let solid = |pixel: &[u8; 4]| pixel[3] == 255;
+    assert!(picture.pixels.as_chunks::<4>().0.iter().all(solid));
+    compositor.with(|desk| {
+        desk.resize(1, (900, 40));
+        desk.rescale(1, 180);
+    });
+    let picture = compositor.wait("the strip does not grow", |desk| {
+        let picture = desk.surfaces[1].picture.as_ref()?;
+        (picture.size == (1350, 60)).then(|| picture.clone())
+    });
+    assert!(picture.opaque, "the region follows the size");
+    assert!(client.finish());
+    Ok(())
 }
 
 fn a_strip_that_the_compositor_closes_is_closed_for_the_app() -> Result<(), String> {
@@ -1482,10 +1525,18 @@ fn reads(queues: usize) -> Element<Panel> {
 /// Runs the client `name`, if it is one of this module.
 pub(crate) fn client(name: &str) -> Option<ExitCode> {
     let ended = match name {
-        "strip" => {
+        "strip" | "glass" => {
+            let color = match name {
+                "glass" => Color::rgba(0, 0, 255, 51),
+                _ => Color::WHITE,
+            };
             let left = RwSignal::new(0.0);
             let shown = left.clone();
-            run_with(strip(), move || view(&shown), move |_| listen(left))
+            run_with(
+                strip().clear_color(color),
+                move || view(&shown),
+                move |_| listen(left),
+            )
         }
         "shelf" => {
             let there = RwSignal::new(false);

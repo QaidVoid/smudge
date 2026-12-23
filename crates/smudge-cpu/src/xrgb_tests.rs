@@ -300,3 +300,27 @@ fn banded_xrgb_converts_overlapping_damage_and_leaves_other_words_alone() {
     assert_eq!(at(790, 550), UNTOUCHED);
     assert_eq!(at(805, 0), UNTOUCHED);
 }
+
+#[test]
+fn a_buffer_with_alpha_holds_the_words_of_a_full_repaint() {
+    let externals = ExternalTable::default();
+    let list = scene(1);
+    let see_through = |damage| FrameOutput {
+        clear_color: Color::rgba(17, 36, 237, 100),
+        ..frame(&externals, &list, damage, 1.0)
+    };
+    let all = [whole()];
+    let mut whole = CpuRenderer::new(SIZE, SIZE);
+    whole.render(&see_through(&all));
+    let expected = whole.pixels().as_chunks::<4>().0.iter();
+    let expected: Vec<u32> = expected
+        .map(|&[red, green, blue, alpha]| u32::from_be_bytes([alpha, red, green, blue]))
+        .collect();
+
+    let mut buffer = vec![UNTOUCHED; (SIZE * SIZE) as usize];
+    let mut renderer = XrgbRenderer::with_alpha(SIZE, SIZE);
+    renderer.render_into(&see_through(&all), &mut buffer);
+    assert_eq!(buffer, expected);
+    renderer.render_into(&see_through(&all), &mut buffer);
+    assert_eq!(buffer, expected, "nothing adds up when it draws again");
+}

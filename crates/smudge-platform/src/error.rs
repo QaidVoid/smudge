@@ -27,7 +27,8 @@ pub enum PlatformError {
     /// renderer with no usable adapter, or a window the GPU renderer cannot
     /// present to.
     Renderer(String),
-    /// The window attributes gave a clear color that is not opaque.
+    /// The attributes of an ordinary window gave a clear color that is not
+    /// opaque.
     ///
     /// Presentation copies only the color channels of the surface into the
     /// window, so a clear color with any transparency cannot be shown.

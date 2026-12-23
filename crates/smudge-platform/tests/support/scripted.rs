@@ -9,9 +9,9 @@ use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -274,6 +274,8 @@ pub(crate) struct Surface {
     frame: Option<WlCallback>,
     destination: Option<(i32, i32)>,
     scale: i32,
+    /// Where the client said that nothing shows through, in logical pixels.
+    opaque: Option<[i32; 4]>,
     fraction: Option<WpFractionalScaleV1>,
     /// What it shows.
     pub(crate) picture: Option<Picture>,
@@ -288,6 +290,10 @@ pub(crate) struct Picture {
     pub(crate) shows: Option<(i32, i32)>,
     /// How many pixels of the buffer make one of the surface.
     pub(crate) scale: i32,
+    /// Whether the compositor may leave out all that is behind.
+    pub(crate) opaque: bool,
+    pub(crate) format: wl_shm::Format,
+    /// Blue, green, red and alpha.
     pub(crate) pixels: Vec<u8>,
 }
 
@@ -531,10 +537,21 @@ impl Desk {
                 let same = shown.pixels == whole;
                 assert!(same, "the damage or the buffer misses a change: {damage:?}");
             }
+            let (wide, high) = surface
+                .destination
+                .unwrap_or((width / surface.scale, height / surface.scale));
+            let covers = |[x, y, width, height]: [i32; 4]| {
+                x <= 0
+                    && y <= 0
+                    && x.saturating_add(width) >= wide
+                    && y.saturating_add(height) >= high
+            };
             surface.picture = Some(Picture {
                 size: pixels.size,
                 shows: surface.destination,
                 scale: surface.scale,
+                opaque: surface.opaque.is_some_and(covers),
+                format: pixels.format,
                 pixels: whole,
             });
             surface.presents.push(damage);
@@ -567,7 +584,11 @@ struct Pixels {
     offset: i32,
     stride: i32,
     size: (i32, i32),
+    format: wl_shm::Format,
 }
+
+/// The rectangle that a client gave to a region, if it did.
+type Area = Mutex<Option<[i32; 4]>>;
 
 /// The memory that a client shares, and how much of it the client named.
 struct Pool {
@@ -576,7 +597,7 @@ struct Pool {
 }
 
 impl Pixels {
-    /// Reads the red, green, blue and unused bytes of every pixel.
+    /// Reads the blue, green, red and alpha bytes of every pixel.
     fn read(&self) -> Vec<u8> {
         let row = self.size.0 as usize * 4;
         let mut pixels = vec![0; row * self.size.1 as usize];
@@ -648,6 +669,7 @@ impl GlobalDispatch<WlShm, ()> for Desk {
         init: &mut DataInit<'_, Desk>,
     ) {
         let shm = init.init(new, ());
+        shm.format(wl_shm::Format::Argb8888);
         shm.format(wl_shm::Format::Xrgb8888);
     }
 }
@@ -704,8 +726,17 @@ impl GlobalDispatch<WlOutput, &'static str> for Desk {
 requests!(WlOutput, &'static str, wl_output, |_, _, request, _, _| {
     let _ = request;
 });
-requests!(WlRegion, (), wl_region, |_, _, request, _, _| {
-    let _ = request;
+requests!(WlRegion, Area, wl_region, |_, _, request, area, _| {
+    if let wl_region::Request::Add {
+        x,
+        y,
+        width,
+        height,
+    } = request
+    {
+        let mut area = area.lock().expect("nothing panicked");
+        *area = Some([x, y, width, height]);
+    }
 });
 requests!(WlCallback, (), wl_callback, |_, _, request, _, _| {
     let _ = request;
@@ -791,6 +822,7 @@ requests!(
                 damage: Vec::new(),
                 frame: None,
                 destination: None,
+                opaque: None,
                 scale: 1,
                 fraction: None,
                 picture: None,
@@ -798,7 +830,7 @@ requests!(
             });
         }
         wl_compositor::Request::CreateRegion { id } => {
-            init.init(id, ());
+            init.init(id, Area::default());
         }
         _ => {}
     }
@@ -825,7 +857,7 @@ requests!(
             width,
             height,
             stride,
-            ..
+            format,
         } => {
             let end = i64::from(offset) + i64::from(stride) * i64::from(height);
             assert!(
@@ -843,6 +875,7 @@ requests!(
                     offset,
                     stride,
                     size: (width, height),
+                    format: format.into_result().expect("a known format"),
                 },
             );
         }
@@ -878,6 +911,12 @@ requests!(
                 height,
             } => surface.damage.push([x, y, width, height]),
             wl_surface::Request::SetBufferScale { scale } => surface.scale = scale,
+            wl_surface::Request::SetOpaqueRegion { region } => {
+                surface.opaque = region.and_then(|region| {
+                    let area: &Area = region.data().expect("a region");
+                    *area.lock().expect("nothing panicked")
+                });
+            }
             wl_surface::Request::Frame { callback } => {
                 surface.frame = Some(init.init(callback, ()));
             }

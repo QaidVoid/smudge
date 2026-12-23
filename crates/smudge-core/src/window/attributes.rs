@@ -80,7 +80,9 @@ pub struct WindowAttributes {
     /// The color the renderer fills the surface with before it draws.
     ///
     /// It has to be opaque, because presentation copies only the color
-    /// channels into the window. The default is the theme's window color.
+    /// channels into the window. A window with the role
+    /// [`Layer`](SurfaceRole::Layer) shows what is behind a translucent color.
+    /// The default is the theme's window color.
     pub clear_color: ColorValue,
     /// What the window is for.
     pub role: SurfaceRole,

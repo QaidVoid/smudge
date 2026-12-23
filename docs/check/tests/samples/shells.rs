@@ -63,6 +63,18 @@ fn open_strip(output: OutputId) -> WindowHandle {
     })
 }
 
+fn open_round_bar(attributes: WindowAttributes) -> WindowHandle {
+    let attributes = attributes.clear_color(Color::TRANSPARENT);
+    commands::open(attributes, || {
+        row()
+            .width(pct(100.0))
+            .height(pct(100.0))
+            .background(Color::rgba(20, 22, 28, 220))
+            .corner_radius(12.0)
+            .child(label("Hello"))
+    })
+}
+
 fn slides(hidden: RwSignal<bool>) -> Element<Panel> {
     RenderEffect::new(move || {
         let (top, zone) = if hidden.get() {

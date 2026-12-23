@@ -78,6 +78,7 @@ use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_compositor::{self, WlCompositor};
 use wayland_client::protocol::wl_output::WlOutput;
+use wayland_client::protocol::wl_region::{self, WlRegion};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_shm::{self, Format, WlShm};
@@ -748,6 +749,7 @@ macro_rules! ignore {
 
 ignore!(
     WlCompositor in wl_compositor,
+    WlRegion in wl_region,
     WlShm in wl_shm,
     ZwlrLayerShellV1 in zwlr_layer_shell_v1,
     WpCursorShapeManagerV1 in wp_cursor_shape_manager_v1,

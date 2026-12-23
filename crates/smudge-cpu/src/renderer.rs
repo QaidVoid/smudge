@@ -13,7 +13,7 @@ use crate::draw::{
 use crate::glyph_cache::GlyphCache;
 #[cfg(not(target_family = "wasm"))]
 use crate::pixels::to_bgra;
-use crate::xrgb::to_xrgb;
+use crate::xrgb::to_words;
 
 #[cfg(not(target_family = "wasm"))]
 #[path = "parallel.rs"]
@@ -139,6 +139,8 @@ pub(crate) enum Format {
     Rgba,
     /// Rewrite the painted pixels into window buffer words.
     Xrgb,
+    /// The same words with the alpha above the colors.
+    Argb,
     /// Swap the red and the blue channel and keep the alpha.
     #[cfg(not(target_family = "wasm"))]
     Bgra,
@@ -176,7 +178,8 @@ impl Format {
         };
         match self {
             Self::Rgba => {}
-            Self::Xrgb => to_xrgb(canvas.pixels, canvas.width, local),
+            Self::Xrgb => to_words(canvas.pixels, canvas.width, local, 0x00ff_ffff),
+            Self::Argb => to_words(canvas.pixels, canvas.width, local, u32::MAX),
             #[cfg(not(target_family = "wasm"))]
             Self::Bgra => to_bgra(canvas.pixels, canvas.width, local),
         }

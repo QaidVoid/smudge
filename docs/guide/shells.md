@@ -111,6 +111,7 @@ cargo run -p smudge --example strip
 | `margin` | The distance to the edges it touches, in logical pixels, rounded to whole ones. |
 | `keyboard` | Whether it wants the keyboard. Keys do not reach a surface yet, so leave it at `KeyboardInteractivity::None`. `Exclusive` would keep them from every other window for nothing. |
 | `namespace` | A name by which a compositor's settings can find the surface. |
+| `WindowAttributes::clear_color` | The color behind the widgets. A translucent one shows what is behind the surface, see below. |
 | `WindowAttributes::size` | The size in logical pixels. Between two opposite edges that it touches, the compositor stretches the surface and that length has no effect. |
 | `WindowAttributes::output` | The monitor. Without one, the compositor chooses. |
 
@@ -120,6 +121,24 @@ cargo run -p smudge --example strip
 | `Auto` | Reserves the thickness that the compositor gave the surface, along the one edge it is docked to, and nothing without such an edge. |
 | `Pixels(length)` | Reserves this much along that edge. |
 | `Ignore` | Reserves nothing and does not move for others, as a wallpaper needs it. |
+
+A bar with round corners over the wallpaper has a transparent `clear_color`, and a root with a background and a radius:
+
+```rust
+fn open_round_bar(attributes: WindowAttributes) -> WindowHandle {
+    let attributes = attributes.clear_color(Color::TRANSPARENT);
+    commands::open(attributes, || {
+        row()
+            .width(pct(100.0))
+            .height(pct(100.0))
+            .background(Color::rgba(20, 22, 28, 220))
+            .corner_radius(12.0)
+            .child(label("Hello"))
+    })
+}
+```
+
+The color has to be a literal, because a translucent color of the theme is drawn opaque. The mouse stays with the surface over its transparent parts too.
 
 `commands::update_layer` changes these settings of the surface whose code calls it, and gets the present ones to start from. This strip slides behind the edge and gives its space back while `hidden` is true:
 
@@ -325,5 +344,6 @@ fn taskbar() -> Element<Panel> {
 - **Input is the mouse and the touchpad.** Keys, input methods and touch do not reach layer surfaces, and an app cannot lock the pointer there.
 - **The cursor needs `cursor-shape-v1` or a cursor theme.** Without the protocol, Smudge reads the theme that `XCURSOR_THEME` and `XCURSOR_SIZE` name, or the one called `default`, and shows the first picture of an animated cursor. Without either, the compositor decides what the cursor looks like, and `Cursor::Hidden` does not hide it.
 - **Only the CPU renderer draws them.** Asking for the GPU renderer ends the run with an error before the first window opens. A small change is cheap, but one that repaints a whole monitor in every frame is expensive.
+- **Nothing blurs what is behind them.** A translucent surface shows it sharp.
 - **Screen readers do not see them.**
 - **The size stays as it was opened.** Only the compositor changes it.

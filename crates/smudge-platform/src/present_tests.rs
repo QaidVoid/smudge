@@ -7,7 +7,8 @@ use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
 use smudge_cpu::{CpuRenderer, XrgbRenderer};
 
 use super::{
-    CpuFrames, DamageHistory, copy_rect, damage_region, draw_direct, present_skipped, tint_rects,
+    COLORS, CpuFrames, DamageHistory, copy_rect, damage_region, draw_direct, present_skipped,
+    tint_rects,
 };
 
 /// Returns a one-pixel rectangle at the given position, so tests can tell
@@ -41,6 +42,7 @@ fn copy_rect_writes_only_the_rect() {
             width: 2,
             height: 2,
         },
+        COLORS,
     );
 
     assert_eq!(&destination[..4], &[0x00aa_bbcc; 4]);
@@ -69,6 +71,7 @@ fn copy_rect_drops_the_alpha_channel() {
             width: 1,
             height: 1,
         },
+        COLORS,
     );
 
     assert_eq!(destination, [0x00c8_9664]);
@@ -325,6 +328,7 @@ fn the_tint_changes_only_the_pixels_inside_the_damage_rect() {
             width: 1,
             height: 1,
         }],
+        COLORS,
     );
 
     assert_eq!(buffer[4], 0x006a_2c36);
@@ -346,9 +350,38 @@ fn the_tint_blends_toward_its_color_instead_of_replacing() {
             width: 1,
             height: 1,
         }],
+        COLORS,
     );
 
     assert_eq!(buffer, [0x00ff_b7b7]);
+}
+
+#[test]
+fn a_surface_with_alpha_keeps_it_on_both_paths_and_under_the_tint() {
+    let list = DisplayList::new();
+    let whole = PixelRect {
+        width: 2,
+        height: 2,
+        ..rect(0, 0)
+    };
+    let frame = FrameOutput {
+        externals: &ExternalTable::default(),
+        list: &list,
+        damage: &[whole],
+        full: true,
+        clear_color: Color::rgba(0, 0, 255, 51),
+        scale: 1.0,
+    };
+    let mut plain = [0; 4];
+    CpuFrames::with_alpha(2, 2, false).draw(&frame, None, 0, &mut plain);
+    assert_eq!(plain, [0x3300_0033; 4]);
+
+    let mut tinted = plain;
+    tint_rects(&mut tinted, 2, &[whole], u32::MAX);
+    let mut shown = [0; 4];
+    CpuFrames::with_alpha(2, 2, true).draw(&frame, None, 0, &mut shown);
+    assert_eq!(shown, tinted);
+    assert_eq!(shown[0] >> 24, 96 + (51 * 159 + 127) / 255);
 }
 
 /// The side of the surface the swap chain tests draw, in physical pixels.
@@ -396,6 +429,7 @@ fn full_xrgb(list: &DisplayList, scale: f32) -> Vec<u32> {
             width: CHAIN_SIZE,
             height: CHAIN_SIZE,
         },
+        COLORS,
     );
     buffer
 }

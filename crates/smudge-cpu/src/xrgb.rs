@@ -1,5 +1,5 @@
-//! The renderer that draws straight into a window buffer of `0x00RRGGBB`
-//! pixels and keeps no surface of its own.
+//! The renderer that draws straight into a window buffer of `0x00RRGGBB` or
+//! `0xAARRGGBB` pixels and keeps no surface of its own.
 
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::PixelRect;
@@ -7,12 +7,16 @@ use smudge_core::geometry::PixelRect;
 use crate::renderer::{Extent, Format, Painter};
 
 /// A renderer that draws the damaged rectangles of each frame straight into a
-/// buffer the caller owns, one `u32` per pixel in the `0x00RRGGBB` format
-/// that window systems present.
+/// buffer the caller owns, one `u32` per pixel in a format that window systems
+/// present.
+///
+/// One from [`XrgbRenderer::new`] writes `0x00RRGGBB`, which leaves the alpha
+/// out. One from [`XrgbRenderer::with_alpha`] writes `0xAARRGGBB` with the
+/// colors multiplied by the alpha.
 ///
 /// It keeps no copy of the frame. Each damaged rectangle is painted in place
 /// as premultiplied RGBA, exactly as [`crate::CpuRenderer`] paints it, and
-/// then rewritten to `0x00RRGGBB` with the alpha channel dropped. A rectangle
+/// then rewritten to the format. A rectangle
 /// reads only the pixels it has just painted, so its result equals the
 /// matching pixels of a full repaint whatever the buffer held before. Pixels
 /// outside the damage keep what the buffer held, so the caller passes the
@@ -62,6 +66,8 @@ pub struct XrgbRenderer {
     height: u32,
     /// The state that survives between frames.
     painter: Painter,
+    /// What a pixel of the buffer looks like.
+    format: Format,
 }
 
 impl XrgbRenderer {
@@ -71,6 +77,18 @@ impl XrgbRenderer {
             width,
             height,
             painter: Painter::new(),
+            format: Format::Xrgb,
+        }
+    }
+
+    /// Creates a renderer whose buffers show what is behind them.
+    ///
+    /// It writes `0xAARRGGBB` pixels with the colors multiplied by the alpha,
+    /// so a frame may have a translucent clear color.
+    pub fn with_alpha(width: u32, height: u32) -> XrgbRenderer {
+        XrgbRenderer {
+            format: Format::Argb,
+            ..XrgbRenderer::new(width, height)
         }
     }
 
@@ -95,11 +113,12 @@ impl XrgbRenderer {
 
     /// Repaints the damaged rectangles of `frame` into `buffer`.
     ///
-    /// `buffer` holds one `0x00RRGGBB` entry per pixel, row-major with no
-    /// padding between rows. Every pixel inside a rectangle of
+    /// `buffer` holds one entry per pixel, row-major with no padding between
+    /// rows, in the format of [`XrgbRenderer::new`] or
+    /// [`XrgbRenderer::with_alpha`]. Every pixel inside a rectangle of
     /// [`FrameOutput::damage`] ends up with the color a full repaint of the
-    /// frame gives it, without alpha. A non-opaque clear color therefore
-    /// loses its alpha. Every other pixel is left alone.
+    /// frame gives it. Without [`XrgbRenderer::with_alpha`], a clear color that
+    /// is not opaque loses its alpha. Every other pixel is left alone.
     ///
     /// # Panics
     ///
@@ -120,27 +139,27 @@ impl XrgbRenderer {
             pixels,
             Extent::packed(width, height),
             frame,
-            Format::Xrgb,
+            self.format,
             None,
         );
     }
 }
 
-/// Rewrites the premultiplied RGBA8 pixels of `rect` in place as
-/// `0x00RRGGBB` words, dropping the alpha channel.
+/// Rewrites the premultiplied RGBA8 pixels of `rect` in place as `0xAARRGGBB`
+/// words, of which only the bits of `kept` stay.
 ///
 /// The conversion works on whole words, which a measurement of a 1270 by 40
 /// pixel band showed 3.4 times as fast as rewriting each pixel's four bytes:
 /// 5.1 against 17.2 microseconds.
-pub(crate) fn to_xrgb(pixels: &mut [u8], width: u32, rect: PixelRect) {
+pub(crate) fn to_words(pixels: &mut [u8], width: u32, rect: PixelRect, kept: u32) {
     // The bytes are the caller's buffer of words seen as bytes, so they keep
     // the alignment of a word and the cast back cannot fail.
     let words: &mut [u32] = bytemuck::cast_slice_mut(pixels);
     for y in rect.y..rect.y + rect.height {
         let start = y as usize * width as usize + rect.x as usize;
         for word in &mut words[start..start + rect.width as usize] {
-            let [red, green, blue, _] = word.to_ne_bytes();
-            *word = u32::from(red) << 16 | u32::from(green) << 8 | u32::from(blue);
+            let [red, green, blue, alpha] = word.to_ne_bytes();
+            *word = u32::from_be_bytes([alpha, red, green, blue]) & kept;
         }
     }
 }

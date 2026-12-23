@@ -129,8 +129,9 @@ impl Setup {
     ///
     /// # Errors
     ///
-    /// Returns [`PlatformError::ClearColor`] when the clear color of the
-    /// window is a translucent literal.
+    /// Returns [`PlatformError::ClearColor`] when the clear color of an
+    /// ordinary window is a translucent literal. The surfaces of a desktop shell
+    /// take one.
     pub fn new<E: IntoElement + 'static>(
         options: WindowOptions,
         build: impl FnOnce() -> E + 'static,
@@ -448,9 +449,11 @@ pub(crate) fn require_ordinary(window: &WindowAttributes) -> Result<(), Platform
     Err(PlatformError::Unsupported(missing))
 }
 
-/// Returns whether a window with `attributes` lets what is behind it through.
+/// Returns whether a window with `attributes` lets what is behind it through,
+/// which only the surfaces of a desktop shell can.
 fn is_translucent(attributes: &WindowAttributes) -> bool {
-    matches!(attributes.clear_color, ColorValue::Literal(color) if !color.is_opaque())
+    !matches!(attributes.role, SurfaceRole::Layer(_))
+        && matches!(attributes.clear_color, ColorValue::Literal(color) if !color.is_opaque())
 }
 
 /// Returns the earlier of two instants, if there is one.
@@ -1234,7 +1237,7 @@ impl Driver {
     /// Notes the windows the app asked for, and closes those whose surface
     /// is gone. Returns whether there were any.
     ///
-    /// No backend shows a translucent window, so one is refused before the
+    /// No backend shows a translucent ordinary window, so one is refused before the
     /// window system hears of it, as the first window is.
     #[cfg(not(target_arch = "wasm32"))]
     fn follow_windows(&mut self) -> bool {

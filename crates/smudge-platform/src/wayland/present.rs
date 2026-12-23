@@ -73,7 +73,7 @@ impl ShmPresenter {
         Ok(ShmPresenter {
             shown: Rc::clone(shown),
             pixels: blank(size)?,
-            frames: CpuFrames::new(size.0, size.1, show_damage),
+            frames: CpuFrames::with_alpha(size.0, size.1, show_damage),
             drawn: false,
             size,
             slots: Vec::new(),
@@ -156,7 +156,8 @@ impl ShmPresenter {
         slot.memory.hold();
         let with_damage = drawn.with_damage && !self.behind;
         let changed = if with_damage { region } else { &[whole] };
-        self.shown.present(&slot.buffer, changed);
+        let opaque = frame.clear_color.is_opaque();
+        self.shown.present(&slot.buffer, changed, opaque);
         let buffer_age = slot.age;
         self.remember(drawn.with_damage);
         self.slots[free].age = 1;
@@ -213,7 +214,7 @@ impl ShmPresenter {
         let memory = OutgoingBuffer::new(self.size.0, self.size.1)?;
         let released = Arc::new(AtomicBool::new(false));
         let shell = &self.shown.shell;
-        let buffer = shell.buffer(&memory, self.size, Format::Xrgb8888, Arc::clone(&released));
+        let buffer = shell.buffer(&memory, self.size, Format::Argb8888, Arc::clone(&released));
         self.slots.push(Slot {
             memory,
             buffer,

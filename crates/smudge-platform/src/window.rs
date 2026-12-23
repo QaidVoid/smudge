@@ -101,9 +101,10 @@ pub enum RunUntil {
 pub struct WindowOptions {
     /// What the first window opens with.
     ///
-    /// A translucent literal as its clear color is rejected before the window
-    /// opens. Tokens resolve in the root of the window; a translucent token
-    /// is reported and drawn opaque.
+    /// A translucent literal as the clear color of an ordinary window is
+    /// rejected before the window opens. A surface of a desktop shell takes one
+    /// and shows what is behind it. Tokens resolve in the root of the window; a
+    /// translucent token is reported and drawn opaque.
     pub window: WindowAttributes,
     /// How much of the surface each frame repaints.
     pub repaint: RepaintMode,
@@ -278,8 +279,8 @@ impl std::fmt::Debug for WindowOptions {
 ///
 /// # Errors
 ///
-/// Returns [`PlatformError::ClearColor`] when the clear color of the window
-/// is a translucent literal, [`PlatformError::Renderer`] when the
+/// Returns [`PlatformError::ClearColor`] when the clear color of an ordinary
+/// window is a translucent literal, [`PlatformError::Renderer`] when the
 /// [`WindowOptions::renderer`] choice or its environment override cannot be
 /// used, [`PlatformError::Disconnected`] when the connection to the window
 /// system breaks, and [`PlatformError::Backend`] when the window system
@@ -335,8 +336,8 @@ pub fn run<E: IntoElement + 'static>(
 ///
 /// # Errors
 ///
-/// Returns [`PlatformError::ClearColor`] when the clear color of the window
-/// is a translucent literal, checked before the event loop is created,
+/// Returns [`PlatformError::ClearColor`] when the clear color of an ordinary
+/// window is a translucent literal, checked before the event loop is created,
 /// [`PlatformError::WebCanvas`] on the web when
 /// [`WindowOptions::web_canvas`] names no canvas of the page, also checked
 /// before then, [`PlatformError::Renderer`] when the [`WindowOptions::renderer`] choice

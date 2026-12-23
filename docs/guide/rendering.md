@@ -48,7 +48,7 @@ run_with(options, build, |app| {
 | `max_size` | The largest content area the user can resize the window to, in logical pixels. |
 | `app_id` | The identifier desktop environments use to group and pin the window. It applies on Linux and the BSDs, as the Wayland app id and the X11 class, and has no effect elsewhere. |
 | `icon` | The icon the window opens with, an `Image`. See [below](#window-commands-and-cursors) for where it shows. |
-| `clear_color` | The color behind everything. It defaults to `ColorToken::WINDOW`, which follows the root's `--window` property. A translucent literal fails before the window opens. If a token resolves to a translucent color, the app draws it opaque and reports a diagnostic once per distinct value. |
+| `clear_color` | The color behind everything. It defaults to `ColorToken::WINDOW`, which follows the root's `--window` property. A translucent literal fails before an ordinary window opens. The [surfaces of a desktop shell](/guide/shells#where-a-surface-sits) take one and show what is behind them. If a token resolves to a translucent color, the app draws it opaque and reports a diagnostic once per distinct value. |
 | `output` | The monitor the window opens on, an `OutputId` from `commands::outputs()`. |
 | `visible` | Whether the window shows. Defaults to `true`. Only an app of [layer surfaces](/guide/shells) can keep a window hidden, which `supports(Capability::Hide)` tells. |
 | `role` | What the window is for, an ordinary window by default. |
