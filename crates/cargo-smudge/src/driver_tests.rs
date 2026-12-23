@@ -1,10 +1,10 @@
 use super::*;
+use crate::scratch::Scratch;
 use std::os::unix::fs::PermissionsExt;
 
 #[test]
 fn reads_the_rustc_a_cargo_config_selects() {
-    let dir = std::env::temp_dir().join("smudge-config-test");
-    std::fs::create_dir_all(&dir).expect("the scratch directory could not be made");
+    let dir = Scratch::new("config-test");
     let path = dir.join("config.toml");
     std::fs::write(
         &path,
@@ -28,7 +28,7 @@ fn reads_the_rustc_a_cargo_config_selects() {
 
 #[test]
 fn reads_literal_strings_and_the_legacy_config() {
-    let base = std::env::temp_dir().join("smudge-config-literal");
+    let base = Scratch::new("config-literal");
     let dir = base.join("app");
     let cargo = dir.join(".cargo");
     std::fs::create_dir_all(&cargo).expect("the scratch directory could not be made");
@@ -61,7 +61,7 @@ fn reads_literal_strings_and_the_legacy_config() {
 
 #[test]
 fn reads_a_dotted_key_whatever_whitespace_it_carries() {
-    let dir = std::env::temp_dir().join("smudge-config-dotted");
+    let dir = Scratch::new("config-dotted");
     let cargo = dir.join(".cargo");
     std::fs::create_dir_all(&cargo).expect("the scratch directory could not be made");
     let _ = std::fs::remove_file(cargo.join("config"));
@@ -75,7 +75,7 @@ fn reads_a_dotted_key_whatever_whitespace_it_carries() {
     .expect("the config could not be written");
     assert_eq!(
         config_rustc(&dir),
-        Some((String::from("/opt/a/rustc"), dir.clone()))
+        Some((String::from("/opt/a/rustc"), dir.to_path_buf()))
     );
     std::fs::write(
         cargo.join("config.toml"),
@@ -84,7 +84,7 @@ fn reads_a_dotted_key_whatever_whitespace_it_carries() {
     .expect("the config could not be written");
     assert_eq!(
         config_rustc(&dir),
-        Some((String::from("/opt/c/rustc"), dir.clone()))
+        Some((String::from("/opt/c/rustc"), dir.to_path_buf()))
     );
     // A key under another table stays out, whatever its own name is.
     std::fs::write(
@@ -104,7 +104,7 @@ fn reads_a_dotted_key_whatever_whitespace_it_carries() {
     .expect("the config could not be written");
     assert_eq!(
         config_rustc(&dir),
-        Some((String::from("/actual/rustc"), dir.clone()))
+        Some((String::from("/actual/rustc"), dir.to_path_buf()))
     );
     std::fs::write(
         cargo.join("config.toml"),
@@ -112,12 +112,11 @@ fn reads_a_dotted_key_whatever_whitespace_it_carries() {
     )
     .expect("the config could not be written");
     assert_eq!(config_rustc(&dir), None);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn reads_the_escapes_a_basic_string_defines() {
-    let dir = std::env::temp_dir().join("smudge-config-escapes");
+    let dir = Scratch::new("config-escapes");
     let cargo = dir.join(".cargo");
     std::fs::create_dir_all(&cargo).expect("the scratch directory could not be made");
     let _ = std::fs::remove_file(cargo.join("config"));
@@ -128,13 +127,13 @@ fn reads_the_escapes_a_basic_string_defines() {
     .expect("the config could not be written");
     assert_eq!(
         config_rustc(&dir),
-        Some((String::from("rustc"), dir.clone()))
+        Some((String::from("rustc"), dir.to_path_buf()))
     );
     std::fs::write(cargo.join("config.toml"), "[build]\nrustc = \"a\\tb\"\n")
         .expect("the config could not be written");
     assert_eq!(
         config_rustc(&dir),
-        Some((String::from("a\tb"), dir.clone()))
+        Some((String::from("a\tb"), dir.to_path_buf()))
     );
     // The short hexadecimal and the escape-character escapes the
     // TOML cargo reads accepts spell ordinary names too.
@@ -145,7 +144,7 @@ fn reads_the_escapes_a_basic_string_defines() {
     .expect("the config could not be written");
     assert_eq!(
         config_rustc(&dir),
-        Some((String::from("/opt/a/rustc"), dir.clone()))
+        Some((String::from("/opt/a/rustc"), dir.to_path_buf()))
     );
     std::fs::write(
         cargo.join("config.toml"),
@@ -154,19 +153,18 @@ fn reads_the_escapes_a_basic_string_defines() {
     .expect("the config could not be written");
     assert_eq!(
         config_rustc(&dir),
-        Some((String::from("/opt/\u{001b}/rustc"), dir.clone()))
+        Some((String::from("/opt/\u{001b}/rustc"), dir.to_path_buf()))
     );
     // An escape of the wrong width reads as nothing, which the file
     // would not survive under cargo either.
     std::fs::write(cargo.join("config.toml"), "[build]\nrustc = \"a\\xb\"\n")
         .expect("the config could not be written");
     assert_eq!(config_rustc(&dir), None);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn reads_the_search_path_the_env_table_sets() {
-    let dir = std::env::temp_dir().join("smudge-config-envpath");
+    let dir = Scratch::new("config-envpath");
     let cargo = dir.join(".cargo");
     std::fs::create_dir_all(&cargo).expect("the scratch directory could not be made");
     let _ = std::fs::remove_file(cargo.join("config"));
@@ -232,12 +230,11 @@ fn reads_the_search_path_the_env_table_sets() {
         effective_search_path(&dir),
         std::ffi::OsString::from("/compilers/d")
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn merges_the_env_path_fields_across_configurations() {
-    let parent = std::env::temp_dir().join("smudge-config-envmerge");
+    let parent = Scratch::new("config-envmerge");
     let child = parent.join("app").join(".cargo");
     std::fs::create_dir_all(&child).expect("the scratch directory could not be made");
     std::fs::create_dir_all(parent.join(".cargo"))
@@ -271,13 +268,11 @@ fn merges_the_env_path_fields_across_configurations() {
         std::env::var_os("PATH").unwrap_or_default(),
         "the nearer false answers over the parent's true"
     );
-    let _ = std::fs::remove_dir_all(&parent);
 }
 
 #[test]
 fn checks_the_execute_permission_the_lookup_checks() {
-    let dir = std::env::temp_dir().join("smudge-exec-test");
-    std::fs::create_dir_all(&dir).expect("the scratch directory could not be made");
+    let dir = Scratch::new("exec-test");
     let runnable = dir.join("runnable");
     let _ = std::fs::remove_file(&runnable);
     std::fs::write(&runnable, "#!/bin/sh\n").expect("the script could not be written");
@@ -303,8 +298,7 @@ fn checks_the_execute_permission_the_lookup_checks() {
 
 #[test]
 fn watches_a_rename_that_keeps_the_modification_time() {
-    let base = std::env::temp_dir().join("smudge-link-rename");
-    let _ = std::fs::remove_dir_all(&base);
+    let base = Scratch::new("link-rename");
     let src = base.join("src");
     std::fs::create_dir_all(&src).expect("the source directory could not be made");
     std::fs::write(src.join("old.rs"), "old").expect("the old file could not be written");
@@ -325,13 +319,11 @@ fn watches_a_rename_that_keeps_the_modification_time() {
         after != before,
         "a rename over the alias left no trace: {before} -> {after}"
     );
-    std::fs::remove_dir_all(&base).expect("the scratch could not go");
 }
 
 #[test]
 fn watches_a_link_an_inner_retarget_moves() {
-    let base = std::env::temp_dir().join("smudge-link-chain");
-    let _ = std::fs::remove_dir_all(&base);
+    let base = Scratch::new("link-chain");
     let src = base.join("src");
     let old = base.join("data").join("old");
     let new = base.join("data").join("new");
@@ -357,13 +349,11 @@ fn watches_a_link_an_inner_retarget_moves() {
         after != before,
         "a retarget of the inner link left no trace: {before} -> {after}"
     );
-    std::fs::remove_dir_all(&base).expect("the scratch could not go");
 }
 
 #[test]
 fn watches_a_link_a_retarget_of_its_directory_moves() {
-    let base = std::env::temp_dir().join("smudge-link-dir");
-    let _ = std::fs::remove_dir_all(&base);
+    let base = Scratch::new("link-dir");
     let src = base.join("src");
     std::fs::create_dir_all(&src).expect("the source directory could not be made");
     std::fs::create_dir_all(base.join("old")).expect("the old directory could not be made");
@@ -387,13 +377,11 @@ fn watches_a_link_a_retarget_of_its_directory_moves() {
         after != before,
         "a retarget of the directory link left no trace: {before} -> {after}"
     );
-    std::fs::remove_dir_all(&base).expect("the scratch could not go");
 }
 
 #[test]
 fn watches_a_retarget_that_a_future_stamp_hides() {
-    let base = std::env::temp_dir().join("smudge-link-future");
-    let _ = std::fs::remove_dir_all(&base);
+    let base = Scratch::new("link-future");
     let src = base.join("src");
     let data = base.join("data");
     std::fs::create_dir_all(&src).expect("the source directory could not be made");
@@ -425,7 +413,6 @@ fn watches_a_retarget_that_a_future_stamp_hides() {
         after != before,
         "a retarget the future stamps hid left no trace: {before} -> {after}"
     );
-    std::fs::remove_dir_all(&base).expect("the scratch could not go");
 }
 
 #[test]
@@ -490,8 +477,7 @@ fn tells_a_declaring_run_from_one_cargo_tracks_the_package_for() {
 
 #[test]
 fn tracks_the_files_cargo_lists_for_a_package() {
-    let base = std::env::temp_dir().join("smudge-package-inputs");
-    let _ = std::fs::remove_dir_all(&base);
+    let base = Scratch::new("package-inputs");
     let package = base.join("ui");
     let target = package.join("out");
     let write = |file: &str, text: &str| {
@@ -564,7 +550,6 @@ fn tracks_the_files_cargo_lists_for_a_package() {
         unlisted.is_some_and(|reason| reason.contains("unknown")),
         "a package cargo cannot list let a patch through"
     );
-    std::fs::remove_dir_all(&base).expect("the scratch could not go");
 }
 
 #[test]
@@ -589,13 +574,11 @@ fn reads_the_keys_quotes_name() {
 
 #[test]
 fn sees_an_edit_after_a_state_fold_grew_past_the_clock() {
-    let base = std::env::temp_dir().join("smudge-fold-edit");
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(&base).expect("the scratch could not be made");
+    let base = Scratch::new("fold-edit");
     let file = base.join("lib.rs");
     std::fs::write(&file, "pub const A: u32 = 1;\n")
         .expect("the scratch source could not be written");
-    let watch = vec![base.clone()];
+    let watch = vec![base.to_path_buf()];
     let (_, times) = scan_sources(&watch, &HashMap::new());
     assert!(times.contains_key(&file), "the walk missed the file");
     std::thread::sleep(Duration::from_millis(50));
@@ -605,13 +588,11 @@ fn sees_an_edit_after_a_state_fold_grew_past_the_clock() {
         fresh.iter().any(|(_, path)| path == &file),
         "the folded state of an edit hid behind the clock clamp"
     );
-    std::fs::remove_dir_all(&base).expect("the scratch could not go");
 }
 
 #[test]
 fn a_learned_file_counts_as_compiled_only_when_nothing_changed_it_since() {
-    let base = std::env::temp_dir().join("smudge-learned-files");
-    let _ = std::fs::remove_dir_all(&base);
+    let base = Scratch::new("learned-files");
     for dir in ["steady", "staged"] {
         std::fs::create_dir_all(base.join(dir)).expect("the scratch could not be made");
         std::fs::write(base.join(dir).join("label.txt"), "one").unwrap();
@@ -641,14 +622,11 @@ fn a_learned_file_counts_as_compiled_only_when_nothing_changed_it_since() {
     );
     let (fresh, _) = scan_files(&[base.join("steady/label.txt")], &times);
     assert!(fresh.is_empty(), "a steady file read as changed: {fresh:?}");
-    std::fs::remove_dir_all(&base).expect("the scratch could not go");
 }
 
 #[test]
 fn reads_the_manifest_script_keys_whatever_form_they_take() {
-    let base = std::env::temp_dir().join("smudge-script-keys");
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(&base).expect("the scratch could not be made");
+    let base = Scratch::new("script-keys");
     let manifest = base.join("Cargo.toml");
     std::fs::write(base.join("build.rs"), "fn main() {}\n")
         .expect("the automatic script could not be written");
@@ -672,13 +650,11 @@ fn reads_the_manifest_script_keys_whatever_form_they_take() {
     assert!(has_build_script(&base));
     std::fs::write(&manifest, "[package]\n'build' = false\n").unwrap();
     assert!(!has_build_script(&base));
-    std::fs::remove_dir_all(&base).expect("the scratch could not go");
 }
 
 #[test]
 fn chooses_the_named_packages_bin() {
-    let base = std::env::temp_dir().join("smudge-default-bin");
-    let _ = std::fs::remove_dir_all(&base);
+    let base = Scratch::new("default-bin");
     std::fs::create_dir_all(base.join("a").join("src")).expect("the scratch could not be made");
     std::fs::create_dir_all(base.join("b").join("src")).expect("the scratch could not be made");
     std::fs::write(
@@ -710,14 +686,13 @@ fn chooses_the_named_packages_bin() {
         Some("b")
     );
     assert_eq!(default_bin(&base.join("a"), None), None);
-    std::fs::remove_dir_all(&base).expect("the scratch could not go");
 }
 
 #[test]
 fn walks_an_alias_spelling_whatever_its_target_stood() {
     use std::os::unix::fs::symlink;
 
-    let base = std::env::temp_dir().join(format!("smudge-walk-{}", std::process::id()));
+    let base = Scratch::new("walk");
     let src = base.join("src");
     std::fs::create_dir_all(&src).expect("the scratch could not be made");
     std::fs::write(src.join("lib.rs"), "").unwrap();
@@ -728,7 +703,7 @@ fn walks_an_alias_spelling_whatever_its_target_stood() {
     }
     symlink("a", src.join("link")).expect("the alias could not be made");
     // A loop the walk must refuse without spinning.
-    symlink(&base, src.join("loop")).expect("the loop could not be made");
+    symlink(&*base, src.join("loop")).expect("the loop could not be made");
 
     let spellings = |root: &Path| {
         let mut found = Vec::new();
@@ -738,7 +713,7 @@ fn walks_an_alias_spelling_whatever_its_target_stood() {
     let names = |found: &[PathBuf]| {
         let mut named: Vec<String> = found
             .iter()
-            .filter_map(|path| path.strip_prefix(&base).ok())
+            .filter_map(|path| path.strip_prefix(&*base).ok())
             .map(|path| path.to_string_lossy().into_owned())
             .collect();
         named.sort();
@@ -764,7 +739,6 @@ fn walks_an_alias_spelling_whatever_its_target_stood() {
         second.contains(&String::from("src/link/tag.rs")),
         "the retargeted alias stopped answering: {second:?}"
     );
-    std::fs::remove_dir_all(&base).expect("the scratch could not go");
 }
 
 #[test]
@@ -796,8 +770,7 @@ fn claim_target(output: &Path, claims: &mut Vec<File>) -> Result<(), String> {
 
 #[test]
 fn an_output_directory_has_one_claim_at_a_time() {
-    let base = std::env::temp_dir().join(format!("smudge-claims-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = Scratch::new("claims");
     let (first, second, alias) = (base.join("a"), base.join("b"), base.join("alias"));
     std::fs::create_dir_all(&first).unwrap();
     std::os::unix::fs::symlink(&first, &alias).unwrap();
@@ -818,13 +791,11 @@ fn an_output_directory_has_one_claim_at_a_time() {
 
     drop(held);
     claim_freed(&second, &mut third);
-    std::fs::remove_dir_all(&base).unwrap();
 }
 
 #[test]
 fn sessions_that_share_a_build_directory_exclude_each_other() {
-    let base = std::env::temp_dir().join(format!("smudge-build-claims-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = Scratch::new("build-claims");
     let build = (base.join("build"), "CARGO_BUILD_BUILD_DIR");
     let target = |name: &str| (base.join(name), "CARGO_TARGET_DIR");
     let (mut held, mut other) = (Vec::new(), Vec::new());
@@ -838,7 +809,6 @@ fn sessions_that_share_a_build_directory_exclude_each_other() {
     );
     let same = [target("c"), (base.join("c"), "CARGO_BUILD_BUILD_DIR")];
     claim_outputs(&same, &mut other).expect("one directory can serve as both");
-    std::fs::remove_dir_all(&base).unwrap();
 }
 
 /// Runs one wait on a thread of its own and answers how it ended, asking it
@@ -867,8 +837,7 @@ fn bounded_wait(
 
 #[test]
 fn waits_for_an_input_outside_the_workspace_and_not_for_the_output() {
-    let base = std::env::temp_dir().join("smudge-recovery-wait");
-    let _ = std::fs::remove_dir_all(&base);
+    let base = Scratch::new("recovery-wait");
     let root = base.join("ws");
     let output = root.join("out");
     let config = base.join(".cargo");
@@ -908,13 +877,11 @@ fn waits_for_an_input_outside_the_workspace_and_not_for_the_output() {
         Control::Quit,
         "unchanged inputs or the output ended the wait"
     );
-    std::fs::remove_dir_all(&base).expect("the scratch could not go");
 }
 
 #[test]
 fn a_stamp_tells_missing_unreadable_and_empty_files_apart() {
-    let base = std::env::temp_dir().join("smudge-stamp-states");
-    let _ = std::fs::remove_dir_all(&base);
+    let base = Scratch::new("stamp-states");
     std::fs::create_dir_all(base.join("unreadable")).expect("the scratch could not be made");
     std::fs::write(base.join("empty"), "").unwrap();
     let stamps: std::collections::BTreeSet<u64> = ["missing", "unreadable", "empty"]
@@ -922,7 +889,6 @@ fn a_stamp_tells_missing_unreadable_and_empty_files_apart() {
         .map(|name| file_stamp(&base.join(name)))
         .collect();
     assert_eq!(stamps.len(), 3, "two states share a stamp");
-    std::fs::remove_dir_all(&base).expect("the scratch could not go");
 }
 
 #[test]

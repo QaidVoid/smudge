@@ -1,4 +1,5 @@
 use super::*;
+use crate::scratch::Scratch;
 
 #[test]
 fn names_the_crate_an_artifact_carries() {
@@ -20,8 +21,7 @@ fn names_the_crate_an_artifact_carries() {
 
 #[test]
 fn reads_dep_info_dependencies() {
-    let dir = std::env::temp_dir().join("smudge-dep-info-test");
-    fs::create_dir_all(&dir).expect("the scratch directory could not be made");
+    let dir = Scratch::new("dep-info-test");
     // Rustc escapes a space and leaves every other byte literal, and
     // keeps the parent components a stray `#[path]` produces. A name
     // that carries a literal backslash before its space writes two
@@ -65,8 +65,7 @@ fn reads_dep_info_dependencies() {
 
 #[test]
 fn keeps_every_byte_of_a_name_without_escapes() {
-    let dir = std::env::temp_dir().join("smudge-dep-info-control");
-    fs::create_dir_all(&dir).expect("the scratch directory could not be made");
+    let dir = Scratch::new("dep-info-control");
     let path = dir.join("ui-abc.d");
     fs::write(&path, "out/ui-abc.d: ui/src/lib.rs data/payload\u{1}.txt\n")
         .expect("the rule could not be written");
@@ -81,8 +80,7 @@ fn keeps_every_byte_of_a_name_without_escapes() {
 
 #[test]
 fn reads_names_past_the_cap_of_escaped_spaces() {
-    let dir = std::env::temp_dir().join("smudge-dep-info-many");
-    fs::create_dir_all(&dir).expect("the scratch directory could not be made");
+    let dir = Scratch::new("dep-info-many");
     let path = dir.join("ui-abc.d");
     let spaced = vec!["a"; 22].join("\\ ");
     fs::write(&path, format!("out/ui-abc.d: {spaced}.rs ui/src/lib.rs\n"))
@@ -130,8 +128,7 @@ fn reads_the_source_a_span_names_whatever_extension() {
     // before dep-info exists. A real file of any extension is
     // learned; the compiler's own synthetic paths, which name
     // nothing on disk, stay out.
-    let base = std::env::temp_dir().join("smudge-span-ext");
-    let _ = fs::remove_dir_all(&base);
+    let base = Scratch::new("span-ext");
     fs::create_dir_all(base.join("ui").join("src")).expect("the scratch could not be made");
     fs::write(base.join("ui").join("late.inc"), "/* never closed\n")
         .expect("the module could not be written");
@@ -145,7 +142,6 @@ fn reads_the_source_a_span_names_whatever_extension() {
             base.join("ui").join("src").join("..").join("late.inc"),
         ]
     );
-    let _ = fs::remove_dir_all(&base);
 }
 
 #[test]
@@ -233,8 +229,7 @@ fn unremaps_a_diagnostic_name_the_remap_spelled() {
     // the spelling the compile read joins the candidates, so
     // repairing the real file answers even when the remapped one
     // names nothing.
-    let base = std::env::temp_dir().join("smudge-remap-span");
-    let _ = fs::remove_dir_all(&base);
+    let base = Scratch::new("remap-span");
     fs::create_dir_all(base.join("ui").join("src")).expect("the scratch could not be made");
     fs::write(base.join("ui").join("late_out.rs"), "/* unterminated\n")
         .expect("the module could not be written");
@@ -259,7 +254,6 @@ fn unremaps_a_diagnostic_name_the_remap_spelled() {
             (String::from("engine"), String::from("remapped-engine")),
         ]
     );
-    let _ = fs::remove_dir_all(&base);
 }
 
 #[test]
@@ -287,8 +281,7 @@ fn unremaps_a_spelling_whose_replacement_ends_in_a_separator() {
     // A replacement that ends in a separator joins the remainder
     // without another one, so the boundary check that demands a
     // leading slash loses the name entirely.
-    let base = std::env::temp_dir().join("smudge-remap-sep");
-    let _ = fs::remove_dir_all(&base);
+    let base = Scratch::new("remap-sep");
     fs::create_dir_all(base.join("ui").join("src")).expect("the scratch could not be made");
     fs::write(base.join("ui").join("late.inc"), "/* unterminated\n")
         .expect("the module could not be written");
@@ -300,7 +293,6 @@ fn unremaps_a_spelling_whose_replacement_ends_in_a_separator() {
         sources.contains(&base.join("ui").join("src").join("..").join("late.inc")),
         "the physical spelling under the separated replacement was not learned:\n{sources:?}"
     );
-    let _ = fs::remove_dir_all(&base);
 }
 
 #[test]
@@ -308,8 +300,7 @@ fn keeps_a_remapped_span_whose_physical_module_is_not_rust() {
     // A remapped spelling of a module whose extension is not `rs`
     // names no file, so the existence of the physical spelling it
     // recovers is what keeps the pair learned.
-    let base = std::env::temp_dir().join("smudge-remap-ext");
-    let _ = fs::remove_dir_all(&base);
+    let base = Scratch::new("remap-ext");
     fs::create_dir_all(base.join("ui").join("src")).expect("the scratch could not be made");
     fs::write(base.join("ui").join("late.inc"), "/* unterminated\n")
         .expect("the module could not be written");
@@ -321,7 +312,6 @@ fn keeps_a_remapped_span_whose_physical_module_is_not_rust() {
         sources.contains(&base.join("ui").join("src").join("..").join("late.inc")),
         "the physical spelling of the non-Rust module was not learned:\n{sources:?}"
     );
-    let _ = fs::remove_dir_all(&base);
 }
 
 #[test]
@@ -330,8 +320,7 @@ fn unmaps_a_span_an_empty_replacement_removed() {
     // separator, so the physical spelling joins the remainder with
     // one slash of its own; the pair whose source is empty maps
     // nothing, which rustc skips the same way.
-    let base = std::env::temp_dir().join("smudge-remap-empty");
-    let _ = fs::remove_dir_all(&base);
+    let base = Scratch::new("remap-empty");
     fs::create_dir_all(base.join("ui").join("src")).expect("the scratch could not be made");
     fs::write(base.join("ui").join("late.inc"), "/* unterminated\n")
         .expect("the module could not be written");
@@ -348,7 +337,6 @@ fn unmaps_a_span_an_empty_replacement_removed() {
         String::from("--remap-path-prefix==virtual"),
     ];
     assert_eq!(unremap_of(&args), Vec::new());
-    let _ = fs::remove_dir_all(&base);
 }
 
 #[test]
@@ -356,8 +344,7 @@ fn reads_a_dependency_whose_name_carries_a_newline() {
     // Rustc writes a newline of a file name literally between its
     // bytes, so the rule ends at the blank line that separates it
     // from the next one, and the newline belongs to the name.
-    let dir = std::env::temp_dir().join("smudge-dep-info-newline");
-    fs::create_dir_all(&dir).expect("the scratch directory could not be made");
+    let dir = Scratch::new("dep-info-newline");
     let rule = "out/ui.d: ui/src/lib.rs ui/src/../li\
          ne\nname.inc";
     let path = dir.join("ui.d");
@@ -371,7 +358,6 @@ fn reads_a_dependency_whose_name_carries_a_newline() {
             PathBuf::from("/ws/ui/src/lib.rs"),
         ]
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -379,8 +365,7 @@ fn reads_a_dependency_whose_name_carries_a_carriage_return() {
     // A carriage return inside a file name is a byte of the name:
     // the lines of the rule split on the newline alone, so the
     // name is learned whole and its edits are seen.
-    let dir = std::env::temp_dir().join("smudge-dep-info-return");
-    fs::create_dir_all(&dir).expect("the scratch directory could not be made");
+    let dir = Scratch::new("dep-info-return");
     let rule = "out/ui.d: ui/src/lib.rs ui/na\rme.inc";
     let path = dir.join("ui.d");
     fs::write(&path, format!("{rule}\n\n")).expect("the rule could not be written");
@@ -392,7 +377,6 @@ fn reads_a_dependency_whose_name_carries_a_carriage_return() {
             PathBuf::from("/ws/ui/src/lib.rs"),
         ]
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -401,8 +385,7 @@ fn reads_a_backslash_space_rule_both_ways() {
     // a backslash in a name plain, so `a\ z.txt` names either one
     // file or two; both readings are learned, and the watches
     // answer whichever the file system carries.
-    let dir = std::env::temp_dir().join("smudge-dep-info-backslash");
-    fs::create_dir_all(&dir).expect("the scratch directory could not be made");
+    let dir = Scratch::new("dep-info-backslash");
     let rule = "out/ui.d: ui/src/lib.rs ui/a\\ z.txt";
     let path = dir.join("ui.d");
     fs::write(&path, format!("{rule}\n\n")).expect("the rule could not be written");
@@ -416,7 +399,6 @@ fn reads_a_backslash_space_rule_both_ways() {
             PathBuf::from("/ws/z.txt"),
         ]
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Arguments of a rustc invocation cargo makes for `name` with the given
