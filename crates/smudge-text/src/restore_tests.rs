@@ -263,6 +263,14 @@ fn a_secret_is_never_kept() {
         input(&secret()).purpose(ImePurpose::Password)
     });
     assert_eq!(save(&mut plain), None, "a password that is never masked");
+    let mut open = start(None, direction, || {
+        let field = input(&secret()).purpose(ImePurpose::Password);
+        field.sensitive(false)
+    });
+    assert!(
+        save(&mut open).is_some(),
+        "the app says that it is no secret"
+    );
     let mut card = start(None, direction, || input(&secret()).sensitive(true));
     assert_eq!(save(&mut card), None);
     let mut words = start(None, direction, || {

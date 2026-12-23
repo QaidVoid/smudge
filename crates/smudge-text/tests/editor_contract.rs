@@ -13,7 +13,7 @@ use smudge_core::editor::{
 };
 use smudge_core::element::{AnyElement, IntoElement};
 use smudge_core::geometry::{Point, Rect, Size};
-use smudge_core::input::{ClipboardAction, InputEvent, Key, Modifiers};
+use smudge_core::input::{ClipboardAction, ImePurpose, InputEvent, Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::px;
 use smudge_core::widget::panel;
@@ -691,11 +691,19 @@ fn a_snapshot_leaves_a_preedit_out_and_holds_a_mark() {
         assert_eq!(field.read(|view| view.text_around(8)), None);
     }
 
-    let mut area = Field::new("quiet", |value| {
-        text_area(value).sensitive(true).height(px(60.0)).into_any()
-    });
-    assert_eq!(area.read(|view| view.text_around(100)), None);
-    assert_eq!(area.read(|view| view.text(0..5)), None);
+    let area = |value| {
+        let area = text_area(value).sensitive(true);
+        area.height(px(60.0)).into_any()
+    };
+    let password = |value| {
+        let input = text_input(value).purpose(ImePurpose::Password);
+        input.height(px(20.0)).into_any()
+    };
+    for build in [area as fn(RwSignal<String>) -> AnyElement, password] {
+        let mut field = Field::new("quiet", build);
+        assert_eq!(field.read(|view| view.text_around(100)), None);
+        assert_eq!(field.read(|view| view.text(0..5)), None);
+    }
 }
 
 #[test]

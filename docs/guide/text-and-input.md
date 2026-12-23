@@ -377,7 +377,7 @@ use smudge::core::input::ImePurpose;
 let age = text_input(RwSignal::new(String::new())).purpose(ImePurpose::Number);
 ```
 
-It changes the keyboard and checks nothing. The field still takes any text, so check the value where you use it. Only [Android](/guide/android#text-input-and-the-keyboard) shows other keyboards for these two today.
+It checks nothing. The field still takes any text, so check the value where you use it. Only [Android](/guide/android#text-input-and-the-keyboard) shows other keyboards for these two today.
 
 The input also has [`on_key_first`](#area-keys) to handle keys before its editor, but returning `Handled::No` leaves it single-line.
 
@@ -443,6 +443,8 @@ A password field also keeps its text from an input method that reads the text ar
 ```rust
 let card = text_input(RwSignal::new(String::new())).sensitive(true);
 ```
+
+A text input with `purpose(ImePurpose::Password)` holds a secret as well, also when nothing masks it: an input method cannot read it, and a copy or a cut marks it as a secret. If its text is none, call `sensitive(false)` after `purpose`.
 
 ### Invalid fields
 

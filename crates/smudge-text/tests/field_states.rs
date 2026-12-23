@@ -1,12 +1,18 @@
 //! The states a field shows besides its text: invalid, and masked.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use smudge_core::clipboard::Clipboard;
+use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Point};
+use smudge_core::input::{ImePurpose, Key};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::px;
 use smudge_core::theme::{ColorScheme, ColorToken, Theme};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
-use smudge_text::{TextInputExt, TextSystem, text_input};
+use smudge_text::{TextInput, TextInputExt, TextSystem, text_input};
 
 /// The color a pixel of `color` takes, as the harness reads it.
 fn rgba(color: Color) -> Option<[u8; 4]> {
@@ -352,59 +358,100 @@ fn a_focused_password_field_asks_the_input_method_for_a_password() {
     );
 }
 
+/// Notes how each text arrives.
+#[derive(Clone, Default)]
+struct Marks(Rc<RefCell<Vec<(&'static str, String)>>>);
+
+impl Marks {
+    fn note(&self, how: &'static str, text: String) -> bool {
+        self.0.borrow_mut().push((how, text));
+        true
+    }
+}
+
+impl Clipboard for Marks {
+    fn get(&mut self) -> Option<String> {
+        None
+    }
+
+    fn set(&mut self, text: String) {
+        self.note("plain", text);
+    }
+
+    fn try_set_sensitive(&mut self, text: String) -> bool {
+        self.note("secret", text)
+    }
+
+    fn try_set_sensitive_for_cut(&mut self, text: String) -> bool {
+        self.note("secret cut", text)
+    }
+}
+
+/// Types a word, copies it and cuts it, and returns how each text arrived.
+fn copied_and_cut(harness: &mut Harness) -> Vec<(&'static str, String)> {
+    let marks = Marks::default();
+    harness.app().set_clipboard(Box::new(marks.clone()));
+    harness.type_text("hunter2");
+    for key in ["a", "c", "x"] {
+        harness.press_key_with(Key::Character(String::from(key)), command());
+    }
+    marks.0.take()
+}
+
+fn all(how: [&'static str; 2]) -> Vec<(&'static str, String)> {
+    how.map(|how| (how, String::from("hunter2"))).into()
+}
+
 #[test]
 fn a_shown_password_is_copied_and_cut_as_a_secret() {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    use smudge_core::clipboard::Clipboard;
-    use smudge_core::input::Key;
-
-    /// Notes how each text arrives.
-    #[derive(Clone, Default)]
-    struct Marks(Rc<RefCell<Vec<(&'static str, String)>>>);
-
-    impl Marks {
-        fn note(&self, how: &'static str, text: String) -> bool {
-            self.0.borrow_mut().push((how, text));
-            true
-        }
-    }
-
-    impl Clipboard for Marks {
-        fn get(&mut self) -> Option<String> {
-            None
-        }
-
-        fn set(&mut self, text: String) {
-            self.note("plain", text);
-        }
-
-        fn try_set_sensitive(&mut self, text: String) -> bool {
-            self.note("secret", text)
-        }
-
-        fn try_set_sensitive_for_cut(&mut self, text: String) -> bool {
-            self.note("secret cut", text)
-        }
-    }
-
     for starts_masked in [false, true] {
         let masked = RwSignal::new(starts_masked);
         let (mut harness, value, _) = password(masked.clone());
-        let marks = Marks::default();
-        harness.app().set_clipboard(Box::new(marks.clone()));
         masked.set(false);
         harness.settle();
-        harness.type_text("hunter2");
-        for key in ["a", "c", "x"] {
-            harness.press_key_with(Key::Character(String::from(key)), command());
-        }
-        let hunter = || String::from("hunter2");
-        assert_eq!(
-            marks.0.take(),
-            [("secret", hunter()), ("secret cut", hunter())]
-        );
+        assert_eq!(copied_and_cut(&mut harness), all(["secret", "secret cut"]));
         assert_eq!(value.get(), "");
+    }
+}
+
+#[test]
+fn a_field_for_a_password_holds_a_secret_until_the_app_says_otherwise() {
+    type Build = fn(Element<TextInput>) -> Element<TextInput>;
+    let fields: [(Build, bool); 7] = [
+        (|field| field, false),
+        (|field| field.purpose(ImePurpose::Email), false),
+        (|field| field.purpose(ImePurpose::Password), true),
+        (
+            |field| field.sensitive(false).purpose(ImePurpose::Password),
+            true,
+        ),
+        (
+            |field| field.purpose(ImePurpose::Password).sensitive(false),
+            false,
+        ),
+        (|field| field.password(false).sensitive(false), true),
+        (
+            |field| {
+                let field = field.purpose(ImePurpose::Password).sensitive(false);
+                field.password(false)
+            },
+            true,
+        ),
+    ];
+    for (at, (build, is_secret)) in fields.into_iter().enumerate() {
+        TextSystem::bundled_only().install();
+        let field = build(text_input(RwSignal::new(String::new())).autofocus());
+        let mut harness = Harness::new(200.0, 40.0, 1.0, || field);
+        harness.settle();
+        let app = harness.app();
+        let key = app.editor_key(app.root_surface());
+        let view = key.and_then(|key| app.focused_editor(key));
+        assert_eq!(view.expect("the focus").is_sensitive(), is_secret, "{at}");
+        let how = if is_secret {
+            ["secret", "secret cut"]
+        } else {
+            ["plain", "plain"]
+        };
+        assert_eq!(copied_and_cut(&mut harness), all(how), "{at}");
     }
 }

@@ -102,7 +102,7 @@ fn the_menu_holds_what_the_field_and_the_clipboard_allow() {
             (2, 0, 0),
             (3, ALL, ALL),
             (4, ALL, ALL),
-            (5, CUT | COPY | ALL, ALL),
+            (5, ALL, ALL),
             (6, CUT | COPY | ALL, ALL),
         ] {
             let y = ROW * row as f32 + 20.0;
@@ -175,16 +175,16 @@ fn a_copy_that_android_cannot_take_keeps_the_selection() {
 
 #[test]
 fn a_secret_is_neither_cut_nor_copied_from_the_menu() {
-    for password in [Some(true), Some(false), None] {
+    let secrets: [fn(Element<TextInput>) -> Element<TextInput>; 4] = [
+        |field| field.password(true),
+        |field| field.password(false),
+        |field| field.sensitive(true),
+        |field| field.purpose(ImePurpose::Password),
+    ];
+    for secret in secrets {
         let [value] = values(["secret"]);
         let bound = value.clone();
-        let mut phone = Phone::new(move || {
-            let field = field(&bound);
-            vec![match password {
-                Some(masked) => field.password(masked).into_any(),
-                None => field.sensitive(true).into_any(),
-            }]
-        });
+        let mut phone = Phone::new(move || vec![secret(field(&bound)).into_any()]);
         phone.host.clip(true);
         assert_eq!(phone.double_tap(10.0, 30.0), PASTE);
         for action in [services::WANTS_COPY, services::WANTS_CUT] {

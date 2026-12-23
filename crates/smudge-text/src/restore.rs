@@ -28,8 +28,6 @@ pub(crate) struct Kept {
     /// What the field had before its key brought something back, until the
     /// first layout. Another key begins from it.
     before: RefCell<Option<(String, CaretRange)>>,
-    /// Whether the keyboard is told that the text is a password.
-    pub(crate) is_password: Cell<bool>,
 }
 
 impl Kept {
@@ -69,7 +67,7 @@ pub(crate) fn keep(chrome: &Rc<InputChrome>, key: String) -> Option<CaretRange> 
 /// Returns what the field has, or `None` when its text is a secret.
 fn save(chrome: &InputChrome) -> Option<Vec<u8>> {
     let editor = &chrome.editor;
-    if editor.is_sensitive() || chrome.kept.is_password.get() {
+    if editor.is_sensitive() {
         return None;
     }
     let CaretRange {

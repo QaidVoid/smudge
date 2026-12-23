@@ -1463,7 +1463,7 @@ fn press_clipboard_keys(
 
 #[test]
 fn a_secret_takes_a_paste_and_gives_no_copy() {
-    let texts = values(["", "", ""]);
+    let texts = values(["", "", "", ""]);
     let fields = texts.clone();
     let masked = RwSignal::new(true);
     let masks = masked.clone();
@@ -1473,9 +1473,10 @@ fn a_secret_takes_a_paste_and_gives_no_copy() {
             field(&fields[0]).password(move || masks.get()).into_any(),
             field(&fields[1]).sensitive(true).into_any(),
             field(&fields[2]).into_any(),
+            field(&fields[3]).purpose(ImePurpose::Password).into_any(),
         ]
     });
-    for (row, mask) in [(0, true), (0, false), (1, false), (2, false)] {
+    for (row, mask) in [(0, true), (0, false), (1, false), (2, false), (3, false)] {
         masked.set(mask);
         phone.refresh();
         phone.tap_row(row);

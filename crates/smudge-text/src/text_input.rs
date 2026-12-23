@@ -65,6 +65,9 @@ pub struct TextInput {
     font_generation: u64,
     /// What the text is for, while the field shows it.
     purpose: ImePurpose,
+    /// Whether [`TextInputExt::password`] made this a password field, which
+    /// nothing but another field undoes.
+    is_password: bool,
     /// Whether a touch selects the whole text, whatever its purpose.
     whole: bool,
 }
@@ -86,6 +89,7 @@ impl TextInput {
             runs: RefCell::new(None),
             font_generation: 0,
             purpose: ImePurpose::Normal,
+            is_password: false,
             whole: false,
         }
     }
@@ -519,7 +523,9 @@ pub trait TextInputExt: Sized {
     /// The input method still learns how long the text is and where the
     /// caret is, and edits it by position. The field shows its text as
     /// usual. A field with [`TextInputExt::password`] is always sensitive,
-    /// also while it shows the password.
+    /// also while it shows the password. One with
+    /// [`purpose(ImePurpose::Password)`](TextInputExt::purpose) is sensitive
+    /// until a later `sensitive(false)`.
     ///
     /// ```
     /// use smudge_core::reactive::RwSignal;
@@ -532,8 +538,17 @@ pub trait TextInputExt: Sized {
     /// Says what the text is for, so an on-screen keyboard shows the keys that
     /// suit it, such as digits for a number.
     ///
-    /// It changes the keyboard only. The field checks nothing and still takes
-    /// any text, also from this keyboard, so check the value where you use it.
+    /// The field checks nothing and still takes any text, also from this
+    /// keyboard, so check the value where you use it.
+    ///
+    /// [`ImePurpose::Password`] also makes the text a secret, whether or not
+    /// the field masks it, as a password field that shows its password is one.
+    /// The input method cannot read it, a copy is marked as sensitive on the
+    /// clipboard, Android's menu and keyboard do not copy or cut it, and a
+    /// restore key does not save it. Call
+    /// [`sensitive(false)`](TextInputExt::sensitive) after `purpose` for a text
+    /// that is no secret. The other purposes change the keyboard only.
+    ///
     /// While [`TextInputExt::password`] masks the text, the keyboard is the one
     /// for passwords. [`ImePurpose`] says which platforms follow it.
     ///
@@ -620,6 +635,7 @@ impl TextInputExt for Element<TextInput> {
             PasswordFieldKey,
             Value::Static(()),
             |input, ()| {
+                input.is_password = true;
                 input.chrome.editor.set_sensitive(true);
                 Dirty::Clean
             },
@@ -633,6 +649,9 @@ impl TextInputExt for Element<TextInput> {
             |input, sensitive| {
                 if sensitive {
                     input.chrome.editor.set_sensitive(true);
+                } else if !input.is_password {
+                    input.chrome.editor.set_sensitive(false);
+                    input.chrome.password.set(false);
                 }
                 Dirty::Clean
             },
@@ -642,8 +661,10 @@ impl TextInputExt for Element<TextInput> {
     fn purpose(self, purpose: ImePurpose) -> Self {
         self.bind(PurposeKey, Value::Static(purpose), |input, purpose| {
             input.purpose = purpose;
-            let is_password = purpose == ImePurpose::Password;
-            input.chrome.kept.is_password.set(is_password);
+            if purpose == ImePurpose::Password {
+                input.chrome.editor.set_sensitive(true);
+                input.chrome.password.set(true);
+            }
             input.follow_purpose();
             Dirty::Clean
         })

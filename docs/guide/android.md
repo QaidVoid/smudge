@@ -761,7 +761,7 @@ The word that the keyboard still works on is part of the text. It reaches the si
 
 **What is typed is never logged.** The log of Android holds none of it, only that a call came for a field that had lost the focus or that the app was slow. A panic is logged with its place. Its message can quote text, so a release build logs only one that is written out in the code, as in `panic!("no such page")`.
 
-A password field and a `sensitive` one give the keyboard none of their text and ask it to suggest and learn nothing. The panel of the keyboard pastes into them, and copies and cuts nothing there, also while the field shows its text. A `sensitive` field with the purpose `ImePurpose::Number` still gets the keyboard for digits.
+A password field, one with `purpose(ImePurpose::Password)` and a `sensitive` one give the keyboard none of their text and ask it to suggest and learn nothing. The panel of the keyboard pastes into them, and copies and cuts nothing there, also while the field shows its text. A `sensitive` field with the purpose `ImePurpose::Number` still gets the keyboard for digits.
 
 **The menu that cuts, copies and pastes** is Android's own, with its labels in the person's language. The app has nothing to turn on. It opens over a text field when a finger lifts after it selected something, after a long press beside the text or in an empty field, and with a tap on the handle of the caret. Within 15 seconds of a copy, a tap in any field opens it too, so the next tap can paste. An edit ends that time, as in Android's own fields.
 
