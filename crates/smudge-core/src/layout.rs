@@ -970,7 +970,7 @@ impl WidgetTree {
         node.content = content;
         node.clip = clip;
         if self.focused.is_some_and(|focus| focus.id == id) {
-            self.editor_moved(content);
+            self.editor_moved(content, clip);
         }
         let node = self.nodes.get_mut(id).expect("the id is a live node");
         if clip.is_empty() {

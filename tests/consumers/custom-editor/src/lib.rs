@@ -4,12 +4,21 @@
 use std::ops::Range;
 
 use smudge::core::editor::{
-    EditorChangeKind, EditorEdit, EditorLink, EditorSpan, EditorState, editor_change,
+    EditorChangeKind, EditorEdit, EditorLink, EditorSpan, EditorState, RangeRect, editor_change,
 };
+use smudge::core::geometry::{Point, Rect};
 use smudge::core::paint::PaintOp;
+use smudge::core::semantics::{TextAffinity, TextOffset};
+use smudge::core::style::WritingDirection;
 use smudge::core::tree::Dirty;
 use smudge::core::widget::{PaintCx, Widget};
 use smudge::prelude::*;
+
+/// The width of every character.
+const ADVANCE: f32 = 8.0;
+
+/// The height of the line.
+const HEIGHT: f32 = 24.0;
 
 /// The smallest editor there is: a text, a selection and a mark.
 #[derive(Default)]
@@ -35,6 +44,31 @@ impl EditorState for Line {
 
     fn editor_text(&self, range: Range<usize>, visit: &mut dyn FnMut(&str)) {
         visit(self.text.get(range).unwrap_or_default());
+    }
+
+    fn caret_rect(&self, at: TextOffset) -> Option<Rect> {
+        let x = self.text.get(..at.byte)?.chars().count() as f32 * ADVANCE;
+        Some(Rect::new(x, 0.0, x + 1.0, HEIGHT))
+    }
+
+    fn range_rects(&self, range: Range<usize>, out: &mut Vec<RangeRect>) {
+        let before = self.text[..range.start].chars().count() as f32;
+        let inside = self.text[range].chars().count() as f32;
+        let (x0, x1) = (before * ADVANCE, (before + inside) * ADVANCE);
+        let rect = Rect::new(x0, 0.0, x1, HEIGHT);
+        let mut piece = RangeRect::new(rect, WritingDirection::LeftToRight);
+        piece.contains_start = true;
+        piece.contains_end = true;
+        out.push(piece);
+    }
+
+    fn offset_at(&self, point: Point) -> Option<TextOffset> {
+        let index = (point.x / ADVANCE).round() as usize;
+        let mut starts = self.text.char_indices().map(|(byte, _)| byte);
+        Some(TextOffset {
+            byte: starts.nth(index).unwrap_or(self.text.len()),
+            affinity: TextAffinity::Downstream,
+        })
     }
 }
 
@@ -74,7 +108,7 @@ pub fn line_editor(text: &str) -> Element<impl Widget> {
         ..Line::default()
     }))
     .width(px(200.0))
-    .height(px(24.0))
+    .height(px(HEIGHT))
     .focusable()
 }
 
@@ -84,8 +118,8 @@ mod tests {
     use std::rc::Rc;
 
     use smudge::core::app::{App, AppConfig, RepaintMode};
-    use smudge::core::editor::EditorPhase;
-    use smudge::core::geometry::{Color, Point, Size};
+    use smudge::core::editor::{EditorPhase, FocusedEditor};
+    use smudge::core::geometry::{Color, Size};
     use smudge::core::input::{InputEvent, Pointer, PointerButton};
 
     use super::*;
@@ -157,5 +191,52 @@ mod tests {
         );
         assert_eq!(app.refused_editor_edits(), 0);
         assert_eq!(*replaced.borrow(), [None, Some((6..9, 7))]);
+    }
+
+    /// Where the caret is, and the place found again under it.
+    fn geometry(editor: &FocusedEditor<'_>) -> (Rect, usize) {
+        let byte = editor.span().selection().1;
+        let at = TextOffset {
+            byte,
+            affinity: TextAffinity::Upstream,
+        };
+        let caret = editor.caret_rect(at).unwrap();
+        let middle = Point {
+            x: (caret.x0 + caret.x1) / 2.0,
+            y: (caret.y0 + caret.y1) / 2.0,
+        };
+        (caret, editor.offset_at(middle).unwrap().byte)
+    }
+
+    fn answers_the_same_inside_a_change(build: impl FnOnce() -> Element<Panel>) {
+        let mut app = focused(build);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&seen);
+        app.set_editor_observer(move |event| {
+            log.borrow_mut().push(geometry(&event.editor));
+        });
+        let key = app.editor_key(app.root_surface()).unwrap();
+        let before = app.focused_editor(key).unwrap();
+        let old = geometry(&before);
+        let mut edit = before.span().edit();
+        let end = before.span().len();
+        edit.replace = vec![(end..end, "é日".into())];
+        edit.selection = (end + 5, end + 5);
+        app.handle_event(InputEvent::ImeEdit { key, edit });
+
+        let key = app.editor_key(app.root_surface()).unwrap();
+        let new = geometry(&app.focused_editor(key).unwrap());
+        assert_eq!(*seen.borrow(), [old, new]);
+        assert_eq!(new.1, end + 5);
+        assert!(new.0.x0 > old.0.x0);
+    }
+
+    #[test]
+    fn geometry_is_the_same_through_an_event_and_through_the_app() {
+        answers_the_same_inside_a_change(|| column().child(line_editor("ある")));
+        answers_the_same_inside_a_change(|| {
+            let value = RwSignal::new(String::from("ab"));
+            column().child(text_input(value).width(px(200.0)).height(px(24.0)))
+        });
     }
 }

@@ -451,6 +451,76 @@ fn an_editor_of_your_own() {
 }
 
 #[test]
+fn where_the_text_is() {
+    use std::ops::Range;
+
+    use smudge::core::editor::{EditorLink, EditorSpan, EditorState, RangeRect};
+    use smudge::core::geometry::{Point, Rect};
+    use smudge::core::semantics::{TextAffinity, TextOffset};
+    use smudge::core::style::WritingDirection;
+
+    #[derive(Default)]
+    struct Line {
+        text: String,
+        link: EditorLink,
+    }
+
+    impl EditorState for Line {
+        fn editor_link(&self) -> &EditorLink {
+            &self.link
+        }
+
+        fn editor_span(&self) -> EditorSpan {
+            EditorSpan::default()
+        }
+
+        fn editor_boundary(&self, byte: usize) -> bool {
+            self.text.is_char_boundary(byte)
+        }
+
+        fn editor_text(&self, range: Range<usize>, visit: &mut dyn FnMut(&str)) {
+            visit(self.text.get(range).unwrap_or_default());
+        }
+
+        fn caret_rect(&self, at: TextOffset) -> Option<Rect> {
+            let x = self.text.get(..at.byte)?.chars().count() as f32 * 8.0;
+            Some(Rect::new(x, 0.0, x + 1.0, 20.0))
+        }
+
+        fn range_rects(&self, range: Range<usize>, out: &mut Vec<RangeRect>) {
+            let before = self.text[..range.start].chars().count() as f32;
+            let inside = self.text[range].chars().count() as f32;
+            let (x0, x1) = (before * 8.0, (before + inside) * 8.0);
+            let rect = Rect::new(x0, 0.0, x1, 20.0);
+            let mut piece = RangeRect::new(rect, WritingDirection::LeftToRight);
+            piece.contains_start = true;
+            piece.contains_end = true;
+            out.push(piece);
+        }
+
+        fn offset_at(&self, point: Point) -> Option<TextOffset> {
+            let index = (point.x / 8.0).round() as usize;
+            let mut starts = self.text.char_indices().map(|(byte, _)| byte);
+            Some(TextOffset {
+                byte: starts.nth(index).unwrap_or(self.text.len()),
+                affinity: TextAffinity::Downstream,
+            })
+        }
+    }
+
+    let line = Line {
+        text: "aé日".into(),
+        ..Line::default()
+    };
+    let place = line.offset_at(Point { x: 17.0, y: 5.0 }).unwrap();
+    assert_eq!(place.byte, 3);
+    assert_eq!(line.caret_rect(place).unwrap().x0, 16.0);
+    let mut rects = Vec::new();
+    line.range_rects(1..6, &mut rects);
+    assert_eq!(rects[0].rect, Rect::new(8.0, 0.0, 24.0, 20.0));
+}
+
+#[test]
 fn canvas() {
     use smudge::core::input::{Handled, Key};
     

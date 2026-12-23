@@ -28,6 +28,8 @@ use std::rc::{Rc, Weak};
 use crate::geometry::{Point, Rect};
 use crate::input::InputEvent;
 use crate::reactive::Owner;
+use crate::semantics::{TextAffinity, TextOffset};
+use crate::style::WritingDirection;
 use crate::tree::{WidgetId, WidgetTree};
 use crate::window::SurfaceId;
 
@@ -64,6 +66,36 @@ pub trait EditorState {
     fn editor_multiline(&self) -> bool {
         false
     }
+
+    /// Returns which of its two places the caret takes when its byte has two,
+    /// as at a line wrap. [`EditorSpan::selection`] gives the byte.
+    fn caret_affinity(&self) -> TextAffinity {
+        TextAffinity::default()
+    }
+
+    /// Returns where the caret stands at `at`, or `None` when the editor
+    /// cannot say, as before its first layout.
+    ///
+    /// Like all of the geometry, this is in the coordinates of the widget's
+    /// content box, whose top left corner is the origin, with the editor's
+    /// own scrolling, alignment, line wrapping and text direction in it. An
+    /// editor that leaves the geometry out still takes edits, but an input
+    /// method cannot place anything beside its text.
+    fn caret_rect(&self, _at: TextOffset) -> Option<Rect> {
+        None
+    }
+
+    /// Adds the rectangles that cover the text of `range` to `out`, from top
+    /// to bottom and from left to right in a line. A line has one for each
+    /// stretch of text in one direction. The app asks only for ranges that
+    /// [`EditorState::editor_text`] takes too.
+    fn range_rects(&self, _range: Range<usize>, _out: &mut Vec<RangeRect>) {}
+
+    /// Returns the place in the text nearest to `point`, or `None` when the
+    /// editor cannot say.
+    fn offset_at(&self, _point: Point) -> Option<TextOffset> {
+        None
+    }
 }
 
 impl<T: EditorState + ?Sized> EditorState for &T {
@@ -85,6 +117,52 @@ impl<T: EditorState + ?Sized> EditorState for &T {
 
     fn editor_multiline(&self) -> bool {
         (**self).editor_multiline()
+    }
+
+    fn caret_affinity(&self) -> TextAffinity {
+        (**self).caret_affinity()
+    }
+
+    fn caret_rect(&self, at: TextOffset) -> Option<Rect> {
+        (**self).caret_rect(at)
+    }
+
+    fn range_rects(&self, range: Range<usize>, out: &mut Vec<RangeRect>) {
+        (**self).range_rects(range, out);
+    }
+
+    fn offset_at(&self, point: Point) -> Option<TextOffset> {
+        (**self).offset_at(point)
+    }
+}
+
+/// One rectangle of the area a range of text covers, which is a stretch of
+/// one line whose text runs in one direction.
+#[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RangeRect {
+    /// The area, in the coordinates of the editor's content box.
+    pub rect: Rect,
+    /// The direction the text in it runs.
+    pub direction: WritingDirection,
+    /// Whether the range starts in it, at its left edge for text that runs
+    /// to the right and at its right edge for text that runs to the left.
+    pub contains_start: bool,
+    /// Whether the range ends in it, at the edge across from the one a range
+    /// starts at.
+    pub contains_end: bool,
+}
+
+impl RangeRect {
+    /// Returns a rectangle in the middle of a range, which holds neither of
+    /// its ends.
+    pub fn new(rect: Rect, direction: WritingDirection) -> RangeRect {
+        RangeRect {
+            rect,
+            direction,
+            contains_start: false,
+            contains_end: false,
+        }
     }
 }
 
@@ -667,9 +745,77 @@ impl<'a> FocusedEditor<'a> {
         if whole { to } else { from }
     }
 
+    /// Returns the place of the caret, which is the cursor of the selection
+    /// and the side of it the caret is on. [`FocusedEditor::caret_rect`]
+    /// gives its rectangle.
+    pub fn caret(&self) -> TextOffset {
+        TextOffset {
+            byte: self.span().selection.1,
+            affinity: self.state.caret_affinity(),
+        }
+    }
+
+    /// Returns the part of the editor's content box that shows on the
+    /// surface, in the coordinates of the content box. It is empty when none
+    /// of it does.
+    ///
+    /// The containers around the editor and the surface itself cut it. What
+    /// lies over the editor does not count. A caret shows when its rectangle
+    /// meets this one, also where the editor has scrolled its own text.
+    pub fn visible(&self) -> Rect {
+        self.book.visible.get()
+    }
+
+    /// Returns where the caret stands at `at`, in the editor's content box,
+    /// or `None` when `at` is no place in the text or the editor has not
+    /// been laid out. [`FocusedEditor::to_surface`] gives its place on the
+    /// surface.
+    ///
+    /// A sensitive editor answers this too. An editor that scrolls to its
+    /// caret after a change does so at the next frame, so an adapter reads
+    /// the geometry again after a frame.
+    pub fn caret_rect(&self, at: TextOffset) -> Option<Rect> {
+        (self.book.laid_out.get() && self.holds(at.byte))
+            .then(|| self.state.caret_rect(at))
+            .flatten()
+    }
+
+    /// Replaces the content of `out` with the rectangles that cover the text
+    /// of `range`, from top to bottom and from left to right in a line. A
+    /// line has one for each stretch of text in one direction.
+    ///
+    /// There are none for an empty range, for one that
+    /// [`FocusedEditor::text`] would not take and before the first layout.
+    pub fn range_rects(&self, range: Range<usize>, out: &mut Vec<RangeRect>) {
+        out.clear();
+        if self.book.laid_out.get()
+            && range.start < range.end
+            && self.holds(range.start)
+            && self.holds(range.end)
+        {
+            self.state.range_rects(range, out);
+        }
+    }
+
+    /// Returns the place in the text nearest to `point` of the editor's
+    /// content box, or `None` when the editor cannot say or has not been laid
+    /// out.
+    /// [`EditorTransform::inverse_point`] turns a point of the surface into
+    /// one of the content box.
+    pub fn offset_at(&self, point: Point) -> Option<TextOffset> {
+        if !self.book.laid_out.get() || !point.x.is_finite() || !point.y.is_finite() {
+            return None;
+        }
+        self.state.offset_at(point).filter(|at| self.holds(at.byte))
+    }
+
     /// Returns where the editor lies on its surface.
     pub fn to_surface(&self) -> EditorTransform {
         self.book.transform.get()
+    }
+
+    fn holds(&self, byte: usize) -> bool {
+        byte <= self.span().len() && self.state.editor_boundary(byte)
     }
 
     fn boundary_before(&self, byte: usize, floor: usize) -> usize {
@@ -972,6 +1118,8 @@ pub(crate) struct EditorBook {
     focused: RefCell<Option<Focused>>,
     revision: Cell<u64>,
     transform: Cell<EditorTransform>,
+    visible: Cell<Rect>,
+    laid_out: Cell<bool>,
     phase: Cell<Phase>,
     origin: Cell<EditorOrigin>,
     expected: RefCell<Option<Expected>>,
@@ -994,6 +1142,8 @@ impl EditorBook {
             focused: RefCell::default(),
             revision: Cell::new(0),
             transform: Cell::default(),
+            visible: Cell::default(),
+            laid_out: Cell::default(),
             phase: Cell::new(Phase::Idle),
             origin: Cell::new(EditorOrigin::App),
             expected: RefCell::default(),
@@ -1026,8 +1176,22 @@ impl EditorBook {
         self.advance();
     }
 
-    pub(crate) fn place(&self, content: Point) {
-        self.transform.set(EditorTransform { offset: content });
+    /// Records where the content box lies on the surface and what cuts it,
+    /// and whether a layout has placed it at all.
+    pub(crate) fn place(&self, content: Rect, clip: Rect, laid_out: bool) {
+        self.laid_out.set(laid_out);
+        let offset = content.origin();
+        self.transform.set(EditorTransform { offset });
+        let back = Point {
+            x: -offset.x,
+            y: -offset.y,
+        };
+        let visible = content.intersect(clip);
+        self.visible.set(if visible.is_empty() {
+            visible
+        } else {
+            visible.translated(back)
+        });
     }
 
     pub(crate) fn key(&self) -> Option<EditorKey> {

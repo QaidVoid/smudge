@@ -646,6 +646,46 @@ impl Widget for LineEditor {
 
 The widget also has to be `focusable`, and to report where its caret is in `Widget::ime_area`.
 
+### Where the text is
+
+An input method also places things beside the text: a list of candidates, a menu over the selection, handles at its ends. Three more methods of `EditorState` tell it where, and the library's fields answer them already. For a line whose characters are all 8 pixels wide, they are:
+
+```rust
+fn caret_rect(&self, at: TextOffset) -> Option<Rect> {
+    let x = self.text.get(..at.byte)?.chars().count() as f32 * 8.0;
+    Some(Rect::new(x, 0.0, x + 1.0, 20.0))
+}
+
+fn range_rects(&self, range: Range<usize>, out: &mut Vec<RangeRect>) {
+    let before = self.text[..range.start].chars().count() as f32;
+    let inside = self.text[range].chars().count() as f32;
+    let (x0, x1) = (before * 8.0, (before + inside) * 8.0);
+    let rect = Rect::new(x0, 0.0, x1, 20.0);
+    let mut piece = RangeRect::new(rect, WritingDirection::LeftToRight);
+    piece.contains_start = true;
+    piece.contains_end = true;
+    out.push(piece);
+}
+
+fn offset_at(&self, point: Point) -> Option<TextOffset> {
+    let index = (point.x / 8.0).round() as usize;
+    let mut starts = self.text.char_indices().map(|(byte, _)| byte);
+    Some(TextOffset {
+        byte: starts.nth(index).unwrap_or(self.text.len()),
+        affinity: TextAffinity::Downstream,
+    })
+}
+```
+
+`RangeRect` is in the `editor` module too, `TextOffset` and `TextAffinity` are in `smudge::core::semantics` and `WritingDirection` is in `smudge::core::style`.
+
+- **Everything is in the content box** of the widget, with its top left corner as the origin. Take your own scrolling, alignment and line wrapping into account. The app adds where the box lies on the window and how far the containers around it have scrolled.
+- **`caret_rect` tells two places at one byte apart.** At a line wrap, `TextAffinity::Upstream` is the end of the upper line and `TextAffinity::Downstream` the start of the lower one. A change of the text direction has two places as well. If your caret can take the upper one, return it from `caret_affinity`.
+- **`range_rects` gives one rectangle for each line**, and in a line one for each stretch of text in one direction. The two flags say which rectangles hold the ends of the range.
+- **`offset_at` is the way back**, from a point to the nearest place in the text.
+
+The app asks only about bytes that lie in the text and between two characters, and drops an answer that does not.
+
 ## Pointer and keyboard events
 
 Any element can handle input:

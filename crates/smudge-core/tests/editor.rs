@@ -10,14 +10,15 @@ use std::rc::Rc;
 use smudge_core::app::App;
 use smudge_core::editor::{
     EditorChangeKind, EditorEdit, EditorKey, EditorLink, EditorOrigin, EditorPhase,
-    EditorReplacement, EditorSpan, EditorState, TextUnit, editor_change,
+    EditorReplacement, EditorSpan, EditorState, RangeRect, TextUnit, editor_change,
 };
 use smudge_core::element::{Element, IntoElement};
 use smudge_core::geometry::{Point, Rect};
 use smudge_core::input::{Handled, InputEvent, Key};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::style::px;
+use smudge_core::semantics::{TextAffinity, TextOffset};
+use smudge_core::style::{Overflow, WritingDirection, px};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Widget, panel};
 use smudge_test::Harness;
@@ -127,6 +128,35 @@ impl EditorState for Note {
 
     fn editor_multiline(&self) -> bool {
         self.0.multiline.get()
+    }
+
+    fn caret_rect(&self, at: TextOffset) -> Option<Rect> {
+        let x = at.byte as f32 * 10.0;
+        Some(Rect::new(x, 0.0, x + 1.0, 20.0))
+    }
+
+    fn range_rects(&self, range: Range<usize>, out: &mut Vec<RangeRect>) {
+        let rect = Rect::new(
+            range.start as f32 * 10.0,
+            0.0,
+            range.end as f32 * 10.0,
+            20.0,
+        );
+        let mut piece = RangeRect::new(rect, WritingDirection::LeftToRight);
+        piece.contains_start = true;
+        piece.contains_end = true;
+        out.push(piece);
+    }
+
+    fn offset_at(&self, point: Point) -> Option<TextOffset> {
+        Some(place((point.x / 10.0) as usize))
+    }
+}
+
+fn place(byte: usize) -> TextOffset {
+    TextOffset {
+        byte,
+        affinity: TextAffinity::Downstream,
     }
 }
 
@@ -592,6 +622,35 @@ fn the_transform_follows_the_layout_and_every_scroll() {
 }
 
 #[test]
+fn the_visible_part_is_what_the_containers_and_the_surface_leave() {
+    let note = Note::default();
+    let field = note.clone();
+    let scrolled = RwSignal::new(Point::default());
+    let offset = scrolled.clone();
+    let mut harness = harness(move || {
+        panel()
+            .column()
+            .width(px(60.0))
+            .height(px(30.0))
+            .overflow(Overflow::Clip)
+            .scroll_offset(move || offset.get())
+            .child(field.element().padding(px(2.0)))
+    });
+    focus(&mut harness);
+    let visible = |harness: &mut Harness| {
+        harness.frame();
+        let app = harness.app();
+        let view = app.focused_editor(key_of(app).unwrap()).unwrap();
+        view.visible()
+    };
+    assert_eq!(visible(&mut harness), Rect::new(0.0, 0.0, 58.0, 16.0));
+    scrolled.set(at(0.0, 10.0));
+    assert_eq!(visible(&mut harness), Rect::new(0.0, 8.0, 58.0, 16.0));
+    scrolled.set(at(0.0, 50.0));
+    assert!(visible(&mut harness).is_empty());
+}
+
+#[test]
 fn an_edit_applies_as_one_change_and_advances_the_key_once() {
     let note = Note::with_text("aé日😀");
     let field = note.clone();
@@ -923,6 +982,58 @@ fn a_sensitive_editor_gives_positions_and_no_text() {
     assert_eq!(view.span().selection(), (7, 7));
     assert_eq!(view.count(0..7, TextUnit::Utf16), 5);
     assert_eq!(view.step(5, -2, TextUnit::Utf16), 1);
+}
+
+#[test]
+fn an_editor_is_asked_and_believed_only_about_places_in_its_text() {
+    let note = Note::with_text("aé");
+    note.0.sensitive.set(true);
+    let field = note.clone();
+    let mut harness = harness(move || field.element());
+    let key = focus(&mut harness);
+    let view = harness.app().focused_editor(key).unwrap();
+
+    assert_eq!(
+        view.caret_rect(place(3)),
+        Some(Rect::new(30.0, 0.0, 31.0, 20.0))
+    );
+    assert_eq!(view.caret_rect(place(2)), None);
+    assert_eq!(view.caret_rect(place(4)), None);
+
+    let mut rects = Vec::new();
+    view.range_rects(1..3, &mut rects);
+    assert_eq!(rects.len(), 1);
+    assert_eq!(rects[0].rect, Rect::new(10.0, 0.0, 30.0, 20.0));
+    for range in [1..2, 1..4, 1..1, Range { start: 3, end: 1 }] {
+        view.range_rects(range, &mut rects);
+        assert_eq!(rects, []);
+    }
+
+    assert_eq!(view.offset_at(at(12.0, 0.0)), Some(place(1)));
+    assert_eq!(view.offset_at(at(25.0, 0.0)), None);
+    assert_eq!(view.offset_at(at(90.0, 0.0)), None);
+    assert_eq!(view.offset_at(at(f32::INFINITY, 0.0)), None);
+}
+
+#[test]
+fn an_editor_has_no_geometry_before_its_first_layout() {
+    let field = Note::with_text("ab");
+    let mut harness = Harness::new(200.0, 200.0, 1.0, move || field.element());
+    harness.press_key(Key::Tab);
+    let app = harness.app();
+    let read = |app: &App| {
+        let view = app.focused_editor(key_of(app).unwrap()).unwrap();
+        let mut rects = Vec::new();
+        view.range_rects(0..2, &mut rects);
+        (
+            view.caret_rect(place(1)).is_some(),
+            rects.len(),
+            view.offset_at(at(1.0, 0.0)).is_some(),
+        )
+    };
+    assert_eq!(read(app), (false, 0, false));
+    app.frame();
+    assert_eq!(read(app), (true, 1, true));
 }
 
 #[test]

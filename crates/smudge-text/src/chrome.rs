@@ -29,7 +29,7 @@ use smudge_core::window;
 use web_time::Instant;
 
 use crate::handles::Handles;
-use crate::input::{Editor, READ_BY_INPUT_METHODS};
+use crate::input::{Editor, READ_BY_INPUT_METHODS, caret_left};
 use crate::layout::{TextLayout, break_rtl};
 use crate::style::TextStyle;
 use crate::text_input::TextAlign;
@@ -409,14 +409,10 @@ impl InputChrome {
         let align = self.align_offset(content, self.editor.scroll_size());
         self.align_x.set(align.x);
         self.align_y.set(align.y);
+        self.record_origin();
 
         let paint = caret.filter(|(_, _, show)| *show).map(|(caret, _, _)| {
-            let local_x = caret.x0 - scroll_x;
-            let x = if rtl && local_x > 0.0 {
-                (local_x - CARET_WIDTH).max(0.0)
-            } else {
-                local_x
-            };
+            let x = caret_left(caret.x0 - scroll_x, rtl);
             Rect::new(
                 content.x0 + x + align.x,
                 content.y0 + caret.y0 - scroll_y + align.y,
@@ -451,6 +447,13 @@ impl InputChrome {
             inset.x + content.width(),
             inset.y + content.height(),
         )
+    }
+
+    fn record_origin(&self) {
+        self.editor.draw_at(Point {
+            x: self.align_x.get() - self.scroll_x.get(),
+            y: self.align_y.get() - self.scroll_y.get(),
+        });
     }
 
     /// Returns the physical horizontal scroll range and the maximum vertical
@@ -741,6 +744,7 @@ pub(crate) fn handle_wheel(chrome: &InputChrome, delta: Point) -> Handled {
     chrome.follow_caret.set(false);
     chrome.scroll_x.set(x);
     chrome.scroll_y.set(y);
+    chrome.record_origin();
     chrome.edits.update(|edits| *edits += 1);
     Handled::Yes
 }

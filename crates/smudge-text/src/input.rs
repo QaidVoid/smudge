@@ -23,7 +23,7 @@ use parley::editing::Selection as ParagraphSelection;
 use parley::layout::Affinity;
 
 use smudge_core::editor::{
-    EditorChangeKind, EditorEdit, EditorLink, EditorSpan, EditorState, editor_change,
+    EditorChangeKind, EditorEdit, EditorLink, EditorSpan, EditorState, RangeRect, editor_change,
 };
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::paint::GlyphRun;
@@ -32,6 +32,7 @@ use smudge_core::semantics::{TEXT_RUN_CAP, TextAffinity, TextOffset, TextRun, Te
 use smudge_core::style::WritingDirection;
 
 use crate::a11y::text_runs;
+use crate::chrome::CARET_WIDTH;
 use crate::document::TextDocument;
 use crate::glyphs::{glyph_runs, highlighted_glyph_runs};
 use crate::input_index::{Metrics, ParagraphIndex};
@@ -174,6 +175,8 @@ pub struct Editor {
     mark: RefCell<Option<Range<usize>>>,
     /// Reports the editor's changes to a reader of the focused editor.
     link: EditorLink,
+    /// Where the widget draws the text in its content box, once it has.
+    drawn_at: Cell<Option<Point>>,
     /// The steps undo and redo walk through.
     history: RefCell<History>,
     /// The font style the paragraphs lay out with.
@@ -677,6 +680,7 @@ impl Editor {
             compose: RefCell::new(None),
             mark: RefCell::new(None),
             link: EditorLink::default(),
+            drawn_at: Cell::new(None),
             history: RefCell::new(History::default()),
             style: RefCell::new(TextStyle::default()),
             font_generation: Cell::new(TextSystem::font_generation_untracked()),
@@ -2431,9 +2435,40 @@ impl Editor {
         }
     }
 
+    /// Records where the widget draws the text in its content box, which its
+    /// scrolling and its alignment decide.
+    pub(crate) fn draw_at(&self, origin: Point) {
+        self.drawn_at.set(Some(origin));
+    }
+
     fn shown_mark(&self) -> Option<Range<usize>> {
         let mark = self.mark.borrow().clone()?;
-        Some(self.shown_offset(mark.start)..self.shown_offset(mark.end))
+        let [mark, _] = self.shown_ranges(mark);
+        Some(mark)
+    }
+
+    /// Returns where a range of the text that is not empty stands in the
+    /// buffer, with every bullet it has a part of. It stands in two places
+    /// when a preedit cuts it, and one of them is empty when none does.
+    fn shown_ranges(&self, range: Range<usize>) -> [Range<usize>; 2] {
+        let Range { start, end } = match self.secret.borrow().as_ref() {
+            Some(secret) => {
+                let first = grapheme_index(secret, range.start + 1).saturating_sub(1);
+                let last = grapheme_index(secret, range.end);
+                first * MASK.len_utf8()..last * MASK.len_utf8()
+            }
+            None => range,
+        };
+        match self.compose.borrow().as_ref() {
+            Some(compose) => {
+                let (at, len) = (compose.range.start, compose.range.len());
+                [
+                    start.min(at)..end.min(at),
+                    start.max(at) + len..end.max(at) + len,
+                ]
+            }
+            None => [start..end, end..end],
+        }
     }
 
     fn committed_len(&self) -> usize {
@@ -2593,6 +2628,69 @@ impl EditorState for Editor {
     fn editor_multiline(&self) -> bool {
         !self.single_line
     }
+
+    fn caret_affinity(&self) -> TextAffinity {
+        match self.selection.borrow().focus.affinity {
+            Affinity::Upstream => TextAffinity::Upstream,
+            Affinity::Downstream => TextAffinity::Downstream,
+        }
+    }
+
+    fn caret_rect(&self, at: TextOffset) -> Option<Rect> {
+        let origin = self.drawn_at.get()?;
+        let upstream = at.affinity == TextAffinity::Upstream;
+        let shown = self.shown_offset(at.byte);
+        let (caret, y) = self.session(|session| {
+            let anchor = session.anchor_at(shown, upstream);
+            session.caret_box(anchor, CARET_WIDTH)
+        });
+        let left = caret_left(
+            caret.x0 + origin.x,
+            self.direction() == WritingDirection::RightToLeft,
+        );
+        Some(Rect::new(
+            left,
+            caret.y0 + y + origin.y,
+            left + CARET_WIDTH,
+            caret.y1 + y + origin.y,
+        ))
+    }
+
+    fn range_rects(&self, range: Range<usize>, out: &mut Vec<RangeRect>) {
+        let Some(origin) = self.drawn_at.get() else {
+            return;
+        };
+        let [before, after] = self.shown_ranges(range);
+        let whole = before.is_empty() || after.is_empty();
+        self.session(|session| {
+            for (shown, first) in [(before, true), (after, false)] {
+                if shown.is_empty() {
+                    continue;
+                }
+                session.directed_rects(shown, |mut piece| {
+                    piece.rect = piece.rect.translated(origin);
+                    piece.contains_start &= whole || first;
+                    piece.contains_end &= whole || !first;
+                    out.push(piece);
+                });
+            }
+        });
+    }
+
+    fn offset_at(&self, point: Point) -> Option<TextOffset> {
+        let origin = self.drawn_at.get()?;
+        let (shown, affinity) = self.session(|session| {
+            let anchor = session.point_anchor(point.x - origin.x, point.y - origin.y);
+            (session.table.global(anchor), anchor.affinity)
+        });
+        Some(TextOffset {
+            byte: self.text_offset(shown),
+            affinity: match affinity {
+                Affinity::Upstream => TextAffinity::Upstream,
+                Affinity::Downstream => TextAffinity::Downstream,
+            },
+        })
+    }
 }
 
 /// Returns the part of `old` that has to go, and the length of what comes in
@@ -2609,6 +2707,31 @@ fn difference(old: &str, new: &str) -> (Range<usize>, usize) {
         same -= 1;
     }
     (start..old.len() - same, new.len() - same - start)
+}
+
+/// Returns the bytes of the character that ends `line` and starts another
+/// line in the same paragraph, when one does, and how wide the selection
+/// paints it.
+fn separator<B: parley::Brush>(line: &parley::Line<'_, B>) -> Option<(Range<usize>, f32)> {
+    line.runs().find_map(|run| {
+        let mut clusters = run.visual_clusters();
+        let bytes = clusters
+            .find(|cluster| cluster.is_hard_line_break())?
+            .text_range();
+        let metrics = run.font_metrics();
+        Some((bytes, (metrics.ascent + metrics.descent) * 0.25))
+    })
+}
+
+/// Returns the left edge of a caret drawn at the text position `x` of the
+/// content box. Right-to-left text runs away from the caret to the left, so
+/// there it stands before the position, but never outside the box.
+pub(crate) fn caret_left(x: f32, rtl: bool) -> f32 {
+    if rtl && x > 0.0 {
+        (x - CARET_WIDTH).max(0.0)
+    } else {
+        x
+    }
 }
 
 /// A vertical range that every rectangle meets.
@@ -2954,6 +3077,97 @@ impl Session<'_> {
                 let area = Rect::new(x0, top + y, x1, bottom + y);
                 if meets(&area) {
                     f(area);
+                }
+            }
+        }
+    }
+
+    /// Hands `f` the rectangles of the byte range in visual order, one for
+    /// each stretch of a line whose text runs in one direction.
+    ///
+    /// A line break in the range widens the end of its line a little, as the
+    /// selection does, so an empty line still has a rectangle.
+    fn directed_rects(&mut self, range: Range<usize>, mut f: impl FnMut(RangeRect)) {
+        self.refresh_all();
+        let break_width = NEWLINE_WIDTH * self.style.size;
+        let paragraphs = &self.table.paragraphs;
+        let last = paragraphs.len().saturating_sub(1);
+        let first = self.table.index_at(range.start);
+        for (index, paragraph) in (first..).zip(paragraphs.positioned_from(first)) {
+            if paragraph.start >= range.end {
+                break;
+            }
+            let layout = &paragraph
+                .layout
+                .as_ref()
+                .expect("refresh built every layout")
+                .layout;
+            let lines = layout.len();
+            for (row, line) in layout.lines().enumerate() {
+                let metrics = line.metrics();
+                let top = metrics.block_min_coord.min(metrics.content_block_min_coord);
+                let bottom = metrics.block_max_coord.max(metrics.content_block_max_coord);
+                let mut open: Option<RangeRect> = None;
+                let mut add = |bytes: Range<usize>, x0: f32, x1: f32, rtl: bool| {
+                    let direction = if rtl {
+                        WritingDirection::RightToLeft
+                    } else {
+                        WritingDirection::LeftToRight
+                    };
+                    let covered = range.start < bytes.end && bytes.start < range.end;
+                    if let Some(piece) =
+                        open.take_if(|piece| !covered || piece.direction != direction)
+                    {
+                        f(piece);
+                    }
+                    if covered {
+                        let rect = Rect::new(x0, top + paragraph.y, x1, bottom + paragraph.y);
+                        let piece = open.get_or_insert(RangeRect::new(rect, direction));
+                        piece.rect.x1 = x1;
+                        piece.contains_start |= bytes.contains(&range.start);
+                        piece.contains_end |= bytes.start < range.end && range.end <= bytes.end;
+                    }
+                };
+
+                let end = paragraph.start + paragraph.len;
+                let breaks = (index < last && row + 1 == lines).then_some(end..end + 1);
+                let mut x = metrics.offset;
+                if layout.is_rtl()
+                    && let Some(bytes) = breaks.clone()
+                {
+                    let edge = self.alignment_width.map_or(x, |width| {
+                        rtl_paragraph_break_x(metrics, width, paragraph.len == 0)
+                    });
+                    add(bytes, edge - break_width, edge, true);
+                }
+                let place = |bytes: Range<usize>| {
+                    paragraph.start + bytes.start..paragraph.start + bytes.end
+                };
+                let separator = separator(&line);
+                let aligned = self.alignment_width.is_some();
+                if aligned && let Some((bytes, _)) = separator.clone() {
+                    let cue = crate::layout::rtl_break_cue(&line, &line.text_range());
+                    add(place(bytes), x - cue, x, true);
+                }
+                for run in line.runs() {
+                    for cluster in run.visual_clusters() {
+                        let left = x;
+                        x += cluster.advance();
+                        if !cluster.is_hard_line_break() {
+                            add(place(cluster.text_range()), left, x, run.is_rtl());
+                        }
+                    }
+                }
+                if !aligned && let Some((bytes, cue)) = separator {
+                    add(place(bytes), x, x + cue, layout.is_rtl());
+                }
+                if !layout.is_rtl()
+                    && let Some(bytes) = breaks
+                {
+                    add(bytes, x, x + break_width, false);
+                }
+                if let Some(piece) = open {
+                    f(piece);
                 }
             }
         }

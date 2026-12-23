@@ -20,6 +20,7 @@ use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, Point, Size};
 use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers, Pointer, PointerButton};
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
+use smudge_core::semantics::{TextAffinity, TextOffset};
 use smudge_core::style::px;
 use smudge_core::tree::WidgetId;
 use smudge_core::widget::panel;
@@ -129,9 +130,40 @@ struct Model {
     open: Option<(Doing, Range<usize>)>,
     /// Whether an edit of the same batch can still join the last step.
     batch: bool,
+    /// Whether the field shows bullets, one for each character a reader sees.
+    masked: bool,
+}
+
+/// Returns whether the character at `at` belongs to what a reader sees as
+/// one character with the text before it, for the characters a run writes.
+fn joins(text: &str, at: usize) -> bool {
+    let pictures = ['😀', '👩', '🚀'];
+    let (before, rest) = text.split_at(at);
+    match rest.chars().next() {
+        Some('\u{301}' | '\u{200D}') => !before.is_empty(),
+        Some(picture) if pictures.contains(&picture) => before
+            .strip_suffix('\u{200D}')
+            .is_some_and(|before| before.trim_end_matches('\u{301}').ends_with(pictures)),
+        _ => false,
+    }
 }
 
 impl Model {
+    /// Moves a caret inside a bullet to the bullet's end.
+    fn settle(&mut self) {
+        if !self.masked {
+            return;
+        }
+        let text = &self.text;
+        let settled = |mut at: usize| {
+            while joins(text, at) {
+                at += text[at..].chars().next().map_or(0, char::len_utf8);
+            }
+            at
+        };
+        self.selection = (settled(self.selection.0), settled(self.selection.1));
+    }
+
     fn single_line(&self) -> bool {
         matches!(self.kind, Kind::Input | Kind::Password)
     }
@@ -166,10 +198,12 @@ impl Model {
         self.preedit = false;
         let gone = self.text[range.clone()].to_owned();
         if gone == text {
+            self.settle();
             return;
         }
         self.move_mark(&range, text.len());
         self.text.replace_range(range.clone(), &text);
+        self.settle();
         let joins = single && !starts && self.open == Some((Doing::Typing, range.clone()));
         self.record(vec![(range.start, gone, text)], before, joins);
         self.open = single.then(|| (Doing::Typing, self.selected()));
@@ -232,6 +266,7 @@ impl Model {
             step.after = std::mem::replace(&mut self.selection, step.before);
             self.redo.push(step);
         }
+        self.settle();
         self.close();
     }
 
@@ -338,8 +373,9 @@ impl Model {
         self.selection = selection;
         self.mark = mark;
         self.preedit = false;
+        self.settle();
         self.group(edit, changes, before, starts, marked);
-        Some(requested != self.text)
+        Some(requested != self.text || selection != self.selection)
     }
 
     /// Records an input method's edit. A composition is one step from its
@@ -403,8 +439,22 @@ impl Bytes<'_> {
     }
 
     fn text(&mut self) -> String {
-        const PIECES: [&str; 12] = [
-            "a", "é", "日", "😀", " ", "word", "\n", "\r\n", "\r", "かな", "\u{2028}", "zz",
+        const PIECES: [&str; 15] = [
+            "a",
+            "é",
+            "日",
+            "😀",
+            " ",
+            "word",
+            "\n",
+            "\r\n",
+            "\r",
+            "かな",
+            "\u{2028}",
+            "zz",
+            "של",
+            "e\u{301}",
+            "👩\u{200D}🚀",
         ];
         let count = self.number() % 4;
         (0..count)
@@ -510,6 +560,7 @@ impl Run {
                 redo: Vec::new(),
                 open: None,
                 batch: false,
+                masked: kind == Kind::Password,
             },
             base: String::new(),
         }
@@ -719,6 +770,8 @@ impl Run {
                     if self.model.kind == Kind::Password {
                         self.model.preedit = false;
                         self.model.close();
+                        self.model.masked = !self.model.masked;
+                        self.model.settle();
                     }
                     self.shown.update(|shown| *shown = !*shown);
                 }
@@ -756,6 +809,7 @@ impl Run {
             assert!(text.text().len() <= 9);
             assert_eq!(text.text(), &model.text[low..high]);
         }
+        check_geometry(&view, &expected);
 
         let seen = self.seen.take();
         for pair in seen.chunks(2) {
@@ -793,6 +847,42 @@ impl Run {
         if self.old.last() == Some(&self.key()) {
             self.old.pop();
         }
+    }
+}
+
+/// Checks that every end of the text and the selection has a place, that the
+/// rectangles of the text hold each of its ends once, and that every place
+/// leads back into the text.
+fn check_geometry(view: &FocusedEditor<'_>, span: &EditorSpan) {
+    let (anchor, cursor) = span.selection();
+    for byte in [0, anchor, cursor, span.len()] {
+        for affinity in [TextAffinity::Upstream, TextAffinity::Downstream] {
+            let caret = view.caret_rect(TextOffset { byte, affinity });
+            let caret = caret.expect("a place in the text has a caret");
+            assert!(caret.width() > 0.0 && caret.height() > 0.0);
+            let corner = Point {
+                x: caret.x0,
+                y: caret.y0,
+            };
+            assert!(view.offset_at(corner).is_some());
+        }
+    }
+    assert_eq!(view.caret().byte, cursor);
+    assert!(view.caret_rect(view.caret()).is_some());
+    let mut rects = Vec::new();
+    for range in [
+        0..span.len(),
+        anchor.min(cursor)..anchor.max(cursor),
+        span.composing().unwrap_or_default(),
+    ] {
+        let ends = usize::from(!range.is_empty());
+        view.range_rects(range, &mut rects);
+        assert_eq!(
+            rects.iter().filter(|rect| rect.contains_start).count(),
+            ends
+        );
+        assert_eq!(rects.iter().filter(|rect| rect.contains_end).count(), ends);
+        assert!(rects.iter().all(|piece| piece.rect.x0 <= piece.rect.x1));
     }
 }
 

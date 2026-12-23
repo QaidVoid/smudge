@@ -65,10 +65,11 @@ impl WidgetTree {
         }
     }
 
-    /// Records where the focused node's content box lies now.
-    pub(super) fn editor_moved(&self, content: Rect) {
+    /// Records where the focused node's content box lies now, and what cuts
+    /// it.
+    pub(super) fn editor_moved(&self, content: Rect, clip: Rect) {
         if let Some(book) = self.editors.get() {
-            book.place(content.origin());
+            book.place(content, clip, true);
         }
     }
 }
@@ -84,7 +85,8 @@ fn attach(tree: &WidgetTree, book: &Rc<EditorBook>) {
     node.with_widget(|widget| {
         if let Some(state) = widget.editor_state() {
             state.editor_link().attach(book, tree.focus_revision);
-            book.place(node.content.origin());
+            let laid_out = node.rect != Rect::default();
+            book.place(node.content, node.clip, laid_out);
             book.focus(
                 id,
                 tree.focus_revision,
