@@ -67,22 +67,24 @@ public final class Hands extends Instrumentation {
         float alone = offset();
         View above = new View(activity);
         int[] heard = new int[1];
+        int[] clicks = new int[1];
+        above.setOnClickListener(view -> clicks[0]++);
         above.setOnTouchListener(
                 (view, event) -> {
-                    view.performClick();
                     if (++heard[0] == STEPS / 2) {
                         app.removeView(view);
                     }
-                    return true;
+                    return view.onTouchEvent(event);
                 });
         runOnMainSync(
                 () -> {
                     app.addView(above);
                     above.layout(0, 0, app.getWidth(), app.getHeight());
                 });
-        drag();
+        drag(MotionEvent.ACTION_UP);
         float handed = offset();
         Log.i(TAG, "alone " + (alone - start) + ", handed over " + (handed - alone));
+        Log.i(TAG, "the view above was clicked " + clicks[0] + " times");
         boolean swiped = true;
         if (Build.VERSION.SDK_INT >= API_WITH_KINDS) {
             source = InputDevice.SOURCE_MOUSE;
@@ -98,12 +100,17 @@ public final class Hands extends Instrumentation {
         }
         return swiped
                 && heard[0] >= STEPS / 2
+                && clicks[0] == 0
                 && alone - start > 100
                 && Math.abs((handed - alone) - (alone - start)) <= 1.5f / density;
     }
 
-    /** Moves a finger up by 240 logical pixels, holds it there and lets the system take it. */
     private void drag() {
+        drag(MotionEvent.ACTION_CANCEL);
+    }
+
+    /** Moves a finger up by 240 logical pixels, holds it there and ends with {@code last}. */
+    private void drag(int last) {
         long down = SystemClock.uptimeMillis();
         float x = app.getWidth() * 0.5f;
         float y = app.getHeight() * 0.8f;
@@ -113,7 +120,7 @@ public final class Hands extends Instrumentation {
             touch(down, MotionEvent.ACTION_MOVE, x, y - 20 * density * step);
         }
         SystemClock.sleep(300);
-        touch(down, MotionEvent.ACTION_CANCEL, 0, 0);
+        touch(down, last, x, y - 20 * density * STEPS);
         SystemClock.sleep(1000);
     }
 

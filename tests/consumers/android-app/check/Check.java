@@ -19,6 +19,8 @@ import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Display;
+import android.view.InputDevice;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewGroup.LayoutParams;
@@ -27,14 +29,17 @@ import android.view.WindowManager;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Scanner;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Compares what the app shows with the shapes that its {@code src/lib.rs} places, after its start,
  * in the background and back, turned, behind another activity, in two activities at once, behind
- * each other and beside each other, in one that Android made anew, and closed and opened. With the
- * argument {@code pixels} it compares pages of cells with the CPU renderer instead, for which
+ * each other and beside each other, in one that Android made anew, and closed and opened. On an
+ * emulator the system also takes a finger away for its back gesture. With the argument
+ * {@code pixels} it compares pages of cells with the CPU renderer instead, for which
  * {@code src/pixels.rs} is the app's side. With the argument {@code scroll} it measures a list that
  * scrolls for that many seconds, of cards with the argument {@code cards} and of text without. It
  * runs in the app's process.
@@ -331,6 +336,68 @@ public final class Check extends Instrumentation {
         count = 0;
         compare("opened again");
         expect(count < last, "an app that was closed starts anew");
+        if (Build.HARDWARE.equals("ranchu")) {
+            swipeBack();
+        }
+    }
+
+    /**
+     * Starts the back gesture of the system at the edge and lets go of it there again. The system
+     * takes the finger away from the app, which must not count as a press. Only an emulator is
+     * switched to gestures for this, and back at the end.
+     */
+    private void swipeBack() throws Exception {
+        String bars = "com.android.internal.systemui.navbar.";
+        String gestures = bars + "gestural";
+        String change = "cmd overlay enable-exclusive --category ";
+        String back = "cmd overlay disable " + gestures;
+        for (String overlay : shell("cmd overlay list").split("\n")) {
+            if (overlay.startsWith("[x] " + bars)) {
+                back = change + overlay.substring(4).trim();
+            }
+        }
+        shell(change + gestures);
+        try {
+            SystemClock.sleep(4000);
+            activity = newest;
+            Screen.await("the focus with gestures", () -> activity.hasWindowFocus());
+            View view = view();
+            List<Integer> heard = new ArrayList<>();
+            runOnMainSync(
+                    () ->
+                            view.setOnTouchListener(
+                                    (touched, event) -> {
+                                        heard.add(event.getActionMasked());
+                                        return false;
+                                    }));
+            int before = bar(Screen.copy(activity));
+            float y = view.getHeight() / 2f;
+            long down = SystemClock.uptimeMillis();
+            inject(down, MotionEvent.ACTION_DOWN, 2, y);
+            for (int step = 1; step <= 20; step++) {
+                SystemClock.sleep(20);
+                inject(down, MotionEvent.ACTION_MOVE, 2 + Math.min(step, 20 - step) * 25, y);
+            }
+            inject(down, MotionEvent.ACTION_UP, 2, y);
+            SystemClock.sleep(1500);
+            int after = bar(Screen.copy(activity));
+            boolean taken =
+                    heard.contains(MotionEvent.ACTION_CANCEL)
+                            && !heard.contains(MotionEvent.ACTION_UP);
+            expect(taken, "the system takes a finger that swipes back: " + heard);
+            expect(after < before + PRESS, "and it presses nothing: " + before + " to " + after);
+            expect(activity.hasWindowFocus(), "the gesture was let go of");
+            touch(activity, activity);
+        } finally {
+            shell(back);
+        }
+    }
+
+    private void inject(long down, int action, float x, float y) {
+        MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0);
+        event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        getUiAutomation().injectInputEvent(event, true);
+        event.recycle();
     }
 
     private void leave() throws Exception {
@@ -439,11 +506,13 @@ public final class Check extends Instrumentation {
         expect(after >= before + PRESS, "a touch presses: from " + before + " to " + after);
     }
 
-    private void shell(String command) {
+    private String shell(String command) {
         try (InputStream said =
                 new AutoCloseInputStream(getUiAutomation().executeShellCommand(command))) {
             Scanner all = new Scanner(said, "UTF-8").useDelimiter("\\A");
-            Log.i(TAG, command + ": " + (all.hasNext() ? all.next().trim() : "done"));
+            String answer = all.hasNext() ? all.next().trim() : "";
+            Log.i(TAG, command + ": " + answer);
+            return answer;
         } catch (IOException error) {
             throw new IllegalStateException(command, error);
         }
