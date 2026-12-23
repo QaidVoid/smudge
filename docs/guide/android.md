@@ -121,7 +121,7 @@ rules = "android/rules.pro"
 | `java` | A folder of Java sources. They see the classes of Android and of the other crates, and no others. |
 | `resources` | A folder of Android resources, such as `values/strings.xml`. There is no `R` class. Java finds a resource with `getResources().getIdentifier(name, type, getPackageName())`. |
 | `manifest` | A file with entries for the manifest. |
-| `rules` | A file with rules for R8, which drops every class that nothing names. A class that Android starts by its entry in the manifest needs no rule. One that is found by its name needs `-keep class`. |
+| `rules` | A file with rules for R8, which drops every class that nothing names. A class that Android starts by its entry in the manifest needs no rule. One that is found by its name needs `-keep class`. A method with `@JavascriptInterface`, which a page in a `WebView` calls, needs none. |
 
 All paths start at the crate's folder and stay inside it. A crate that is published has to include these files in its package.
 

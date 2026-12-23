@@ -52,10 +52,15 @@ const TARGET_API: &str = "36";
 /// API 30.
 const PACKED: &str = "link-arg=-Wl,--pack-dyn-relocs=relr,--use-android-relr-tags";
 
-/// The rules that keep what only native code sees: the native methods, the
-/// classes that declare them and the types they take.
-const RULES: &str =
-    "-keepclasseswithmembers,includedescriptorclasses class * { native <methods>; }\n";
+/// The rules that keep what the shrinker sees nobody use. Native code calls the
+/// native methods, with the classes that declare them and the types they take.
+/// A page in a `WebView` calls the methods that are marked for it, and finds
+/// them by their mark.
+const RULES: &str = "\
+-keepclasseswithmembers,includedescriptorclasses class * { native <methods>; }
+-keepattributes RuntimeVisibleAnnotations
+-keepclassmembers class * { @android.webkit.JavascriptInterface <methods>; }
+";
 
 /// A processor architecture the command builds for.
 #[derive(Clone, Copy, Debug, PartialEq)]
