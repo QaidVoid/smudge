@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 use crate::animation::ClipCorners;
 use crate::dropped_file::DroppedFile;
+use crate::editor::EditorOrigin;
 use crate::element::GestureOrder;
 use crate::geometry::{Corners, Point, Rect};
 use crate::input::{
@@ -2877,9 +2878,11 @@ impl WidgetTree {
         let Some(owner) = self.owner(id).cloned() else {
             return false;
         };
+        let origin = self.editor_origin(EditorOrigin::Accessibility);
         if !owner.with(|| edit(self.nodes[id].widget.as_mut())) {
             return false;
         }
+        drop(origin);
         self.mark(id, dirty);
         true
     }

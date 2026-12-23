@@ -18,6 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
+use smudge_core::editor::{EditorEdit, EditorState};
 use smudge_core::element::{Element, Value};
 use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 use smudge_core::input::{Handled, Key, KeyEvent};
@@ -85,6 +86,8 @@ pub struct TextArea {
     /// Bumped when an edit changed the height of the wrapped text, which
     /// lays the body out again in the same frame.
     relayout: RwSignal<u64>,
+    /// Whether the area keeps its text from the input method.
+    sensitive: bool,
 }
 
 impl TextArea {
@@ -117,6 +120,7 @@ impl TextArea {
             font_generation: 0,
             measured,
             relayout,
+            sensitive: false,
         }
     }
 
@@ -176,6 +180,18 @@ impl Widget for TextArea {
             text_selection: Some(selection),
             ..Semantics::new(Role::MultilineTextInput)
         })
+    }
+
+    fn text_sensitive(&self) -> bool {
+        self.sensitive
+    }
+
+    fn editor_state(&self) -> Option<&dyn EditorState> {
+        self.chrome.editor_state()
+    }
+
+    fn apply_editor_edit(&mut self, edit: &EditorEdit) -> Option<Dirty> {
+        self.chrome.apply_editor_edit(edit)
     }
 
     fn text_editable(&self) -> bool {
@@ -412,6 +428,8 @@ fn build_area(editor: Editor) -> Element<TextArea> {
     let sync_chrome = Rc::clone(&chrome);
     let selection = Rc::new(RefCell::new(None::<SelectionBinding>));
     let tracked_selection = Rc::clone(&selection);
+    let arrange_chrome = Rc::clone(&chrome);
+    let arranged_selection = Rc::clone(&selection);
 
     let body = Element::new(Body {
         chrome: Rc::clone(&chrome),
@@ -443,14 +461,13 @@ fn build_area(editor: Editor) -> Element<TextArea> {
     )
     .bind(
         ValueKey,
-        move || {
-            sync_chrome.editor.track_binding();
-            sync_chrome.edits.get();
-            if let Some(binding) = tracked_selection.borrow().as_ref() {
-                binding.signal.with(|_| ());
-            }
-        },
+        move || track(&sync_chrome, &tracked_selection),
         synchronize,
+    )
+    .bind_late(
+        ArrangeKey,
+        move || track(&arrange_chrome, &arranged_selection),
+        arrange,
     )
     .bind(
         ActiveKey,
@@ -636,6 +653,20 @@ pub trait TextAreaExt: Sized {
     /// theme's muted text color.
     fn placeholder(self, text: impl Into<Value<String>>) -> Self;
 
+    /// Keeps the area's text from the input method when `sensitive`, such as
+    /// the words that recover an account.
+    ///
+    /// The input method still learns how long the text is and where the
+    /// caret is, and edits it by position. The area shows its text as usual.
+    ///
+    /// ```
+    /// use smudge_core::reactive::RwSignal;
+    /// use smudge_text::{TextAreaExt, text_area};
+    ///
+    /// let words = text_area(RwSignal::new(String::new())).sensitive(true);
+    /// ```
+    fn sensitive(self, sensitive: bool) -> Self;
+
     /// Sets the height floor of the area, in lines, which is one line until
     /// this sets it.
     ///
@@ -648,8 +679,14 @@ pub trait TextAreaExt: Sized {
 /// The key of the field's first key handler.
 struct KeyFirstKey;
 
+/// The key of the area's sensitivity binding.
+struct SensitiveKey;
+
 /// The key of the area's value binding.
 struct ValueKey;
+
+/// The key of what the area works out from its text in a frame.
+struct ArrangeKey;
 
 /// The key of the area's selection configuration.
 struct SelectionKey;
@@ -695,6 +732,13 @@ impl TextAreaExt for Element<TextArea> {
         })
     }
 
+    fn sensitive(self, sensitive: bool) -> Self {
+        self.bind(SensitiveKey, Value::Static(sensitive), |area, sensitive| {
+            area.sensitive = sensitive;
+            Dirty::Clean
+        })
+    }
+
     fn placeholder(self, text: impl Into<Value<String>>) -> Self {
         self.bind(PlaceholderKey, text, set_placeholder)
     }
@@ -704,6 +748,15 @@ impl TextAreaExt for Element<TextArea> {
             Value::Static(count) => self.min_height(lh(count as f32)),
             Value::Dynamic(get) => self.min_height(move || lh(get() as f32)),
         }
+    }
+}
+
+/// Reads everything that can change the text or the selection.
+fn track(chrome: &InputChrome, selection: &RefCell<Option<SelectionBinding>>) {
+    chrome.editor.track_binding();
+    chrome.edits.get();
+    if let Some(binding) = selection.borrow().as_ref() {
+        binding.signal.with(|_| ());
     }
 }
 
@@ -731,6 +784,12 @@ fn synchronize(area: &mut TextArea, (): ()) -> Dirty {
             binding.signal.set(actual);
         }
     }
+    Dirty::Paint
+}
+
+/// Colors the latest text, places the caret in it, and lays the area out
+/// again when the text needs another height.
+fn arrange(area: &mut TextArea, (): ()) -> Dirty {
     if let Some(highlights) = &area.highlights
         && area
             .highlighted_text

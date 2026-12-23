@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use web_time::Instant;
 
+use crate::editor::EditorOrigin;
 use crate::geometry::{Point, Rect};
 use crate::input::{GestureEvent, GesturePhase, Pointer, PointerButton, PointerId, PointerKind};
 
@@ -867,6 +868,7 @@ impl WidgetTree {
             let began = self.touch.contacts[at].began;
             if now.saturating_duration_since(began) >= self.touch.long_press() {
                 self.touch.contacts[at].rests = false;
+                let _origin = self.editor_origin(EditorOrigin::User);
                 self.long_press(at);
             }
         }

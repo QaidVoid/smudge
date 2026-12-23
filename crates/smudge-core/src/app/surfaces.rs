@@ -325,9 +325,12 @@ impl App {
     /// Returns whether a modal dialog that this surface opened is still there,
     /// so the surface takes no input.
     pub fn is_inert(&self) -> bool {
-        let id = Some(self.surface.id);
-        let mut others = self.others.iter().map(|slot| &slot.surface);
-        others.any(|other| other.blocks == id && !other.is_over())
+        self.is_blocked(self.surface.id)
+    }
+
+    /// Returns whether a modal dialog that `surface` opened is still there.
+    pub(super) fn is_blocked(&self, surface: SurfaceId) -> bool {
+        self.any_surface(|other| other.blocks == Some(surface) && !other.is_over())
     }
 
     /// Returns whether the surface takes `event`.

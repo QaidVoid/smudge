@@ -24,6 +24,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
+use smudge_core::editor::{EditorEdit, EditorState};
 use smudge_core::element::{Element, Value};
 use smudge_core::geometry::{Corners, Point, Rect, Size};
 use smudge_core::input::{Handled, ImePurpose, Key, KeyEvent};
@@ -36,10 +37,10 @@ use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Panel, Widget, 
 use smudge_core::window::Cursor;
 
 use crate::chrome::{
-    Direction, HoldSlot, InputChrome, ParagraphCache, Placeholder, apply_active, apply_edit_count,
-    apply_move, apply_outside_write, caret_node, click_at, handle_clipboard, handle_commit,
-    handle_focus, handle_move, handle_preedit, handle_press, handle_release, is_shortcut,
-    outside_write, paint_paragraphs, paint_selection, types_text,
+    Direction, HoldSlot, InputChrome, ParagraphCache, Placeholder, apply_active, apply_move,
+    apply_outside_write, caret_node, click_at, handle_clipboard, handle_commit, handle_focus,
+    handle_move, handle_preedit, handle_press, handle_release, is_shortcut, outside_write,
+    paint_paragraphs, paint_selection, types_text,
 };
 use crate::handles::{by_touch, handle_lift};
 use crate::style::TextStyle;
@@ -62,6 +63,8 @@ pub struct TextInput {
     runs: RefCell<Option<ParagraphCache>>,
     /// The font generation the shaped text was laid out under.
     font_generation: u64,
+    /// Whether the field keeps its text from the input method.
+    sensitive: bool,
 }
 
 impl TextInput {
@@ -80,6 +83,7 @@ impl TextInput {
             style: TextStyle::default(),
             runs: RefCell::new(None),
             font_generation: 0,
+            sensitive: false,
         }
     }
 
@@ -140,6 +144,18 @@ impl Widget for TextInput {
             text_selection: Some(selection),
             ..Semantics::new(self.role_now())
         })
+    }
+
+    fn text_sensitive(&self) -> bool {
+        self.sensitive
+    }
+
+    fn editor_state(&self) -> Option<&dyn EditorState> {
+        self.chrome.editor_state()
+    }
+
+    fn apply_editor_edit(&mut self, edit: &EditorEdit) -> Option<Dirty> {
+        self.chrome.apply_editor_edit(edit)
     }
 
     fn text_editable(&self) -> bool {
@@ -338,6 +354,7 @@ pub fn text_input(value: RwSignal<String>) -> Element<TextInput> {
     let edits_chrome = Rc::clone(&chrome);
     let caret_chrome = Rc::clone(&chrome);
     let value_chrome = Rc::clone(&chrome);
+    let place_value = value.clone();
     let line_height = chrome.line_height.clone();
 
     let field = Element::new(TextInput::new(Rc::clone(&chrome)))
@@ -355,7 +372,17 @@ pub fn text_input(value: RwSignal<String>) -> Element<TextInput> {
             move || outside_write(&value_chrome, &value),
             apply_value,
         )
-        .bind(EditsKey, move || edits_chrome.edits.get(), apply_edits)
+        .bind_late(
+            PlaceKey,
+            move || {
+                place_value.with(|_| ());
+                edits_chrome.edits.get();
+            },
+            |input: &mut TextInput, ()| {
+                input.chrome.place_before_paint();
+                Dirty::Paint
+            },
+        )
         .bind(
             ActiveKey,
             move || active_chrome.track_active(),
@@ -493,6 +520,23 @@ pub trait TextInputExt: Sized {
     /// ```
     fn password(self, masked: impl Into<Value<bool>>) -> Self;
 
+    /// Keeps the field's text from the input method when `sensitive`, for a
+    /// text that is no password but nobody else's business, such as a card
+    /// number.
+    ///
+    /// The input method still learns how long the text is and where the
+    /// caret is, and edits it by position. The field shows its text as
+    /// usual. A field with [`TextInputExt::password`] is always sensitive,
+    /// also while it shows the password.
+    ///
+    /// ```
+    /// use smudge_core::reactive::RwSignal;
+    /// use smudge_text::{TextInputExt, text_input};
+    ///
+    /// let card = text_input(RwSignal::new(String::new())).sensitive(true);
+    /// ```
+    fn sensitive(self, sensitive: bool) -> Self;
+
     /// Hands the input's presses to `hold` while it is claimed.
     ///
     /// A claimed press neither moves the caret nor starts a selection, and
@@ -537,8 +581,8 @@ struct KeyFirstKey;
 /// The key of the input's value binding.
 struct ValueKey;
 
-/// The key of the input's edit counter binding.
-struct EditsKey;
+/// The key of the binding that places the caret after an edit.
+struct PlaceKey;
 
 /// The key of the input's binding that shows and hides its caret and selection.
 struct ActiveKey;
@@ -560,7 +604,25 @@ impl TextInputExt for Element<TextInput> {
     }
 
     fn password(self, masked: impl Into<Value<bool>>) -> Self {
-        self.bind(PasswordKey, masked, set_masked)
+        self.bind(PasswordKey, masked, set_masked).bind(
+            PasswordFieldKey,
+            Value::Static(()),
+            |input, ()| {
+                input.sensitive = true;
+                Dirty::Clean
+            },
+        )
+    }
+
+    fn sensitive(self, sensitive: bool) -> Self {
+        self.bind(
+            SensitiveKey,
+            Value::Static(sensitive),
+            |input, sensitive| {
+                input.sensitive |= sensitive;
+                Dirty::Clean
+            },
+        )
     }
 
     fn press_hold(self, hold: PressHold) -> Self {
@@ -587,6 +649,12 @@ struct WholeKey;
 
 /// The key of the input's mask binding.
 struct PasswordKey;
+
+/// The key of the binding that marks a password field as sensitive.
+struct PasswordFieldKey;
+
+/// The key of the input's sensitivity binding.
+struct SensitiveKey;
 
 /// The key of the input's press hold binding.
 struct HoldKey;
@@ -718,11 +786,6 @@ fn apply_value(input: &mut TextInput, value: Option<String>) -> Dirty {
     }
 }
 
-/// Applies an editor state change the handlers made.
-fn apply_edits(input: &mut TextInput, _edits: u64) -> Dirty {
-    apply_edit_count(&input.chrome)
-}
-
 /// Writes the placeholder into the input.
 fn set_placeholder(input: &mut TextInput, text: String) -> Dirty {
     let mut placeholder = input.placeholder.borrow_mut();
@@ -739,7 +802,7 @@ fn set_text_align(input: &mut TextInput, align: TextAlign) -> Dirty {
         return Dirty::Clean;
     }
     input.chrome.align.set(align);
-    input.chrome.place_before_paint();
+    input.chrome.place_in_frame();
     Dirty::Layout
 }
 

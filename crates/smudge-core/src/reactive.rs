@@ -810,6 +810,11 @@ impl Owner {
         runtime::current_owner().map(|inner| Owner { inner })
     }
 
+    /// Returns whether `other` is this same owner.
+    pub(crate) fn is(&self, other: &Owner) -> bool {
+        Rc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// Returns the live owner of a mounted widget property binding.
     ///
     /// A dynamic value passed to [`Element::bind`](crate::element::Element::bind)

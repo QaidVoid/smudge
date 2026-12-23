@@ -22,6 +22,9 @@ use parley::editing::Cursor;
 use parley::editing::Selection as ParagraphSelection;
 use parley::layout::Affinity;
 
+use smudge_core::editor::{
+    EditorChangeKind, EditorEdit, EditorLink, EditorSpan, EditorState, editor_change,
+};
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::paint::GlyphRun;
 use smudge_core::reactive::{RwSignal, prelude::*};
@@ -54,6 +57,11 @@ pub(crate) use touch::Lead;
 /// limit also charges each step by the size of the text it restores, so
 /// large documents keep their previous undo depth without copying text.
 const HISTORY_BYTES: usize = 8 << 20;
+
+/// Whether input methods read and edit the fields by offset. A browser gives
+/// the page finished text and preedits alone, so a web build leaves the code
+/// for it out.
+pub(crate) const READ_BY_INPUT_METHODS: bool = cfg!(not(target_family = "wasm"));
 
 /// How wide the highlight of a selected line break is, in font sizes.
 const NEWLINE_WIDTH: f32 = 0.3;
@@ -161,6 +169,11 @@ pub struct Editor {
     selection: RefCell<Selection>,
     /// The preedit an input method is composing, if one is.
     compose: RefCell<Option<Compose>>,
+    /// The range of the text an input method marked as still composing,
+    /// which is part of the text, unlike a preedit.
+    mark: RefCell<Option<Range<usize>>>,
+    /// Reports the editor's changes to a reader of the focused editor.
+    link: EditorLink,
     /// The steps undo and redo walk through.
     history: RefCell<History>,
     /// The font style the paragraphs lay out with.
@@ -254,6 +267,29 @@ impl Delta {
     }
 }
 
+impl Step {
+    /// Adds a replacement after the others. One of just what the last one
+    /// inserted becomes one with it, so a word that was composed letter by
+    /// letter is kept once.
+    fn add(&mut self, delta: Delta) {
+        let last = self.deltas.pop_if(|last| {
+            !delta.removed.is_empty() && last.start == delta.start && last.inserted == delta.removed
+        });
+        self.bytes -= last.as_ref().map_or(0, Delta::cost);
+        let delta = match last {
+            Some(last) => Delta {
+                inserted: delta.inserted,
+                ..last
+            },
+            None => delta,
+        };
+        if delta.inserted != delta.removed {
+            self.bytes += delta.cost();
+            self.deltas.push(delta);
+        }
+    }
+}
+
 /// What kind of change an edit made, which decides the edits it groups with.
 #[derive(Clone, Copy, PartialEq)]
 enum EditKind {
@@ -261,6 +297,8 @@ enum EditKind {
     Insert,
     /// Text was deleted.
     Delete,
+    /// An input method changed the text it is composing.
+    Compose,
 }
 
 /// How one edit groups with the edits around it in the undo history.
@@ -275,6 +313,18 @@ enum Grouping {
     Alone,
 }
 
+impl Grouping {
+    /// Returns how an insertion groups whose text starts with `first` and
+    /// `second`.
+    fn of_insert(first: Option<char>, second: Option<char>) -> Grouping {
+        match (first, second) {
+            (Some(single), None) if single.is_whitespace() => Grouping::Starts,
+            (Some(_), None) => Grouping::Joins,
+            _ => Grouping::Alone,
+        }
+    }
+}
+
 /// The undo and redo steps of one editor.
 #[derive(Default)]
 struct History {
@@ -283,43 +333,60 @@ struct History {
     bytes: usize,
     logical_bytes: usize,
     open: Option<(EditKind, Range<usize>)>,
+    /// Whether the last step holds what the last input method's edit did, so
+    /// that the next one can continue it.
+    continues: bool,
 }
 
 impl History {
+    fn close(&mut self) {
+        self.open = None;
+        self.continues = false;
+    }
+
+    /// Records the replacements of one edit, in the step before them when it
+    /// `continues` that, and returns whether the step still changes
+    /// anything.
     fn record(
         &mut self,
-        delta: Delta,
+        deltas: impl IntoIterator<Item = Delta>,
         before: HistorySelection,
         after: HistorySelection,
         continues: bool,
         previous_len: usize,
-    ) {
+    ) -> bool {
         for step in self.redo.drain(..) {
             self.bytes -= step.bytes;
             self.logical_bytes -= step.logical_bytes;
         }
-        let cost = delta.cost();
         if continues && let Some(step) = self.undo.back_mut() {
-            step.deltas.push(delta);
+            self.bytes -= step.bytes;
+            deltas.into_iter().for_each(|delta| step.add(delta));
             step.after = after;
-            step.bytes += cost;
-            self.bytes += cost;
+            if step.deltas.is_empty() {
+                self.logical_bytes -= step.logical_bytes;
+                self.undo.pop_back();
+                return false;
+            }
+            self.bytes += step.bytes;
         } else {
-            let bytes = size_of::<Step>() + cost;
             let logical_bytes = History::logical_cost(previous_len);
             self.logical_bytes += logical_bytes;
+            let deltas: Vec<_> = deltas.into_iter().collect();
+            let bytes = size_of::<Step>() + deltas.iter().map(Delta::cost).sum::<usize>();
+            self.bytes += bytes;
             self.undo.push_back(Step {
-                deltas: vec![delta],
+                deltas,
                 before,
                 after,
                 bytes,
                 logical_bytes,
             });
-            self.bytes += bytes;
             #[cfg(test)]
             SNAPSHOTS.with(|steps| steps.set(steps.get() + 1));
         }
         self.evict();
+        true
     }
 
     fn logical_cost(len: usize) -> usize {
@@ -608,6 +675,8 @@ impl Editor {
                 h_pos: None,
             }),
             compose: RefCell::new(None),
+            mark: RefCell::new(None),
+            link: EditorLink::default(),
             history: RefCell::new(History::default()),
             style: RefCell::new(TextStyle::default()),
             font_generation: Cell::new(TextSystem::font_generation_untracked()),
@@ -639,6 +708,10 @@ impl Editor {
         if !self.single_line || self.is_masked() == masked {
             return;
         }
+        self.change(EditorChangeKind::Selection, || self.mask(masked));
+    }
+
+    fn mask(&self, masked: bool) {
         self.cancel_compose();
         let text = self.text();
         let (anchor, focus) = {
@@ -666,7 +739,7 @@ impl Editor {
                 h_pos: None,
             };
         });
-        self.history.borrow_mut().open = None;
+        self.history.borrow_mut().close();
     }
 
     /// Returns whether the editor masks its text.
@@ -893,21 +966,23 @@ impl Editor {
     }
 
     fn set_caret_affinities(&self, range: CaretRange, anchor_affinity: TextAffinity) {
-        self.cancel_compose();
-        self.caret_move(|session| {
-            let anchor = rope_boundary(session.buffer, range.anchor);
-            let caret = rope_boundary(session.buffer, range.caret);
-            let focus = session.anchor_at(caret, range.affinity == TextAffinity::Upstream);
-            session.selection = Selection {
-                anchor: if anchor == caret {
-                    focus
-                } else {
-                    session.anchor_at(anchor, anchor_affinity == TextAffinity::Upstream)
-                },
-                focus,
-                base: Base::Cluster,
-                h_pos: None,
-            };
+        self.change(EditorChangeKind::Selection, || {
+            self.cancel_compose();
+            self.caret_move(|session| {
+                let anchor = rope_boundary(session.buffer, range.anchor);
+                let caret = rope_boundary(session.buffer, range.caret);
+                let focus = session.anchor_at(caret, range.affinity == TextAffinity::Upstream);
+                session.selection = Selection {
+                    anchor: if anchor == caret {
+                        focus
+                    } else {
+                        session.anchor_at(anchor, anchor_affinity == TextAffinity::Upstream)
+                    },
+                    focus,
+                    base: Base::Cluster,
+                    h_pos: None,
+                };
+            });
         });
     }
 
@@ -1018,18 +1093,19 @@ impl Editor {
         })
     }
 
-    /// Returns one rectangle per piece of the composing preedit, in the
-    /// editor's own coordinates, for the underline drawn beneath it.
+    /// Returns one rectangle per piece of the text an input method is
+    /// composing, in the editor's own coordinates, for the underline drawn
+    /// beneath it.
     ///
     /// The rectangles sit just below the baseline of each piece, in visual
     /// order, and the list is empty while no input method is composing.
     pub fn compose_geometry(&self) -> Vec<Rect> {
-        let Some(range) = self
+        let preedit = self
             .compose
             .borrow()
             .as_ref()
-            .map(|compose| compose.range.clone())
-        else {
+            .map(|compose| compose.range.clone());
+        let Some(range) = preedit.or_else(|| self.shown_mark()) else {
             return Vec::new();
         };
         self.session(|session| {
@@ -1092,14 +1168,16 @@ impl Editor {
     pub fn set_text(&self, text: &str) {
         let text = self.incoming(text);
         let text = text.as_ref();
-        let shown = if self.is_masked() {
-            *self.secret.borrow_mut() = Some(text.to_owned());
-            Cow::Owned(mask_of(text))
-        } else {
-            Cow::Borrowed(text)
-        };
-        self.reset_buffer(Rope::from(shown.as_ref()));
-        self.sync_text();
+        self.replace_whole(|| {
+            let shown = if self.is_masked() {
+                *self.secret.borrow_mut() = Some(text.to_owned());
+                Cow::Owned(mask_of(text))
+            } else {
+                Cow::Borrowed(text)
+            };
+            self.reset_buffer(Rope::from(shown.as_ref()));
+            self.sync_text();
+        });
     }
 
     fn reset_buffer(&self, buffer: Rope) {
@@ -1116,6 +1194,7 @@ impl Editor {
         });
         *self.history.borrow_mut() = History::default();
         *self.compose.borrow_mut() = None;
+        *self.mark.borrow_mut() = None;
     }
 
     /// Inserts `text` at the caret, replacing the selection.
@@ -1132,11 +1211,7 @@ impl Editor {
         let text = self.incoming(text);
         let text = text.as_ref();
         let mut chars = text.chars();
-        let grouping = match (chars.next(), chars.next()) {
-            (Some(single), None) if single.is_whitespace() => Grouping::Starts,
-            (Some(_), None) => Grouping::Joins,
-            _ => Grouping::Alone,
-        };
+        let grouping = Grouping::of_insert(chars.next(), chars.next());
         self.edit(EditKind::Insert, grouping, |session| {
             let range = session.selection_range();
             let (byte, upstream) = Session::caret_after_insert(range.start, text);
@@ -1215,7 +1290,18 @@ impl Editor {
             self.cancel_compose();
             return;
         }
+        let kind = if self.is_composing() || self.selection().is_empty() {
+            EditorChangeKind::Selection
+        } else {
+            EditorChangeKind::Text
+        };
+        self.change(kind, || self.show_preedit(text, cursor));
+    }
+
+    fn show_preedit(&self, text: &str, cursor: Option<(usize, usize)>) {
+        *self.mark.borrow_mut() = None;
         if !self.is_composing() {
+            self.history.borrow_mut().continues = false;
             // The platform clears the preedit with an empty text right
             // before it commits, so the selection has to go when the
             // composition starts: a selection kept for a cancel to restore
@@ -1273,7 +1359,10 @@ impl Editor {
 
     /// Removes the preedit of the running composition, if there is one.
     fn cancel_compose(&self) {
-        if self.compose.borrow().is_some() {
+        if !self.is_composing() {
+            return;
+        }
+        self.change(EditorChangeKind::Selection, || {
             self.session(|session| {
                 let Some(compose) = self.compose.borrow_mut().take() else {
                     return;
@@ -1292,7 +1381,157 @@ impl Editor {
                     h_pos: None,
                 };
             });
+        });
+    }
+
+    /// Ends whatever an input method is composing: a preedit goes, and
+    /// marked text stays as ordinary text.
+    pub(crate) fn end_composition(&self) {
+        self.cancel_compose();
+        if self.mark.borrow().is_some() {
+            self.change(EditorChangeKind::Selection, || {
+                *self.mark.borrow_mut() = None;
+            });
         }
+    }
+
+    /// Applies an input method's edit as one change, whose offsets fit the
+    /// text, as the app has checked.
+    ///
+    /// The edits from the start of a composition to its end are one undo
+    /// step. An edit outside one groups the way typing and deleting do.
+    pub(crate) fn apply_edit(&self, edit: &EditorEdit) {
+        let kind = if edit.replace.is_empty() {
+            EditorChangeKind::Selection
+        } else {
+            EditorChangeKind::Text
+        };
+        self.change(kind, || {
+            self.cancel_compose();
+            let selected = self.editor_span().selection();
+            let before = self.history_selection();
+            let starts = self.selection();
+            let previous_len = self.committed_len();
+            let marked = self.mark.take();
+
+            let mut taken = Vec::with_capacity(edit.replace.len());
+            let deltas = self.session(|session| {
+                let mut deltas = Vec::new();
+                let (mut asked, mut landed, mut kept) = (0, 0, 0);
+                for (range, new) in &edit.replace {
+                    asked += range.start - kept;
+                    landed += range.start - kept;
+                    kept = range.end;
+                    let text = self.incoming(new);
+                    deltas.extend(session.replace_text(landed..landed + range.len(), &text));
+                    taken.push((asked, new.as_str(), text.len()));
+                    asked += new.len();
+                    landed += text.len();
+                }
+                deltas
+            });
+            let place = |at: usize| {
+                taken.iter().fold(at, |placed, &(start, new, len)| {
+                    let inside = at.saturating_sub(start).min(new.len());
+                    let kept = if inside == new.len() {
+                        len
+                    } else {
+                        self.incoming(&new[..inside]).len()
+                    };
+                    placed - inside + kept
+                })
+            };
+            let mark = edit
+                .composing
+                .as_ref()
+                .map(|mark| place(mark.start)..place(mark.end));
+            let selection = (place(edit.selection.0), place(edit.selection.1));
+            let moved = selection != selected || !edit.replace.is_empty();
+            if moved {
+                self.select_text(selection, &edit.replace);
+            }
+
+            for delta in &deltas {
+                self.report(delta, true);
+            }
+            let mut history = self.history.borrow_mut();
+            let batch = edit.continues && history.continues;
+            history.continues = batch;
+            let open = history.open.clone();
+            let composing = matches!(open, Some((EditKind::Compose, _)));
+            if deltas.is_empty() {
+                let ends = if composing { mark != marked } else { moved };
+                if ends {
+                    history.open = None;
+                }
+                *self.mark.borrow_mut() = mark;
+                return;
+            }
+            let (kind, grouping) = if marked.is_some() || mark.is_some() {
+                (EditKind::Compose, Grouping::Joins)
+            } else if deltas.iter().all(|delta| delta.inserted.is_empty()) {
+                (EditKind::Delete, Grouping::Joins)
+            } else {
+                let mut inserted = deltas.iter().flat_map(|delta| delta.inserted.chars());
+                (
+                    EditKind::Insert,
+                    Grouping::of_insert(inserted.next(), inserted.next()),
+                )
+            };
+            let continues = batch
+                || match kind {
+                    EditKind::Compose => composing && marked.is_some(),
+                    _ => grouping == Grouping::Joins && open == Some((kind, starts)),
+                };
+            let kept = history.record(
+                deltas,
+                before,
+                self.history_selection(),
+                continues,
+                previous_len,
+            );
+            let open = match kind {
+                EditKind::Compose => mark.is_some(),
+                _ => grouping != Grouping::Alone,
+            };
+            history.open = (kept && open).then(|| (kind, self.selection()));
+            history.continues = kept;
+            drop(history);
+            *self.mark.borrow_mut() = mark;
+            self.sync_text();
+        });
+    }
+
+    /// Selects from the first to the second byte of `selection` in the text.
+    /// A caret at the end of a text `replaced` put in stays on the line of
+    /// that text.
+    fn select_text(&self, selection: (usize, usize), replaced: &[(Range<usize>, String)]) {
+        let (anchor, focus) = (
+            self.shown_offset(selection.0),
+            self.shown_offset(selection.1),
+        );
+        let typed = replaced.iter().any(|(_, new)| !new.is_empty());
+        self.session(|session| {
+            let upstream = typed
+                && focus > 0
+                && !session
+                    .buffer
+                    .byte_slice(..focus)
+                    .chars()
+                    .next_back()
+                    .is_some_and(crate::line_breaks::is_line_break);
+            let focus_at = session.anchor_at(focus, upstream);
+            session.selection = Selection {
+                anchor: if anchor == focus {
+                    focus_at
+                } else {
+                    session.anchor_at(anchor, false)
+                },
+                focus: focus_at,
+                base: Base::Cluster,
+                h_pos: None,
+            };
+        });
     }
 
     /// Commits `text` from an input method, replacing any preedit with it.
@@ -1404,19 +1643,24 @@ impl Editor {
         if self.is_composing() {
             return;
         }
-        let Some(mut step) = self.history.borrow_mut().undo.pop_back() else {
+        if self.history.borrow().undo.is_empty() {
             return;
-        };
-        step.after = self.history_selection();
-        let replaced = History::logical_cost(self.committed_len());
-        self.restore(&step, false);
-        let mut history = self.history.borrow_mut();
-        history.logical_bytes = history.logical_bytes - step.logical_bytes + replaced;
-        step.logical_bytes = replaced;
-        history.redo.push(step);
-        history.open = None;
-        drop(history);
-        self.sync_text();
+        }
+        self.change(EditorChangeKind::Text, || {
+            let Some(mut step) = self.history.borrow_mut().undo.pop_back() else {
+                return;
+            };
+            step.after = self.history_selection();
+            let replaced = History::logical_cost(self.committed_len());
+            self.restore(&step, false);
+            let mut history = self.history.borrow_mut();
+            history.logical_bytes = history.logical_bytes - step.logical_bytes + replaced;
+            step.logical_bytes = replaced;
+            history.redo.push(step);
+            history.close();
+            drop(history);
+            self.sync_text();
+        });
     }
 
     /// Redoes the last undone step, or does nothing when there is none.
@@ -1426,20 +1670,25 @@ impl Editor {
         if self.is_composing() {
             return;
         }
-        let Some(mut step) = self.history.borrow_mut().redo.pop() else {
+        if self.history.borrow().redo.is_empty() {
             return;
-        };
-        step.before = self.history_selection();
-        let replaced = History::logical_cost(self.committed_len());
-        self.restore(&step, true);
-        let mut history = self.history.borrow_mut();
-        history.logical_bytes = history.logical_bytes - step.logical_bytes + replaced;
-        step.logical_bytes = replaced;
-        history.undo.push_back(step);
-        history.open = None;
-        history.evict();
-        drop(history);
-        self.sync_text();
+        }
+        self.change(EditorChangeKind::Text, || {
+            let Some(mut step) = self.history.borrow_mut().redo.pop() else {
+                return;
+            };
+            step.before = self.history_selection();
+            let replaced = History::logical_cost(self.committed_len());
+            self.restore(&step, true);
+            let mut history = self.history.borrow_mut();
+            history.logical_bytes = history.logical_bytes - step.logical_bytes + replaced;
+            step.logical_bytes = replaced;
+            history.undo.push_back(step);
+            history.close();
+            history.evict();
+            drop(history);
+            self.sync_text();
+        });
     }
 
     /// Moves the caret one grapheme to the left, in visual order.
@@ -2018,7 +2267,7 @@ impl Editor {
                     replacement = TextDocument::normalized(Rope::from(normalized.as_str()));
                     signal.set(replacement.clone());
                 }
-                self.reset_buffer(replacement.rope.clone());
+                self.replace_whole(|| self.reset_buffer(replacement.rope.clone()));
                 *applied.borrow_mut() = Some(replacement);
             }
         }
@@ -2043,30 +2292,148 @@ impl Editor {
 
     /// Records one replacement, joining the open undo step when appropriate.
     fn edit(&self, kind: EditKind, grouping: Grouping, f: impl FnOnce(&mut Session<'_>) -> bool) {
-        self.cancel_compose();
-        let starts = self.selection();
-        let before = self.history_selection();
-        let previous_len = self.committed_len();
-        let continues = grouping == Grouping::Joins
-            && self
-                .history
-                .borrow()
-                .open
-                .as_ref()
-                .is_some_and(|(open, ended)| *open == kind && *ended == starts);
-        let (_, delta) = self.in_session(f);
-        let Some(delta) = delta else { return };
-        let mut history = self.history.borrow_mut();
-        history.record(
-            delta,
-            before,
-            self.history_selection(),
-            continues,
-            previous_len,
-        );
-        history.open = (grouping != Grouping::Alone).then(|| (kind, self.selection()));
-        drop(history);
-        self.sync_text();
+        self.change(EditorChangeKind::Text, || {
+            self.cancel_compose();
+            let starts = self.selection();
+            let before = self.history_selection();
+            let previous_len = self.committed_len();
+            let continues = grouping == Grouping::Joins
+                && self
+                    .history
+                    .borrow()
+                    .open
+                    .as_ref()
+                    .is_some_and(|(open, ended)| *open == kind && *ended == starts);
+            let (_, delta) = self.in_session(f);
+            let Some(delta) = delta else { return };
+            self.move_mark(&delta, true);
+            self.report(&delta, true);
+            let mut history = self.history.borrow_mut();
+            history.record(
+                [delta],
+                before,
+                self.history_selection(),
+                continues,
+                previous_len,
+            );
+            history.open = (grouping != Grouping::Alone).then(|| (kind, self.selection()));
+            history.continues = false;
+            drop(history);
+            self.sync_text();
+        });
+    }
+
+    /// Runs `mutate` as one change that a reader of the focused editor hears
+    /// about. Every change of the text, the selection or the mark runs in
+    /// one. The reader can edit before `mutate` runs, and then an input
+    /// method's edit does not run at all.
+    fn change(&self, kind: EditorChangeKind, mutate: impl FnOnce()) {
+        if READ_BY_INPUT_METHODS {
+            editor_change(&mut &*self, kind, |_| {
+                if kind == EditorChangeKind::Text {
+                    self.link.replaced(0..0, 0);
+                }
+                mutate();
+            });
+        } else {
+            mutate();
+        }
+    }
+
+    /// Tells a reader of the focused editor what one replacement changed.
+    fn report(&self, delta: &Delta, forward: bool) {
+        if READ_BY_INPUT_METHODS {
+            let (removed, inserted) = if forward {
+                (&delta.removed, &delta.inserted)
+            } else {
+                (&delta.inserted, &delta.removed)
+            };
+            let range = delta.start..delta.start + removed.len();
+            self.link.replaced(range, inserted.len());
+        }
+    }
+
+    /// Runs `replace`, which puts another text in the place of the whole one,
+    /// and tells a reader of the focused editor where the two differ.
+    fn replace_whole(&self, replace: impl FnOnce()) {
+        self.change(EditorChangeKind::Text, || {
+            let before = (READ_BY_INPUT_METHODS && self.link.is_read()).then(|| self.text());
+            replace();
+            if let Some(before) = before {
+                let (range, len) = difference(&before, &self.text());
+                self.link.replaced(range, len);
+            }
+        });
+    }
+
+    /// Moves the mark along with a replacement of the text. Text put in at
+    /// one of its ends stays outside it, and it ends when all of its text is
+    /// replaced.
+    fn move_mark(&self, delta: &Delta, forward: bool) {
+        let (removed, inserted) = if forward {
+            (delta.removed.len(), delta.inserted.len())
+        } else {
+            (delta.inserted.len(), delta.removed.len())
+        };
+        let replaced = delta.start..delta.start + removed;
+        let after = replaced.start + inserted;
+        let mut mark = self.mark.borrow_mut();
+        *mark = mark.take().and_then(|mark| {
+            let covered =
+                !replaced.is_empty() && replaced.start <= mark.start && mark.end <= replaced.end;
+            if covered {
+                return None;
+            }
+            let start = if mark.start < replaced.start
+                || (mark.start == replaced.start && !replaced.is_empty())
+            {
+                mark.start
+            } else if mark.start <= replaced.end {
+                after
+            } else {
+                mark.start - removed + inserted
+            };
+            let end = if mark.end <= replaced.start {
+                mark.end
+            } else if mark.end < replaced.end {
+                replaced.start
+            } else {
+                mark.end - removed + inserted
+            };
+            (start < end).then_some(start..end)
+        });
+    }
+
+    /// Returns where the byte `at` of the text stands in the buffer, which
+    /// may hold bullets for it and a preedit beside it.
+    fn shown_offset(&self, at: usize) -> usize {
+        let at = match self.secret.borrow().as_ref() {
+            Some(secret) => grapheme_index(secret, at) * MASK.len_utf8(),
+            None => at,
+        };
+        match self.compose.borrow().as_ref() {
+            Some(compose) if at > compose.range.start => at.saturating_add(compose.range.len()),
+            _ => at,
+        }
+    }
+
+    /// Returns the byte of the text that stands at `shown` in the buffer. A
+    /// place inside a preedit is the byte the preedit starts at.
+    fn text_offset(&self, shown: usize) -> usize {
+        let at = match self.compose.borrow().as_ref() {
+            Some(compose) if shown >= compose.range.end => shown - compose.range.len(),
+            Some(compose) => shown.min(compose.range.start),
+            None => shown,
+        };
+        match self.secret.borrow().as_ref() {
+            Some(secret) => grapheme_offset(secret, at / MASK.len_utf8()),
+            None => at,
+        }
+    }
+
+    fn shown_mark(&self) -> Option<Range<usize>> {
+        let mark = self.mark.borrow().clone()?;
+        Some(self.shown_offset(mark.start)..self.shown_offset(mark.end))
     }
 
     fn committed_len(&self) -> usize {
@@ -2090,10 +2457,14 @@ impl Editor {
             if forward {
                 for delta in &step.deltas {
                     session.replay(delta, true);
+                    self.move_mark(delta, true);
+                    self.report(delta, true);
                 }
             } else {
                 for delta in step.deltas.iter().rev() {
                     session.replay(delta, false);
+                    self.move_mark(delta, false);
+                    self.report(delta, false);
                 }
             }
             let saved = if forward { step.after } else { step.before };
@@ -2135,8 +2506,10 @@ impl Editor {
     /// the caret moved is a step of its own, even where the caret came back
     /// to.
     fn caret_move(&self, f: impl FnOnce(&mut Session<'_>)) {
-        self.session(f);
-        self.history.borrow_mut().open = None;
+        self.change(EditorChangeKind::Selection, || {
+            self.session(f);
+            self.history.borrow_mut().close();
+        });
     }
 
     /// A new coordinate system invalidates the horizontal target, including
@@ -2156,6 +2529,86 @@ impl Editor {
                 paragraph.metrics()
             });
     }
+}
+
+/// The text as an input method edits it: what the bound signal holds, also
+/// while the editor masks it, without a preedit and with the marked text.
+impl EditorState for Editor {
+    fn editor_link(&self) -> &EditorLink {
+        &self.link
+    }
+
+    fn editor_span(&self) -> EditorSpan {
+        let preedit = self
+            .compose
+            .borrow()
+            .as_ref()
+            .map_or(0, |compose| compose.range.len());
+        let len = match self.secret.borrow().as_ref() {
+            Some(secret) => secret.len(),
+            None => self.buffer.borrow().byte_len() - preedit,
+        };
+        let shown = self.caret_range();
+        let selection = (
+            self.text_offset(shown.anchor),
+            self.text_offset(shown.caret),
+        );
+        EditorSpan::new(len, selection, self.mark.borrow().clone()).unwrap_or_default()
+    }
+
+    fn editor_boundary(&self, byte: usize) -> bool {
+        if let Some(secret) = self.secret.borrow().as_ref() {
+            return secret.is_char_boundary(byte);
+        }
+        let shown = self.shown_offset(byte);
+        let buffer = self.buffer.borrow();
+        shown <= buffer.byte_len() && buffer.is_char_boundary(shown)
+    }
+
+    fn editor_text(&self, range: Range<usize>, visit: &mut dyn FnMut(&str)) {
+        if range.start > range.end
+            || !self.editor_boundary(range.start)
+            || !self.editor_boundary(range.end)
+        {
+            return;
+        }
+        if let Some(secret) = self.secret.borrow().as_ref() {
+            visit(&secret[range]);
+            return;
+        }
+        let buffer = self.buffer.borrow();
+        let mut read = |range: Range<usize>| {
+            buffer.byte_slice(range).chunks().for_each(&mut *visit);
+        };
+        match self.compose.borrow().as_ref() {
+            Some(compose) => {
+                let (start, len) = (compose.range.start, compose.range.len());
+                read(range.start.min(start)..range.end.min(start));
+                read(range.start.max(start) + len..range.end.max(start) + len);
+            }
+            None => read(range),
+        }
+    }
+
+    fn editor_multiline(&self) -> bool {
+        !self.single_line
+    }
+}
+
+/// Returns the part of `old` that has to go, and the length of what comes in
+/// its place, to make it `new`.
+fn difference(old: &str, new: &str) -> (Range<usize>, usize) {
+    let (a, b) = (old.as_bytes(), new.as_bytes());
+    let mut start = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(start) {
+        start -= 1;
+    }
+    let ends = a[start..].iter().rev().zip(b[start..].iter().rev());
+    let mut same = ends.take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(old.len() - same) {
+        same -= 1;
+    }
+    (start..old.len() - same, new.len() - same - start)
 }
 
 /// A vertical range that every rectangle meets.
@@ -2533,7 +2986,7 @@ impl Session<'_> {
         caret_byte: usize,
         upstream: bool,
     ) -> bool {
-        let (changed, caret_byte) = if let Some(secret) = self.secret.as_deref_mut() {
+        let (real, real_caret) = if let Some(secret) = self.secret.as_deref() {
             let bullet = MASK.len_utf8();
             let real = grapheme_offset(secret, range.start / bullet)
                 ..grapheme_offset(secret, range.end / bullet);
@@ -2543,37 +2996,41 @@ impl Session<'_> {
                 } else {
                     0
                 };
-            let changed = secret[real.clone()] != *text;
-            if changed {
-                self.delta = Some(Delta {
-                    start: real.start,
-                    removed: secret[real.clone()].to_owned(),
-                    inserted: text.to_owned(),
-                });
-                secret.replace_range(real, text);
-            }
-            let caret = grapheme_index(secret, real_caret) * bullet;
-            if changed {
-                let shown = mask_of(secret);
-                self.apply_replacement(0..self.buffer.byte_len(), &shown);
-            }
-            (changed, caret)
+            (real, Some(real_caret))
         } else {
-            let slice = self.buffer.byte_slice(range.clone());
-            let changed = slice != text;
-            if changed {
-                self.delta = Some(Delta {
-                    start: range.start,
-                    removed: slice.to_string(),
-                    inserted: text.to_owned(),
-                });
-                self.apply_replacement(range, text);
-            }
-            (changed, caret_byte)
+            (range, None)
+        };
+        let delta = self.replace_text(real, text);
+        let changed = delta.is_some();
+        if changed {
+            self.delta = delta;
+        }
+        let caret_byte = match (real_caret, self.secret.as_deref()) {
+            (Some(caret), Some(secret)) => grapheme_index(secret, caret) * MASK.len_utf8(),
+            _ => caret_byte,
         };
         let caret = self.anchor_at(caret_byte, upstream);
         self.set_focus(caret, false);
         changed
+    }
+
+    /// Replaces `range` of the text itself, which a mask hides, and returns
+    /// the replacement, or `None` when the same text was there.
+    fn replace_text(&mut self, range: Range<usize>, text: &str) -> Option<Delta> {
+        let removed = match self.secret.as_deref() {
+            Some(secret) => Cow::Borrowed(&secret[range.clone()]),
+            None => slice_text(self.buffer.byte_slice(range.clone())),
+        };
+        if removed == text {
+            return None;
+        }
+        let delta = Delta {
+            start: range.start,
+            removed: removed.into_owned(),
+            inserted: text.to_owned(),
+        };
+        self.replay(&delta, true);
+        Some(delta)
     }
 
     fn apply_replacement(&mut self, range: Range<usize>, text: &str) {

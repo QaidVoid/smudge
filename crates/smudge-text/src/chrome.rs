@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use smudge_core::clipboard;
+use smudge_core::editor::{EditorEdit, EditorState};
 use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 use smudge_core::input::{ClipboardAction, Handled, KeyEvent, Modifiers};
@@ -28,7 +29,7 @@ use smudge_core::window;
 use web_time::Instant;
 
 use crate::handles::Handles;
-use crate::input::Editor;
+use crate::input::{Editor, READ_BY_INPUT_METHODS};
 use crate::layout::{TextLayout, break_rtl};
 use crate::style::TextStyle;
 use crate::text_input::TextAlign;
@@ -247,6 +248,26 @@ impl InputChrome {
         true
     }
 
+    /// Returns the editor for an input method to read, where one can.
+    pub(crate) fn editor_state(&self) -> Option<&dyn EditorState> {
+        if READ_BY_INPUT_METHODS {
+            Some(&self.editor)
+        } else {
+            None
+        }
+    }
+
+    /// Applies an input method's edit, unless a hold owns the text. What it
+    /// makes out of date follows from the edit counter, like a typed key's.
+    pub(crate) fn apply_editor_edit(&self, edit: &EditorEdit) -> Option<Dirty> {
+        if !READ_BY_INPUT_METHODS || self.holds_press() {
+            return None;
+        }
+        self.editor.apply_edit(edit);
+        self.touched();
+        Some(Dirty::Clean)
+    }
+
     /// Returns whether a hold keeps the caret hidden.
     ///
     /// Read where the caret's visibility binds, so it follows the hold's
@@ -325,7 +346,7 @@ impl InputChrome {
             self.line_height.set(height);
         }
         self.editor.set_style(style);
-        self.place_before_paint();
+        self.place_in_frame();
     }
 
     /// Applies the actual content width, then positions text and caret.
@@ -500,6 +521,14 @@ impl InputChrome {
             visible_x(area.x1),
             y + area.y1,
         ))
+    }
+
+    /// Has the next frame place the caret, which is due after a change that
+    /// is no edit.
+    pub(crate) fn place_in_frame(&self) {
+        if self.laid_out.get().is_some() {
+            self.edits.update(|edits| *edits += 1);
+        }
     }
 
     /// Places the caret against the last laid-out content box after an edit.
@@ -745,7 +774,7 @@ pub(crate) fn handle_focus(chrome: &InputChrome, focused: bool) {
     } else {
         // The platform drops its input context when the field loses the
         // focus, so the composition dies with it instead of outliving it.
-        chrome.editor.compose("", None);
+        chrome.editor.end_composition();
     }
     chrome.focused.set(focused);
     chrome.edits.update(|edits| *edits += 1);
@@ -902,7 +931,6 @@ pub(crate) fn apply_outside_write(chrome: &InputChrome, value: &str) -> Dirty {
     chrome.editor.set_text(value);
     chrome.handles.hide();
     chrome.follow_caret.set(true);
-    chrome.place_before_paint();
     Dirty::Paint
 }
 
@@ -914,13 +942,6 @@ pub(crate) fn apply_outside_write(chrome: &InputChrome, value: &str) -> Dirty {
 /// [`apply_outside_write`].
 pub(crate) fn outside_write(chrome: &InputChrome, value: &RwSignal<String>) -> Option<String> {
     value.with(|text| (!chrome.editor.has_text(text)).then(|| text.clone()))
-}
-
-/// Applies an editor state change the handlers made, and places the caret
-/// so it moves in the same frame as the text.
-pub(crate) fn apply_edit_count(chrome: &InputChrome) -> Dirty {
-    chrome.place_before_paint();
-    Dirty::Paint
 }
 
 /// Returns the squared distance between two points.

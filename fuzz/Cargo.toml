@@ -30,6 +30,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "editor_contract"
+path = "fuzz_targets/editor_contract.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "markdown_stream"
 path = "fuzz_targets/markdown_stream.rs"
 test = false

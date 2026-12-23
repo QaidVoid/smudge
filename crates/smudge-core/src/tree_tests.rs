@@ -1072,7 +1072,7 @@ fn overlay_mount_retains_authored_fields_without_recording_cover_dimensions() {
     );
     for _ in 0..8 {
         reactive::flush();
-        queue.apply(&mut tree);
+        queue.apply(&mut tree, false);
     }
     let id = tree.overlays[0].root;
     tree.layout(Size {

@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use web_time::Instant;
 
+use crate::editor::EditorOrigin;
 use crate::element::{IntoElement, mount_app_root};
 use crate::geometry::{Color, PixelRect, Point, Rect, Size};
 use crate::input::{InputEvent, Modifiers, Pointer, PointerKind};
@@ -28,6 +29,7 @@ use crate::timer::{self, Clock, TimerBook};
 use crate::tree::{WidgetId, WidgetTree};
 use crate::window::SurfaceId;
 
+mod editor;
 #[cfg(not(target_arch = "wasm32"))]
 mod open;
 mod surfaces;
@@ -578,7 +580,7 @@ impl App {
                 &self.surface.queue,
                 &self.surface.build_owner,
             );
-            self.surface.queue.apply(&mut self.surface.tree);
+            self.surface.queue.apply(&mut self.surface.tree, false);
         }
         self.surface.tree.finish_kept_moves();
         let focus_restored = focus.is_some_and(|path| self.surface.tree.restore_focus(&path));
@@ -1444,7 +1446,7 @@ impl App {
             if surface.is_over() || drawing && surface.id == current {
                 continue;
             }
-            surface.queue.apply(&mut surface.tree);
+            surface.queue.apply(&mut surface.tree, true);
             surface.force_full |= surface.tree.trim_pending();
             if !surface.tree.waits_for_paint() {
                 surface.unseen_since = None;
@@ -1560,18 +1562,25 @@ impl App {
     ///
     /// While a modal dialog blocks the surface, as [`App::is_inert`] tells,
     /// it ignores every event of the pointer, the keyboard, the input method
-    /// and a file drag.
+    /// and a file drag. An [`InputEvent::ImeEdit`] counts as refused then.
     ///
     /// # Panics
     ///
     /// For window focus changes, see [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
     pub fn handle_event(&mut self, event: InputEvent) {
+        if let InputEvent::ImeEdit { .. } = event {
+            self.apply_updates();
+        }
         if !self.takes(&event) {
+            if let InputEvent::ImeEdit { .. } = event {
+                self.surface.tree.refused_editor_edits += 1;
+            }
             return;
         }
         if let InputEvent::WindowFocus(true) = event {
             self.take_focus_from_others();
         }
+        let _origin = self.surface.tree.editor_origin(EditorOrigin::of(&event));
         match event {
             InputEvent::PointerMoved { position, pointer } => {
                 self.surface.window.borrow().pointer.set(position);
@@ -1626,6 +1635,7 @@ impl App {
             InputEvent::Clipboard(action) => self.surface.tree.clipboard(action),
             InputEvent::ImeCommit { text } => self.surface.tree.ime_commit(&text),
             InputEvent::ImePreedit { text, cursor } => self.surface.tree.ime_preedit(&text, cursor),
+            InputEvent::ImeEdit { key, edit } => self.surface.tree.ime_edit(key, edit),
             InputEvent::PointerMotion { delta } => self.surface.tree.pointer_motion(delta),
             InputEvent::FileHovered { files, position } => {
                 self.surface.window.borrow().pointer.set(position);
@@ -1911,7 +1921,7 @@ impl App {
             rounds = rounds.saturating_add(1);
             let updated = after_rejection
                 .take()
-                .unwrap_or_else(|| self.flush_and_apply());
+                .unwrap_or_else(|| self.flush_and_apply(false));
 
             if self.surface.tree.draining_before.is_none() {
                 drain_rounds = 0;
@@ -1954,7 +1964,7 @@ impl App {
                         RevealSettlement::Settled => break true,
                         RevealSettlement::Pending => {}
                         RevealSettlement::Rejected => {
-                            after_rejection = Some(self.flush_and_apply());
+                            after_rejection = Some(self.flush_and_apply(false));
                             if self.surface.tree.draining_before.is_some() {
                                 drain_rounds = MAX_FLUSH_ROUNDS;
                                 continue;
@@ -2108,10 +2118,11 @@ impl App {
         RevealSettlement::Pending
     }
 
-    fn flush_and_apply(&mut self) -> bool {
+    fn flush_and_apply(&mut self, ahead: bool) -> bool {
         let start = Instant::now();
         let flushed = self.flush_effects();
-        let applied = self.surface.queue.apply(&mut self.surface.tree);
+        let queue = &self.surface.queue;
+        let applied = queue.apply(&mut self.surface.tree, ahead);
         self.surface.stats.flush += start.elapsed();
         flushed || applied
     }

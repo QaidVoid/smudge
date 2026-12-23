@@ -9,6 +9,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::editor::{EditorEdit, EditorState};
 use crate::element::Element;
 use crate::geometry::{Color, Corners, Point, Rect, Size};
 use crate::input::{Handled, ImePurpose, KeyEvent};
@@ -322,6 +323,35 @@ pub trait Widget: Any + type_name::TypeName {
     /// platforms that cannot pass the purpose on, as [`ImePurpose`] says.
     fn ime_purpose(&self) -> ImePurpose {
         ImePurpose::Normal
+    }
+
+    /// Returns whether this widget keeps its text to itself, like a password
+    /// field. No input method then reads the text through
+    /// [`FocusedEditor`](crate::editor::FocusedEditor), whether or not it is
+    /// shown. The app asks when the widget gains the focus.
+    fn text_sensitive(&self) -> bool {
+        false
+    }
+
+    /// Returns the widget's text for an input method to read, or [`None`],
+    /// the default, for a widget that edits no text. See
+    /// [`crate::editor`] for the whole contract.
+    fn editor_state(&self) -> Option<&dyn EditorState> {
+        None
+    }
+
+    /// Applies an input method's edit as one change and one undo step, inside
+    /// one [`editor_change`](crate::editor::editor_change), and returns what
+    /// it made out of date. [`None`], the default, refuses the edit and
+    /// leaves everything as it was.
+    ///
+    /// The app has checked the edit against the text of
+    /// [`Widget::editor_state`], so its offsets fit. It ends a preedit the
+    /// widget holds. A widget may adjust the text it takes, such as a single
+    /// line that has no line breaks, and has to keep the selection and the
+    /// composing range on character boundaries then.
+    fn apply_editor_edit(&mut self, _edit: &EditorEdit) -> Option<Dirty> {
+        None
     }
 
     /// Whether the widget provides accessibility text editing actions.

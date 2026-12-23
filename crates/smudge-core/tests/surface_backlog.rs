@@ -74,6 +74,15 @@ fn a_surface_without_frames_does_not_pile_up_updates() {
     let grown = HELD.load(Ordering::Relaxed).saturating_sub(settled);
     assert!(grown < 20_000, "the hidden surface kept {grown} bytes");
 
+    let settled = HELD.load(Ordering::Relaxed);
+    for step in 0..10_000 {
+        width.set(f32::from(step % 90_u16));
+        app.apply_updates();
+    }
+    let grown = HELD.load(Ordering::Relaxed).saturating_sub(settled);
+    assert!(grown < 20_000, "without a frame it kept {grown} bytes");
+    drive(&mut app, 10);
+
     let mut other = app.surface_mut(hidden.id()).expect("it is open");
     other.frame();
     let mut widths = Vec::new();

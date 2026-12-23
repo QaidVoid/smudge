@@ -406,6 +406,12 @@ let fields = column()
 
 `password` masks the field while its value reads `true`, drawing one bullet for each character typed, and bullets for an input method's composition too. The signal holds the text, and the field shows nothing else: a screen reader hears a password field and the bullets, and a copy or a cut does nothing while the text is hidden. While it is shown, a copy or a cut marks it as a [secret](#clipboard). On Wayland the input method is also told the text is a password, so it suggests and learns nothing. On Windows and X11, which cannot tell it, the field turns the input method off and takes plain keys, as native password fields do, and accents typed with dead keys still work. macOS combines those accents only through the input method, so there it stays on, and one may show what it composes in a window of its own. Paste and undo work as usual. A word move goes to the start or the end, word deletion takes everything before or after the caret, and a double click selects it all, because a word would tell where the text breaks. A backspace takes a whole character, accent and all. Binding the mask to a toggle, as here, shows the text and hides it again with the caret and the selection where they were.
 
+A password field also keeps its text from an input method that reads the text around the caret, and stays that way while it shows the password. For a text that is secret and no password, such as a card number, `sensitive(true)` on a text input or a text area does only that:
+
+```rust
+let card = text_input(RwSignal::new(String::new())).sensitive(true);
+```
+
 ### Invalid fields
 
 ```rust
@@ -558,6 +564,87 @@ let composer = text_area(draft).on_key_first(move |event| {
 The callback receives releases and repeats as well as presses, so this recipe checks `pressed` before sending. While an input method is composing text in the field, the field skips the callback and handles keys normally, so Enter that confirms an input method's candidate does not send the draft. Each field keeps one callback, and calling `on_key_first` again replaces it.
 
 Text wider than the area wraps at the width its parent gives it. When the text is taller than the area, the view scrolls just enough to keep the caret visible after every edit and caret move.
+
+## Your own editor
+
+A widget that draws and edits its own text can work with an input method that does more than type, as a phone's keyboard does. Such a keyboard reads the text around the caret, replaces a word it has already written and moves the caret. The library's fields support all of it. A widget of your own does with the `smudge::core::editor` module:
+
+```rust
+use std::ops::Range;
+
+use smudge::core::editor::{
+    EditorChangeKind, EditorEdit, EditorLink, EditorSpan, EditorState, editor_change,
+};
+use smudge::core::paint::PaintOp;
+use smudge::core::tree::Dirty;
+use smudge::core::widget::{PaintCx, Widget};
+
+#[derive(Default)]
+struct Line {
+    text: String,
+    selection: (usize, usize),
+    composing: Option<Range<usize>>,
+    link: EditorLink,
+}
+
+impl EditorState for Line {
+    fn editor_link(&self) -> &EditorLink {
+        &self.link
+    }
+
+    fn editor_span(&self) -> EditorSpan {
+        EditorSpan::new(self.text.len(), self.selection, self.composing.clone())
+            .unwrap_or_default()
+    }
+
+    fn editor_boundary(&self, byte: usize) -> bool {
+        self.text.is_char_boundary(byte)
+    }
+
+    fn editor_text(&self, range: Range<usize>, visit: &mut dyn FnMut(&str)) {
+        visit(self.text.get(range).unwrap_or_default());
+    }
+}
+
+struct LineEditor(Line);
+
+impl Widget for LineEditor {
+    fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+
+    fn editor_state(&self) -> Option<&dyn EditorState> {
+        Some(&self.0)
+    }
+
+    fn apply_editor_edit(&mut self, edit: &EditorEdit) -> Option<Dirty> {
+        let kind = if edit.replace.is_empty() {
+            EditorChangeKind::Selection
+        } else {
+            EditorChangeKind::Text
+        };
+        editor_change(&mut self.0, kind, |line| {
+            for (range, new) in edit.replace.iter().rev() {
+                line.text.replace_range(range.clone(), new);
+                line.link.replaced(range.clone(), new.len());
+            }
+            line.selection = edit.selection;
+            line.composing = edit.composing.clone();
+        });
+        Some(Dirty::Paint)
+    }
+}
+```
+
+`paint` is left out here. It draws the text, the selection and an underline under the composing range.
+
+- **`EditorState` shows the text.** Every offset is a byte offset into the whole text. The app takes as much of it as the input method can use, counts in the platform's units for you and never asks for half a character.
+- **`editor_change` surrounds every change** of the text, the selection or the composing range, whoever makes it: your key handler, a bound value, a timer. The input method then hears about it. Say `Text` when the text can change and `Selection` when it stays, because after a `Text` change the input method takes its copy of the text for old. Work out what you replace inside the closure, from the editor it gets. `EditorLink` ties the editor to the app while it has the focus, so without the focus this costs next to nothing.
+- **`EditorLink::replaced` says what a change replaced**, once for each replacement, in the order you make them. The input method can then update its copy of the text. When you leave it out, it has to read the whole text again.
+- **`apply_editor_edit` applies one edit of the input method** as one change and one undo step. The app has checked that its offsets fit the text. Return what needs to be painted or laid out again, or `None` to refuse the edit and change nothing. When you adjust the text you were given, such as by dropping a line break, the app notices and tells the input method. An edit with `continues` set belongs to the one before it, and one undo takes back both.
+- **`editor_multiline` returns `true`** for an editor that takes several lines. The keyboard then shows a key for a new line. Without it, the text is one line.
+- **The composing range is part of the text.** It only marks the word the keyboard is still working on. When the focus leaves, end the mark and keep the word. A composition that arrives through `Element::on_ime_preedit`, as on the desktop, is not in the text yet and goes when it is cancelled.
+- **`Widget::text_sensitive` keeps a secret.** The app then gives the input method the positions and never the text.
+
+The widget also has to be `focusable`, and to report where its caret is in `Widget::ime_area`.
 
 ## Pointer and keyboard events
 

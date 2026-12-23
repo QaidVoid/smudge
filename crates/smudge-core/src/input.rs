@@ -11,6 +11,7 @@ use std::cell::Cell;
 use web_time::Instant;
 
 use crate::dropped_file::DroppedFile;
+use crate::editor::{EditorEdit, EditorKey};
 use crate::geometry::{Point, Rect};
 
 thread_local! {
@@ -162,6 +163,27 @@ pub enum InputEvent {
     ImeCommit {
         /// The committed text.
         text: String,
+    },
+    /// The input method edited the text of the focused editor by offset.
+    ///
+    /// The edit applies as one change, and one undo step, when `key` names
+    /// the current state of the focused editor and the edit fits its text.
+    /// Otherwise nothing changes and
+    /// [`App::refused_editor_edits`](crate::app::App::refused_editor_edits)
+    /// counts it. The composing text of an edit is part of the editor's text
+    /// from the start, unlike that of [`InputEvent::ImePreedit`].
+    ///
+    /// What the app has written since the last frame applies before it, as
+    /// with [`App::apply_updates`](crate::app::App::apply_updates), so a key
+    /// from before such a write is an old one. The surface that gets the event
+    /// is the one the key names, and while a modal dialog blocks that surface
+    /// it refuses the edit.
+    ImeEdit {
+        /// The state the edit was made for, from
+        /// [`App::editor_key`](crate::app::App::editor_key).
+        key: EditorKey,
+        /// The edit.
+        edit: EditorEdit,
     },
     /// The window gained or lost the input focus of the operating system.
     ///

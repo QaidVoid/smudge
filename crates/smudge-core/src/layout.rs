@@ -969,6 +969,10 @@ impl WidgetTree {
         node.rect = rect;
         node.content = content;
         node.clip = clip;
+        if self.focused.is_some_and(|focus| focus.id == id) {
+            self.editor_moved(content);
+        }
+        let node = self.nodes.get_mut(id).expect("the id is a live node");
         if clip.is_empty() {
             self.unacknowledged_clips.remove(&id);
             if node.clip_retest.get().is_eligibility() {

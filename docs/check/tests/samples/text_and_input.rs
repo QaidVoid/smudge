@@ -270,6 +270,11 @@ fn password_form() {
 }
 
 #[test]
+fn sensitive_text() {
+    let card = text_input(RwSignal::new(String::new())).sensitive(true);
+}
+
+#[test]
 fn invalid_field() {
     let width = RwSignal::new(String::from("24"));
     let current = width.clone();
@@ -377,6 +382,72 @@ fn area_keys() {
         }
         Handled::No
     });
+}
+
+#[test]
+fn an_editor_of_your_own() {
+    use std::ops::Range;
+
+    use smudge::core::editor::{
+        EditorChangeKind, EditorEdit, EditorLink, EditorSpan, EditorState, editor_change,
+    };
+    use smudge::core::paint::PaintOp;
+    use smudge::core::tree::Dirty;
+    use smudge::core::widget::{PaintCx, Widget};
+
+    #[derive(Default)]
+    struct Line {
+        text: String,
+        selection: (usize, usize),
+        composing: Option<Range<usize>>,
+        link: EditorLink,
+    }
+
+    impl EditorState for Line {
+        fn editor_link(&self) -> &EditorLink {
+            &self.link
+        }
+
+        fn editor_span(&self) -> EditorSpan {
+            EditorSpan::new(self.text.len(), self.selection, self.composing.clone())
+                .unwrap_or_default()
+        }
+
+        fn editor_boundary(&self, byte: usize) -> bool {
+            self.text.is_char_boundary(byte)
+        }
+
+        fn editor_text(&self, range: Range<usize>, visit: &mut dyn FnMut(&str)) {
+            visit(self.text.get(range).unwrap_or_default());
+        }
+    }
+
+    struct LineEditor(Line);
+
+    impl Widget for LineEditor {
+        fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+
+        fn editor_state(&self) -> Option<&dyn EditorState> {
+            Some(&self.0)
+        }
+
+        fn apply_editor_edit(&mut self, edit: &EditorEdit) -> Option<Dirty> {
+            let kind = if edit.replace.is_empty() {
+                EditorChangeKind::Selection
+            } else {
+                EditorChangeKind::Text
+            };
+            editor_change(&mut self.0, kind, |line| {
+                for (range, new) in edit.replace.iter().rev() {
+                    line.text.replace_range(range.clone(), new);
+                    line.link.replaced(range.clone(), new.len());
+                }
+                line.selection = edit.selection;
+                line.composing = edit.composing.clone();
+            });
+            Some(Dirty::Paint)
+        }
+    }
 }
 
 #[test]

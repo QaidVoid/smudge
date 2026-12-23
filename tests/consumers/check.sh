@@ -11,7 +11,8 @@
 # checks for Android, so does an app with a crate that brings Android parts,
 # a window from another crate shows an app through public items only, and a
 # build with no font source fails instead of drawing no text. One builds and
-# matches every pointer event as an application crate does. Another is a small
+# matches every pointer event as an application crate does, and one has a text
+# editor of its own that input methods read and edit. Another is a small
 # Wayland compositor that draws its title bars through the `embed` feature. It
 # needs the pixman and xkbcommon development files and is skipped without
 # them, except in CI. The check also reads the IR of generic reactive and text
@@ -114,6 +115,9 @@ elif [ -n "${CI:-}" ]; then
 else
     echo 'skipped: the pixman or xkbcommon development files are not installed'
 fi
+
+echo 'consumer: an editor of another crate works with input methods'
+( cd custom-editor && cargo test -q )
 
 echo 'consumer: a library that forwards the font choice builds on its own'
 ( cd library && cargo check -q && cargo check -q --target wasm32-unknown-unknown )

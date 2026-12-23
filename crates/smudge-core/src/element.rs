@@ -300,6 +300,13 @@ type BindingUpdate = Box<dyn FnOnce(&mut WidgetTree)>;
 /// One change to the widget tree, applied by the frame's apply step.
 pub(crate) enum Update {
     Binding(BindingUpdate, crate::reactive::runtime::Trigger),
+    /// The update of a [late](Element::bind_late) binding, with the node and
+    /// the property it writes.
+    Late(
+        (WidgetId, Key),
+        BindingUpdate,
+        crate::reactive::runtime::Trigger,
+    ),
     Announcements(Box<StagedAnnouncements>),
 }
 
@@ -312,13 +319,14 @@ impl Update {
                     tree.apply_hover_binding(trigger, update)
                 });
             }
+            Self::Late(_, update, trigger) => Self::Binding(update, trigger).run(tree),
             Self::Announcements(batch) => tree.announce(batch.widget, batch.messages),
         }
     }
 
     fn announcements(&mut self) -> Option<&mut StagedAnnouncements> {
         match self {
-            Self::Binding(..) => None,
+            Self::Binding(..) | Self::Late(..) => None,
             Self::Announcements(batch) => Some(batch),
         }
     }
@@ -429,6 +437,13 @@ impl UpdateQueue {
             .push_back(Update::Binding(update, trigger));
     }
 
+    fn push_late(&self, target: (WidgetId, Key), update: BindingUpdate) {
+        let trigger = crate::reactive::runtime::current_trigger();
+        self.0
+            .borrow_mut()
+            .push_back(Update::Late(target, update, trigger));
+    }
+
     /// Queues work for a mounted host. A pending mount borrows the queue
     /// only while it runs, so dropping the queue releases its captures.
     fn push_mount(
@@ -475,18 +490,34 @@ impl UpdateQueue {
     /// An update may queue another update, as mounting a child does when its
     /// bindings run. Those run after the updates that were already waiting, in
     /// the same call, so one call settles everything the queue holds.
-    pub(crate) fn apply(&self, tree: &mut WidgetTree) -> bool {
+    ///
+    /// `ahead` of a frame, the last update of every late binding stays for
+    /// that frame.
+    pub(crate) fn apply(&self, tree: &mut WidgetTree, ahead: bool) -> bool {
         tree.set_applying_updates(true);
+        let mut late: Vec<((WidgetId, Key), _, _)> = Vec::new();
         let mut applied = false;
         loop {
             let next = self.0.borrow_mut().pop_front();
-            let Some(update) = next else {
-                tree.set_applying_updates(false);
-                return applied;
-            };
-            applied = true;
-            update.run(tree);
+            match next {
+                Some(Update::Late(target, update, trigger)) if ahead => {
+                    late.retain(|(other, ..)| *other != target);
+                    late.push((target, update, trigger));
+                }
+                Some(update) => {
+                    applied = true;
+                    update.run(tree);
+                }
+                None => break,
+            }
         }
+        tree.set_applying_updates(false);
+        self.0.borrow_mut().extend(
+            late.into_iter()
+                .filter(|((id, _), ..)| tree.contains(*id))
+                .map(|(target, update, trigger)| Update::Late(target, update, trigger)),
+        );
+        applied
     }
 }
 
@@ -763,7 +794,7 @@ struct Binding {
 /// What a binding writes, so a later write of the same thing can replace an
 /// earlier binding of it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Key {
+pub(crate) enum Key {
     /// A property of the node's style or state.
     Style(Prop),
     /// A property of the node's widget, named by the marker type given to
@@ -774,7 +805,7 @@ enum Key {
 /// A property an element's builders write, so a later write of the same
 /// property can replace an earlier binding of it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Prop {
+pub(crate) enum Prop {
     Width,
     Height,
     MinWidth,
@@ -1394,6 +1425,7 @@ impl Binding {
         key: Key,
         get: Rc<dyn Fn() -> T>,
         apply: fn(&mut W, T) -> Dirty,
+        late: bool,
     ) -> Binding {
         Binding {
             key: Some(key),
@@ -1401,15 +1433,19 @@ impl Binding {
                 let queue = queue.clone();
                 RenderEffect::new_widget_binding(move || {
                     let value = get();
-                    let queue = queue.clone();
-                    queue.push(Box::new(move |tree| {
+                    let update: BindingUpdate = Box::new(move |tree| {
                         let was_projected = tree.has_role(id);
                         let Some(widget) = tree.widget_mut::<W>(id) else {
                             return;
                         };
                         let dirty = apply(widget, value);
                         tree.mark_bound_widget(id, dirty, was_projected);
-                    }));
+                    });
+                    if late {
+                        queue.push_late((id, key), update);
+                    } else {
+                        queue.push(update);
+                    }
                 })
             }),
         }
@@ -5221,8 +5257,28 @@ impl<W: Widget> Element<W> {
             Value::Static(value) => {
                 apply(&mut self.widget, value);
             }
-            Value::Dynamic(get) => self.bindings.push(Binding::widget(key, get, apply)),
+            Value::Dynamic(get) => self.bindings.push(Binding::widget(key, get, apply, false)),
         }
+        self
+    }
+
+    /// Binds a property of the element's own widget that is worked out from
+    /// the frame, such as the scroll that brings a caret into view.
+    ///
+    /// It is [`Element::bind`], but `apply` runs in a frame alone.
+    /// [`App::apply_updates`](crate::app::App::apply_updates), which brings
+    /// the widgets up to date between two frames, leaves it out, so what it
+    /// costs is paid once a frame however often the value changes before it.
+    pub fn bind_late<K: 'static, T: 'static>(
+        mut self,
+        _key: K,
+        value: impl Fn() -> T + 'static,
+        apply: fn(&mut W, T) -> Dirty,
+    ) -> Self {
+        let key = Key::Widget(TypeId::of::<K>());
+        self.drop_bindings(key);
+        self.bindings
+            .push(Binding::widget(key, Rc::new(value), apply, true));
         self
     }
 }

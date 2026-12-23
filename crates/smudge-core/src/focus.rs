@@ -629,6 +629,7 @@ impl WidgetTree {
         }
         self.focused = point;
         self.focus_revision = self.focus_revision.wrapping_add(1);
+        self.editor_refocused();
         if old != new
             && let Some(new) = new
         {

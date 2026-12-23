@@ -25,7 +25,7 @@ fn mount_root(element: impl IntoElement) -> (WidgetTree, UpdateQueue, WidgetId) 
 fn settle(tree: &mut WidgetTree, queue: &UpdateQueue) {
     for _ in 0..16 {
         reactive::flush();
-        if !queue.apply(tree) {
+        if !queue.apply(tree, false) {
             return;
         }
     }
@@ -53,7 +53,7 @@ fn a_binding_reads_its_value_when_the_node_mounts() {
     let (color, _set_color) = signal_local(Color::BLACK);
     let (mut tree, queue, root) = mount_root(panel().background(move || color.get().into()));
 
-    queue.apply(&mut tree);
+    queue.apply(&mut tree, false);
 
     assert_eq!(
         tree.style(root).expect("the root is live").paint.background,
@@ -125,7 +125,7 @@ fn a_binding_change_waits_for_the_queue_to_drain() {
         "the effect queued the change and left the tree alone"
     );
 
-    queue.apply(&mut tree);
+    queue.apply(&mut tree, false);
 
     assert_eq!(
         tree.style(root).expect("the root is live").paint.background,

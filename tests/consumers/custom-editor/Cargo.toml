@@ -1,0 +1,12 @@
+[package]
+name = "consumer-custom-editor"
+description = "A consumer with a text editor of its own that input methods can use"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+smudge = { path = "../../../crates/smudge", default-features = false, features = ["bundled-fonts"] }
+
+# Standalone, so the editor contract is seen as another crate sees it.
+[workspace]

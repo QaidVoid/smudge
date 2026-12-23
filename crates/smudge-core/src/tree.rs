@@ -10,7 +10,7 @@
 //! queue, so every mutation of the tree happens in one place and in one order.
 
 use std::any::Any;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::rc::{Rc, Weak};
 
@@ -19,6 +19,7 @@ use web_time::Instant;
 
 use crate::animation::{ClipCorners, ClipSource, Presence, Spring, Transition};
 use crate::damage::DamageAccumulator;
+use crate::editor::EditorBook;
 use crate::element::{FocusTarget, GestureOrder, PreparationFlag};
 use crate::geometry::{Color, Corners, Point, Rect, Size};
 use crate::paint::{ExternalTable, PaintOp};
@@ -42,6 +43,8 @@ use crate::widget::{AvailableSpace, MeasureInput, Widget};
 mod cascade;
 #[path = "display_list_pass.rs"]
 mod display_list_pass;
+#[path = "tree_editor.rs"]
+mod editor;
 #[path = "focus.rs"]
 pub(crate) mod focus;
 #[path = "interaction.rs"]
@@ -1075,6 +1078,11 @@ pub(crate) struct WidgetTree {
     focused: Option<FocusPoint>,
     /// Distinguishes separate visits to the same keyboard focus point.
     pub(crate) focus_revision: u64,
+    /// What the readers of the focused editor share with it, once there are
+    /// any.
+    editors: OnceCell<Rc<EditorBook>>,
+    /// The number of input method edits no editor took.
+    pub(crate) refused_editor_edits: u64,
     /// The node the focus fell off of because it became disabled or hidden.
     ///
     /// The next key event still bubbles from that node, so a shortcut above a
@@ -1325,6 +1333,8 @@ impl WidgetTree {
             touch: touch::Touch::default(),
             focused: None,
             focus_revision: 0,
+            editors: OnceCell::new(),
+            refused_editor_edits: 0,
             stale_focus: None,
             keyboard_nav: false,
             pending_autofocus: Vec::new(),
@@ -1749,6 +1759,7 @@ impl WidgetTree {
         if let Some(focused) = self.focused().filter(|focused| order.contains(focused)) {
             self.focused = None;
             self.focus_revision = self.focus_revision.wrapping_add(1);
+            self.editor_refocused();
             self.run_focus_within(Some(focused), None, &order);
         }
         if self.stale_focus.is_some_and(|stale| order.contains(&stale)) {
