@@ -8,17 +8,16 @@
 use std::fmt::Write;
 use std::fs;
 use std::path::Path;
-use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use smudge::core::app::{App, AppConfig, RepaintMode};
 use smudge::core::paint::{DisplayItem, PaintOp};
 use smudge::core::timer;
 use smudge::prelude::*;
-use smudge::widgets::{ListScroll, virtual_list_keyed_with_scroll};
 use smudge_cpu::CpuRenderer;
 
-use crate::cells::{Cell, Limit, at, avatar, card, cells};
+use crate::cells::{Cell, Limit, at, cells};
+use crate::scroll::{Rows, profile, rows};
 
 /// The directory that turns the mode on.
 const DIR: &str = "/data/data/dev.smudge.consumer/files/pixels";
@@ -42,19 +41,19 @@ enum Shown {
     /// Nothing, under the first page that the check recorded before the
     /// letters and draws itself.
     Kept(Surface),
-    /// Rows that scroll by on their own, of text or else of cards.
-    Rows(bool, Surface),
+    /// Rows that a finger scrolls.
+    Rows(Rows, Surface),
 }
 
 /// A surface in physical pixels, with its number of physical pixels per
 /// logical pixel.
 #[derive(Clone, Copy, PartialEq)]
-struct Surface {
-    width: u32,
-    height: u32,
-    scale: f32,
+pub(crate) struct Surface {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) scale: f32,
     /// Whether the device draws free paths without soft edges.
-    jagged: bool,
+    pub(crate) jagged: bool,
 }
 
 /// Returns whether the check asked for this mode.
@@ -70,20 +69,30 @@ pub(crate) fn run() -> Result<(), PlatformError> {
         .clear_color(Color::WHITE);
     smudge::prelude::run(window, || {
         let shown = RwSignal::new(Shown::Nothing);
-        let steps = shown.clone();
-        timer::every(Duration::from_millis(16), move || step(&steps)).detach();
+        follow(shown.clone());
         panel().width(pct(100.0)).height(pct(100.0)).child(for_each(
             move || vec![shown.get()],
             |shown| match shown {
-                Shown::Nothing => (0, 0),
-                Shown::Page(number, _) => (1, *number as u32),
-                Shown::Letters(step, _) => (2, *step),
-                Shown::Kept(_) => (3, 0),
-                Shown::Rows(cards, _) => (4, u32::from(*cards)),
+                Shown::Nothing => (0, 0, None),
+                Shown::Page(number, _) => (1, *number as u32, None),
+                Shown::Letters(step, _) => (2, *step, None),
+                Shown::Kept(_) => (3, 0, None),
+                Shown::Rows(list, _) => (4, 0, Some(*list)),
             },
             element,
         ))
     })
+}
+
+/// Looks for the files of the check again and again, and only rarely while a
+/// list is measured.
+fn follow(shown: RwSignal<Shown>) {
+    step(&shown);
+    let pause = match shown.get() {
+        Shown::Rows(..) => 500,
+        _ => 16,
+    };
+    timer::after(Duration::from_millis(pause), move || follow(shown.clone()));
 }
 
 /// Answers the files of the check, and goes on with the letters.
@@ -111,9 +120,11 @@ fn step(shown: &RwSignal<Shown>) {
         if let Ok(number) = what.parse() {
             shown.set(Shown::Page(number, surface));
             answer("ready", "");
-        } else if what == "rows" || what == "cards" {
-            shown.set(Shown::Rows(what == "cards", surface));
+        } else if let Some(list) = Rows::named(what) {
+            shown.set(Shown::Rows(list, surface));
             answer("ready", "");
+        } else if let Some(list) = what.strip_prefix("profile-").and_then(Rows::named) {
+            answer("ready", &profile(list, surface));
         } else {
             shown.set(Shown::Letters(0, surface));
         }
@@ -151,66 +162,8 @@ fn element(shown: Shown) -> AnyElement {
         Shown::Letters(step, _) => label("ABCDEFGHJKLMNOPRSTUVXYZabdefgh")
             .font_size(60.0 + step as f32 / 8.0)
             .into_any(),
-        Shown::Rows(cards, surface) => rows(cards, surface),
+        Shown::Rows(list, surface) => rows(list, surface),
     }
-}
-
-/// Builds a list that scrolls to its end and back. It has 10,000 rows of text,
-/// or 300 cards with a picture and a shadow inside a rounded clip, which needs a
-/// layer in every frame.
-fn rows(cards: bool, surface: Surface) -> AnyElement {
-    let (count, height, seconds) = if cards {
-        (300, 72.0, 20.0)
-    } else {
-        (10_000, 24.0, 300.0)
-    };
-    let items: Rc<[usize]> = (0..count).collect();
-    let scroll = ListScroll::new();
-    let picture = avatar();
-    let build = move |row: &usize| {
-        if cards {
-            let card = card(*row, &picture).width(pct(100.0));
-            return panel().padding(px(6.0)).child(card).into_any();
-        }
-        label(characters(*row).as_str())
-            .height(px(height))
-            .into_any()
-    };
-    let list = virtual_list_keyed_with_scroll(
-        move || items.clone(),
-        |row| *row,
-        height,
-        build,
-        None,
-        &scroll,
-    );
-    let start = Instant::now();
-    timer::every(Duration::from_millis(4), move || {
-        let way = start.elapsed().as_secs_f32() / seconds % 2.0;
-        scroll.seek_fraction(way.min(2.0 - way));
-    })
-    .detach();
-    list.width(px(surface.width as f32 / surface.scale))
-        .height(pct(100.0))
-        .clip(true)
-        .corner_radius(if cards { 24.0 } else { 0.0 })
-        .into_any()
-}
-
-/// The text of a row: a character that no row near it has, and more of the
-/// 3,500 common ones, each as often as in real text, where the use of a
-/// character falls with its rank. Characters of a similar rank lie far apart
-/// in the font.
-fn characters(row: usize) -> String {
-    let character = |place: usize| char::from_u32(0x4E00 + (place * 7919 % 20_000) as u32);
-    let mut random = row as u32;
-    let common = (0..19).filter_map(|_| {
-        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        let share = (random >> 8) as f32 / (1 << 24) as f32;
-        character(3500_f32.powf(share) as usize)
-    });
-    let text = character(3500 + row).into_iter().chain(common);
-    format!("{row} ").chars().chain(text).collect()
 }
 
 /// Builds the cells of a page at their places.

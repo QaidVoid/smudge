@@ -26,6 +26,8 @@ use smudge::prelude::*;
 mod cells;
 #[cfg(feature = "pixels")]
 mod pixels;
+#[cfg(feature = "pixels")]
+mod scroll;
 
 smudge::android_main!(main);
 

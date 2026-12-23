@@ -613,8 +613,9 @@ fn paths(scale: f32) -> Vec<Cell> {
     ]
 }
 
-/// A row with a picture, a shadow and two lines of text.
-pub(crate) fn card(index: usize, avatar: &Image) -> Element<Panel> {
+/// A row with a picture, a shadow and two lines of text, the second one with an
+/// opacity.
+pub(crate) fn card(index: usize, avatar: &Image, opacity: f32) -> Element<Panel> {
     let shadow = Shadow::new(Point { x: 0.0, y: 2.0 }, 6.0, Color::rgba(0, 0, 0, 70));
     row()
         .gap(px(12.0))
@@ -633,7 +634,7 @@ pub(crate) fn card(index: usize, avatar: &Image) -> Element<Panel> {
             column()
                 .gap(px(2.0))
                 .child(label(format!("Contact {index}")).font_weight(600))
-                .child(label("A message, 12:04").font_size(12.0).opacity(0.7)),
+                .child(label("A message, 12:04").font_size(12.0).opacity(opacity)),
         )
 }
 
@@ -645,7 +646,7 @@ pub(crate) fn avatar() -> Image {
 /// A list that ends on a part of a pixel, in the middle of a row.
 fn list() -> AnyElement {
     let avatar = avatar();
-    let cards = (0..12).map(|index| card(index, &avatar).into_any());
+    let cards = (0..12).map(|index| card(index, &avatar, 0.7).into_any());
     panel()
         .width(pct(100.0))
         .height(px(401.3))

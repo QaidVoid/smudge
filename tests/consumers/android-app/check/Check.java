@@ -19,20 +19,14 @@ import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Display;
-import android.view.FrameMetrics;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewGroup.LayoutParams;
 import android.view.Window.OnFrameMetricsAvailableListener;
 import android.view.WindowManager;
-import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.util.Arrays;
-import java.util.Locale;
 import java.util.Scanner;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -134,8 +128,7 @@ public final class Check extends Instrumentation {
                 .getLaunchIntentForPackage(getTargetContext().getPackageName());
     }
 
-    /** The directory through which this check and the app talk. */
-    private File folder;
+    private Folder folder;
 
     /** Something to do while the app shows what this check asks for. */
     private interface Work {
@@ -147,9 +140,8 @@ public final class Check extends Instrumentation {
      * mode at the end.
      */
     private void inside(Work work) throws Exception {
-        folder = new File(getTargetContext().getFilesDir(), "pixels");
-        empty();
-        Files.createDirectories(folder.toPath());
+        folder = new Folder(getTargetContext());
+        folder.open();
         try {
             activity = startActivitySync(launch());
             int awake = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
@@ -157,7 +149,7 @@ public final class Check extends Instrumentation {
             Screen.await("the focus", () -> activity.hasWindowFocus());
             work.run();
         } finally {
-            empty();
+            folder.close();
         }
     }
 
@@ -224,91 +216,27 @@ public final class Check extends Instrumentation {
         expect(count.get() == 0, "drawing page " + page + " again makes " + count + " objects");
     }
 
-    /** The nanoseconds of one step in the counts of {@link Frames}, and the number of steps. */
-    private static final int STEP = 20_000;
-
-    private static final int STEPS = 5000;
-
-    /** Counts the frames of a scroll in memory that does not grow with them. */
-    private static final class Frames {
-        /** How many frames took how many steps on the UI thread, the render thread and in all. */
-        final int[][] times = new int[3][STEPS];
-
-        int frames;
-
-        /** The refreshes between two frames that no frame was made for. */
-        long missed;
-
-        private long last;
-
-        /** Takes a frame, and how many before it were not reported. */
-        synchronized void add(FrameMetrics metrics, int unreported, float refresh) {
-            long due = metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP);
-            if (frames > 0) {
-                missed += Math.max(0, Math.round((due - last) / refresh) - 1 - unreported);
-            }
-            last = due;
-            frames += 1 + unreported;
-            count(
-                    0,
-                    metrics.getMetric(FrameMetrics.INPUT_HANDLING_DURATION)
-                            + metrics.getMetric(FrameMetrics.ANIMATION_DURATION)
-                            + metrics.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION)
-                            + metrics.getMetric(FrameMetrics.DRAW_DURATION));
-            count(
-                    1,
-                    metrics.getMetric(FrameMetrics.SYNC_DURATION)
-                            + metrics.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION)
-                            + metrics.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION));
-            count(2, metrics.getMetric(FrameMetrics.TOTAL_DURATION));
-        }
-
-        private void count(int part, long time) {
-            times[part][(int) Math.min(time / STEP, STEPS - 1)]++;
-        }
-
-        /** Describes the time that this many percent of the frames stay within. */
-        synchronized String share(int part, int percent) {
-            int left = Arrays.stream(times[part]).sum() * percent / 100;
-            int step = 0;
-            while (step < STEPS - 1 && left >= times[part][step]) {
-                left -= times[part][step++];
-            }
-            double limit = (step + 1) * STEP / 1e6;
-            return String.format(Locale.ROOT, "%d%% within %.2f ms ", percent, limit);
-        }
-
-        synchronized int count() {
-            return frames;
-        }
-
-        synchronized String total() {
-            long expected = frames + missed;
-            double share = 100.0 * missed / Math.max(expected, 1);
-            return String.format(
-                    Locale.ROOT,
-                    "%d refreshes, of which %d (%.2f%%) got no new frame",
-                    expected,
-                    missed,
-                    share);
-        }
-    }
-
     /**
-     * Lets the app scroll. The memory at the end may be 5 MB above the memory after a fifth of the
-     * time. The times of the frames are logged without a limit.
+     * Scrolls a list of the app with a finger. The memory at the end may be 5 MB above the memory
+     * after a fifth of the time. The times of the frames are logged without a limit.
      */
     private void scroll() throws Exception {
         Frames frames = new Frames();
         ask(cards ? "cards" : "rows");
         Display display = view().getDisplay();
         OnFrameMetricsAvailableListener listener =
-                (window, metrics, unreported) ->
-                        frames.add(metrics, unreported, 1e9f / display.getRefreshRate());
+                (window, metrics, unreported) -> frames.add(metrics, unreported);
         HandlerThread thread = new HandlerThread("frame times");
         thread.start();
         Handler handler = new Handler(thread.getLooper());
         activity.getWindow().addOnFrameMetricsAvailableListener(listener, handler);
+        View view = view();
+        float speed = 1000 * density();
+        float way = (cards ? 20_000 : 220_000) * density();
+        Finger finger =
+                new Finger(
+                        this, activity, view.getWidth() / 2f, view.getHeight() * 0.8f, speed, way);
+        finger.start();
         SystemClock.sleep(seconds * 200L);
         int early = memory();
         int late = early;
@@ -316,15 +244,11 @@ public final class Check extends Instrumentation {
             SystemClock.sleep(seconds * 200L);
             late = memory();
         }
+        finger.away();
         activity.getWindow().removeOnFrameMetricsAvailableListener(listener);
         thread.quitSafely();
         expect(late - early <= 5 * 1024, "the memory went from " + early + " to " + late + " KiB");
-        expect(frames.count() > 0, frames.total());
-        String[] names = {"UI thread", "render thread", "whole frame"};
-        for (int part = 0; part < names.length; part++) {
-            String shares = frames.share(part, 50) + frames.share(part, 95) + frames.share(part, 99);
-            Log.i(TAG, names[part] + ": " + shares);
-        }
+        expect(frames.log(TAG, "the app", display.getRefreshRate()) > 1, "the app drew frames");
     }
 
     /** Logs and returns the memory of the process in KiB, with what it shares counted in parts. */
@@ -338,16 +262,6 @@ public final class Check extends Instrumentation {
         return info.getTotalPss();
     }
 
-    private void empty() throws IOException {
-        File[] files = folder.listFiles();
-        if (files != null) {
-            for (File file : files) {
-                Files.delete(file.toPath());
-            }
-            Files.delete(folder.toPath());
-        }
-    }
-
     /** Whether this is the emulator of Android 16, which draws free paths without soft edges. */
     private static final boolean JAGGED =
             Build.VERSION.SDK_INT == 36 && Build.HARDWARE.equals("ranchu");
@@ -355,10 +269,7 @@ public final class Check extends Instrumentation {
     /** Asks the app for a page or for the letters, and waits until it shows them. */
     private void ask(String what) throws Exception {
         View view = view();
-        String size = " " + view.getWidth() + " " + view.getHeight() + " " + density();
-        size += JAGGED ? " jagged" : "";
-        write("ask", (what + size).getBytes(StandardCharsets.UTF_8));
-        read("ready");
+        folder.ask(what, view.getWidth(), view.getHeight(), density(), JAGGED);
         waitForIdleSync();
         SystemClock.sleep(700);
     }
@@ -370,30 +281,13 @@ public final class Check extends Instrumentation {
         Bitmap shown = Screen.copy(activity);
         ByteBuffer bytes = ByteBuffer.allocate(shown.getByteCount());
         shown.copyPixelsToBuffer(bytes);
-        write("shown", bytes.array());
-        String[] lines = read("result").split("\n");
+        folder.write("shown", bytes.array());
+        String[] lines = folder.read("result").split("\n");
         for (int line = 0; line < lines.length - 1; line++) {
             boolean same = lines[line].startsWith("ok ");
             expect(same, prefix + lines[line].substring(lines[line].indexOf(' ') + 1));
         }
         return lines[lines.length - 1].equals("more");
-    }
-
-    private void write(String name, byte[] bytes) throws IOException {
-        File part = new File(folder, name + ".part");
-        Files.write(part.toPath(), bytes);
-        if (!part.renameTo(new File(folder, name))) {
-            throw new IOException("cannot write " + name);
-        }
-    }
-
-    /** Waits for a file of the app, and returns its text. */
-    private String read(String name) throws Exception {
-        File file = new File(folder, name);
-        Screen.await("the app's " + name, file::exists);
-        String text = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
-        Files.delete(file.toPath());
-        return text;
     }
 
     private void steps() throws Exception {
