@@ -851,20 +851,28 @@ impl Editor {
 
     /// Returns the text of the editor, without any composing preedit.
     pub fn text(&self) -> String {
+        let mut text = String::new();
+        self.write_text(&mut text);
+        text
+    }
+
+    /// Replaces `text` with the text of the editor, and keeps its memory, so
+    /// that an edit of a long text needs no new memory for the copy.
+    fn write_text(&self, text: &mut String) {
+        text.clear();
         if let Some(secret) = self.secret.borrow().as_ref() {
-            return secret.clone();
+            text.push_str(secret);
+            return;
         }
         let buffer = self.buffer.borrow();
-        let compose = self.compose.borrow();
-        match compose.as_ref() {
-            Some(compose) => {
-                let mut text = String::with_capacity(buffer.byte_len() - compose.range.len());
-                append_slice(&mut text, &buffer, 0..compose.range.start);
-                append_slice(&mut text, &buffer, compose.range.end..buffer.byte_len());
-                text
-            }
-            None => buffer.to_string(),
-        }
+        let len = buffer.byte_len();
+        let preedit = match self.compose.borrow().as_ref() {
+            Some(compose) => compose.range.clone(),
+            None => len..len,
+        };
+        text.reserve(len - preedit.len());
+        append_slice(text, &buffer, 0..preedit.start);
+        append_slice(text, &buffer, preedit.end..len);
     }
 
     /// Returns whether the editor holds no text.
@@ -2283,7 +2291,7 @@ impl Editor {
         match &self.value {
             Binding::String(value) => {
                 if !value.read(|current| self.has_text(current)) {
-                    value.set(self.text());
+                    value.update(|text| self.write_text(text));
                 }
             }
             Binding::Document { signal, applied } => {
