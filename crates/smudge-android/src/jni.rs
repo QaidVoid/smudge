@@ -7,7 +7,9 @@ use std::cell::RefCell;
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::fmt::Display;
 use std::os::fd::IntoRawFd;
+use std::path::PathBuf;
 use std::ptr;
+use std::time::SystemTime;
 
 use jni_sys::{
     JNI_ERR, JNI_OK, JNI_VERSION_1_6, JNIEnv, JNINativeMethod, JavaVM, jboolean, jbyteArray,
@@ -20,7 +22,7 @@ use smudge_core::style::Edges;
 use crate::bridge::{self, Reply};
 use crate::host::appearance::Appearance;
 use crate::host::keyboard::{Call, characters};
-use crate::host::{self, Host};
+use crate::host::{self, Host, saved};
 use crate::motion::{Motion, newest};
 use crate::wire;
 
@@ -99,6 +101,9 @@ pub unsafe fn load<E: Display>(
     let functions: [*mut c_void; wire::METHODS.len()] = [
         wakes as *mut c_void,
         create as *mut c_void,
+        restore as *mut c_void,
+        save as *mut c_void,
+        forget as *mut c_void,
         started as *mut c_void,
         resized as *mut c_void,
         paused as *mut c_void,
@@ -211,6 +216,65 @@ extern "system" fn create(
     density: jfloat,
 ) -> jint {
     with(|host| host.create(view, width, height, density))
+}
+
+/// Returns the path that a Java string names.
+///
+/// # Safety
+///
+/// `env` belongs to this thread, and `path` is a live string.
+unsafe fn path(env: *mut JNIEnv, path: jstring) -> PathBuf {
+    // SAFETY: the caller keeps the promise above.
+    PathBuf::from(String::from_utf16_lossy(&unsafe { units(env, path) }))
+}
+
+extern "system" fn restore(
+    env: *mut JNIEnv,
+    _: jclass,
+    folder: jstring,
+    task: jstring,
+    record: jbyteArray,
+    tasks: jintArray,
+) -> jboolean {
+    // SAFETY: Java passes the environment of this thread and two live strings.
+    let (folder, task) = unsafe { (path(env, folder), units(env, task)) };
+    let task = String::from_utf16_lossy(&task);
+    // SAFETY: as above, with a live array or null.
+    let record = (!record.is_null()).then(|| unsafe { bytes(env, record) });
+    // SAFETY: as above, with a live array. The vector has room for the length
+    // that the machine copies.
+    let tasks = unsafe {
+        let calls = &(**env).v1_1;
+        let length = (calls.GetArrayLength)(env, tasks);
+        let mut read = vec![0; length as usize];
+        (calls.GetIntArrayRegion)(env, tasks, 0, length, read.as_mut_ptr());
+        read
+    };
+    with(|host| host.restore(&folder, &task, record, &tasks, SystemTime::now()))
+}
+
+extern "system" fn save(env: *mut JNIEnv, _: jclass, view: jint, file: jstring) -> jbyteArray {
+    // SAFETY: Java passes the environment of this thread and a live string.
+    let file = unsafe { path(env, file) };
+    let Some(record) = with(|host| host.save(view, &file)) else {
+        return ptr::null_mut();
+    };
+    let len = record.len() as jint;
+    // SAFETY: the environment is that of this thread, and the array has room for
+    // the whole record. Without memory for it there is none, and Java gets the
+    // exception that says so.
+    unsafe {
+        let array = ((**env).v1_1.NewByteArray)(env, len);
+        if !array.is_null() {
+            ((**env).v1_1.SetByteArrayRegion)(env, array, 0, len, record.as_ptr().cast());
+        }
+        array
+    }
+}
+
+extern "system" fn forget(env: *mut JNIEnv, _: jclass, file: jstring) {
+    // SAFETY: Java passes the environment of this thread and a live string.
+    saved::forget(&unsafe { path(env, file) });
 }
 
 extern "system" fn started(_: *mut JNIEnv, _: jclass, view: jint) -> jint {

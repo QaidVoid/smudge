@@ -11,7 +11,8 @@
 //! times a second. The scenes `services` and `bridge` show nothing and answer
 //! `check/Services.java`, and `check/Bridge.java` with `check/Permissions.java`.
 //! `check/Step.java` flings the lists of `step`, `tenth` and `surfaces`, whose
-//! rows hold views of Android. With `form` the form is there for typing, and with
+//! rows hold views of Android. With `restores` a page comes back after Android
+//! ended the process. With `form` the form is there for typing, and with
 //! `typing` it has a field for each kind of text. The variable names the scene
 //! for a person too, who opens the app from the launcher, when it is set while
 //! the app is built.
@@ -25,6 +26,7 @@ mod files;
 mod form;
 mod motion;
 mod notes;
+mod restores;
 mod services;
 mod typing;
 
@@ -65,6 +67,7 @@ pub fn main() -> Result<(), PlatformError> {
         Some("chart") => run(options, chart::view),
         Some("files") => run(options, files::view),
         Some("notes") => run(options, notes::view),
+        Some("restores") => run(options, restores::view),
         Some("around") => around::run_bars(options),
         Some("looks") => run(WindowOptions::default(), looks),
         Some("dialog") => around::run_dialog(options),

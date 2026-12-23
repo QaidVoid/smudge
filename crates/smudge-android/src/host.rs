@@ -27,6 +27,7 @@ use smudge_platform::backend::{
 use self::appearance::Appearance;
 use self::bars::Bars;
 use self::keyboard::{Call, Keyboard, Report, Source};
+use self::saved::Restored;
 use self::services::{Place, Services, SystemClipboard};
 use crate::bitmaps::Pixels;
 use crate::bridge::{Bridges, HostedSlot, Reply};
@@ -38,6 +39,7 @@ pub(crate) mod appearance;
 mod bars;
 pub(crate) mod keyboard;
 mod menu;
+pub(crate) mod saved;
 mod services;
 
 /// What the app assumes before a view says anything.
@@ -122,6 +124,7 @@ impl Host {
             appearance: Cell::default(),
             called: Cell::new(false),
             services: Rc::default(),
+            restored: Restored::new(log),
             wake: Arc::new(wake),
         });
         let asked = Rc::downgrade(&canvas);
@@ -896,6 +899,7 @@ struct Canvas {
     /// Whether a call from Java runs.
     called: Cell<bool>,
     services: Rc<Services>,
+    restored: Restored,
     /// Ends the sleep of the thread, through the other end of
     /// [`Host::woken`].
     wake: Arc<UnixStream>,
@@ -926,6 +930,7 @@ impl ExternalWindow for Window {
 
     fn prepare(&self, app: &mut App) {
         self.0.appearance.get().report(app);
+        self.0.restored.give(app);
     }
 
     fn clipboard(&self) -> Box<dyn Clipboard> {

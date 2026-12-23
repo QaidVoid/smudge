@@ -39,6 +39,7 @@ public final class SmudgeActivity extends Activity {
     private static ParcelFileDescriptor wakes;
 
     private SmudgeView view;
+    private SavedState saved;
 
     /** Whether the app takes the back action, and what Android calls for it since version 13. */
     private boolean takesBack;
@@ -62,6 +63,7 @@ public final class SmudgeActivity extends Activity {
             Notifications.opened(getIntent());
         }
         coverScreen();
+        saved = new SavedState(this, state);
         view = new SmudgeView(this);
         setContentView(view);
         view.create();
@@ -127,13 +129,15 @@ public final class SmudgeActivity extends Activity {
         super.onSaveInstanceState(state);
         Permissions.save(this, state);
         FileRequests.save(this, state);
+        saved.save(state, view.number);
     }
 
     @Override
     protected void onDestroy() {
         Permissions.destroyed(this);
         FileRequests.destroyed(this);
-        view.end(isFinishing());
+        endIfFinishing();
+        view.end(false);
         super.onDestroy();
     }
 
@@ -253,6 +257,7 @@ public final class SmudgeActivity extends Activity {
     private void endIfFinishing() {
         if (isFinishing()) {
             view.end(true);
+            saved.forget();
         }
     }
 

@@ -36,6 +36,35 @@ mod life {
     }
 }
 
+mod process_death {
+    use smudge::core::app::{on_save_state, restored_state};
+    use smudge::prelude::*;
+
+    const VERSION: u8 = 1;
+
+    fn notes(text_of: impl Fn(u8) -> String) -> impl IntoElement {
+        let id = match restored_state().as_deref() {
+            Some([VERSION, id]) => *id,
+            _ => 0,
+        };
+        on_save_state(move || vec![VERSION, id]);
+        let page = column()
+            .child(text_area(RwSignal::new(text_of(id))).restore_key(format!("note-{id}")));
+        scroll(page).restore_key(format!("page-{id}"))
+    }
+}
+
+mod late_load {
+    use smudge::core::restore;
+    use smudge::prelude::*;
+
+    fn loaded(id: u8, from_disk: String, text: &RwSignal<String>) {
+        if !restore::came_back(&format!("note-{id}")) {
+            text.set(from_disk);
+        }
+    }
+}
+
 mod typing {
     use smudge::core::input::ImePurpose;
     use smudge::prelude::*;

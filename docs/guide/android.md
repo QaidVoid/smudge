@@ -641,7 +641,7 @@ Android decides when an app is seen. `window::activity()` returns where it stand
 | `Paused` | Something else has the person's attention, such as a dialog of the system. The app can still be visible. | A change of the app's state is drawn, and timers run. Animations and the tick stand still. |
 | `Stopped` | Another app or the lock screen covers the app. | Values from other threads arrive through `smudge::core::channel`, effects run, and the app can close itself. Nothing is drawn, and timers wait for the return. |
 
-An effect hears a change at once, before Android goes on. The step to `Stopped` can be the last one, because Android may end the process of a stopped app at any time without another word. Save there what the person would miss:
+An effect hears a change at once, before Android goes on. The step to `Stopped` can be the last one, because Android may end the process of a stopped app at any time without another word. [Process death](#process-death) shows how the page comes back as it was. Save here what has to outlast that, such as a document:
 
 ```rust
 use smudge::core::reactive::RenderEffect;
@@ -664,6 +664,68 @@ An app that comes back goes on where it was. Its state is the same, its animatio
 An app that was opened twice, in two windows of the recent apps, is still one app. It shows in the window that was opened last or returned to last. When that window closes or something else covers it, the app goes on in the other one if that is still on the screen. Side by side, the window without the app keeps its last picture until the person touches it, or is empty until then if both were in the background or Android replaced them, as it does for bold text.
 
 **Smooth motion.** While frames follow each other, whether an animation, a timer or another thread brings them, Smudge asks Android for the fastest mode of the display at its resolution, and gives that back about two seconds after the last one. It does so only on Android 12 and later and only for a mode that the display can change to without a flicker, because older versions do not tell which ones those are. Otherwise Android chooses the rate. Animations move by the time of the display's refresh. A thread that sends values faster than the display refreshes costs one frame for each refresh, and a value that changes nothing on the screen draws nothing. An app that shows a still picture does not wake up at all.
+
+### Process death
+
+When Android ends the process of an app that nobody sees, the app still stands in the list of recent apps, and the person expects to come back to the same page. Give a restore key to each element that should be there again, and keep the rest in a few bytes of your own:
+
+```rust
+use smudge::core::app::{on_save_state, restored_state};
+use smudge::prelude::*;
+
+const VERSION: u8 = 1;
+
+fn notes(text_of: impl Fn(u8) -> String) -> impl IntoElement {
+    let id = match restored_state().as_deref() {
+        Some([VERSION, id]) => *id,
+        _ => 0,
+    };
+    on_save_state(move || vec![VERSION, id]);
+    let page = column()
+        .child(text_area(RwSignal::new(text_of(id))).restore_key(format!("note-{id}")));
+    scroll(page).restore_key(format!("page-{id}"))
+}
+```
+
+| What | What comes back |
+|---|---|
+| `restore_key` on a text input or a text area | The text, the selection and the scrolling. The text is in the bound signal as soon as the field has its key, in place of what the app put there, because it is what the person saw last. |
+| `restore_key` on a scroll view or a virtual list | The offsets, and whether it follows its end. A list comes back at the row that was at its top, by the key of the row where the list has keys. |
+| `on_save_state` | The bytes that the handler returned. `restored_state()` gives them out from the first build on, and only once. While a page or a dialog has a handler of its own, that one runs. |
+| `smudge::core::restore::keep` | The state of a widget of your own, under a key. |
+
+**A key names the thing and not the field.** With `"note"` as the key, note 7 would open with the text of note 5. Of two elements that have the same key at the same time, only the first is saved, and the log names the key. State whose element is not there yet waits for it. The first save after the start keeps it, and the second one drops it.
+
+**A page that is closed saves nothing.** Its elements are gone, and their state with them. What the person should find there again belongs in `on_save_state`.
+
+**Content can come later.** A scroll view holds its place until its content is long enough, unless something scrolls it before that. A text that you load after the build would replace the draft that came back, so ask first:
+
+```rust
+use smudge::core::restore;
+use smudge::prelude::*;
+
+fn loaded(id: u8, from_disk: String, text: &RwSignal<String>) {
+    if !restore::came_back(&format!("note-{id}")) {
+        text.set(from_disk);
+    }
+}
+```
+
+**An element without a key saves nothing.** A field that hides its text saves nothing either, whatever its key. That is a password field, also while it shows the password, every input with `purpose(ImePurpose::Password)`, and every field with `sensitive(true)`. Your own bytes are yours to check: Android keeps them outside of the process, so put no password and no other secret into them.
+
+**Keep it small.** Android waits for the save, which happens each time the app leaves the screen. Up to 64 KB for everything together, Android holds the state itself. More than that goes into a file in the app's private folder, which no backup takes. An unfinished write leaves the state from before. When the phone has no room for the file, only your own bytes are kept.
+
+**Two windows show one app.** Each of them saves the whole app, so the window that comes back first brings what the app had when that window was left.
+
+**It is no storage.** Nothing comes back after the person closed the app, and state in a file that is older than seven days may be gone. An update of the app can come between the save and the return, so begin your bytes with a version, and expect `restored_state()` to be `None` at any start. A state that is damaged, or that another version of Smudge wrote, is left out as a whole, and the log says so without its contents.
+
+To try it, open the app, go to the home screen, end the process and open the app again:
+
+```sh
+adb shell am kill com.example.my_app
+```
+
+The desktop and the web end no app this way. There the same code builds, saves nothing and gets `None`.
 
 ## Touch, pens and the mouse
 

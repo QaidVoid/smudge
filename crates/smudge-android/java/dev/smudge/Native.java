@@ -10,6 +10,12 @@ final class Native {
 
     static native int create(int view, int width, int height, float density);
 
+    static native boolean restore(String folder, String task, byte[] record, int[] tasks);
+
+    static native byte[] save(int view, String file);
+
+    static native void forget(String file);
+
     static native int started(int view);
 
     static native int resized(int view, int width, int height, float density);
