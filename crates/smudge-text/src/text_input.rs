@@ -480,6 +480,32 @@ pub trait TextInputExt: Sized {
     /// ```
     fn on_key_first(self, handler: impl FnMut(&KeyEvent) -> Handled + 'static) -> Self;
 
+    /// Takes no more than `characters` characters from the person.
+    ///
+    /// A letter beyond that does nothing, and a paste, a word of an input
+    /// method or a screen reader's text brings as much as still fits, without
+    /// a part of an emoji or another visible character. It counts `char`s, so
+    /// an emoji of several parts counts more than once. Undo goes back to no
+    /// text that is too long.
+    ///
+    /// Text that the app writes stays whole. While it is too long, a person
+    /// can only make it shorter. The same goes for a limit that becomes
+    /// smaller than the text.
+    ///
+    /// A preedit is not part of the text yet, so on the desktop and the web
+    /// it can go beyond the limit until its word is finished. A phone's
+    /// keyboard composes in the text itself, which is cut at once, and that
+    /// finishes the word.
+    ///
+    /// ```
+    /// use smudge_core::reactive::RwSignal;
+    /// use smudge_text::TextInputExt;
+    /// use smudge_text::text_input;
+    ///
+    /// let field = text_input(RwSignal::new(String::new())).max_length(30);
+    /// ```
+    fn max_length(self, characters: impl Into<Value<usize>>) -> Self;
+
     /// Sets the text shown while the input is empty.
     ///
     /// The `::placeholder` part sets its color, which defaults to the
@@ -614,6 +640,9 @@ struct PlaceKey;
 /// The key of the input's binding that shows and hides its caret and selection.
 struct ActiveKey;
 
+/// The key of the input's binding for its longest text.
+struct MaxLengthKey;
+
 /// The key of the input's placeholder binding.
 struct PlaceholderKey;
 
@@ -622,6 +651,13 @@ impl TextInputExt for Element<TextInput> {
         let handler: crate::chrome::KeyFirst = Box::new(smudge_core::hot::wrap1_ref_mut(handler));
         self.bind(KeyFirstKey, Value::Static(handler), |field, handler| {
             *field.chrome.key_first.borrow_mut() = Some(handler);
+            Dirty::Clean
+        })
+    }
+
+    fn max_length(self, characters: impl Into<Value<usize>>) -> Self {
+        self.bind(MaxLengthKey, characters, |input, characters| {
+            input.chrome.editor.set_max_length(characters);
             Dirty::Clean
         })
     }

@@ -6,6 +6,9 @@ pub(super) struct Field {
     text: Vec<char>,
     selection: (usize, usize),
     mark: Option<(usize, usize)>,
+    /// How many characters edits can make the text long, as Android's own
+    /// filter for the length of a text has it.
+    pub(super) most: Option<usize>,
 }
 
 fn units(text: &[char]) -> usize {
@@ -34,6 +37,7 @@ impl Field {
     pub(super) fn write(&mut self, text: &str) {
         *self = Field {
             text: text.chars().collect(),
+            most: self.most,
             ..Field::default()
         };
     }
@@ -109,7 +113,8 @@ impl Field {
         self.text.splice(start..end, new.iter().copied());
     }
 
-    fn put(&mut self, (start, end): (usize, usize), text: &str, caret: i32) {
+    /// Puts in what fits of `text`, and returns how many characters that was.
+    fn put(&mut self, (start, end): (usize, usize), text: &str, caret: i32) -> usize {
         let first = units(&self.text[..start]) as i32;
         let last = units(&self.text[..end]) as i32;
         let wanted = if caret > 0 {
@@ -119,11 +124,16 @@ impl Field {
         };
         let at = self.at(wanted, caret > 0);
         self.selection = (at, at);
-        let text: Vec<char> = text.chars().collect();
+        let stays = self.text.len() - (end - start);
+        let room = self
+            .most
+            .map_or(usize::MAX, |most| most.saturating_sub(stays));
+        let text: Vec<char> = text.chars().take(room).collect();
         self.splice(start, end, &text);
         if caret == 0 && start == end {
             self.selection = (at, at);
         }
+        text.len()
     }
 
     pub(super) fn commit(&mut self, text: &str, caret: i32) {
@@ -131,11 +141,13 @@ impl Field {
         self.put(range, text, caret);
     }
 
+    /// Composes `text`. A text that was cut is no longer marked, because the
+    /// filter gives the field a copy without the mark.
     pub(super) fn compose(&mut self, text: &str, caret: i32) {
         let range = self.mark.take().unwrap_or(self.low_high());
-        self.put(range, text, caret);
-        let end = range.0 + text.chars().count();
-        self.mark = (end > range.0).then_some((range.0, end));
+        let kept = self.put(range, text, caret);
+        let whole = kept == text.chars().count();
+        self.mark = (whole && kept > 0).then_some((range.0, range.0 + kept));
     }
 
     pub(super) fn replace(&mut self, a: i32, b: i32, text: &str, caret: i32) {
@@ -188,7 +200,6 @@ impl Field {
         self.mark = self
             .mark
             .filter(|mark| start == end || mark.0 < start || mark.1 > end);
-        self.splice(start, end, &[character]);
-        self.selection = (start + 1, start + 1);
+        self.put((start, end), &String::from(character), 1);
     }
 }

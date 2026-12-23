@@ -292,6 +292,7 @@ public final class Reader extends Instrumentation {
                 "the field says what is wrong");
         holds(field("Name").performAction(AccessibilityNodeInfo.ACTION_FOCUS), "the focus");
         await("the field", () -> field("Name").isFocused());
+        await("its longest text", () -> field("Name").getMaxTextLength() == 30);
         Bundle all = new Bundle();
         all.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0);
         all.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 3);

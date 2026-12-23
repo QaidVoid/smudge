@@ -132,6 +132,8 @@ struct Model {
     batch: bool,
     /// Whether the field shows bullets, one for each character a reader sees.
     masked: bool,
+    /// How many characters a person can make the text long.
+    limit: usize,
 }
 
 /// Returns whether the character at `at` belongs to what a reader sees as
@@ -181,6 +183,21 @@ impl Model {
         }
     }
 
+    /// Returns how many characters fit once `gone` characters have left.
+    fn room(&self, gone: usize) -> usize {
+        self.limit.saturating_sub(self.text.chars().count() - gone)
+    }
+
+    /// Takes characters off the end of `text` until it has `room`, and then
+    /// the rest of what a reader sees as one character.
+    fn fitting(text: &str, room: usize) -> String {
+        let mut end = text.len();
+        while text[..end].chars().count() > room || (end < text.len() && joins(text, end)) {
+            end -= text[..end].chars().next_back().map_or(0, char::len_utf8);
+        }
+        text[..end].to_owned()
+    }
+
     fn selected(&self) -> Range<usize> {
         let (anchor, cursor) = self.selection;
         anchor.min(cursor)..anchor.max(cursor)
@@ -193,6 +210,12 @@ impl Model {
         let range = self.selected();
         let before = self.selection;
         let (starts, single) = Model::word_part(&text);
+        let fits = Model::fitting(&text, self.room(self.text[range.clone()].chars().count()));
+        if fits.is_empty() && !text.is_empty() && range.is_empty() {
+            self.preedit = false;
+            return;
+        }
+        let text = fits;
         let caret = range.start + text.len();
         self.selection = (caret, caret);
         self.preedit = false;
@@ -241,10 +264,11 @@ impl Model {
     }
 
     /// Takes back the last step, or makes the last one taken back again.
-    fn unwind(&mut self, redo: bool) {
+    /// Returns whether there was one that leads to no text that is too long.
+    fn unwind(&mut self, redo: bool) -> bool {
         let from = if redo { &mut self.redo } else { &mut self.undo };
         let Some(mut step) = from.pop() else {
-            return;
+            return false;
         };
         let changes: Vec<_> = if redo {
             step.changes.clone()
@@ -253,6 +277,15 @@ impl Model {
             back.map(|(at, gone, new)| (*at, new.clone(), gone.clone()))
                 .collect()
         };
+        let mut result = self.text.clone();
+        for (at, gone, new) in &changes {
+            result.replace_range(*at..at + gone.len(), new);
+        }
+        let longer = result.chars().count();
+        if longer > self.limit && longer > self.text.chars().count() {
+            from.push(step);
+            return false;
+        }
         for (at, gone, new) in changes {
             let range = at..at + gone.len();
             self.move_mark(&range, new.len());
@@ -268,6 +301,7 @@ impl Model {
         }
         self.settle();
         self.close();
+        true
     }
 
     /// Ends the step that edits could still join.
@@ -342,24 +376,32 @@ impl Model {
         let mut moves = Vec::new();
         let mut changes: Vec<Change> = Vec::new();
         let mut asked = 0;
+        let mut cut = false;
+        let gone = edit.replace.iter();
+        let gone = gone.map(|(range, _)| self.text[range.clone()].chars().count());
+        let mut room = self.room(gone.sum());
         for (range, new) in &edit.replace {
             text.push_str(&self.text[kept..range.start]);
             asked += range.start - kept;
-            let taken = self.incoming(new);
+            let incoming = self.incoming(new);
+            let taken = Model::fitting(&incoming, room);
+            cut |= taken != incoming;
+            room -= taken.chars().count();
             if self.text[range.clone()] != taken {
                 let gone = self.text[range.clone()].to_owned();
                 changes.push((text.len(), gone, taken.clone()));
             }
-            moves.push((asked, new.clone(), text.len()));
+            moves.push((asked, new.clone(), text.len(), taken.len()));
             text.push_str(&taken);
             asked += new.len();
             kept = range.end;
         }
         text.push_str(&self.text[kept..]);
-        let place = |at: usize| match moves.iter().rev().find(|(start, _, _)| *start <= at) {
-            Some((start, new, landed)) => {
+        let place = |at: usize| match moves.iter().rev().find(|(start, ..)| *start <= at) {
+            Some((start, new, landed, taken)) => {
                 let inside = (at - start).min(new.len());
-                landed + self.incoming(&new[..inside]).len() + (at - start - inside)
+                let within = self.incoming(&new[..inside]).len().min(*taken);
+                landed + within + (at - start - inside)
             }
             None => at,
         };
@@ -368,7 +410,7 @@ impl Model {
             .composing
             .clone()
             .map(|mark| place(mark.start)..place(mark.end))
-            .filter(|mark| !mark.is_empty());
+            .filter(|mark| !cut && !mark.is_empty());
         self.text = text;
         self.selection = selection;
         self.mark = mark;
@@ -479,6 +521,7 @@ struct Run {
     app: App,
     value: RwSignal<String>,
     shown: RwSignal<bool>,
+    limit: RwSignal<usize>,
     field: WidgetId,
     seen: Rc<RefCell<Vec<Seen>>>,
     old: Vec<EditorKey>,
@@ -488,10 +531,11 @@ struct Run {
 }
 
 impl Run {
-    fn new(kind: Kind) -> Run {
+    fn new(kind: Kind, limit: usize) -> Run {
         let owner = Owner::new();
         let (value, shown) = owner.with(|| (RwSignal::new(String::new()), RwSignal::new(false)));
-        let (bound, toggle) = (value.clone(), shown.clone());
+        let most = owner.with(|| RwSignal::new(limit));
+        let (bound, toggle, limited) = (value.clone(), shown.clone(), most.clone());
         let config = AppConfig {
             viewport: Size {
                 width: 120.0,
@@ -502,14 +546,26 @@ impl Run {
             repaint: RepaintMode::Damage,
         };
         let mut app = App::new(config, move || {
+            let most = move || limited.get();
             let field = match kind {
-                Kind::Input => text_input(bound).height(px(20.0)).into_any(),
+                Kind::Input => text_input(bound)
+                    .max_length(most)
+                    .height(px(20.0))
+                    .into_any(),
                 Kind::Password => text_input(bound)
+                    .max_length(most)
                     .password(move || !toggle.get())
                     .height(px(20.0))
                     .into_any(),
-                Kind::Area => text_area(bound).height(px(40.0)).into_any(),
-                Kind::SensitiveArea => text_area(bound).sensitive(true).height(px(40.0)).into_any(),
+                Kind::Area => text_area(bound)
+                    .max_length(most)
+                    .height(px(40.0))
+                    .into_any(),
+                Kind::SensitiveArea => text_area(bound)
+                    .max_length(most)
+                    .sensitive(true)
+                    .height(px(40.0))
+                    .into_any(),
             };
             panel().column().child(field)
         });
@@ -547,6 +603,7 @@ impl Run {
             app,
             value,
             shown,
+            limit: most,
             field,
             seen,
             old: Vec::new(),
@@ -561,6 +618,7 @@ impl Run {
                 open: None,
                 batch: false,
                 masked: kind == Kind::Password,
+                limit,
             },
             base: String::new(),
         }
@@ -639,14 +697,14 @@ impl Run {
                 };
                 let last = steps.is_empty();
                 let before = (self.key(), self.view().span(), self.model.text.clone());
-                self.model.unwind(redo);
+                let done = self.model.unwind(redo);
                 self.undo(redo);
                 self.check(before, false);
-                if last {
+                if last || !done {
                     break;
                 }
             }
-            if !redo {
+            if !redo && self.model.undo.is_empty() {
                 assert_eq!(self.model.text, self.base);
             }
         }
@@ -765,7 +823,7 @@ impl Run {
                 self.model.type_text("k");
                 self.press(Key::Character("k".into()), Modifiers::default());
             }
-            _ => match bytes.number() % 3 {
+            _ => match bytes.number() % 4 {
                 0 => {
                     if self.model.kind == Kind::Password {
                         self.model.preedit = false;
@@ -774,6 +832,10 @@ impl Run {
                         self.model.settle();
                     }
                     self.shown.update(|shown| *shown = !*shown);
+                }
+                3 => {
+                    self.model.limit = bytes.number() % 16;
+                    self.limit.set(self.model.limit);
                 }
                 _ if self.model.preedit => {}
                 redo => {
@@ -798,6 +860,8 @@ impl Run {
         let view = self.view();
         assert_eq!(view.span(), expected);
         assert_eq!(view.is_sensitive(), model.sensitive());
+        let limit = Some(model.limit).filter(|limit| *limit < usize::MAX);
+        assert_eq!(view.max_length(), limit);
         let whole = view.text(0..model.text.len());
         assert_eq!(whole, (!model.sensitive()).then(|| model.text.clone()));
         assert_eq!(
@@ -889,19 +953,24 @@ fn check_geometry(view: &FocusedEditor<'_>, span: &EditorSpan) {
 /// Runs the steps `data` decodes to, on a thread that has its fonts.
 pub(crate) fn run(data: &[u8]) {
     let mut bytes = Bytes(data);
-    let kind = match bytes.number() % 4 {
+    let setup = bytes.number();
+    let limit = [usize::MAX, 0, 4, 9][setup / 4 % 4];
+    let kind = match setup % 4 {
         0 => Kind::Input,
         1 => Kind::Password,
         2 => Kind::Area,
         _ => Kind::SensitiveArea,
     };
-    let mut run = Run::new(kind);
+    let mut run = Run::new(kind, limit);
     for _ in 0..64 {
         let Some(op) = bytes.next() else {
             break;
         };
         let before = (run.key(), run.view().span(), run.model.text.clone());
+        let most = run.model.limit.max(before.2.chars().count());
         run.step(op, &mut bytes);
+        let own = op % 16 == 10;
+        assert!(own || run.model.text.chars().count() <= most);
         let frame = bytes.flag();
         run.check(before, frame);
     }

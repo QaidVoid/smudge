@@ -16,7 +16,9 @@ use smudge_platform::backend::accesskit::{
     Action, ActionData, ActionRequest, ActivationHandler, Node, NodeId, Role, TextPosition,
     TextSelection as Selected, TreeId, TreeUpdate,
 };
-use smudge_text::{Span, SpanStyle, TextInputExt, TextSystem, label, rich_text, text_input};
+use smudge_text::{
+    Span, SpanStyle, TextInputExt, TextSystem, label, rich_text, text_area, text_input,
+};
 use smudge_widgets::{dropdown, modal};
 
 use super::details::{self, Details};
@@ -681,6 +683,31 @@ fn a_field_says_its_hint_and_why_its_value_is_refused() {
     let wrong = details(&mut host, Kind::TextInput).expect("the field has a node");
     assert_eq!(wrong.hint.as_deref(), Some("First and last"));
     assert_eq!(wrong.error.as_deref(), Some("Too short"));
+}
+
+#[test]
+fn the_field_with_the_focus_says_how_long_its_text_can_be() {
+    for most in [Some(12), None] {
+        let mut host = phone(move || {
+            let field = text_input(RwSignal::new(String::new()));
+            let field = match most {
+                Some(most) => field.max_length(most),
+                None => field,
+            };
+            let other = text_area(RwSignal::new(String::new()));
+            panel().child(field).child(other)
+        });
+        settle(&mut host);
+        let id = widget(&mut host, Kind::TextInput).expect("the field has a node");
+        let app = host.app.as_mut().expect("the app has started").app();
+        app.request_focus(id);
+        settle(&mut host);
+        let details = details(&mut host, Kind::TextInput).expect("the field has a node");
+        assert_eq!(details.longest, most.map(|most| most as i32));
+        let other =
+            self::details(&mut host, Kind::MultilineTextInput).expect("so has the other one");
+        assert_eq!(other.longest, None, "the other field has no such limit");
+    }
 }
 
 #[test]

@@ -679,6 +679,32 @@ pub trait TextAreaExt: Sized {
     /// ```
     fn highlights(self, spans: impl Fn(&str) -> Vec<(Range<usize>, ColorValue)> + 'static) -> Self;
 
+    /// Takes no more than `characters` characters from the person.
+    ///
+    /// A letter beyond that does nothing, and a paste, a word of an input
+    /// method or a screen reader's text brings as much as still fits, without
+    /// a part of an emoji or another visible character. It counts `char`s, so
+    /// an emoji of several parts counts more than once. Undo goes back to no
+    /// text that is too long.
+    ///
+    /// Text that the app writes stays whole. While it is too long, a person
+    /// can only make it shorter. The same goes for a limit that becomes
+    /// smaller than the text.
+    ///
+    /// A preedit is not part of the text yet, so on the desktop and the web
+    /// it can go beyond the limit until its word is finished. A phone's
+    /// keyboard composes in the text itself, which is cut at once, and that
+    /// finishes the word.
+    ///
+    /// ```
+    /// use smudge_core::reactive::RwSignal;
+    /// use smudge_text::TextAreaExt;
+    /// use smudge_text::text_area;
+    ///
+    /// let field = text_area(RwSignal::new(String::new())).max_length(1_000);
+    /// ```
+    fn max_length(self, characters: impl Into<Value<usize>>) -> Self;
+
     /// Sets the text shown while the area is empty.
     ///
     /// The `::placeholder` part sets its color, which defaults to the
@@ -753,6 +779,9 @@ struct HighlightsKey;
 /// The key of the area's binding that shows and hides its caret and selection.
 struct ActiveKey;
 
+/// The key of the area's binding for its longest text.
+struct MaxLengthKey;
+
 /// The key of the area's placeholder binding.
 struct PlaceholderKey;
 
@@ -792,6 +821,13 @@ impl TextAreaExt for Element<TextArea> {
     fn sensitive(self, sensitive: bool) -> Self {
         self.bind(SensitiveKey, Value::Static(sensitive), |area, sensitive| {
             area.chrome.editor.set_sensitive(sensitive);
+            Dirty::Clean
+        })
+    }
+
+    fn max_length(self, characters: impl Into<Value<usize>>) -> Self {
+        self.bind(MaxLengthKey, characters, |area, characters| {
+            area.chrome.editor.set_max_length(characters);
             Dirty::Clean
         })
     }

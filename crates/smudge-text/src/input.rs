@@ -203,6 +203,8 @@ pub struct Editor {
     secret: RefCell<Option<String>>,
     /// Whether the editor keeps its text from the input method.
     sensitive: Cell<bool>,
+    /// How many characters an edit of a person can make the text long.
+    max_length: Cell<usize>,
 }
 
 /// The character a masked editor shows in place of each grapheme.
@@ -224,6 +226,27 @@ fn grapheme_offset(text: &str, index: usize) -> usize {
         .segment_str(text)
         .nth(index)
         .unwrap_or(text.len())
+}
+
+/// Returns the longest start of `text` that has no more than `room`
+/// characters and cuts no grapheme.
+fn fitting(text: &str, room: usize) -> &str {
+    if text.len() <= room {
+        return text;
+    }
+    let Some((end, _)) = text.char_indices().nth(room) else {
+        return text;
+    };
+    let kept = GraphemeClusterSegmenter::new()
+        .segment_str(text)
+        .take_while(|&boundary| boundary <= end)
+        .last();
+    &text[..kept.unwrap_or(0)]
+}
+
+/// Returns how many characters `text` has.
+fn characters(text: RopeSlice<'_>) -> usize {
+    text.chunks().map(|chunk| chunk.chars().count()).sum()
 }
 
 /// Returns how many graphemes of `text` start before `byte`.
@@ -695,6 +718,7 @@ impl Editor {
             single_line,
             secret: RefCell::new(None),
             sensitive: Cell::new(false),
+            max_length: Cell::new(usize::MAX),
         }
     }
 
@@ -706,6 +730,13 @@ impl Editor {
     /// Whether the text is a secret, also while a password field shows it.
     pub(crate) fn is_sensitive(&self) -> bool {
         self.sensitive.get()
+    }
+
+    /// Keeps edits of a person from making the text longer than this many
+    /// characters. A text that is longer already stays, and then an edit can
+    /// only make it shorter.
+    pub(crate) fn set_max_length(&self, characters: usize) {
+        self.max_length.set(characters);
     }
 
     /// Masks the text, showing one bullet per grapheme in its place, or
@@ -1044,8 +1075,7 @@ impl Editor {
             if range.is_empty() && text.is_empty() {
                 return false;
             }
-            let (byte, upstream) = Session::caret_after_insert(range.start, text);
-            session.replace(range, text, byte, upstream)
+            session.put_in(range, text)
         });
         true
     }
@@ -1239,9 +1269,7 @@ impl Editor {
         let mut chars = text.chars();
         let grouping = Grouping::of_insert(chars.next(), chars.next());
         self.edit(EditKind::Insert, grouping, |session| {
-            let range = session.selection_range();
-            let (byte, upstream) = Session::caret_after_insert(range.start, text);
-            session.replace(range, text, byte, upstream)
+            session.put_in(session.selection_range(), text)
         });
     }
 
@@ -1261,9 +1289,7 @@ impl Editor {
         let text = self.incoming(text);
         let text = text.as_ref();
         self.edit(EditKind::Insert, Grouping::Alone, |session| {
-            let range = session.selection_range();
-            let (byte, upstream) = Session::caret_after_insert(range.start, text);
-            session.replace(range, text, byte, upstream)
+            session.put_in(session.selection_range(), text)
         });
     }
 
@@ -1440,16 +1466,25 @@ impl Editor {
             let previous_len = self.committed_len();
             let marked = self.mark.take();
 
+            let mut cut = false;
             let mut taken = Vec::with_capacity(edit.replace.len());
             let deltas = self.session(|session| {
                 let mut deltas = Vec::new();
+                let new = edit.replace.iter().map(|(_, new)| new.len()).sum();
+                let mut room =
+                    session.room(edit.replace.iter().map(|(range, _)| range.clone()), new);
                 let (mut asked, mut landed, mut kept) = (0, 0, 0);
                 for (range, new) in &edit.replace {
                     asked += range.start - kept;
                     landed += range.start - kept;
                     kept = range.end;
-                    let text = self.incoming(new);
-                    deltas.extend(session.replace_text(landed..landed + range.len(), &text));
+                    let incoming = self.incoming(new);
+                    let text = fitting(&incoming, room);
+                    cut |= text.len() < incoming.len();
+                    if room < usize::MAX {
+                        room -= text.chars().count();
+                    }
+                    deltas.extend(session.replace_text(landed..landed + range.len(), text));
                     taken.push((asked, new.as_str(), text.len()));
                     asked += new.len();
                     landed += text.len();
@@ -1462,7 +1497,7 @@ impl Editor {
                     let kept = if inside == new.len() {
                         len
                     } else {
-                        self.incoming(&new[..inside]).len()
+                        self.incoming(&new[..inside]).len().min(len)
                     };
                     placed - inside + kept
                 })
@@ -1470,7 +1505,8 @@ impl Editor {
             let mark = edit
                 .composing
                 .as_ref()
-                .map(|mark| place(mark.start)..place(mark.end));
+                .map(|mark| place(mark.start)..place(mark.end))
+                .filter(|_| !cut);
             let selection = (place(edit.selection.0), place(edit.selection.1));
             let moved = selection != selected || !edit.replace.is_empty();
             if moved {
@@ -1668,12 +1704,13 @@ impl Editor {
     /// before it, or does nothing when there is none.
     ///
     /// Nothing is undone while an input method is composing, because the
-    /// composition owns the text around the caret until it commits.
+    /// composition owns the text around the caret until it commits, and also
+    /// not where it would make the text longer than the field takes.
     pub fn undo(&self) {
         if self.is_composing() {
             return;
         }
-        if self.history.borrow().undo.is_empty() {
+        if !self.leads_within(self.history.borrow().undo.back(), false) {
             return;
         }
         self.change(EditorChangeKind::Text, || {
@@ -1700,7 +1737,7 @@ impl Editor {
         if self.is_composing() {
             return;
         }
-        if self.history.borrow().redo.is_empty() {
+        if !self.leads_within(self.history.borrow().redo.last(), true) {
             return;
         }
         self.change(EditorChangeKind::Text, || {
@@ -1719,6 +1756,24 @@ impl Editor {
             drop(history);
             self.sync_text();
         });
+    }
+
+    /// Returns whether there is a `step` whose text the field still takes.
+    fn leads_within(&self, step: Option<&Step>, forward: bool) -> bool {
+        let Some(step) = step else { return false };
+        let most = self.max_length.get();
+        if most == usize::MAX {
+            return true;
+        }
+        let characters = |text: &String| text.chars().count();
+        let removed: usize = step.deltas.iter().map(|it| characters(&it.removed)).sum();
+        let inserted: usize = step.deltas.iter().map(|it| characters(&it.inserted)).sum();
+        let (goes, comes) = if forward {
+            (removed, inserted)
+        } else {
+            (inserted, removed)
+        };
+        comes <= goes || self.session(|session| session.characters()) + comes - goes <= most
     }
 
     /// Moves the caret one grapheme to the left, in visual order.
@@ -2557,6 +2612,7 @@ impl Editor {
             direction: self.direction.get(),
             alignment_width: self.alignment_width.get(),
             builds: &self.builds,
+            max_length: self.max_length.get(),
             selection: *self.selection.borrow(),
             delta: None,
         };
@@ -2659,6 +2715,11 @@ impl EditorState for Editor {
 
     fn editor_sensitive(&self) -> bool {
         self.sensitive.get()
+    }
+
+    fn editor_max_length(&self) -> Option<usize> {
+        let most = self.max_length.get();
+        (most < usize::MAX).then_some(most)
     }
 
     fn caret_affinity(&self) -> TextAffinity {
@@ -2863,6 +2924,8 @@ struct Session<'a> {
     selection: Selection,
     /// The replacement recorded by this session, if it edited committed text.
     delta: Option<Delta>,
+    /// How many characters an edit can make the text long.
+    max_length: usize,
 }
 
 impl Session<'_> {
@@ -3218,6 +3281,55 @@ impl Session<'_> {
         self.selection.h_pos = None;
     }
 
+    /// Puts as much of `text` as the editor still takes in the place of
+    /// `range`, with the caret behind it. Returns whether the text changed.
+    fn put_in(&mut self, range: Range<usize>, text: &str) -> bool {
+        let room = self.room([self.real_range(range.clone())], text.len());
+        let fits = fitting(text, room);
+        if fits.is_empty() && !text.is_empty() && range.is_empty() {
+            return false;
+        }
+        let (byte, upstream) = Session::caret_after_insert(range.start, fits);
+        self.replace(range, fits, byte, upstream)
+    }
+
+    /// Returns how many characters may take the place of these ranges of the
+    /// text itself. Nothing is counted when all of the `new` bytes fit.
+    fn room(&self, replaced: impl IntoIterator<Item = Range<usize>>, new: usize) -> usize {
+        let len = match self.secret.as_deref() {
+            Some(secret) => secret.len(),
+            None => self.buffer.byte_len(),
+        };
+        if len.saturating_add(new) <= self.max_length {
+            return usize::MAX;
+        }
+        let goes: usize = replaced
+            .into_iter()
+            .map(|range| match self.secret.as_deref() {
+                Some(secret) => secret[range].chars().count(),
+                None => characters(self.buffer.byte_slice(range)),
+            })
+            .sum();
+        self.max_length.saturating_sub(self.characters() - goes)
+    }
+
+    /// Returns how many characters the text itself has.
+    fn characters(&self) -> usize {
+        match self.secret.as_deref() {
+            Some(secret) => secret.chars().count(),
+            None => characters(self.buffer.byte_slice(..)),
+        }
+    }
+
+    /// Returns where a range of the buffer stands in the text itself.
+    fn real_range(&self, range: Range<usize>) -> Range<usize> {
+        let Some(secret) = self.secret.as_deref() else {
+            return range;
+        };
+        let bullet = MASK.len_utf8();
+        grapheme_offset(secret, range.start / bullet)..grapheme_offset(secret, range.end / bullet)
+    }
+
     /// Replaces `range` with `text` and leaves the selection collapsed at
     /// `caret_byte`, on the side `upstream` names.
     ///
@@ -3232,20 +3344,15 @@ impl Session<'_> {
         caret_byte: usize,
         upstream: bool,
     ) -> bool {
-        let (real, real_caret) = if let Some(secret) = self.secret.as_deref() {
-            let bullet = MASK.len_utf8();
-            let real = grapheme_offset(secret, range.start / bullet)
-                ..grapheme_offset(secret, range.end / bullet);
-            let real_caret = real.start
+        let real = self.real_range(range.clone());
+        let real_caret = self.secret.is_some().then(|| {
+            real.start
                 + if caret_byte > range.start {
                     text.len()
                 } else {
                     0
-                };
-            (real, Some(real_caret))
-        } else {
-            (range, None)
-        };
+                }
+        });
         let delta = self.replace_text(real, text);
         let changed = delta.is_some();
         if changed {

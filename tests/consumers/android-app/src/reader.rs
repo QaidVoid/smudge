@@ -57,7 +57,13 @@ fn controls(open: RwSignal<bool>) -> Element<Panel> {
         )
         .child(label(move || format!("Pressed {}", count.get())))
         .child(
-            field("Name", text_input(name).placeholder("First and last")).error(move || {
+            field(
+                "Name",
+                text_input(name)
+                    .placeholder("First and last")
+                    .max_length(30),
+            )
+            .error(move || {
                 if checked.with(|name| name.contains('4')) {
                     String::from("A name has no digits")
                 } else {

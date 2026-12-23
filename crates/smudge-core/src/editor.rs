@@ -74,6 +74,14 @@ pub trait EditorState {
         false
     }
 
+    /// Returns how many characters a person can make the text long, or `None`
+    /// for an editor that takes any length. The app can still give it more.
+    /// It is there for a screen reader, and the editor itself shortens what
+    /// an input method brings.
+    fn editor_max_length(&self) -> Option<usize> {
+        None
+    }
+
     /// Returns which of its two places the caret takes when its byte has two,
     /// as at a line wrap. [`EditorSpan::selection`] gives the byte.
     fn caret_affinity(&self) -> TextAffinity {
@@ -128,6 +136,10 @@ impl<T: EditorState + ?Sized> EditorState for &T {
 
     fn editor_sensitive(&self) -> bool {
         (**self).editor_sensitive()
+    }
+
+    fn editor_max_length(&self) -> Option<usize> {
+        (**self).editor_max_length()
     }
 
     fn caret_affinity(&self) -> TextAffinity {
@@ -654,6 +666,12 @@ impl<'a> FocusedEditor<'a> {
     /// field, whether or not it shows it on screen.
     pub fn is_sensitive(&self) -> bool {
         self.state.editor_sensitive()
+    }
+
+    /// Returns how many characters a person can make the text long, or `None`
+    /// when it can have any length.
+    pub fn max_length(&self) -> Option<usize> {
+        self.state.editor_max_length()
     }
 
     /// Returns whether the text can have several lines.

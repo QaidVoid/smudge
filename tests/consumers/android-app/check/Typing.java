@@ -12,6 +12,7 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.system.Os;
 import android.text.Editable;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.text.Selection;
 import android.text.TextUtils;
@@ -62,7 +63,8 @@ public final class Typing extends Instrumentation {
         EMAIL(240, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS),
         PASSWORD(290, InputType.TYPE_TEXT_VARIATION_PASSWORD),
         SHOWN_PASSWORD(340, 0),
-        REVEALED(390, 0);
+        REVEALED(390, 0),
+        LIMITED(440, InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
 
         final int top;
         final int type;
@@ -72,6 +74,11 @@ public final class Typing extends Instrumentation {
             this.type = InputType.TYPE_CLASS_TEXT | type;
         }
     }
+
+    /** The kinds of the random sequences, by their numbers. */
+    private static final Kind[] SEQUENCES = {
+        Kind.TEXT, Kind.TEXT, Kind.LINE, Kind.EMAIL, Kind.PASSWORD, Kind.LIMITED,
+    };
 
     private Bundle arguments;
     private Activity activity;
@@ -294,6 +301,10 @@ public final class Typing extends Instrumentation {
     /** Empties both fields and connects to them. */
     private void begin(Kind kind) {
         edit.setInputType(kind.type);
+        edit.setFilters(
+                kind == Kind.LIMITED
+                        ? new InputFilter[] {new InputFilter.LengthFilter(12)}
+                        : new InputFilter[0]);
         edit.setText("");
         reference.connect();
         tap(kind);
@@ -522,9 +533,11 @@ public final class Typing extends Instrumentation {
     }
 
     private void sequence(int seed) {
-        Kind kind = Kind.values()[seed % 5 < 2 ? 0 : seed % 5 - 1];
+        Kind kind = SEQUENCES[seed % SEQUENCES.length];
         begin(kind);
-        Script script = new Script(seed, kind == Kind.TEXT, kind != Kind.PASSWORD);
+        boolean lines = kind == Kind.TEXT || kind == Kind.LIMITED;
+        boolean pairs = kind != Kind.LIMITED;
+        Script script = new Script(seed, lines, pairs && kind != Kind.PASSWORD, pairs);
         ArrayDeque<String> last = new ArrayDeque<>();
         String difference = null;
         for (int step = 0; step < STEPS && difference == null; step++) {

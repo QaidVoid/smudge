@@ -3,6 +3,7 @@
 #[cfg(target_os = "android")]
 use accesskit_android::jni::{Env, errors::Result, objects::JObject, signature::MethodSignature};
 use smudge_core::app::App;
+use smudge_core::editor::FocusedEditor;
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::tree::WidgetId;
 
@@ -62,6 +63,8 @@ pub(super) struct Details {
     pub(super) selected: bool,
     /// Whether nothing of the node shows. It is there because it has the focus.
     pub(super) hidden: bool,
+    /// How long a person can make the text of the field with the focus.
+    pub(super) longest: Option<i32>,
     /// Android's numbers of what a reader can do besides what the adapter
     /// offers.
     pub(super) actions: Vec<i32>,
@@ -112,9 +115,16 @@ impl Details {
             names_column: node.role == Role::ColumnHeader,
             selected: node.selected == Some(true),
             hidden: app.visible_bounds(id).is_none(),
+            longest: focused(app, id).and_then(|view| view.max_length().map(number)),
             actions: actions(app, &node, pastes),
         })
     }
+}
+
+/// Returns the editor of the node `id` while it has the focus.
+fn focused(app: &App, id: WidgetId) -> Option<FocusedEditor<'_>> {
+    let key = app.editor_key(app.root_surface());
+    app.focused_editor(key.filter(|key| key.node == id)?)
 }
 
 fn number(count: usize) -> i32 {
@@ -135,9 +145,7 @@ fn actions(app: &App, node: &SemanticsNode, pastes: bool) -> Vec<i32> {
         return actions;
     }
     actions.push(SET_TEXT);
-    let key = app.editor_key(app.root_surface());
-    let key = key.filter(|key| key.node == node.id);
-    if let Some(view) = key.and_then(|key| app.focused_editor(key)) {
+    if let Some(view) = focused(app, node.id) {
         let (anchor, caret) = view.span().selection();
         if anchor != caret && !view.is_sensitive() {
             actions.extend([COPY, CUT]);
@@ -176,6 +184,10 @@ pub(super) fn add(env: &mut Env<'_>, info: &JObject<'_>, details: &Details) -> R
     }
     if details.hidden {
         env.call_method(info, name!("setVisibleToUser"), FLAG, &[false.into()])?;
+    }
+    if let Some(longest) = details.longest {
+        let method = name!("setMaxTextLength");
+        env.call_method(info, method, sig!("(I)V"), &[longest.into()])?;
     }
     for action in &details.actions {
         let method = name!("addAction");

@@ -313,6 +313,21 @@ fn invalid_field() {
 }
 
 #[test]
+fn longest_text() {
+    const LONGEST: usize = 1_000;
+
+    let note = RwSignal::new(String::new());
+    let current = note.clone();
+
+    let note_field = field("Note", text_area(note).max_length(LONGEST)).hint(move || {
+        match current.with(|text| text.chars().count()) {
+            count if count < LONGEST => format!("{count} of {LONGEST}"),
+            _ => format!("Full. Text beyond {LONGEST} characters is cut"),
+        }
+    });
+}
+
+#[test]
 fn area() {
     let draft = RwSignal::new(String::from("Dear reader,\n"));
     

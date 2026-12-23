@@ -474,6 +474,32 @@ let width_field = field(
 
 The control keeps its own accessible name, invalid binding or description if it sets one. For a different layout, such as [names beside their controls](./layout.md#grid-layout), use `invalid` and `accessible_description` on the control and show the same reason in a separate label. `invalid_style` customizes the invalid look without changing what a screen reader hears.
 
+### A longest text
+
+```rust
+const LONGEST: usize = 1_000;
+
+let note = RwSignal::new(String::new());
+let current = note.clone();
+
+let note_field = field("Note", text_area(note).max_length(LONGEST)).hint(move || {
+    match current.with(|text| text.chars().count()) {
+        count if count < LONGEST => format!("{count} of {LONGEST}"),
+        _ => format!("Full. Text beyond {LONGEST} characters is cut"),
+    }
+});
+```
+
+With `max_length`, a text input or a text area takes no more than that many characters from a person. A letter beyond it does nothing, and a paste brings as much as still fits. The number can be a callback that reads signals. The field counts `char`s, as `chars().count()` does, so an emoji can count more than once, and it never keeps only a part of one.
+
+- **Your own text stays whole.** What your code writes to the signal is not cut, also when it is too long. A person can then only make it shorter, and undo does not go back to a text that is too long.
+- **Input methods.** A composition can go beyond the limit, and is cut when it is committed. On Android, where the word being composed is part of the text, it is cut at once, and that ends the composition, as in Android's own fields.
+- **Screen readers.** Text that a screen reader sets is cut like a paste. Android also hears the limit of the focused field.
+
+The field shows no count and no message by itself. Work both out from the signal, as here. The callback runs only when the text changes, and `field` hands its hint to a screen reader as the description of the control.
+
+A paste that is cut fills the field, so the message for a full field appears with it. Let it say that text is cut, as here, and a person notices that the end is missing. Only when the next character counts more than once and no longer fits does the count stop just below the limit.
+
 ## Text area
 
 ```rust

@@ -4,11 +4,13 @@ use smudge::core::input::ImePurpose;
 use smudge::core::style::{Edges, Length};
 use smudge::prelude::*;
 
-/// Shows a field for each kind of text. The last two show the password, one as
-/// a plain text and one as a password that is not hidden.
+/// Shows a field for each kind of text. Two show the password, one as a plain
+/// text and one as a password that is not hidden. The last one takes no more than
+/// twelve characters.
 pub(crate) fn run_fields(options: WindowOptions) -> Result<(), PlatformError> {
     run(options, || {
-        let [text, line, email, password] = std::array::from_fn(|_| RwSignal::new(String::new()));
+        let [text, line, email, password, limited] =
+            std::array::from_fn(|_| RwSignal::new(String::new()));
         panel()
             .width(pct(100.0))
             .height(pct(100.0))
@@ -18,6 +20,7 @@ pub(crate) fn run_fields(options: WindowOptions) -> Result<(), PlatformError> {
             .child(at(280.0, text_input(password.clone()).password(true)))
             .child(at(330.0, text_input(password.clone())))
             .child(at(380.0, text_input(password).password(false)))
+            .child(at(430.0, text_area(limited).max_length(12)))
     })
 }
 

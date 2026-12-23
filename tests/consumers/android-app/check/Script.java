@@ -76,6 +76,9 @@ final class Script {
 
     private static final int JOINED = 19;
 
+    /** The piece that Android counts as two characters. */
+    private static final int PAIR = 12;
+
     private static final int[] KEYS = {
         KeyEvent.KEYCODE_7,
         KeyEvent.KEYCODE_B,
@@ -88,12 +91,17 @@ final class Script {
     private final Random random;
     private final boolean lines;
     private final boolean joins;
+    private final boolean pairs;
 
-    /** A script for a field that takes line breaks, and characters that join others. */
-    Script(long seed, boolean lines, boolean joins) {
+    /**
+     * A script for a field that takes line breaks, characters that join others, and characters that
+     * Android counts twice.
+     */
+    Script(long seed, boolean lines, boolean joins, boolean pairs) {
         random = new Random(seed);
         this.lines = lines;
         this.joins = joins;
+        this.pairs = pairs;
     }
 
     int number(int bound) {
@@ -104,7 +112,8 @@ final class Script {
         StringBuilder out = new StringBuilder();
         for (int i = number(10) < 7 ? 1 : 1 + number(4); i > 0; i--) {
             int piece = number(joins ? PIECES.length : JOINED);
-            out.append(PIECES[!lines && piece >= BREAKS && piece < JOINED ? 0 : piece]);
+            boolean fits = lines || piece < BREAKS || piece >= JOINED;
+            out.append(PIECES[fits && (pairs || piece != PAIR) ? piece : 0]);
         }
         return out.toString();
     }

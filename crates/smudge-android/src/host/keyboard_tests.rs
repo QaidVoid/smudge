@@ -12,7 +12,7 @@ use smudge_core::widget::panel;
 use smudge_platform::WindowOptions;
 use smudge_platform::backend::ExternalEvent;
 use smudge_test::TestEditor;
-use smudge_text::{TextInput, TextInputExt, TextSystem, text_area, text_input};
+use smudge_text::{TextAreaExt, TextInput, TextInputExt, TextSystem, text_area, text_input};
 
 use super::{Call, characters};
 use crate::host::{Host, services};
@@ -100,13 +100,21 @@ impl Phone {
 
     /// A phone with the caret at the end of `text` in one field.
     fn typing(text: &str, area: bool) -> (Phone, RwSignal<String>, i32) {
+        Phone::limited(text, area, None)
+    }
+
+    /// Like [`Phone::typing`], with a field that takes no more than `most`
+    /// characters.
+    fn limited(text: &str, area: bool, most: Option<usize>) -> (Phone, RwSignal<String>, i32) {
         let value = RwSignal::new(String::from(text));
         let bound = value.clone();
         let mut phone = Phone::new(move || {
             vec![if area {
-                text_area(bound.clone())
-                    .height(px(ROW * 4.0 / SCALE))
-                    .into_any()
+                let area = text_area(bound.clone()).height(px(ROW * 4.0 / SCALE));
+                match most {
+                    Some(most) => area.max_length(most).into_any(),
+                    None => area.into_any(),
+                }
             } else {
                 text_input(bound.clone()).height(px(ROW / SCALE)).into_any()
             }]
@@ -338,7 +346,8 @@ impl Dice {
         (self.0 % below as u64) as usize
     }
 
-    fn piece(&mut self) -> String {
+    /// Picks a text. A `plain` one holds no character of several parts.
+    fn piece(&mut self, plain: bool) -> String {
         const PIECES: [&str; 20] = [
             "a",
             "the",
@@ -347,6 +356,11 @@ impl Dice {
             ". ",
             "\n",
             "42",
+            "",
+            "かな",
+            "漢字",
+            "한",
+            "שלום",
             "😀",
             "👍🏽",
             "👨\u{200d}👩\u{200d}👧",
@@ -355,18 +369,14 @@ impl Dice {
             "e\u{301}",
             "\u{301}",
             "नि",
-            "かな",
-            "漢字",
-            "한",
-            "שלום",
-            "",
         ];
+        let kinds = if plain { 12 } else { PIECES.len() };
         let many = if self.roll(10) < 7 {
             1
         } else {
             1 + self.roll(3)
         };
-        (0..many).map(|_| PIECES[self.roll(PIECES.len())]).collect()
+        (0..many).map(|_| PIECES[self.roll(kinds)]).collect()
     }
 
     /// An offset that is sometimes outside the text and may cut a character.
@@ -390,9 +400,11 @@ impl Dice {
 
 #[test]
 fn random_calls_leave_what_androids_own_field_holds() {
-    for seed in 1..=150 {
-        let (mut phone, value, mut connection) = Phone::typing("", true);
+    for seed in 1..=250 {
+        let most = (seed % 5 > 2).then_some(seed as usize % 9);
+        let (mut phone, value, mut connection) = Phone::limited("", true, most);
         let mut field = Field::default();
+        field.most = most;
         let mut dice = Dice(seed * 0x9e37_79b9);
         let mut open = 0;
         let mut said = field.state();
@@ -400,7 +412,7 @@ fn random_calls_leave_what_androids_own_field_holds() {
             let len = field.units();
             let [a, b] = [dice.offset(len), dice.offset(len)];
             let [near, far] = [dice.roll(4) as i32, dice.roll(4) as i32];
-            let (piece, caret) = (dice.piece(), dice.caret());
+            let (piece, caret) = (dice.piece(most.is_some()), dice.caret());
             let what = dice.roll(100);
             let place = format!("seed {seed}, step {step}, call {what}");
             match what {
