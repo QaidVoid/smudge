@@ -24,6 +24,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewGroup.LayoutParams;
 import android.view.Window.OnFrameMetricsAvailableListener;
+import android.view.WindowManager;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -141,13 +142,18 @@ public final class Check extends Instrumentation {
         void run() throws Exception;
     }
 
-    /** Opens the app in the mode that follows this check, and leaves that mode at the end. */
+    /**
+     * Opens the app in the mode that follows this check, with the screen kept on, and leaves that
+     * mode at the end.
+     */
     private void inside(Work work) throws Exception {
         folder = new File(getTargetContext().getFilesDir(), "pixels");
         empty();
         Files.createDirectories(folder.toPath());
         try {
             activity = startActivitySync(launch());
+            int awake = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+            runOnMainSync(() -> activity.getWindow().addFlags(awake));
             Screen.await("the focus", () -> activity.hasWindowFocus());
             work.run();
         } finally {
