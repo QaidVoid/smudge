@@ -99,6 +99,11 @@ final class Handlers {
         }
     }
 
+    /** Returns whether {@code one} is the activity that shows the app. */
+    static boolean isWith(Activity one) {
+        return one == activity;
+    }
+
     /** Follows whether the activity has the person's attention. */
     static void resume(boolean isResumed) {
         resumed = isResumed;

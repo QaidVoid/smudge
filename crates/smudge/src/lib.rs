@@ -152,9 +152,23 @@ pub use smudge_platform::embed;
 /// Window creation, input and presentation, available with the `window` feature.
 #[cfg(all(feature = "window", target_os = "android"))]
 pub mod window {
+    pub use crate::permissions;
     pub use smudge_android::{run, run_view, run_view_with, run_with};
     pub use smudge_platform::*;
 }
+
+/// What the person has to allow before an app can use it, such as the camera.
+///
+/// Elsewhere there is nothing to ask for beforehand, so these functions answer
+/// that everything is granted, and shared code needs no `cfg`.
+#[cfg(all(feature = "window", target_os = "android"))]
+pub mod permissions {
+    pub use smudge_android::permissions::{open_settings, request, state};
+    pub use smudge_platform::permissions::{Permission, PermissionState};
+}
+
+#[cfg(all(feature = "window", not(target_os = "android")))]
+pub use smudge_platform::permissions;
 
 #[cfg(all(feature = "window", target_os = "android"))]
 pub use smudge_android::android_main;

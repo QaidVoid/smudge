@@ -196,6 +196,12 @@ An app that ends with its activity hears the answers that wait, ends its receive
 
 The handlers belong to the activity of the view that shows the app, and hear of a pause inside the activity's own callback.
 
+**Permissions** use that way too, with a handler that Smudge brings. Java only says what Android knows at the moment, and Rust decides what that means and which request comes next. A request looks first, because most need no dialog, and only the first one of the queue is with Android. Its number comes back with the answer, so an answer that comes twice or late reaches nobody.
+
+The first request of the queue always ends, because otherwise no other one could go on. It ends with Android's answer, with a call that fails, or with the activity that asked. Android gives the answer to the next activity when it makes that one anew. The old activity therefore leaves the code of the request in its saved state, and the new one takes the request over. An activity without that code ends it, and so does the old one when another window shows the app by then. `SmudgeActivity` tells all this itself, because its bridge may already belong to another window.
+
+Android answers a refusal without a dialog as it answers one that was dismissed, and the activity pauses and loses the focus in both cases. Its advice to explain the request tells most of the rest. It comes with a first no and goes with the last one. Where it stays away, only the time remains, and no person reads a dialog and leaves it in 0.4 seconds.
+
 **The last pixels.** The layout ends at a whole logical pixel, which can be up to half of one before the edge of the surface. At a density of 2.625 that leaves a strip of one physical pixel on many phones. The encoder moves every edge that lies at the end of the layout to the end of the surface, so a background covers the strip.
 
 **Memory.** When Android asks an app to free memory because it is hidden, which can come before the activity stops, both sides drop the picture, the memory of the streams, and every page, image and path, and the first frame back makes them anew.

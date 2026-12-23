@@ -22,25 +22,25 @@ const LONG: Duration = Duration::from_secs(5);
 
 /// What Java fetched.
 #[derive(Clone, Debug, PartialEq)]
-struct Wish {
-    kind: i32,
-    handler: i32,
-    call: i32,
-    text: String,
-    message: Vec<u8>,
+pub(crate) struct Wish {
+    pub(crate) kind: i32,
+    pub(crate) handler: i32,
+    pub(crate) call: i32,
+    pub(crate) text: String,
+    pub(crate) message: Vec<u8>,
 }
 
 /// The phone, whose Java side fetches what the app asks for and leaves the
 /// answers to the test.
-struct Phone {
-    host: Host,
+pub(crate) struct Phone {
+    pub(crate) host: Host,
     scope: Rc<RefCell<Option<Owner>>>,
 }
 
 type Heard = Rc<RefCell<Vec<Reply>>>;
 
 impl Phone {
-    fn new() -> Phone {
+    pub(crate) fn new() -> Phone {
         let scope = Rc::new(RefCell::new(None));
         let kept = Rc::clone(&scope);
         let main = move || {
@@ -59,14 +59,14 @@ impl Phone {
         phone
     }
 
-    fn show(&mut self, view: i32) {
+    pub(crate) fn show(&mut self, view: i32) {
         self.host.create(view, 200, 100, 2.0);
         self.host.started(view);
         self.host.frame(view, 0);
     }
 
     /// Runs code of the app, and answers the call from Java that it ran in.
-    fn app<R>(&mut self, run: impl FnOnce() -> R) -> R {
+    pub(crate) fn app<R>(&mut self, run: impl FnOnce() -> R) -> R {
         let scope = self.scope.borrow().clone();
         let result = scope.expect("the app runs").with(run);
         self.host.woke();
@@ -84,7 +84,7 @@ impl Phone {
     }
 
     /// Fetches everything that Java shall do.
-    fn wishes(&mut self) -> Vec<Wish> {
+    pub(crate) fn wishes(&mut self) -> Vec<Wish> {
         let mut wishes = Vec::new();
         let asked = self.host.requests() & wire::BRIDGE != 0;
         while self.host.bridge().1 > 0 {
@@ -443,16 +443,18 @@ fn an_app_without_a_handler_leaves_java_nothing_to_do() {
     assert_eq!(phone.wishes(), []);
 }
 
+/// Returns the numbers that `source` names on lines that start with `prefix`.
+pub(crate) fn numbers(source: &'static str, prefix: &str) -> BTreeMap<&'static str, i32> {
+    source
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(prefix))
+        .filter_map(|line| line.trim_end_matches(';').split_once(" = "))
+        .filter_map(|(name, value)| Some((name.split(':').next()?, value.parse().ok()?)))
+        .collect()
+}
+
 #[test]
 fn java_and_rust_agree_on_every_kind_and_the_longest_message() {
-    let numbers = |source: &'static str, prefix: &str| -> BTreeMap<&str, i32> {
-        source
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix(prefix))
-            .filter_map(|line| line.trim_end_matches(';').split_once(" = "))
-            .filter_map(|(name, value)| Some((name.split(':').next()?, value.parse().ok()?)))
-            .collect()
-    };
     let rust = numbers(RUST, "const ");
     assert_eq!(rust.len(), 5, "a constant was added, or one is not read");
     assert_eq!(numbers(HANDLERS, "static final int "), rust);

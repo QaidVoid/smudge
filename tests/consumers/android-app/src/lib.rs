@@ -9,10 +9,10 @@
 //! opens a dialog over a form. With `bands` a list of colored bands scrolls
 //! under a finger, and `chart` draws samples that another thread sends sixty
 //! times a second. The scenes `services` and `bridge` show nothing and answer
-//! `check/Services.java` and `check/Bridge.java`. With `form` the form is there
-//! for typing, and with `typing` it has a field for each kind of text. The
-//! variable names the scene for a person too, who opens the app from the
-//! launcher, when it is set while the app is built.
+//! `check/Services.java`, and `check/Bridge.java` with `check/Permissions.java`.
+//! With `form` the form is there for typing, and with `typing` it has a field
+//! for each kind of text. The variable names the scene for a person too, who
+//! opens the app from the launcher, when it is set while the app is built.
 #![forbid(unsafe_code)]
 
 use std::time::Duration;

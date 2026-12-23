@@ -18,6 +18,12 @@ pixels = ["dep:smudge-cpu"]
 [package.metadata.smudge.android]
 id = "dev.smudge.consumer"
 label = "Smudge shapes"
+permissions = [
+    "android.permission.CAMERA",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.POST_NOTIFICATIONS",
+]
 
 # Standalone, so this build's feature unification is the one an ordinary
 # consumer sees.

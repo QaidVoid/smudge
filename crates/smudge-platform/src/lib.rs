@@ -137,6 +137,7 @@ mod wayland_data_device;
 #[cfg(all(feature = "hot-reload", target_os = "linux"))]
 #[allow(unsafe_code)]
 mod hot;
+pub mod permissions;
 #[cfg_attr(
     not(all(feature = "window", not(target_os = "android"))),
     expect(

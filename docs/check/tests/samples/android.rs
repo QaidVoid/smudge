@@ -47,6 +47,28 @@ mod typing {
     }
 }
 
+mod asking {
+    use smudge::permissions::{self, Permission, PermissionState};
+    use smudge::prelude::*;
+
+    fn camera_page(start: impl Fn() + Clone + 'static) -> impl IntoElement {
+        let camera = permissions::state(Permission::Camera);
+        let settled = PermissionState::Denied { can_ask_again: false };
+        let text = move || {
+            let settled = camera.get() == settled;
+            String::from(if settled { "Allow the camera" } else { "Take a picture" })
+        };
+        button(text).on_press(move || {
+            let start = start.clone();
+            permissions::request(Permission::Camera, move |answer| match answer {
+                PermissionState::Granted => start(),
+                PermissionState::Denied { can_ask_again: false } => permissions::open_settings(),
+                _ => {}
+            });
+        })
+    }
+}
+
 mod insets {
     use smudge::prelude::*;
 

@@ -46,4 +46,7 @@
     <instrumentation
         android:name="dev.smudge.consumer.check.Bridge"
         android:targetPackage="dev.smudge.consumer" />
+    <instrumentation
+        android:name="dev.smudge.consumer.check.Permissions"
+        android:targetPackage="dev.smudge.consumer" />
 </manifest>

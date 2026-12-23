@@ -12,6 +12,7 @@ use smudge::android::bridge::{Bridge, Reply, bridge};
 use smudge::core::channel::channel;
 use smudge::core::reactive::{Owner, RenderEffect};
 use smudge::core::window;
+use smudge::permissions::{self, Permission};
 use smudge::prelude::*;
 
 /// Shows nothing until the class asks for a field, and does what its events say.
@@ -69,6 +70,9 @@ fn obey(echo: &Bridge, cancelled: &Rc<Cell<u32>>, command: &str) {
         "watch" => watch(echo, rest),
         "close" => window::close(),
         "cancelled" => say(echo, &cancelled.get().to_string()),
+        "ask" => ask(echo, rest),
+        "follow" => follow(echo, rest),
+        "settings" => permissions::open_settings(),
         _ => echo.call(name, &vec![7; count], report),
     }
 }
@@ -84,6 +88,33 @@ fn report(echo: &Bridge, reply: &Reply) {
 
 fn say(echo: &Bridge, text: &str) {
     echo.call("report", text.as_bytes(), |_| {});
+}
+
+fn permission(name: &str) -> Permission {
+    match name {
+        "camera" => Permission::Camera,
+        "microphone" => Permission::Microphone,
+        "location" => Permission::Location,
+        "notifications" => Permission::Notifications,
+        "blank" => Permission::other(" "),
+        _ => Permission::other("android.permission.READ_CONTACTS"),
+    }
+}
+
+/// Asks for all the permissions that `names` holds in one go.
+fn ask(echo: &Bridge, names: &str) {
+    for name in names.split(' ') {
+        let (told, asked) = (echo.clone(), String::from(name));
+        permissions::request(permission(name), move |answer| {
+            say(&told, &format!("{asked} got {answer:?}"));
+        });
+    }
+}
+
+fn follow(echo: &Bridge, name: &str) {
+    let (told, followed) = (echo.clone(), String::from(name));
+    let state = permissions::state(permission(name));
+    RenderEffect::new(move || say(&told, &format!("{followed} is {:?}", state.get())));
 }
 
 /// Makes calls, each in the reply to the one before it.

@@ -6,7 +6,6 @@ Android support is not finished. An app opens, draws, and keeps its state while 
 
 - The wheel of a mouse does not reach the app.
 - The system's dark mode, its reduced motion setting and screen readers have no effect.
-- An app can list a permission, but Smudge has no call yet that asks the person for it. [Java code of your own](#calling-android-code) can ask for it, and see the answer when `onResume` comes.
 - There are no app bundles for Google Play.
 
 Drawing looks as it does on the desktop, apart from a few edges. [Known limits](/reference/limits#drawing) lists them.
@@ -288,6 +287,70 @@ Calls run after the event that the app handles, in the order the app made them. 
 **When something is wrong,** the call is `Reply::Failed` with a text that names the class and the method, and Android's log has the same text once, under the tag `smudge`. That covers a class that is missing or no handler, an exception, and a handler that lets go of its `SmudgeReply` without an answer. Java finds the last one only when it cleans up its memory. No message goes to the log, and neither does the text of an exception.
 
 **Shrinking.** Every build drops the Java classes that nothing names, and a release build renames the others. Smudge brings the rule that keeps each class that implements `SmudgeHandler`, with its name. Other classes that you look up by their name need a rule of your own.
+
+## Permissions
+
+The camera, the microphone, the place and notifications need a yes from the person. List each one in `Cargo.toml`, which is the only place for Android's own name:
+
+```toml
+[package.metadata.smudge.android]
+permissions = ["android.permission.CAMERA"]
+```
+
+A crate that needs a permission lists it in its own `Cargo.toml`, and then the app has nothing to add. In the app, `smudge::permissions` asks for it:
+
+```rust
+use smudge::permissions::{self, Permission, PermissionState};
+use smudge::prelude::*;
+
+fn camera_page(start: impl Fn() + Clone + 'static) -> impl IntoElement {
+    let camera = permissions::state(Permission::Camera);
+    let settled = PermissionState::Denied { can_ask_again: false };
+    let text = move || {
+        let settled = camera.get() == settled;
+        String::from(if settled { "Allow the camera" } else { "Take a picture" })
+    };
+    button(text).on_press(move || {
+        let start = start.clone();
+        permissions::request(Permission::Camera, move |answer| match answer {
+            PermissionState::Granted => start(),
+            PermissionState::Denied { can_ask_again: false } => permissions::open_settings(),
+            _ => {}
+        });
+    })
+}
+```
+
+Ask when the person does something that needs the permission, and not when the app starts. `request` calls the closure once with one of these answers:
+
+| Answer | When |
+|---|---|
+| `Granted` | The app may use it. When it had the permission already, no dialog came. |
+| `Denied { can_ask_again: true }` | The person said no. The next request shows the dialog again. |
+| `Denied { can_ask_again: false }` | The person said no for good. No dialog comes anymore, and only the settings change it. |
+| `Restricted` | Whoever manages the device forbids it. |
+| `Cancelled` | The person dismissed the dialog without a choice, which Android 10 does not allow, or the window went away. Ask again when the person tries again. |
+
+`state` returns a signal with the same values, except `Cancelled`. It is read again each time the app comes to the front, so it follows a change in the settings. Before the first answer of Android it is `Denied { can_ask_again: true }`.
+
+- **Only this time.** Such a permission ends when the app was away for a while. Android then also ends the app, and the next start reads `Denied { can_ask_again: true }`. Look at `state` when you need the permission, and do not store that you once had it.
+- **`can_ask_again` is known after a request.** Android does not say beforehand whether a dialog would come. So the state says `true` until a request was refused for good, and again when the app returns from the background, because the person may have changed it in the settings. At worst one request finds out without a dialog. Always call `request` when the person wants to use the feature, and offer the settings when its answer is a no for good, as the sample does.
+- **A dismissed dialog and a refusal without one** look the same to Smudge, except that the refusal comes at once. An answer within 0.4 seconds counts as a refusal. The first one can take longer, because Android starts a process for the dialog, and is `Cancelled` then. When the person tries again, the next request finds that process running and gets the no.
+- **Several requests** show their dialogs one after the other. Requests for the same permission share one dialog.
+- **The scope that asked** hears the answer. When it is gone, the closure is dropped, and `state` still follows the answer. When Android ends the process while the dialog is open, the closure is gone too.
+- **A line that is missing** in `Cargo.toml` is a mistake in the app, and the settings cannot help the person there. The answer is `Denied { can_ask_again: false }`, and Android's log names the line under the tag `smudge`, in a debug build at each request. Add the line and build the app again.
+- **Java code of your own** that asks for permissions at the same moment gets in the way, because Android refuses the second request. Ask through Smudge there too.
+- **Chosen photos.** With `android.permission.READ_MEDIA_IMAGES`, the person can allow only some photos since Android 14, and Smudge cannot tell you that. The answer is `Granted` until the app was away for a while, or a no when the app also lists `android.permission.READ_MEDIA_VISUAL_USER_SELECTED`. An app that only wants some pictures needs no permission with the system's picker.
+
+| `Permission` | Name for `Cargo.toml` |
+|---|---|
+| `Camera` | `android.permission.CAMERA` |
+| `Microphone` | `android.permission.RECORD_AUDIO` |
+| `Location` | `android.permission.ACCESS_COARSE_LOCATION`. Add `android.permission.ACCESS_FINE_LOCATION` to let the person choose the exact place. |
+| `Notifications` | `android.permission.POST_NOTIFICATIONS`. Before Android 13 there is no dialog, and the answer is whether the person has blocked them. |
+| `Permission::other(name)` | The name you give it. |
+
+On the desktop and in the web everything is `Granted` and no dialog comes, so shared code needs no `cfg`. A browser asks the person itself when the app opens the device, so handle a device that does not open.
 
 ## Build an app
 

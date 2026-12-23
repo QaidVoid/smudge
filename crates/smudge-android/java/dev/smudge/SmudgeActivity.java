@@ -39,6 +39,7 @@ public final class SmudgeActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        Permissions.created(this, state);
         load();
         coverScreen();
         view = new SmudgeView(this);
@@ -82,7 +83,14 @@ public final class SmudgeActivity extends Activity {
     }
 
     @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        Permissions.save(this, state);
+    }
+
+    @Override
     protected void onDestroy() {
+        Permissions.destroyed(this);
         view.end(isFinishing());
         super.onDestroy();
     }
@@ -93,6 +101,12 @@ public final class SmudgeActivity extends Activity {
         if (level >= TRIM_MEMORY_UI_HIDDEN) {
             view.trim();
         }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int number, String[] permissions, int[] answers) {
+        super.onRequestPermissionsResult(number, permissions, answers);
+        Permissions.answered(this, number, permissions, answers);
     }
 
     /**

@@ -3,8 +3,8 @@
 # they found.
 # Usage: run.sh SERIAL [--pixels | --scroll SECONDS | --cards SECONDS |
 # --idle SECONDS | --motion SECONDS | --chart SECONDS | --around | --hands |
-# --services | --menu | --typing COUNT | --edits | --quiet | --bridge]
-# [--release].
+# --services | --menu | --typing COUNT | --edits | --quiet | --bridge |
+# --permissions] [--release].
 # The tools come from ANDROID_HOME and JAVA_HOME, as for `cargo smudge android
 # build`. With --pixels it compares pages of cells with the CPU renderer. An
 # emulator has to keep its own density for that, because the one of Android 10
@@ -32,8 +32,10 @@
 # times. With --quiet a keyboard of its own types words, which the log must not
 # hold, and that keyboard takes the place of the system's meanwhile. With
 # --bridge the app calls Java code of its own while the activity comes and goes,
-# on an emulator too. Otherwise it checks the life of the app and turns the
-# screen, which suits an emulator.
+# on an emulator too. With --permissions it presses the buttons of Android's
+# dialogs and takes a permission from the app, which runs only on an emulator
+# and clears the app's data. Otherwise it checks the life of the app and turns
+# the screen, which suits an emulator.
 set -eu
 serial="$1"
 shift
@@ -92,6 +94,11 @@ case "${1:-}" in
         check=.Bridge
         shift
         ;;
+    --permissions)
+        check=.Permissions
+        extras='-e part asks'
+        shift
+        ;;
 esac
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../../.." && pwd)"
@@ -102,6 +109,11 @@ adb="$ANDROID_HOME/platform-tools/adb"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 profile=debug
 [ "${1:-}" = --release ] && profile=release
+qemu="$("$adb" -s "$serial" shell 'getprop ro.boot.qemu; getprop ro.kernel.qemu' | tr -d '\r\n')"
+if [ "$check" = .Permissions ] && [ -z "$qemu" ]; then
+    echo 'the check of permissions runs only on an emulator' >&2
+    exit 1
+fi
 case "$("$adb" -s "$serial" shell getprop ro.product.cpu.abi | tr -d '\r')" in
     x86_64) abi=x86_64 ;;
     *) abi=arm64-v8a ;;
@@ -131,9 +143,31 @@ if [ "$extras" = '-e quiet 1' ]; then
     "$adb" -s "$serial" shell ime set "$keys"
 fi
 since="$("$adb" -s "$serial" shell "date +'%m-%d %H:%M:%S.000'" | tr -d '\r')"
-"$adb" -s "$serial" shell am instrument -w $extras "dev.smudge.consumer.check/$check" | tee "$work/result"
+run() {
+    "$adb" -s "$serial" shell am instrument -w "$@" "dev.smudge.consumer.check/$check" | tee "$work/result"
+    grep -q 'result=PASSED' "$work/result"
+}
+passed=yes
+[ "$check" = .Permissions ] && "$adb" -s "$serial" shell pm clear dev.smudge.consumer >/dev/null
+run $extras || passed=no
+if [ "$check" = .Permissions ]; then
+    app=dev.smudge.consumer
+    "$adb" -s "$serial" shell pm clear "$app" >/dev/null
+    run -e part once || passed=no
+    sleep 20
+    "$adb" -s "$serial" shell pm grant "$app" android.permission.CAMERA
+    "$adb" -s "$serial" shell am start -W -n "$app/dev.smudge.SmudgeActivity" >/dev/null
+    "$adb" -s "$serial" shell pidof "$app" >/dev/null || passed=no
+    "$adb" -s "$serial" shell pm revoke "$app" android.permission.CAMERA
+    sleep 2
+    if "$adb" -s "$serial" shell pidof "$app"; then
+        echo 'the app outlived a permission that it lost'
+        passed=no
+    fi
+    run -e part after || passed=no
+fi
 "$adb" -s "$serial" logcat -d -T "$since" -s smudge-check:V smudge:V
-grep -q 'result=PASSED' "$work/result"
+[ "$passed" = yes ]
 if [ "$extras" = '-e quiet 1' ]; then
     "$adb" -s "$serial" logcat -d -T "$since" -b all >"$work/log"
     if grep -i -E 'quixotry|zyzzyva' "$work/log"; then

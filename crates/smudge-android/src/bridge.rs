@@ -421,4 +421,4 @@ impl Bridges {
 
 #[cfg(test)]
 #[path = "bridge_tests.rs"]
-mod tests;
+pub(crate) mod tests;
