@@ -3978,7 +3978,14 @@ impl WidgetTree {
         // The widget builds its description, value included, once per
         // projection, since a text widget copies its whole text into it.
         let semantics = node.with_widget(Widget::semantics);
-        let semantics = semantics.unwrap_or_else(|| Semantics::new(role));
+        let mut semantics = semantics.unwrap_or_else(|| Semantics::new(role));
+        let masked = [semantics.role, role].contains(&Role::PasswordInput);
+        if masked && semantics.role != Role::PasswordInput {
+            semantics.value = None;
+            semantics.text_runs.clear();
+            semantics.text_selection = None;
+            semantics.links.clear();
+        }
         let Semantics {
             label,
             value,
@@ -4015,7 +4022,7 @@ impl WidgetTree {
         // with no name of its own takes its text, and the text is no value
         // of it, which some readers would announce again or take for a
         // link's address.
-        if matches!(role, Role::Heading | Role::Link) {
+        if matches!(role, Role::Heading | Role::Link) && !masked {
             let text = value.take();
             label = label.or(text);
         }
@@ -4061,6 +4068,7 @@ impl WidgetTree {
             pressable: node.handlers.on_press.is_some(),
             placeholder,
             scroll,
+            masked,
         }
     }
 

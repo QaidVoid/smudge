@@ -476,6 +476,12 @@ pub struct SemanticsNode {
     /// How much further the node scrolls each way, or `None` for a node that
     /// scrolls nothing.
     pub scroll: Option<ScrollRoom>,
+    /// Whether the widget hides its text, so that the value and the text runs
+    /// hold a stand-in for each character. It is so for a widget that reports
+    /// [`Role::PasswordInput`], whatever [`role`](Self::role) an element gives
+    /// the node instead. A widget that shows its text, and that an element
+    /// gives this role, is masked too and reports neither.
+    pub masked: bool,
 }
 
 /// The projected nodes that changed since the last frame, and the messages

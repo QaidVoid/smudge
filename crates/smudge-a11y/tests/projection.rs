@@ -202,6 +202,19 @@ fn a_password_field_projects_as_a_password_input_a_reader_keeps_quiet_about() {
 }
 
 #[test]
+fn a_field_that_hides_its_text_is_a_password_whatever_role_the_app_gives_it() {
+    for role in [Role::TextInput, Role::Group, Role::Heading, Role::Link] {
+        let mut app =
+            app_with(move || Element::new(Field(Role::PasswordInput, "\u{2022}")).role(role));
+        let mut projection = Projection::new("Smudge");
+        let update = update_after_frame(&mut app, &mut projection, true);
+        let field = node_with_role(&update, AccessKitRole::PasswordInput);
+        assert_eq!(field.value(), Some("\u{2022}"));
+        assert_eq!(field.label(), None, "the text names nothing");
+    }
+}
+
+#[test]
 fn a_multi_line_text_field_projects_as_a_multi_line_input() {
     let mut app = app_with(|| {
         Element::new(Panel)

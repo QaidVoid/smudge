@@ -707,7 +707,7 @@ fn digest(
     for child in &node.children {
         child.as_u64().hash(&mut hasher);
     }
-    map_role(node.role).hash(&mut hasher);
+    role_of(node).hash(&mut hasher);
     node.label.hash(&mut hasher);
     node.value.hash(&mut hasher);
     node.checked.hash(&mut hasher);
@@ -776,7 +776,7 @@ fn runs_digest(node: &SemanticsNode, scale: f32) -> u64 {
 /// its children, because AccessKit replaces a node it already knows with the
 /// one an update carries.
 fn build_node(node: &SemanticsNode, scale: f32, editable: bool) -> Node {
-    let mut out = Node::new(map_role(node.role));
+    let mut out = Node::new(role_of(node));
     if let Some(label) = &node.label {
         out.set_label(label.clone());
     }
@@ -1032,6 +1032,16 @@ fn build_run(run: &TextRun, scale: f32) -> Node {
 /// Maps widget ids onto the node ids the projection gives them.
 fn node_ids(ids: &[WidgetId]) -> Vec<NodeId> {
     ids.iter().map(|id| NodeId(id.as_u64())).collect()
+}
+
+/// Returns the role of `node`. One that hides its text is a password to every
+/// reader, whatever the app calls it.
+fn role_of(node: &SemanticsNode) -> AccessKitRole {
+    if node.masked {
+        AccessKitRole::PasswordInput
+    } else {
+        map_role(node.role)
+    }
 }
 
 /// Maps a projection role onto the AccessKit role with the same meaning.

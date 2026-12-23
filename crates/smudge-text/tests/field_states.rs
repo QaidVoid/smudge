@@ -455,3 +455,20 @@ fn a_field_for_a_password_holds_a_secret_until_the_app_says_otherwise() {
         assert_eq!(copied_and_cut(&mut harness), all(how), "{at}");
     }
 }
+
+#[test]
+fn a_plain_field_that_the_app_calls_a_password_reports_no_text() {
+    use smudge_core::semantics::Role;
+
+    TextSystem::bundled_only().install();
+    let mut harness = Harness::new(200.0, 60.0, 1.0, || {
+        text_input(RwSignal::new(String::from("hunter2"))).role(Role::PasswordInput)
+    });
+    harness.settle();
+    let nodes = harness.app().semantics_nodes();
+    let field = nodes.iter().find(|node| node.role == Role::PasswordInput);
+    let field = field.expect("the field is there");
+    assert!(field.masked);
+    assert_eq!((&field.value, &field.text_selection), (&None, &None));
+    assert!(field.text_runs.is_empty());
+}
