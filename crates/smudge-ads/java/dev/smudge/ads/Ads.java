@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import com.google.android.libraries.ads.mobile.sdk.MobileAds;
 import com.google.android.libraries.ads.mobile.sdk.common.AgeRestrictedTreatment;
@@ -19,6 +21,7 @@ import com.google.android.ump.FormError;
 import com.google.android.ump.UserMessagingPlatform;
 import dev.smudge.SmudgeHandler;
 import dev.smudge.SmudgeReply;
+import dev.smudge.SmudgeSender;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -42,27 +45,45 @@ public final class Ads implements SmudgeHandler {
         MaxAdContentRating.MAX_AD_CONTENT_RATING_MA,
     };
 
+    private static final Handler THREAD = new Handler(Looper.getMainLooper());
+
     /** The activity that the person can use now, or null. */
     private Activity front;
 
     /** Opens the form that waits for its activity to be in front, or null. */
     private Runnable waiting;
 
-    /** Grows when the forms that were asked for before may not open anymore. */
+    /** Grows when nothing that was asked for before may open or load anymore. */
     private int round;
+
+    /** The ads that load, wait or cover the app. */
+    private FullScreen ads;
+
+    private Rewards rewards;
 
     /** The bridge creates the one object of an app. */
     public Ads() {}
 
     @Override
+    public void onCreate(Activity activity, SmudgeSender sender) {
+        if (ads == null) {
+            rewards = new Rewards(activity.getNoBackupFilesDir(), sender);
+            ads = new FullScreen(sender, rewards);
+            activity.getApplication().registerActivityLifecycleCallbacks(ads);
+        }
+    }
+
+    @Override
     public void onResume(Activity activity) {
         front = activity;
         goOn();
+        ads.resume(activity);
     }
 
     @Override
     public void onPause(Activity activity) {
         front = null;
+        ads.pause();
     }
 
     @Override
@@ -96,14 +117,38 @@ public final class Ads implements SmudgeHandler {
                     consent,
                     reply,
                     () -> showOptions(activity, message, consent, reply));
+        } else if (method.equals("drop")) {
+            ads.drop(message);
+            reply.ok(new byte[0]);
+        } else if (method.equals("rewards")) {
+            rewards.send(new String(message, StandardCharsets.UTF_8));
+            reply.ok(new byte[0]);
+        } else if (method.equals("paid")) {
+            rewards.delete(new String(message, StandardCharsets.UTF_8));
+            reply.ok(new byte[0]);
         } else {
-            request(activity, method, message, consent, reply);
+            int asked = round;
+            THREAD.post(
+                    () -> {
+                        if (asked != round) {
+                            reply.failed("the app gets no ads anymore");
+                            return;
+                        }
+                        try {
+                            request(activity, method, message, consent, reply);
+                        } catch (RuntimeException | LinkageError error) {
+                            reply.failed("Google's library threw " + error.getClass().getName());
+                        }
+                    });
         }
     }
 
     /**
-     * Does what needs the consent, and so every method that asks Google for an ad. Only here does
-     * the SDK for ads get anything to do, and only while Google's own library allows it.
+     * Does what needs the consent, and so every method that loads or shows an ad. Only here does the
+     * SDK for ads get anything to do, and only while Google's own library allows it.
+     *
+     * <p>It runs one turn after the call. A call to stop that the app made in the same turn has come
+     * by then, so an app that turns out to be for children loads and shows nothing anymore.
      */
     private void request(
             Activity activity,
@@ -116,6 +161,10 @@ public final class Ads implements SmudgeHandler {
         } else if (method.equals("initialize")) {
             Context context = activity.getApplicationContext();
             new Thread(() -> initialize(context, message, reply), "smudge-ads").start();
+        } else if (method.equals("load")) {
+            ads.load(message, entries(activity).getBoolean(REAL), reply);
+        } else if (method.equals("show")) {
+            ads.show(message, reply);
         } else {
             reply.failed("there is no method " + method);
         }

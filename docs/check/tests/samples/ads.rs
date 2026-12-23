@@ -59,3 +59,86 @@ mod trying {
             .test_in_eea()
     }
 }
+
+mod between {
+    use smudge::prelude::*;
+    use smudge_ads::{Interstitial, ShowEvent};
+
+    /// Runs once, when the app starts.
+    fn ad_between_levels() -> Interstitial {
+        smudge_ads::interstitial("ca-app-pub-3940256099942544/1033173712")
+    }
+
+    fn level_done(
+        ad: Interstitial,
+        level: u32,
+        set_muted: WriteSignal<bool>,
+        next_level: impl Fn() + Clone + 'static,
+    ) -> impl IntoElement {
+        button("Next level").on_press(move || {
+            if !level.is_multiple_of(3) {
+                return next_level();
+            }
+            let (set_muted, go_on) = (set_muted.clone(), next_level.clone());
+            let shown = ad.show(move |event| match event {
+                ShowEvent::Shown => set_muted.set(true),
+                _ => {
+                    set_muted.set(false);
+                    go_on();
+                }
+            });
+            if shown.is_err() {
+                next_level();
+            }
+        })
+    }
+}
+
+mod reward {
+    use smudge::prelude::*;
+    use smudge_ads::Rewarded;
+
+    /// Runs once, when the app starts.
+    fn ad_for_coins(coins: RwSignal<i32>) -> Rewarded {
+        smudge_ads::rewarded("ca-app-pub-3940256099942544/5224354917", move |reward| {
+            coins.update(|coins| *coins += reward.amount);
+        })
+    }
+
+    fn more_coins(ad: Rewarded) -> impl IntoElement {
+        let ready = ad.is_ready();
+        show(
+            move || ready.get(),
+            move || {
+                let ad = ad.clone();
+                button("Watch an ad for 10 coins").on_press(move || {
+                    let _ = ad.show(|_| {});
+                })
+            },
+        )
+    }
+}
+
+mod introduced {
+    use smudge::prelude::*;
+    use smudge_ads::{RewardedInterstitial, reward_intro};
+
+    fn bonus(ad: RewardedInterstitial, go_on: impl Fn() + Clone + 'static) -> impl IntoElement {
+        let offer = label("Watch a short ad and start the next level with 10 coins more?");
+        reward_intro(offer, button("Watch the ad"), button("No, thanks"), move |choice| {
+            let ended = go_on.clone();
+            let shows = choice.is_some_and(|introduced| {
+                let hear = move |event| {
+                    if event != smudge_ads::ShowEvent::Shown {
+                        ended();
+                    }
+                };
+                ad.show(introduced, hear).is_ok()
+            });
+            if !shows {
+                go_on();
+            }
+        })
+        .gap(px(8.0))
+    }
+}

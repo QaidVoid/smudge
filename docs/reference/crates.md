@@ -15,7 +15,7 @@
 | [`smudge-gpu`](https://crates.io/crates/smudge-gpu) | The GPU renderer. | [docs.rs](https://docs.rs/smudge-gpu) |
 | [`smudge-platform`](https://crates.io/crates/smudge-platform) | Windows, input, presentation, renderer choice, and the web build. | [docs.rs](https://docs.rs/smudge-platform) |
 | [`smudge-android`](https://crates.io/crates/smudge-android) | The Android window: its activity and view in Java, the encoder that hands each frame to the system's canvas, and the bridge to an app's own Java code. The facade brings it along on Android. | [docs.rs](https://docs.rs/smudge-android) |
-| [`smudge-ads`](https://crates.io/crates/smudge-ads) | Ads from AdMob in apps for Android. The facade does not bring it, so an app adds it by itself, as [Ads](/guide/ads) describes. | [docs.rs](https://docs.rs/smudge-ads) |
+| [`smudge-ads`](https://crates.io/crates/smudge-ads) | Full-screen ads from AdMob in apps for Android, with consent. The facade does not bring it, so an app adds it by itself, as [Ads](/guide/ads) describes. | [docs.rs](https://docs.rs/smudge-ads) |
 | [`smudge-a11y`](https://crates.io/crates/smudge-a11y) | The bridge from the widget tree's semantics to the platform accessibility APIs. | [docs.rs](https://docs.rs/smudge-a11y) |
 | [`cargo-smudge`](https://crates.io/crates/cargo-smudge) | The `cargo smudge` subcommand: `new` and `init` make an app from the template, `dev` builds, runs and hot-patches it, and `android new`, `android build`, `android run` and `android release` make, pack, run and sign one for Android. | [docs.rs](https://docs.rs/cargo-smudge) |
 

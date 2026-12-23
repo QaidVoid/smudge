@@ -9,8 +9,8 @@ use smudge_core::window::Activity;
 use smudge_test::Harness;
 
 use super::{
-    Ads, AdsConfig, AdsState, AgeTreatment, Answer, BlockReason, ContentRating, Done, Java,
-    NotReady, PrivacyOptionsError, privacy_options_required, show_privacy_options, start, state,
+    AdsConfig, AdsState, AgeTreatment, Answer, BlockReason, ContentRating, Done, Hear, Java,
+    PrivacyOptionsError, privacy_options_required, show_privacy_options, start, state,
 };
 
 const DEVICE: &str = "33BE2250B43518CCDA7DE426D04EE231";
@@ -20,13 +20,15 @@ type Asked = Rc<RefCell<VecDeque<(String, Vec<u8>, Done)>>>;
 
 thread_local! {
     static ASKED: Asked = Rc::default();
-    static LOG: RefCell<Vec<String>> = RefCell::default();
+    pub(crate) static LOG: RefCell<Vec<String>> = RefCell::default();
     static HAS_JAVA: Cell<bool> = const { Cell::new(true) };
+    static HEAR: RefCell<Option<Hear>> = RefCell::default();
 }
 
 /// Stands in for the bridge, and leaves every answer to the test. As there, an
 /// answer arrives in the scope that asked.
-pub(super) fn java() -> Option<Java> {
+pub(super) fn java(hear: Hear) -> Option<Java> {
+    HEAR.replace(Some(hear));
     let asked = ASKED.with(Rc::clone);
     let call: Java = Box::new(move |method, message, done| {
         if method == "log" {
@@ -42,8 +44,8 @@ pub(super) fn java() -> Option<Java> {
 }
 
 /// An app that notes every state its ads had.
-struct Phone {
-    harness: Harness,
+pub(crate) struct Phone {
+    pub(crate) harness: Harness,
     scope: Owner,
     seen: Rc<RefCell<Vec<AdsState>>>,
     ends: Ends,
@@ -53,7 +55,7 @@ struct Phone {
 type Ends = Rc<RefCell<Vec<Result<(), PrivacyOptionsError>>>>;
 
 impl Phone {
-    fn new() -> Phone {
+    pub(crate) fn new() -> Phone {
         let scope = Rc::new(RefCell::new(None));
         let seen = Rc::new(RefCell::new(Vec::new()));
         let (kept, notes) = (Rc::clone(&scope), Rc::clone(&seen));
@@ -72,19 +74,19 @@ impl Phone {
         }
     }
 
-    fn app<R>(&mut self, run: impl FnOnce() -> R) -> R {
+    pub(crate) fn app<R>(&mut self, run: impl FnOnce() -> R) -> R {
         let result = self.scope.with(run);
         self.harness.settle();
         result
     }
 
-    fn start(&mut self, config: AdsConfig) {
+    pub(crate) fn start(&mut self, config: AdsConfig) {
         self.app(|| start(config));
     }
 
     /// Answers the oldest call, which has to be one of `method`, and returns its
     /// message.
-    fn answer(&mut self, method: &str, answer: Answer) -> Vec<u8> {
+    pub(crate) fn answer(&mut self, method: &str, answer: Answer) -> Vec<u8> {
         let call = ASKED.with(|asked| asked.borrow_mut().pop_front());
         let (asked, message, done) = call.expect("Java was asked");
         assert_eq!(asked, method);
@@ -95,13 +97,29 @@ impl Phone {
 
     /// Answers a form: whether ads are allowed, whether the person can change
     /// that, and what went wrong.
-    fn says(&mut self, method: &str, allowed: bool, changes: bool, reason: &str) -> Vec<u8> {
+    pub(crate) fn says(
+        &mut self,
+        method: &str,
+        allowed: bool,
+        changes: bool,
+        reason: &str,
+    ) -> Vec<u8> {
         let facts = [u8::from(allowed), u8::from(changes)];
         self.answer(method, Answer::Ok([&facts, reason.as_bytes()].concat()))
     }
 
+    /// Has Java send an event about an ad.
+    pub(crate) fn event(&mut self, kind: u8, number: u32, text: &str) {
+        self.send(&[&[kind], &number.to_le_bytes()[..], text.as_bytes()].concat());
+    }
+
+    pub(crate) fn send(&mut self, message: &[u8]) {
+        HEAR.with_borrow(|hear| hear.as_ref().expect("the app listens")(message));
+        self.harness.settle();
+    }
+
     /// Taps the button for privacy.
-    fn tap(&mut self) {
+    pub(crate) fn tap(&mut self) {
         let ends = Rc::clone(&self.ends);
         self.app(|| show_privacy_options(move |end| ends.borrow_mut().push(end)));
     }
@@ -121,7 +139,7 @@ impl Phone {
     }
 
     /// Brings an app to the state in which it can load ads.
-    fn ready() -> Phone {
+    pub(crate) fn ready() -> Phone {
         let mut phone = Phone::new();
         phone.start(AdsConfig::new());
         phone.says("consent", true, true, "");
@@ -132,7 +150,7 @@ impl Phone {
 }
 
 /// Returns whether nothing waits for Java.
-fn is_quiet() -> bool {
+pub(crate) fn is_quiet() -> bool {
     ASKED.with(|asked| asked.borrow().is_empty())
 }
 
@@ -181,59 +199,6 @@ fn without_a_network_only_an_earlier_answer_allows_ads() {
     phone.says("consent", true, false, "no network");
     phone.answer("initialize", Answer::Ok(vec![1]));
     assert_eq!(phone.seen(), [AdsState::AskingConsent, AdsState::Ready]);
-}
-
-#[test]
-fn nothing_is_loaded_before_the_app_is_ready() {
-    let mut phone = Phone::new();
-    let load = |phone: &mut Phone| {
-        phone.app(|| {
-            let ads = Ads::here().expect("the app runs");
-            ads.load("load", b"unit", |_, _| {})
-        })
-    };
-    assert_eq!(load(&mut phone), Err(NotReady));
-    assert!(is_quiet());
-    phone.start(AdsConfig::new());
-    assert_eq!(load(&mut phone), Err(NotReady));
-    phone.says("consent", true, false, "");
-    assert_eq!(load(&mut phone), Err(NotReady));
-    phone.answer("initialize", Answer::Ok(vec![1]));
-    assert!(is_quiet());
-    assert_eq!(load(&mut phone), Ok(()));
-    let message = phone.answer("load", Answer::Ok(vec![1]));
-    assert_eq!(message, b"unit");
-}
-
-#[test]
-fn a_load_that_google_refuses_ends_the_state_and_gives_no_ad() {
-    let mut phone = Phone::ready();
-    let heard = Rc::new(RefCell::new(Vec::new()));
-    let load = |phone: &mut Phone| {
-        let heard = Rc::clone(&heard);
-        phone.app(|| {
-            let ads = Ads::here().expect("the app runs");
-            ads.load("load", b"unit", move |_, answer| {
-                heard.borrow_mut().push(match answer {
-                    Answer::Ok(message) => Some(message),
-                    _ => None,
-                });
-            })
-        })
-    };
-    assert_eq!(load(&mut phone), Ok(()));
-    assert_eq!(load(&mut phone), Ok(()));
-    phone.answer("load", Answer::Ok(vec![1, 7]));
-    phone.says("load", false, true, "");
-    assert_eq!(heard.take(), [Some(vec![7]), None]);
-    assert_eq!(phone.seen(), [AdsState::Blocked(BlockReason::NoAnswer)]);
-    assert_eq!(load(&mut phone), Err(NotReady));
-
-    let mut phone = Phone::ready();
-    assert_eq!(load(&mut phone), Ok(()));
-    phone.start(AdsConfig::new().age_treatment(AgeTreatment::Child));
-    phone.answer("load", Answer::Ok(vec![1, 7]));
-    assert_eq!(heard.take(), [None]);
 }
 
 #[test]
@@ -295,6 +260,7 @@ fn an_app_for_children_gets_no_ads_and_asks_nobody() {
     phone.start(AdsConfig::new().age_treatment(AgeTreatment::Child));
     let blocked = AdsState::Blocked(BlockReason::Children);
     assert_eq!(phone.seen(), [AdsState::Idle, blocked]);
+    phone.answer("stop", Answer::Ok(Vec::new()));
     assert!(is_quiet());
 }
 
@@ -307,9 +273,7 @@ fn blocks_for_children(phone: &mut Phone, open: &[&str]) {
     for method in open {
         phone.says(method, true, true, "");
     }
-    if !open.is_empty() {
-        phone.answer("stop", Answer::Ok(Vec::new()));
-    }
+    phone.answer("stop", Answer::Ok(Vec::new()));
     phone.harness.app().set_activity(Activity::Paused);
     phone.harness.app().set_activity(Activity::Active);
     phone.harness.advance(Duration::from_secs(5));
@@ -382,6 +346,7 @@ fn a_start_waits_for_the_form_that_is_open() {
     phone.start(AdsConfig::new());
     phone.start(AdsConfig::new().age_treatment(AgeTreatment::Child));
     phone.start(AdsConfig::new().age_treatment(AgeTreatment::Teen));
+    phone.answer("stop", Answer::Ok(Vec::new()));
     phone.says("consent", true, true, "");
     phone.answer("stop", Answer::Ok(Vec::new()));
     let asked = phone.says("consent", true, true, "");
@@ -401,6 +366,7 @@ fn a_text_that_is_no_device_is_named_and_not_sent() {
         phone.start(AdsConfig::new().test_device(DEVICE).test_device(id));
         let reason = failed(&format!("{id:?} is not the id of a test device"));
         assert_eq!(phone.seen(), [AdsState::Idle, reason]);
+        phone.answer("stop", Answer::Ok(Vec::new()));
         assert!(is_quiet());
     }
 }

@@ -2,7 +2,7 @@
 
 <p class="lead">The crate <code>smudge-ads</code> brings ads from Google's AdMob to an app on Android. It asks the person for consent first, and no ad is asked for before that.</p>
 
-The crate sets up ads and consent. It has no kind of ad yet. On other systems it builds and does nothing, so the same code runs everywhere.
+The crate has ads that cover the app: between two parts of it, and for a reward. On other systems it builds and does nothing, so the same code runs everywhere.
 
 ## Setup
 
@@ -121,6 +121,152 @@ Take both out before you release the app. They change nothing for other people, 
 
 Use `AgeTreatment::Child` for children, and for everybody under the age of consent. In the European Economic Area, that age is between 13 and 16. Google [treats both in the same way](https://developers.google.com/admob/android/next-gen/targeting). `start` then ends in `Blocked(Children)`, whatever the state was before, and nobody is asked anything. An app that learns the age later calls `start` again with it. An app for children can only use the SDKs on [Google Play's list for families](https://support.google.com/googleplay/android-developer/answer/12955712). As of December 2026, the one that this crate uses is not on it. Which value fits your app is a question of law, so ask someone who knows it.
 
+## Full-screen ads
+
+These ads cover the whole app until the person closes them. There are three kinds:
+
+| Kind | When it shows |
+|---|---|
+| `interstitial` | Between two parts of the app, such as two levels of a game. |
+| `rewarded` | After the person chose to watch an ad for a reward. |
+| `rewarded_interstitial` | Between two parts of the app, for a reward that the app offers by itself. |
+
+Make a place for each kind when the app starts, keep it, and hand it to the pages that show its ads. The place loads its ad by itself, and the next one after each show. It loads nothing before `state` is `Ready`:
+
+```rust
+use smudge::prelude::*;
+use smudge_ads::{Interstitial, ShowEvent};
+
+/// Runs once, when the app starts.
+fn ad_between_levels() -> Interstitial {
+    smudge_ads::interstitial("ca-app-pub-3940256099942544/1033173712")
+}
+
+fn level_done(
+    ad: Interstitial,
+    level: u32,
+    set_muted: WriteSignal<bool>,
+    next_level: impl Fn() + Clone + 'static,
+) -> impl IntoElement {
+    button("Next level").on_press(move || {
+        if !level.is_multiple_of(3) {
+            return next_level();
+        }
+        let (set_muted, go_on) = (set_muted.clone(), next_level.clone());
+        let shown = ad.show(move |event| match event {
+            ShowEvent::Shown => set_muted.set(true),
+            _ => {
+                set_muted.set(false);
+                go_on();
+            }
+        });
+        if shown.is_err() {
+            next_level();
+        }
+    })
+}
+```
+
+**An app has to go on without an ad.** `show` returns `Err(NotReady)` when there is none, which is ordinary. Only then go on at once. `Ok(Showing::Another)` means that an ad from an earlier call shows already, for example after a double tap. Do nothing then, because the app goes on at the end of that ad. After `Ok(Showing::This)`, the function hears `Shown` once and then one end:
+
+| Event | What it means |
+|---|---|
+| `Shown` | The ad covers the app. Mute the sound of the app now. |
+| `Closed` | The person is back in the app. |
+| `Failed(reason)` | The ad did not appear, so `Shown` did not come. The text is for you, and Android's log has it. |
+| `Cancelled` | The app ended while the ad was there. |
+
+Android can end the activity of the app while an ad covers it, and makes a new one afterwards. That cancels nothing.
+
+`is_ready` is a signal that says whether an ad waits. A place lets go of an ad after one hour, and when the person changes their consent, and then loads another. After a load that failed, it waits a minute, and longer each further time, up to an hour.
+
+### Test ads and your own
+
+Give each place the id of an ad unit from AdMob, which has a `/` in it. Only an app from `cargo smudge android release` asks for ads of your units. Every other build gets Google's test ads, whichever unit you name, so you cannot tap on a real ad while you work on the app. A release refuses the units of Google, because their ads earn nothing, and says so in Android's log.
+
+A release on your own phone shows real ads, too. Make that phone a [test device](#try-the-form) first, and AdMob sends it test ads for your own units.
+
+### Rewards
+
+The function that `rewarded` gets hears of each reward. Offer the ad only while one is ready, and say what the person gets:
+
+```rust
+use smudge::prelude::*;
+use smudge_ads::Rewarded;
+
+/// Runs once, when the app starts.
+fn ad_for_coins(coins: RwSignal<i32>) -> Rewarded {
+    smudge_ads::rewarded("ca-app-pub-3940256099942544/5224354917", move |reward| {
+        coins.update(|coins| *coins += reward.amount);
+    })
+}
+
+fn more_coins(ad: Rewarded) -> impl IntoElement {
+    let ready = ad.is_ready();
+    show(
+        move || ready.get(),
+        move || {
+            let ad = ad.clone();
+            button("Watch an ad for 10 coins").on_press(move || {
+                let _ = ad.show(|_| {});
+            })
+        },
+    )
+}
+```
+
+`reward.amount` and `reward.kind` are what you set for the unit at AdMob. A person who closes the ad early gets no reward, so give it only in this function and never on `Closed`. When two places have the same unit, the reward goes to the one that showed the ad.
+
+**No reward gets lost when the app ends.** The crate keeps it on the phone until your function has returned. If the app ends before that, the reward comes at the next start, as soon as the app makes a place with the same unit. So make all places at the start, and not only on the page that shows them. A minute after the start, the crate deletes every reward that is older than 30 days and whose unit the app has not named by then. Android's log names the unit. Android's backup leaves these rewards out, so none is paid again on another phone.
+
+**A reward can come twice in one rare case**, which is when the app ends after your function began and before the crate has noted it. When that matters, store `reward.id` together with the new balance, and give nothing for an id that is stored already.
+
+**A reward is never money.** Google [forbids](https://support.google.com/admob/answer/7313578) cash, cryptocurrency, gift cards and everything else that pays for things. A reward may only be of use in your own app or on your own website, and only to the person who earned it. So nobody may be able to sell it, exchange it for money or give it to someone else. No check by a server changes that.
+
+**The owner of a phone can forge a reward.** They can change everything on it, also a balance. For a hint in a game that does no harm. When a reward stands for something that you pay for, only a server of yours can keep the balance, and it counts only what Google confirms to it by [server-side verification](https://developers.google.com/admob/android/ssv). That proves that an ad was watched, and nothing else. Google also has to tell your server which person watched it. The crate cannot pass such an id on yet, so do not give rewards of this kind with it.
+
+### Rewards between two parts of the app
+
+A `rewarded_interstitial` needs no request from the person. Google therefore [asks for a step before it](https://support.google.com/admob/answer/9884467) that says what the reward is and lets the person skip the ad. `reward_intro` is that step. It puts your text and your two buttons in a column, and gives the `Introduced` that `show` wants:
+
+```rust
+use smudge::prelude::*;
+use smudge_ads::{RewardedInterstitial, reward_intro};
+
+fn bonus(ad: RewardedInterstitial, go_on: impl Fn() + Clone + 'static) -> impl IntoElement {
+    let offer = label("Watch a short ad and start the next level with 10 coins more?");
+    reward_intro(offer, button("Watch the ad"), button("No, thanks"), move |choice| {
+        let ended = go_on.clone();
+        let shows = choice.is_some_and(|introduced| {
+            let hear = move |event| {
+                if event != smudge_ads::ShowEvent::Shown {
+                    ended();
+                }
+            };
+            ad.show(introduced, hear).is_ok()
+        });
+        if !shows {
+            go_on();
+        }
+    })
+    .gap(px(8.0))
+}
+```
+
+Open it only while `is_ready` of the place is true. Both buttons have to be easy to see and to press.
+
+### Where these ads may appear
+
+Google [does not allow](https://support.google.com/admob/answer/6201362) them everywhere, and can close an account for it:
+
+- Not when the app starts and not when the person leaves it.
+- Not by surprise, such as while someone types, plays or is about to press something.
+- Not after every step. One ad for every two things that the person does is the most, so an ad after each level of a game is too often.
+
+**Never ask for a tap on an ad, and never reward one.** Google counts [every text that encourages it](https://support.google.com/admob/answer/3342054) as invalid traffic. A reward is only for watching.
+
+Show one where the person has just finished something, and before the next part begins.
+
 ## Before real ads appear
 
 - AdMob [reviews a new app](https://support.google.com/admob/answer/10564477) once it is in a store and linked in AdMob. That takes two or three days as a rule, and there may be few ads until then.
@@ -130,7 +276,7 @@ Use `AgeTreatment::Child` for children, and for everybody under the age of conse
 
 **Never let what an app knows about someone's health decide about an ad.** That holds for a diary, a cycle, a diagnosis, a medicine, a mood, and for the fact that someone uses a certain page of a health app. Google [forbids](https://support.google.com/publisherpolicies/answer/10502938) personal ads that rest on health, and also on money problems, religion, politics, origin, sexual orientation and similar things.
 
-The crate helps with that. None of its functions takes data about the person or words that describe a page, so nothing of this kind can reach Google through it. Do not work around that:
+The crate helps with that. None of its functions takes data about the person or words that describe a page. The only text that reaches Google through it is the id of an ad unit. Do not work around that:
 
 - Do not make a place for ads that only people with a certain illness see, and do not give one a name that says so.
 - Do not put a name, an email address, a phone number or an id of your own into anything that reaches Google.

@@ -39,6 +39,9 @@ fn forms_open_in_front_and_nothing_asks_for_ads_without_consent() {
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let classes = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ads");
+    let rewards = classes.join("rewards");
+    let _ = std::fs::remove_dir_all(&rewards);
+    std::fs::create_dir_all(&rewards).expect("a folder");
     let sources = env::join_paths([root.join("java"), root.join("tests/java")]);
     run(Command::new(tool("javac"))
         .arg("-d")
@@ -49,6 +52,7 @@ fn forms_open_in_front_and_nothing_asks_for_ads_without_consent() {
     let said = run(Command::new(tool("java"))
         .arg("-cp")
         .arg(&classes)
-        .arg("dev.smudge.AdsTest"));
+        .arg("dev.smudge.AdsTest")
+        .arg(&rewards));
     assert!(said.contains("ADS_OK"), "{said}");
 }

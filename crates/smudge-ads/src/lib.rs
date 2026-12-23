@@ -5,6 +5,10 @@
 //! starts Google's SDK for ads. [`state`] says how far that is. No ad is asked
 //! for before it is [`AdsState::Ready`].
 //!
+//! [`interstitial`], [`rewarded`] and [`rewarded_interstitial`] make a place for
+//! ads that cover the app. The place loads its ads by itself, and shows one when
+//! the app says so.
+//!
 //! The app's id at AdMob stands in its `Cargo.toml`, as `ads-app-id` in
 //! `[package.metadata.smudge.android]`. `cargo smudge android build` downloads
 //! Google's libraries the first time, and packs them into the app.
@@ -31,9 +35,11 @@
 
 #![forbid(unsafe_code)]
 
+mod full_screen;
+
 use std::cell::{Cell, RefCell};
 use std::fmt;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use smudge_core::reactive::{
@@ -42,6 +48,12 @@ use smudge_core::reactive::{
 };
 use smudge_core::timer;
 use smudge_core::window::{self, Activity};
+
+use full_screen::Places;
+pub use full_screen::{
+    Interstitial, Introduced, NotReady, Reward, Rewarded, RewardedInterstitial, ShowEvent, Showing,
+    interstitial, reward_intro, rewarded, rewarded_interstitial,
+};
 
 /// How long to wait before a call that lost its activity is made again.
 const AGAIN: Duration = Duration::from_secs(1);
@@ -323,14 +335,6 @@ impl fmt::Display for PrivacyOptionsError {
 
 impl std::error::Error for PrivacyOptionsError {}
 
-/// The app asked for an ad before [`AdsState::Ready`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "No format loads its ads through this crate yet.")
-)]
-struct NotReady;
-
 /// What became of a call to Java.
 #[cfg_attr(
     not(any(target_os = "android", test)),
@@ -348,12 +352,16 @@ type Done = Box<dyn FnOnce(Answer)>;
 /// Calls a method of the Java side.
 type Java = Box<dyn Fn(&str, &[u8], Done)>;
 
+/// Hears the events of the Java side.
+type Hear = Box<dyn Fn(&[u8])>;
+
 /// Returns the Java side, which only Android has.
 #[cfg(all(target_os = "android", not(test)))]
-fn java() -> Option<Java> {
+fn java(hear: Hear) -> Option<Java> {
     use smudge_android::bridge::{Reply, bridge};
 
     let bridge = bridge("dev.smudge.ads.Ads");
+    bridge.on_event(hear);
     Some(Box::new(move |method, message, done| {
         bridge.call(method, message, |reply| {
             done(match reply {
@@ -366,7 +374,7 @@ fn java() -> Option<Java> {
 }
 
 #[cfg(not(any(target_os = "android", test)))]
-fn java() -> Option<Java> {
+fn java(_: Hear) -> Option<Java> {
     None
 }
 
@@ -394,8 +402,11 @@ struct Ads {
     again: Cell<bool>,
     /// The method that lost its activity and has to be called again.
     lost: Cell<Option<&'static str>>,
+    /// Whether the app has the attention of the person.
+    active: Cell<bool>,
     /// Who wants to see the options and waits for the first question to end.
     tap: RefCell<Option<Tap>>,
+    places: Places,
 }
 
 impl Ads {
@@ -406,8 +417,15 @@ impl Ads {
             return Some(ads);
         }
         Some(root.with(|| {
-            let ads = Rc::new(Ads {
-                java: java(),
+            let ads = Rc::new_cyclic(|ads: &Weak<Ads>| Ads {
+                java: java({
+                    let ads = Weak::clone(ads);
+                    Box::new(move |message| {
+                        if let Some(ads) = ads.upgrade() {
+                            ads.event(message);
+                        }
+                    })
+                }),
                 root: root.downgrade(),
                 state: signal_local(AdsState::Idle),
                 options: signal_local(false),
@@ -416,15 +434,20 @@ impl Ads {
                 runs: Cell::new(false),
                 again: Cell::new(false),
                 lost: Cell::new(None),
+                active: Cell::new(false),
                 tap: RefCell::default(),
+                places: Places::default(),
             });
             provide_context(Rc::clone(&ads));
+            ads.cancel_at_end();
             let followed = Rc::downgrade(&ads);
             RenderEffect::new(move || {
-                if window::activity() == Activity::Active
-                    && let Some(ads) = followed.upgrade()
-                {
-                    ads.go_on();
+                let active = window::activity() == Activity::Active;
+                if let Some(ads) = followed.upgrade() {
+                    ads.active.set(active);
+                    if active {
+                        ads.go_on();
+                    }
                 }
             });
             ads
@@ -450,6 +473,7 @@ impl Ads {
     /// Ends the question or the start of the SDK with `state`.
     fn end(self: &Rc<Self>, state: AdsState) {
         self.turn(state);
+        self.go_on_places();
         let tap = self.tap.take();
         if let Some(tap) = tap {
             self.show_options(tap);
@@ -465,6 +489,7 @@ impl Ads {
         if let BlockReason::Failed(reason) = &reason {
             self.log(&format!("no ads, because {reason}"));
         }
+        self.empty_places();
         self.end(AdsState::Blocked(reason));
     }
 
@@ -532,17 +557,15 @@ impl Ads {
         }
     }
 
-    /// Lets nothing from before count anymore: no setting, no answer, no form
-    /// that is about to open and no button.
+    /// Lets nothing from before count anymore: no setting, no answer, no form and
+    /// no ad that is about to open, and no button.
     fn forget(self: &Rc<Self>) {
         self.round.set(self.round.get().wrapping_add(1));
         self.config.take();
         self.again.set(false);
         self.lost.set(None);
         self.offer(false);
-        if self.runs.get() {
-            self.call("stop", &[], |_, _| {});
-        }
+        self.call("stop", &[], |_, _| {});
     }
 
     /// Asks for consent or starts the SDK, whichever `method` says.
@@ -568,11 +591,12 @@ impl Ads {
         });
     }
 
-    /// Makes the call again that lost its activity.
+    /// Makes the call again that lost its activity, and has the places go on.
     fn go_on(self: &Rc<Self>) {
         if let Some(method) = self.lost.take() {
             self.step(method);
         }
+        self.go_on_places();
     }
 
     /// Takes what Google's library says: whether the app can ask for ads,
@@ -616,11 +640,13 @@ impl Ads {
                 Answer::Failed(reason) => Err(PrivacyOptionsError::Failed(reason.clone())),
                 Answer::Cancelled => Err(PrivacyOptionsError::Cancelled),
             };
+            ads.empty_places();
             if let Answer::Ok(message) = answer
                 && counts
             {
                 ads.hear(&message);
             }
+            ads.go_on_places();
             if let Err(PrivacyOptionsError::Failed(reason)) = &end {
                 ads.log(&format!("no privacy options, because {reason}"));
             }
@@ -628,35 +654,26 @@ impl Ads {
         });
     }
 
-    /// Asks Java for an ad, which only an app that is ready can do. Java asks
-    /// Google's library once more, and when that says no, the state follows it
-    /// and `done` hears [`Answer::Cancelled`].
+    /// Calls a method that needs the consent of the person, and so every one that
+    /// loads or shows an ad. Java asks Google's library once more, and when that
+    /// says no, the state follows it.
     ///
-    /// # Errors
-    ///
-    /// Returns [`NotReady`] before that, and sends nothing.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "No format loads its ads through this crate yet.")
-    )]
-    fn load(
+    /// `done` hears [`Answer::Cancelled`] when Java did nothing. That is so
+    /// before [`AdsState::Ready`], after a no, and without an activity.
+    fn request(
         self: &Rc<Self>,
         method: &str,
         message: &[u8],
         done: impl FnOnce(&Rc<Ads>, Answer) + 'static,
-    ) -> Result<(), NotReady> {
+    ) {
         if !self.is(&AdsState::Ready) {
-            return Err(NotReady);
+            return done(self, Answer::Cancelled);
         }
         let round = self.round.get();
         self.call(method, message, move |ads, answer| {
             let answer = match answer {
-                _ if ads.round.get() != round => Answer::Cancelled,
-                Answer::Ok(message) if message.first() == Some(&1) => {
-                    Answer::Ok(message[1..].to_vec())
-                }
-                Answer::Ok(message) => {
-                    if ads.is(&AdsState::Ready) {
+                Answer::Ok(message) if message.first() != Some(&1) => {
+                    if ads.round.get() == round && ads.is(&AdsState::Ready) {
                         ads.hear(&message);
                     }
                     Answer::Cancelled
@@ -665,7 +682,6 @@ impl Ads {
             };
             done(ads, answer);
         });
-        Ok(())
     }
 }
 
