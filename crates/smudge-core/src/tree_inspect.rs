@@ -79,10 +79,12 @@ impl WidgetTree {
             hidden |= ancestor.resolved.layout.hidden;
             next = ancestor.parent;
         }
-        let layout = self.taffy.layout(node.taffy).ok();
+        let layout = &node.layout;
         let border = node.rect;
-        let (margin, padding) = match layout {
-            Some(layout) if !hidden => (
+        let (margin, padding) = if hidden {
+            (border, border)
+        } else {
+            (
                 Rect::new(
                     border.x0 - bounded_or(layout.margin.left, 0.0),
                     border.y0 - bounded_or(layout.margin.top, 0.0),
@@ -95,16 +97,11 @@ impl WidgetTree {
                     border.x1 - layout.border.right,
                     border.y1 - layout.border.bottom,
                 ),
-            ),
-            _ => (border, border),
+            )
         };
         let painted = node.painted.map(|painted| {
-            let back = Point {
-                x: -painted.shift.x,
-                y: -painted.shift.y,
-            };
-            let bounds = painted.bounds.translated(back);
-            let inner = painted.inner.translated(back);
+            let bounds = painted.shift.rect(painted.bounds);
+            let inner = painted.shift.rect(painted.inner);
             match (bounds.is_empty(), inner.is_empty()) {
                 (_, true) => bounds,
                 (true, false) => inner,

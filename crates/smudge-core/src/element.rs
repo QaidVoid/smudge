@@ -5193,10 +5193,11 @@ impl<W: Widget> Element<W> {
     /// moved or resized it, as a minimap or a scroll marker that places
     /// itself by its content does.
     ///
-    /// The rectangle is in paint coordinates, which leave out the scroll
-    /// offsets of the views around the node, so scrolling runs nothing, and
-    /// two nodes inside the same scroll view measure their distance in its
-    /// content. The handler runs inside the node's owner after its geometry
+    /// The rectangle leaves out the scroll offsets of the views around the
+    /// node, so scrolling runs nothing, and two nodes inside the same scroll
+    /// view measure their distance in its content, also from one row of a
+    /// virtual list to another. Outside such rows these are the paint
+    /// coordinates. The handler runs inside the node's owner after its geometry
     /// changes in a layout round. A signal it writes settles in the same frame
     /// and may cause another layout round, under the frame's round limit. A
     /// hidden node lays out empty, so hiding a node runs the handler with

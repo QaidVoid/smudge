@@ -22,7 +22,7 @@ use crate::damage::DamageAccumulator;
 use crate::editor::EditorBook;
 use crate::element::{FocusTarget, GestureOrder, PreparationFlag};
 use crate::geometry::{Color, Corners, Point, Rect, Size};
-use crate::paint::{ExternalTable, PaintOp};
+use crate::paint::{ExternalTable, PaintOp, Shift};
 use crate::reactive::runtime::OwnerData;
 use crate::reactive::{Owner, RwSignal};
 use crate::semantics::{
@@ -30,7 +30,7 @@ use crate::semantics::{
 };
 use crate::style::Length;
 use crate::style::{
-    ComputedText, Display, Edges, FontSize, LayoutProps, PaintProps, PropSet, Style,
+    ComputedText, Display, Edges, FontSize, LayoutProps, PaintProps, Position, PropSet, Style,
     WritingDirection,
 };
 use crate::text::TextScale;
@@ -133,33 +133,25 @@ struct PaintedBounds {
     clip: Rect,
     /// The paint shift the bounds are relative to, so damage can turn them
     /// back into window coordinates.
-    shift: Point,
+    shift: Shift,
 }
 
 impl PaintedBounds {
     /// Adds every pixel these bounds may have drawn to `damage`.
     fn damage(&self, damage: &mut DamageAccumulator) {
-        let back = Point {
-            x: -self.shift.x,
-            y: -self.shift.y,
-        };
-        damage.add_clipped(self.bounds.translated(back), self.clip);
+        damage.add_clipped(self.shift.rect(self.bounds), self.clip);
         damage.add_clipped_inside(
-            self.inner.translated(back),
+            self.shift.rect(self.inner),
             self.clip,
-            self.inside.translated(back),
+            self.shift.rect(self.inside),
         );
     }
 
     /// Returns whether any of these bounds shows inside the clip.
     fn shows(&self) -> bool {
-        let back = Point {
-            x: -self.shift.x,
-            y: -self.shift.y,
-        };
-        let inside = self.inside.translated(back).intersect(self.clip);
-        !self.bounds.translated(back).intersect(self.clip).is_empty()
-            || !self.inner.translated(back).intersect(inside).is_empty()
+        let shown = |rect, clip| !self.shift.rect(rect).intersect(clip).is_empty();
+        let inside = self.shift.rect(self.inside).intersect(self.clip);
+        shown(self.bounds, self.clip) || shown(self.inner, inside)
     }
 }
 
@@ -258,6 +250,12 @@ struct Node {
     theme: Theme,
     /// The node's id in the layout engine's tree.
     taffy: taffy::NodeId,
+    /// The box the last layout pass gave the node, on whole pixels and with
+    /// every length finite.
+    layout: taffy::Layout,
+    /// Where the last layout pass put the top of a flowing child of a pinning
+    /// column before rounding. It is not a number for other nodes.
+    top: f64,
     /// The sizes the widget answered measure calls with since the node was
     /// last marked for layout, keyed on the whole [`MeasureInput`].
     ///
@@ -283,17 +281,19 @@ struct Node {
     /// The node's content box: its rectangle inside the border and the
     /// padding, set by the same walk.
     content: Rect,
-    /// The translation from the node's window coordinates to its paint
-    /// coordinates, which is the sum of the scroll offsets that move it.
+    /// The translation between the node's window coordinates and its paint
+    /// coordinates, which is the sum of the scroll offsets that move it and
+    /// the place of the pinned row it is in.
     ///
     /// The walk that computes absolute rectangles maintains it: a flowing
     /// child adds the scroll offset of its parent to the parent's shift, and
-    /// an absolutely positioned child inherits the parent's shift. The paint
+    /// its own top too when the parent pins a child, and an absolutely
+    /// positioned child inherits the parent's shift. The paint
     /// pass stores operations and painted bounds in paint coordinates, which
     /// lets a scroll move content by changing offsets alone: the display list
     /// wraps the moved children in an offset scope instead of repainting
     /// them, and damage translates the bounds back with the shift.
-    paint_shift: Point,
+    paint_shift: Shift,
     /// The node's rectangle in paint coordinates, `rect` translated by
     /// `paint_shift`.
     ///
@@ -391,6 +391,12 @@ struct Node {
 }
 
 impl Node {
+    /// Returns whether the node takes a place in the flow of its parent.
+    fn flows(&self) -> bool {
+        let layout = &self.resolved.layout;
+        layout.position != Position::Absolute && !layout.hidden
+    }
+
     /// Queries a mounted widget with its owner supplying app services.
     fn with_widget<R>(&self, query: impl FnOnce(&dyn Widget) -> R) -> R {
         self.owner.with(|| query(self.widget.as_ref()))
@@ -1030,12 +1036,13 @@ pub(crate) struct WidgetTree {
     /// The painted bounds the next frame must repaint: the nodes removed
     /// since the last frame, and the subtrees a child reorder restacked.
     pending_damage: Vec<PaintedBounds>,
-    /// Nodes whose rectangle or content box a layout changed, with the
-    /// geometry before each change. Layout handlers use the first unreported
-    /// change for each node as the round's baseline.
-    laid_out: Vec<(WidgetId, Rect, Rect)>,
+    /// Nodes whose rectangle or content box a layout changed, or whose row
+    /// it moved while they have a layout handler, with the geometry and the
+    /// place of the row before each change. Layout handlers use the first
+    /// unreported change for each node as the round's baseline.
+    laid_out: Vec<(WidgetId, Rect, Rect, Point)>,
     /// Reused map of geometry before the current layout round.
-    layout_previous: HashMap<WidgetId, (Rect, Rect)>,
+    layout_previous: HashMap<WidgetId, (Rect, Rect, Point)>,
     /// Offsets widgets chose for the ranges of the last layout pass, until
     /// the round applies them. Kept for its storage.
     range_offsets: Vec<(WidgetId, Point)>,
@@ -1302,9 +1309,11 @@ impl WidgetTree {
 
     /// Creates an empty tree.
     pub(crate) fn new() -> WidgetTree {
+        let mut taffy = taffy::TaffyTree::new();
+        taffy.disable_rounding();
         let mut tree = WidgetTree {
             nodes: SlotMap::with_key(),
-            taffy: taffy::TaffyTree::new(),
+            taffy,
             root: None,
             part_styles: HashMap::new(),
             style_nodes: None,
@@ -1592,12 +1601,14 @@ impl WidgetTree {
             clears_covered: false,
             theme,
             taffy,
+            layout: taffy::Layout::default(),
+            top: f64::NAN,
             measures: Vec::new(),
             owner,
             dirty: Dirty::Clean,
             rect: Rect::default(),
             content: Rect::default(),
-            paint_shift: Point::default(),
+            paint_shift: Shift::default(),
             paint_rect: Rect::default(),
             paint_content: Rect::default(),
             clip: Rect::default(),

@@ -986,13 +986,8 @@ impl WidgetTree {
             return None;
         }
         let node = self.nodes.get(focused)?;
-        let shift = node.paint_shift;
-        node.with_widget(Widget::ime_area).map(|area| {
-            area.translated(Point {
-                x: -shift.x,
-                y: -shift.y,
-            })
-        })
+        let area = node.with_widget(Widget::ime_area)?;
+        Some(node.paint_shift.rect(area))
     }
 
     /// Returns what the focused widget's text is for, as
@@ -2276,7 +2271,8 @@ impl WidgetTree {
                 shift.x += node.scroll_offset.x;
                 shift.y += node.scroll_offset.y;
                 if self.active_pin(id).is_some() {
-                    rows += row.paint_rect.y0 - node.paint_content.y0;
+                    rows += row.paint_rect.translated(row.paint_shift.place).y0
+                        - node.paint_content.translated(node.paint_shift.place).y0;
                 }
                 if node.handlers.on_reveal.is_some() || self.pointer_parent(id).is_none() {
                     return Some(super::ViewScroll {
@@ -2381,10 +2377,11 @@ impl WidgetTree {
             return false;
         }
         let node = &self.nodes[id];
-        let bounds = row.unwrap_or(node.paint_content);
-        let bottom = node.paint_content.y0 + rect.y1;
-        let shift = node.paint_shift;
-        let position = rect.translated(node.paint_content.origin()).origin();
+        let content = node.paint_content.translated(node.paint_shift.place);
+        let bounds = row.unwrap_or(content);
+        let bottom = content.y0 + rect.y1;
+        let shift = node.paint_shift.offset;
+        let position = rect.translated(content.origin()).origin();
         let (moved, stale_limit) = self.update_reveal_views(id, geometry, true);
         if let Some((previous_shift, best)) = geometry.last
             && (moved
@@ -2440,7 +2437,8 @@ impl WidgetTree {
                 && let Some((anchor, height)) = self.indexed_row(child, id)
             {
                 if let RevealScroll::Check(bounds) = &mut mode {
-                    bounds.get_or_insert(self.nodes[child].paint_rect);
+                    let row = &self.nodes[child];
+                    bounds.get_or_insert(row.paint_rect.translated(row.paint_shift.place));
                 }
                 let row = self.nodes[child].rect;
                 if row.height() > height {

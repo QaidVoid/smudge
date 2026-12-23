@@ -22,7 +22,7 @@ use std::collections::HashSet;
 
 use crate::animation::{ClipCorners, ClipSource};
 use crate::damage::DamageAccumulator;
-use crate::geometry::{Corners, Point, Rect};
+use crate::geometry::{Corners, Rect};
 use crate::paint::PaintOp;
 use crate::style::{FontSize, Part, shown_opacity};
 use crate::stylesheet::Ink;
@@ -311,10 +311,7 @@ impl WidgetTree {
                 let armed = self.armed_clip_footprints.get_mut();
                 if node.can_watch_clip() {
                     armed.entry(id).or_insert_with(|| ClipFootprint {
-                        inside: inside.translated(Point {
-                            x: -node.paint_shift.x,
-                            y: -node.paint_shift.y,
-                        }),
+                        inside: node.paint_shift.rect(inside),
                         radii: node.clip_radii,
                     });
                 } else {
@@ -440,10 +437,7 @@ impl WidgetTree {
                         ClipRetest::DirectionChanged => direction_settled = true,
                         ClipRetest::EligibilityChanged => {
                             let completed = ClipFootprint {
-                                inside: inside.translated(Point {
-                                    x: -node.paint_shift.x,
-                                    y: -node.paint_shift.y,
-                                }),
+                                inside: node.paint_shift.rect(inside),
                                 radii: clip_radii,
                             };
                             if original.is_some_and(|start| {

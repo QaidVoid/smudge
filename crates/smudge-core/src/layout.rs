@@ -2,20 +2,20 @@
 //!
 //! The pass runs the layout engine only when a node needs it, then walks the
 //! tree once to turn the engine's parent-relative rectangles into absolute
-//! rectangles and clips. Logical coordinates are rounded to whole logical
-//! pixels, which is the engine's default, so a layout rectangle never carries a
-//! fraction of a pixel.
+//! rectangles and clips. In between, the boxes are put on whole logical pixels,
+//! so a layout rectangle never carries a fraction of a pixel.
 
 use taffy::{
     AvailableSpace as TaffySpace, LayoutInput, LayoutOutput, ResolveOrZero, Size as TaffySize,
-    TraversePartialTree,
 };
 
 use crate::geometry::{Corners, Point, Rect, Size};
+use crate::paint::Shift;
 use crate::reactive::{Read, RwSignal};
 use crate::style::{Length, Overflow, Position, WritingDirection, bounded_or};
 use crate::theme::LengthValue;
 use crate::widget::{AvailableSpace, MeasureInput};
+use slotmap::SlotMap;
 
 use super::overlay::Placement;
 use super::paint_pass::inner_radii;
@@ -384,8 +384,8 @@ impl WidgetTree {
             return;
         }
         let mut previous = std::mem::take(&mut self.layout_previous);
-        for (id, rect, content) in self.laid_out.drain(..) {
-            previous.entry(id).or_insert((rect, content));
+        for (id, rect, content, place) in self.laid_out.drain(..) {
+            previous.entry(id).or_insert((rect, content, place));
         }
         if let Some(root) = self.root {
             self.notify_layout_subtree(root, &mut previous);
@@ -402,29 +402,30 @@ impl WidgetTree {
     fn notify_layout_subtree(
         &mut self,
         id: WidgetId,
-        previous: &mut std::collections::HashMap<WidgetId, (Rect, Rect)>,
+        previous: &mut std::collections::HashMap<WidgetId, (Rect, Rect, Point)>,
     ) {
         if previous.is_empty() {
             return;
         }
-        if let Some((old_rect, old_content)) = previous.remove(&id)
+        if let Some((old_rect, old_content, old_place)) = previous.remove(&id)
             && let Some(owner) = self.owner(id).cloned()
             && let Some(node) = self.nodes.get_mut(id)
         {
             let rect = node.paint_rect;
             let content = node.paint_content;
+            let placed = rect.translated(node.paint_shift.place);
             owner.with(|| {
                 if rect != old_rect || content != old_content {
                     node.widget.laid_out(rect, content);
                 }
-                if rect != old_rect
+                if placed != old_rect.translated(old_place)
                     && let Some(on_layout) = node
                         .handlers
                         .watchers
                         .as_mut()
                         .and_then(|watchers| watchers.on_layout.as_mut())
                 {
-                    owner.with(|| on_layout(rect));
+                    owner.with(|| on_layout(placed));
                 }
             });
         }
@@ -489,7 +490,6 @@ impl WidgetTree {
         }
         node.scroll_offset = offset;
         let parent = node.parent;
-        let position = node.resolved.layout.position;
         if let Some((target, _, geometry)) = &self.measured_reveal
             && matches!(
                 geometry.bounds,
@@ -519,12 +519,14 @@ impl WidgetTree {
             .find(|overlay| overlay.root == id)
             .map(|overlay| overlay.origin);
         let (origin, clip, shift) = match (overlay, parent) {
-            (Some(origin), _) => (origin, window, Point::default()),
+            (Some(origin), _) => (origin, window, Shift::default()),
             (None, Some(parent)) => {
                 let frame = self.child_frame(parent);
-                (frame.origin, frame.clip, frame.shift(position))
+                let pins = self.nodes[parent].pin.is_some();
+                let (origin, shift) = frame.child(&self.nodes[id], pins);
+                (origin, frame.clip, shift)
             }
-            (None, None) => (Point::default(), window, Point::default()),
+            (None, None) => (Point::default(), window, Shift::default()),
         };
         // A scroll moves the hosts of the overlays inside it, which follow.
         let moved = self.update_subtree(id, origin, clip, false, shift);
@@ -567,8 +569,9 @@ impl WidgetTree {
     ///
     /// The element's builders call this. Outside a pending layout pass the
     /// children move at once, with the sizes the last pass gave them, so a
-    /// pin that changes on a frame that lays nothing out still applies. A
-    /// stale id does nothing.
+    /// pin that changes on a frame that lays nothing out still applies. The
+    /// rows of a pinning column paint from their own tops, so the first pin
+    /// and the last one to go ask for a layout. A stale id does nothing.
     pub(crate) fn set_pin(&mut self, id: WidgetId, pin: Option<(usize, f32)>) {
         let Some(node) = self.nodes.get_mut(id) else {
             return;
@@ -576,7 +579,11 @@ impl WidgetTree {
         if !self.pinned.contains(&id) {
             self.pinned.push(id);
         }
+        let switched = node.pin.is_some() != pin.is_some();
         node.pin = pin;
+        if switched {
+            self.mark(id, Dirty::Layout);
+        }
         if !self.layout_dirty {
             self.apply_pin(id);
         }
@@ -591,6 +598,159 @@ impl WidgetTree {
             let id = self.pinned[at];
             self.apply_pin(id);
         }
+    }
+
+    /// Puts the boxes the layout engine gave `id` and its descendants on whole
+    /// pixels, where `start` is the place of `id` before rounding and `parent`
+    /// the one of its parent.
+    ///
+    /// Edges round by where they lie from the layout root, so boxes that touch
+    /// still touch.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `id` is stale or has no live layout node, which are
+    /// internal invariants for an id taken from the tree.
+    fn round_subtree(&mut self, id: WidgetId, start: Place, parent: Place) {
+        let mut layout = self.engine_layout(id);
+        let size = layout.size;
+        let end = start.plus(size.width, size.height);
+        (layout.location.x, layout.location.y) = parent.pixels_to(start);
+        (layout.size.width, layout.size.height) = start.pixels_to(end);
+        for edges in [&mut layout.border, &mut layout.padding] {
+            (edges.left, edges.top) = start.pixels_to(start.plus(edges.left, edges.top));
+            (edges.right, edges.bottom) = end.plus(-edges.right, -edges.bottom).pixels_to(end);
+        }
+        let node = &mut self.nodes[id];
+        node.layout = finite(layout);
+        node.top = f64::NAN;
+        if node.resolved.layout.hidden {
+            self.hide_children(id);
+            return;
+        }
+        if node.pin.is_some() {
+            self.round_pinned_children(id, start);
+            return;
+        }
+        let mut index = 0;
+        while let Some(&child) = self.nodes[id].children.get(index) {
+            self.round_child(child, start);
+            index += 1;
+        }
+    }
+
+    /// Takes over the empty boxes of the engine for everything inside `id`,
+    /// which is hidden. The rows of a column in it keep the place they had, so
+    /// they come back as they were.
+    fn hide_children(&mut self, id: WidgetId) {
+        let mut index = 0;
+        while let Some(&child) = self.nodes[id].children.get(index) {
+            self.nodes[child].layout = finite(self.engine_layout(child));
+            self.hide_children(child);
+            index += 1;
+        }
+    }
+
+    /// Rounds `id` where the engine put it in a parent that starts at `parent`.
+    fn round_child(&mut self, id: WidgetId, parent: Place) {
+        let location = self.engine_layout(id).location;
+        self.round_subtree(id, parent.plus(location.x, location.y), parent);
+    }
+
+    /// Rounds the children of the column `id`, which pins one of them and
+    /// starts at `column` before rounding.
+    ///
+    /// A column of mounted rows starts at another row whenever one leaves, and
+    /// the engine then puts the others at another fraction of a pixel, where
+    /// they could come out a pixel taller or shorter while nothing about them
+    /// changed. So the flowing children move by less than a pixel, all by the
+    /// same, to the fraction that the pinned one or else the first known one
+    /// had before. When the first one is pinned to the top, the layout around
+    /// the column goes by its end, so they stay where the engine put them
+    /// unless they end on the same pixel.
+    ///
+    /// Their tops add up from their heights and the gaps of the style, so two
+    /// children that touch round their common edge from the same number, and a
+    /// child rounds the same way wherever it lies. A gap that the style does
+    /// not tell, such as one that shares out the room, counts in steps of 1/256
+    /// of a pixel.
+    fn round_pinned_children(&mut self, id: WidgetId, column: Place) {
+        let pin = self.active_pin(id);
+        let gap = self.row_gap(id);
+        let children = std::mem::take(&mut self.nodes[id].children);
+        let mut end = None::<(f64, f32, f32)>;
+        let mut kept = None;
+        for &child in &children {
+            if !self.nodes[child].flows() {
+                self.round_child(child, column);
+                continue;
+            }
+            let layout = self.engine_layout(child);
+            let (y, height) = (layout.location.y, layout.size.height);
+            let top = match end {
+                Some((end, before, margin)) => {
+                    let (known, found) = (margin + gap + layout.margin.top, y - before);
+                    let exact = (found - known).abs() <= slack(y);
+                    let steps = (found * 256.0).round() / 256.0;
+                    end + f64::from(if exact { known } else { steps })
+                }
+                None => column.plus(0.0, y).down(),
+            };
+            end = Some((top + f64::from(height), y + height, layout.margin.bottom));
+            let known = std::mem::replace(&mut self.nodes[child].top, top);
+            if known.is_finite() && (kept.is_none() || pin.is_some_and(|pin| pin.0 == child)) {
+                kept = Some(known - top);
+            }
+        }
+        let by = kept.filter(|by| by.is_finite());
+        let by = by.map_or(0.0, |by| by - round(by));
+        let moves = pin.is_some_and(|(child, y)| {
+            let kept = end.is_some_and(|(top, end, _)| {
+                round(top + by) == round(column.plus(0.0, end).down())
+            });
+            y != 0.0 || children.first() != Some(&child) || kept
+        });
+        for &child in &children {
+            if !self.nodes[child].flows() {
+                continue;
+            }
+            let layout = self.engine_layout(child);
+            if !moves {
+                self.round_child(child, column);
+                self.nodes[child].top = column.plus(0.0, layout.location.y).down();
+                continue;
+            }
+            let top = self.nodes[child].top + by;
+            let start = Place {
+                x: column.x + layout.location.x,
+                row: top,
+                y: 0.0,
+            };
+            self.round_subtree(child, start, column);
+            self.nodes[child].top = top;
+        }
+        self.nodes[id].children = children;
+    }
+
+    /// Returns the space the style of `id` puts between two rows.
+    fn row_gap(&self, id: WidgetId) -> f32 {
+        let height = self.engine_layout(id).content_box_height();
+        let style = self.taffy.style(self.nodes[id].taffy);
+        let gap = style.expect("every node has a live layout node").gap;
+        gap.height.resolve_or_zero(Some(height), |_, _| 0.0)
+    }
+
+    /// Returns the box the layout engine gave `id`, before rounding.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `id` is stale or has no live layout node, which are
+    /// internal invariants for an id taken from the tree.
+    fn engine_layout(&self, id: WidgetId) -> taffy::Layout {
+        *self
+            .taffy
+            .layout(self.nodes[id].taffy)
+            .expect("every node has a live layout node")
     }
 
     /// The flowing child and requested position that can pin this column.
@@ -615,25 +775,16 @@ impl WidgetTree {
     ///
     /// # Panics
     ///
-    /// Panics when the node or the pinned child has no live layout node,
-    /// which is an internal invariant for ids the caller took from the tree.
+    /// Panics when the node or the pinned child is gone, which is an
+    /// internal invariant for ids the caller took from the tree.
     fn apply_pin(&mut self, id: WidgetId) {
         let Some((child, y)) = self.active_pin(id) else {
             return;
         };
         let node = &self.nodes[id];
         let child = &self.nodes[child];
-        let layout = self
-            .taffy
-            .layout(node.taffy)
-            .expect("every node has a live layout node");
-        let top = layout.border.top + layout.padding.top;
-        let child_top = self
-            .taffy
-            .layout(child.taffy)
-            .expect("every node has a live layout node")
-            .location
-            .y;
+        let top = node.layout.border.top + node.layout.padding.top;
+        let child_top = child.layout.location.y;
         let current = node.scroll_offset;
         let offset = child_top - top - y;
         if offset.is_finite() {
@@ -717,7 +868,7 @@ impl WidgetTree {
     pub(super) fn scroll_end_offset(&self, id: WidgetId) -> Option<Point> {
         let node = self.nodes.get(id)?;
         let limit = node.widget.scroll_range_child_limit().unwrap_or(usize::MAX);
-        Some(scroll_end(&self.taffy, node, limit))
+        Some(scroll_end(&self.nodes, node, limit))
     }
 
     /// Runs the layout engine once when anything needs it, and returns whether
@@ -763,12 +914,16 @@ impl WidgetTree {
                 tree.run_engine(overlay.root, space);
             }
         });
+        self.round_child(root, Place::default());
+        for at in 0..self.overlays.len() {
+            self.round_child(self.overlays[at].root, Place::default());
+        }
 
         self.layout_runs += 1;
 
         let clip = Rect::new(0.0, 0.0, viewport.width, viewport.height);
         let rects_changed =
-            self.update_subtree(root, Point::default(), clip, false, Point::default());
+            self.update_subtree(root, Point::default(), clip, false, Shift::default());
         let settled: Vec<WidgetId> = self
             .nodes
             .iter_mut()
@@ -780,18 +935,23 @@ impl WidgetTree {
         let rects_changed = self.place_overlays(true) || rects_changed;
 
         self.layout_dirty = false;
+        let mut revealing = Vec::new();
         for (id, node) in &mut self.nodes {
             if node.handlers.on_reveal.is_some()
                 && !node.owner.data().cleaned.get()
                 && let Some(limit) = node.widget.scroll_range_child_limit()
             {
-                let end = scroll_end(&self.taffy, node, limit);
-                let offset = node.with_widget(|widget| widget.scroll_end_laid_out(end));
-                self.range_offsets.extend(offset.map(|offset| (id, offset)));
+                revealing.push((id, limit));
             }
             if node.dirty == Dirty::Layout {
                 node.dirty = Dirty::Paint;
             }
+        }
+        for (id, limit) in revealing {
+            let node = &self.nodes[id];
+            let end = scroll_end(&self.nodes, node, limit);
+            let offset = node.with_widget(|widget| widget.scroll_end_laid_out(end));
+            self.range_offsets.extend(offset.map(|offset| (id, offset)));
         }
         Some(rects_changed)
     }
@@ -809,7 +969,6 @@ impl WidgetTree {
     fn run_beside_covered(&mut self, run: impl Fn(&mut WidgetTree)) {
         let shares = self.covered_shares();
         if !shares.is_empty() {
-            self.taffy.disable_rounding();
             for (node, style) in &shares {
                 self.set_engine_style(*node, style.clone());
             }
@@ -823,7 +982,6 @@ impl WidgetTree {
                 style.padding = self.padding_around_covered(own);
                 self.set_engine_style(node, style);
             }
-            self.taffy.enable_rounding();
         }
         run(self);
     }
@@ -1058,19 +1216,13 @@ impl WidgetTree {
         origin: Point,
         clip: Rect,
         hidden: bool,
-        shift: Point,
+        shift: Shift,
     ) -> bool {
         let node = self.nodes.get(id).expect("the id is a live node");
-        let taffy_node = node.taffy;
         let hidden = hidden || node.resolved.layout.hidden;
         let overflow = node.resolved.layout.overflow;
 
-        let layout = finite(
-            *self
-                .taffy
-                .layout(taffy_node)
-                .expect("every node has a live layout node"),
-        );
+        let layout = node.layout;
         let clip = if hidden { Rect::default() } else { clip };
         let (paint_rect, paint_content, rect, content) = if hidden {
             Default::default()
@@ -1082,15 +1234,11 @@ impl WidgetTree {
                 origin.y + layout.location.y + layout.size.height,
             );
             let paint_content = inset(inset(paint_rect, layout.border), layout.padding);
-            let back = Point {
-                x: -shift.x,
-                y: -shift.y,
-            };
             (
                 paint_rect,
                 paint_content,
-                paint_rect.translated(back),
-                paint_content.translated(back),
+                shift.rect(paint_rect),
+                shift.rect(paint_content),
             )
         };
 
@@ -1114,9 +1262,25 @@ impl WidgetTree {
             self.pending_damage.push(moved);
         }
         let node = self.nodes.get_mut(id).expect("the id is a live node");
-        if node.paint_rect != paint_rect || node.paint_content != paint_content {
+        let shift = Shift {
+            place: if hidden {
+                Point::default()
+            } else {
+                shift.place
+            },
+            ..shift
+        };
+        let place = node.paint_shift.place;
+        let watched = || {
+            let watchers = node.handlers.watchers.as_ref();
+            watchers.is_some_and(|watchers| watchers.on_layout.is_some())
+        };
+        if node.paint_rect != paint_rect
+            || node.paint_content != paint_content
+            || (place != shift.place && watched())
+        {
             self.laid_out
-                .push((id, node.paint_rect, node.paint_content));
+                .push((id, node.paint_rect, node.paint_content, place));
         }
         node.rect = rect;
         node.content = content;
@@ -1173,6 +1337,7 @@ impl WidgetTree {
             node.scroll_offset,
             shift,
         );
+        let pins = node.pin.is_some();
         if repaint {
             self.mark_render(id, Dirty::Paint);
         }
@@ -1188,9 +1353,8 @@ impl WidgetTree {
             .and_then(|node| node.children.get(index))
             .copied()
         {
-            let child_shift = frame.shift(self.nodes[child].resolved.layout.position);
-            subtree_changed |=
-                self.update_subtree(child, frame.origin, frame.clip, hidden, child_shift);
+            let (origin, shift) = frame.child(&self.nodes[child], pins);
+            subtree_changed |= self.update_subtree(child, origin, frame.clip, hidden, shift);
             index += 1;
         }
         subtree_changed
@@ -1208,7 +1372,7 @@ impl WidgetTree {
         window: Rect,
         hidden: bool,
     ) -> bool {
-        self.update_subtree(root, origin, window, hidden, Point::default())
+        self.update_subtree(root, origin, window, hidden, Shift::default())
     }
 
     /// Returns the area inside the border of `id` in its paint coordinates,
@@ -1220,11 +1384,7 @@ impl WidgetTree {
     /// internal invariants for an id the caller took from the tree.
     pub(super) fn inside_border(&self, id: WidgetId) -> Rect {
         let node = &self.nodes[id];
-        let layout = self
-            .taffy
-            .layout(node.taffy)
-            .expect("every node has a live layout node");
-        inset(node.paint_rect, layout.border)
+        inset(node.paint_rect, node.layout.border)
     }
 
     /// Returns the area the children of `id` show in, in window
@@ -1244,16 +1404,12 @@ impl WidgetTree {
     /// internal invariants for an id taken from a live node's parent.
     fn child_frame(&self, id: WidgetId) -> ChildFrame {
         let node = &self.nodes[id];
-        let layout = self
-            .taffy
-            .layout(node.taffy)
-            .expect("every node has a live layout node");
         ChildFrame::new(
             node.paint_rect,
             node.rect,
             node.clip,
             node.resolved.layout.overflow,
-            layout.border,
+            node.layout.border,
             node.scroll_offset,
             node.paint_shift,
         )
@@ -1442,31 +1598,21 @@ impl WidgetTree {
 
 /// The end of a view's flowing content. Its paint-space viewport keeps the
 /// same dimensions when an enclosing scroll translates it in the window.
-fn scroll_end(taffy: &taffy::TaffyTree<WidgetId>, node: &Node, limit: usize) -> Point {
-    let layout = finite(
-        *taffy
-            .layout(node.taffy)
-            .expect("every node has a live layout node"),
-    );
+fn scroll_end(nodes: &SlotMap<WidgetId, Node>, node: &Node, limit: usize) -> Point {
+    let layout = &node.layout;
     let top = layout.border.top + layout.padding.top;
     let left = layout.border.left + layout.padding.left;
     let mut min_x = left;
     let (mut right, mut bottom) = (0.0f32, 0.0f32);
-    for child in taffy.child_ids(node.taffy).take(limit) {
-        let style = taffy
-            .style(child)
-            .expect("every child has a live layout node");
-        if style.display == taffy::Display::None || style.position == taffy::Position::Absolute {
+    for &child in node.children.iter().take(limit) {
+        let child = &nodes[child];
+        if !child.flows() {
             continue;
         }
-        let child_layout = finite(
-            *taffy
-                .layout(child)
-                .expect("every node has a live layout node"),
-        );
-        min_x = min_x.min(child_layout.location.x);
-        bottom = bottom.max(child_layout.location.y + child_layout.size.height);
-        right = right.max(child_layout.location.x + child_layout.size.width);
+        let layout = &child.layout;
+        min_x = min_x.min(layout.location.x);
+        bottom = bottom.max(layout.location.y + layout.size.height);
+        right = right.max(layout.location.x + layout.size.width);
     }
     let (horizontal, vertical) = node.with_widget(|widget| widget.scroll_axes());
     Point {
@@ -1499,10 +1645,10 @@ struct ChildFrame {
     /// The paint shift a child in the flow inherits: the node's own shift
     /// plus its scroll offset, because the child paints inside the offset
     /// scope the node's scroll produces.
-    flow_shift: Point,
+    flow_shift: Shift,
     /// The paint shift an absolutely positioned child inherits, which is the
     /// node's own shift: a scroll offset does not move it.
-    absolute_shift: Point,
+    absolute_shift: Shift,
 }
 
 impl ChildFrame {
@@ -1519,7 +1665,7 @@ impl ChildFrame {
         overflow: Overflow,
         border: taffy::Rect<f32>,
         scroll: Point,
-        shift: Point,
+        shift: Shift,
     ) -> ChildFrame {
         ChildFrame {
             origin: paint_rect.origin(),
@@ -1528,20 +1674,34 @@ impl ChildFrame {
             } else {
                 clip
             },
-            flow_shift: Point {
-                x: shift.x + scroll.x,
-                y: shift.y + scroll.y,
+            flow_shift: Shift {
+                place: shift.place,
+                offset: Point {
+                    x: shift.offset.x - scroll.x,
+                    y: shift.offset.y - scroll.y,
+                },
             },
             absolute_shift: shift,
         }
     }
 
-    /// Returns the paint shift of a child with `position`.
-    fn shift(&self, position: Position) -> Point {
-        match position {
-            Position::Absolute => self.absolute_shift,
-            Position::Relative => self.flow_shift,
+    /// Returns the origin and the paint shift of `child`, where `pins` tells
+    /// whether the node pins one of its children.
+    ///
+    /// A row of a pinning column keeps its own coordinates while the rows
+    /// around it come and go, so only its place changes then, and nothing in
+    /// it paints again.
+    fn child(&self, child: &Node, pins: bool) -> (Point, Shift) {
+        if child.resolved.layout.position == Position::Absolute {
+            return (self.origin, self.absolute_shift);
         }
+        let (mut origin, mut shift) = (self.origin, self.flow_shift);
+        if pins {
+            let top = child.layout.location.y;
+            shift.place.y += origin.y + top;
+            origin.y = -top;
+        }
+        (origin, shift)
     }
 }
 
@@ -1555,6 +1715,57 @@ fn inset(rect: Rect, edges: taffy::Rect<f32>) -> Rect {
         (rect.x1 - edges.right).max(x0),
         (rect.y1 - edges.bottom).max(y0),
     )
+}
+
+/// A place before rounding, from the top left of the layout root.
+///
+/// It adds up in single precision like the places of the engine, so the end of
+/// one box is the same number as the start of the next. Inside a row of a
+/// pinning column it counts from the top of the row, whose own place is exact.
+#[derive(Copy, Clone, Default)]
+struct Place {
+    x: f32,
+    /// The top of the innermost row of a pinning column around the place, or
+    /// zero outside of one.
+    row: f64,
+    /// How far below that top the place lies.
+    y: f32,
+}
+
+impl Place {
+    /// Returns the place this far to the right and down.
+    fn plus(self, x: f32, y: f32) -> Place {
+        Place {
+            x: self.x + x,
+            y: self.y + y,
+            ..self
+        }
+    }
+
+    /// Returns how far down the place lies.
+    fn down(self) -> f64 {
+        self.row + f64::from(self.y)
+    }
+
+    /// Returns how many whole pixels `to` lies to the right and down of this.
+    fn pixels_to(self, to: Place) -> (f32, f32) {
+        let right = round(to.x.into()) - round(self.x.into());
+        (right as f32, (round(to.down()) - round(self.down())) as f32)
+    }
+}
+
+/// Rounds the place of an edge to a whole pixel, and up from the middle of two.
+///
+/// Every edge of the layout rounds here, so boxes that touch at one place
+/// still touch.
+fn round(place: f64) -> f64 {
+    (place + 0.5).floor()
+}
+
+/// Returns how far two lengths of the engine's layout may lie apart at `place`
+/// and still stand for the same.
+fn slack(place: f32) -> f32 {
+    (place.abs() * 1e-6).max(0.01)
 }
 
 /// Returns `layout` with the position, size, border and padding held within

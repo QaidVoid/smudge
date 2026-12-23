@@ -1904,10 +1904,7 @@ impl WidgetTree {
             .borrow_mut()
             .entry(id)
             .or_insert_with(|| ClipFootprint {
-                inside: self.inside_border(id).translated(Point {
-                    x: -node.paint_shift.x,
-                    y: -node.paint_shift.y,
-                }),
+                inside: node.paint_shift.rect(self.inside_border(id)),
                 radii: self.unacknowledged_clip_radii(id, node.clip_radii),
             });
     }
@@ -1923,10 +1920,7 @@ impl WidgetTree {
                     return false;
                 }
                 *footprint = ClipFootprint {
-                    inside: self.inside_border(id).translated(Point {
-                        x: -node.paint_shift.x,
-                        y: -node.paint_shift.y,
-                    }),
+                    inside: node.paint_shift.rect(self.inside_border(id)),
                     radii: node.clip_radii,
                 };
                 true
@@ -2107,16 +2101,16 @@ impl WidgetTree {
             return None;
         }
         let animating_style = node.resolved.paint.transition.is_some() && !self.reduced_motion;
-        let back = Point {
-            x: -node.paint_shift.x,
-            y: -node.paint_shift.y,
-        };
         let clipping = node.resolved.layout.overflow.clips();
         let has_children = !node.children.is_empty();
         let corners = eligibility.map_or_else(ClipCorners::default, |(scopes, _)| scopes.get(id));
         let in_eligibility_scope =
             has_children && (clipping || node.clip_radii != Corners::ZERO) && !corners.is_empty();
-        let around_pointer = || self.inside_border(id).translated(back).contains(position);
+        let around_pointer = || {
+            node.paint_shift
+                .rect(self.inside_border(id))
+                .contains(position)
+        };
         let scoped = in_eligibility_scope && (!clipping || around_pointer());
         let watching = RECORD
             && (PENDING || settled_clips.is_some())
@@ -2199,7 +2193,11 @@ impl WidgetTree {
         };
         let admits = |radii| {
             radii == Corners::ZERO
-                || inside_rounded(self.inside_border(id).translated(back), radii, position)
+                || inside_rounded(
+                    node.paint_shift.rect(self.inside_border(id)),
+                    radii,
+                    position,
+                )
         };
         let reaches_children = admits(radii);
         let note_clip = || {
@@ -2237,7 +2235,7 @@ impl WidgetTree {
                 self.hover_clip_samples.borrow_mut().push(HoverClipSample {
                     id,
                     footprint: ClipFootprint {
-                        inside: self.inside_border(id).translated(back),
+                        inside: node.paint_shift.rect(self.inside_border(id)),
                         radii,
                     },
                     arm,

@@ -7,7 +7,8 @@
 //! the offset scope that a node with a scroll offset puts around the children
 //! its scroll moves: a renderer replays the items translated by the open
 //! offsets, which lands the operations back in the window without the tree
-//! repainting anything that only scrolled.
+//! repainting anything that only scrolled. A row of a pinning column paints
+//! from its own top, so it gets a scope for its place in the same way.
 
 use crate::geometry::{Corners, Point};
 use crate::paint::DisplayList;
@@ -119,7 +120,18 @@ impl WidgetTree {
                     offset_open = false;
                 }
             }
-            self.emit(child, list);
+            let place = self.nodes[child].paint_shift.place;
+            let place = Point {
+                x: place.x - node.paint_shift.place.x,
+                y: place.y - node.paint_shift.place.y,
+            };
+            if place == Point::default() {
+                self.emit(child, list);
+            } else {
+                list.push_place(place);
+                self.emit(child, list);
+                list.pop_place();
+            }
         }
         if offset_open {
             list.pop_offset();

@@ -27,13 +27,15 @@ After layout, the frame computes each node's rectangle in window coordinates. A 
 
 A scroll is special. Widgets paint in coordinates that leave out their ancestors' scroll offsets, so a scrolled node's paint does not change when it moves. Only its window rectangle changes, and the scroll container wraps its content in an offset. Scrolling a thousand rows therefore repaints none of them.
 
+A row of a virtual list is special in the same way. The rows above it come and go while the list scrolls, which moves it in the layout, so it paints from its own top, and the layout keeps the place of that top beside it. Only the place changes when a row above enters or leaves. Rows also keep their fraction of a pixel, so none becomes a pixel taller or shorter because of the others.
+
 ## 4. Paint
 
 Each node marked for paint asks its widget to paint again, which produces a short list of operations: fill this rounded rectangle, stroke this border, draw these glyphs. Every other node keeps the operations it produced last time. In a typical interaction, one to a few nodes paint per frame.
 
 ## 5. Display list
 
-The frame walks the tree and concatenates the nodes' cached operations, in paint order, into the display list, with clip and offset items around the subtrees that clip or scroll. The display list is the whole frame, described once, for any renderer.
+The frame walks the tree and concatenates the nodes' cached operations, in paint order, into the display list, with clip, offset and place items around the subtrees that clip, scroll or are rows of a virtual list. A renderer adds the places and offsets around an operation to its coordinates. The places and offsets of far rows cancel each other out, so the sum is taken in double precision. The damage, the CPU renderer and the Android encoder ask `Shift` in `smudge-core` for it, and the GPU renderer keeps the same sum in its transform. The display list is the whole frame, described once, for any renderer.
 
 ## 6. Damage
 

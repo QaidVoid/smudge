@@ -1,13 +1,19 @@
 //! Whole-frame behavior of `Element::pin_child`, through the builder and
 //! its binding.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
+use proptest::prelude::*;
+use proptest::test_runner::FileFailurePersistence;
 use smudge_core::app::{App, AppConfig, RepaintMode};
 use smudge_core::element::{Element, show};
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::style::{Length, px};
+use smudge_core::style::{Length, Shadow, px};
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
+use smudge_test::Harness;
 
 /// The settings for the app under test.
 fn config() -> AppConfig {
@@ -159,6 +165,90 @@ fn a_pin_under_a_hidden_view_lands_when_the_view_shows() {
     assert_eq!(rows[0].y0, 5.0);
 }
 
+/// Returns an app of a column with a row of each of `heights`, which each hold
+/// a child of the same height, `gap` apart.
+fn column_of(heights: [f32; 2], gap: f32, knobs: &Knobs) -> App {
+    let (pin, hidden) = (knobs.pin.clone(), knobs.hidden.clone());
+    App::new(config(), move || {
+        let row = |height: f32| {
+            let filled = panel().height(px(height)).shrink(0.0);
+            panel().height(px(height)).shrink(0.0).child(filled)
+        };
+        let column = Element::new(Panel).column().gap(px(gap));
+        let column = column.pin_child(move || pin.get());
+        let column = column.child(row(heights[0])).child(row(heights[1]));
+        panel().child(panel().child(column.hidden(move || hidden.get())))
+    })
+}
+
+#[test]
+fn a_child_that_fills_a_pinned_row_ends_where_the_row_and_the_next_one_meet() {
+    for tenths in 0..200 {
+        let heights = [10.7, 20.0 + tenths as f32 / 10.0];
+        for pin in [(0, 1.0), (1, 0.0), (1, 0.3)] {
+            let knobs = Knobs::new();
+            knobs.pin.set(Some(pin));
+            let mut app = column_of(heights, 0.0, &knobs);
+            let _ = app.frame();
+            let rows = rects_at(&app, ROWS);
+            assert_eq!(rows, rects_at(&app, ROWS + 1), "{heights:?} at {pin:?}");
+            assert_eq!(rows[0].y1, rows[1].y0, "{heights:?} at {pin:?}");
+        }
+    }
+}
+
+#[test]
+fn a_pinning_column_comes_back_from_hiding_as_it_was() {
+    let knobs = Knobs::new();
+    knobs.pin.set(Some((1, 0.0)));
+    let mut app = column_of([10.5, 20.5], 0.0, &knobs);
+    let _ = app.frame();
+    let shown = rects_at(&app, ROWS);
+    for hidden in [true, false] {
+        knobs.hidden.set(hidden);
+        let _ = app.frame();
+    }
+    assert_eq!(rects_at(&app, ROWS), shown);
+}
+
+#[test]
+fn a_gap_far_below_a_pixel_still_moves_the_next_row_of_a_pinning_column() {
+    let knobs = Knobs::new();
+    knobs.pin.set(Some((0, 1.0)));
+    let gap = 1.0 / 1024.0;
+    let mut app = column_of([20.5 - gap, 20.0], gap, &knobs);
+    let _ = app.frame();
+    assert_eq!(rects_at(&app, ROWS)[1].y0, 22.0);
+}
+
+/// Draws nothing, and reports the top of the rectangle it paints into.
+struct Reports(Rc<Cell<f32>>);
+
+impl Widget for Reports {
+    fn paint(&self, cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {
+        self.0.set(cx.rect.y0);
+    }
+}
+
+#[test]
+fn rows_paint_from_their_own_tops_as_soon_as_their_column_pins() {
+    let knobs = Knobs::new();
+    knobs.pin.set(None);
+    let (pin, top) = (knobs.pin.clone(), Rc::new(Cell::new(f32::NAN)));
+    let reported = top.clone();
+    let mut app = App::new(config(), move || {
+        let column = Element::new(Panel).column();
+        let column = column.pin_child(move || pin.get());
+        let column = column.child(panel().height(px(20.0)));
+        panel().child(column.child(Element::new(Reports(reported.clone())).height(px(20.0))))
+    });
+    for (pin, paints_at) in [(None, 20.0), (Some((0, 0.0)), 0.0), (None, 20.0)] {
+        knobs.pin.set(pin);
+        let _ = app.frame();
+        assert_eq!(top.get(), paints_at, "pinned by {pin:?}");
+    }
+}
+
 #[test]
 fn a_removed_pinning_node_leaves_the_tree_consistent_and_remounts_pinned() {
     let knobs = Knobs::new();
@@ -229,5 +319,210 @@ fn a_pin_wins_over_the_offset_chosen_for_a_new_range() {
             if settles { 30.0 } else { 10.0 }
         );
         assert_eq!(rects_at(app, 2)[1].y0, 0.0, "settles {settles}");
+    }
+}
+
+#[test]
+fn an_absolute_child_stays_where_it_is_while_the_pinned_rows_move() {
+    let knobs = Knobs::new();
+    let first = knobs.first.clone();
+    let mut app = App::new(config(), move || {
+        let first = first.clone();
+        panel().child(
+            Element::new(Panel)
+                .column()
+                .pin_child(|| Some((1, 50.0)))
+                .child(panel().height(move || Length::px(first.get())))
+                .child(panel().height(px(20.0)))
+                .child(panel().absolute().width(px(10.0)).height(px(10.0))),
+        )
+    });
+    let _ = app.frame();
+    let before = rects_at(&app, 2);
+
+    knobs.first.set(45.0);
+    let _ = app.frame();
+    let after = rects_at(&app, 2);
+    assert_eq!(after[1], before[1], "the pinned row stays put");
+    assert_eq!(after[2], before[2], "the absolute child stays put");
+}
+
+/// What the nested columns read: the heights of the outer rows' headers and
+/// of the inner rows, the gap between rows, both pins, whether the columns are
+/// hidden, and how far the view around them scrolled.
+#[derive(Clone)]
+struct Nested {
+    heights: [RwSignal<f32>; 6],
+    gap: RwSignal<f32>,
+    hidden: RwSignal<bool>,
+    outer: RwSignal<(usize, f32)>,
+    inner: RwSignal<(usize, f32)>,
+    offset: RwSignal<f32>,
+    pressed: RwSignal<Option<(usize, usize)>>,
+}
+
+impl Nested {
+    /// Three rows in a pinning column. Each holds a header, a clipped column
+    /// that pins one of three rows of its own, and a mark without a flow. The
+    /// inner rows are filled by a child.
+    fn view(&self) -> Element<Panel> {
+        let (outer, offset) = (self.outer.clone(), self.offset.clone());
+        let (hidden, gap) = (self.hidden.clone(), self.gap.clone());
+        let mut column = Element::new(Panel)
+            .column()
+            .shrink(0.0)
+            .gap(move || px(gap.get()).into())
+            .hidden(move || hidden.get())
+            .pin_child(move || Some(outer.get()));
+        for row in 0..3 {
+            let (header, inner) = (self.heights[row].clone(), self.inner.clone());
+            let gap = self.gap.clone();
+            let mut nested = Element::new(Panel)
+                .column()
+                .shrink(0.0)
+                .gap(move || px(gap.get()).into())
+                .pin_child(move || Some(inner.get()));
+            for at in 0..3 {
+                let (height, pressed) = (self.heights[3 + at].clone(), self.pressed.clone());
+                let inside = height.clone();
+                let filled = panel().height(move || px(inside.get() - 2.0)).shrink(0.0);
+                nested = nested.child(
+                    panel()
+                        .height(move || px(height.get()))
+                        .shrink(0.0)
+                        .on_press(move || pressed.set(Some((row, at))))
+                        .background(Color::rgba(40 * at as u8, 90, 60 * row as u8, 120))
+                        .border(1.0)
+                        .child(filled),
+                );
+            }
+            column = column.child(
+                panel()
+                    .column()
+                    .shrink(0.0)
+                    .corner_radius(if row == 1 { 6.0 } else { 0.0 })
+                    .shadows(move || {
+                        Rc::from([Shadow::new(Point { x: 0.0, y: 2.0 }, 6.0, Color::BLACK)])
+                    })
+                    .background(Color::rgba(200, 220, 40 * row as u8, 200))
+                    .child(panel().height(move || px(header.get())).shrink(0.0))
+                    .child(
+                        panel()
+                            .column()
+                            .height(px(60.0))
+                            .shrink(0.0)
+                            .corner_radius(if row == 2 { 9.0 } else { 0.0 })
+                            .clip(true)
+                            .child(nested),
+                    )
+                    .child(
+                        panel()
+                            .absolute()
+                            .width(px(7.0))
+                            .height(px(7.0))
+                            .background(Color::BLACK),
+                    ),
+            );
+        }
+        panel()
+            .column()
+            .width(px(200.0))
+            .height(px(200.0))
+            .scroll_offset(move || Point {
+                x: 0.0,
+                y: offset.get(),
+            })
+            .child(column)
+    }
+
+    fn harness(&self, scale: f32) -> Harness {
+        let view = self.clone();
+        let mut harness = Harness::new(200.0, 200.0, scale, move || panel().child(view.view()));
+        harness.settle();
+        harness
+    }
+}
+
+/// The depths of the rows in both columns.
+const NESTED: [usize; 2] = [3, 6];
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 48,
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/proptest-regressions/pin.txt"
+        )))),
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn nested_pins_draw_and_hit_what_a_fresh_layout_shows(
+        scale in prop::sample::select(vec![1.0f32, 1.25, 1.5, 2.0]),
+        whole in any::<bool>(),
+        steps in prop::collection::vec((0usize..12, 4.0f32..50.0), 1..12),
+    ) {
+        let value = |value: f32| if whole { value.round() } else { value };
+        let nested = Nested {
+            heights: std::array::from_fn(|at| RwSignal::new(value(9.3 + 6.7 * at as f32))),
+            gap: RwSignal::new(0.0),
+            hidden: RwSignal::new(false),
+            outer: RwSignal::new((1, 40.0)),
+            inner: RwSignal::new((1, 12.0)),
+            offset: RwSignal::new(0.0),
+            pressed: RwSignal::new(None),
+        };
+        let mut harness = nested.harness(scale);
+        for (what, number) in steps {
+            match what {
+                0..6 => nested.heights[what].set(value(number)),
+                6 | 7 => nested.outer.set((what - 5, value(number))),
+                8 => nested.inner.set((number as usize % 3, value(number))),
+                9 => nested.offset.set(number / 3.0),
+                10 => nested.gap.set(value(number / 8.0)),
+                _ => {
+                    let shown = NESTED.map(|depth| rects_at(harness.app(), depth));
+                    for hidden in [true, false] {
+                        nested.hidden.set(hidden);
+                        harness.settle();
+                    }
+                    prop_assert_eq!(NESTED.map(|depth| rects_at(harness.app(), depth)), shown);
+                }
+            }
+            harness.settle();
+            harness.assert_matches_full_repaint();
+            if whole {
+                harness.assert_matches(&nested.harness(scale));
+            }
+            for depth in NESTED {
+                let rows = rects_at(harness.app(), depth);
+                for pair in rows.chunks(3).flat_map(|rows| rows.windows(2)) {
+                    let apart = pair[1].y0 - pair[0].y1;
+                    let gap = nested.gap.get();
+                    prop_assert!(
+                        apart == gap || (gap > 0.0 && (apart - gap).abs() < 1.001),
+                        "rows at depth {} lie {} apart with a gap of {}", depth, apart, gap
+                    );
+                }
+            }
+            let filled = rects_at(harness.app(), NESTED[1] + 1);
+            for (row, filled) in rects_at(harness.app(), NESTED[1]).iter().zip(filled) {
+                let apart = [filled.y0 - row.y0 - 1.0, row.y1 - 1.0 - filled.y1];
+                prop_assert!(apart.iter().all(|by| by.abs() < 0.01), "{filled:?} in {row:?}");
+            }
+            let shown = rects_at(harness.app(), NESTED[0]);
+            let inner = rects_at(harness.app(), NESTED[1]);
+            for (index, rect) in inner.iter().enumerate() {
+                let (row, at) = (index / 3, index % 3);
+                let port = Rect::new(0.0, shown[row].y1 - 60.0, 200.0, shown[row].y1);
+                let seen = rect.intersect(port).intersect(Rect::new(0.0, 0.0, 200.0, 200.0));
+                if seen.height() < 2.0 {
+                    continue;
+                }
+                nested.pressed.set(None);
+                harness.click(Point { x: 100.0, y: (seen.y0 + seen.y1) / 2.0 });
+                prop_assert_eq!(nested.pressed.get(), Some((row, at)));
+            }
+        }
     }
 }

@@ -1,15 +1,20 @@
 //! Selecting by touch in a text field that lies in a scrolling list.
 
+use std::rc::Rc;
 use std::time::Duration;
 
+use smudge_core::element::Element;
 use smudge_core::geometry::{Point, Rect};
+use smudge_core::input::InputEvent;
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::semantics::Role;
-use smudge_core::style::px;
-use smudge_core::widget::panel;
+use smudge_core::semantics::{Role, TextAffinity, TextOffset};
+use smudge_core::style::{Edges, Length, px};
+use smudge_core::widget::{Panel, panel};
 use smudge_test::Harness;
 use smudge_text::text_area;
-use smudge_widgets::{ScrollExt, column, number_field, scroll};
+use smudge_widgets::{
+    ListScroll, ScrollExt, column, number_field, scroll, virtual_list_keyed_with_scroll,
+};
 
 const LONG: Duration = Duration::from_millis(500);
 const TICK: Duration = Duration::from_millis(16);
@@ -302,4 +307,92 @@ fn a_number_field_is_selected_as_a_whole() {
     harness.touch_up(1, point);
     harness.settle();
     assert_eq!(selection(&mut harness), (0, 3));
+}
+
+/// Where the focused field says its carets, the text it has selected and its
+/// visible part are in the window, and where its handles are.
+fn told(harness: &mut Harness) -> (Vec<Rect>, Vec<Rect>) {
+    let app = harness.app();
+    let key = app.editor_key(app.root_surface()).expect("a focused field");
+    let field = app.focused_editor(key).expect("the key is current");
+    let (start, end) = field.span().selection();
+    let carets = [0, start, end].map(|byte| {
+        let affinity = TextAffinity::Downstream;
+        let caret = field.caret_rect(TextOffset { byte, affinity });
+        caret.expect("the field is laid out")
+    });
+    let mut parts = Vec::new();
+    field.range_rects(start..end, &mut parts);
+    let parts = parts.iter().map(|part| part.rect);
+    let rects = carets.into_iter().chain(parts).chain([field.visible()]);
+    let rects = rects
+        .map(|rect| field.to_surface().map_rect(rect))
+        .collect();
+    (rects, handles(harness))
+}
+
+/// A row with a field, which is 60 logical pixels tall.
+fn field_row() -> Element<Panel> {
+    let field = text_area(RwSignal::new(String::from("hello brave new world")));
+    panel()
+        .column()
+        .padding(px(10.0))
+        .height(px(60.0))
+        .shrink(0.0)
+        .child(field.width(px(120.0)).height(px(40.0)))
+}
+
+/// The pixels leave out the scroll bar at the right edge.
+#[test]
+fn a_field_in_a_row_far_down_tells_and_draws_its_text_where_it_shows() {
+    let index = ListScroll::new();
+    let list = index.clone();
+    let mut listed = Harness::new(200.0, 300.0, 1.0, move || {
+        let row = |key: &u64| match key {
+            800 => field_row(),
+            _ => panel().height(px(60.0)),
+        };
+        let keys = || (0..1000).collect::<Rc<[u64]>>();
+        virtual_list_keyed_with_scroll(keys, |key| *key, 60.0, row, None, &list).height(px(300.0))
+    });
+    let top = RwSignal::new(100.0);
+    let above = top.clone();
+    let mut alone = Harness::new(200.0, 300.0, 1.0, move || {
+        let above = above.clone();
+        let place = move || Edges {
+            top: px(above.get()),
+            right: px(0.0),
+            bottom: Length::Auto,
+            left: px(0.0),
+        };
+        let row = field_row().absolute().inset(place);
+        panel().height(px(300.0)).clip(true).child(row)
+    });
+    let start = 800.0 * 60.0;
+    listed.settle();
+    index.seek(start - top.get());
+    listed.settle();
+    for harness in [&mut listed, &mut alone] {
+        harness.settle();
+        let word = Point { x: 60.0, y: 120.0 };
+        harness.touch_down(1, word);
+        harness.advance(LONG);
+        harness.touch_up(1, word);
+        harness.settle();
+        assert_eq!(handles(harness).len(), 2);
+        harness.move_to(Point { x: 180.0, y: 290.0 });
+    }
+    for by in [0.0, 7.0, -30.0, 100.0, 40.0] {
+        listed.event(InputEvent::Wheel {
+            delta: Point { x: 0.0, y: by },
+        });
+        top.set(top.get() - by);
+        listed.settle();
+        alone.settle();
+        assert_eq!(index.offset(), start - top.get());
+        assert_eq!(told(&mut listed), told(&mut alone), "at {}", top.get());
+        let shown = (0..300).flat_map(|y| (0..180).map(move |x| (x, y)));
+        let other = shown.filter(|(x, y)| listed.pixel(*x, *y) != alone.pixel(*x, *y));
+        assert_eq!(other.collect::<Vec<_>>(), [], "at {}", top.get());
+    }
 }

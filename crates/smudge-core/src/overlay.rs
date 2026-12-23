@@ -415,18 +415,13 @@ impl WidgetTree {
                 .unwrap_or_default();
             // The layout root's location already holds its margin, so the
             // overlay is placed as its margin box.
-            let size = self
-                .taffy
-                .layout(self.nodes[root].taffy)
-                .map(|layout| Size {
-                    width: finite_length(
-                        layout.size.width + layout.margin.left + layout.margin.right,
-                    ),
-                    height: finite_length(
-                        layout.size.height + layout.margin.top + layout.margin.bottom,
-                    ),
-                })
-                .unwrap_or_default();
+            let layout = &self.nodes[root].layout;
+            let size = Size {
+                width: finite_length(layout.size.width + layout.margin.left + layout.margin.right),
+                height: finite_length(
+                    layout.size.height + layout.margin.top + layout.margin.bottom,
+                ),
+            };
             let free = self.uncovered(window);
             let origin = match placement {
                 Placement::Cover => Point::default(),

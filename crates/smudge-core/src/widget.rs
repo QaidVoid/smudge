@@ -146,7 +146,9 @@ pub trait Widget: Any + type_name::TypeName {
     /// settle in the same frame, up to the frame's update-round limit.
     ///
     /// The default does nothing. This hook is independent of any
-    /// [`Element::on_layout`](crate::element::Element::on_layout) handler.
+    /// [`Element::on_layout`](crate::element::Element::on_layout) handler,
+    /// which hears where the node is in the whole column when it lies in a
+    /// row whose paint coordinates start at the top of the row.
     fn laid_out(&mut self, _rect: Rect, _content: Rect) {}
 
     /// Limits the scroll range to the first returned number of direct children
@@ -232,7 +234,10 @@ pub trait Widget: Any + type_name::TypeName {
     /// Paint coordinates are logical window coordinates with the scroll
     /// offsets of the enclosing scroll views left out, so outside a scrolled
     /// subtree they are the window's own. A scroll then moves the operations
-    /// without asking the widget to paint again.
+    /// without asking the widget to paint again. Inside a column with
+    /// [`Element::pin_child`](crate::element::Element::pin_child), such as the
+    /// rows of a virtual list, they start at the top of the row instead, so a
+    /// row stays as it is while the rows around it come and go.
     ///
     /// `cx` carries the node's rectangle after layout, in paint coordinates,
     /// and its resolved style. Paint this node only: its children paint

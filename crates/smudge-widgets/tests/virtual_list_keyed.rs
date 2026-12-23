@@ -9,22 +9,24 @@
 //! has, so the tests that tell a measurement from an estimate can rely on
 //! the difference.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use proptest::prelude::*;
 use proptest::test_runner::FileFailurePersistence;
-use smudge_core::element::RevealOrder;
-use smudge_core::geometry::{Point, Rect, Size};
-use smudge_core::input::InputEvent;
+use smudge_core::element::{Element, Placement, RevealOrder};
+use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
+use smudge_core::input::{Handled, InputEvent, Key};
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::style::px;
+use smudge_core::semantics::Role;
+use smudge_core::style::{Edges, Length, px};
 use smudge_core::widget::{Panel, panel};
 use smudge_test::Harness;
 use smudge_text::{TextSystem, label};
 
 use smudge_widgets::{
-    ListScroll, ScrollExt, scroll, virtual_list_keyed, virtual_list_keyed_with_scroll,
+    ListScroll, ScrollExt, canvas, scroll, virtual_list_keyed, virtual_list_keyed_with_scroll,
 };
 
 /// The height of the list, in logical pixels.
@@ -1502,4 +1504,479 @@ fn a_smaller_stride_keeps_the_anchor_and_extent_of_unchanged_mounted_rows() {
 #[test]
 fn a_smaller_stride_keeps_the_latest_height_reported_before_the_change() {
     resize_mounted_labels(true);
+}
+
+/// Heights that are whole pixels, and heights that are not.
+const HEIGHTS: [fn(u64) -> f32; 2] = [
+    |key| row_height(key, 3),
+    |key| 40.0 + (key % 7) as f32 * 0.3,
+];
+
+/// How often a row was mounted and painted.
+#[derive(Default)]
+struct Counts {
+    mounted: Cell<u32>,
+    painted: Cell<u32>,
+}
+
+/// Builds a list of `items` with a color of its own for each row, and counts
+/// how often each one was mounted and painted.
+fn counting_harness(
+    items: &RwSignal<Vec<u64>>,
+    height: fn(u64) -> f32,
+    following: Option<RwSignal<bool>>,
+) -> (Harness, Rc<[Counts]>) {
+    TextSystem::bundled_only().install();
+    let rows: Rc<[Counts]> = (0..400).map(|_| Counts::default()).collect();
+    let (items, counts) = (items.clone(), Rc::clone(&rows));
+    let mut harness = Harness::new(WINDOW.width, WINDOW.height, 1.0, move || {
+        let (items, counts) = (items.clone(), Rc::clone(&counts));
+        let list = virtual_list_keyed(
+            move || Rc::from(items.get()),
+            |key| *key,
+            ESTIMATE,
+            move |&key| {
+                let counts = Rc::clone(&counts);
+                counts[key as usize].mounted.update(|count| count + 1);
+                canvas(move |painter| {
+                    counts[key as usize].painted.update(|count| count + 1);
+                    let all = Rect::from_origin_size(Point::default(), painter.size());
+                    painter.fill_rect(all, Corners::default(), key_color(key));
+                })
+                .height(px(height(key)))
+            },
+        )
+        .height(px(VIEWPORT_HEIGHT));
+        match following.clone() {
+            Some(following) => list.follow_end(following),
+            None => list,
+        }
+    });
+    harness.settle();
+    harness.move_to(POINTER);
+    (harness, rows)
+}
+
+/// A color that no other of 400 rows has, and that is not the background's.
+fn key_color(key: u64) -> Color {
+    Color::rgb(40 + (key % 100) as u8, 10 * (key / 100) as u8, 90)
+}
+
+/// Returns the keys whose rows show in the middle of the viewport, from the
+/// top down.
+fn shown_keys(harness: &Harness) -> Vec<u64> {
+    let mut keys: Vec<u64> = (0..WINDOW.height as u32)
+        .map(|y| {
+            let [red, green, ..] = harness.pixel(320, y).expect("the pixel is in the window");
+            u64::from(red - 40) + 100 * u64::from(green / 10)
+        })
+        .collect();
+    keys.dedup();
+    keys
+}
+
+/// Runs `step` for each of `steps` and checks after it that no row was painted
+/// more often than it was mounted, and that every row on screen was painted
+/// since it was.
+///
+/// A row may be mounted and painted shortly before it comes into view, because
+/// the first layout goes by estimated heights.
+fn assert_paints_only_what_appears<T>(
+    harness: &mut Harness,
+    rows: &[Counts],
+    steps: impl IntoIterator<Item = T>,
+    mut step: impl FnMut(&mut Harness, T),
+) {
+    for at in steps {
+        step(harness, at);
+        harness.settle();
+        harness.assert_matches_full_repaint();
+        let shown = shown_keys(harness);
+        assert!(
+            shown.is_sorted_by(|a, b| b - a == 1),
+            "{shown:?} leaves none out"
+        );
+        for (key, row) in (0..).zip(rows) {
+            let (mounted, painted) = (row.mounted.get(), row.painted.get());
+            assert!(
+                painted <= mounted && (painted == mounted || !shown.contains(&key)),
+                "row {key} was mounted {mounted} times and painted {painted} times, \
+                 and {shown:?} show"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_scroll_paints_exactly_the_rows_that_come_into_view() {
+    for height in HEIGHTS {
+        for step in [37.0, 150.0] {
+            let items = RwSignal::new((0..400).collect());
+            let (mut harness, rows) = counting_harness(&items, height, None);
+            let turns = (6000.0 / step) as usize;
+            let steps = std::iter::repeat_n(step, turns).chain(std::iter::repeat_n(-step, turns));
+            assert_paints_only_what_appears(&mut harness, &rows, steps, wheel);
+        }
+    }
+}
+
+/// The end of the rows must stay the end of the layout, so rows of broken
+/// heights cannot always keep their fraction of a pixel, but mostly do.
+#[test]
+fn a_row_added_to_a_followed_list_rarely_repaints_rows_of_broken_heights() {
+    let items = RwSignal::new((0..100).collect::<Vec<_>>());
+    let following = Some(RwSignal::new(true));
+    let (mut harness, rows) = counting_harness(&items, HEIGHTS[1], following);
+    rows.iter().for_each(|row| row.painted.set(0));
+    for key in 100..160 {
+        items.update(|items| items.push(key));
+        harness.settle();
+        harness.assert_matches_full_repaint();
+    }
+    assert!(rows[100..160].iter().all(|row| row.painted.get() > 0));
+    let paints: u32 = rows.iter().map(|row| row.painted.get()).sum();
+    assert!(paints < 250, "{paints} paints for 60 new rows");
+}
+
+#[test]
+fn a_row_added_to_a_followed_list_repaints_no_other_row() {
+    let items = RwSignal::new((0..100).collect::<Vec<_>>());
+    let following = Some(RwSignal::new(true));
+    let (mut harness, rows) = counting_harness(&items, HEIGHTS[0], following);
+    assert_eq!(shown_keys(&harness).last(), Some(&99));
+    assert_paints_only_what_appears(&mut harness, &rows, 100..160, |_, key| {
+        items.update(|items| items.push(key));
+    });
+    assert_eq!(shown_keys(&harness).last(), Some(&159));
+}
+
+#[test]
+fn a_followed_list_ends_at_the_end_of_its_viewport() {
+    for step in [0.0, 0.3, 0.5, 0.7] {
+        let items = RwSignal::new((0..60u64).collect::<Vec<_>>());
+        let shown = items.clone();
+        let mut harness = Harness::new(200.0, 200.0, 1.0, move || {
+            let shown = shown.clone();
+            virtual_list_keyed(
+                move || Rc::from(shown.get()),
+                |key| *key,
+                40.0,
+                move |key| panel().height(px(30.0 + (key % 7) as f32 * step)),
+            )
+            .height(px(200.0))
+            .follow_end(RwSignal::new(true))
+        });
+        harness.settle();
+        harness.move_to(Point { x: 50.0, y: 50.0 });
+        for key in 60..140 {
+            items.update(|items| items.push(key));
+            harness.settle();
+            if key % 9 == 0 {
+                wheel(&mut harness, -333.0);
+                harness.settle();
+                wheel(&mut harness, 9999.0);
+                harness.settle();
+            }
+            let last = rows_by_position(&harness).last().copied();
+            let end = last.map(|(top, height)| top + height);
+            assert_eq!(end, Some(200.0), "after row {key} with steps of {step}");
+        }
+    }
+}
+
+/// The next row leaves the last line of the one above it in view.
+#[test]
+fn a_row_of_any_height_keeps_its_bottom_border() {
+    for heights in [
+        [31.9; 5],
+        [20.1, 128.4, 20.0, 20.0, 20.0],
+        [20.3, 56.6, 66.6, 20.0, 20.0],
+    ] {
+        for scale in [1.0, 1.5] {
+            let mut harness = Harness::new(100.0, 220.0, scale, move || {
+                virtual_list_keyed(
+                    || Rc::from((0..100).collect::<Vec<usize>>()),
+                    |key| *key,
+                    30.0,
+                    move |key| {
+                        let row = panel().height(px(heights[key % 5]));
+                        row.background(Color::WHITE)
+                            .border(1.0)
+                            .border_color(Color::BLACK)
+                    },
+                )
+                .height(px(220.0))
+            });
+            harness.settle();
+            harness.move_to(Point { x: 50.0, y: 50.0 });
+            for step in 0..60 {
+                wheel(&mut harness, 20.0);
+                harness.settle();
+                for (top, height) in rows_by_position(&harness) {
+                    let end = top + height;
+                    if top < 0.0 || end > 220.0 {
+                        continue;
+                    }
+                    let last = harness.pixel(50, (end * scale) as u32 - 1);
+                    assert_eq!(
+                        last,
+                        Some([0, 0, 0, 255]),
+                        "the row from {top} to {end} at scale {scale} after {step} steps"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A translucent row that ends with a black line on its right half.
+fn lined_row(height: f32) -> Element<Panel> {
+    let inset = Edges {
+        top: Length::Auto,
+        right: px(0.0),
+        bottom: px(0.0),
+        left: px(50.0),
+    };
+    let line = panel().absolute().inset(inset).height(px(1.0));
+    panel()
+        .height(px(height))
+        .shrink(0.0)
+        .background(Color::rgba(0, 0, 0, 100))
+        .child(line.background(Color::BLACK))
+}
+
+/// A list of rows with these heights, which lie below the pointer.
+fn lined_list(heights: Rc<[f32]>, scroll: ListScroll, scale: f32) -> Harness {
+    let mut harness = Harness::new(100.0, 300.0, scale, move || {
+        let (heights, keys) = (Rc::clone(&heights), (0..heights.len()).collect());
+        virtual_list_keyed_with_scroll(
+            move || Rc::clone(&keys),
+            |key: &usize| *key,
+            30.0,
+            move |key| lined_row(heights[*key]),
+            None,
+            &scroll,
+        )
+        .height(px(300.0))
+    });
+    harness.settle();
+    harness.move_to(Point { x: 20.0, y: 20.0 });
+    harness
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 24, ..config() })]
+
+    /// Where a scroll puts the edge that two rows share inside a pixel, both
+    /// cover their part of it, which is at most ten shades lighter than one
+    /// row. A pixel between the rows or under both would differ by far more.
+    #[test]
+    fn rows_of_any_height_touch_at_every_scale_and_scroll(
+        heights in prop::collection::vec(11.0f32..45.0, 60),
+        scale in prop::sample::select(vec![1.0f32, 1.25, 1.5, 2.0]),
+        whole in any::<bool>(),
+        steps in prop::collection::vec(-120.0f32..260.0, 1..10),
+    ) {
+        let mut harness = lined_list(heights.into(), ListScroll::new(), scale);
+        for step in steps {
+            wheel(&mut harness, if whole { step.round() } else { step });
+            harness.settle();
+            harness.assert_matches_full_repaint();
+            let column = |x: f32| {
+                let at = (x * scale) as u32;
+                (0..(300.0 * scale) as u32)
+                    .map(|y| harness.pixel(at, y).expect("the pixel is in the window")[0])
+                    .collect::<Vec<_>>()
+            };
+            let lightest = if whole && scale.fract() == 0.0 { 155 } else { 165 };
+            let fill = column(20.0);
+            prop_assert!(fill.iter().all(|shade| (155..=lightest).contains(shade)), "{:?}", fill);
+            let lines = column(80.0);
+            let ink: Vec<f32> = lines
+                .split(|shade| *shade >= 155)
+                .filter(|line| !line.is_empty())
+                .map(|line| line.iter().map(|shade| 1.0 - f32::from(*shade) / 155.0).sum())
+                .collect();
+            prop_assert!(ink.len() > 4);
+            for line in &ink[1..ink.len() - 1] {
+                prop_assert!((line - scale).abs() < 0.1, "a line of {line} pixels");
+            }
+        }
+    }
+
+    #[test]
+    fn a_scrolled_list_draws_like_all_of_its_rows(
+        seed in 0u64..100,
+        scale in prop::sample::select(vec![1.0f32, 1.25, 1.5, 2.0]),
+        steps in prop::collection::vec(-120.0f32..260.0, 1..10),
+    ) {
+        let heights: Rc<[f32]> = (0..200).map(|key| (row_height(key, seed) / 4.0).ceil()).collect();
+        let scroll = ListScroll::new();
+        let mut harness = lined_list(Rc::clone(&heights), scroll.clone(), scale);
+        for step in steps {
+            wheel(&mut harness, step);
+            harness.settle();
+        }
+        let offset = scroll.offset();
+        let mut all = Harness::new(100.0, 300.0, scale, move || {
+            let rows = panel()
+                .column()
+                .height(px(300.0))
+                .scroll_offset(Point { x: 0.0, y: offset });
+            heights.iter().fold(rows, |rows, height| rows.child(lined_row(*height)))
+        });
+        all.settle();
+        for y in 0..(300.0 * scale) as u32 {
+            for x in [20.0, 80.0] {
+                let x = (x * scale) as u32;
+                prop_assert_eq!(harness.pixel(x, y), all.pixel(x, y), "at {}, {}", x, y);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_focused_row_takes_no_keys_once_it_left_the_window() {
+    let heard = RwSignal::new(0);
+    let counts = heard.clone();
+    let mut harness = Harness::new(200.0, 300.0, 1.0, move || {
+        let counts = counts.clone();
+        virtual_list_keyed(
+            || (0..100).collect::<Rc<[u64]>>(),
+            |key| *key,
+            30.0,
+            move |_| {
+                let counts = counts.clone();
+                panel().height(px(30.0)).on_key(move |event| {
+                    counts.update(|count| *count += u32::from(event.pressed));
+                    Handled::No
+                })
+            },
+        )
+        .height(px(300.0))
+    });
+    harness.settle();
+    harness.click(Point { x: 50.0, y: 15.0 });
+    harness.press_key(Key::Character("a".into()));
+    assert_eq!(heard.get(), 1);
+
+    let mut scrolled = 0.0;
+    while scrolled < 30.0 * (OVERSCAN + 1) as f32 {
+        wheel(&mut harness, 10.0);
+        harness.frame();
+        scrolled += 10.0;
+    }
+    harness.press_key(Key::Character("a".into()));
+    assert_eq!(heard.get(), 1, "the row is gone from the window");
+}
+
+#[test]
+fn nodes_in_different_rows_measure_their_distance() {
+    let placed: Rc<RefCell<BTreeMap<u64, Rect>>> = Rc::default();
+    let heard = Rc::new(Cell::new(0u32));
+    let first = RwSignal::new(30.0);
+    let mut harness = {
+        let (placed, heard, first) = (Rc::clone(&placed), Rc::clone(&heard), first.clone());
+        Harness::new(200.0, 300.0, 1.0, move || {
+            let (placed, heard, first) = (Rc::clone(&placed), Rc::clone(&heard), first.clone());
+            virtual_list_keyed(
+                || (0..100).collect::<Rc<[u64]>>(),
+                |key| *key,
+                30.0,
+                move |key| {
+                    let (key, first) = (*key, first.clone());
+                    let (placed, heard) = (Rc::clone(&placed), Rc::clone(&heard));
+                    let mark = panel().height(px(10.0)).on_layout(move |rect| {
+                        placed.borrow_mut().insert(key, rect);
+                        heard.set(heard.get() + 1);
+                    });
+                    panel()
+                        .column()
+                        .padding(px(5.0))
+                        .height(move || px(if key == 0 { first.get() } else { 30.0 }))
+                        .child(mark)
+                },
+            )
+            .height(px(300.0))
+        })
+    };
+    harness.settle();
+    let distance = |from: u64, to: u64| {
+        let placed = placed.borrow();
+        placed[&to].y0 - placed[&from].y0
+    };
+    assert_eq!(distance(1, 4), 90.0);
+
+    let before = heard.get();
+    harness.move_to(Point { x: 50.0, y: 50.0 });
+    wheel(&mut harness, 10.0);
+    harness.settle();
+    assert_eq!(heard.get(), before, "a scroll inside the mounted rows");
+    wheel(&mut harness, -10.0);
+    harness.settle();
+
+    first.set(50.0);
+    harness.settle();
+    assert_eq!(distance(0, 4), 140.0, "the first row grew");
+    assert_eq!(distance(1, 4), 90.0);
+}
+
+#[test]
+fn a_popup_and_the_accessibility_tree_follow_a_row_far_down() {
+    const POPUP: Color = Color::rgb(200, 30, 30);
+    let index = ListScroll::new();
+    let list = index.clone();
+    let mut harness = Harness::new(200.0, 300.0, 1.0, move || {
+        virtual_list_keyed_with_scroll(
+            || (0..1000).collect::<Rc<[u64]>>(),
+            |key| *key,
+            30.0,
+            |key| {
+                let anchor = panel()
+                    .role(Role::Button)
+                    .accessible_label(format!("Row {key}"))
+                    .width(px(40.0))
+                    .height(px(20.0));
+                let popup = || {
+                    panel()
+                        .role(Role::Dialog)
+                        .width(px(80.0))
+                        .height(px(50.0))
+                        .background(POPUP)
+                };
+                let open = RwSignal::new(*key == 800);
+                panel()
+                    .height(px(30.0))
+                    .child(anchor.overlay(open, Placement::Below, popup))
+            },
+            None,
+            &list,
+        )
+        .height(px(300.0))
+    });
+    harness.settle();
+    index.seek_fraction(0.8);
+    harness.settle();
+    harness.move_to(Point { x: 50.0, y: 50.0 });
+    wheel(&mut harness, 24_000.0 - 100.0 - index.offset());
+    harness.settle();
+
+    for top in [100.0, 93.0] {
+        assert_eq!(index.offset(), 24_000.0 - top);
+        let nodes = harness.app().semantics_nodes();
+        let row = nodes
+            .iter()
+            .find(|node| node.label.as_deref() == Some("Row 800"));
+        let row = row.expect("the row is mounted").bounds;
+        assert_eq!(row, Rect::new(0.0, top, 40.0, top + 20.0));
+        let popup = nodes.iter().find(|node| node.role == Role::Dialog);
+        let popup = popup.expect("the popup is open").bounds;
+        assert_eq!((popup.x0, popup.y0), (0.0, top + 20.0));
+        let red = Some([POPUP.r, POPUP.g, POPUP.b, 255]);
+        assert_eq!(harness.pixel(70, top as u32 + 21), red);
+        assert_eq!(harness.pixel(70, top as u32 + 69), red);
+        assert_ne!(harness.pixel(70, top as u32 + 71), red);
+        wheel(&mut harness, 7.0);
+        harness.settle();
+    }
 }

@@ -1048,6 +1048,35 @@ fn a_drop_in_each_zone_gives_the_layout_move_panel_gives_and_keeps_panels_mounte
 }
 
 #[test]
+fn a_dock_in_a_pinned_row_lights_the_zone_below_its_strip() {
+    TextSystem::bundled_only().install();
+    let model = RwSignal::new(split_layout());
+    let edits = model.clone();
+    let mut harness = Harness::new(480.0, 240.0, 1.0, move || {
+        let row = dock(edits, |key| DockPanel::new(key.to_owned(), panel));
+        panel()
+            .column()
+            .pin_child(|| Some((1, 40.0)))
+            .child(panel().height(px(700.0)).shrink(0.0))
+            .child(row.width(pct(100.0)).height(px(200.0)).shrink(0.0))
+    });
+    harness.settle();
+    let target = named(&mut harness, Role::Group, "Two").bounds;
+    assert_eq!(target.y0, 40.0);
+    let from = tab_center(&mut harness, "One");
+    let to = Point {
+        x: (target.x0 + target.x1) * 0.5,
+        y: target.y0 + STRIP + 5.0,
+    };
+    drag(&mut harness, from, to);
+    let mut expected = split_layout();
+    expected
+        .move_panel("One", &[Branch::Second], Zone::Top)
+        .expect("the panel and the group exist");
+    assert_eq!(model.get(), expected);
+}
+
+#[test]
 fn small_groups_band_their_edges_with_the_floor_and_the_cap() {
     let (mut cap, cap_model) = banded(192.0, 60.0);
     let target = named(&mut cap, Role::Group, "Two").bounds;

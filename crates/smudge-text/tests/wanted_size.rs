@@ -9,6 +9,7 @@ use smudge_core::editor::{
     EditorOrigin, EditorPhase, EditorRevision, EditorSpan, EditorTransform, FocusedEditor,
     RangeRect,
 };
+use smudge_core::element::for_each;
 use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::input::{InputEvent, Key};
 use smudge_core::reactive::RwSignal;
@@ -36,6 +37,9 @@ enum Step {
     Narrow(f32),
     /// A label hides or shows.
     Toggle,
+    /// The column of rows mounts others, from this one on, and keeps one of
+    /// them this far below its top.
+    Scroll(usize, usize, f32),
     /// The window gets another size and scale.
     Resize(f32, f32, f32),
     /// The window draws a frame.
@@ -54,6 +58,8 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         2 => (0usize..4, 0..WORDS.len()).prop_map(|(text, end)| Step::Write(text, end)),
         1 => (20.0f32..160.0).prop_map(Step::Narrow),
         1 => Just(Step::Toggle),
+        2 => (0usize..9, 0usize..4, 0.0f32..20.0)
+            .prop_map(|(from, pinned, below)| Step::Scroll(from, pinned, below)),
         1 => (sides(), 0usize..3).prop_map(|((width, height), scale)| {
             Step::Resize(width.ceil(), height.ceil(), [1.0, 1.25, 2.0][scale])
         }),
@@ -88,6 +94,8 @@ struct Asked {
     texts: [RwSignal<String>; 4],
     width: RwSignal<f32>,
     hidden: RwSignal<bool>,
+    first: RwSignal<usize>,
+    pin: RwSignal<(usize, f32)>,
 }
 
 impl Asked {
@@ -99,6 +107,8 @@ impl Asked {
         let (width, hidden) = (RwSignal::new(70.0), RwSignal::new(false));
         let shown = texts.clone();
         let (narrow, gone) = (width.clone(), hidden.clone());
+        let (first, pin) = (RwSignal::new(0), RwSignal::new((0, 0.0)));
+        let (from, pinned) = (first.clone(), pin.clone());
         let harness = Harness::new(200.0, 150.0, 1.0, move || {
             let [first, second, third, typed] = shown;
             let beside = third.clone();
@@ -119,10 +129,20 @@ impl Asked {
                 .safe_area_padding()
                 .child(panel().width(pct(37.5)).child(label(move || third.get())))
                 .child(text_area(typed).width(pct(48.0)));
+            let rows = for_each(
+                move || (from.get()..from.get() + 4).collect(),
+                |row| *row,
+                |row| {
+                    let text = label(&WORDS[..4 + row * 5]);
+                    panel().padding(px(1.3 + row as f32 * 0.7)).child(text)
+                },
+            );
+            let rows = rows.column().pin_child(move || Some(pinned.get()));
             panel()
                 .padding(px(4.6))
                 .safe_area_padding()
                 .child(row)
+                .child(panel().height(px(60.0)).clip(true).child(rows))
                 .child(wrapping)
         });
         Asked {
@@ -131,6 +151,8 @@ impl Asked {
             texts,
             width,
             hidden,
+            first,
+            pin,
         }
     }
 
@@ -145,6 +167,10 @@ impl Asked {
             Step::Write(text, end) => self.texts[text].set(WORDS[..end].to_owned()),
             Step::Narrow(width) => self.width.set(width),
             Step::Toggle => self.hidden.update(|hidden| *hidden = !*hidden),
+            Step::Scroll(first, pinned, below) => {
+                self.first.set(first);
+                self.pin.set((pinned, below));
+            }
             Step::Resize(width, height, scale) => {
                 let size = Size::new(width, height);
                 self.harness.app().set_viewport(size, scale);
@@ -302,6 +328,8 @@ impl Reader {
                 texts,
                 width,
                 hidden,
+                first: RwSignal::new(0),
+                pin: RwSignal::new((0, 0.0)),
             },
             followed,
             heard,

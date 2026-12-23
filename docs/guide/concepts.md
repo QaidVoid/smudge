@@ -131,7 +131,7 @@ let swatch = Element::new(Swatch { color: Color::rgb(80, 150, 255) })
     .size(Size::new(48.0, 48.0));
 ```
 
-Paint coordinates leave out the scroll offsets of the views around the widget, so a scroll moves what it painted without painting it again. Between marks, a widget draws nothing. If a custom widget needs to prepare state from its final size, use [`Widget::laid_out`](/guide/widgets#writing-your-own) instead of doing it in paint. The hook runs before paint when the rectangle or content box changes.
+Paint coordinates leave out the scroll offsets of the views around the widget, so a scroll moves what it painted without painting it again. Inside the rows of a virtual list they start at the top of the row, so a row is not painted again either when other rows come and go. Between marks, a widget draws nothing. If a custom widget needs to prepare state from its final size, use [`Widget::laid_out`](/guide/widgets#writing-your-own) instead of doing it in paint. The hook runs before paint when the rectangle or content box changes.
 
 A widget with several keyboard targets can report indexed focus stops. The default is zero; ordinary focusable elements still take one stop. `focus_stops` gives the count in reading order. `stop_rect` names each area in content coordinates for scroll reveal, and `key_at_stop` takes only the keys the stop handles. `PaintCx::focused_stop` tells paint which stop has a visible focus ring.
 

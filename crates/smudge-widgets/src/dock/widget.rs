@@ -623,7 +623,7 @@ fn group(path: GroupPath, state: Rc<State>, store: KeepAlive) -> AnyElement {
         },
     );
     let frame = Rc::new(zone::Frame::new());
-    let panel_top = frame.panel_top.clone();
+    let (top, panel_top) = (frame.top.clone(), frame.panel_top.clone());
     let over_state = Rc::clone(&state);
     let accepts_state = Rc::clone(&state);
     let accepts_frame = Rc::clone(&frame);
@@ -684,6 +684,11 @@ fn group(path: GroupPath, state: Rc<State>, store: KeepAlive) -> AnyElement {
             drop_state.move_panel(&key, &drop_path, zone);
         },
     )
+    .on_layout(move |rect| {
+        if top.read(|current| *current != rect.y0) {
+            top.set(rect.y0);
+        }
+    })
     .child(strip)
     .child(fill(content).on_layout(move |rect| {
         if panel_top.read(|current| *current != rect.y0) {

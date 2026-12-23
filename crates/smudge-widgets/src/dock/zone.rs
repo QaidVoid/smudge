@@ -19,12 +19,15 @@ const BAND_FLOOR: f32 = 24.0;
 /// group.
 const BAND_CAP: f32 = 0.45;
 
-/// The group and the start of the panel below its tab strip, measured in
-/// the same paint coordinates. Both hit testing and the preview use the
-/// panel boundary, including any extra space reserved by the strip's style.
+/// The group and the start of the panel below its tab strip. Both hit
+/// testing and the preview use the panel boundary, including any extra space
+/// reserved by the strip's style.
 pub(super) struct Frame {
+    /// The content box of the group, from the corner of the group.
     bounds: RwSignal<Rect>,
-    /// The first row of panel content in paint coordinates.
+    /// The top of the group, as its layout handler hears it.
+    pub(super) top: RwSignal<f32>,
+    /// The first row of panel content, as its layout handler hears it.
     pub(super) panel_top: RwSignal<f32>,
 }
 
@@ -33,13 +36,15 @@ impl Frame {
     pub(super) fn new() -> Self {
         Self {
             bounds: signal(Rect::default()),
+            top: signal(0.0),
             panel_top: signal(0.0),
         }
     }
 
     fn geometry(&self) -> (Size, f32) {
         let bounds = self.bounds.get();
-        let strip = (self.panel_top.get() - bounds.y0).clamp(0.0, bounds.height().max(0.0));
+        let below = self.panel_top.get() - self.top.get() - bounds.y0;
+        let strip = below.clamp(0.0, bounds.height().max(0.0));
         (bounds.size(), strip)
     }
 }
@@ -51,7 +56,11 @@ pub(super) struct GroupFrame {
 }
 
 impl Widget for GroupFrame {
-    fn laid_out(&mut self, _rect: Rect, content: Rect) {
+    fn laid_out(&mut self, rect: Rect, content: Rect) {
+        let content = content.translated(Point {
+            x: -rect.x0,
+            y: -rect.y0,
+        });
         if self.frame.bounds.read(|current| *current != content) {
             self.frame.bounds.set(content);
         }

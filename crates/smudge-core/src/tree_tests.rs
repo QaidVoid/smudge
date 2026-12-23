@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::geometry::{Color, Point, Rect, Size};
+use crate::geometry::{Color, Rect, Size};
 use crate::paint::PaintOp;
 use crate::reactive::{self, Owner, RenderEffect, prelude::*};
 use crate::style::{Edges, Length, Position, Style, WritingDirection};
@@ -294,7 +294,7 @@ fn removing_a_painted_node_damages_its_painted_bounds() {
         inner: Rect::default(),
         inside: bounds,
         clip,
-        shift: Point::default(),
+        shift: crate::paint::Shift::default(),
     };
     tree.nodes[child].painted = Some(painted);
 
@@ -977,7 +977,7 @@ fn a_tree_node_keeps_its_size() {
         0
     };
     let size = std::mem::size_of::<super::Node>();
-    assert!(size <= 2112 + devtools, "a node takes {size} bytes");
+    assert!(size <= 2216 + devtools, "a node takes {size} bytes");
 }
 
 #[test]
