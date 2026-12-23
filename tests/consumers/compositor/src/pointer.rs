@@ -2,6 +2,7 @@
 
 use smithay::backend::input::ButtonState;
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent};
+use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size};
 use smudge::commands::SurfaceId;
@@ -32,7 +33,22 @@ pub enum Target {
 }
 
 /// What the buttons belong to, from the first that goes down until the last
-/// comes up. It stays the same when a window closes in between.
+/// comes up.
+///
+/// A press, the moves after it and its release all go to one surface, wherever
+/// the pointer is meanwhile. Once that surface is gone, nothing hears of the
+/// rest. The one exception is [`Popup`](Hold::Popup), where the client asks for
+/// it with the serial of this press. A popup that answers a key leaves a held
+/// press where it is.
+///
+/// When the screen loses the mouse, the press ends. A client hears of a release,
+/// because Wayland has nothing else for it. A title bar or the menu hears that
+/// the press is cancelled, so that it takes it for no click.
+///
+/// [`pointer_moved`](Compositor::pointer_moved),
+/// [`pointer_button`](Compositor::pointer_button) and
+/// [`release_buttons`](Compositor::release_buttons) are the only places that
+/// decide by this who hears of the pointer.
 pub enum Hold {
     /// A title bar or the menu, which the pointer pressed at this place of the
     /// output.
@@ -40,6 +56,11 @@ pub enum Hold {
     /// A surface in the window with this title bar, and where the surface was
     /// when the pointer pressed it.
     Client(SurfaceId, WlSurface, Point<f64, Logical>),
+    /// The press that opened a popup, which took the pointer over. The client
+    /// named the serial of the press for it. Each surface of the client hears
+    /// of the pointer while that is over it, so that the press can end on a
+    /// choice. The next press belongs to one surface again.
+    Popup,
     /// The window follows the pointer, and did so up to this place.
     Move(SurfaceId, Point<f64, Logical>),
     /// An edge follows the pointer from the place and the size it had.
@@ -71,7 +92,7 @@ impl Hold {
     pub fn grabs(&self, bar: SurfaceId) -> bool {
         match self {
             Hold::Move(grabbed, _) | Hold::Resize(grabbed, ..) => *grabbed == bar,
-            Hold::Drawn(..) | Hold::Client(..) | Hold::Nothing => false,
+            Hold::Drawn(..) | Hold::Client(..) | Hold::Popup | Hold::Nothing => false,
         }
     }
 }
@@ -83,9 +104,9 @@ impl Compositor {
         self.pointer = location;
         self.pointer_time = time;
         match &self.hold {
-            None => self.update_hover(true),
+            None | Some(Hold::Popup) => self.update_hover(true),
             Some(Hold::Drawn(surface, _)) => self.move_on(*surface),
-            Some(Hold::Client(..)) => self.move_on_client(None),
+            Some(Hold::Client(..)) => self.move_on_client(self.held()),
             Some(Hold::Move(..) | Hold::Resize(..)) => self.pull_window(),
             Some(Hold::Nothing) => {}
         }
@@ -100,9 +121,21 @@ impl Compositor {
         if !pressed && !self.buttons.contains(&button) {
             return;
         }
-        if pressed && self.hold.is_none() {
-            self.update_hover(false);
-            self.hold = Some(self.press(button));
+        if pressed {
+            self.clicks.clear();
+        }
+        match (&self.hold, &self.over) {
+            (None, _) if pressed => {
+                self.update_hover(false);
+                self.hold = Some(self.press(button));
+            }
+            (Some(Hold::Popup), Some(Target::Client(bar, surface, place)))
+                if pressed && self.is_of_popup(self.over.as_ref()) =>
+            {
+                self.hold = Some(Hold::Client(*bar, surface.clone(), *place));
+            }
+            (Some(Hold::Popup), _) if pressed => self.end_popup_grab(),
+            _ => {}
         }
         self.buttons.retain(|held| *held != button);
         if pressed {
@@ -110,7 +143,9 @@ impl Compositor {
         }
         match &self.hold {
             Some(Hold::Drawn(surface, _)) => self.button_on(*surface, button, pressed),
-            Some(Hold::Client(..)) => self.button_on_client(button, state),
+            Some(Hold::Client(..) | Hold::Popup | Hold::Nothing) => {
+                self.button_on_client(button, state);
+            }
             Some(Hold::Move(..) | Hold::Resize(..)) if !pressed && button == LEFT_BUTTON => {
                 self.end_grab();
             }
@@ -162,6 +197,9 @@ impl Compositor {
         let mut shown = self.windows.iter().rev().filter(|framed| framed.is_mapped);
         shown.find_map(|framed| {
             let bar = framed.bar.id();
+            if let Some((surface, place)) = framed.popup_under(location) {
+                return Some(Target::Client(bar, surface, place));
+            }
             if framed.bar_area().to_f64().contains(location) {
                 return Some(Target::Bar(bar));
             }
@@ -178,7 +216,7 @@ impl Compositor {
     /// Lets what is under the pointer know of it, unless buttons hold it
     /// elsewhere. Without a motion only a new target hears of it.
     pub fn update_hover(&mut self, moved: bool) {
-        if self.hold.is_some() {
+        if !matches!(self.hold, None | Some(Hold::Popup)) {
             return;
         }
         let target = self.under(self.pointer);
@@ -202,13 +240,21 @@ impl Compositor {
         });
     }
 
-    /// Decides what a press belongs to, and raises the window it is on.
+    /// Decides what a press belongs to, and raises the window it is on. While
+    /// a popup has the keyboard, the windows of its client stay in their order.
     fn press(&mut self, button: u32) -> Hold {
+        let is_of_popup = self.is_of_popup(self.over.as_ref());
+        if !is_of_popup {
+            self.end_popup_grab();
+            self.give_keys();
+        }
         let target = self.over.clone();
         if !matches!(target, Some(Target::Menu(_))) {
             self.close_menu();
         }
-        if let Some(bar) = target.as_ref().and_then(Target::window) {
+        if let Some(bar) = target.as_ref().and_then(Target::window)
+            && !is_of_popup
+        {
             self.raise(bar);
         }
         match target {
@@ -320,6 +366,32 @@ impl Compositor {
         }
     }
 
+    /// The surface of a client that was pressed, and where it was then. There
+    /// is none once the surface is gone.
+    fn held(&self) -> Option<(WlSurface, Point<f64, Logical>)> {
+        let Some(Hold::Client(_, surface, pressed_at)) = &self.hold else {
+            return None;
+        };
+        surface.is_alive().then(|| (surface.clone(), *pressed_at))
+    }
+
+    /// Lets go of what the popups held, after they closed. A press on another
+    /// surface of their client still belongs to that one.
+    pub fn release_from_popups(&mut self) {
+        let is_over = match &self.hold {
+            Some(Hold::Popup) => true,
+            Some(Hold::Client(bar, surface, _)) => {
+                let framed = self.window(*bar);
+                framed.and_then(|framed| framed.place_of(surface)).is_none()
+            }
+            _ => false,
+        };
+        if is_over {
+            self.hold = Some(Hold::Nothing);
+        }
+        self.move_on_client(self.held());
+    }
+
     /// Returns how far the surface that holds the pointer moved since the
     /// press.
     fn moved_since_press(&self) -> Point<f64, Logical> {
@@ -331,11 +403,10 @@ impl Compositor {
         place.map_or_else(Point::default, |place| place - *pressed_at)
     }
 
-    /// Sends the pointer to a surface of a client, or to none. While a client
-    /// holds the pointer, the seat keeps it on the surface that was pressed
-    /// and takes that for being where it was then, so the place follows how
-    /// the surface moved.
-    fn move_on_client(&mut self, focus: Option<(WlSurface, Point<f64, Logical>)>) {
+    /// Sends the pointer to a surface of a client, or to none. The seat takes a
+    /// surface that was pressed for being where it was then, so the place
+    /// follows how the surface moved.
+    pub fn move_on_client(&mut self, focus: Option<(WlSurface, Point<f64, Logical>)>) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
@@ -352,10 +423,13 @@ impl Compositor {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        let serial = SERIAL_COUNTER.next_serial();
+        let focus = pointer.current_focus();
+        self.clicks.extend(focus.map(|client| (serial, client)));
         let event = ButtonEvent {
             button,
             state,
-            serial: SERIAL_COUNTER.next_serial(),
+            serial,
             time: self.pointer_time,
         };
         pointer.button(self, &event);

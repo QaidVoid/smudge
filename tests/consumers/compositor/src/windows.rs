@@ -1,7 +1,8 @@
 //! The windows with their title bars: their order, their size and their menu.
 
 use smithay::desktop::space::SpaceElement;
-use smithay::desktop::{Window, WindowSurfaceType};
+use smithay::desktop::utils::under_from_surface_tree;
+use smithay::desktop::{PopupKind, Window, WindowSurfaceType};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_surface::XdgSurface;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -130,6 +131,9 @@ impl Compositor {
     pub fn let_go(&mut self, bar: SurfaceId) {
         if self.menu.as_ref().is_some_and(|menu| menu.owner == bar) {
             self.close_menu();
+        }
+        if let Some(framed) = self.window(bar) {
+            framed.dismiss_popups();
         }
         if self.hold.as_ref().is_some_and(|hold| hold.grabs(bar)) {
             self.hold = Some(Hold::Nothing);
@@ -288,15 +292,21 @@ impl Framed {
         Rectangle::new(corner, self.window.geometry().size)
     }
 
-    /// Finds the surface of the client at a place and where that surface is.
+    /// Finds the surface of the window at a place and where that surface is.
     pub fn surface_under(
         &self,
         location: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        let origin = self.origin();
-        let local = location - origin.to_f64();
-        let (surface, offset) = self.window.surface_under(local, WindowSurfaceType::ALL)?;
-        Some((surface, (origin + offset).to_f64()))
+        surface_in(self.toplevel.wl_surface(), self.origin(), location)
+    }
+
+    /// Finds the surface of a popup at a place and where that surface is.
+    pub fn popup_under(
+        &self,
+        location: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        let mut popups = self.popups().into_iter();
+        popups.find_map(|(popup, origin)| surface_in(popup.wl_surface(), origin, location))
     }
 
     /// Finds the edge or corner around the window at a place outside of it. A
@@ -444,7 +454,7 @@ impl Framed {
     /// Finds where a surface of the client is now, also while the pointer is
     /// elsewhere.
     pub fn place_of(&self, surface: &WlSurface) -> Option<Point<f64, Logical>> {
-        let mut place = self.origin();
+        let mut place = Point::default();
         let mut surface = surface.clone();
         while let Some(parent) = get_parent(&surface) {
             place += with_states(&surface, |states| {
@@ -453,7 +463,12 @@ impl Framed {
             });
             surface = parent;
         }
-        (surface == *self.toplevel.wl_surface()).then(|| place.to_f64())
+        let is_popup = |(popup, _): &(PopupKind, _)| *popup.wl_surface() == surface;
+        let origin = match surface == *self.toplevel.wl_surface() {
+            true => self.origin(),
+            false => self.popups().into_iter().find(is_popup)?.1,
+        };
+        Some((origin + place).to_f64())
     }
 
     /// Where the main surface of the client starts, which may be outside of
@@ -512,4 +527,16 @@ impl Framed {
             (limits.min_size, limits.max_size)
         })
     }
+}
+
+/// Finds the surface at a place among one that starts at `origin` and its
+/// subsurfaces, and where it starts.
+fn surface_in(
+    surface: &WlSurface,
+    origin: Point<i32, Logical>,
+    location: Point<f64, Logical>,
+) -> Option<(WlSurface, Point<f64, Logical>)> {
+    let kind = WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE;
+    let (surface, origin) = under_from_surface_tree(surface, location, origin, kind)?;
+    Some((surface, origin.to_f64()))
 }

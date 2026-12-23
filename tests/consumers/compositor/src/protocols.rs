@@ -6,11 +6,11 @@ use smithay::backend::renderer::utils::{
 use smithay::input::pointer::CursorImageStatus;
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
-use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_popup::XdgPopup;
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_popup::{self, XdgPopup};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_positioner::XdgPositioner;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_surface::{self, XdgSurface};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::XdgToplevel;
-use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_wm_base::XdgWmBase;
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_wm_base::{self, XdgWmBase};
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId};
 use smithay::reexports::wayland_server::protocol::{
     wl_buffer, wl_output::WlOutput, wl_seat, wl_surface::WlSurface,
@@ -22,6 +22,7 @@ use smithay::utils::Serial;
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     CompositorClientState, CompositorHandler, CompositorState, get_parent, is_sync_subsurface,
+    with_states,
 };
 use smithay::wayland::output::OutputHandler;
 use smithay::wayland::selection::SelectionHandler;
@@ -75,6 +76,8 @@ impl CompositorHandler for Compositor {
         }
         if let Some(bar) = self.bar_of(&root) {
             self.window_committed(bar, surface == &root);
+        } else {
+            self.popup_committed(&root);
         }
     }
 }
@@ -133,23 +136,35 @@ impl XdgShellHandler for Compositor {
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
-        surface.send_popup_done();
+        let role = self.new_role.take();
+        let role = role.expect("a popup is made from an xdg_surface");
+        self.popup_roles.push((surface.clone(), role));
+        let _ = self.popups.track_popup(surface.into());
     }
 
-    fn grab(&mut self, _surface: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {}
+    fn popup_destroyed(&mut self, surface: PopupSurface) {
+        self.popup_roles.retain(|(popup, _)| *popup != surface);
+        self.popup_closed();
+    }
+
+    fn grab(&mut self, surface: PopupSurface, _seat: wl_seat::WlSeat, serial: Serial) {
+        self.grab_for_popup(surface, serial);
+    }
 
     fn reposition_request(
         &mut self,
-        _surface: PopupSurface,
-        _positioner: PositionerState,
-        _token: u32,
+        surface: PopupSurface,
+        positioner: PositionerState,
+        token: u32,
     ) {
+        self.place_popup(&surface, positioner);
+        surface.send_repositioned(token);
     }
 }
 
 impl Compositor {
     /// Finds the title bar of the window of a surface.
-    fn bar_of(&self, surface: &WlSurface) -> Option<SurfaceId> {
+    pub fn bar_of(&self, surface: &WlSurface) -> Option<SurfaceId> {
         let mut windows = self.windows.iter();
         let found = windows.find(|framed| framed.toplevel.wl_surface() == surface)?;
         Some(found.bar.id())
@@ -233,6 +248,82 @@ impl Dispatch<XdgSurface, XdgSurfaceUserData> for Compositor {
     }
 }
 
+/// Keeps the shell that a surface comes from, which hears of the errors
+/// between its popups.
+impl Dispatch<XdgWmBase, XdgWmBaseUserData> for Compositor {
+    fn request(
+        compositor: &mut Compositor,
+        client: &Client,
+        shell: &XdgWmBase,
+        request: xdg_wm_base::Request,
+        data: &XdgWmBaseUserData,
+        display: &DisplayHandle,
+        init: &mut DataInit<'_, Compositor>,
+    ) {
+        if let xdg_wm_base::Request::GetXdgSurface { surface, .. } = &request {
+            with_states(surface, |states| {
+                states
+                    .data_map
+                    .insert_if_missing_threadsafe(|| shell.clone());
+            });
+        }
+        <XdgShellState as Dispatch<XdgWmBase, _, Compositor>>::request(
+            compositor, client, shell, request, data, display, init,
+        );
+    }
+
+    fn destroyed(
+        compositor: &mut Compositor,
+        client: ClientId,
+        shell: &XdgWmBase,
+        data: &XdgWmBaseUserData,
+    ) {
+        <XdgShellState as Dispatch<XdgWmBase, _, Compositor>>::destroyed(
+            compositor, client, shell, data,
+        );
+    }
+}
+
+/// Refuses to close a popup before the ones that belong to it.
+impl Dispatch<XdgPopup, XdgShellSurfaceUserData> for Compositor {
+    fn request(
+        compositor: &mut Compositor,
+        client: &Client,
+        popup: &XdgPopup,
+        request: xdg_popup::Request,
+        data: &XdgShellSurfaceUserData,
+        display: &DisplayHandle,
+        init: &mut DataInit<'_, Compositor>,
+    ) {
+        if let xdg_popup::Request::Destroy = &request
+            && let Some(closed) = compositor.shell_state.get_popup(popup)
+        {
+            let mut popups = compositor.shell_state.popup_surfaces().iter();
+            let surface = closed.wl_surface();
+            if popups.any(|other| other.get_parent_surface().as_ref() == Some(surface)) {
+                let shell = with_states(surface, |states| states.data_map.get().cloned());
+                let shell: XdgWmBase = shell.expect("a popup comes from a shell");
+                let error = xdg_wm_base::Error::NotTheTopmostPopup;
+                shell.post_error(error, "a popup closed before the one on it");
+            }
+        }
+        <XdgShellState as Dispatch<XdgPopup, _, Compositor>>::request(
+            compositor, client, popup, request, data, display, init,
+        );
+    }
+
+    fn destroyed(
+        compositor: &mut Compositor,
+        client: ClientId,
+        popup: &XdgPopup,
+        data: &XdgShellSurfaceUserData,
+    ) {
+        <XdgShellState as Dispatch<XdgPopup, _, Compositor>>::destroyed(
+            compositor, client, popup, data,
+        );
+    }
+}
+
 impl XdgDecorationHandler for Compositor {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
         toplevel.with_pending_state(|state| state.decoration_mode = Some(Mode::ServerSide));
@@ -299,7 +390,5 @@ delegate_seat!(Compositor);
 delegate_shm!(Compositor);
 delegate_xdg_decoration!(Compositor);
 delegate_global_dispatch!(Compositor: [XdgWmBase: ()] => XdgShellState);
-delegate_dispatch!(Compositor: [XdgWmBase: XdgWmBaseUserData] => XdgShellState);
 delegate_dispatch!(Compositor: [XdgPositioner: XdgPositionerUserData] => XdgShellState);
-delegate_dispatch!(Compositor: [XdgPopup: XdgShellSurfaceUserData] => XdgShellState);
 delegate_dispatch!(Compositor: [XdgToplevel: XdgShellSurfaceUserData] => XdgShellState);

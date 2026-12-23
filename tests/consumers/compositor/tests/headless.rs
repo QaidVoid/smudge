@@ -39,10 +39,10 @@ use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
 };
 use wayland_protocols::xdg::shell::client::xdg_popup::{self, XdgPopup};
-use wayland_protocols::xdg::shell::client::xdg_positioner::XdgPositioner;
+use wayland_protocols::xdg::shell::client::xdg_positioner::{self, XdgPositioner};
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
-use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
+use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 
 /// The size of the output in logical pixels.
 const OUTPUT: (i32, i32) = (400, 300);
@@ -52,6 +52,13 @@ const WINDOW: (i32, i32) = (200, 100);
 
 /// The color of the client's window, with blue first.
 const GREEN: [u8; 4] = [0, 200, 0, 255];
+
+/// The color of the client's popups.
+const BLUE: [u8; 4] = [200, 0, 0, 255];
+
+/// The colors of popups that a test tells apart.
+const RED: [u8; 4] = [0, 0, 200, 255];
+const YELLOW: [u8; 4] = [0, 200, 200, 255];
 
 /// A compositor on its event loop, with the scale of its output.
 struct Desk {
@@ -69,6 +76,7 @@ struct Client {
     compositor: WlCompositor,
     subcompositor: WlSubcompositor,
     shell: XdgWmBase,
+    seat: WlSeat,
     clipboards: WlDataDeviceManager,
     clipboard: WlDataDevice,
     shm: wl_shm::WlShm,
@@ -82,6 +90,8 @@ struct Client {
 struct Told {
     /// The surface of the window with what its pixels come from.
     surface: Option<(WlSurface, wl_shm::WlShm)>,
+    /// The surfaces of further windows.
+    others: Vec<(XdgSurface, WlSurface)>,
     /// Whether the client leaves what it is asked for unanswered, with the
     /// serial of the last such request.
     waits: bool,
@@ -95,14 +105,20 @@ struct Told {
     /// What the compositor can do with a window.
     capabilities: Vec<u8>,
     closes: usize,
-    /// How many popups the compositor dismissed.
-    dismissed: usize,
+    /// The popups in the order they opened.
+    popups: Vec<Popup>,
     /// How many frames the client may draw, and on how many outputs it is.
     frames: usize,
     outputs: usize,
     /// Whether the client has the pointer, and the keyboard.
     has_pointer: bool,
     has_keys: bool,
+    /// The surfaces that the pointer and the keyboard came to last.
+    pointed: Option<WlSurface>,
+    typed: Option<WlSurface>,
+    /// The serials of the buttons and keys that went down or up. A popup that
+    /// takes the pointer names the last one.
+    serials: Vec<u32>,
     /// The sizes that an output says it can have.
     modes: Vec<(i32, i32)>,
     /// How often the client got the keyboard.
@@ -119,6 +135,42 @@ struct Told {
     /// How often the pointer moved over the client, and where it was last.
     motions: usize,
     pointer: (f64, f64),
+}
+
+/// A popup of a client.
+struct Popup {
+    surface: WlSurface,
+    role: XdgSurface,
+    popup: XdgPopup,
+    /// The place next to its parent and the size that the compositor chose.
+    area: (i32, i32, i32, i32),
+    color: [u8; 4],
+    is_dismissed: bool,
+}
+
+/// Where a popup goes next to its parent.
+struct Place {
+    /// The place in the parent that the popup starts from.
+    at: (i32, i32),
+    size: (i32, i32),
+    /// Where the popup is from there.
+    gravity: xdg_positioner::Gravity,
+    /// What may change when the output has no room.
+    adjustment: xdg_positioner::ConstraintAdjustment,
+}
+
+impl Place {
+    /// A popup to the right of and below a place in the parent, which slides
+    /// to stay on the output.
+    fn below(at: (i32, i32), size: (i32, i32)) -> Place {
+        type Adjustment = xdg_positioner::ConstraintAdjustment;
+        Place {
+            at,
+            size,
+            gravity: xdg_positioner::Gravity::BottomRight,
+            adjustment: Adjustment::SlideX | Adjustment::SlideY,
+        }
+    }
 }
 
 impl Desk {
@@ -230,14 +282,32 @@ impl Desk {
         self.rest();
     }
 
+    /// Opens a popup that takes the pointer and the keyboard, below the window
+    /// of a client. A client that heard of no press yet hears of a key first.
+    fn open_menu(&mut self, client: usize, at: (i32, i32)) {
+        if self.clients[client].told.serials.is_empty() {
+            self.key(LETTER);
+            self.rest();
+            self.clients[client].told.keys.clear();
+        }
+        let role = self.clients[client].role.clone();
+        self.clients[client].open_popup(&role, Place::below(at, (60, 40)), true);
+        self.rest();
+    }
+
     /// Returns where the green of a client's window is on the output, as its
     /// left, top, right and bottom.
     fn content(&mut self) -> (i32, i32, i32, i32) {
+        self.shown(GREEN)
+    }
+
+    /// Returns where a color is on the output.
+    fn shown(&mut self, color: [u8; 4]) -> (i32, i32, i32, i32) {
         let pixels = self.area((0, 0), OUTPUT);
         let mut found = (OUTPUT.0, OUTPUT.1, 0, 0);
         for (at, pixel) in pixels.iter().enumerate() {
             let (x, y) = (at as i32 % OUTPUT.0, at as i32 / OUTPUT.0);
-            if pixel[..3] == GREEN[..3] {
+            if pixel[..3] == color[..3] {
                 found = (
                     found.0.min(x),
                     found.1.min(y),
@@ -326,6 +396,7 @@ impl Client {
             compositor,
             subcompositor,
             shell,
+            seat,
             clipboards,
             clipboard,
             shm,
@@ -337,9 +408,60 @@ impl Client {
 
     /// Shows pixels of a size on a surface, whatever the compositor thinks.
     fn attach(&self, surface: &WlSurface, size: (i32, i32)) {
-        let pixels = green(&self.shm, size, &self.queue.handle());
+        let pixels = buffer(&self.shm, size, GREEN, &self.queue.handle());
         surface.attach(Some(&pixels), 0, 0);
         surface.commit();
+    }
+
+    /// Describes a place for a popup.
+    fn positioner(&self, place: Place) -> XdgPositioner {
+        let positioner = self.shell.create_positioner(&self.queue.handle(), ());
+        positioner.set_size(place.size.0, place.size.1);
+        positioner.set_anchor_rect(place.at.0, place.at.1, 1, 1);
+        positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
+        positioner.set_gravity(place.gravity);
+        positioner.set_constraint_adjustment(place.adjustment);
+        positioner
+    }
+
+    /// Opens a popup next to a window or another popup, which may take the
+    /// pointer and the keyboard.
+    fn open_popup(&mut self, parent: &XdgSurface, place: Place, takes_input: bool) {
+        let handle = self.queue.handle();
+        let surface = self.compositor.create_surface(&handle, ());
+        let role = self.shell.get_xdg_surface(&surface, &handle, ());
+        let popup = role.get_popup(Some(parent), &self.positioner(place), &handle, ());
+        if takes_input {
+            let serial = self.told.serials.last().expect("a press opens it");
+            popup.grab(&self.seat, *serial);
+        }
+        surface.commit();
+        self.told.popups.push(Popup {
+            surface,
+            role,
+            popup,
+            area: (0, 0, 0, 0),
+            color: BLUE,
+            is_dismissed: false,
+        });
+    }
+
+    /// Opens another window.
+    fn open_window(&mut self) {
+        let handle = self.queue.handle();
+        let surface = self.compositor.create_surface(&handle, ());
+        let role = self.shell.get_xdg_surface(&surface, &handle, ());
+        role.get_toplevel(&handle, ());
+        surface.commit();
+        self.told.others.push((role, surface));
+    }
+
+    /// Closes the popup that opened last.
+    fn close_popup(&mut self) {
+        let closed = self.told.popups.pop().expect("a popup");
+        closed.popup.destroy();
+        closed.role.destroy();
+        closed.surface.destroy();
     }
 
     /// Allows the window no other size.
@@ -357,11 +479,15 @@ impl Client {
 
     /// Asserts that the client was told off for pixels it showed too early.
     fn assert_unconfigured(&self) {
+        self.assert_error(&self.role, xdg_surface::Error::UnconfiguredBuffer as u32);
+    }
+
+    /// Asserts that an object got an error, which ends the connection.
+    fn assert_error<P: Proxy>(&self, object: &P, code: u32) {
         let error = self.connection.protocol_error().expect("an error");
-        let code = xdg_surface::Error::UnconfiguredBuffer as u32;
         assert_eq!(
             (&error.object_interface[..], error.object_id, error.code),
-            ("xdg_surface", self.role.id().protocol_id(), code)
+            (P::interface().name, object.id().protocol_id(), code)
         );
     }
 
@@ -383,8 +509,13 @@ impl Client {
     }
 }
 
-/// Creates a green buffer of a size in shared memory.
-fn green(shm: &wl_shm::WlShm, (width, height): (i32, i32), handle: &QueueHandle<Told>) -> WlBuffer {
+/// Creates a buffer of a size and a color in shared memory.
+fn buffer(
+    shm: &wl_shm::WlShm,
+    (width, height): (i32, i32),
+    color: [u8; 4],
+    handle: &QueueHandle<Told>,
+) -> WlBuffer {
     let name = format!("{}/{:p}", env!("CARGO_TARGET_TMPDIR"), &width);
     let mut file = std::fs::File::options()
         .read(true)
@@ -394,7 +525,7 @@ fn green(shm: &wl_shm::WlShm, (width, height): (i32, i32), handle: &QueueHandle<
         .open(&name)
         .expect("the file opens");
     std::fs::remove_file(&name).expect("the file is ours");
-    file.write_all(&GREEN.repeat((width * height) as usize))
+    file.write_all(&color.repeat((width * height) as usize))
         .expect("the pixels fit");
     let pool = shm.create_pool(file.as_fd(), width * height * 4, handle, ());
     let format = wl_shm::Format::Xrgb8888;
@@ -416,12 +547,21 @@ impl Dispatch<XdgSurface, ()> for Told {
                 return;
             }
             role.ack_configure(serial);
-            if let Some((surface, shm)) = &told.surface {
+            if let Some(popup) = told.popups.iter().find(|popup| popup.role == *role) {
+                let (_, shm) = told.surface.as_ref().expect("shared memory");
+                let size = (popup.area.2, popup.area.3);
+                let pixels = buffer(shm, size, popup.color, handle);
+                popup.surface.attach(Some(&pixels), 0, 0);
+                popup.surface.commit();
+            } else if let Some((surface, shm)) = &told.surface {
                 told.size = match told.wanted {
                     (0, 0) => WINDOW,
                     wanted => wanted,
                 };
-                let pixels = green(shm, told.size, handle);
+                let mut others = told.others.iter();
+                let other = others.find(|(other, _)| other == role);
+                let surface = other.map_or(surface, |(_, surface)| surface);
+                let pixels = buffer(shm, told.size, GREEN, handle);
                 surface.attach(Some(&pixels), 0, 0);
                 surface.commit();
             }
@@ -469,7 +609,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Told {
     ) {
         match event {
             wl_pointer::Event::Axis { value, .. } => told.scrolled += value,
-            wl_pointer::Event::Enter { .. } => told.has_pointer = true,
+            wl_pointer::Event::Enter { surface, .. } => {
+                told.has_pointer = true;
+                told.pointed = Some(surface);
+            }
             wl_pointer::Event::Leave { .. } => told.has_pointer = false,
             wl_pointer::Event::Motion {
                 surface_x,
@@ -479,7 +622,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Told {
                 told.motions += 1;
                 told.pointer = (surface_x, surface_y);
             }
-            wl_pointer::Event::Button { state, .. } => {
+            wl_pointer::Event::Button { state, serial, .. } => {
+                told.serials.push(serial);
                 let pressed = WEnum::Value(wl_pointer::ButtonState::Pressed);
                 told.buttons.push(state == pressed);
             }
@@ -498,12 +642,16 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
         _: &QueueHandle<Told>,
     ) {
         match event {
-            wl_keyboard::Event::Enter { .. } => {
+            wl_keyboard::Event::Enter { surface, .. } => {
+                told.typed = Some(surface);
                 told.has_keys = true;
                 told.keys_given += 1;
             }
             wl_keyboard::Event::Leave { .. } => told.has_keys = false,
-            wl_keyboard::Event::Key { key, state, .. } => {
+            wl_keyboard::Event::Key {
+                key, state, serial, ..
+            } => {
+                told.serials.push(serial);
                 let pressed = WEnum::Value(wl_keyboard::KeyState::Pressed);
                 told.keys.push((key + 8, state == pressed));
             }
@@ -563,14 +711,25 @@ impl Dispatch<WlCallback, ()> for Told {
 impl Dispatch<XdgPopup, ()> for Told {
     fn event(
         told: &mut Told,
-        _: &XdgPopup,
+        popup: &XdgPopup,
         event: xdg_popup::Event,
         (): &(),
         _: &Connection,
         _: &QueueHandle<Told>,
     ) {
-        if let xdg_popup::Event::PopupDone = event {
-            told.dismissed += 1;
+        let mut popups = told.popups.iter_mut();
+        let Some(popup) = popups.find(|one| one.popup == *popup) else {
+            return;
+        };
+        match event {
+            xdg_popup::Event::Configure {
+                x,
+                y,
+                width,
+                height,
+            } => popup.area = (x, y, width, height),
+            xdg_popup::Event::PopupDone => popup.is_dismissed = true,
+            _ => {}
         }
     }
 }
@@ -1112,23 +1271,6 @@ fn a_held_surface_that_moves_hears_where_the_pointer_is_on_it() {
 }
 
 #[test]
-fn a_popup_is_dismissed() {
-    let mut desk = Desk::new(1.0);
-    desk.open("Terminal");
-    let client = &desk.clients[0];
-    let handle = client.queue.handle();
-    let positioner = client.shell.create_positioner(&handle, ());
-    positioner.set_size(20, 20);
-    positioner.set_anchor_rect(0, 0, 10, 10);
-    let surface = client.compositor.create_surface(&handle, ());
-    let role = client.shell.get_xdg_surface(&surface, &handle, ());
-    role.get_popup(Some(&client.role), &positioner, &handle, ());
-    surface.commit();
-    desk.rest();
-    assert_eq!(desk.clients[0].told.dismissed, 1);
-}
-
-#[test]
 fn a_client_hears_only_of_what_the_compositor_can_do_and_gets_each_answer() {
     let mut desk = Desk::new(1.0);
     desk.open("Terminal");
@@ -1611,4 +1753,525 @@ fn a_maximized_window_keeps_a_size_on_an_output_as_low_as_its_title() {
     resized.expect("the output takes the size");
     desk.rest();
     assert_eq!(desk.clients[0].told.wanted, (400, 1));
+}
+
+#[test]
+fn a_popup_shows_above_its_window_and_the_title_and_gets_the_pointer() {
+    for scale in [1.0, 1.5] {
+        let mut desk = Desk::new(scale);
+        desk.open("Terminal");
+        let role = desk.clients[0].role.clone();
+        let place = Place::below((10, -20), (60, 40));
+        desk.clients[0].open_popup(&role, place, false);
+        desk.rest();
+        let area = desk.area((32, 32), (56, 36));
+        assert!(area.iter().all(|pixel| pixel[..3] == BLUE[..3]));
+        desk.point(40, 34);
+        desk.point(41, 35);
+        desk.rest();
+        let told = &desk.clients[0].told;
+        assert_eq!(told.pointed.as_ref(), Some(&told.popups[0].surface));
+        assert_eq!(told.pointer, (11.0, 5.0));
+        assert_eq!(told.typed.as_ref(), Some(&desk.clients[0].surface));
+
+        desk.clients[0].close_popup();
+        desk.rest();
+        assert_eq!(desk.shown(BLUE), (OUTPUT.0, OUTPUT.1, 0, 0));
+    }
+}
+
+#[test]
+fn a_popup_flips_or_slides_to_stay_on_the_output() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.drag((40, 34), (220, 164));
+    assert_eq!(desk.content(), (200, 180, 400, 280));
+    let role = desk.clients[0].role.clone();
+    desk.clients[0].open_popup(&role, Place::below((180, 90), (60, 40)), false);
+    desk.rest();
+    assert_eq!(desk.shown(BLUE), (340, 260, 400, 300));
+    desk.clients[0].close_popup();
+
+    let place = Place {
+        adjustment: xdg_positioner::ConstraintAdjustment::FlipY,
+        ..Place::below((20, 90), (60, 40))
+    };
+    desk.clients[0].open_popup(&role, place, false);
+    desk.rest();
+    let shown = desk.shown(BLUE);
+    assert!(shown.1 < 270 && shown.3 <= 271, "{shown:?} is below");
+    assert_eq!(shown.3 - shown.1, 40);
+}
+
+#[test]
+fn a_popup_of_a_popup_is_next_to_it_and_stays_on_the_output() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.open_menu(0, (150, 10));
+    assert_eq!(desk.shown(BLUE), (170, 60, 230, 100));
+    let menu = desk.clients[0].told.popups[0].role.clone();
+    desk.clients[0].open_popup(&menu, Place::below((60, 20), (200, 40)), true);
+    desk.rest();
+    assert_eq!(desk.clients[0].told.popups[1].area, (30, 20, 200, 40));
+    assert_eq!(desk.shown(BLUE), (170, 60, 400, 120));
+    desk.point(390, 110);
+    desk.rest();
+    let told = &desk.clients[0].told;
+    assert_eq!(told.pointed.as_ref(), Some(&told.popups[1].surface));
+}
+
+#[test]
+fn a_popup_takes_the_keyboard_and_gives_it_back_step_by_step() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.open_menu(0, (10, 10));
+    let menu = desk.clients[0].told.popups[0].role.clone();
+    desk.clients[0].open_popup(&menu, Place::below((60, 0), (60, 40)), true);
+    desk.rest();
+    let has_keys = |desk: &Desk, popup: usize| {
+        let told = &desk.clients[0].told;
+        told.has_keys && told.typed.as_ref() == Some(&told.popups[popup].surface)
+    };
+    assert!(has_keys(&desk, 1));
+    desk.key(LETTER);
+    desk.rest();
+    assert_eq!(desk.clients[0].told.keys, [(LETTER, true), (LETTER, false)]);
+
+    desk.clients[0].close_popup();
+    desk.rest();
+    assert!(has_keys(&desk, 0));
+    desk.clients[0].close_popup();
+    desk.rest();
+    let client = &desk.clients[0];
+    assert!(client.told.has_keys);
+    assert_eq!(client.told.typed.as_ref(), Some(&client.surface));
+}
+
+#[test]
+fn one_press_opens_a_menu_and_ends_on_a_choice() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.point(40, 70);
+    desk.button(ButtonState::Pressed);
+    desk.rest();
+    desk.open_menu(0, (20, 20));
+    desk.point(60, 90);
+    desk.rest();
+    let told = &desk.clients[0].told;
+    assert_eq!(told.pointed.as_ref(), Some(&told.popups[0].surface));
+    desk.button(ButtonState::Released);
+    desk.rest();
+    assert_eq!(desk.clients[0].told.buttons, [true, false]);
+    assert!(!desk.clients[0].told.popups[0].is_dismissed);
+}
+
+#[test]
+fn a_held_press_stays_where_it_began_when_a_key_opens_a_menu() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.point(40, 70);
+    desk.button(ButtonState::Pressed);
+    desk.rest();
+    desk.clients[0].told.serials.clear();
+    desk.open_menu(0, (20, 20));
+    assert!(!desk.clients[0].told.popups[0].is_dismissed);
+    desk.point(60, 90);
+    desk.rest();
+    let client = &desk.clients[0];
+    assert_eq!(client.told.pointed.as_ref(), Some(&client.surface));
+    desk.button(ButtonState::Released);
+    desk.rest();
+    let told = &desk.clients[0].told;
+    assert_eq!(told.buttons, [true, false]);
+    assert_eq!(told.pointed.as_ref(), Some(&told.popups[0].surface));
+    assert!(!told.popups[0].is_dismissed);
+}
+
+#[test]
+fn a_press_on_the_window_of_a_menu_is_for_its_client_to_decide() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.open_menu(0, (10, 10));
+    desk.click((200, 140), LEFT_BUTTON);
+    let client = &desk.clients[0];
+    assert_eq!(client.told.pointed.as_ref(), Some(&client.surface));
+    assert_eq!(client.told.buttons, [true, false]);
+    assert!(!client.told.popups[0].is_dismissed);
+}
+
+#[test]
+fn a_press_outside_of_its_client_closes_a_menu_and_counts_there() {
+    const DESKTOP: (i32, i32) = (380, 280);
+    const OWN_TITLE: (i32, i32) = (80, 74);
+    const OTHER: (i32, i32) = (30, 100);
+    for place in [DESKTOP, OWN_TITLE, OTHER] {
+        let mut desk = Desk::new(1.0);
+        desk.open("Other");
+        desk.open("Terminal");
+        desk.open_menu(1, (10, 10));
+        let menu = desk.clients[1].told.popups[0].role.clone();
+        desk.clients[1].open_popup(&menu, Place::below((60, 0), (60, 40)), true);
+        desk.rest();
+        desk.click(place, LEFT_BUTTON);
+        let [other, client] = &desk.clients[..] else {
+            panic!("there are two clients");
+        };
+        assert!(client.told.popups.iter().all(|popup| popup.is_dismissed));
+        assert_eq!(client.told.buttons, []);
+        assert_eq!(client.told.has_keys, place != OTHER);
+        assert_eq!(other.told.has_keys, place == OTHER);
+        if place == OTHER {
+            assert_eq!(other.told.buttons, [true, false]);
+        } else {
+            assert_eq!(client.told.typed.as_ref(), Some(&client.surface));
+        }
+        assert_eq!(desk.shown(BLUE), (OUTPUT.0, OUTPUT.1, 0, 0));
+        desk.clients[1].close_popup();
+        desk.clients[1].close_popup();
+        desk.rest();
+        desk.click((200, 180), LEFT_BUTTON);
+        assert_eq!(desk.clients[1].told.buttons, [true, false]);
+    }
+}
+
+#[test]
+fn a_menu_closes_when_another_window_or_the_window_menu_opens() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.open_menu(0, (10, 10));
+    desk.open("Editor");
+    assert!(desk.clients[0].told.popups[0].is_dismissed);
+    assert!(!desk.clients[0].told.has_keys);
+    assert!(desk.clients[1].told.has_keys);
+
+    desk.open_menu(1, (10, 10));
+    desk.key_goes(LOGO, KeyState::Pressed);
+    desk.key(F10);
+    desk.key_goes(LOGO, KeyState::Released);
+    desk.rest();
+    assert!(desk.clients[1].told.popups[0].is_dismissed);
+    assert!(!desk.clients[1].told.has_keys);
+}
+
+#[test]
+fn a_window_in_the_background_opens_no_menu() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.key(LETTER);
+    desk.rest();
+    desk.open("Editor");
+    desk.open_menu(0, (10, 10));
+    assert!(desk.clients[0].told.popups[0].is_dismissed);
+    assert!(desk.clients[1].told.has_keys);
+}
+
+#[test]
+fn a_button_of_a_menu_that_is_gone_reaches_nothing_else() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Other");
+    desk.open("Terminal");
+    desk.open_menu(1, (-50, 20));
+    desk.point(30, 120);
+    desk.button(ButtonState::Pressed);
+    desk.rest();
+    assert_eq!(desk.clients[1].told.buttons, [true]);
+    desk.clients[1].close_popup();
+    desk.rest();
+    desk.point(32, 122);
+    desk.button(ButtonState::Released);
+    desk.rest();
+    assert_eq!(desk.clients[0].told.buttons, []);
+
+    desk.click((200, 150), RIGHT_BUTTON);
+    assert_eq!(desk.clients[1].told.buttons, [true, true, false]);
+    desk.point(30, 120);
+    desk.rest();
+    assert!(desk.clients[0].told.has_pointer);
+}
+
+#[test]
+fn a_popup_moves_when_its_client_describes_another_place() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    let role = desk.clients[0].role.clone();
+    desk.clients[0].open_popup(&role, Place::below((10, 10), (60, 40)), false);
+    desk.rest();
+    let place = desk.clients[0].positioner(Place::below((190, 10), (300, 50)));
+    desk.clients[0].told.popups[0].popup.reposition(&place, 7);
+    desk.rest();
+    assert_eq!(desk.shown(BLUE), (100, 60, 400, 110));
+}
+
+#[test]
+fn popups_close_when_their_window_hides_or_the_output_changes() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    let role = desk.clients[0].role.clone();
+    desk.clients[0].open_popup(&role, Place::below((10, 10), (60, 40)), false);
+    desk.open_menu(0, (100, 10));
+    desk.compositor
+        .resize((400, 300), 1.0)
+        .expect("the output takes the size");
+    desk.rest();
+    let told = &desk.clients[0].told;
+    assert!(told.popups.iter().all(|popup| popup.is_dismissed));
+    assert_eq!(told.typed.as_ref(), Some(&desk.clients[0].surface));
+
+    desk.open_menu(0, (100, 10));
+    desk.clients[0].told.waits = true;
+    desk.clients[0].hide();
+    desk.rest();
+    let told = &desk.clients[0].told;
+    assert!(told.popups[2].is_dismissed);
+    assert!(!told.has_keys && !told.has_pointer);
+}
+
+#[test]
+fn a_client_that_disconnects_takes_its_menu_along() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Other");
+    desk.open("Terminal");
+    desk.open_menu(1, (10, 10));
+    desk.point(80, 110);
+    drop(desk.clients.pop());
+    desk.rest();
+    assert_eq!(desk.shown(BLUE), (OUTPUT.0, OUTPUT.1, 0, 0));
+    assert!(desk.clients[0].told.has_keys);
+    desk.click((80, 110), LEFT_BUTTON);
+    assert_eq!(desk.clients[0].told.buttons, [true, false]);
+}
+
+#[test]
+fn a_menu_opens_for_the_last_press_of_its_client_alone() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Other");
+    desk.click((60, 90), LEFT_BUTTON);
+    let foreign = desk.clients[0].told.serials[0];
+    desk.open("Terminal");
+    let opens_for = |desk: &mut Desk, serial: u32| {
+        desk.clients[1].told.serials.push(serial);
+        desk.open_menu(1, (100, 10));
+        let told = &desk.clients[1].told;
+        let is_open = !told.popups[0].is_dismissed;
+        assert_eq!(
+            told.typed.as_ref() == Some(&told.popups[0].surface),
+            is_open
+        );
+        desk.clients[1].close_popup();
+        desk.rest();
+        is_open
+    };
+    assert!(!opens_for(&mut desk, foreign));
+    assert!(!opens_for(&mut desk, 1));
+
+    desk.clients[1].told.serials.clear();
+    desk.click((100, 150), LEFT_BUTTON);
+    desk.click((100, 150), LEFT_BUTTON);
+    let [before, released_before, pressed, released] = desk.clients[1].told.serials[..] else {
+        panic!("there are two clicks");
+    };
+    assert!(!opens_for(&mut desk, before));
+    assert!(!opens_for(&mut desk, released_before));
+    assert!(opens_for(&mut desk, pressed));
+    assert!(opens_for(&mut desk, released));
+    desk.click((390, 290), LEFT_BUTTON);
+    assert!(!opens_for(&mut desk, released));
+}
+
+#[test]
+fn a_press_on_another_window_of_its_client_leaves_a_menu_open() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.clients[0].open_window();
+    desk.rest();
+    desk.key(LETTER);
+    desk.rest();
+    let client = &mut desk.clients[0];
+    let (role, _) = client.told.others[0].clone();
+    client.open_popup(&role, Place::below((100, 10), (60, 40)), true);
+    desk.rest();
+    desk.click((30, 100), LEFT_BUTTON);
+    let client = &desk.clients[0];
+    let told = &client.told;
+    assert_eq!(told.pointed.as_ref(), Some(&client.surface));
+    assert_eq!(told.buttons, [true, false]);
+    assert!(!told.popups[0].is_dismissed);
+    assert!(told.has_keys);
+    assert_eq!(told.typed.as_ref(), Some(&told.popups[0].surface));
+}
+
+#[test]
+fn the_newest_popup_is_on_top_and_each_is_above_the_one_it_belongs_to() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    let window = desk.clients[0].role.clone();
+    let client = &mut desk.clients[0];
+    client.open_popup(&window, Place::below((10, 10), (60, 40)), false);
+    client.open_popup(&window, Place::below((40, 10), (60, 40)), false);
+    client.told.popups[1].color = RED;
+    let first = client.told.popups[0].role.clone();
+    client.open_popup(&first, Place::below((20, 20), (60, 40)), false);
+    client.told.popups[2].color = YELLOW;
+    desk.rest();
+    for (at, popup) in [((80, 65), 1), ((80, 90), 1), ((55, 90), 2), ((40, 65), 0)] {
+        desk.point(at.0, at.1);
+        desk.rest();
+        let told = &desk.clients[0].told;
+        assert_eq!(told.pointed.as_ref(), Some(&told.popups[popup].surface));
+        let color = told.popups[popup].color;
+        assert_eq!(desk.area(at, (1, 1))[0][..3], color[..3], "at {at:?}");
+    }
+}
+
+#[test]
+fn a_popup_that_closes_before_the_one_on_it_is_an_error() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    let window = desk.clients[0].role.clone();
+    let client = &mut desk.clients[0];
+    client.open_popup(&window, Place::below((10, 10), (60, 40)), false);
+    client.open_popup(&window, Place::below((90, 10), (60, 40)), false);
+    let second = client.told.popups[1].role.clone();
+    client.open_popup(&second, Place::below((10, 10), (60, 40)), false);
+    desk.rest();
+    desk.clients[0].told.popups[0].popup.destroy();
+    desk.rest();
+    assert!(desk.clients[0].connection.protocol_error().is_none());
+    desk.clients[0].told.popups[1].popup.destroy();
+    desk.rest();
+    let client = &desk.clients[0];
+    let error = xdg_wm_base::Error::NotTheTopmostPopup;
+    client.assert_error(&client.shell, error as u32);
+}
+
+#[test]
+fn pixels_of_a_popup_before_its_first_answer_are_an_error() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    let role = desk.clients[0].role.clone();
+    desk.clients[0].told.waits = true;
+    desk.clients[0].open_popup(&role, Place::below((10, 10), (60, 40)), false);
+    desk.rest();
+    let popup = &desk.clients[0].told.popups[0];
+    desk.clients[0].attach(&popup.surface, (60, 40));
+    desk.rest();
+    let error = xdg_surface::Error::UnconfiguredBuffer;
+    desk.clients[0].assert_error(&desk.clients[0].told.popups[0].role, error as u32);
+}
+
+#[test]
+fn a_press_in_a_popup_belongs_to_it_until_it_comes_up() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Other");
+    desk.open("Terminal");
+    desk.open_menu(1, (100, 10));
+    desk.point(170, 110);
+    desk.button(ButtonState::Pressed);
+    for (x, y) in [(80, 180), (30, 100), (390, 290)] {
+        desk.point(x, y);
+        desk.rest();
+        let told = &desk.clients[1].told;
+        assert_eq!(told.pointed.as_ref(), Some(&told.popups[0].surface));
+        assert_eq!(told.pointer, (f64::from(x - 160), f64::from(y - 100)));
+    }
+    desk.point(30, 100);
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        desk.compositor.pointer_button(RIGHT_BUTTON, state, 0);
+    }
+    desk.button(ButtonState::Released);
+    desk.rest();
+    let told = &desk.clients[1].told;
+    assert_eq!(told.buttons, [true, true, false, false]);
+    assert!(!told.popups[0].is_dismissed);
+    assert_eq!(desk.clients[0].told.buttons, []);
+}
+
+#[test]
+fn another_button_outside_of_its_client_closes_a_menu_that_a_held_one_opened() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Other");
+    desk.open("Terminal");
+    desk.point(80, 110);
+    desk.button(ButtonState::Pressed);
+    desk.rest();
+    desk.open_menu(1, (100, 10));
+    desk.point(30, 100);
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        desk.compositor.pointer_button(RIGHT_BUTTON, state, 0);
+        desk.rest();
+    }
+    desk.button(ButtonState::Released);
+    desk.rest();
+    assert!(desk.clients[1].told.popups[0].is_dismissed);
+    assert_eq!(desk.clients[0].told.buttons, []);
+    desk.click((30, 100), LEFT_BUTTON);
+    assert_eq!(desk.clients[0].told.buttons, [true, false]);
+    assert!(desk.clients[0].told.has_keys);
+}
+
+#[test]
+fn a_press_that_makes_its_client_close_a_menu_still_ends_where_it_began() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.open_menu(0, (100, 10));
+    desk.point(40, 120);
+    desk.button(ButtonState::Pressed);
+    desk.rest();
+    desk.clients[0].close_popup();
+    desk.rest();
+    desk.point(390, 290);
+    desk.button(ButtonState::Released);
+    desk.rest();
+    let client = &desk.clients[0];
+    assert_eq!(client.told.pointed.as_ref(), Some(&client.surface));
+    assert_eq!(client.told.pointer, (370.0, 240.0));
+    assert_eq!(client.told.buttons, [true, false]);
+    assert!(client.told.has_keys);
+}
+
+#[test]
+fn a_press_whose_client_dies_reaches_no_other() {
+    for in_popup in [false, true] {
+        let mut desk = Desk::new(1.0);
+        desk.open("Other");
+        desk.open("Terminal");
+        if in_popup {
+            desk.open_menu(1, (10, 10));
+        }
+        desk.point(90, 120);
+        desk.button(ButtonState::Pressed);
+        desk.rest();
+        assert_eq!(desk.clients[1].told.buttons, [true]);
+        drop(desk.clients.pop());
+        desk.rest();
+        desk.point(92, 122);
+        desk.button(ButtonState::Released);
+        desk.rest();
+        assert_eq!(desk.clients[0].told.buttons, []);
+        desk.click((92, 122), LEFT_BUTTON);
+        assert_eq!(desk.clients[0].told.buttons, [true, false]);
+    }
+}
+
+#[test]
+fn a_press_ends_when_the_screen_loses_the_mouse() {
+    for in_popup in [false, true] {
+        let mut desk = Desk::new(1.0);
+        desk.open("Other");
+        desk.open("Terminal");
+        if in_popup {
+            desk.open_menu(1, (10, 10));
+        }
+        desk.point(90, 120);
+        desk.button(ButtonState::Pressed);
+        desk.compositor.release_buttons(0);
+        desk.point(-1, -1);
+        desk.rest();
+        assert_eq!(desk.clients[1].told.buttons, [true, false]);
+        assert!(!desk.clients[1].told.has_pointer);
+        desk.button(ButtonState::Released);
+        desk.click((30, 100), LEFT_BUTTON);
+        assert_eq!(desk.clients[1].told.buttons, [true, false]);
+        assert_eq!(desk.clients[0].told.buttons, [true, false]);
+    }
 }

@@ -5,9 +5,11 @@ use std::time::{Duration, Instant};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement;
-use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
+use smithay::backend::renderer::element::surface::{
+    WaylandSurfaceRenderElement, render_elements_from_surface_tree,
+};
 use smithay::backend::renderer::element::{
-    AsRenderElements, Element, default_primary_scanout_output_compare, render_elements,
+    Element, Kind, default_primary_scanout_output_compare, render_elements,
 };
 use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::backend::renderer::{Bind, Color32F, ExportMem, Offscreen};
@@ -19,6 +21,7 @@ use smithay::output::Output;
 use smithay::reexports::calloop::RegistrationToken;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::pixman;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Physical, Point, Rectangle};
 
 use crate::{Compositor, Error};
@@ -90,6 +93,16 @@ fn image_of(
     let mode = output.current_mode().expect("the output has a mode");
     let size = (mode.size.w, mode.size.h).into();
     Ok(renderer.create_buffer(Fourcc::Xrgb8888, size)?)
+}
+
+/// Collects what a surface of a client and its subsurfaces show.
+fn surface_elements(
+    renderer: &mut PixmanRenderer,
+    surface: &WlSurface,
+    origin: Point<i32, Physical>,
+    scale: f64,
+) -> Vec<Shown> {
+    render_elements_from_surface_tree(renderer, surface, origin, scale, 1.0, Kind::Unspecified)
 }
 
 impl Compositor {
@@ -175,6 +188,11 @@ impl Compositor {
         }
         let windows = self.windows.iter_mut().rev();
         for framed in windows.filter(|framed| framed.is_mapped) {
+            for (popup, origin) in framed.popups() {
+                let origin = origin.to_physical_precise_round(scale);
+                let surface = popup.wl_surface();
+                shown.extend(surface_elements(renderer, surface, origin, scale));
+            }
             let corner: Point<i32, Physical> = framed.location.to_physical_precise_round(scale);
             let bar = self.bars.element(&mut framed.bar, corner, renderer)?;
             let below = Point::from((0, bar.geometry(scale.into()).size.h));
@@ -184,12 +202,9 @@ impl Compositor {
                 .geometry()
                 .loc
                 .to_physical_precise_round(scale);
-            shown.extend(framed.window.render_elements::<Shown>(
-                renderer,
-                corner + below - inset,
-                scale.into(),
-                1.0,
-            ));
+            let origin = corner + below - inset;
+            let surface = framed.toplevel.wl_surface();
+            shown.extend(surface_elements(renderer, surface, origin, scale));
         }
 
         let mut target = renderer.bind(image)?;

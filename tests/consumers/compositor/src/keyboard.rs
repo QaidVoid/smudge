@@ -19,12 +19,17 @@ impl Compositor {
             return;
         };
         let pressed = state == KeyState::Pressed;
+        if pressed {
+            self.strokes.clear();
+        }
         let (is_taken, new_modifiers) =
             keyboard.input_intercept(self, code, state, |this, modifiers, key| {
                 this.take_key(code, modifiers, key.modified_sym(), pressed)
             });
         let serial = SERIAL_COUNTER.next_serial();
         if !is_taken {
+            let focus = keyboard.current_focus();
+            self.strokes.extend(focus.map(|client| (serial, client)));
             keyboard.input_forward(self, code, state, serial, time, new_modifiers);
         } else if new_modifiers && let Some(client) = keyboard.current_focus() {
             let modifiers = keyboard.modifier_state();
@@ -76,13 +81,22 @@ impl Compositor {
     /// Only one of them has it, because a client repeats a held key by itself
     /// until it hears of the release or loses the keyboard. For the app the
     /// title bar of the active client has the focus, so that it shows as the
-    /// active one.
+    /// active one. A popup of the active client has the keyboard before its
+    /// window, and one of another client closes.
     pub fn give_keys(&mut self) {
         let menu = self.menu.as_ref().map(|menu| menu.drawn.id());
         let bar = self.active().map(|framed| framed.bar.id());
         self.bars.app.set_focus(menu.or(bar));
         let active = self.active().filter(|_| menu.is_none());
-        let client = active.map(|framed| framed.toplevel.wl_surface().clone());
+        let mut client = active.map(|framed| framed.toplevel.wl_surface().clone());
+        if let Some(grab) = &self.popup_grab {
+            let root = grab.keyboard_grab_start_data().focus.as_ref();
+            if grab.has_ended() || root != client.as_ref() {
+                self.end_popup_grab();
+            } else {
+                client = grab.current_grab();
+            }
+        }
         if let Some(keyboard) = self.seat.get_keyboard() {
             keyboard.set_focus(self, client, SERIAL_COUNTER.next_serial());
         }

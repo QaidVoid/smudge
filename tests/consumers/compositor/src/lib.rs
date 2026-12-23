@@ -2,7 +2,8 @@
 //!
 //! It stacks the windows of its clients on one output in memory, and gives
 //! each a title bar and a window menu. A drag on the title moves the window,
-//! and one on its edges resizes it.
+//! and one on its edges resizes it. The menus of the clients show above their
+//! windows.
 //! Everything runs on one event loop: input reaches either a client or a
 //! title bar, a timer draws the next frame once something asks for one, and an
 //! idle compositor sleeps.
@@ -10,6 +11,7 @@
 mod drawing;
 pub mod keyboard;
 mod pointer;
+mod popups;
 mod protocols;
 mod title_bars;
 mod windows;
@@ -18,6 +20,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::Instant;
 
+use smithay::desktop::{PopupGrab, PopupManager};
 use smithay::input::keyboard::Keycode;
 use smithay::input::{Seat, SeatState};
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
@@ -25,12 +28,13 @@ use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{self, Interest, LoopHandle, PostAction, ping};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_surface::XdgSurface;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::WmCapabilities;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Display, DisplayHandle};
-use smithay::utils::{Logical, Point};
+use smithay::utils::{Logical, Point, Serial};
 use smithay::wayland::compositor::CompositorState;
 use smithay::wayland::selection::data_device::DataDeviceState;
-use smithay::wayland::shell::xdg::XdgShellState;
 use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
+use smithay::wayland::shell::xdg::{PopupSurface, XdgShellState};
 use smithay::wayland::shm::ShmState;
 use smudge::commands::{SurfaceId, WindowCommand};
 use smudge::embed::HostRequest;
@@ -64,6 +68,12 @@ pub struct Compositor {
     windows: Vec<Framed>,
     /// The window menu, which has the keyboard while it shows.
     menu: Option<Menu>,
+    /// The popups of all windows, and the hold that some have on the pointer
+    /// and the keyboard.
+    popups: PopupManager,
+    popup_grab: Option<PopupGrab<Compositor>>,
+    /// The objects that hear of the errors of the popups.
+    popup_roles: Vec<(PopupSurface, XdgSurface)>,
     pointer: Point<f64, Logical>,
     /// When the pointer did something last, on the clock of its device.
     pointer_time: u32,
@@ -72,6 +82,11 @@ pub struct Compositor {
     /// The buttons that are down, and what they belong to.
     buttons: Vec<u32>,
     hold: Option<Hold>,
+    /// What the clients heard of the buttons and of the keys since the last
+    /// press of one. A client names one of these when it asks for something
+    /// that only the user may set off.
+    clicks: Vec<(Serial, WlSurface)>,
+    strokes: Vec<(Serial, WlSurface)>,
     /// The held keys that no client heard of, with the menu that did.
     taken_keys: Vec<(Keycode, Option<SurfaceId>)>,
     output: Output,
@@ -135,11 +150,16 @@ impl Compositor {
             new_role: None,
             windows: Vec::new(),
             menu: None,
+            popups: PopupManager::default(),
+            popup_grab: None,
+            popup_roles: Vec::new(),
             pointer: (0.0, 0.0).into(),
             pointer_time: 0,
             over: None,
             buttons: Vec::new(),
             hold: None,
+            clicks: Vec::new(),
+            strokes: Vec::new(),
             taken_keys: Vec::new(),
             screen: Screen::new(&output)?,
             output,
@@ -147,7 +167,8 @@ impl Compositor {
     }
 
     /// Gives the output another size in pixels and another scale. The windows
-    /// stay where they are, and the maximized ones fill it again.
+    /// stay where they are, and the maximized ones fill it again. Menus close,
+    /// because their place was found for the old size.
     ///
     /// # Errors
     ///
@@ -156,6 +177,9 @@ impl Compositor {
         set_mode(&self.output, size, scale);
         self.screen.resize(&self.output)?;
         self.close_menu();
+        self.end_popup_grab();
+        self.windows.iter().for_each(Framed::dismiss_popups);
+        self.give_keys();
         self.refit_windows();
         Ok(())
     }
