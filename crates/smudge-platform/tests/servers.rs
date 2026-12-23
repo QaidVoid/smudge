@@ -192,8 +192,8 @@ mod linux {
         panel()
     }
 
-    /// Opens a window on the second monitor that moves to the first one, and
-    /// prints the number of the monitor whose middle it is in.
+    /// Opens a window on the second monitor that moves to the first one a second
+    /// after it is where it belongs, and prints the number of the monitor whose middle it is in.
     fn moves() -> impl IntoElement {
         assert!(window::supports(Capability::OutputPlacement));
         let monitors = window::outputs();
@@ -202,6 +202,7 @@ mod linux {
             .size(Size::new(200.0, 100.0))
             .output(monitors[1].id);
         let _ = window::open(attributes, move || {
+            let mut moves = Some(move || window::set_output(first));
             RenderEffect::new(move || {
                 let (Some(on), Some(at)) = (window::output(), window::position()) else {
                     return;
@@ -211,9 +212,11 @@ mod linux {
                 if (at.x - left).abs() < 2.0 && (at.y - top).abs() < 40.0 {
                     let number = monitors.iter().position(|one| one.id == on.id);
                     println!("in the middle of {number:?}");
+                    if let Some(moves) = moves.take() {
+                        timer::after(Duration::from_secs(1), moves);
+                    }
                 }
             });
-            timer::after(Duration::from_secs(1), move || window::set_output(first));
             panel()
         });
         panel()
@@ -392,16 +395,13 @@ mod linux {
     fn an_x11_window_opens_on_a_monitor_and_moves_to_another_one() -> Result<(), String> {
         let session = Wayland::start("moves", UNION)?;
         let client = Client::start(session.x11_client(&this("moves"))?);
-        let lines = std::iter::from_fn(|| client.line());
-        let mut told: Vec<_> = lines
-            .filter(|line| line.starts_with("in the middle"))
-            .take(2)
-            .collect();
-        told.dedup();
-        assert_eq!(
-            told,
-            ["in the middle of Some(1)", "in the middle of Some(0)"]
-        );
+        let mut told = std::iter::from_fn(|| client.line());
+        let mut before = "";
+        for wanted in ["in the middle of Some(1)", "in the middle of Some(0)"] {
+            let first = told.find(|line| line.starts_with("in the middle") && line != before);
+            assert_eq!(first.as_deref(), Some(wanted));
+            before = wanted;
+        }
         assert!(client.finish(), "the client ended with an error");
         Ok(())
     }
