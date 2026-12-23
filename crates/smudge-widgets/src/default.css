@@ -406,6 +406,8 @@ scrollbar, table-resize-handle {
     background-color: transparent;
 }
 
+scrollbar.idle { transition: spring(smooth); }
+
 scrollbar-thumb {
     border-radius: 2px;
     background-color: var(--border);

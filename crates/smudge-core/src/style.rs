@@ -509,6 +509,10 @@ impl PropSet {
         self.0 |= 1 << field as u8;
     }
 
+    pub(crate) fn remove(&mut self, field: StyleField) {
+        self.0 &= !(1 << field as u8);
+    }
+
     pub(crate) fn union(&mut self, other: Self) {
         self.0 |= other.0;
     }

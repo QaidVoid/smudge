@@ -551,8 +551,15 @@ extern "system" fn view_height(
     with(|host| host.view_height(number, width, pixels))
 }
 
-extern "system" fn view_at(_: *mut JNIEnv, _: jclass, view: jint, x: jfloat, y: jfloat) -> jint {
-    with(|host| host.view_at(view, x, y))
+extern "system" fn view_at(
+    _: *mut JNIEnv,
+    _: jclass,
+    view: jint,
+    x: jfloat,
+    y: jfloat,
+    finger: jboolean,
+) -> jint {
+    with(|host| host.view_at(view, x, y, finger))
 }
 
 extern "system" fn ints(env: *mut JNIEnv, _: jclass) -> jobject {

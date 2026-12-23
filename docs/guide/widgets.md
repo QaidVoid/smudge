@@ -255,6 +255,20 @@ let log = scroll(
 
 `scroll(content)` clips its content to its own box and scrolls it vertically with the wheel, a touchpad or a finger, and shows a thumb along its reading-end edge while the content does not fit. Dragging the thumb scrolls the view, and a press on the track beside it scrolls one page toward the press. The scrollbar sits on the right in left-to-right views and on the left in right-to-left views. It takes presses along that edge, eight logical pixels wide, and leaves the keyboard focus where it was, so dragging it does not take the focus out of a field. Scrolling does not repaint the content: the rows keep their paint and only move, so a scroll stays cheap however many rows it moves.
 
+**With a finger** there is no bar to hold. The scrollbar shows while a finger scrolls the view and fades out 0.8 seconds after the last movement, and every finger goes through it to the content. Views inside each other show only the bars of the one that moves. A view that your code or a screen reader scrolls shows no bar after a finger. The last pointer decides, so a laptop with a touch screen has both: once a mouse or a touchpad moves or scrolls, the bars are back and stay, and when a finger takes over again, they wait the same 0.8 seconds before they fade. An app on Android starts without them, and so does one in a browser on a device whose main pointer is a finger. When the system asks for reduced motion, the bar goes without a fade.
+
+| With a mouse | While a finger scrolls | With a finger at rest |
+|---|---|---|
+| ![A list with a scrollbar at its right edge](/scrollbar-mouse.png) | ![The same list further down, with its scrollbar](/scrollbar-finger.png) | ![The list at the same place without a scrollbar](/scrollbar-rest.png) |
+
+While the bar is away it has the class `idle`, and the view itself makes it transparent, so an `opacity` that your stylesheet gives to every scrollbar counts only while the bar shows. This rule keeps the bars in view for a finger too:
+
+```rust
+use smudge::core::stylesheet::Stylesheet;
+
+let sheet = Stylesheet::parse("bars.css", "scrollbar.idle { opacity: 1 !important; }");
+```
+
 When Tab, `autofocus()`, a focus restored after a remount, a focus trap handing the focus back, or `App::request_focus` moves the keyboard focus to a node the view hides, the view scrolls just far enough to show that node at its nearest edge, and every scroll view around it does the same. A node taller or wider than the view is shown from its top or its horizontal reading start. A click that focuses a node scrolls nothing, because the node is already under the pointer.
 
 To control the position from your own state, bind it to a signal with `ScrollExt::offset`:

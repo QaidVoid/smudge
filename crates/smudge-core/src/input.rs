@@ -94,6 +94,18 @@ pub fn finger_drag() -> Option<FingerDrag> {
     FINGER_DRAG.get()
 }
 
+/// Returns whether a finger was the last to press, move or scroll in the
+/// running window, rather than a mouse, a touchpad or a pen. A binding that
+/// reads it runs again when that changes.
+#[doc(hidden)]
+pub fn by_finger() -> bool {
+    use crate::reactive::Get;
+    crate::window::running_book().is_some_and(|book| {
+        let by_finger = book.borrow().by_finger.clone();
+        by_finger.get()
+    })
+}
+
 pub(crate) fn set_finger_drag(drag: Option<FingerDrag>) {
     FINGER_DRAG.set(drag);
 }
@@ -288,13 +300,35 @@ pub enum InputEvent {
 impl InputEvent {
     /// Returns when the device took the sample of a pointer event, if it tells.
     fn time(&self) -> Option<Instant> {
-        match self {
+        self.pointer()?.time
+    }
+
+    /// Returns the pointer this event tells about.
+    pub(crate) fn pointer(&self) -> Option<Pointer> {
+        match *self {
             InputEvent::PointerMoved { pointer, .. }
             | InputEvent::PointerDown { pointer, .. }
             | InputEvent::PointerUp { pointer, .. }
-            | InputEvent::PointerLeft { pointer }
             | InputEvent::PointerCancelled { pointer }
-            | InputEvent::PointerHandedOver { pointer, .. } => pointer.time,
+            | InputEvent::PointerLeft { pointer }
+            | InputEvent::PointerHandedOver { pointer, .. } => Some(pointer),
+            _ => None,
+        }
+    }
+
+    /// Returns whether a finger on a screen points with this event, or `None`
+    /// when nothing does.
+    pub(crate) fn by_finger(&self) -> Option<bool> {
+        match self {
+            InputEvent::PointerMoved { pointer, .. }
+            | InputEvent::PointerDown { pointer, .. }
+            | InputEvent::PointerHandedOver { pointer, .. } => {
+                Some(pointer.kind == PointerKind::Touch && !pointer.on_touchpad)
+            }
+            InputEvent::PointerMotion { .. }
+            | InputEvent::Wheel { .. }
+            | InputEvent::Pinch { .. }
+            | InputEvent::Pan { .. } => Some(false),
             _ => None,
         }
     }
@@ -397,6 +431,11 @@ pub struct Pointer {
     /// not tell. The app then uses its clock's time at the event. A scroll
     /// view's fling takes its speed from these times.
     pub time: Option<Instant>,
+    /// Whether it is a finger on a touchpad that the platform reports as it
+    /// does one on a screen. It scrolls like that one, and the app still
+    /// counts it as the mouse it moves.
+    #[doc(hidden)]
+    pub on_touchpad: bool,
 }
 
 impl Pointer {
@@ -410,6 +449,7 @@ impl Pointer {
             pressure: None,
             tilt: None,
             time: None,
+            on_touchpad: false,
         }
     }
 

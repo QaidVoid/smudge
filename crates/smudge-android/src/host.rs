@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use smudge_core::app::{App, FrameOutput};
 use smudge_core::clipboard::Clipboard;
 use smudge_core::geometry::{Point, Rect};
-use smudge_core::input::TextTouch;
+use smudge_core::input::{PointerKind, TextTouch};
 use smudge_core::style::Edges;
 use smudge_core::text::TextScale;
 use smudge_core::window::{BackEdge, BackProgress};
@@ -427,8 +427,8 @@ impl Host {
     }
 
     /// Returns the number of the hosted view that shows at this place with
-    /// nothing above it, or zero.
-    pub(crate) fn view_at(&mut self, view: i32, x: f32, y: f32) -> i32 {
+    /// nothing above it, or zero. For a `finger` a scrollbar is not above it.
+    pub(crate) fn view_at(&mut self, view: i32, x: f32, y: f32, finger: bool) -> i32 {
         let shows = self.shows(view);
         let Some((_, scale)) = self.surface.filter(|_| shows) else {
             return 0;
@@ -443,7 +443,12 @@ impl Host {
         if app.is_covered(position) {
             return 0;
         }
-        let number = app.app().widget_under(position, HostedSlot::number);
+        let kind = if finger {
+            PointerKind::Touch
+        } else {
+            PointerKind::Mouse
+        };
+        let number = app.app().widget_under(position, kind, HostedSlot::number);
         number.unwrap_or(0)
     }
 
@@ -629,6 +634,7 @@ impl Host {
         let window = Rc::new(Window(Rc::clone(&self.canvas)));
         match DriverHandle::open(setup, window, move || ring(&*wake)) {
             Ok(mut app) => {
+                app.app().point_by_finger();
                 self.keyboard.watch(app.app());
                 self.app = Some(app);
             }

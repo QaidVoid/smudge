@@ -279,11 +279,11 @@ final class Hosted {
      * Returns the view that shows at a place, or null where the app has something above it, also
      * something that is fading out, and where the handler hides the view.
      */
-    static HostedFrame under(SmudgeView parent, float x, float y) {
+    static HostedFrame under(SmudgeView parent, float x, float y, boolean finger) {
         if (parent.getChildCount() == 0 || !any()) {
             return null;
         }
-        Hosted hosted = ALL.get(Native.viewAt(parent.number, x, y));
+        Hosted hosted = ALL.get(Native.viewAt(parent.number, x, y, finger));
         boolean shows =
                 hosted != null
                         && hosted.isIn(parent)

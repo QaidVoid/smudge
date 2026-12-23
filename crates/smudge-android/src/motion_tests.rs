@@ -302,6 +302,17 @@ fn a_finger_that_hovers_is_not_told() {
 }
 
 #[test]
+fn a_swipe_on_a_touchpad_keeps_its_fingers_apart_from_those_on_the_screen() {
+    let mut phone = Phone::new();
+    for (tool, on_touchpad) in [(FINGER, false), (wire::TOUCHPAD, true)] {
+        let down = phone.motion((wire::DOWN, 0), 0, &[[0, tool]], &[(0, &[(2.0, 2.0)])]);
+        let finger = pointer(&down[0]);
+        assert_eq!(finger.kind, PointerKind::Touch);
+        assert_eq!(finger.on_touchpad, on_touchpad);
+    }
+}
+
+#[test]
 fn a_finger_from_another_view_enters_where_it_went_down() {
     let mut phone = Phone::new();
     let told_of = phone.motion(

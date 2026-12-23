@@ -699,7 +699,7 @@ final class SmudgeView extends ViewGroup
         boolean shows =
                 !Hosted.any()
                         || fingers.isBusy()
-                        || Hosted.under(this, event.getX(), event.getY()) != null;
+                        || Hosted.under(this, event.getX(), event.getY(), false) != null;
         return shows && super.dispatchGenericPointerEvent(event);
     }
 

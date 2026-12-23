@@ -8,7 +8,7 @@
 //! [`WidgetTree::overlays`] instead, after the main tree.
 
 use crate::geometry::{Point, Rect, Size};
-use crate::input::{Key, KeyEvent};
+use crate::input::{Key, KeyEvent, PointerKind};
 use crate::reactive::{RwSignal, prelude::*};
 use crate::style::{Edges, WritingDirection};
 use crate::widget::Widget;
@@ -590,17 +590,20 @@ impl WidgetTree {
         }
     }
 
-    /// Returns the widget that shows at `position` with nothing above it, unless
-    /// it is disabled or a press there closes a popup.
+    /// Returns the widget that shows at `position` with nothing above it for a
+    /// pointer of this `kind`, unless it is disabled or a press there closes a
+    /// popup.
     ///
     /// What fades out counts as above everything, since a press meant for it can
     /// come a moment late, and so does a tooltip, although a press goes through
     /// it.
-    pub(crate) fn widget_under(&self, position: Point) -> Option<&dyn Widget> {
-        let hit = self
-            .hit_any(position, true)
-            .filter(|&hit| self.enabled_hit(hit))?;
-        let closes = self.popups_outside(position).iter().any(|open| open.get());
+    pub(crate) fn widget_under(&self, position: Point, kind: PointerKind) -> Option<&dyn Widget> {
+        self.ask_by_finger(Some(kind == PointerKind::Touch));
+        let hit = self.hit_any(position, true);
+        let outside = self.popups_outside(position);
+        self.ask_by_finger(None);
+        let hit = hit.filter(|&hit| self.enabled_hit(hit))?;
+        let closes = outside.iter().any(|open| open.get());
         let mut moving = self
             .paint_queue
             .iter()

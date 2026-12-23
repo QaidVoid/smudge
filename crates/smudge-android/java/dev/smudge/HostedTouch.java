@@ -88,7 +88,8 @@ final class HostedTouch {
         if (view != null) {
             cancel();
         }
-        view = Hosted.under(parent, event.getX(), event.getY());
+        finger = Motion.isFinger(event);
+        view = Hosted.under(parent, event.getX(), event.getY(), finger);
         if (view == null) {
             return false;
         }
@@ -96,7 +97,6 @@ final class HostedTouch {
         startY = event.getY();
         startLeft = view.getLeft();
         startTop = view.getTop();
-        finger = Motion.isFinger(event);
         claims = !finger;
         claimed = claims;
         if (finger && SmudgeView.pans(motion.enter(parent.number, event))) {
@@ -125,7 +125,7 @@ final class HostedTouch {
                         && y < view.getBottom();
         boolean stayed = view.getLeft() == startLeft && view.getTop() == startTop;
         return (inside || stayed)
-                && view == Hosted.under(parent, inside ? x : startX, inside ? y : startY);
+                && view == Hosted.under(parent, inside ? x : startX, inside ? y : startY, finger);
     }
 
     /** The view asked its parents to leave the finger to it, or lets them have it again. */

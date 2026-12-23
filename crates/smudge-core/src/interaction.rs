@@ -378,6 +378,8 @@ pub(crate) struct Watchers {
     pub(crate) drag_claim: Option<Box<dyn FnMut() -> Handled>>,
     /// Prevents ancestor claims of this node's captured press.
     pub(crate) keep_pointer_drag: bool,
+    /// Leaves fingers to what is below the node and its descendants.
+    pub(crate) passes_fingers: bool,
     /// Clears state armed by a cancelled primary press.
     pub(crate) pointer_cancel: Option<Box<dyn FnMut()>>,
     /// Scrolls the node under a finger, or leaves a drag to the ancestors.
@@ -2216,7 +2218,12 @@ impl WidgetTree {
         settled_clips: Option<SettledClipQuery<'_>>,
     ) -> Option<WidgetId> {
         let node = self.nodes.get(id)?;
-        if node.withdrawn() || !node.clip.contains(position) {
+        let passes = || {
+            let watchers = node.handlers.watchers.as_ref();
+            watchers.is_some_and(|watchers| watchers.passes_fingers)
+        };
+        if node.withdrawn() || !node.clip.contains(position) || (self.touch.by_finger() && passes())
+        {
             return None;
         }
         let animating_style = node.resolved.paint.transition.is_some() && !self.reduced_motion;

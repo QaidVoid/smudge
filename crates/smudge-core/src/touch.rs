@@ -8,6 +8,7 @@
 //! once it is lifted a [`Fling`] writes the rest from the app's clock, so
 //! the path depends on the time alone and not on how many frames show it.
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use web_time::Instant;
@@ -291,8 +292,9 @@ pub(crate) struct Touch {
     hoverer: Option<PointerId>,
     /// Whether a finger holds the press.
     pressing: bool,
-    /// Whether the last press or move came from a finger.
-    by_finger: bool,
+    /// Whether the pointer whose input runs now is a finger, or none between
+    /// two of them.
+    asks: Cell<Option<bool>>,
     /// Whether the finger moved or rested too long for its press to click.
     spent: bool,
     /// Where the pointer was before the finger pressed.
@@ -327,9 +329,10 @@ impl Touch {
         self.pressing
     }
 
-    /// Returns whether the last press or move came from a finger.
+    /// Returns whether a hit test is for a finger: for the pointer whose input
+    /// runs now, and otherwise for the one that has its place in the tree.
     pub(super) fn by_finger(&self) -> bool {
-        self.by_finger
+        self.asks.get().unwrap_or(self.pressing)
     }
 
     /// Returns whether the release of the held press is no click.
@@ -405,12 +408,18 @@ fn is_source(handlers: &Handlers) -> bool {
 }
 
 impl WidgetTree {
+    /// Makes every hit test one for a finger or for another pointer, until the
+    /// next call. `None` leaves it to the pointer that has its place in the
+    /// tree.
+    pub(crate) fn ask_by_finger(&self, finger: Option<bool>) {
+        self.touch.asks.set(finger);
+    }
+
     /// Routes a move of `pointer`.
     ///
     /// While a pointer holds a press, a move of another one reaches only the
     /// buttons that one holds. `now` is there for a finger.
     pub(crate) fn input_moved(&mut self, pointer: Pointer, position: Point, now: Option<Instant>) {
-        self.touch.by_finger = now.is_some();
         if let Some(now) = now {
             if let Some(at) = self.touch.find(pointer) {
                 self.contact_moved(at, pointer, position, Some(now));
@@ -436,7 +445,6 @@ impl WidgetTree {
         button: PointerButton,
         now: Option<Instant>,
     ) {
-        self.touch.by_finger = now.is_some();
         if let Some(now) = now {
             self.contact_down(pointer, position, now, true);
             return;
@@ -849,6 +857,7 @@ impl WidgetTree {
     /// Shows a waiting press, starts a long press and ends a flash when each
     /// is due.
     pub(crate) fn run_touch_deadlines(&mut self, now: Instant) {
+        self.ask_by_finger(Some(true));
         if self.touch.flash.is_some_and(|(_, until)| now >= until) {
             self.end_flash();
         }
@@ -878,6 +887,7 @@ impl WidgetTree {
                 self.long_press(at);
             }
         }
+        self.ask_by_finger(None);
     }
 
     /// Hands the resting finger at `at` to the nearest node that asks for a

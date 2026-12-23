@@ -116,6 +116,14 @@ fn log() {
 }
 
 #[test]
+fn bars_that_stay() {
+    use smudge::core::stylesheet::Stylesheet;
+
+    let sheet = Stylesheet::parse("bars.css", "scrollbar.idle { opacity: 1 !important; }");
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+}
+
+#[test]
 fn offset() {
     let long_content = panel();
     use smudge::widgets::ScrollExt;

@@ -1614,7 +1614,9 @@ fn a_widget_is_under_a_press_only_where_the_press_would_reach_it() {
     let mut harness = harness(panel().child(clip).child(menu));
     let under = |harness: &mut Harness, x, y| {
         harness.frame();
-        harness.app().widget_under(at(x, y), |slot: &Slot| slot.0)
+        harness
+            .app()
+            .widget_under(at(x, y), PointerKind::Touch, |slot: &Slot| slot.0)
     };
     assert_eq!(under(&mut harness, 50.0, 50.0), Some(7));
     assert_eq!(under(&mut harness, 10.0, 10.0), None, "a child is above it");
@@ -1645,7 +1647,7 @@ fn a_tooltip_keeps_a_press_from_the_widget_that_it_covers() {
     let under = |harness: &mut Harness| {
         [20.0, 80.0].map(|y| {
             let app = harness.app();
-            app.widget_under(at(50.0, y), |slot: &Slot| slot.0)
+            app.widget_under(at(50.0, y), PointerKind::Touch, |slot: &Slot| slot.0)
         })
     };
     assert_eq!(under(&mut harness), [Some(7), Some(7)]);
@@ -1747,7 +1749,7 @@ fn a_disabled_cover_and_one_that_fades_out_keep_a_press_from_the_widget_below() 
     let under = |harness: &mut Harness| {
         [25.0, 75.0].map(|y| {
             let app = harness.app();
-            app.widget_under(at(50.0, y), |slot: &Slot| slot.0)
+            app.widget_under(at(50.0, y), PointerKind::Touch, |slot: &Slot| slot.0)
                 .is_some()
         })
     };

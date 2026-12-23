@@ -82,6 +82,15 @@ pub(super) struct Surface {
 }
 
 impl Surface {
+    /// Notes whether a finger points now, which wakes only what follows it.
+    pub(super) fn set_by_finger(&mut self, by_finger: bool) {
+        use crate::reactive::prelude::*;
+        let signal = self.window.borrow().by_finger.clone();
+        if signal.read(|finger| *finger) != by_finger {
+            signal.set(by_finger);
+        }
+    }
+
     /// Creates a surface whose tree is still empty, and installs it as what
     /// the code under `owner` belongs to.
     pub(super) fn new(

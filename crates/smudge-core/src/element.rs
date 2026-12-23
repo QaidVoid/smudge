@@ -2789,6 +2789,28 @@ impl<W: Widget> Element<W> {
         })
     }
 
+    /// Sets how opaque the element is drawn while `opacity` returns a number,
+    /// as [`Element::opacity`] does, and leaves it to the stylesheets
+    /// otherwise.
+    #[doc(hidden)]
+    pub fn opacity_while(mut self, opacity: impl Fn() -> Option<f32> + 'static) -> Self {
+        self.drop_bindings(Key::Style(Prop::Opacity));
+        self.bindings.push(Binding {
+            key: Some(Key::Style(Prop::Opacity)),
+            install: Box::new(move |id, queue| {
+                let queue = queue.clone();
+                let previous = Cell::new(None);
+                RenderEffect::new_unwrapped(move || {
+                    let opacity = opacity();
+                    if previous.replace(opacity) != opacity {
+                        queue.push(Box::new(move |tree| tree.apply_opacity(id, opacity)));
+                    }
+                })
+            }),
+        });
+        self
+    }
+
     /// Records a patch built by `build` into one slot of the element's
     /// variants.
     fn variant(
@@ -3258,6 +3280,15 @@ impl<W: Widget> Element<W> {
     pub fn keep_pointer_drag(mut self) -> Self {
         let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
         watchers.keep_pointer_drag = true;
+        self
+    }
+
+    /// Leaves fingers to what lies below the node, as if the node and its
+    /// descendants were not there. A mouse and a pen still reach them.
+    #[doc(hidden)]
+    pub fn passes_fingers(mut self) -> Self {
+        let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
+        watchers.passes_fingers = true;
         self
     }
 

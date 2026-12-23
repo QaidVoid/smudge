@@ -9,14 +9,20 @@ use crate::web_clipboard::Listener;
 #[cfg(target_arch = "wasm32")]
 use smudge_core::app::App;
 
-/// Sets both preferences before the first frame. Each listener stands on
-/// its own so a missing media query never prevents an accent refresh.
+/// Sets both preferences before the first frame, and whether the device is
+/// one for fingers. Each listener stands on its own so a missing media query
+/// never prevents an accent refresh.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn watch(app: &mut App, waker: &Waker) -> Vec<Listener> {
     let Some(window) = web_sys::window() else {
         return Vec::new();
     };
     app.set_system_accent(accent());
+    if let Ok(Some(query)) = window.match_media("(pointer: coarse)")
+        && query.matches()
+    {
+        app.point_by_finger();
+    }
     let mut listeners = Vec::with_capacity(3);
     if let Ok(Some(query)) = window.match_media("(prefers-contrast: more)") {
         app.set_system_contrast(query.matches());

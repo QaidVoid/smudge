@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use smudge_core::element::{Element, IntoElement, for_each};
 use smudge_core::geometry::{Color, Point, Rect, Size};
-use smudge_core::input::InputEvent;
+use smudge_core::input::{InputEvent, Pointer, PointerButton, PointerId};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Direction, Edges, Length, px};
 use smudge_core::widget::{Panel, panel};
@@ -2234,7 +2234,7 @@ fn a_fling_halts_at_the_end_of_the_content() {
         );
     }
     harness.touch_up(1, Point { x: 60.0, y: 40.0 });
-    for _ in 0..60 {
+    for _ in 0..120 {
         harness.advance(Duration::from_millis(16));
     }
     assert!(!harness.app().is_animating());
@@ -2277,40 +2277,42 @@ fn a_finger_scrolls_each_nested_view_along_its_own_axis() {
 }
 
 #[test]
-fn a_finger_drags_the_thumb_and_scrolls_beside_it() {
+fn a_pen_drags_the_thumb_and_a_finger_scrolls_under_it() {
+    for (pointer, moved) in [
+        (Pointer::pen(PointerId(1)), 9.0 / 45.0 * 83.0),
+        (Pointer::touch(PointerId(1)), 0.0),
+    ] {
+        let (mut harness, offset) = view_over(183.0);
+        let start = thumb_middle(&mut harness);
+        let button = PointerButton::Primary;
+        harness.event(InputEvent::PointerDown {
+            position: start,
+            button,
+            pointer,
+        });
+        for down in [5.0, 9.0] {
+            let position = Point {
+                y: start.y + down,
+                ..start
+            };
+            harness.event(InputEvent::PointerMoved { position, pointer });
+            harness.frame();
+        }
+        let shown = offset.get();
+        assert!((shown - moved).abs() < 0.01, "{pointer:?} went to {shown}");
+    }
+
     let (mut harness, offset) = view_over(183.0);
     let start = thumb_middle(&mut harness);
     harness.touch_down(1, start);
-    for down in [5.0, 9.0] {
-        harness.touch_move(
-            1,
-            Point {
-                y: start.y + down,
-                ..start
-            },
-        );
-        harness.frame();
-    }
-    let expected = 9.0 / 45.0 * 83.0;
-    assert!(
-        (offset.get() - expected).abs() < 0.01,
-        "the drag scrolled to {}, not {expected}",
-        offset.get()
-    );
-    harness.touch_up(
+    harness.touch_move(
         1,
         Point {
-            y: start.y + 9.0,
+            y: start.y - 18.0,
             ..start
         },
     );
-    harness.settle();
-    assert!(!harness.app().is_animating(), "a thumb is not thrown");
-
-    let before = offset.get();
-    harness.touch_down(1, Point { x: 50.0, y: 50.0 });
-    harness.touch_move(1, Point { x: 50.0, y: 32.0 });
-    assert_eq!(offset.get(), before + 10.0);
+    assert_eq!(offset.get(), 10.0);
 }
 
 #[test]

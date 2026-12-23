@@ -42,7 +42,7 @@
 //! | `replied` | call, message, failure | What became of a call: the message, the text of the failure, or neither when it was cancelled. A call that has its answer already changes nothing |
 //! | `event` | handler, message | The handler sent an event |
 //! | `publish` | handler, topic, message | The handler published a message, or one that was too long when it is null. This one runs on any thread, and never touches the app |
-//! | `viewAt` | view, x, y | Returns the number of the hosted view at this place, or zero where the app has something above it, also something that fades out. Java asks only while the window has such a view |
+//! | `viewAt` | view, x, y, whether a finger asks | Returns the number of the hosted view at this place, or zero where the app has something above it, also something that fades out. Java asks only while the window has such a view |
 //! | `viewHeight` | number, width, pixels | A hosted view of this number wants to be this high at this width |
 //! | `ints`, `floats` | nothing | Return the memory of a stream as a direct buffer |
 //! | `bitmap` | number | Returns the pixels of a bitmap that the last picture brings or changes as a direct buffer |
@@ -66,7 +66,8 @@
 //! all of them when that is -1. The buttons are those that Android calls
 //! pressed, as its own bits. The array `who` holds [`WHO`] integers for each
 //! pointer: Android's number for it and the type of its tool, which is a mouse
-//! for a touchpad that moves the pointer. The array `times` holds the time of
+//! for a touchpad that moves the pointer and [`TOUCHPAD`] for the fingers on
+//! one that swipe or pinch. The array `times` holds the time of
 //! each sample as a value of `System.nanoTime`, oldest first, and the last
 //! sample is the event itself. The array `axes` holds [`AXES`] floats for each
 //! pointer of each sample: its place from the top left corner of the view in
@@ -189,7 +190,7 @@ pub(crate) const METHODS: [(&CStr, &CStr); 38] = [
     (c"replied", c"(I[BLjava/lang/String;)I"),
     (c"event", c"(I[B)I"),
     (c"publish", c"(ILjava/lang/String;[B)V"),
-    (c"viewAt", c"(IFF)I"),
+    (c"viewAt", c"(IFFZ)I"),
     (c"viewHeight", c"(III)I"),
     (c"ints", c"()Ljava/nio/ByteBuffer;"),
     (c"floats", c"()Ljava/nio/ByteBuffer;"),
@@ -478,6 +479,8 @@ pub(crate) const CLOSE: i32 = 5;
 
 /// How many integers `who` holds for a pointer.
 pub(crate) const WHO: usize = 2;
+/// The tool of a finger that swipes or pinches on a touchpad.
+pub(crate) const TOUCHPAD: i32 = -1;
 /// How many floats `axes` holds for a pointer of a sample.
 pub(crate) const AXES: usize = 5;
 

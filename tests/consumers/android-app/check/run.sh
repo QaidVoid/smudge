@@ -17,8 +17,9 @@
 # With --around it compares the insets, the size of text and the way of the
 # back action with what Android says. On an emulator it changes the font scale
 # for that and puts it back, and a phone keeps its own. With --hands a view
-# inside the app gives a finger up, which has to scroll the list behind it, and
-# a touchpad scrolls the list and drags on it. With --looks it changes the dark
+# inside the app gives a finger up, which has to scroll the list behind it, a
+# touchpad scrolls the list and drags on it, and the scrollbar comes and goes
+# with the finger. With --looks it changes the dark
 # theme, the animations and the contrast of the system while the app runs, and
 # sets them to Android's own values at the end, which runs only on an emulator.
 # With --services it checks the

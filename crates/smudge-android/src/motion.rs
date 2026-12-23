@@ -259,7 +259,11 @@ fn pointer(
         3 => return (Tool::Mouse, Pointer::MOUSE),
         2 => (Tool::Pen, Pointer::pen(id(1))),
         4 => (Tool::Eraser, Pointer::eraser(id(2))),
-        _ => (Tool::Finger, Pointer::touch(id(0))),
+        tool => {
+            let mut finger = Pointer::touch(id(0));
+            finger.on_touchpad = tool == wire::TOUCHPAD;
+            (Tool::Finger, finger)
+        }
     };
     let pointer = pointer.with_pressure(pressure.clamp(0.0, 1.0));
     if tool == Tool::Finger {

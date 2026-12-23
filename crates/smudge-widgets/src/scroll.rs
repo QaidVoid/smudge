@@ -25,16 +25,18 @@ use std::time::Duration;
 
 use smudge_core::element::{Element, IntoElement, Value};
 use smudge_core::geometry::{Point, Rect, Size};
-use smudge_core::input::{Drag, Handled, finger_drag};
+use smudge_core::input::{Drag, Handled, by_finger, finger_drag};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, ScrollRoom, Semantics};
 use smudge_core::style::{
     Align, Direction, EdgeValues, Edges, Justify, Length, Overflow, WritingDirection, pct, px,
 };
-use smudge_core::timer::{TimerHandle, every};
+use smudge_core::timer::{TimerHandle, after, every, now};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
+
+use crate::virtual_list_keyed::view_effect;
 
 /// The width of the scrollbar thumb, in logical pixels.
 const THUMB_WIDTH: f32 = 4.0;
@@ -56,6 +58,9 @@ pub const SCROLLBAR_WIDTH: f32 = BAR;
 /// The shortest the thumb is ever drawn, in logical pixels, so a long content
 /// keeps a thumb that can still be seen.
 const MIN_THUMB_LENGTH: f32 = 24.0;
+
+/// How long the scrollbars stay after a finger came or scrolled the view.
+const SCROLLBAR_REST: Duration = Duration::from_millis(800);
 
 /// How often a drag held past the view's edge scrolls it.
 const AUTO_SCROLL_PERIOD: Duration = Duration::from_millis(16);
@@ -240,9 +245,68 @@ struct ScrollChrome {
     /// The visible height of the view, once the view has painted, reported to
     /// a virtual list that computes its rows from it.
     visible_height: RwSignal<Option<f32>>,
+    /// Whether the scrollbars are away, because a finger points and scrolled
+    /// nothing for a while.
+    idle: RwSignal<bool>,
+    /// When a finger came or scrolled last, while the scrollbars wait to go.
+    scrolled_at: Cell<Option<web_time::Instant>>,
+    /// Whether a finger points, once the view knows.
+    finger: Cell<Option<bool>>,
 }
 
 impl ScrollChrome {
+    /// Lets the scrollbars wait before they go when a finger takes over from
+    /// a mouse, and brings them back when a mouse does. A view that opens
+    /// under a finger starts without them.
+    fn follow_pointer(self: &Rc<Self>) {
+        let finger = by_finger();
+        match self.finger.replace(Some(finger)) {
+            Some(before) if before == finger => {}
+            Some(_) if finger => self.show_for_finger(),
+            _ => self.idle.set(finger),
+        }
+    }
+
+    /// Shows the scrollbars until a finger has rested for a while. A mouse
+    /// keeps them anyway.
+    fn show_for_finger(self: &Rc<Self>) {
+        if by_finger() && self.scrolled_at.replace(Some(now())).is_none() {
+            self.idle.set(false);
+            self.hide_after(SCROLLBAR_REST);
+        }
+    }
+
+    /// Hides the scrollbars after `rest`, or later when the view scrolled
+    /// meanwhile, unless another pointer has come. The wait ends with the
+    /// view.
+    fn hide_after(self: &Rc<Self>, rest: Duration) {
+        let chrome = Rc::clone(self);
+        after(rest, move || {
+            let rested = chrome
+                .scrolled_at
+                .get()
+                .map_or(SCROLLBAR_REST, |last| now().saturating_duration_since(last));
+            match SCROLLBAR_REST.checked_sub(rested) {
+                Some(left) if !left.is_zero() => chrome.hide_after(left),
+                _ => {
+                    chrome.scrolled_at.set(None);
+                    chrome.idle.set(by_finger());
+                }
+            }
+        });
+    }
+
+    /// Runs `scroll`, and shows the scrollbars for a finger if it moved the
+    /// view.
+    fn scroll_by_finger(self: &Rc<Self>, scroll: impl FnOnce()) {
+        let place = || [Along::X, Along::Y].map(|along| current_along(self, along));
+        let before = place();
+        scroll();
+        if place() != before {
+            self.show_for_finger();
+        }
+    }
+
     /// Records the offset the core applies and the pin it came from. The
     /// thumb and the offset binding read a direct pin's position, which no
     /// signal carries, so a change to it wakes them through the range.
@@ -587,6 +651,10 @@ fn clamp_offset(desired: f32, max: f32) -> f32 {
 /// Panics if called during thread shutdown after this thread's
 /// [`default_stylesheet`](crate::default_stylesheet) begins to be destroyed.
 ///
+/// The scrollbars stay while a mouse, a touchpad or a pen points. While a
+/// finger does, they show for a while after it scrolled the view, and it
+/// goes through them to the content.
+///
 /// # Examples
 ///
 /// The offset can be controlled from outside through a signal, with
@@ -718,8 +786,13 @@ fn build_scroll(
         content_extent,
         viewport,
         visible_height,
+        idle: crate::signal(false),
+        scrolled_at: Cell::default(),
+        finger: Cell::default(),
     });
 
+    let idle_chrome = Rc::clone(&chrome);
+    let watch_pointer = view_effect(move || idle_chrome.follow_pointer());
     let wheel_chrome = Rc::clone(&chrome);
     let offset_chrome = Rc::clone(&chrome);
     let track_chrome = Rc::clone(&chrome);
@@ -809,15 +882,18 @@ fn build_scroll(
     .on_pan(
         move || scroll_room(&room_chrome),
         move |step| {
-            if step.y != 0.0 {
-                scroll_by(&pan_chrome, step.y, 0.0);
-            }
-            if step.x != 0.0 {
-                scroll_x_by(&pan_chrome, pan_chrome.horizontal_physical(step.x));
-            }
+            pan_chrome.scroll_by_finger(|| {
+                if step.y != 0.0 {
+                    scroll_by(&pan_chrome, step.y, 0.0);
+                }
+                if step.x != 0.0 {
+                    scroll_x_by(&pan_chrome, pan_chrome.horizontal_physical(step.x));
+                }
+            });
         },
     )
     .scroll_offset(move || {
+        watch_pointer();
         let following = offset_chrome.following().is_some_and(|signal| signal.get());
         let x = if offset_chrome.axis.get().horizontal() {
             offset_chrome.bind_offset(Along::X, false)
@@ -914,13 +990,15 @@ fn build_scroll(
                         .min(AUTO_SCROLL_PERIOD * 6);
                     let ticks = elapsed.as_secs_f32() / AUTO_SCROLL_PERIOD.as_secs_f32();
                     let past = state.past.get();
-                    if past.y != 0.0 {
-                        auto_scroll(&chrome, past.y * AUTO_SCROLL_RATE * ticks);
-                    }
-                    if past.x != 0.0 {
-                        let step = chrome.horizontal_physical(past.x) * AUTO_SCROLL_RATE * ticks;
-                        scroll_x_by(&chrome, step);
-                    }
+                    chrome.scroll_by_finger(|| {
+                        if past.y != 0.0 {
+                            auto_scroll(&chrome, past.y * AUTO_SCROLL_RATE * ticks);
+                        }
+                        if past.x != 0.0 {
+                            let across = chrome.horizontal_physical(past.x);
+                            scroll_x_by(&chrome, across * AUTO_SCROLL_RATE * ticks);
+                        }
+                    });
                 });
                 *auto.timer.borrow_mut() = Some(timer);
             }
@@ -1465,6 +1543,10 @@ fn scroll_along(chrome: &ScrollChrome, along: Along, step: f32) {
 /// way. In a view that scrolls both ways, each track stops short of the
 /// corner while the other scrollbar shows.
 ///
+/// While a finger points, the scrollbar shows only for a while after one
+/// came or scrolled the view, and every finger goes through it to the
+/// content.
+///
 /// Dragging the thumb scrolls the view by the content's share of each pixel
 /// the thumb moves, and a press on the track beside the thumb scrolls one
 /// page toward the press. Either way the view moves as a wheel step moves
@@ -1477,6 +1559,7 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
     // even while the content grows under the drag.
     let grab = Rc::new(Cell::new(None));
     let hidden_chrome = Rc::clone(&chrome);
+    let (idle, faded) = (chrome.idle.clone(), chrome.idle.clone());
     let length_chrome = Rc::clone(&chrome);
     let top_chrome = Rc::clone(&chrome);
     let press_chrome = Rc::clone(&chrome);
@@ -1566,6 +1649,9 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
     };
     track
         .justify_content(Justify::Start)
+        .class_if("idle", move || idle.get())
+        .opacity_while(move || faded.get().then_some(0.0))
+        .passes_fingers()
         .keeps_focus()
         .hidden(move || thumb_track(&hidden_chrome, along).is_none())
         .scroll_offset(move || along.point(-thumb_top(&top_chrome, along)))

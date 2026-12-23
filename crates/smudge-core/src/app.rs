@@ -969,6 +969,15 @@ impl App {
         self.each_surface(|surface| surface.tree.set_long_press_time(time));
     }
 
+    /// Tells the app that a finger points, until a mouse moves.
+    ///
+    /// The windowing layer calls it before the first frame on a device that
+    /// people use with their fingers.
+    #[doc(hidden)]
+    pub fn point_by_finger(&mut self) {
+        self.each_surface(|surface| surface.set_by_finger(true));
+    }
+
     /// Reports whether the system asks for reduced motion.
     ///
     /// The windowing layer calls it at start and whenever the setting
@@ -1616,6 +1625,13 @@ impl App {
         if let InputEvent::WindowFocus(true) = event {
             self.take_focus_from_others();
         }
+        if let Some(by_finger) = event.by_finger() {
+            self.surface.set_by_finger(by_finger);
+        }
+        let pointer = event.pointer();
+        self.surface
+            .tree
+            .ask_by_finger(pointer.map(|pointer| pointer.kind == PointerKind::Touch));
         let _origin = self.surface.tree.editor_origin(EditorOrigin::of(&event));
         let _time = EventTime::enter(&event);
         match event {
@@ -1700,6 +1716,7 @@ impl App {
                 });
             }
         }
+        self.surface.tree.ask_by_finger(None);
         self.note_handled();
     }
 
@@ -1720,7 +1737,8 @@ impl App {
     }
 
     /// Runs `read` on the widget that shows at `position`, in logical pixels,
-    /// if that is a `W`, and returns what it returns.
+    /// for a pointer of this `kind`, if that is a `W`, and returns what it
+    /// returns.
     ///
     /// The result is `None` where something else lies above the widget, also
     /// something disabled or fading out and a tooltip, where a clip cuts it off,
@@ -1730,9 +1748,10 @@ impl App {
     pub fn widget_under<W: crate::widget::Widget, R>(
         &self,
         position: Point,
+        kind: PointerKind,
         read: impl FnOnce(&W) -> R,
     ) -> Option<R> {
-        let widget: &dyn Any = self.surface.tree.widget_under(position)?;
+        let widget: &dyn Any = self.surface.tree.widget_under(position, kind)?;
         widget.downcast_ref().map(read)
     }
 

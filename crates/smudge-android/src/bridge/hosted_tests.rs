@@ -358,8 +358,9 @@ fn finger(host: &mut Host, action: i32, y: f32) -> bool {
 
 /// Opens an app of 100 by 100 logical pixels. A finger scrolls its list, which
 /// starts with a view 60 high if `hosts` says so, and a bar lies above the
-/// rows from 30 to 40. Returns how far the list is scrolled and how often the
-/// bar was pressed.
+/// rows from 30 to 40. A strip at the right that takes a mouse alone is above
+/// the view too, as a scrollbar is. Returns how far the list is scrolled and
+/// how often the bar was pressed.
 fn list(hosts: bool) -> (Host, Rc<RefCell<f32>>, Rc<RefCell<i32>>) {
     let (offset, presses) = <(Rc<RefCell<f32>>, Rc<RefCell<i32>>)>::default();
     let (scrolled, pressed) = (Rc::clone(&offset), Rc::clone(&presses));
@@ -391,7 +392,19 @@ fn list(hosts: bool) -> (Host, Rc<RefCell<f32>>, Rc<RefCell<i32>>) {
                     move |step| *scrolled.borrow_mut() += step.y,
                 )
                 .child(row);
-            panel().child(area).child(bar)
+            let strip = panel()
+                .absolute()
+                .inset(Edges {
+                    left: Length::Auto,
+                    top: px(0.0),
+                    right: px(0.0),
+                    bottom: Length::Auto,
+                })
+                .width(px(8.0))
+                .height(px(30.0))
+                .on_press(|| {})
+                .passes_fingers();
+            panel().child(area).child(bar).child(strip)
         };
         run::run(WindowOptions::default(), build).expect("the options are sound");
     };
@@ -403,16 +416,32 @@ fn list(hosts: bool) -> (Host, Rc<RefCell<f32>>, Rc<RefCell<i32>>) {
 }
 
 #[test]
+fn a_finger_reaches_a_view_through_a_scrollbar_and_a_mouse_does_not() {
+    let (mut host, ..) = list(true);
+    let number = host.view_at(1, 100.0, 40.0, true);
+    finger(&mut host, wire::DOWN, 90.0);
+    finger(&mut host, wire::UP, 90.0);
+    for _ in 0..2 {
+        assert_eq!(host.view_at(1, 196.0, 40.0, false), 0);
+        assert_eq!(host.view_at(1, 196.0, 40.0, true), number);
+    }
+}
+
+#[test]
 fn a_finger_is_on_a_view_only_where_the_app_shows_it() {
     let (mut host, ..) = list(true);
-    let number = host.view_at(1, 100.0, 40.0);
+    let number = host.view_at(1, 100.0, 40.0, true);
     assert_ne!(number, 0);
-    assert_eq!(host.view_at(1, 100.0, 90.0), number);
-    assert_eq!(host.view_at(1, 100.0, 70.0), 0, "the bar is above it");
-    assert_eq!(host.view_at(1, 100.0, 110.0), 0, "the list cuts it off");
-    assert_eq!(host.view_at(2, 100.0, 40.0), 0, "no such window");
+    assert_eq!(host.view_at(1, 100.0, 90.0, true), number);
+    assert_eq!(host.view_at(1, 100.0, 70.0, true), 0, "the bar is above it");
+    assert_eq!(
+        host.view_at(1, 100.0, 110.0, true),
+        0,
+        "the list cuts it off"
+    );
+    assert_eq!(host.view_at(2, 100.0, 40.0, true), 0, "no such window");
     let (mut host, ..) = list(false);
-    assert_eq!(host.view_at(1, 100.0, 40.0), 0);
+    assert_eq!(host.view_at(1, 100.0, 40.0, true), 0);
 }
 
 #[test]

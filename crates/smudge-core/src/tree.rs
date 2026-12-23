@@ -31,7 +31,7 @@ use crate::semantics::{
 use crate::style::Length;
 use crate::style::{
     ComputedText, Display, Edges, FontSize, LayoutProps, PaintProps, Position, PropSet, Style,
-    WritingDirection,
+    StyleField, WritingDirection,
 };
 use crate::text::TextScale;
 use crate::theme::{ColorScheme, Theme};
@@ -2780,6 +2780,20 @@ impl WidgetTree {
             return;
         }
         node.base.paint = paint;
+        self.re_resolve(id);
+    }
+
+    /// Sets the node's own opacity, or leaves the opacity to the stylesheets.
+    /// A stale id does nothing.
+    pub(crate) fn apply_opacity(&mut self, id: WidgetId, opacity: Option<f32>) {
+        let Some(node) = self.nodes.get_mut(id) else {
+            return;
+        };
+        match opacity {
+            Some(_) => node.inline_fields.insert(StyleField::Opacity),
+            None => node.inline_fields.remove(StyleField::Opacity),
+        }
+        node.base.paint.opacity = opacity.unwrap_or(1.0);
         self.re_resolve(id);
     }
 

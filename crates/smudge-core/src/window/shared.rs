@@ -379,6 +379,7 @@ impl SharedBook {
                 &to.reduced_motion,
                 from.reduced_motion.read(|reduced| *reduced),
             );
+            writes.set(&to.by_finger, from.by_finger.read(|finger| *finger));
         });
         refresh_color_scheme(tree, to);
     }

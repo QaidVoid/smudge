@@ -9,6 +9,7 @@ import java.util.ArrayList;
 final class Motion {
     static final int WHO = 2;
     static final int AXES = 5;
+    static final int TOUCHPAD = -1;
 
     static final int DOWN = 1;
     static final int UP = 2;
@@ -78,7 +79,8 @@ final class Motion {
 
     /**
      * The tool of a pointer. A touchpad moves the mouse, but Android calls its tool a finger. Only a
-     * swipe and a pinch of two fingers on it come as the fingers of a touch screen do.
+     * swipe and a pinch of two fingers on it come as the fingers of a touch screen do, with a tool
+     * of their own.
      */
     private static int tool(MotionEvent event, int pointer) {
         int tool = event.getToolType(pointer);
@@ -88,7 +90,7 @@ final class Motion {
         int kind = event.getClassification();
         return kind == MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE
                         || kind == MotionEvent.CLASSIFICATION_PINCH
-                ? tool
+                ? TOUCHPAD
                 : MotionEvent.TOOL_TYPE_MOUSE;
     }
 
