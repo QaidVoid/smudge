@@ -81,7 +81,7 @@
 //! # The pointers
 //!
 //! `motion` tells one `MotionEvent`. The action is one of the constants from
-//! [`DOWN`] to [`HANDED`]. It concerns the pointer at the place `which`, or
+//! [`DOWN`] to [`WHEEL`]. It concerns the pointer at the place `which`, or
 //! all of them when that is -1. The buttons are those that Android calls
 //! pressed, as its own bits. The array `who` holds [`WHO`] integers for each
 //! pointer: Android's number for it and the type of its tool, which is a mouse
@@ -91,8 +91,11 @@
 //! sample is the event itself. The array `axes` holds [`AXES`] floats for each
 //! pointer of each sample: its place from the top left corner of the view in
 //! physical pixels, its pressure from 0 to 1, how far it leans from upright
-//! and the direction it points in, both in radians. Java keeps the arrays for
-//! the next event, so they can be longer than what they hold.
+//! and the direction it points in, both in radians. For a [`WHEEL`] the third
+//! and the fourth float are how far the content scrolls to the right and down
+//! instead, in physical pixels, and the buttons are Android's bits for the keys
+//! held with it. Java keeps the arrays for the next event, so
+//! they can be longer than what they hold.
 //!
 //! # The streams
 //!
@@ -300,8 +303,11 @@ pub(crate) const MENU_TEXT_Y: usize = 21;
 /// Where the number of the picture is, which is one for the first picture after
 /// Java started with nothing kept, and one more for each that follows.
 pub(crate) const COUNT: usize = 22;
+/// Where the look of the mouse pointer is, as a type of Android's `PointerIcon`,
+/// or -1 for the one that the system chooses.
+pub(crate) const ICON: usize = 23;
 /// How many integers come before the commands.
-pub(crate) const HEADER: usize = 23;
+pub(crate) const HEADER: usize = 24;
 
 /// Call `frame` at the next refresh of the display.
 pub(crate) const FRAME: i32 = 1;
@@ -578,6 +584,8 @@ pub(crate) const LEAVE: i32 = 6;
 /// Another view handed a finger over. The first sample is where and when it
 /// went down, and the others are its moves since.
 pub(crate) const HANDED: i32 = 7;
+/// The wheel of a mouse turned.
+pub(crate) const WHEEL: i32 = 8;
 
 #[cfg(test)]
 #[path = "wire_tests.rs"]

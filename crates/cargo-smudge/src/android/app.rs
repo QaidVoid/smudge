@@ -386,6 +386,7 @@ impl App {
         android:name="dev.smudge.SmudgeActivity"
         android:exported="true"
         android:launchMode="singleTop"
+        android:resizeableActivity="true"
         android:windowSoftInputMode="stateHidden|adjustResize"
         android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|fontScale|uiMode|assetsPaths|locale|layoutDirection">
         <meta-data android:name="android.app.lib_name" android:value="{}" />

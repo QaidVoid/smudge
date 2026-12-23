@@ -1125,10 +1125,14 @@ impl WidgetTree {
     /// disabled or hidden node's handler never runs, and the event keeps
     /// bubbling past it, as key routing does.
     ///
+    /// While a pen holds a press, the mouse can be elsewhere, and the wheel
+    /// belongs to the mouse.
+    ///
     /// While Shift is held, a delta with no horizontal part reaches the
     /// handlers turned sideways, so a plain mouse wheel scrolls a wide view.
     pub(crate) fn wheel(&mut self, delta: Point) {
-        let Some(target) = self.hover_target(self.pointer) else {
+        let position = self.touch.aside().unwrap_or(self.pointer);
+        let Some(target) = self.hover_target(position) else {
             return;
         };
         let order = GestureOrder::now();

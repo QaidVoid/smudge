@@ -95,6 +95,7 @@ impl Pointers {
                 for (at, index) in (0..=last).flat_map(|at| (0..count).map(move |i| (at, i))) {
                     if let Some((tool, pointer, position)) = sample(at, index)
                         && (motion.action == wire::MOVED || tool != Tool::Finger)
+                        && !self.turn(tool, motion.buttons, pointer, position, &mut inputs)
                     {
                         self.keep(pointer, position);
                         inputs.push(InputEvent::PointerMoved { position, pointer });
@@ -111,7 +112,8 @@ impl Pointers {
                 };
                 for other in (0..count).filter(|other| Some(*other) != which) {
                     for at in 0..=last {
-                        if let Some((_, pointer, position)) = sample(at, other)
+                        if let Some((tool, pointer, position)) = sample(at, other)
+                            && !self.turn(tool, motion.buttons, pointer, position, &mut inputs)
                             && self.keep(pointer, position)
                         {
                             inputs.push(InputEvent::PointerMoved { position, pointer });
@@ -119,6 +121,9 @@ impl Pointers {
                     }
                 }
                 let down = motion.action == wire::DOWN;
+                if !down {
+                    self.turn(tool, motion.buttons, pointer, position, &mut inputs);
+                }
                 self.contacts.retain(|contact| contact.1.id != pointer.id);
                 if down {
                     self.contacts.push((tool, pointer, position));
@@ -155,7 +160,9 @@ impl Pointers {
                 }));
             }
             wire::CANCEL => {
-                if let Some((tool, pointer, _)) = which.and_then(|index| sample(last, index)) {
+                if let Some((tool, pointer, position)) = which.and_then(|index| sample(last, index))
+                {
+                    self.turn(tool, motion.buttons, pointer, position, &mut inputs);
                     if let Some((held, _)) = self.buttons(tool) {
                         *held = 0;
                     }
@@ -190,9 +197,60 @@ impl Pointers {
                     });
                 }
             }
+            wire::WHEEL => {
+                let turn = which.and_then(|index| {
+                    let [_, _, right, down, _] = axes.get(last * count + index)?;
+                    Some((sample(last, index)?.2, right / scale, down / scale))
+                });
+                if let Some((position, x, y)) = turn
+                    && x.is_finite()
+                    && y.is_finite()
+                    && (x, y) != (0.0, 0.0)
+                {
+                    let pointer = Pointer::MOUSE.with_time(moment(motion.times[last]));
+                    inputs.push(InputEvent::PointerMoved { position, pointer });
+                    inputs.push(InputEvent::Wheel {
+                        delta: Point { x, y },
+                    });
+                }
+            }
             _ => {}
         }
         inputs
+    }
+
+    /// Ends the stroke of a pen that was turned over while it is down, and
+    /// begins one of its other end there with the same buttons, so no stroke
+    /// changes its tool. Returns whether the pen was turned over.
+    fn turn(
+        &mut self,
+        tool: Tool,
+        buttons: i32,
+        pointer: Pointer,
+        position: Point,
+        inputs: &mut Vec<InputEvent>,
+    ) -> bool {
+        let other = match tool {
+            Tool::Pen => Tool::Eraser,
+            Tool::Eraser => Tool::Pen,
+            Tool::Finger | Tool::Mouse => return false,
+        };
+        let Some(contact) = self.contacts.iter_mut().find(|contact| {
+            contact.0 == other && contact.1.id.0 % NUMBERS == pointer.id.0 % NUMBERS
+        }) else {
+            return false;
+        };
+        let mut ended = std::mem::replace(contact, (tool, pointer, position)).1;
+        ended.time = pointer.time;
+        self.held[1] = 0;
+        inputs.push(InputEvent::PointerCancelled { pointer: ended });
+        inputs.push(InputEvent::PointerDown {
+            position,
+            button: PointerButton::Primary,
+            pointer,
+        });
+        self.press(tool, buttons, pointer, position, inputs);
+        true
     }
 
     /// Notes where a pointer that is down is now, and returns whether that is

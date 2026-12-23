@@ -18,7 +18,7 @@ use smudge_core::geometry::{Point, Rect};
 use smudge_core::input::{PointerKind, TextTouch};
 use smudge_core::style::Edges;
 use smudge_core::text::TextScale;
-use smudge_core::window::{BackEdge, BackProgress};
+use smudge_core::window::{BackEdge, BackProgress, Cursor};
 use smudge_platform::PlatformError;
 use smudge_platform::backend::{
     DriverHandle, ExternalEvent, ExternalPresenter, ExternalWindow, Outcome, SurfaceRequest,
@@ -340,7 +340,11 @@ impl Host {
             let inputs = pointers.read(motion, scale, time, spare);
             host.pointers = pointers;
             if let Some(app) = &mut host.app {
-                host.keyboard.touch(app, inputs);
+                if motion.action == wire::WHEEL {
+                    host.keyboard.wheel(app, inputs, motion.buttons);
+                } else {
+                    host.keyboard.touch(app, inputs);
+                }
             }
             host.turn();
         })
@@ -731,6 +735,7 @@ impl Host {
         self.canvas.open.set(surface.is_some());
         if self.surface.is_none() {
             self.canvas.services.awake.set(false);
+            self.canvas.services.cursor.set((Cursor::Default, true));
         }
         app.event(match (self.surface, surface) {
             (_, None) => ExternalEvent::SurfaceLost,
@@ -845,7 +850,8 @@ impl Host {
             };
             i32::try_from(wait.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX)
         });
-        encoder.ask(requests, wait, keyboard.numbers, menu);
+        let icon = self.canvas.services.icon();
+        encoder.ask(requests, wait, keyboard.numbers, menu, icon);
         let (skipped, memory) = (encoder.skipped(), encoder.memory());
         let hides = encoder.hides();
         drop(encoder);

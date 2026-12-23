@@ -23,6 +23,7 @@ import android.util.SparseArray;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.PointerIcon;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityWindowInfo;
@@ -581,26 +582,81 @@ public final class Hosted extends Instrumentation {
         return null;
     }
 
-    /** The wheel reaches a view unless something of the app lies above it. */
+    /**
+     * The wheel reaches a view unless something of the app lies above it, also while a finger holds
+     * the view, and the pointer has the icon of the view in the same places.
+     */
     private void wheels() throws Exception {
-        for (int x : new int[] {196, IN_BAR}) {
-            MotionEvent.PointerProperties who = new MotionEvent.PointerProperties();
-            who.toolType = MotionEvent.TOOL_TYPE_MOUSE;
-            MotionEvent.PointerCoords place = new MotionEvent.PointerCoords();
-            place.x = x * density;
-            place.y = 200 * density;
-            place.setAxisValue(MotionEvent.AXIS_VSCROLL, 1);
-            long now = SystemClock.uptimeMillis();
-            MotionEvent event =
-                    MotionEvent.obtain(
-                            now, now, MotionEvent.ACTION_SCROLL, 1,
-                            new MotionEvent.PointerProperties[] {who},
-                            new MotionEvent.PointerCoords[] {place}, 0, 0, 1, 1, 0, 0,
-                            InputDevice.SOURCE_MOUSE, 0);
-            runOnMainSync(() -> app.dispatchGenericMotionEvent(event));
-            event.recycle();
-        }
+        wheel(196, 1);
+        wheel(IN_BAR, 1);
         heard("the wheel over the view and over the bar", MotionEvent.ACTION_SCROLL);
+
+        long down = SystemClock.uptimeMillis();
+        int[] before = rows(screen(), IN_MARK, MARK, MARK);
+        touch(down, MotionEvent.ACTION_DOWN, 196, 200);
+        wheel(196, 1);
+        heard("a finger and the wheel", MotionEvent.ACTION_DOWN, MotionEvent.ACTION_SCROLL);
+        wheel(IN_MARK, -1);
+        SystemClock.sleep(1000);
+        int[] beside = rows(screen(), IN_MARK, MARK, MARK);
+        wheel(IN_MARK, 1);
+        SystemClock.sleep(1000);
+        int[] after = rows(screen(), IN_MARK, MARK, MARK);
+        touch(down, MotionEvent.ACTION_CANCEL, 196, 200);
+        SystemClock.sleep(200);
+        touched();
+        tell("unpressed");
+        check(
+                "a wheel beside a held view moved the marks from " + Arrays.toString(before)
+                        + " to " + Arrays.toString(beside) + " and to " + Arrays.toString(after),
+                !Arrays.equals(before, beside) && Arrays.equals(before, after));
+
+        PointerIcon hand = PointerIcon.getSystemIcon(activity, PointerIcon.TYPE_HAND);
+        PointerIcon[] icons = new PointerIcon[2];
+        runOnMainSync(
+                () -> {
+                    for (int at = 0; at < app.getChildCount(); at++) {
+                        ((ViewGroup) app.getChildAt(at)).getChildAt(0).setPointerIcon(hand);
+                    }
+                    icons[0] = resolved(196);
+                    icons[1] = resolved(IN_BAR);
+                    for (int at = 0; at < app.getChildCount(); at++) {
+                        ((ViewGroup) app.getChildAt(at)).getChildAt(0).setPointerIcon(null);
+                    }
+                });
+        check(
+                "over the view the icon is " + icons[0] + ", over the bar " + icons[1],
+                hand.equals(icons[0]) && !hand.equals(icons[1]));
+    }
+
+    /** The icon that Android finds for a mouse at a place in logical pixels. */
+    private PointerIcon resolved(float x) {
+        MotionEvent event = mouse(MotionEvent.ACTION_HOVER_MOVE, x, 0);
+        PointerIcon icon = app.onResolvePointerIcon(event, 0);
+        event.recycle();
+        return icon;
+    }
+
+    /** Turns the wheel of a mouse at a place in logical pixels. */
+    private void wheel(float x, float steps) {
+        MotionEvent event = mouse(MotionEvent.ACTION_SCROLL, x, steps);
+        runOnMainSync(() -> app.dispatchGenericMotionEvent(event));
+        event.recycle();
+    }
+
+    private MotionEvent mouse(int action, float x, float steps) {
+        MotionEvent.PointerProperties who = new MotionEvent.PointerProperties();
+        who.toolType = MotionEvent.TOOL_TYPE_MOUSE;
+        MotionEvent.PointerCoords place = new MotionEvent.PointerCoords();
+        place.x = x * density;
+        place.y = 200 * density;
+        place.setAxisValue(MotionEvent.AXIS_VSCROLL, steps);
+        long now = SystemClock.uptimeMillis();
+        return MotionEvent.obtain(
+                now, now, action, 1,
+                new MotionEvent.PointerProperties[] {who},
+                new MotionEvent.PointerCoords[] {place}, 0, 0, 1, 1, 0, 0,
+                InputDevice.SOURCE_MOUSE, 0);
     }
 
     /** The color of the screen at a place in logical pixels of the app. */

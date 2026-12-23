@@ -60,6 +60,7 @@ fn an_id_alone_names_the_app_after_its_package() {
         r#"android:debuggable="false""#,
         r#"android:enableOnBackInvokedCallback="true""#,
         r#"android:windowSoftInputMode="stateHidden|adjustResize""#,
+        r#"android:resizeableActivity="true""#,
         r#"android:minSdkVersion="29" android:targetSdkVersion="36""#,
     ] {
         assert!(manifest.contains(part), "{part} is not in\n{manifest}");

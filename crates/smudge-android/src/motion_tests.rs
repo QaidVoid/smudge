@@ -4,9 +4,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use smudge_core::geometry::{Point, Rect};
-use smudge_core::input::{InputEvent, Pointer, PointerButton, PointerKind};
+use smudge_core::input::{Handled, InputEvent, Pointer, PointerButton, PointerKind};
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::style::px;
+use smudge_core::style::{Direction, px};
 use smudge_core::widget::panel;
 use smudge_platform::WindowOptions;
 
@@ -271,6 +271,138 @@ fn a_pen_tells_its_end_its_pressure_and_its_tilt() {
     assert_ne!(eraser.id, pen.id);
 }
 
+/// The kinds of the events with their buttons.
+fn kinds(events: &[InputEvent]) -> Vec<(&'static str, Option<PointerButton>)> {
+    let kind = |event| (told(event).0, told(event).2);
+    events.iter().map(kind).collect()
+}
+
+const MAIN: Option<PointerButton> = Some(PointerButton::Primary);
+const SIDE: Option<PointerButton> = Some(PointerButton::Secondary);
+
+#[test]
+fn a_pen_that_is_turned_over_ends_its_stroke_and_begins_another() {
+    let turns = [
+        (PEN, ERASER, PointerKind::Pen, PointerKind::Eraser),
+        (ERASER, PEN, PointerKind::Eraser, PointerKind::Pen),
+    ];
+    for (from, to, first, second) in turns {
+        let ends = [
+            (wire::MOVED, -1, None),
+            (wire::UP, 0, Some(("up", MAIN))),
+            (wire::CANCEL, 0, Some(("cancel", None))),
+        ];
+        for (action, which, then) in ends {
+            let mut phone = Phone::new();
+            phone.motion((wire::DOWN, 0), 0, &[[3, from]], &[(0, &[(2.0, 4.0)])]);
+            let turned = phone.motion((action, which), 0, &[[3, to]], &[(8, &[(6.0, 8.0)])]);
+            let mut expected = vec![("cancel", None), ("down", MAIN)];
+            expected.extend(then);
+            assert_eq!(kinds(&turned), expected);
+            assert_eq!(pointer(&turned[0]).kind, first);
+            assert_eq!(phone.at(&pointer(&turned[0])), 8);
+            assert_eq!(told(&turned[1]).1, Some((3.0, 4.0)));
+            for event in &turned[1..] {
+                assert_eq!(pointer(event).kind, second);
+                assert_eq!(pointer(event).id, pointer(&turned[1]).id);
+            }
+            if action == wire::MOVED {
+                let on = phone.motion((action, -1), 0, &[[3, to]], &[(9, &[(8.0, 8.0)])]);
+                assert_eq!(kinds(&on), [("move", None)], "it turned once");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pen_that_is_turned_over_leaves_a_finger_and_another_pen_alone() {
+    let mut phone = Phone::new();
+    let places: &[(f32, f32)] = &[(2.0, 2.0), (8.0, 8.0)];
+    phone.motion((wire::DOWN, 0), 0, &[[1, FINGER]], &[(0, &places[..1])]);
+    phone.motion((wire::DOWN, 0), 0, &[[0, PEN]], &[(1, &places[..1])]);
+    let pens = &[[0, PEN], [1, PEN]];
+    let down = phone.motion((wire::DOWN, 1), 0, pens, &[(2, places)]);
+    let second = pointer(&down[0]);
+    let turned = &[[0, PEN], [1, ERASER]];
+    let told_of = phone.motion((wire::MOVED, -1), 0, turned, &[(3, places)]);
+    let ended: Vec<_> = told_of
+        .iter()
+        .filter(|event| told(event).0 == "cancel")
+        .map(|event| pointer(event).id)
+        .collect();
+    assert_eq!(ended, [second.id]);
+}
+
+#[test]
+fn a_pen_that_is_turned_over_with_its_side_button_held_presses_it_again() {
+    for finger in [false, true] {
+        let mut phone = Phone::new();
+        let who = |tool| [[1, FINGER], [0, tool]];
+        let from = usize::from(!finger);
+        let places: &[(f32, f32)] = &[(8.0, 8.0), (2.0, 4.0)];
+        phone.motion((wire::DOWN, 0), 0, &who(PEN)[..1], &[(0, &places[..1])]);
+        let which = i32::from(finger);
+        let down = (wire::DOWN, which);
+        phone.motion(down, 32, &who(PEN)[from..], &[(0, &places[from..])]);
+        for time in 1..3 {
+            let who = &who(ERASER)[from..];
+            let mut told_of = phone.motion((wire::MOVED, -1), 32, who, &[(time, &places[from..])]);
+            told_of.retain(|event| pointer(event).kind != PointerKind::Touch);
+            let expected: &[_] = match time {
+                1 => &[("cancel", None), ("down", MAIN), ("down", SIDE)],
+                _ => &[("move", None)],
+            };
+            assert_eq!(kinds(&told_of), expected);
+            assert!(time > 1 || pointer(&told_of[2]).kind == PointerKind::Eraser);
+        }
+    }
+}
+
+#[test]
+fn a_pen_that_is_turned_over_is_told_with_the_first_place_that_makes_sense() {
+    let mut phone = Phone::new();
+    phone.motion((wire::DOWN, 0), 0, &[[0, PEN]], &[(0, &[(2.0, 2.0)])]);
+    let samples: &[(i64, &[(f32, f32)])] = &[
+        (1, &[(f32::INFINITY, 2.0)]),
+        (2, &[(4.0, 2.0)]),
+        (3, &[(6.0, 2.0)]),
+    ];
+    let told_of = phone.motion((wire::MOVED, -1), 0, &[[0, ERASER]], samples);
+    assert_eq!(
+        kinds(&told_of),
+        [("cancel", None), ("down", MAIN), ("move", None)]
+    );
+    assert_eq!(told(&told_of[1]).1, Some((2.0, 1.0)));
+    assert_eq!(phone.at(&pointer(&told_of[1])), 2);
+}
+
+#[test]
+fn a_pen_that_is_turned_over_while_another_pointer_goes_down_turns_first() {
+    let mut phone = Phone::new();
+    let places: &[(f32, f32)] = &[(2.0, 2.0), (8.0, 8.0)];
+    phone.motion((wire::DOWN, 0), 0, &[[0, PEN]], &[(0, &places[..1])]);
+    let who = &[[0, ERASER], [1, FINGER]];
+    let told_of = phone.motion((wire::DOWN, 1), 0, who, &[(1, places)]);
+    assert_eq!(
+        kinds(&told_of),
+        [("cancel", None), ("down", MAIN), ("down", MAIN)]
+    );
+    assert_eq!(pointer(&told_of[1]).kind, PointerKind::Eraser);
+    assert_eq!(pointer(&told_of[2]).kind, PointerKind::Touch);
+}
+
+#[test]
+fn a_cancel_of_everything_ends_the_stroke_of_a_pen_that_was_turned_over() {
+    let mut phone = Phone::new();
+    let place: &[(i64, &[(f32, f32)])] = &[(0, &[(2.0, 2.0)])];
+    phone.motion((wire::DOWN, 0), 0, &[[0, PEN]], place);
+    let told_of = phone.motion((wire::CANCEL, -1), 0, &[[0, ERASER]], place);
+    assert_eq!(kinds(&told_of), [("cancel", None)]);
+    assert_eq!(pointer(&told_of[0]).kind, PointerKind::Pen);
+    let none = phone.motion((wire::CANCEL, -1), 0, &[[0, ERASER]], place);
+    assert_eq!(kinds(&none), []);
+}
+
 #[test]
 fn a_pen_that_leaves_with_its_side_button_held_lets_go_of_it() {
     let mut phone = Phone::new();
@@ -351,6 +483,110 @@ fn a_call_that_makes_no_sense_is_not_told() {
         phone.motion((99, 0), 0, finger, &[(0, &[(2.0, 2.0)])]),
     ];
     assert!(odd.iter().all(Vec::is_empty));
+}
+
+/// A wheel that turns at a place, by a way to the right and down.
+fn wheel(axes: &[f32; wire::AXES]) -> Motion<'_> {
+    Motion {
+        action: wire::WHEEL,
+        which: 0,
+        buttons: 0,
+        who: &[0, MOUSE],
+        times: &[0],
+        axes,
+    }
+}
+
+#[test]
+fn a_wheel_tells_where_the_mouse_is_and_then_scrolls_by_any_fraction() {
+    let now = Instant::now();
+    let read = |right, down| {
+        let axes = [40.0, 60.0, right, down, 0.0];
+        Pointers::default().read(wheel(&axes), 2.0, |_| now, Vec::new())
+    };
+    let told_of = read(-3.0, 0.5);
+    assert_eq!(told(&told_of[0]), ("move", Some((20.0, 30.0)), None));
+    assert_eq!(pointer(&told_of[0]).id, Pointer::MOUSE.id);
+    let delta = Point { x: -1.5, y: 0.25 };
+    assert_eq!(told_of[1..], [InputEvent::Wheel { delta }]);
+    assert_eq!(read(f32::NAN, 1.0), []);
+    assert_eq!(read(1.0, f32::INFINITY), []);
+    assert_eq!(read(0.0, 0.0), [], "nothing turned");
+}
+
+/// Where the wheel was heard, and how far it scrolls to the right and down.
+type Turns = Rc<RefCell<Vec<(&'static str, f32, f32)>>>;
+
+/// Two halves side by side, each 50 logical pixels wide, that hear the wheel.
+fn halves() -> (Host, Turns) {
+    let turned = Turns::default();
+    let log = Rc::clone(&turned);
+    let main = move || {
+        let log = Rc::clone(&log);
+        let view = move || {
+            let half = |name: &'static str| {
+                let log = Rc::clone(&log);
+                panel()
+                    .width(px(50.0))
+                    .height(px(100.0))
+                    .on_wheel(move |delta| {
+                        log.borrow_mut().push((name, delta.x, delta.y));
+                        Handled::Yes
+                    })
+            };
+            panel()
+                .direction(Direction::Row)
+                .child(half("left"))
+                .child(half("right"))
+        };
+        run::run(WindowOptions::default(), view).expect("the options are sound");
+    };
+    let mut host = Host::new(main, |_| {}).expect("a pair of sockets");
+    host.create(1, 200, 200, 2.0);
+    host.started(1);
+    host.frame(1, 0);
+    (host, turned)
+}
+
+#[test]
+fn a_wheel_scrolls_what_is_under_it_before_the_mouse_ever_moved() {
+    let (mut host, turned) = halves();
+    host.motion(1, wheel(&[40.0, 60.0, 0.0, 128.0, 0.0]));
+    host.motion(1, wheel(&[140.0, 60.0, 64.0, 0.0, 0.0]));
+    host.motion(1, wheel(&[140.0, 60.0, 0.0, 0.0, 0.0]));
+    assert_eq!(turned.take(), [("left", 0.0, 64.0), ("right", 32.0, 0.0)]);
+}
+
+#[test]
+fn a_wheel_goes_sideways_while_its_own_event_has_shift() {
+    const SHIFT: i32 = 1;
+    let down = [40.0, 60.0, 0.0, 128.0, 0.0];
+    let (sideways, straight) = (("left", 64.0, 0.0), ("left", 0.0, 64.0));
+    let (mut host, turned) = halves();
+    let turn = |host: &mut Host, buttons| {
+        host.motion(
+            1,
+            Motion {
+                buttons,
+                ..wheel(&down)
+            },
+        );
+        turned.take()
+    };
+    let key = |host: &mut Host, action, state| {
+        host.key(1, wire::FROM_KEYS, action, 59, state, 0);
+    };
+    host.focus(1, true);
+    key(&mut host, 0, SHIFT);
+    assert_eq!(turn(&mut host, SHIFT), [sideways]);
+    host.focus(1, false);
+    assert_eq!(turn(&mut host, 0), [straight], "it was let go elsewhere");
+    assert_eq!(turn(&mut host, SHIFT), [sideways], "it was pressed there");
+    assert_eq!(turn(&mut host, 0), [straight], "and let go there");
+    host.focus(1, true);
+    key(&mut host, 0, SHIFT);
+    assert_eq!(turn(&mut host, 0), [straight], "the event knows better");
+    assert_eq!(turn(&mut host, SHIFT), [sideways]);
 }
 
 /// What the app under test heard.

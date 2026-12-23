@@ -302,6 +302,9 @@ pub(crate) struct Touch {
     spent: bool,
     /// Where the pointer was before the finger pressed.
     before: Point,
+    /// Where the mouse went while another pointer holds the primary press, which
+    /// keeps the place of the pointer. The wheel turns there.
+    aside: Option<Point>,
     /// The node that looks pressed after a short tap, and until when.
     flash: Option<(WidgetId, Instant)>,
     /// Whether a finger that scrolled was lifted since anybody asked.
@@ -355,6 +358,12 @@ impl Touch {
     /// Returns whether another pointer than `id` holds the primary press.
     pub(super) fn held_by_another(&self, id: PointerId) -> bool {
         self.presser.is_some_and(|presser| presser != id)
+    }
+
+    /// Returns where the mouse is while that is another place than the
+    /// pointer's.
+    pub(super) fn aside(&self) -> Option<Point> {
+        self.aside
     }
 
     fn find(&self, pointer: Pointer) -> Option<usize> {
@@ -460,9 +469,13 @@ impl WidgetTree {
             if self.touch.pressing {
                 self.touch.before = position;
             }
+            if pointer.kind == PointerKind::Mouse {
+                self.touch.aside = Some(position);
+            }
             self.run_button_moves(pointer, position);
         } else {
             self.touch.hoverer = Some(pointer.id);
+            self.touch.aside = None;
             self.pointer_move(pointer, position);
         }
     }
@@ -494,6 +507,9 @@ impl WidgetTree {
         }
         if button == PointerButton::Primary || !self.touch.held_by_another(pointer.id) {
             self.touch.hoverer = Some(pointer.id);
+            if pointer.kind == PointerKind::Mouse {
+                self.touch.aside = None;
+            }
         }
         self.pointer_down(pointer, position, button);
     }

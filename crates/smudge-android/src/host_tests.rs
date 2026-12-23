@@ -14,7 +14,7 @@ use smudge_core::image::Image;
 use smudge_core::paint::PaintOp;
 use smudge_core::path::{Path, PathPaint};
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
-use smudge_core::style::{Direction, Edges, px};
+use smudge_core::style::{Direction, Edges, pct, px};
 use smudge_core::text::{TextRole, TextScale, text_scale};
 use smudge_core::timer;
 use smudge_core::widget::{PaintCx, Widget, panel};
@@ -640,6 +640,48 @@ fn an_app_that_moves_to_another_view_is_stopped_between_and_not_active() {
         Activity::Active,
     ];
     assert_eq!(*seen.borrow(), expected);
+}
+
+#[test]
+fn a_window_that_a_person_resizes_lays_the_app_out_anew_and_keeps_it() {
+    const HALF: Color = Color::rgb(10, 20, 30);
+    let started = Rc::new(Cell::new(0));
+    let builds = Rc::clone(&started);
+    let main = move || {
+        builds.set(builds.get() + 1);
+        let view = || {
+            let half = panel().width(pct(50.0)).height(pct(100.0)).background(HALF);
+            panel()
+                .width(pct(100.0))
+                .height(pct(100.0))
+                .direction(Direction::Row)
+                .child(panel().width(pct(50.0)))
+                .child(half)
+        };
+        run::run(WindowOptions::default(), view).expect("the options are sound");
+    };
+    let mut host = Host::new(main, log).expect("a pair of sockets");
+    host.create(1, 2560, 1600, 2.0);
+    host.started(1);
+    let color = i32::from_be_bytes([HALF.a, HALF.r, HALF.g, HALF.b]);
+    let whole = [(2560, 1600), (1280, 1600), (440, 440), (440, 1600)];
+    for (width, height) in whole.into_iter().chain([(2560, 440), (2560, 1600)]) {
+        host.resized(1, width, height, 2.0);
+        assert_eq!(host.requests() & wire::FINISH, 0);
+        host.frame(1, 0);
+        let ints = host.integers();
+        assert_eq!([ints[wire::WIDTH], ints[wire::HEIGHT]], [width, height]);
+        let encoder = host.canvas.encoder.borrow();
+        let end = ints[wire::FLOATS] as usize;
+        let edges: Vec<_> = encoder.floats()[end - 4..end]
+            .iter()
+            .map(Cell::get)
+            .collect();
+        assert!(ints.windows(2).any(|pair| pair == [wire::RECT, color]));
+        let (width, height) = (width as f32, height as f32);
+        assert_eq!(edges, [(width / 2.0).round(), 0.0, width, height]);
+    }
+    assert_eq!(started.get(), 1, "the app began once");
 }
 
 #[test]

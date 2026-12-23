@@ -376,18 +376,20 @@ impl Encoder {
     }
 
     /// Writes what the app asks of Android into the header, and the numbers
-    /// about the keyboard and the menu.
+    /// about the keyboard, the menu and the mouse pointer.
     pub(crate) fn ask(
         &self,
         requests: i32,
         wait: i32,
         keyboard: [i32; wire::MENU - wire::ANSWER],
         menu: [i32; wire::COUNT - wire::MENU],
+        icon: i32,
     ) {
         self.ints.set(wire::REQUESTS, [requests]);
         self.ints.set(wire::WAIT, [wait]);
         self.ints.set(wire::ANSWER, keyboard);
         self.ints.set(wire::MENU, menu);
+        self.ints.set(wire::ICON, [icon]);
     }
 
     /// Returns the number of the streams' memory, which changes when either

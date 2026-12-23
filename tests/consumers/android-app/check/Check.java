@@ -21,6 +21,7 @@ import android.util.Log;
 import android.view.Display;
 import android.view.InputDevice;
 import android.view.MotionEvent;
+import android.view.PointerIcon;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewGroup.LayoutParams;
@@ -625,7 +626,8 @@ public final class Check extends Instrumentation {
 
     /**
      * Opens two activities beside each other. The app shows in the one that the person touched
-     * last, and in the other one when that one ends.
+     * last or turned the wheel over, and in the other one when that one ends. Only the one with the
+     * app keeps the icon that the app gave the mouse pointer.
      */
     private void beside(Intent open) throws Exception {
         int alone = activity.getTaskId();
@@ -638,6 +640,11 @@ public final class Check extends Instrumentation {
         showsIn(one, other, "the older one after a touch");
         touch(other, one);
         showsIn(other, one, "the other one after a touch");
+        turn(one);
+        showsIn(one, other, "the older one after a wheel");
+        expect(icon(one) != null, "the mouse pointer has an icon of the app");
+        touch(other, one);
+        expect(icon(one) == null, "the icon goes with the app");
         endTwo(other, one);
         backTo(alone, open);
     }
@@ -709,6 +716,31 @@ public final class Check extends Instrumentation {
         SystemClock.sleep(1500);
         int after = bar(Screen.copy(touched));
         expect(after >= before + PRESS, "a touch presses: from " + before + " to " + after);
+    }
+
+    private static PointerIcon icon(Activity seen) {
+        return Hosted.find(seen.getWindow().getDecorView()).getPointerIcon();
+    }
+
+    /** Turns the wheel of a mouse over the middle of an activity. */
+    private void turn(Activity below) {
+        View view = below.getWindow().getDecorView();
+        MotionEvent.PointerProperties mouse = new MotionEvent.PointerProperties();
+        mouse.toolType = MotionEvent.TOOL_TYPE_MOUSE;
+        MotionEvent.PointerCoords place = new MotionEvent.PointerCoords();
+        place.x = view.getWidth() * 0.5f;
+        place.y = view.getHeight() * 0.5f;
+        place.setAxisValue(MotionEvent.AXIS_VSCROLL, 1);
+        long now = SystemClock.uptimeMillis();
+        MotionEvent event =
+                MotionEvent.obtain(
+                        now, now, MotionEvent.ACTION_SCROLL, 1,
+                        new MotionEvent.PointerProperties[] {mouse},
+                        new MotionEvent.PointerCoords[] {place}, 0, 0, 1, 1, 0, 0,
+                        InputDevice.SOURCE_MOUSE, 0);
+        runOnMainSync(() -> view.dispatchGenericMotionEvent(event));
+        event.recycle();
+        SystemClock.sleep(1500);
     }
 
     private String shell(String command) {

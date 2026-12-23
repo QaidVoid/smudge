@@ -16,8 +16,10 @@ import android.util.TypedValue;
 import android.view.Choreographer;
 import android.view.Display;
 import android.view.DisplayCutout;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.PointerIcon;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
@@ -92,6 +94,9 @@ final class SmudgeView extends ViewGroup
     private float density;
 
     private final Runnable slow = () -> hurry(false);
+
+    /** The type of the pointer's icon, or -1 for the one that the system chooses. */
+    private int icon = -1;
 
     /** Whether the choreographer owes this view a call. */
     private boolean posted;
@@ -195,6 +200,7 @@ final class SmudgeView extends ViewGroup
             before.rest();
             before.activity.takeBack(false);
             before.keepScreenOn(false);
+            before.shape(-1);
         }
         current = this;
         lost = false;
@@ -485,8 +491,17 @@ final class SmudgeView extends ViewGroup
         if (limited && fast) {
             hurry(false);
         }
+        shape(Replay.header(Replay.ICON));
         if ((requests & Replay.TELL) != 0) {
             Native.tell(this);
+        }
+    }
+
+    /** Gives the mouse pointer the look of this type of {@link PointerIcon}. */
+    private void shape(int icon) {
+        if (this.icon != icon) {
+            this.icon = icon;
+            setPointerIcon(icon < 0 ? null : PointerIcon.getSystemIcon(getContext(), icon));
         }
     }
 
@@ -705,10 +720,7 @@ final class SmudgeView extends ViewGroup
     public boolean onTouchEvent(MotionEvent event) {
         if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
             requestFocus();
-            if (started && current != this) {
-                chosen();
-                follow(Native.frame(number, System.nanoTime()));
-            }
+            turnTo();
         }
         for (int pointer = 0; pointer < event.getPointerCount(); pointer++) {
             if (motion.had(event, pointer)) {
@@ -717,6 +729,14 @@ final class SmudgeView extends ViewGroup
         }
         follow(motion.send(number, event));
         return true;
+    }
+
+    /** Brings the app to this window and draws it, because the person uses this one now. */
+    private void turnTo() {
+        if (started && current != this) {
+            chosen();
+            follow(Native.frame(number, System.nanoTime()));
+        }
     }
 
     @Override
@@ -781,28 +801,64 @@ final class SmudgeView extends ViewGroup
         return input.key(number, connection, accent, event);
     }
 
-    /** Shows a wheel and the buttons of a mouse to a hosted view only where nothing lies above it. */
+    /**
+     * Shows a wheel and the buttons of a mouse to a hosted view only where nothing lies above it. The
+     * buttons also reach the view that has the press.
+     */
     @Override
     protected boolean dispatchGenericPointerEvent(MotionEvent event) {
         boolean shows =
                 !Hosted.any()
-                        || fingers.isBusy()
+                        || fingers.isBusy() && event.getActionMasked() != MotionEvent.ACTION_SCROLL
                         || Hosted.under(this, event.getX(), event.getY(), false) != null;
         return shows && super.dispatchGenericPointerEvent(event);
     }
 
-    /** Takes the buttons of a mouse and of a pen, unless a view has the press that they belong to. */
+    /** Shows the icon of a hosted view only where nothing lies above it. */
+    @Override
+    public PointerIcon onResolvePointerIcon(MotionEvent event, int pointer) {
+        HostedFrame under = Hosted.under(this, event.getX(pointer), event.getY(pointer), false);
+        PointerIcon icon = null;
+        if (under != null) {
+            MotionEvent copy = MotionEvent.obtain(event);
+            copy.offsetLocation(-under.getLeft(), -under.getTop());
+            icon = under.onResolvePointerIcon(copy, pointer);
+            copy.recycle();
+        }
+        return icon != null ? icon : getPointerIcon();
+    }
+
+    /**
+     * Takes the wheel of a mouse, wherever a finger is, and the buttons of a mouse and of a pen,
+     * unless a view has the press that they belong to.
+     */
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
         int action = event.getActionMasked();
-        if (action != MotionEvent.ACTION_BUTTON_PRESS
+        boolean wheel =
+                action == MotionEvent.ACTION_SCROLL
+                        && event.isFromSource(InputDevice.SOURCE_CLASS_POINTER);
+        if (!wheel
+                && action != MotionEvent.ACTION_BUTTON_PRESS
                 && action != MotionEvent.ACTION_BUTTON_RELEASE) {
             return super.onGenericMotionEvent(event);
         }
-        if (fingers.isBusy()) {
+        if (!wheel && fingers.isBusy()) {
             return true;
         }
-        follow(motion.send(number, event));
+        if (wheel) {
+            turnTo();
+            ViewConfiguration sizes = ViewConfiguration.get(getContext());
+            float right =
+                    event.getAxisValue(MotionEvent.AXIS_HSCROLL)
+                            * sizes.getScaledHorizontalScrollFactor();
+            float up =
+                    event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                            * sizes.getScaledVerticalScrollFactor();
+            follow(motion.wheel(number, event, right, -up));
+        } else {
+            follow(motion.send(number, event));
+        }
         return true;
     }
 

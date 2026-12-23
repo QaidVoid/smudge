@@ -1067,6 +1067,33 @@ fn the_wheel_stays_where_the_mouse_is_while_another_pointer_presses() {
     harness.move_to(at(150.0, 50.0));
     up(&mut harness, finger(1), at(50.0, 50.0));
     assert_eq!(wheel(&mut harness), ["b"]);
+
+    let pen = Pointer::pen(PointerId(3));
+    let press = |harness: &mut Harness, pointer| {
+        harness.event(InputEvent::PointerDown {
+            position: at(50.0, 50.0),
+            button: PointerButton::Primary,
+            pointer,
+        });
+    };
+    harness.move_to(at(50.0, 50.0));
+    press(&mut harness, pen);
+    moved(&mut harness, Pointer::pen(PointerId(4)), at(150.0, 50.0));
+    assert_eq!(wheel(&mut harness), ["a"], "another pen has no wheel");
+    harness.move_to(at(150.0, 50.0));
+    assert_eq!(wheel(&mut harness), ["b"], "a pen holds a press on a");
+    harness.event(InputEvent::PointerUp {
+        position: at(50.0, 50.0),
+        button: PointerButton::Primary,
+        pointer: pen,
+    });
+    assert_eq!(wheel(&mut harness), ["b"], "the mouse is still there");
+    moved(&mut harness, pen, at(50.0, 50.0));
+    assert_eq!(wheel(&mut harness), ["a"], "the pen hovers now");
+    press(&mut harness, pen);
+    harness.move_to(at(150.0, 50.0));
+    press(&mut harness, Pointer::MOUSE);
+    assert_eq!(wheel(&mut harness), ["a"], "the mouse took the press");
 }
 
 #[test]

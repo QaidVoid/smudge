@@ -18,6 +18,7 @@ final class Motion {
     static final int HOVER = 5;
     static final int LEAVE = 6;
     static final int HANDED = 7;
+    static final int WHEEL = 8;
 
     /** The pointers that Rust knows to be down, as a bit for each number. */
     private int known;
@@ -58,6 +59,17 @@ final class Motion {
     int enter(int view, MotionEvent event) {
         known |= bit(event, 0);
         return send(view, event, HANDED, 0);
+    }
+
+    /** Scrolls what is under the mouse this far to the right and down, in pixels. */
+    int wheel(int view, MotionEvent event, float right, float down) {
+        who[0] = event.getPointerId(0);
+        who[1] = tool(event, 0);
+        times[0] = time(event);
+        fill(axes, 0, event, 0, event.getHistorySize());
+        axes[2] = right;
+        axes[3] = down;
+        return Native.motion(view, WHEEL, 0, event.getMetaState(), 1, 1, who, times, axes);
     }
 
     /** Takes all pointers from the app. */

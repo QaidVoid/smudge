@@ -2,7 +2,7 @@
 
 <p class="lead"><code>cargo smudge android</code> makes an app, packs it into an APK with the tools of the Android SDK, and runs it on a phone. There is no Gradle project, no Java file and no manifest to keep.</p>
 
-Android support is not finished. An app opens, draws, and keeps its state while the phone turns or another app is in front. The wheel of a mouse does not reach the app yet.
+Android support is not finished. An app opens, draws, and keeps its state while the phone turns or another app is in front.
 
 Drawing looks as it does on the desktop, apart from a few edges. [Known limits](/reference/limits#drawing) lists them.
 
@@ -746,10 +746,18 @@ Fingers press, scroll, fling and pinch as [Touch, pens and gestures](/guide/text
 
 - A finger becomes a long press after the time the person chose in Android's accessibility settings, which `app.set_long_press_time` would set elsewhere.
 - When a gesture of the system takes the finger, such as a back swipe from the edge, `on_pointer_cancel` runs and nothing is pressed. From Android 13, a finger that Android takes for the palm of the hand ends the same way.
-- A pen reports its pressure and its tilt, and its eraser end is a pointer of its own kind, `PointerKind::Eraser`. The buttons on its side are `PointerButton::Secondary` and `PointerButton::Middle`.
-- A mouse hovers and presses with all its buttons, so its right button opens a context menu.
+- A pen reports its pressure and its tilt, and its eraser end is a pointer of its own kind, `PointerKind::Eraser`. When someone turns the pen over during a stroke, `on_pointer_cancel` ends that stroke and `on_pointer_down` begins one with the other end. The buttons on its side are `PointerButton::Secondary` and `PointerButton::Middle`.
 
 A fling takes its speed from the times at which the screen noticed the finger, so it is the same when the app is busy for a moment.
+
+## Keyboards, mice and resizing
+
+The same app runs on a tablet, a Chromebook and a phone at a desk, and has nothing to turn on for that:
+
+- **Keyboards.** The keys of a hardware keyboard reach `on_key` and your shortcuts as on the desktop, with Ctrl, Shift and Alt.
+- **Mice.** A mouse hovers and presses with all its buttons, so its right button opens a context menu. The wheel scrolls what is under the mouse, as far for each step as in Android's own lists, and sideways with Shift or a wheel that tilts. `on_wheel` hears both.
+- **The mouse pointer** has the icon of Android for the `cursor` of the element under it, and none for `Cursor::Hidden`.
+- **Resizing.** The window can have any size, down to a small part of a split screen, and a person can change it at any time. The app is laid out again and keeps running with its state. Do not take the size of the screen for the size of the window. [Lengths](/guide/layout#lengths) in percent follow the window.
 
 ## Text input and the keyboard
 

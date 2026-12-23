@@ -16,7 +16,7 @@ use smudge_core::app::App;
 use smudge_core::clipboard::Clipboard;
 use smudge_core::editor::EditorKey;
 use smudge_core::input::{ClipboardAction, InputEvent, TextTouch};
-use smudge_core::window::{OpenUrlError, UrlRequest};
+use smudge_core::window::{Cursor, OpenUrlError, ResizeEdge, UrlRequest};
 use smudge_platform::backend::{DriverHandle, ExternalEvent, SurfaceRequest};
 
 use super::Host;
@@ -134,6 +134,8 @@ pub(super) struct Services {
     pub(super) closed: Cell<bool>,
     /// Whether the app wants the screen to stay on.
     pub(super) awake: Cell<bool>,
+    /// The shape of the mouse pointer, and whether it shows.
+    pub(super) cursor: Cell<(Cursor, bool)>,
 }
 
 impl Services {
@@ -146,12 +148,29 @@ impl Services {
     pub(super) fn request(&self, request: SurfaceRequest<'_>) -> bool {
         match request {
             SurfaceRequest::InhibitIdle(on) => self.awake.set(on),
+            SurfaceRequest::Cursor(shape) => self.cursor.set((shape, self.cursor.get().1)),
+            SurfaceRequest::CursorVisible(on) => self.cursor.set((self.cursor.get().0, on)),
             SurfaceRequest::OpenUrl(request) if request.url().len() <= LONGEST => {
                 self.waiting.borrow_mut().push_back(Service::Open(request));
             }
             _ => return false,
         }
         true
+    }
+
+    /// Returns the type of Android's `PointerIcon` for the mouse pointer, or -1
+    /// where the system chooses.
+    pub(super) fn icon(&self) -> i32 {
+        match self.cursor.get() {
+            (_, false) => 0,
+            (Cursor::Pointer, _) => 1002,
+            (Cursor::Text, _) => 1008,
+            (Cursor::ColumnResize | Cursor::Resize(ResizeEdge::East | ResizeEdge::West), _) => 1014,
+            (Cursor::RowResize | Cursor::Resize(ResizeEdge::North | ResizeEdge::South), _) => 1015,
+            (Cursor::Resize(ResizeEdge::NorthEast | ResizeEdge::SouthWest), _) => 1016,
+            (Cursor::Resize(ResizeEdge::NorthWest | ResizeEdge::SouthEast), _) => 1017,
+            _ => -1,
+        }
     }
 
     /// Takes back what the app may use only while it handles an event.

@@ -36,7 +36,7 @@ mod typing;
 use smudge::core::style::{Edges, Length};
 use smudge::core::theme::ColorValue;
 use smudge::core::timer;
-use smudge::core::window::{color_scheme, reduced_motion};
+use smudge::core::window::{Cursor, ResizeEdge, color_scheme, reduced_motion};
 use smudge::prelude::*;
 
 #[cfg(feature = "pixels")]
@@ -98,15 +98,34 @@ pub fn main() -> Result<(), PlatformError> {
 }
 
 /// A list of bands that are 100 logical pixels high. The red part of the color
-/// counts them in steps of four.
+/// counts them in steps of four, and the green part changes 300 from the left.
 fn bands() -> impl IntoElement + 'static {
+    const CURSORS: [Cursor; 8] = [
+        Cursor::Default,
+        Cursor::Pointer,
+        Cursor::Text,
+        Cursor::Hidden,
+        Cursor::ColumnResize,
+        Cursor::RowResize,
+        Cursor::Resize(ResizeEdge::NorthEast),
+        Cursor::Resize(ResizeEdge::NorthWest),
+    ];
     let band = |number| {
         panel()
             .height(px(100.0))
             .shrink(0.0)
             .background(Color::rgb(number * 4, 60, 160))
+            .cursor(CURSORS[usize::from(number) % CURSORS.len()])
+            .child(
+                panel()
+                    .width(px(300.0))
+                    .height(pct(100.0))
+                    .background(Color::rgb(number * 4, 120, 160)),
+            )
     };
-    scroll(column().children((0..60_u8).map(band)))
+    let bands = column().width(px(2000.0)).children((0..60_u8).map(band));
+    scroll(bands)
+        .axis(ScrollAxis::Both)
         .width(pct(100.0))
         .height(pct(100.0))
 }
@@ -184,6 +203,7 @@ fn shapes(counts: bool) -> impl IntoElement + 'static {
     panel()
         .width(pct(100.0))
         .height(pct(100.0))
+        .cursor(Cursor::Pointer)
         .on_press(move || presses.update(|count| *count += 20))
         .child(shape(40.0, 40.0, 100.0, 60.0, red))
         .child(shape(100.0, 70.0, 80.0, 60.0, blue))

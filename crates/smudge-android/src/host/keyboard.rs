@@ -598,11 +598,12 @@ impl Keyboard {
             _ => None,
         };
         let modifier = held.map(|held| *held = pressed).is_some();
+        let named_in = held_in(state);
         let modifiers = Modifiers {
-            shift: self.held.shift || state & 1 != 0,
-            alt: (self.held.alt || state & 2 != 0) && state & wire::ALT_TYPED == 0,
-            control: self.held.control || state & 0x1000 != 0,
-            meta: self.held.meta || state & 0x1_0000 != 0,
+            shift: self.held.shift || named_in.shift,
+            alt: (self.held.alt || named_in.alt) && state & wire::ALT_TYPED == 0,
+            control: self.held.control || named_in.control,
+            meta: self.held.meta || named_in.meta,
         };
         let character = u32::try_from(character)
             .ok()
@@ -674,8 +675,28 @@ impl Keyboard {
     /// text, its mark and its connections without it.
     pub(crate) fn focus(&mut self, app: &mut DriverHandle, focused: bool) {
         self.held = Modifiers::default();
-        app.event(ExternalEvent::Input(vec![InputEvent::WindowFocus(focused)]));
+        app.event(ExternalEvent::Input(vec![
+            InputEvent::WindowFocus(focused),
+            InputEvent::ModifiersChanged(self.held),
+        ]));
         app.app().apply_updates();
+    }
+
+    /// Hands a turn of the wheel to the app with the keys that `state` says
+    /// are held. They count for this turn alone, because the window can be
+    /// without the focus and then never hears that one is let go.
+    pub(crate) fn wheel(
+        &mut self,
+        app: &mut DriverHandle,
+        mut inputs: Vec<InputEvent>,
+        state: i32,
+    ) {
+        let held = held_in(state);
+        if !inputs.is_empty() && held != self.held {
+            inputs.insert(0, InputEvent::ModifiersChanged(held));
+            inputs.push(InputEvent::ModifiersChanged(self.held));
+        }
+        self.touch(app, inputs);
     }
 
     /// Hands `inputs` to the app, and shows the keyboard after a tap that
@@ -889,6 +910,16 @@ fn around(shown: Rect) -> Rect {
         shown.x1 + EDGE,
         shown.y1 + EDGE,
     )
+}
+
+/// Returns the keys that Android's bits of an event say are held.
+fn held_in(state: i32) -> Modifiers {
+    Modifiers {
+        shift: state & 1 != 0,
+        alt: state & 2 != 0,
+        control: state & 0x1000 != 0,
+        meta: state & 0x1_0000 != 0,
+    }
 }
 
 /// Returns which keyboard suits an editor.

@@ -5,15 +5,16 @@ use std::rc::Rc;
 use smudge_core::clipboard;
 use smudge_core::element::IntoElement;
 use smudge_core::input::{ClipboardAction, Handled};
-use smudge_core::reactive::Owner;
+use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 use smudge_core::widget::panel;
-use smudge_core::window::{self, OpenUrlError};
+use smudge_core::window::{self, Cursor, OpenUrlError, ResizeEdge};
 use smudge_platform::WindowOptions;
 
 use super::{
     COPY, COPY_SECRET, CUT, CUT_SECRET, HAS_COPY, HAS_TEXT, Host, LONGEST, OPEN, READ, WANTS_COPY,
     WANTS_CUT, WANTS_PASTE,
 };
+use crate::motion::Motion;
 use crate::{run, wire};
 
 const SERVICES: &str = include_str!("../../java/dev/smudge/Services.java");
@@ -446,4 +447,66 @@ fn java_and_rust_agree_on_every_service() {
     let rust = numbers(RUST, "const ");
     assert_eq!(rust.len(), 13, "a constant was added, or one is not read");
     assert_eq!(numbers(SERVICES, "static final int "), rust);
+}
+
+#[test]
+fn the_mouse_pointer_has_the_shape_that_the_app_asks_for() {
+    const HOVER: Motion<'_> = Motion {
+        action: wire::HOVER,
+        which: -1,
+        buttons: 0,
+        who: &[0, 3],
+        times: &[0],
+        axes: &[50.0, 50.0, 0.0, 0.0, 0.0],
+    };
+    let shape: Rc<RefCell<Option<RwSignal<Cursor>>>> = Rc::default();
+    let kept = Rc::clone(&shape);
+    let main = move || {
+        let kept = Rc::clone(&kept);
+        let view = move || {
+            let cursor = RwSignal::new(Cursor::Text);
+            kept.replace(Some(cursor.clone()));
+            panel().cursor(move || Some(cursor.get()))
+        };
+        run::run(WindowOptions::default(), view).expect("the options are sound");
+    };
+    let mut host = Host::new(main, |_| {}).expect("a pair of sockets");
+    let icon = |host: &Host| host.integers()[wire::ICON];
+    host.create(1, 200, 100, 2.0);
+    host.started(1);
+    host.frame(1, 0);
+    assert_eq!(icon(&host), -1, "no mouse is there yet");
+    host.motion(1, HOVER);
+    assert_eq!(icon(&host), 1008);
+
+    let shapes = [
+        (Cursor::Hidden, 0),
+        (Cursor::Pointer, 1002),
+        (Cursor::Hidden, 0),
+        (Cursor::Default, -1),
+        (Cursor::ColumnResize, 1014),
+        (Cursor::RowResize, 1015),
+        (Cursor::Resize(ResizeEdge::East), 1014),
+        (Cursor::Resize(ResizeEdge::South), 1015),
+        (Cursor::Resize(ResizeEdge::West), 1014),
+        (Cursor::Resize(ResizeEdge::North), 1015),
+        (Cursor::Resize(ResizeEdge::NorthEast), 1016),
+        (Cursor::Resize(ResizeEdge::NorthWest), 1017),
+        (Cursor::Resize(ResizeEdge::SouthWest), 1016),
+        (Cursor::Resize(ResizeEdge::SouthEast), 1017),
+    ];
+    for (cursor, expected) in shapes {
+        shape.borrow().as_ref().expect("the app runs").set(cursor);
+        host.woke();
+        host.frame(1, 0);
+        assert_eq!(icon(&host), expected, "{cursor:?}");
+    }
+
+    host.stopped(1);
+    host.create(2, 200, 100, 2.0);
+    host.started(2);
+    host.frame(2, 0);
+    assert_eq!(icon(&host), -1, "the mouse has not come to the new view");
+    host.motion(2, HOVER);
+    assert_eq!(icon(&host), 1017);
 }
