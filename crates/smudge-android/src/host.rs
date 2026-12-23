@@ -971,6 +971,10 @@ struct Frames {
 }
 
 impl ExternalPresenter for Frames {
+    fn reads_areas(&self) -> bool {
+        false
+    }
+
     /// Encodes the frame, unless the picture that Java holds shows it already.
     fn present(&mut self, frame: &FrameOutput<'_>, overlay: Option<&FrameOutput<'_>>) -> Outcome {
         let damaged = |frame: &FrameOutput<'_>| frame.full || !frame.damage.is_empty();

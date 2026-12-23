@@ -51,6 +51,8 @@ If any one input rectangle exceeds 60 percent of the surface, the merge returns 
 
 The output is still a list of rectangles for the renderer and presenter. See [the headless tile damage comparison](/internals/performance#tile-damage-headless) for the measured effect on scattered changes.
 
+A window that draws every changed frame as a whole only needs to know whether anything changed. It turns the areas off with `App::set_damage_areas`, and the damage is then the whole surface as soon as one rectangle touches a pixel of it. The window on Android does so, except while the devtools show, because their overlay marks the areas.
+
 When an app animates with a tick and a frame comes out with no damage, the window skips the present, because the screen already shows that picture. A frame the window system asked for, for example after the window was uncovered, presents in full to restore it.
 
 ## 7. Raster

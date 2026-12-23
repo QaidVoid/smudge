@@ -218,6 +218,18 @@ fn a_refresh_that_changes_nothing_asks_for_no_drawing_and_keeps_the_picture() {
 }
 
 #[test]
+fn a_change_of_one_bar_damages_the_whole_view_and_none_nothing() {
+    let mut phone = Phone::new(Acts::Never);
+    phone.show(1, (400, 100));
+    phone.refresh(1);
+    phone.count(2);
+    assert!(phone.refresh(1));
+    let app = phone.host.app.as_mut().expect("the app has started").app();
+    assert_eq!(app.stats().damage_pixels, 400 * 100);
+    assert!(!phone.refresh(1));
+}
+
+#[test]
 fn an_app_that_wants_every_frame_draws_only_what_changed() {
     let mut phone = Phone::new(Acts::Idles);
     phone.show(1, (200, 100));

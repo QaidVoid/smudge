@@ -54,6 +54,8 @@ pub(crate) struct Screen {
     pub(crate) breaks: Cell<bool>,
     /// Whether the app stops while the window has no surface.
     pub(crate) stops: Cell<bool>,
+    /// Whether the presenter draws every changed frame as a whole.
+    pub(crate) whole: Cell<bool>,
     /// Whether a redraw was asked for and has not run yet.
     redraw: Cell<bool>,
     /// How many redraws ran, whether or not they presented a frame.
@@ -205,6 +207,11 @@ impl FakePresenter {
         self.frames.resize(width, height);
         self.clear();
         Ok(())
+    }
+
+    /// Returns whether the presenter reads the areas that changed.
+    pub(crate) fn reads_areas(&self) -> bool {
+        !self.screen.whole.get()
     }
 
     /// Draws `frame` as a window does and records what it showed.

@@ -40,6 +40,8 @@ pub(crate) struct DamageAccumulator {
     clipped: Vec<ClippedRect>,
     /// Whether the whole surface must be repainted.
     full: bool,
+    /// Whether any damage stands for the whole surface.
+    whole: bool,
     /// The physical rectangles produced by the last [`DamageAccumulator::finish`].
     out: Vec<PixelRect>,
     /// The pixel area the rectangles covered after conversion and before the
@@ -107,6 +109,12 @@ impl DamageAccumulator {
         self.full = true;
     }
 
+    /// Says whether the damage names its areas, as it does at first, or is
+    /// the whole surface once anything in it is damaged.
+    pub(crate) fn set_areas(&mut self, areas: bool) {
+        self.whole = !areas;
+    }
+
     /// Returns `true` when nothing needs repainting.
     ///
     /// Only the rectangles added so far are considered, so a rectangle that
@@ -124,6 +132,9 @@ impl DamageAccumulator {
     /// rectangles, the output becomes the full surface when the damage bounds
     /// inside the tiles cover more than three fifths of the surface. A surface
     /// too large for the tile table uses the exact union instead.
+    ///
+    /// Without areas, which [`DamageAccumulator::set_areas`] turns off, the
+    /// output is the full surface as soon as one input touches a pixel of it.
     ///
     /// The internal buffers are retained across frames.
     pub(crate) fn finish(
@@ -156,6 +167,11 @@ impl DamageAccumulator {
             if let (Some(bounds), Some(clip)) = (bounds, clip)
                 && let Some(intersection) = bounds.intersect(clip)
             {
+                if self.whole {
+                    self.pre_merge_pixels = surface.area();
+                    self.out.push(surface);
+                    return &self.out;
+                }
                 self.pre_merge_pixels = self.pre_merge_pixels.saturating_add(intersection.area());
                 inputs += 1;
                 gather(&mut self.out, intersection);

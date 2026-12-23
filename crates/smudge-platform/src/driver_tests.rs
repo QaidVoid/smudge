@@ -1088,3 +1088,45 @@ fn a_window_that_cannot_present_goes_after_the_app() {
     assert!(result.is_err());
     assert_eq!(*log.borrow(), ["app", "hook"]);
 }
+
+#[test]
+#[cfg(feature = "_devtools")]
+fn a_presenter_that_reads_no_areas_gets_them_only_while_the_devtools_show() {
+    use smudge_core::input::{Key, KeyEvent, Modifiers};
+
+    let mut system = FakeLoop::new();
+    let count = RwSignal::new(0);
+    let shown = count.clone();
+    system.screen.whole.set(true);
+    let mut driver = system.start(move || counter(shown), |_| {});
+    system.create(&mut driver, 120, 80, 1.0);
+    system.settle(&mut driver);
+    let screen = Rc::clone(&system.screen);
+    let last = || screen.presents.borrow().last().cloned();
+    screen.presents.borrow_mut().clear();
+    count.set(1);
+    system.settle(&mut driver);
+    assert_eq!(last(), Some(whole(120, 80)));
+    let command = Modifiers {
+        shift: true,
+        control: !cfg!(target_os = "macos"),
+        meta: cfg!(target_os = "macos"),
+        alt: false,
+    };
+    let toggle = InputEvent::Key(KeyEvent {
+        key: Key::Character(String::from("d")),
+        pressed: true,
+        repeat: false,
+        modifiers: command,
+        text: None,
+    });
+    system.send(&mut driver, BackendEvent::Input(vec![toggle]));
+    system.settle(&mut driver);
+    screen.presents.borrow_mut().clear();
+    count.set(2);
+    system.settle(&mut driver);
+    let presents = screen.presents.borrow();
+    let mut changed = presents.iter().filter(|damage| !damage.is_empty());
+    let areas = changed.next().expect("the bar has grown");
+    assert_ne!(*areas, whole(120, 80));
+}

@@ -628,6 +628,10 @@ impl Pane {
         let driven = driven && !std::mem::take(&mut self.toggled);
         #[cfg(feature = "_devtools")]
         self.devtools.apply_switches(app);
+        let areas = self.presenter.as_ref().is_none_or(Presenter::reads_areas);
+        #[cfg(feature = "_devtools")]
+        let areas = areas || self.devtools.is_open();
+        app.set_damage_areas(areas);
         let started = app.now();
         self.pacing.next_frame = None;
         let output = match refreshed {

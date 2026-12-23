@@ -636,6 +636,46 @@ impl App {
         self.surface.force_full = true;
     }
 
+    /// Says whether the frames of this surface name the areas that changed,
+    /// as they do at first. Without them, [`FrameOutput::damage`] is the whole
+    /// surface in every frame that changed a pixel, and empty in any other.
+    /// With [`RepaintMode::Full`] it is the whole surface in every frame.
+    ///
+    /// This is for a renderer that draws every changed frame as a whole. It
+    /// saves the time that finding a small set of areas takes, and most of all
+    /// when many widgets move at once, as they do in a list that scrolls. The
+    /// statistics then count the whole surface as well.
+    ///
+    /// ```
+    /// use smudge_core::app::{App, AppConfig, RepaintMode};
+    /// use smudge_core::geometry::{Color, PixelRect, Size};
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_core::style::px;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let width = RwSignal::new(10.0);
+    /// let grown = width.clone();
+    /// let config = AppConfig {
+    ///     viewport: Size::new(200.0, 100.0),
+    ///     scale: 1.0,
+    ///     clear_color: Color::WHITE.into(),
+    ///     repaint: RepaintMode::Damage,
+    /// };
+    /// let mut app = App::new(config, move || {
+    ///     let bar = panel().background(Color::BLACK).height(px(10.0));
+    ///     panel().child(bar.width(move || px(grown.get())))
+    /// });
+    /// app.set_damage_areas(false);
+    /// app.frame();
+    /// width.set(20.0);
+    /// let whole = PixelRect { x: 0, y: 0, width: 200, height: 100 };
+    /// assert_eq!(app.frame().damage, [whole]);
+    /// assert!(app.frame().damage.is_empty());
+    /// ```
+    pub fn set_damage_areas(&mut self, areas: bool) {
+        self.surface.damage.set_areas(areas);
+    }
+
     /// Makes the display lists of this surface name the parts that draw the
     /// same as before, as [`DisplayItem::Piece`](crate::paint::DisplayItem::Piece)
     /// describes, from the next one on.

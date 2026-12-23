@@ -325,3 +325,23 @@ fn overlapping_damage_saturates_the_pre_merge_pixel_total() {
         }]
     );
 }
+
+#[test]
+fn without_areas_any_damaged_pixel_stands_for_the_whole_surface() {
+    let mut damage = accumulate(&[
+        Rect::new(200.0, 200.0, 300.0, 300.0),
+        Rect::new(1.0, 1.0, 2.0, 2.0),
+        Rect::new(80.0, 80.0, 90.0, 90.0),
+    ]);
+    damage.set_areas(false);
+    assert_eq!(damage.finish(1.0, 100, 100), [pixels(0, 0, 100, 100)]);
+    damage.set_areas(true);
+    assert_eq!(damage.finish(1.0, 100, 100).len(), 2);
+}
+
+#[test]
+fn without_areas_a_rect_outside_the_surface_is_still_no_damage() {
+    let mut damage = accumulate(&[Rect::new(200.0, 200.0, 300.0, 300.0)]);
+    damage.set_areas(false);
+    assert!(damage.finish(1.0, 100, 100).is_empty());
+}

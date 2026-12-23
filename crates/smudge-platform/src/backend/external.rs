@@ -198,6 +198,17 @@ pub trait ExternalPresenter {
     /// has to be shown again.
     fn present(&mut self, frame: &FrameOutput<'_>, overlay: Option<&FrameOutput<'_>>) -> Outcome;
 
+    /// Returns whether [`ExternalPresenter::present`] reads which areas of a
+    /// frame changed, which is the default.
+    ///
+    /// One that draws every changed frame as a whole returns `false`. The
+    /// damage of its frames is the whole surface or empty then, which saves
+    /// the app the work of finding the areas. While the devtools show, the
+    /// frames name their areas all the same, because the overlay marks them.
+    fn reads_areas(&self) -> bool {
+        true
+    }
+
     /// Takes the surface's new extent of `size` physical pixels, neither of
     /// which is zero. The next frame repaints all of it.
     ///

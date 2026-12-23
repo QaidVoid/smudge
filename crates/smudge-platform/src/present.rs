@@ -932,6 +932,27 @@ pub(crate) enum Presenter {
 }
 
 impl Presenter {
+    /// Returns whether this presenter reads which areas of a frame changed.
+    pub(crate) fn reads_areas(&self) -> bool {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Presenter::External(external) => external.presenter.reads_areas(),
+            #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
+            Presenter::Fake(fake) => fake.reads_areas(),
+            #[cfg(all(feature = "window", not(target_os = "android")))]
+            Presenter::Cpu(_) => true,
+            #[cfg(feature = "gpu")]
+            Presenter::Gpu(_) => true,
+            #[cfg(all(
+                feature = "embed",
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ))]
+            Presenter::Embedded(_) => true,
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Presenter::Shm(_) => true,
+        }
+    }
+
     /// Renders the frame and presents it, returning the statistics of a
     /// presented frame.
     ///
