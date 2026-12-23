@@ -385,6 +385,8 @@ let list = virtual_list(
 
 The list owns its scroll position, so do not call `.offset(...)` on it. A virtual list scrolls up and down only, whatever `axis` it is given.
 
+A list that fills what is left of a column needs `.grow(1.0).min_height(px(0.0))`. Inside a `show`, put both on the `show` as well. A `show` is a box of its own around the list, and without the minimum it grows as tall as all the rows, so nothing is left to scroll.
+
 ### Rows of their own height
 
 Rows that grow with their content, as a log line does, want `virtual_list_keyed`:
