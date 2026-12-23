@@ -623,3 +623,31 @@ fn edited_runs_remain_live_when_their_editor_moves_between_projected_parents() {
         "the reader can still address a run published under the new parent"
     );
 }
+
+#[test]
+fn a_reader_scrolls_a_view_until_it_ends() {
+    let mut harness = Harness::new(260.0, 150.0, 1.0, || {
+        smudge_widgets::scroll(panel().height(px(200.0)).shrink(0.0)).height(px(150.0))
+    });
+    let mut projection = Projection::new("page");
+    let (id, _) = field(
+        &project(&mut harness, &mut projection, true),
+        Role::ScrollView,
+    );
+    let mut ask = |action| {
+        let request = ActionRequest {
+            action,
+            target_tree: TreeId::ROOT,
+            target_node: id,
+            data: None,
+        };
+        let moved = dispatch(harness.app(), &projection, request);
+        harness.settle();
+        moved
+    };
+    assert!(!ask(Action::ScrollUp));
+    assert!(!ask(Action::ScrollRight));
+    assert!(ask(Action::ScrollDown));
+    assert!(!ask(Action::ScrollDown));
+    assert!(ask(Action::ScrollUp));
+}

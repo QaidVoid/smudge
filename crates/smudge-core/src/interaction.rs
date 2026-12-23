@@ -23,11 +23,13 @@ use crate::input::{
     PointerButton, PointerId, set_finger_drag,
 };
 use crate::reactive::{RwSignal, prelude::*};
+use crate::semantics::{Role, ScrollDirection};
 use crate::style::WritingDirection;
+use crate::widget::Widget;
 
 use super::{
     ClipCauses, ClipFootprint, ClipRetest, Dirty, EarlyRelease, HoverClipRoots, HoverClipSample,
-    HoverResponseChanges, HoverRetarget, PointerPresence, WidgetId, WidgetTree, touch,
+    HoverResponseChanges, HoverRetarget, Node, PointerPresence, WidgetId, WidgetTree, touch,
 };
 
 pub(super) struct PendingPressHover {
@@ -1118,24 +1120,141 @@ impl WidgetTree {
             {
                 continue;
             }
-            let Some(owner) = self.owner(id).cloned() else {
-                continue;
-            };
-            let mut handled = Handled::No;
-            owner.with(|| {
-                if let Some(on_wheel) = self
-                    .nodes
-                    .get_mut(id)
-                    .and_then(|node| node.handlers.on_wheel.as_mut())
-                {
-                    handled = on_wheel(delta);
-                }
-            });
-            if handled == Handled::Yes {
+            if self.run_wheel(id, delta) == Handled::Yes {
                 self.reserve_reveal_order(order);
                 return;
             }
         }
+    }
+
+    /// Runs the wheel handler of `id` alone, if it has one.
+    fn run_wheel(&mut self, id: WidgetId, delta: Point) -> Handled {
+        let Some(owner) = self.owner(id).cloned() else {
+            return Handled::No;
+        };
+        let mut handled = Handled::No;
+        owner.with(|| {
+            if let Some(on_wheel) = self
+                .nodes
+                .get_mut(id)
+                .and_then(|node| node.handlers.on_wheel.as_mut())
+            {
+                handled = on_wheel(delta);
+            }
+        });
+        handled
+    }
+
+    /// Scrolls `id` by a page less one row or line through its wheel handler,
+    /// and returns whether it moved. The event does not bubble. A node that
+    /// reports no [`Semantics::scroll`](crate::semantics::Semantics::scroll)
+    /// or no room in `direction` runs nothing, and neither does one a reader
+    /// cannot reach.
+    pub(crate) fn scroll(&mut self, id: WidgetId, direction: ScrollDirection) -> bool {
+        if !self.can_receive_input(id) {
+            return false;
+        }
+        let Some(node) = self.reachable_node(id) else {
+            return false;
+        };
+        let room = node
+            .with_widget(Widget::semantics)
+            .and_then(|semantics| semantics.scroll);
+        if room.is_none_or(|room| room.toward(direction) <= 0.0) {
+            return false;
+        }
+        let step = self.page_step(id, node, direction);
+        let sideways = match node.resolved_direction {
+            WritingDirection::LeftToRight => step,
+            WritingDirection::RightToLeft => -step,
+        };
+        let delta = match direction {
+            ScrollDirection::Up => Point { x: 0.0, y: -step },
+            ScrollDirection::Down => Point { x: 0.0, y: step },
+            ScrollDirection::Left => Point {
+                x: -sideways,
+                y: 0.0,
+            },
+            ScrollDirection::Right => Point {
+                x: sideways,
+                y: 0.0,
+            },
+        };
+        let order = GestureOrder::now();
+        self.catch_fling(Some(id));
+        let moved = self.run_wheel(id, delta) == Handled::Yes;
+        if moved {
+            self.reserve_reveal_order(order);
+        }
+        moved
+    }
+
+    /// Returns how far a page of `node` goes in `direction`: until the row at
+    /// the edge it scrolls towards lies whole at the other edge, or what it
+    /// shows less a line when no row is at that edge. It goes at least half of
+    /// what it shows, so a row that fills the view does not hold it.
+    fn page_step(&self, id: WidgetId, node: &Node, direction: ScrollDirection) -> f32 {
+        let sideways = matches!(direction, ScrollDirection::Left | ScrollDirection::Right);
+        let forward = matches!(direction, ScrollDirection::Down | ScrollDirection::Right);
+        let along = |rect: Rect| {
+            if sideways {
+                (rect.x0, rect.x1)
+            } else {
+                (rect.y0, rect.y1)
+            }
+        };
+        let (start, end) = along(node.content);
+        let mut edge: Option<(f32, f32)> = None;
+        let mut stack = vec![id];
+        while let Some(parent) = stack.pop() {
+            for &child in &self.nodes[parent].children {
+                let node = &self.nodes[child];
+                if node.withdrawn() {
+                    continue;
+                }
+                if !matches!(
+                    Self::query_role(node),
+                    Some(
+                        Role::ListItem
+                            | Role::Row
+                            | Role::TreeItem
+                            | Role::ListBoxOption
+                            | Role::MenuItem
+                            | Role::MenuItemCheckBox
+                    )
+                ) {
+                    if !node.resolved.layout.overflow.clips() {
+                        stack.push(child);
+                    }
+                    continue;
+                }
+                let row = along(node.rect);
+                if row.1 > start
+                    && row.0 < end
+                    && edge.is_none_or(|edge| {
+                        if forward {
+                            row.1 > edge.1
+                        } else {
+                            row.0 < edge.0
+                        }
+                    })
+                {
+                    edge = Some(row);
+                }
+            }
+        }
+        let page = end - start;
+        let to_row = edge.and_then(|row| {
+            let (beyond, step) = if forward {
+                (end - row.1, row.0 - start)
+            } else {
+                (row.0 - start, end - row.1)
+            };
+            (beyond < row.1 - row.0).then_some(step)
+        });
+        to_row
+            .unwrap_or(page - node.text.size * node.text.line_height)
+            .max(page * 0.5)
     }
 
     /// Returns whether the tree holds work only a frame can finish: a node to

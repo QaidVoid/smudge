@@ -28,7 +28,7 @@ use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::input::{Drag, Handled, finger_drag};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::semantics::{Role, Semantics};
+use smudge_core::semantics::{Role, ScrollRoom, Semantics};
 use smudge_core::style::{
     Align, Direction, EdgeValues, Edges, Justify, Length, Overflow, WritingDirection, pct, px,
 };
@@ -466,9 +466,18 @@ impl Widget for ScrollView {
         }
     }
 
-    /// Reports the view as a scrollable region.
+    /// Reports the view as a scrollable region with the room it has left.
     fn semantics(&self) -> Option<Semantics> {
-        Some(Semantics::new(Role::ScrollView))
+        let room = scroll_room(&self.chrome);
+        Some(Semantics {
+            scroll: Some(ScrollRoom {
+                up: -room.y0,
+                down: room.y1,
+                left: -room.x0,
+                right: room.x1,
+            }),
+            ..Semantics::new(Role::ScrollView)
+        })
     }
 
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
@@ -798,19 +807,7 @@ fn build_scroll(
         Handled::Yes
     })
     .on_pan(
-        move || {
-            let along = |along: Along| {
-                let max = max_offset_along(&room_chrome, along).unwrap_or_default();
-                let at = current_along(&room_chrome, along).unwrap_or_default();
-                if along.reversed(&room_chrome) {
-                    (at - max, at)
-                } else {
-                    (-at, max - at)
-                }
-            };
-            let ((left, right), (up, down)) = (along(Along::X), along(Along::Y));
-            Rect::new(left, up, right, down)
-        },
+        move || scroll_room(&room_chrome),
         move |step| {
             if step.y != 0.0 {
                 scroll_by(&pan_chrome, step.y, 0.0);
@@ -1416,6 +1413,22 @@ fn max_offset_along(chrome: &ScrollChrome, along: Along) -> Option<f32> {
         Along::Y => chrome.max_offset(),
         Along::X => chrome.max_offset_x(),
     }
+}
+
+/// Returns how much further the view scrolls each way from where it is, with
+/// the room to the left and above as negative distances.
+fn scroll_room(chrome: &ScrollChrome) -> Rect {
+    let along = |along: Along| {
+        let max = max_offset_along(chrome, along).unwrap_or_default();
+        let at = current_along(chrome, along).unwrap_or_default();
+        if along.reversed(chrome) {
+            (at - max, at)
+        } else {
+            (-at, max - at)
+        }
+    };
+    let ((left, right), (up, down)) = (along(Along::X), along(Along::Y));
+    Rect::new(left, up, right, down)
 }
 
 /// Returns where the view is scrolled to along `along`, as

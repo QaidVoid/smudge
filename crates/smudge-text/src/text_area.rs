@@ -172,6 +172,7 @@ impl Widget for TextArea {
         };
         let (text_runs, selection) = self.chrome.editor.accessible_text(scroll);
         Some(Semantics {
+            placeholder: label.clone(),
             label,
             value: Some(self.chrome.editor.text()),
             text_runs,

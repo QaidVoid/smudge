@@ -23,6 +23,10 @@ A link inside a `rich_text` paragraph, and so inside markdown, is a link of its 
 
 A reader can move the caret and set the selection of a text input or area. Where the desktop adapter sends a whole-value edit, the field applies it as one undo step. Smudge also handles the AccessKit action for replacing just the selection, but its current native desktop adapters do not forward that action. A password field exposes only its mask bullets, not the underlying text. The field declines text-editing requests while an input method is composing.
 
+A field's placeholder is its name when it has no other. With an `accessible_label`, the label is the name and the placeholder is reported as the hint beside it.
+
+A scroll view and the virtual lists report how much further they scroll each way. When a reader asks one to scroll, it moves by a page and keeps the last row or line it showed in sight, and a list builds its rows on the way. The current native desktop adapters do not forward that action, so there a reader moves through the mounted rows. `App::scroll` does the same in a headless test, and returns whether the view moved.
+
 A selection made in a [selection scope](./text-and-input#selecting-text) reaches a reader block by block: each label or rich text the selection covers reports the part of its text that is selected. Blocks a virtual list has not mounted report nothing. On Linux a block that does not hold focus may not announce selection changes, though a reader can still ask what is selected.
 
 Smudge also reports bounds, keyboard focus and the press action. A screen reader receives focus changes even when a click changes no pixels. A newly active reader gets a complete tree as soon as the view is ready, even if painting wakes a binding. For later changes in an otherwise idle window, Smudge waits up to two frames for those bindings to settle. Further consecutive wakes count as continuous updates, whether they come from messages, timers or repeated input. Animation, ticks and scripted input count as continuous updates from the start.

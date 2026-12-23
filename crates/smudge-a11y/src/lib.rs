@@ -25,7 +25,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use smudge_core::app::App;
 use smudge_core::geometry::Rect;
-use smudge_core::semantics::{Announcement, SemanticsNode};
+use smudge_core::semantics::{Announcement, ScrollRoom, SemanticsNode};
 use smudge_core::semantics::{Checked, Politeness, Role, TextAffinity, TextOffset, TextRun};
 use smudge_core::tree::WidgetId;
 
@@ -732,6 +732,12 @@ fn digest(
     node.description.hash(&mut hasher);
     (node.selected, node.expanded).hash(&mut hasher);
     node.invalid.hash(&mut hasher);
+    node.placeholder.hash(&mut hasher);
+    if let Some(room) = node.scroll {
+        for side in [room.up, room.down, room.left, room.right] {
+            side.to_bits().hash(&mut hasher);
+        }
+    }
     hasher.finish()
 }
 
@@ -871,7 +877,41 @@ fn build_node(node: &SemanticsNode, scale: f32, editable: bool) -> Node {
         out.add_action(accesskit::Action::Increment);
         out.add_action(accesskit::Action::Decrement);
     }
+    if let Some(placeholder) = &node.placeholder {
+        out.set_placeholder(placeholder.clone());
+    }
+    if let Some(room) = node.scroll {
+        add_scroll(&mut out, room, scale, node.disabled);
+    }
     out
+}
+
+/// Reports where a view is scrolled to and offers the ways it can still go.
+fn add_scroll(out: &mut Node, room: ScrollRoom, scale: f32, disabled: bool) {
+    let scaled = |distance: f32| f64::from(distance) * f64::from(scale);
+    if room.left + room.right > 0.0 {
+        out.set_scroll_x(scaled(room.left));
+        out.set_scroll_x_min(0.0);
+        out.set_scroll_x_max(scaled(room.left + room.right));
+    }
+    if room.up + room.down > 0.0 {
+        out.set_scroll_y(scaled(room.up));
+        out.set_scroll_y_min(0.0);
+        out.set_scroll_y_max(scaled(room.up + room.down));
+    }
+    if disabled {
+        return;
+    }
+    for (side, action) in [
+        (room.up, accesskit::Action::ScrollUp),
+        (room.down, accesskit::Action::ScrollDown),
+        (room.left, accesskit::Action::ScrollLeft),
+        (room.right, accesskit::Action::ScrollRight),
+    ] {
+        if side > 0.0 {
+            out.add_action(action);
+        }
+    }
 }
 
 fn run_end(run: &TextRun) -> Option<usize> {

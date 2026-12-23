@@ -185,6 +185,45 @@ pub struct ValueRange {
     pub max: f64,
 }
 
+/// A way a view scrolls, as the person sees it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ScrollDirection {
+    /// Towards the top of the content.
+    Up,
+    /// Towards the bottom of the content.
+    Down,
+    /// Towards the left edge of the content.
+    Left,
+    /// Towards the right edge of the content.
+    Right,
+}
+
+/// How much further a view scrolls each way, in logical pixels. A side it
+/// cannot scroll to is zero.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct ScrollRoom {
+    /// How much content is hidden above.
+    pub up: f32,
+    /// How much content is hidden below.
+    pub down: f32,
+    /// How much content is hidden to the left.
+    pub left: f32,
+    /// How much content is hidden to the right.
+    pub right: f32,
+}
+
+impl ScrollRoom {
+    /// Returns how much further the view scrolls in `direction`.
+    pub fn toward(self, direction: ScrollDirection) -> f32 {
+        match direction {
+            ScrollDirection::Up => self.up,
+            ScrollDirection::Down => self.down,
+            ScrollDirection::Left => self.left,
+            ScrollDirection::Right => self.right,
+        }
+    }
+}
+
 /// The accessibility description a widget reports about itself.
 ///
 /// Return one from [`Widget::semantics`](crate::widget::Widget::semantics) to
@@ -245,6 +284,13 @@ pub struct Semantics {
     pub expanded: Option<bool>,
     /// Whether the node holds a value the app rejects.
     pub invalid: bool,
+    /// The hint a field shows while it is empty, or `None` for a node
+    /// without one.
+    pub placeholder: Option<String>,
+    /// How much further a view scrolls each way, or `None` for a node that
+    /// scrolls nothing. A reader scrolls such a node with
+    /// [`App::scroll`](crate::app::App::scroll), which runs its wheel handler.
+    pub scroll: Option<ScrollRoom>,
 }
 
 /// A selection in a widget's text, between two places in the text its
@@ -340,6 +386,8 @@ impl Semantics {
             selected: None,
             expanded: None,
             invalid: false,
+            placeholder: None,
+            scroll: None,
         }
     }
 }
@@ -422,6 +470,12 @@ pub struct SemanticsNode {
     /// Whether a press on the node runs a handler, so the backend can offer
     /// the press action.
     pub pressable: bool,
+    /// The hint a field shows while it is empty, or `None` when it has none
+    /// or when the hint is already the node's name.
+    pub placeholder: Option<String>,
+    /// How much further the node scrolls each way, or `None` for a node that
+    /// scrolls nothing.
+    pub scroll: Option<ScrollRoom>,
 }
 
 /// The projected nodes that changed since the last frame, and the messages

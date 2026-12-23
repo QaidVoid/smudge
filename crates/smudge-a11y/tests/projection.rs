@@ -10,8 +10,8 @@ use smudge_core::paint::PaintOp;
 use smudge_core::reactive::RwSignal;
 use smudge_core::reactive::prelude::*;
 use smudge_core::semantics::{
-    Announcer, Checked, Politeness, Role, Semantics, SortDirection, TextAffinity, TextOffset,
-    TextRun, TextSelection, ValueRange,
+    Announcer, Checked, Politeness, Role, ScrollDirection, Semantics, SortDirection, TextAffinity,
+    TextOffset, TextRun, TextSelection, ValueRange,
 };
 use smudge_core::style::px;
 use smudge_core::theme::ColorValue;
@@ -4232,5 +4232,68 @@ fn a_dialog_window_reports_its_role_and_whether_it_is_modal() {
         let window = node_with_role(&update, AccessKitRole::Dialog);
         assert_eq!(window.label(), Some("Delete the file?"));
         assert_eq!(window.is_modal(), modal);
+    }
+}
+
+/// A field in a view that two pages scroll to the end.
+fn app_with_a_tall_form(label: &'static str) -> App {
+    app_with(move || {
+        smudge_widgets::scroll(
+            smudge_core::widget::panel()
+                .height(px(240.0))
+                .shrink(0.0)
+                .child(Element::new(Hinted).accessible_label(label)),
+        )
+        .height(px(100.0))
+    })
+}
+
+/// A field that shows a hint while it is empty, and is named by it.
+struct Hinted;
+
+impl Widget for Hinted {
+    fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+
+    fn semantics(&self) -> Option<Semantics> {
+        Some(Semantics {
+            label: Some(String::from("name@example.com")),
+            placeholder: Some(String::from("name@example.com")),
+            ..Semantics::new(Role::TextInput)
+        })
+    }
+}
+
+#[test]
+fn a_view_offers_the_ways_it_can_still_scroll() {
+    let mut app = app_with_a_tall_form("Mail");
+    let mut projection = Projection::new("form");
+    app.frame();
+    let mut update = update_after_frame(&mut app, &mut projection, true);
+    let id = projected(&app, Role::ScrollView);
+    for (up, down) in [(false, true), (true, true), (true, false)] {
+        let view = node_with_role(&update, AccessKitRole::ScrollView);
+        assert_eq!(view.supports_action(Action::ScrollUp), up);
+        assert_eq!(view.supports_action(Action::ScrollDown), down);
+        assert!(!view.supports_action(Action::ScrollLeft));
+        assert!(!view.supports_action(Action::ScrollRight));
+        assert_eq!(view.scroll_y() > Some(0.0), up);
+        assert_eq!(view.scroll_y_max(), Some(280.0), "in physical pixels");
+        assert_eq!(app.scroll(id, ScrollDirection::Down), down);
+        app.frame();
+        update = update_after_frame(&mut app, &mut projection, false);
+    }
+}
+
+#[test]
+fn a_hint_is_reported_beside_a_name_and_never_twice() {
+    for (label, hint) in [
+        ("Mail", Some("name@example.com")),
+        ("name@example.com", None),
+    ] {
+        let mut app = app_with_a_tall_form(label);
+        let update = update_after_frame(&mut app, &mut Projection::new("form"), true);
+        let field = node_with_role(&update, AccessKitRole::TextInput);
+        assert_eq!(field.label(), Some(label));
+        assert_eq!(field.placeholder(), hint);
     }
 }

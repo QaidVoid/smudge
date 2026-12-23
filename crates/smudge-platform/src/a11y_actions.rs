@@ -3,7 +3,7 @@
 use accesskit::{Action, ActionData, ActionRequest, TreeId};
 use smudge_a11y::Projection;
 use smudge_core::app::App;
-use smudge_core::semantics::TextSelection;
+use smudge_core::semantics::{ScrollDirection, TextSelection};
 use smudge_core::tree::WidgetId;
 
 pub(crate) fn dispatch(app: &mut App, projection: &Projection, request: ActionRequest) -> bool {
@@ -28,6 +28,10 @@ pub(crate) fn dispatch(app: &mut App, projection: &Projection, request: ActionRe
         }
         Action::Increment => app.step_value(id, true),
         Action::Decrement => app.step_value(id, false),
+        Action::ScrollUp => app.scroll(id, ScrollDirection::Up),
+        Action::ScrollDown => app.scroll(id, ScrollDirection::Down),
+        Action::ScrollLeft => app.scroll(id, ScrollDirection::Left),
+        Action::ScrollRight => app.scroll(id, ScrollDirection::Right),
         Action::SetTextSelection => {
             let Some(ActionData::SetTextSelection(selection)) = request.data else {
                 return false;

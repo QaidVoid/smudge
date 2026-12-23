@@ -3977,6 +3977,8 @@ impl WidgetTree {
             selected,
             expanded,
             invalid,
+            placeholder,
+            scroll,
             ..
         } = semantics;
         let content = node.content.origin();
@@ -4002,6 +4004,8 @@ impl WidgetTree {
             Some(extra) => extra.description.clone().or(description),
             None => description,
         };
+        let placeholder =
+            placeholder.filter(|hint| !hint.is_empty() && label.as_ref() != Some(hint));
         SemanticsNode {
             id,
             parent,
@@ -4033,6 +4037,8 @@ impl WidgetTree {
             invalid: invalid || node.interaction.has(Interaction::INVALID),
             focused: node.interaction.has(Interaction::FOCUSED),
             pressable: node.handlers.on_press.is_some(),
+            placeholder,
+            scroll,
         }
     }
 

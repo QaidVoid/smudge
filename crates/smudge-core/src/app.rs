@@ -2572,6 +2572,23 @@ impl App {
         true
     }
 
+    /// Scrolls the view `id` by a page in `direction`, as a screen reader's
+    /// scroll action would, and returns whether it moved.
+    ///
+    /// The page is what the view shows less the row at the edge it scrolls
+    /// towards, or less one line in a view without rows, so what the reader
+    /// spoke last stays in sight. It runs the view's own wheel handler, so a
+    /// list that builds its rows as it scrolls builds them here as well, and
+    /// the views around it never move.
+    ///
+    /// Only a node whose [`SemanticsNode::scroll`] has room in `direction`
+    /// moves. A slider or a spin button has none and keeps its steps, which
+    /// [`App::step_value`] takes. A disabled or hidden view stays where it is,
+    /// and so does every view while a modal dialog blocks the surface.
+    pub fn scroll(&mut self, id: WidgetId, direction: crate::semantics::ScrollDirection) -> bool {
+        !self.is_inert() && self.surface.tree.scroll(id, direction)
+    }
+
     /// Whether the live widget reports accessibility text editing support.
     pub fn text_editable(&self, id: WidgetId) -> bool {
         self.surface.tree.text_editable(id)

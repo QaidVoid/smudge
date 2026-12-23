@@ -1718,6 +1718,9 @@ impl WidgetTree {
 
     /// Records the offsets before a bound write so delivery can distinguish a
     /// rejection from a clamp, including one explained only after reflow.
+    ///
+    /// The binding also writes an offset that stayed when only the range
+    /// changed, which changes how far a reader can scroll the node.
     pub(crate) fn set_bound_scroll_offset(&mut self, id: WidgetId, offset: Point) {
         if let Some((target, _, _)) = &self.measured_reveal
             && self
@@ -1738,6 +1741,7 @@ impl WidgetTree {
             }
             self.measured_reveal = Some(request);
         }
+        self.mark_scroll_room(id);
         self.set_scroll_offset(id, offset);
     }
 

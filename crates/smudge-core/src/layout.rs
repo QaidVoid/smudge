@@ -490,6 +490,7 @@ impl WidgetTree {
         }
         node.scroll_offset = offset;
         let parent = node.parent;
+        self.mark_scroll_room(id);
         if let Some((target, _, geometry)) = &self.measured_reveal
             && matches!(
                 geometry.bounds,
@@ -546,6 +547,17 @@ impl WidgetTree {
                 self.redeliver_dnd();
             }
             self.redeliver_drag(id);
+        }
+    }
+
+    /// Records that a view which measures its range may have other room to
+    /// scroll. A node that only carries an offset describes nothing by it.
+    pub(crate) fn mark_scroll_room(&mut self, id: WidgetId) {
+        let ranged = self.nodes.get(id).is_some_and(|node| {
+            node.with_widget(|widget| widget.scroll_range_child_limit().is_some())
+        });
+        if ranged {
+            self.mark_a11y(id, false);
         }
     }
 

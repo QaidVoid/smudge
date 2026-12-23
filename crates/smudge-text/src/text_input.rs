@@ -147,6 +147,7 @@ impl Widget for TextInput {
         };
         let (text_runs, selection) = self.chrome.editor.accessible_text(scroll);
         Some(Semantics {
+            placeholder: label.clone(),
             label,
             value: Some(self.chrome.editor.shown_text()),
             text_runs,
