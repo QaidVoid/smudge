@@ -99,7 +99,8 @@ let rows = for_each(
             })
             .child(label(name))
     },
-);
+)
+.direction(Direction::Column);
 ```
 
 Deleting updates the rows signal, and the row leaves the list on the next frame. An action that opens a dialog of its own sets the dialog's signal in its closure, as Rename does in a real app. The menus close before the choice runs, so the dialog opens on a clear screen.

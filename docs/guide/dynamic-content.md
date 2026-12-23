@@ -44,11 +44,12 @@ let tasks = RwSignal::new(vec![
 ]);
 let listed = tasks.clone();
 
-let list = column().child(for_each(
+let rows = for_each(
     move || listed.get(),
     |task| task.id,
     |task| label(task.title).padding(px(6.0)),
-));
+);
+let list = column().child(rows.direction(Direction::Column));
 ```
 
 `for_each(items, key, row)` keeps one child per key:
@@ -56,6 +57,8 @@ let list = column().child(for_each(
 - A key that appears mounts a new child, built by `row`.
 - A key that disappears removes that child and frees everything it created.
 - A key that moves keeps its child, which is reordered, not rebuilt, and keeps its state.
+
+The children are in an element of their own, which lays them out side by side as `row` does. `direction(Direction::Column)` puts them below each other, also when the list is inside a `column`. The list takes `gap` and the other layout settings of a container too.
 
 Each row is built once per key. If an item's content can change while its key stays, the row must read that content from a signal. A common shape is a list of keys plus a signal per item:
 

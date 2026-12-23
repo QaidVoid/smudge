@@ -100,7 +100,8 @@ fn context_menu_sample() {
                 })
                 .child(label(name))
         },
-    );
+    )
+    .direction(Direction::Column);
 }
 
 #[test]

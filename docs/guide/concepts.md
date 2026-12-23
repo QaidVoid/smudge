@@ -210,11 +210,12 @@ let notes = RwSignal::new(vec![
 ]);
 let listed = notes.clone();
 
-let notebook = column().child(for_each(
+let rows = for_each(
     move || listed.get(),
     |note| note.id,
     |note| label(note.title).padding(px(6.0)),
-));
+);
+let notebook = column().child(rows.direction(Direction::Column));
 ```
 
 ## The containers are elements too

@@ -58,11 +58,12 @@ fn tasks() {
     ]);
     let listed = tasks.clone();
 
-    let list = column().child(for_each(
+    let rows = for_each(
         move || listed.get(),
         |task| task.id,
         |task| label(task.title).padding(px(6.0)),
-    ));
+    );
+    let list = column().child(rows.direction(Direction::Column));
 }
 
 #[test]

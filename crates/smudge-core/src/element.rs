@@ -6031,7 +6031,8 @@ fn appended_rows<K: Eq + Hash + Clone + 'static>(
 /// live exactly as long as the row.
 ///
 /// The slot manages its own children; do not add children to the returned
-/// element beside it.
+/// element beside it. It lays them out side by side, whatever its parent does,
+/// until [`direction`](Element::direction) puts them below each other.
 ///
 /// ```
 /// use smudge_core::element::for_each;
