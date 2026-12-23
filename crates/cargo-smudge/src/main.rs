@@ -19,6 +19,14 @@ mod driver;
 mod dwarf;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod elf;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the check of page sizes that uses it is not there yet"
+    )
+)]
+mod inspect;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod patch;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

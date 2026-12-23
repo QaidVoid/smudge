@@ -12,6 +12,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [dependencies]
 libfuzzer-sys = "0.4"
+object = { version = "0.37", default-features = false, features = ["read_core", "elf", "std", "unaligned"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 serde_json = "1"
 smudge-core = { path = "../crates/smudge-core" }
@@ -74,6 +75,13 @@ bench = false
 [[bin]]
 name = "portal_settings"
 path = "fuzz_targets/portal_settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "elf_inspect"
+path = "fuzz_targets/elf_inspect.rs"
 test = false
 doc = false
 bench = false
