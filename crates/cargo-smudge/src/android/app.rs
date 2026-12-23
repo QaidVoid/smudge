@@ -7,7 +7,7 @@ use std::process::Command;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::parts::{Background, Backup, Entries, Part, Place, Schemes, Table};
+use super::parts::{Background, Backup, Entries, Notifications, Part, Place, Schemes, Table};
 use super::{Abi, MIN_API, TARGET_API};
 
 /// The highest version code Google Play takes.
@@ -45,6 +45,8 @@ pub(super) struct App {
     /// The color of the window before the app draws, for people whose apps
     /// are light and for those whose apps are dark.
     background: [[u8; 3]; 2],
+    /// What the app does with notifications.
+    notifications: Option<Notifications>,
     /// What the app itself brings.
     pub(super) own: Part,
     /// Every package that brings something to an Android app.
@@ -113,6 +115,30 @@ const THEME: &str = "SmudgeWindow";
 
 /// The color `--window` of the default palette, light and dark.
 const WINDOW: [[u8; 3]; 2] = [[0xff; 3], [0x1e; 3]];
+
+/// The permission to post notifications.
+const MAY_NOTIFY: &str = r#"<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+"#;
+
+/// The same, and the one to hear that the phone has started, which ends all
+/// alarms.
+const MAY_NOTIFY_LATER: &str = r#"<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+"#;
+
+/// The receiver of the alarm, which is off until the app schedules something.
+const REMINDERS: &str = r#"<receiver
+    android:name="dev.smudge.Reminders"
+    android:enabled="false"
+    android:exported="false">
+    <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+        <action android:name="android.intent.action.TIME_SET" />
+        <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+    </intent-filter>
+</receiver>
+"#;
 
 /// What a build for one target made.
 #[derive(Debug, PartialEq)]
@@ -196,8 +222,9 @@ impl App {
                 "the version-code {code} is not between 1 and {HIGHEST_CODE}"
             ));
         }
-        if let Some(icon) = &config.icon {
-            check_icon(icon)?;
+        let small = config.notifications.as_ref();
+        for icon in [&config.icon, &small.and_then(|small| small.icon.clone())] {
+            icon.as_deref().map_or(Ok(()), check_icon)?;
         }
         let background = match config.background {
             None => WINDOW,
@@ -242,6 +269,7 @@ impl App {
             icon: config.icon,
             backup: config.backup,
             background,
+            notifications: config.notifications,
             own: Package::new(package)?.part()?,
             packages,
             name,
@@ -313,16 +341,21 @@ impl App {
     }
 
     /// The entries of the manifest that `parts` ask for, after Smudge's own
-    /// activity. That one takes the name of the library to load from the
+    /// activity and what the app's notifications need. The activity takes the name of the library to load from the
     /// entry `android.app.lib_name`.
     ///
     /// # Errors
     ///
     /// Returns what a package may not ask for, or which two disagree.
     pub(super) fn entries(&self, parts: &[Part]) -> Result<Entries, String> {
-        let activity = format!(
+        let (permissions, receiver) = match &self.notifications {
+            None => ("", ""),
+            Some(Notifications { scheduled, .. }) if !scheduled => (MAY_NOTIFY, ""),
+            Some(_) => (MAY_NOTIFY_LATER, REMINDERS),
+        };
+        let own = format!(
             r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-<application>
+{permissions}<application>
     <activity
         android:name="dev.smudge.SmudgeActivity"
         android:exported="true"
@@ -335,11 +368,11 @@ impl App {
             <category android:name="android.intent.category.LAUNCHER" />
         </intent-filter>
     </activity>
-</application>
+{receiver}</application>
 </manifest>"#,
             escape(&self.library)
         );
-        Entries::collect(&activity, &self.id, parts)
+        Entries::collect(&own, &self.id, parts)
     }
 
     /// The app's `AndroidManifest.xml` with `entries`.
@@ -358,6 +391,16 @@ impl App {
                  \n        android:dataExtractionRules=\"@xml/smudge_data_extraction\""
             }
         };
+        let small = self
+            .notifications
+            .as_ref()
+            .and_then(|small| small.icon.as_ref());
+        let small = small.map_or_else(String::new, |icon| {
+            format!(
+                "<meta-data android:name=\"dev.smudge.notification_icon\" \
+                 android:resource=\"{icon}\" />\n"
+            )
+        });
         format!(
             r#"<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
@@ -373,7 +416,7 @@ impl App {
         android:extractNativeLibs="false"
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/{THEME}">
-{application}</application>
+{small}{application}</application>
 </manifest>
 "#,
             id = self.id,
@@ -499,7 +542,7 @@ fn table(name: &str, android: &Value) -> Result<Table, String> {
     })
 }
 
-/// Refuses an icon that is not the name of a resource.
+/// Refuses an icon that is not the name of a picture among the resources.
 ///
 /// # Errors
 ///
@@ -510,10 +553,10 @@ fn check_icon(icon: &str) -> Result<(), String> {
         !part.is_empty() && part.chars().all(known)
     };
     match icon.strip_prefix('@').and_then(|icon| icon.split_once('/')) {
-        Some((kind, name)) if part(kind) && part(name) => Ok(()),
+        Some(("drawable" | "mipmap", name)) if part(name) => Ok(()),
         _ => Err(format!(
-            "the icon {icon:?} is not the name of a resource, such as @mipmap/icon for \
-             mipmap-anydpi/icon.xml in the folder that resources names"
+            "the icon {icon:?} is not the name of a drawable or a mipmap, such as @mipmap/icon \
+             for mipmap-anydpi/icon.xml in the folder that resources names"
         )),
     }
 }

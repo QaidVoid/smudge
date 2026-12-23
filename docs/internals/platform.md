@@ -208,6 +208,10 @@ The first request of the queue always ends, because otherwise no other one could
 
 Android answers a refusal without a dialog as it answers one that was dismissed, and the activity pauses and loses the focus in both cases. Its advice to explain the request tells most of the rest. It comes with a first no and goes with the last one. Where it stays away, only the time remains, and no person reads a dialog and leaves it in 0.4 seconds.
 
+**Notifications.** Rust only says what to post and when. Java keeps each schedule in the app's private storage, with the last day that is settled. It sets one alarm for the next time of all schedules. The alarm starts a receiver, which posts what is due, settles the day and sets the next alarm, all without the native library. The same receiver hears of a restart, an update of the app and a change of the clock or the time zone, and the manifest turns it on only while there is a schedule. `Daily.java` holds the calendar and uses nothing of Android, so a test runs it on the computer through whole years.
+
+A tap sends the activity an intent whose action is Smudge's own and whose identifier is the id. The activity reads nothing else of it, because other apps can open the activity too. The list of recent apps opens an app with its last intent again, and such an intent counts as no tap.
+
 **The last pixels.** The layout ends at a whole logical pixel, which can be up to half of one before the edge of the surface. At a density of 2.625 that leaves a strip of one physical pixel on many phones. The encoder moves every edge that lies at the end of the layout to the end of the surface, so a background covers the strip.
 
 **Memory.** When Android asks an app to free memory because it is hidden, which can come before the activity stops, both sides drop the picture, the memory of the streams, and every page, image and path, and the first frame back makes them anew.

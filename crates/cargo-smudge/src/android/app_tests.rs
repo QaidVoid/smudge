@@ -125,6 +125,11 @@ fn refuses_other_values_a_manifest_cannot_carry() {
         ("icon", json!("icon.png")),
         ("backup", json!("cloud-only")),
         ("icon", json!("@mipmap/a\" b")),
+        ("notifications", json!("scheduled")),
+        ("notifications", json!({"schedule": true})),
+        ("notifications", json!({"icon": "heart.png"})),
+        ("notifications", json!({"icon": "@string/app_name"})),
+        ("icon", json!("@color/red")),
         ("background", json!("101418")),
         ("background", json!("#1014")),
         ("background", json!("#+01418")),
@@ -382,4 +387,57 @@ fn a_wrong_background_is_quoted_with_its_place() {
         let refused = refusal(&metadata);
         assert!(refused.contains(reason), "{refused}");
     }
+}
+
+#[test]
+fn an_app_without_notifications_gets_nothing_for_them() {
+    let app = App::from_metadata(&metadata(), None).expect("an app");
+    let manifest = manifest(&app, true);
+    for part in ["uses-permission", "receiver", "notification"] {
+        assert!(!manifest.contains(part), "{part} is in\n{manifest}");
+    }
+}
+
+#[test]
+fn an_app_gets_what_its_notifications_need() {
+    let posts = "android.permission.POST_NOTIFICATIONS";
+    let starts = "android.permission.RECEIVE_BOOT_COMPLETED";
+    let icon = "android:resource=\"@drawable/heart\"";
+    for (value, parts, others) in [
+        (json!({}), &[posts][..], &[starts, "<receiver", icon][..]),
+        (
+            json!({"icon": "@drawable/heart"}),
+            &[posts, icon],
+            &[starts, "<receiver"],
+        ),
+        (
+            json!({"scheduled": true}),
+            &[posts, starts, "dev.smudge.Reminders", "TIMEZONE_CHANGED"],
+            &[icon, "EXACT_ALARM"],
+        ),
+    ] {
+        let mut metadata = metadata();
+        table(&mut metadata)["notifications"] = value;
+        let app = App::from_metadata(&metadata, None).expect("an app");
+        let built = manifest(&app, true);
+        for part in parts {
+            assert_eq!(built.matches(part).count(), 1, "{part} in\n{built}");
+        }
+        for other in others {
+            assert!(!built.contains(other), "{other} is in\n{built}");
+        }
+    }
+}
+
+#[test]
+fn a_permission_that_the_app_names_too_is_there_once() {
+    let posts = "android.permission.POST_NOTIFICATIONS";
+    let mut metadata = metadata();
+    table(&mut metadata)["permissions"] = json!([posts]);
+    table(&mut metadata)["notifications"] = json!({});
+    let app = App::from_metadata(&metadata, None).expect("an app");
+    let entries = app
+        .entries(std::slice::from_ref(&app.own))
+        .expect("nobody disagrees");
+    assert_eq!(app.manifest(true, &entries).matches(posts).count(), 1);
 }

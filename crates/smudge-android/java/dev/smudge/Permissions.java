@@ -3,6 +3,7 @@ package dev.smudge;
 import android.Manifest;
 import android.app.Activity;
 import android.app.NotificationManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
@@ -185,8 +186,7 @@ public final class Permissions implements SmudgeHandler {
     private static int facts(Activity activity, String[] names, boolean asks) {
         String name = names[0];
         PackageManager packages = activity.getPackageManager();
-        String own = activity.getPackageName();
-        if (!declares(packages, own, name)) {
+        if (!declares(activity, name)) {
             lacks(activity, name, asks);
             return 0;
         }
@@ -201,7 +201,7 @@ public final class Permissions implements SmudgeHandler {
                 facts |= GRANTED;
             }
         }
-        if (packages.isPermissionRevokedByPolicy(name, own)) {
+        if (packages.isPermissionRevokedByPolicy(name, activity.getPackageName())) {
             facts |= POLICY;
         }
         if (activity.shouldShowRequestPermissionRationale(name)) {
@@ -210,10 +210,13 @@ public final class Permissions implements SmudgeHandler {
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.R ? facts | STAYS : facts;
     }
 
-    private static boolean declares(PackageManager packages, String own, String name) {
+    /** Returns whether the manifest has a permission. */
+    static boolean declares(Context context, String name) {
         try {
             String[] all =
-                    packages.getPackageInfo(own, PackageManager.GET_PERMISSIONS)
+                    context.getPackageManager()
+                            .getPackageInfo(
+                                    context.getPackageName(), PackageManager.GET_PERMISSIONS)
                             .requestedPermissions;
             return all != null && Arrays.asList(all).contains(name);
         } catch (PackageManager.NameNotFoundException error) {

@@ -32,6 +32,8 @@ pub(super) struct Table {
     pub(super) backup: Option<Backup>,
     /// The color of the window before the app draws.
     pub(super) background: Option<Background>,
+    /// What the app does with notifications.
+    pub(super) notifications: Option<Notifications>,
     /// The permissions the package needs.
     #[serde(default)]
     permissions: Vec<String>,
@@ -77,6 +79,19 @@ pub(super) struct Schemes {
     pub(super) light: String,
     /// The one for people whose apps are dark.
     pub(super) dark: String,
+}
+
+/// What an app needs in its manifest to post notifications. Without this it
+/// gets nothing for them.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Notifications {
+    /// The resource that is their small icon, which the app's icon stands in
+    /// for.
+    pub(super) icon: Option<String>,
+    /// Whether the app has some posted while it does not run.
+    #[serde(default)]
+    pub(super) scheduled: bool,
 }
 
 /// What one package brings to the APK.
@@ -213,15 +228,15 @@ pub(super) struct Entries(Vec<Entry>);
 
 impl Entries {
     /// Collects the entries of the `parts` of the app `id`, after Smudge's
-    /// own `activity`.
+    /// `own`.
     ///
     /// # Errors
     ///
     /// Returns why a file could not be read, what it may not ask for, or
     /// which two packages disagree.
-    pub(super) fn collect(activity: &str, id: &str, parts: &[Part]) -> Result<Entries, String> {
+    pub(super) fn collect(own: &str, id: &str, parts: &[Part]) -> Result<Entries, String> {
         let mut entries = Entries::default();
-        entries.read("smudge", activity, id)?;
+        entries.read("smudge", own, id)?;
         for part in parts {
             let listed: String = part
                 .permissions

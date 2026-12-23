@@ -22,6 +22,7 @@ mod chart;
 mod files;
 mod form;
 mod motion;
+mod notes;
 mod services;
 mod typing;
 
@@ -61,6 +62,7 @@ pub fn main() -> Result<(), PlatformError> {
         Some("rests") => motion::run_and_rest(options),
         Some("chart") => run(options, chart::view),
         Some("files") => run(options, files::view),
+        Some("notes") => run(options, notes::view),
         Some("around") => around::run_bars(options),
         Some("looks") => run(WindowOptions::default(), looks),
         Some("dialog") => around::run_dialog(options),

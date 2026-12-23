@@ -33,6 +33,8 @@ mod jni;
 #[cfg(any(target_os = "android", all(test, unix)))]
 mod motion;
 #[cfg(any(target_os = "android", all(test, unix)))]
+pub mod notify;
+#[cfg(any(target_os = "android", all(test, unix)))]
 mod paths;
 #[cfg(any(target_os = "android", all(test, unix)))]
 pub mod permissions;

@@ -58,6 +58,9 @@ public final class SmudgeActivity extends Activity {
         Permissions.created(this, state);
         FileRequests.created(this, state);
         load();
+        if (state == null) {
+            Notifications.opened(getIntent());
+        }
         coverScreen();
         view = new SmudgeView(this);
         setContentView(view);
@@ -75,6 +78,13 @@ public final class SmudgeActivity extends Activity {
                 changed.obtainStyledAttributes(new int[] {android.R.attr.windowBackground});
         getWindow().setBackgroundDrawable(theme.getDrawable(0));
         theme.recycle();
+    }
+
+    /** A tap on a notification comes here while the app is open. */
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        Notifications.opened(intent);
     }
 
     @Override
@@ -267,6 +277,7 @@ public final class SmudgeActivity extends Activity {
             throw new IllegalStateException("no other thread could wake the app");
         }
         wakes = ParcelFileDescriptor.adoptFd(descriptor);
+        Reminders.started(getApplicationContext());
         getApplicationContext()
                 .getContentResolver()
                 .registerContentObserver(

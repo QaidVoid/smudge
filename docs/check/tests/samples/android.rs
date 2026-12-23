@@ -69,6 +69,55 @@ mod asking {
     }
 }
 
+mod notifying {
+    use smudge::notify::{self, Notification, NotifyError, Schedule};
+    use smudge::permissions::{self, Permission};
+    use smudge::prelude::*;
+
+    /// What the app stores.
+    #[derive(Clone, Copy)]
+    struct Reminder {
+        on: bool,
+        hour: u8,
+        minute: u8,
+    }
+
+    fn schedule(reminder: Reminder, problem: RwSignal<String>) {
+        let note = Notification::new("daily", "Time to measure", "It takes two minutes.");
+        let when = Schedule::Daily {
+            hour: reminder.hour,
+            minute: reminder.minute,
+        };
+        notify::schedule(note, when, move |answer| {
+            let text = answer.err().as_ref().map(NotifyError::to_string);
+            problem.set(text.unwrap_or_default());
+        });
+    }
+
+    fn at_the_start(stored: Reminder, problem: RwSignal<String>) {
+        if stored.on {
+            schedule(stored, problem);
+        }
+    }
+
+    fn when_the_person_changes_it(reminder: Reminder, problem: RwSignal<String>) {
+        if reminder.on {
+            permissions::request(Permission::Notifications, move |_| schedule(reminder, problem));
+        } else {
+            notify::cancel("daily");
+            problem.set(String::new());
+        }
+    }
+
+    fn follow_taps(page: RwSignal<&'static str>) {
+        notify::on_tap(move |id| {
+            if id == "daily" {
+                page.set("measure");
+            }
+        });
+    }
+}
+
 mod insets {
     use smudge::prelude::*;
 

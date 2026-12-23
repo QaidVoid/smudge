@@ -153,6 +153,7 @@ pub use smudge_platform::embed;
 #[cfg(all(feature = "window", target_os = "android"))]
 pub mod window {
     pub use crate::files;
+    pub use crate::notify;
     pub use crate::permissions;
     pub use smudge_android::{run, run_view, run_view_with, run_with};
     pub use smudge_platform::*;
@@ -184,6 +185,19 @@ pub mod files {
 
 #[cfg(all(feature = "window", not(target_os = "android")))]
 pub use smudge_platform::files;
+
+/// Notifications that an app posts by itself, at once or every day at a time.
+///
+/// Only Android does this through these functions. Elsewhere each request fails,
+/// so shared code needs no `cfg`.
+#[cfg(all(feature = "window", target_os = "android"))]
+pub mod notify {
+    pub use smudge_android::notify::{cancel, channels, on_tap, schedule, send, supported};
+    pub use smudge_platform::notify::{Channel, Importance, Notification, NotifyError, Schedule};
+}
+
+#[cfg(all(feature = "window", not(target_os = "android")))]
+pub use smudge_platform::notify;
 
 #[cfg(all(feature = "window", target_os = "android"))]
 pub use smudge_android::android_main;

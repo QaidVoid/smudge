@@ -97,6 +97,7 @@ label = "My app"
 | `icon` | The resource that is the icon, such as `@mipmap/icon`. | the system's |
 | `backup` | Less backup than Android makes by itself: `device-only` or `none`. | Android's own backup |
 | `background` | The color of the window before the first frame, as `"#rrggbb"`, or one for each color scheme as `{ light = "#rrggbb", dark = "#rrggbb" }`. See [Appearance](#appearance). | the window color of the default palette |
+| `notifications` | What the app needs to post notifications. See [Notifications](#notifications). | nothing |
 
 The keys `permissions`, `resources`, `java`, `manifest` and `rules` add Android parts to the app itself, in the way the next section describes for a crate.
 
@@ -352,6 +353,95 @@ Ask when the person does something that needs the permission, and not when the a
 | `Permission::other(name)` | The name you give it. |
 
 On the desktop and in the web everything is `Granted` and no dialog comes, so shared code needs no `cfg`. A browser asks the person itself when the app opens the device, so handle a device that does not open.
+
+## Notifications
+
+An app can post a notification itself, at once or every day at a time that the person chose. No server takes part, and the app does not run in the meantime. `Cargo.toml` says that the app does this:
+
+```toml
+[package.metadata.smudge.android]
+notifications = { scheduled = true, icon = "@drawable/heart" }
+```
+
+| Key | Meaning |
+|---|---|
+| `scheduled` | The app has some posted while it does not run. Without this it can only post at once, for which `notifications = {}` is enough. |
+| `icon` | The small icon, a resource with a transparent background, of which Android shows only the shape. The app's own icon takes its place, which is often a plain square then. |
+
+The build adds the permissions and the receiver that this needs, and nothing to an app without the key. `smudge::notify` does the rest:
+
+```rust
+use smudge::notify::{self, Notification, NotifyError, Schedule};
+use smudge::permissions::{self, Permission};
+use smudge::prelude::*;
+
+/// What the app stores.
+#[derive(Clone, Copy)]
+struct Reminder {
+    on: bool,
+    hour: u8,
+    minute: u8,
+}
+
+fn schedule(reminder: Reminder, problem: RwSignal<String>) {
+    let note = Notification::new("daily", "Time to measure", "It takes two minutes.");
+    let when = Schedule::Daily {
+        hour: reminder.hour,
+        minute: reminder.minute,
+    };
+    notify::schedule(note, when, move |answer| {
+        let text = answer.err().as_ref().map(NotifyError::to_string);
+        problem.set(text.unwrap_or_default());
+    });
+}
+
+fn at_the_start(stored: Reminder, problem: RwSignal<String>) {
+    if stored.on {
+        schedule(stored, problem);
+    }
+}
+
+fn when_the_person_changes_it(reminder: Reminder, problem: RwSignal<String>) {
+    if reminder.on {
+        permissions::request(Permission::Notifications, move |_| schedule(reminder, problem));
+    } else {
+        notify::cancel("daily");
+        problem.set(String::new());
+    }
+}
+
+fn follow_taps(page: RwSignal<&'static str>) {
+    notify::on_tap(move |id| {
+        if id == "daily" {
+            page.set("measure");
+        }
+    });
+}
+```
+
+`notify::schedule` with an id that has a schedule takes its place, so the app calls it at every start while the reminder is on. That also tells it when the person has turned notifications off since. It does not ask for the permission there, only when the person turns the reminder on or moves it. The answer to that question does not matter to the schedule, which is kept either way with the new time. `cancel` ends the schedule and takes away the notification that shows. An app that stops using an id in an update cancels it, because the old schedule goes on otherwise. `send` posts one at once.
+
+The answer is an error whenever the person would not see the notification:
+
+| Error | Why | The schedule |
+|---|---|---|
+| `NotAllowed` | The person has not allowed notifications, or has turned them off. | is kept |
+| `ChannelOff` | The person has turned off this kind of notifications. | is kept |
+| `UnknownChannel` | The app did not declare the channel. | is not made |
+| `Undeclared` | `Cargo.toml` lacks the key above. | is not made |
+| `NoSuchTime` | The hour or the minute does not exist. | is not made |
+| `Unavailable` | No app runs, Android refused, or the phone could not store the schedule. | is not made |
+
+- **Not to the minute.** On Android 10 and 11, a daily notification comes at its time, also while the phone sleeps. On Android 12 and later, it comes within an hour of its time, also while the phone sleeps, and later when the phone saves its battery. Two reminders within a few minutes can come together while the phone sleeps. When the person sets the battery use of the app to "Restricted", the system holds them back. An exact time takes a special permission there, which is meant for alarm clocks and calendars, so Smudge does not ask for it.
+- **At most three hours late.** When more time has passed, such as for a phone that was off all day, that day is left out.
+- **The clock on the wall counts.** On a journey the notification keeps its local time. The same day does not bring it twice, also when the clock is set back. When the app moves it to a time that is still to come, it comes at that time too. A time that the change to summer time leaves out comes at the moment the clock goes on, and one that comes twice in autumn counts the first time.
+- **After a restart, an update or a change of the clock** the schedule goes on by itself, after a restart once the phone was unlocked for the first time. A forced stop in the system's settings ends it until the person opens the app again.
+- **A tap** opens the app and calls `on_tap` with the id. A tap that starts the app waits until the app calls `on_tap`, so call it when the app starts. Any other app can open yours with an id that it made up. Use the id to choose a page, and for nothing that only the person may decide.
+- **Nothing private.** The text shows on the lock screen and stays in the app's storage. Say that it is time to measure, and not what was measured.
+
+**Channels.** Android lets the person turn off each kind of notifications without the others. An app with more than one kind declares them with `notify::channels` when it starts, and puts a notification into one with `Notification::channel`. A channel needs an id and a name. Android's log names one that lacks either, and the others are declared all the same. One without a channel belongs to a kind that has the name of the app.
+
+On the desktop and in the web each request fails with `NotifyError::Unsupported`, and `notify::supported()` is false.
 
 ## Android views in a Smudge app
 
