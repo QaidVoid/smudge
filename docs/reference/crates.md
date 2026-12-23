@@ -69,4 +69,4 @@ The diagram shows the main paths; most crates also depend on `smudge-core` direc
 
 ## Versions
 
-The published crates share one version and are released together. Smudge supports Rust 1.89 and newer.
+The published crates share one version and are released together. Smudge supports Rust 1.95 and newer.

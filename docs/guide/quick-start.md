@@ -4,7 +4,7 @@
 
 ## Requirements
 
-- Rust 1.89 or newer.
+- Rust 1.95 or newer.
 - On Linux, a Wayland or X11 desktop session. Building needs no system development packages: the default build embeds its fonts and loads nothing from the system at compile time.
 
 ## Create the project
