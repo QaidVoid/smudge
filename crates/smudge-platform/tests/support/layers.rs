@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::rc::Rc;
 use std::thread;
 use std::time::Duration;
@@ -26,6 +26,7 @@ use smudge_platform::{PlatformError, RendererChoice, RunUntil, WindowOptions, ru
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_server::protocol::wl_pointer::{Axis, ButtonState, WlPointer};
+use wayland_server::protocol::wl_seat::Capability as Devices;
 use wayland_server::protocol::wl_shm::Format;
 use wayland_server::protocol::wl_surface::WlSurface;
 
@@ -33,13 +34,15 @@ use crate::linux::{Check, busy_ticks, this};
 use crate::scripted::{Desk, Offer, Screen, Scripted};
 use crate::server::{Client, Wayland, wait_for};
 
-const WIDE: Screen = Screen {
+/// A monitor of scale 1.5.
+pub(crate) const WIDE: Screen = Screen {
     name: "WIDE-1",
     mode: (1920, 1080),
     logical: (1280, 720),
 };
 
-const PLAIN: Screen = Screen {
+/// A small monitor of scale 1.
+pub(crate) const PLAIN: Screen = Screen {
     name: "PLAIN-1",
     mode: (800, 600),
     logical: (800, 600),
@@ -181,7 +184,8 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     ),
 ];
 
-fn offer(screens: &[Screen]) -> Offer {
+/// Returns the offer of a compositor of today with `screens`.
+pub(crate) fn offer(screens: &[Screen]) -> Offer {
     Offer {
         screens: screens.to_vec(),
         layers: true,
@@ -189,6 +193,7 @@ fn offer(screens: &[Screen]) -> Offer {
         shapes: true,
         surfaces: 5,
         seat: 9,
+        seats: 1,
     }
 }
 
@@ -197,18 +202,35 @@ fn start(compositor: &Scripted, name: &str) -> Client {
     Client::start(compositor.client(&this(name)))
 }
 
+/// Does what [`start`] does, with a command that `prepare` changes.
+pub(crate) fn start_with(
+    compositor: &Scripted,
+    name: &str,
+    prepare: impl FnOnce(&mut Command),
+) -> Client {
+    let mut command = compositor.client(&this(name));
+    prepare(&mut command);
+    Client::start(command)
+}
+
 /// Waits until `client` has handled what `compositor` and the check said, and
 /// `compositor` what `client` answered.
-fn settle(compositor: &Scripted, client: &mut Client) {
+pub(crate) fn settle(compositor: &Scripted, client: &mut Client) {
+    said(compositor, client);
+}
+
+/// Returns what `client` says until it [settles](settle).
+pub(crate) fn said(compositor: &Scripted, client: &mut Client) -> Vec<String> {
     let tasks = format!("/proc/{}/task", client.id());
     let watching = || count(&tasks, |task| is_thread(task, "smudge-color")) > 0;
     wait_for(|| (!watching()).then_some(())).expect("the desktop's colors are known");
     compositor.with(|_| ());
     client.say("hello");
-    let (before, answer) = client.until(|line| line == "hello");
-    assert!(answer.is_some(), "no answer after {before:#?}");
+    let (said, answer) = client.until(|line| line == "hello");
+    assert!(answer.is_some(), "no answer after {said:#?}");
     compositor.with(|_| ());
     compositor.with(|_| ());
+    said
 }
 
 /// Answers a [`settle`], after some rounds of the event loop that each read the
@@ -232,7 +254,7 @@ fn is_thread(task: &Path, name: &str) -> bool {
 }
 
 /// Returns the trace of the surface numbered `at` once it shows something.
-fn shown(compositor: &Scripted, at: usize) -> Vec<String> {
+pub(crate) fn shown(compositor: &Scripted, at: usize) -> Vec<String> {
     compositor.wait("the surface shows nothing", move |desk| {
         let surface = desk.surfaces.get(at)?;
         surface.picture.as_ref().map(|_| surface.trace.clone())
@@ -288,7 +310,7 @@ fn no_shell_runs_where_the_compositor_has_no_layers() -> Result<(), String> {
 }
 
 /// Returns the names of the monitors with a strip once there are `count`.
-fn strips(compositor: &Scripted, count: usize) -> Vec<&'static str> {
+pub(crate) fn strips(compositor: &Scripted, count: usize) -> Vec<&'static str> {
     compositor.wait("another number of strips", move |desk| {
         let shown = desk.open().filter(|one| one.picture.is_some());
         let mut names: Vec<_> = shown.filter_map(|one| one.role.as_ref()?.screen).collect();
@@ -646,11 +668,13 @@ fn start_listening(compositor: &Scripted) -> Client {
     client
 }
 
-fn enter(serial: u32, x: f64, y: f64) -> impl Fn(&WlPointer, &WlSurface) {
+/// Puts a pointer over a surface at `x` and `y`.
+pub(crate) fn enter(serial: u32, x: f64, y: f64) -> impl Fn(&WlPointer, &WlSurface) {
     move |pointer, surface| pointer.enter(serial, surface, x, y)
 }
 
-fn press(code: u32, state: ButtonState) -> impl Fn(&WlPointer, &WlSurface) {
+/// Presses or releases the button that Linux numbers `code`.
+pub(crate) fn press(code: u32, state: ButtonState) -> impl Fn(&WlPointer, &WlSurface) {
     move |pointer, _| pointer.button(9, 0, code, state)
 }
 
@@ -659,7 +683,7 @@ fn leave(pointer: &WlPointer, surface: &WlSurface) {
 }
 
 /// Checks that the next lines of `client` are `lines`.
-fn assert_says(client: &Client, lines: &[&str]) {
+pub(crate) fn assert_says(client: &Client, lines: &[&str]) {
     for line in lines {
         assert_eq!(client.line().as_deref(), Some(*line));
     }
@@ -705,7 +729,7 @@ fn a_press_ends_when_the_mouse_is_taken_away() -> Result<(), String> {
         desk.point(0, leave);
         desk.point(0, enter(2, 6.0, 5.0));
         desk.point(0, press(0x110, ButtonState::Pressed));
-        desk.plug_mouse(false);
+        desk.equip(Devices::Keyboard);
     });
     let taken = [
         "PLAIN-1 over true",
@@ -723,7 +747,7 @@ fn a_press_ends_when_the_mouse_is_taken_away() -> Result<(), String> {
             "PLAIN-1 over false",
         ],
     );
-    compositor.with(|desk| desk.plug_mouse(true));
+    compositor.with(|desk| desk.equip(Devices::Keyboard | Devices::Pointer));
     let back = |desk: &Desk| (desk.pointers() == 2).then_some(());
     compositor.wait("no mouse again", back);
     compositor.with(|desk| {
@@ -1152,18 +1176,21 @@ fn events_that_the_code_of_the_app_reads_are_not_lost() -> Result<(), String> {
     Ok(())
 }
 
+/// Returns how often the event loop of `client` slept, in the words of Linux.
+pub(crate) fn wakes(client: &Client) -> String {
+    let status = std::fs::read_to_string(format!("/proc/{}/status", client.id()));
+    let status = status.expect("the client runs");
+    let mut lines = status.lines();
+    let line = lines.find(|line| line.starts_with("voluntary_ctxt_switches"));
+    line.expect("Linux counts them").to_owned()
+}
+
 fn a_strip_without_news_does_not_wake() -> Result<(), String> {
     let compositor = Scripted::start("still", offer(&[PLAIN]));
     let mut client = start(&compositor, "strip");
     shown(&compositor, 0);
     settle(&compositor, &mut client);
-    let status = format!("/proc/{}/status", client.id());
-    let wakes = || {
-        let status = std::fs::read_to_string(&status).expect("the client runs");
-        let mut lines = status.lines();
-        let line = lines.find(|line| line.starts_with("voluntary_ctxt_switches"));
-        line.expect("Linux counts them").to_owned()
-    };
+    let wakes = || wakes(&client);
     let trace = |desk: &mut Desk| desk.surfaces[0].trace.clone();
     thread::sleep(Duration::from_millis(300));
     let before = (wakes(), compositor.with(trace));
@@ -1332,7 +1359,7 @@ fn listener(name: String) -> Element<Panel> {
 
 /// Opens a strip with the `content` for its monitor on every one, also on those
 /// that come later, and says what becomes of each.
-fn strips_on_each_monitor(content: fn(String) -> Element<Panel>) -> Element<Panel> {
+pub(crate) fn strips_on_each_monitor(content: fn(String) -> Element<Panel>) -> Element<Panel> {
     let mut strips = HashMap::new();
     RenderEffect::new(move || {
         let mut before = std::mem::take(&mut strips);
@@ -1417,7 +1444,7 @@ fn print_rest() {
 
 /// Does what the check says, one line after the other, until an empty one ends
 /// the run.
-fn listen(left: RwSignal<f32>) {
+pub(crate) fn listen(left: RwSignal<f32>) {
     let heard = channel(move |line: String| match line.as_str() {
         "step" => left.update(|left| *left += 10.0),
         "hello" => answer(4),
@@ -1446,7 +1473,7 @@ fn read_lines(heard: impl Fn(String) -> bool + Send + 'static) {
 }
 
 /// The options of an app that opens its surfaces itself.
-fn hidden(renderer: RendererChoice) -> WindowOptions {
+pub(crate) fn hidden(renderer: RendererChoice) -> WindowOptions {
     WindowOptions {
         window: WindowAttributes::new()
             .layer(LayerAttributes::new())
@@ -1680,7 +1707,12 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
         ),
         _ => return None,
     };
-    Some(match ended {
+    Some(exit(ended))
+}
+
+/// Prints how a run `ended`, and returns what its process ends with.
+pub(crate) fn exit(ended: Result<(), PlatformError>) -> ExitCode {
+    match ended {
         Ok(()) => {
             println!("ended");
             ExitCode::SUCCESS
@@ -1693,5 +1725,5 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
             println!("{error}");
             ExitCode::FAILURE
         }
-    })
+    }
 }

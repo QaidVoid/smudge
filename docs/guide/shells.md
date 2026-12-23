@@ -109,7 +109,7 @@ cargo run -p smudge --example strip
 | `anchor` | The edges of the monitor that the surface touches. With none, it is in the middle. |
 | `exclusive_zone` | The space it keeps free of windows, see below. |
 | `margin` | The distance to the edges it touches, in logical pixels, rounded to whole ones. |
-| `keyboard` | Whether it wants the keyboard. Keys do not reach a surface yet, so leave it at `KeyboardInteractivity::None`. `Exclusive` would keep them from every other window for nothing. |
+| `keyboard` | Whether it wants the keyboard, see [below](#taking-the-keyboard). By default it does not. |
 | `namespace` | A name by which a compositor's settings can find the surface. |
 | `WindowAttributes::clear_color` | The color behind the widgets. A translucent one shows what is behind the surface, see below. |
 | `WindowAttributes::size` | The size in logical pixels. Between two opposite edges that it touches, the compositor stretches the surface and that length has no effect. |
@@ -162,6 +162,46 @@ fn slides(hidden: RwSignal<bool>) -> Element<Panel> {
 To rearrange a strip from the hidden first window, write a signal that an effect in the strip follows, as `hidden` is here.
 
 A new namespace takes the surface off the screen and opens it again, because the protocol fixes the name while it is open, and so does `commands::set_output` with another monitor. The widgets and their state stay.
+
+## Taking the keyboard
+
+A launcher is typed into, so it asks for the keyboard. This one is in the middle of the monitor, above every window, and Escape closes it:
+
+```rust
+use smudge::commands::{KeyboardInteractivity, ShellLayer};
+use smudge::core::input::{Handled, Key};
+
+fn open_launcher() -> WindowHandle {
+    let layer = LayerAttributes::new()
+        .layer(ShellLayer::Overlay)
+        .keyboard(KeyboardInteractivity::Exclusive)
+        .namespace("my-launcher");
+    let attributes = WindowAttributes::new()
+        .size(Size::new(480.0, 56.0))
+        .layer(layer);
+    commands::open(attributes, || {
+        let search = RwSignal::new(String::new());
+        panel()
+            .width(pct(100.0))
+            .on_key(|event| {
+                if event.pressed && event.key == Key::Escape {
+                    commands::close();
+                    return Handled::Yes;
+                }
+                Handled::No
+            })
+            .child(text_input(search).autofocus())
+    })
+}
+```
+
+- `KeyboardInteractivity::Exclusive` takes the keyboard from every window as long as the surface shows. Use it for something that closes again soon. With several of them, the highest layer has it, and within one layer the compositor chooses. On the layers `Bottom` and `Background` a compositor may treat such a surface like an ordinary window.
+- `KeyboardInteractivity::OnDemand` gets it when the person chooses the surface, for example with a click, and is right for a panel with a search field.
+- `commands::focused()` reads whether the surface has the keyboard. The focus inside of it stays where it was while the keyboard is elsewhere.
+
+Keys mean what they mean in an ordinary window: they follow the layout, repeat at the rate of the compositor, and dead keys and the compose key work. The sequences come from the first of these files that is there: the one that the variable `XCOMPOSEFILE` names, `XCompose` in `$XDG_CONFIG_HOME` or else in `~/.config`, `~/.XCompose`, and the one of the person's language in `/usr/share/X11/locale`. Input methods do not work yet, see [below](#what-does-not-work-yet).
+
+A key that was down before the surface got the keyboard types nothing there, such as one of the shortcut that opened the launcher. Only its release arrives. What is typed while the launcher still opens is not lost, and goes to the field that has the focus in its first frame. That holds for the first 256 presses, repeats and releases, and those after them are dropped until the frame shows.
 
 ## Protocols of your own
 
@@ -341,7 +381,7 @@ fn taskbar() -> Element<Panel> {
 ## What does not work yet
 
 - **Ordinary windows and layer surfaces cannot share an app.** A window without the `layer` role, such as the settings of a shell, fails with `SurfaceError::Unsupported(Capability::Toplevel)` beside layer surfaces, and a layer surface fails with `Capability::LayerShell` beside ordinary windows. Start a second program for the settings until then.
-- **Input is the mouse and the touchpad.** Keys, input methods and touch do not reach layer surfaces, and an app cannot lock the pointer there.
+- **Input methods and touch do not reach layer surfaces.** Dead keys and the compose key work, but nobody can write Chinese or Japanese in a launcher yet. An app cannot lock the pointer there either.
 - **The cursor needs `cursor-shape-v1` or a cursor theme.** Without the protocol, Smudge reads the theme that `XCURSOR_THEME` and `XCURSOR_SIZE` name, or the one called `default`, and shows the first picture of an animated cursor. Without either, the compositor decides what the cursor looks like, and `Cursor::Hidden` does not hide it.
 - **Only the CPU renderer draws them.** Asking for the GPU renderer ends the run with an error before the first window opens. A small change is cheap, but one that repaints a whole monitor in every frame is expensive.
 - **Nothing blurs what is behind them.** A translucent surface shows it sharp.

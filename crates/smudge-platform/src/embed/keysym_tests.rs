@@ -11,12 +11,12 @@ fn character(text: &str) -> Option<Key> {
 #[test]
 fn named_keys_and_their_keypad_twins_are_the_same_key() {
     for (keysyms, key) in [
-        (&[0xff0d, 0xff8d][..], Key::Enter),
+        (&[0xff0d, 0xff8d, 0xfe34, 0xfd1e][..], Key::Enter),
         (&[0xff09, 0xff89, 0xfe20], Key::Tab),
         (&[0xff51, 0xff96], Key::ArrowLeft),
         (&[0xff56, 0xff9b], Key::PageDown),
         (&[0xffff, 0xff9f], Key::Delete),
-        (&[0x20, 0xff80], Key::Space),
+        (&[0x20], Key::Space),
         (&[0xffbe, 0xff91], Key::Function(1)),
         (&[0xffd5], Key::Function(24)),
         (&[0xff67], Key::ContextMenu),
@@ -34,6 +34,7 @@ fn a_character_comes_from_its_keysym_whatever_control_makes_of_the_text() {
     assert_eq!(key_from_keysym(0x0100_0416, None), character("Ж"));
     assert_eq!(key_from_keysym(0xffb7, None), character("7"));
     assert_eq!(key_from_keysym(0xffab, None), character("+"));
+    assert_eq!(key_from_keysym(0xff80, Some(" ")), character(" "));
 }
 
 #[test]

@@ -11,6 +11,7 @@ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::
     self, Shape, WpCursorShapeDeviceV1,
 };
 
+use super::keyboard::Keyboard;
 use super::window::Shown;
 use super::{Shell, State};
 
@@ -24,16 +25,19 @@ const NOTCH: f32 = 40.0;
 const NOTCH_STEPS: f32 = 120.0;
 
 /// Somebody's devices.
-struct Seat {
+pub(super) struct Seat {
     /// The number of the seat's global.
-    global: u32,
+    pub(super) global: u32,
     handle: WlSeat,
     mouse: Option<Mouse>,
+    /// Missing while the seat has none.
+    pub(super) keyboard: Option<Keyboard>,
 }
 
 impl Drop for Seat {
     fn drop(&mut self) {
         self.mouse = None;
+        self.keyboard = None;
         if self.handle.version() >= wl_seat::REQ_RELEASE_SINCE {
             self.handle.release();
         }
@@ -99,25 +103,43 @@ impl Scrolled {
     }
 }
 
-/// The seats that are connected, and what their pointers did.
+/// The seats that are connected, and what people did with them.
 #[derive(Default)]
 pub(super) struct Seats {
-    seats: Vec<Seat>,
+    /// Each seat that the compositor offers.
+    pub(super) seats: Vec<Seat>,
     /// The input since the run loop last looked, in order, each with the name
     /// of the window it is for.
-    inputs: Vec<(u64, InputEvent)>,
+    pub(super) inputs: Vec<(u64, InputEvent)>,
 }
 
 impl Seats {
-    /// Swaps the input that waits for the empty `other`.
+    /// Exchanges the input that waits for the empty `other`.
     pub(super) fn take_inputs(&mut self, other: &mut Vec<(u64, InputEvent)>) {
         std::mem::swap(&mut self.inputs, other);
+    }
+
+    /// Returns what the window called `key` hears after its first frame: who is
+    /// there now, and the `keys` that waited for it. They take the focus from no
+    /// other window that has got it since.
+    pub(super) fn greet(&self, key: u64, keys: Vec<InputEvent>) -> Vec<InputEvent> {
+        let mice = self.seats.iter().filter_map(|seat| seat.mouse.as_ref());
+        let over = mice.filter(|mouse| mouse.over == Some(key));
+        let mut inputs: Vec<_> = over
+            .map(|mouse| InputEvent::pointer_moved(mouse.position))
+            .collect();
+        let focused = self.has_keyboard(key);
+        inputs.extend(focused.then_some(InputEvent::WindowFocus(true)));
+        inputs.extend(keys);
+        inputs.push(InputEvent::ModifiersChanged(self.modifiers(key)));
+        inputs
     }
 
     /// Drops the seat of the global numbered `global`, if it is one.
     pub(super) fn remove(&mut self, global: u32) {
         if let Some(at) = self.seats.iter().position(|seat| seat.global == global) {
             self.leave(global);
+            self.unfocus(global);
             self.seats.remove(at);
         }
     }
@@ -212,6 +234,7 @@ impl Shell {
             global,
             handle,
             mouse: None,
+            keyboard: None,
         });
     }
 }
@@ -271,15 +294,24 @@ impl Dispatch<WlSeat, u32> for State {
         else {
             return;
         };
+        let types = has.contains(Capability::Keyboard);
         let has = has.contains(Capability::Pointer);
         let mut seats = state.0.seats.borrow_mut();
         if !has {
             seats.leave(*global);
         }
+        if !types {
+            seats.unfocus(*global);
+        }
         let mut each = seats.seats.iter_mut();
         let Some(seat) = each.find(|seat| seat.global == *global) else {
             return;
         };
+        if !types {
+            seat.keyboard = None;
+        } else if seat.keyboard.is_none() {
+            seat.keyboard = Some(Keyboard::new(handle.get_keyboard(queue, *global)));
+        }
         if !has {
             seat.mouse = None;
         } else if seat.mouse.is_none() {
@@ -311,7 +343,8 @@ impl Dispatch<WlPointer, u32> for State {
         let shell = &state.0;
         let mut seats = shell.seats.borrow_mut();
         let seats = &mut *seats;
-        let Some(mouse) = seats.mouse(*global) else {
+        let mouse = seats.mouse(*global);
+        let Some(mouse) = mouse.filter(|mouse| mouse.pointer == *pointer) else {
             return;
         };
         let framed = pointer.version() >= wl_pointer::EVT_FRAME_SINCE;
@@ -322,7 +355,7 @@ impl Dispatch<WlPointer, u32> for State {
                 surface_x,
                 surface_y,
             } => {
-                mouse.over = surface.data::<u64>().copied();
+                mouse.over = shell.owner(&surface);
                 mouse.entered = serial;
                 mouse.position = point(surface_x, surface_y);
                 if let Some(window) = mouse.over.and_then(|key| shell.window(key)) {

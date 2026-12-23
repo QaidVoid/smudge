@@ -11,7 +11,7 @@ use smudge_core::app::{App, FrameOutput};
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::geometry::PixelRect;
 use smudge_core::geometry::Rect;
-use smudge_core::input::{ImePurpose, InputEvent, Pointer, PointerKind};
+use smudge_core::input::{ImePurpose, InputEvent, Modifiers, Pointer, PointerKind};
 use smudge_core::window::{
     Activity, Cursor, OpenUrlError, SurfaceId, WindowCommand, WindowState as Geometry,
 };
@@ -486,10 +486,11 @@ impl Pane {
         self.pointer_locked = false;
     }
 
-    /// Ends the focus, a held press, a composition, a hover and a file drag,
-    /// because the events that would end them may never arrive.
+    /// Ends the focus, held modifiers, a held press, a composition, a hover and a
+    /// file drag, because the events that would end them may never arrive.
     pub(super) fn let_go(&mut self, app: &mut App) {
         for left in [
+            InputEvent::ModifiersChanged(Modifiers::default()),
             InputEvent::WindowFocus(false),
             InputEvent::PointerLeft {
                 pointer: self.pointer,

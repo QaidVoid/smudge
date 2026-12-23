@@ -629,7 +629,7 @@ impl Backend {
             ))]
             Backend::Embedded(ref window) => window.focused(),
             #[cfg(all(feature = "window", target_os = "linux"))]
-            Backend::Layer(_) => false,
+            Backend::Layer(ref window) => window.focused(),
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.focused(),
         }

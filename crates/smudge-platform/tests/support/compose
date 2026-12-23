@@ -1,0 +1,6 @@
+<dead_acute> <e>          : "é" eacute
+<dead_acute> <dead_acute> : "´" acute
+<dead_acute> <space>      : "'" apostrophe
+<Multi_key> <a> <e>       : "æ" ae
+<Multi_key> <q> <q>       : "two q"
+<Multi_key> <e>           : EuroSign

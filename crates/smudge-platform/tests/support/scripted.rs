@@ -6,6 +6,7 @@
 //! client that breaks a rule of the protocol.
 
 use std::fs::File;
+use std::os::fd::AsFd;
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -40,10 +41,11 @@ use wayland_server::protocol::{
     wl_buffer::{self, WlBuffer},
     wl_callback::{self, WlCallback},
     wl_compositor::{self, WlCompositor},
+    wl_keyboard::{self, KeymapFormat, WlKeyboard},
     wl_output::{self, WlOutput},
     wl_pointer::{self, WlPointer},
     wl_region::{self, WlRegion},
-    wl_seat::{self, WlSeat},
+    wl_seat::{self, Capability, WlSeat},
     wl_shm::{self, WlShm},
     wl_shm_pool::{self, WlShmPool},
     wl_surface::{self, WlSurface},
@@ -82,8 +84,32 @@ pub(crate) struct Offer {
     pub(crate) shapes: bool,
     /// The version of the surfaces. From 6 on they have whole scales of their own.
     pub(crate) surfaces: u32,
-    /// The version of the seat, whose mouse is there from the start.
+    /// The version of the seat, whose mouse and keyboard are there from the start.
     pub(crate) seat: u32,
+    /// How many of them there are.
+    pub(crate) seats: u32,
+}
+
+/// How a held key repeats. The default is that it does not.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Rate {
+    /// How many milliseconds pass before the first repeat.
+    pub(crate) delay: i32,
+    /// How many repeats come in a second, or 0 for none.
+    pub(crate) each_second: i32,
+}
+
+/// What the keys of the keyboard mean.
+struct Keymap {
+    file: File,
+    size: u32,
+    format: KeymapFormat,
+}
+
+impl Keymap {
+    fn send(&self, keyboard: &WlKeyboard) {
+        keyboard.keymap(self.format, self.file.as_fd(), self.size);
+    }
 }
 
 /// The running compositor. It ends with the check.
@@ -175,6 +201,13 @@ impl Scripted {
         themes
     }
 
+    /// Writes `bytes` to the file `name` of the compositor, and returns its path.
+    pub(crate) fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.dir.join(name);
+        std::fs::write(&path, bytes).expect("the directory is writable");
+        path
+    }
+
     /// Runs `task` with the state of the compositor.
     pub(crate) fn with<T: Send + 'static>(
         &self,
@@ -261,8 +294,13 @@ pub(crate) struct Desk {
     pub(crate) chooses: Option<&'static str>,
     /// What the clients asked of the cursor.
     pub(crate) cursors: Vec<String>,
+    /// The globals of the seats that are there.
+    offered: Vec<GlobalId>,
     seats: Vec<WlSeat>,
     pointers: Vec<WlPointer>,
+    keyboards: Vec<WlKeyboard>,
+    keymap: Option<Keymap>,
+    rate: Rate,
     callbacks: Vec<WlCallback>,
     /// The buffers that the compositor keeps, with their pixels.
     kept: Vec<(WlBuffer, Vec<u8>)>,
@@ -345,7 +383,8 @@ impl Desk {
         display.create_global::<Desk, WlCompositor, ()>(offer.surfaces, ());
         display.create_global::<Desk, WlShm, ()>(1, ());
         display.create_global::<Desk, ZxdgOutputManagerV1, ()>(3, ());
-        display.create_global::<Desk, WlSeat, ()>(offer.seat, ());
+        let seat = |_| display.create_global::<Desk, WlSeat, ()>(offer.seat, ());
+        let offered = (0..offer.seats).map(seat).collect();
         if offer.shapes {
             display.create_global::<Desk, WpCursorShapeManagerV1, ()>(1, ());
         }
@@ -365,8 +404,12 @@ impl Desk {
             silent: false,
             chooses: None,
             cursors: Vec::new(),
+            offered,
             seats: Vec::new(),
             pointers: Vec::new(),
+            keyboards: Vec::new(),
+            keymap: None,
+            rate: Rate::default(),
             callbacks: Vec::new(),
             kept: Vec::new(),
             serial: 0,
@@ -473,14 +516,66 @@ impl Desk {
         self.pointers.len()
     }
 
-    /// Plugs the mouse in, or takes it away.
-    pub(crate) fn plug_mouse(&mut self, there: bool) {
+    /// Lets the seat have `devices` and no others.
+    pub(crate) fn equip(&mut self, devices: Capability) {
         for seat in &self.seats {
-            seat.capabilities(if there {
-                wl_seat::Capability::Pointer
-            } else {
-                wl_seat::Capability::empty()
-            });
+            seat.capabilities(devices);
+        }
+    }
+
+    /// Takes the seat away that was there first.
+    pub(crate) fn unplug_seat(&mut self) {
+        let gone = self.offered.remove(0);
+        self.display.disable_global::<Desk>(gone);
+    }
+
+    /// Runs `event` with the keyboards of the client whose surface is numbered
+    /// `at`, and that surface.
+    pub(crate) fn type_at(&mut self, at: usize, event: impl Fn(&WlKeyboard, &WlSurface)) {
+        let surface = &self.surfaces[at].object;
+        let theirs = |one: &&WlKeyboard| one.is_alive() && one.client() == surface.client();
+        for keyboard in self.keyboards.iter().filter(theirs) {
+            event(keyboard, surface);
+        }
+    }
+
+    /// Does what [`Desk::type_at`] does on the keyboard `which` alone, the first
+    /// of which is 0.
+    pub(crate) fn type_on(
+        &mut self,
+        which: usize,
+        at: usize,
+        event: impl Fn(&WlKeyboard, &WlSurface),
+    ) {
+        event(&self.keyboards[which], &self.surfaces[at].object);
+    }
+
+    /// Returns how many keyboards clients ever asked for.
+    pub(crate) fn keyboards(&self) -> usize {
+        self.keyboards.len()
+    }
+
+    /// Tells every keyboard, also those that come later, that its keymap is
+    /// what the first `size` bytes of `file` say in `format`.
+    pub(crate) fn change_keymap(&mut self, file: File, size: u32, format: KeymapFormat) {
+        let keymap = Keymap { file, size, format };
+        for keyboard in &self.keyboards {
+            keymap.send(keyboard);
+        }
+        self.keymap = Some(keymap);
+    }
+
+    /// Tells every keyboard, also those that come later, how its keys repeat.
+    pub(crate) fn change_rate(&mut self, rate: Rate) {
+        self.rate = rate;
+        for keyboard in &self.keyboards {
+            self.tell_rate(keyboard);
+        }
+    }
+
+    fn tell_rate(&self, keyboard: &WlKeyboard) {
+        if keyboard.version() >= wl_keyboard::EVT_REPEAT_INFO_SINCE {
+            keyboard.repeat_info(self.rate.each_second, self.rate.delay);
         }
     }
 
@@ -699,7 +794,7 @@ impl GlobalDispatch<WlSeat, ()> for Desk {
         init: &mut DataInit<'_, Desk>,
     ) {
         let seat = init.init(new, ());
-        seat.capabilities(wl_seat::Capability::Pointer);
+        seat.capabilities(Capability::Pointer | Capability::Keyboard);
         desk.seats.push(seat);
     }
 }
@@ -772,9 +867,21 @@ requests!(
 );
 
 requests!(WlSeat, (), wl_seat, |desk, _, request, _, init| {
-    if let wl_seat::Request::GetPointer { id } = request {
-        desk.pointers.push(init.init(id, ()));
+    match request {
+        wl_seat::Request::GetPointer { id } => desk.pointers.push(init.init(id, ())),
+        wl_seat::Request::GetKeyboard { id } => {
+            let keyboard = init.init(id, ());
+            if let Some(keymap) = &desk.keymap {
+                keymap.send(&keyboard);
+            }
+            desk.tell_rate(&keyboard);
+            desk.keyboards.push(keyboard);
+        }
+        _ => {}
     }
+});
+requests!(WlKeyboard, (), wl_keyboard, |_, _, request, _, _| {
+    let _ = request;
 });
 requests!(WlPointer, (), wl_pointer, |desk, _, request, _, _| {
     if let wl_pointer::Request::SetCursor {

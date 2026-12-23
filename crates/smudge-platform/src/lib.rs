@@ -117,6 +117,16 @@ pub mod files;
 mod gpu;
 #[cfg(all(feature = "window", not(target_os = "android")))]
 pub mod handle;
+#[cfg(all(feature = "window", target_os = "linux"))]
+mod keymap;
+#[cfg(any(
+    all(feature = "window", target_os = "linux"),
+    all(
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    )
+))]
+mod keysym;
 #[cfg(all(
     feature = "window",
     unix,

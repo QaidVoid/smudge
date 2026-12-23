@@ -5,6 +5,7 @@ use std::rc::{Rc, Weak};
 
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
 use smudge_core::geometry::{PixelRect, Size};
+use smudge_core::input::InputEvent;
 use smudge_core::style::Edges;
 use smudge_core::window::{
     Capability, Cursor, ExclusiveZone, KeyboardInteractivity as Keyboard, LayerAttributes,
@@ -33,6 +34,10 @@ use crate::driver::usable;
 use crate::error::PlatformError;
 use crate::present::Presenter;
 
+/// How many keys wait for the first frame of a window. Those that come after them
+/// are dropped, so that what is typed keeps its order.
+const WAITING: usize = 256;
+
 /// The protocol objects of a window that shows.
 struct Objects {
     /// Names them in the events of the compositor.
@@ -45,6 +50,10 @@ struct Objects {
     opaque: Cell<bool>,
     viewport: Option<WpViewport>,
     fractional: Option<WpFractionalScaleV1>,
+    /// Whether it has shown a frame.
+    drawn: Cell<bool>,
+    /// The keys that wait for the first frame, until the app hears of them.
+    early: RefCell<Option<Vec<InputEvent>>>,
 }
 
 impl Drop for Objects {
@@ -150,6 +159,8 @@ impl Shown {
             layer: object,
             namespace: layer.namespace.clone(),
             opaque: Cell::new(false),
+            drawn: Cell::new(false),
+            early: RefCell::new(Some(Vec::new())),
             viewport,
             fractional,
         }));
@@ -321,6 +332,32 @@ impl Shown {
         self.draws() && self.redraw.take()
     }
 
+    /// Returns whether `input` comes too early for the window, because its first
+    /// frame decides what has the focus in it. Keys wait for that frame, and the
+    /// rest is forgotten.
+    pub(super) fn is_early(&self, input: &InputEvent) -> bool {
+        let objects = self.objects.borrow();
+        let early = objects.as_ref().map(|objects| objects.early.borrow_mut());
+        let Some(mut early) = early else {
+            return false;
+        };
+        let Some(keys) = early.as_mut() else {
+            return false;
+        };
+        if matches!(input, InputEvent::Key(_)) && keys.len() < WAITING {
+            keys.push(input.clone());
+        }
+        true
+    }
+
+    /// Returns what the app hears first, once the window has shown a frame.
+    pub(super) fn first_input(&self) -> Option<Vec<InputEvent>> {
+        let objects = self.objects.borrow();
+        let objects = objects.as_ref().filter(|objects| objects.drawn.get())?;
+        let keys = objects.early.take()?;
+        Some(self.shell.seats.borrow().greet(objects.key, keys))
+    }
+
     /// Returns whether a frame is asked for and can be drawn now.
     fn draws(&self) -> bool {
         self.redraw.get() && !self.waits.get()
@@ -358,6 +395,7 @@ impl Shown {
             surface,
             viewport,
             opaque: known,
+            drawn,
             ..
         }) = objects.as_ref()
         else {
@@ -376,6 +414,7 @@ impl Shown {
             region.destroy();
         }
         surface.attach(Some(buffer), 0, 0);
+        drawn.set(true);
         for rect in changed {
             surface.damage_buffer(
                 rect.x as i32,
@@ -427,6 +466,24 @@ impl Shown {
         }
     }
 
+    /// Returns whether a keyboard types into the window.
+    pub(super) fn has_keyboard(&self) -> bool {
+        let objects = self.objects.borrow();
+        let seats = self.shell.seats.borrow();
+        objects
+            .as_ref()
+            .is_some_and(|objects| seats.has_keyboard(objects.key))
+    }
+
+    /// Returns the name of the protocol objects if `surface` is one of them.
+    pub(super) fn name_of(&self, surface: &WlSurface) -> Option<u64> {
+        let objects = self.objects.borrow();
+        let objects = objects.as_ref();
+        objects
+            .filter(|objects| objects.surface == *surface)
+            .map(|objects| objects.key)
+    }
+
     /// Returns whether the protocol objects are those called `key`.
     pub(super) fn is(&self, key: u64) -> bool {
         let objects = self.objects.borrow();
@@ -469,6 +526,11 @@ impl LayerWindow {
             redraw: Cell::default(),
             waits: Cell::default(),
         }))
+    }
+
+    /// Returns whether the window has the input focus.
+    pub(crate) fn focused(&self) -> bool {
+        self.0.has_keyboard()
     }
 
     /// Returns what the windows of this module can do.
@@ -632,7 +694,10 @@ impl Dispatch<ZwlrLayerSurfaceV1, u64> for State {
                 serial,
                 size: (width, height),
             })),
-            zwlr_layer_surface_v1::Event::Closed => window.closed.set(true),
+            zwlr_layer_surface_v1::Event::Closed => {
+                window.closed.set(true);
+                state.0.closes.set(true);
+            }
             _ => {}
         }
     }

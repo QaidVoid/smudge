@@ -82,6 +82,7 @@ use wayland_client::protocol::wl_region::{self, WlRegion};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_shm::{self, Format, WlShm};
+use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle};
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::{
     self, WpCursorShapeManagerV1,
@@ -110,6 +111,7 @@ use crate::shm::OutgoingBuffer;
 
 mod cursor;
 mod events;
+mod keyboard;
 mod outputs;
 mod pointer;
 mod present;
@@ -157,6 +159,8 @@ pub(crate) struct Shell {
     named: Cell<u64>,
     /// Whether a window is on other monitors than the app knows.
     moved: Cell<bool>,
+    /// Whether the compositor took a window away that the app still has.
+    closes: Cell<bool>,
     /// What tells the app about the desktop, which ends with the run.
     watches: RefCell<Vec<Watch>>,
 }
@@ -185,6 +189,15 @@ impl Shell {
         let windows = self.windows.borrow();
         let (_, window) = windows.iter().find(|(known, _)| *known == key)?;
         window.upgrade().filter(|window| window.is(key))
+    }
+
+    /// Returns the name of the window that `surface` belongs to. The surfaces of
+    /// the app's own code are on the same connection and can carry any number, so
+    /// only the surface itself tells.
+    fn owner(&self, surface: &WlSurface) -> Option<u64> {
+        let windows = self.windows.borrow();
+        let mut open = windows.iter().filter_map(|(_, window)| window.upgrade());
+        open.find_map(|window| window.name_of(surface))
     }
 
     /// Names `memory` to the compositor as a picture of `size` pixels in
@@ -296,6 +309,7 @@ impl Prepared {
             windows: RefCell::default(),
             named: Cell::default(),
             moved: Cell::default(),
+            closes: Cell::default(),
             watches: RefCell::default(),
             queue,
         });
@@ -371,6 +385,7 @@ impl Prepared {
             opening: Vec::new(),
             round: Vec::new(),
             inputs: Vec::new(),
+            heard: Instant::now(),
         };
         if let Err(error) = run.drive(&mut driver) {
             let root = driver.root();
@@ -452,6 +467,8 @@ struct Run {
     round: Vec<(SurfaceId, Rc<Shown>)>,
     /// The input to hand over in this round, whose memory is used again.
     inputs: Vec<(u64, InputEvent)>,
+    /// Up to when the loop knows what the compositor said.
+    heard: Instant,
 }
 
 impl Run {
@@ -464,6 +481,12 @@ impl Run {
                 .poll_dispatch_pending(&mut context, &mut self.state)
             {
                 return Err(broken(error));
+            }
+            let shell = &self.state.0;
+            let open = |key| shell.window(key).is_some();
+            shell.seats.borrow_mut().repeat_keys(self.heard, open);
+            if self.state.0.closes.take() {
+                self.hand_over_input(driver);
             }
             self.tell_news(driver);
             self.hand_over_input(driver);
@@ -478,6 +501,7 @@ impl Run {
             events::tell(&self.state.0);
             let mut ran = self.open_windows(driver);
             ran |= self.draw(driver);
+            ran |= self.greet(driver);
             if driver.closing() {
                 return Ok(());
             }
@@ -549,12 +573,20 @@ impl Run {
         });
     }
 
-    /// Hands to `driver` what people did, in order.
+    /// Hands to `driver` what people did, in order. A compositor can give the
+    /// keyboard to a window that has no size yet, whose keys wait for its first
+    /// frame.
     fn hand_over_input(&mut self, driver: &mut Driver) {
         let mut inputs = std::mem::take(&mut self.inputs);
         self.state.0.seats.borrow_mut().take_inputs(&mut inputs);
         let mut each = inputs.drain(..).peekable();
-        while let Some((key, first)) = each.next() {
+        while !driver.closing()
+            && let Some((key, first)) = each.next()
+        {
+            let window = self.state.0.window(key);
+            if window.is_none_or(|window| window.is_early(&first)) {
+                continue;
+            }
             let mut panes = driver.panes.iter_mut();
             let pane = panes.find(|pane| match &pane.backend {
                 Backend::Layer(window) => window.0.is(key),
@@ -570,12 +602,22 @@ impl Run {
                 together.push(next);
             }
             driver.event(surface, BackendEvent::Input(together));
-            if driver.closing() {
-                break;
-            }
         }
         drop(each);
         self.inputs = inputs;
+    }
+
+    /// Hands to `driver` what waited for the first frame of a window, and returns
+    /// whether there was a new one.
+    fn greet(&mut self, driver: &mut Driver) -> bool {
+        let greeted = Cell::new(false);
+        self.each(driver, |driver, surface, window| {
+            if let Some(inputs) = window.first_input() {
+                driver.event(surface, BackendEvent::Input(inputs));
+                greeted.set(true);
+            }
+        });
+        greeted.get()
     }
 
     /// Opens the windows the app asked for, and hands over those that the
@@ -664,6 +706,8 @@ impl Run {
         let Some(guard) = self.events.prepare_read() else {
             return Ok(());
         };
+        let repeat = self.state.0.seats.borrow_mut().next_repeat();
+        let until = until.into_iter().chain(repeat).min();
         let left = until.map(|until| until.saturating_duration_since(Instant::now()));
         let left = if busy.get() {
             Some(Duration::ZERO)
@@ -682,6 +726,7 @@ impl Run {
                 return Err(BackendError::new("the event loop could not sleep", error).into());
             }
         }
+        self.heard = Instant::now();
         if watched[0]
             .revents()
             .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)

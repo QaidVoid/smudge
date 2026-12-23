@@ -90,6 +90,32 @@ fn slides(hidden: RwSignal<bool>) -> Element<Panel> {
     row().width(pct(100.0)).child(label("Hello"))
 }
 
+use smudge::commands::{KeyboardInteractivity, ShellLayer};
+use smudge::core::input::{Handled, Key};
+
+fn open_launcher() -> WindowHandle {
+    let layer = LayerAttributes::new()
+        .layer(ShellLayer::Overlay)
+        .keyboard(KeyboardInteractivity::Exclusive)
+        .namespace("my-launcher");
+    let attributes = WindowAttributes::new()
+        .size(Size::new(480.0, 56.0))
+        .layer(layer);
+    commands::open(attributes, || {
+        let search = RwSignal::new(String::new());
+        panel()
+            .width(pct(100.0))
+            .on_key(|event| {
+                if event.pressed && event.key == Key::Escape {
+                    commands::close();
+                    return Handled::Yes;
+                }
+                Handled::No
+            })
+            .child(text_input(search).autofocus())
+    })
+}
+
 fn start_hidden() {
     let options = WindowOptions {
         window: WindowAttributes::new().layer(LayerAttributes::new()).visible(false),

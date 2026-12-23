@@ -903,6 +903,37 @@ fn a_finger_is_held_and_let_go_in_its_own_window() {
     assert_eq!(log.take(), ["cancel", "first"]);
 }
 
+#[test]
+fn shift_is_not_held_after_the_surface_went_away() {
+    let turned = Rc::new(Cell::new(Point::default()));
+    let keep = Rc::clone(&turned);
+    let (mut system, mut driver) = start(RunUntil::default(), move || {
+        pad().on_wheel(move |delta| {
+            keep.set(delta);
+            Handled::Yes
+        })
+    });
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let turn = || {
+        let delta = Point { x: 0.0, y: 10.0 };
+        BackendEvent::Input(vec![
+            InputEvent::pointer_moved(AT),
+            InputEvent::Wheel { delta },
+        ])
+    };
+    let held = BackendEvent::Input(vec![InputEvent::ModifiersChanged(shift)]);
+    system.send(&mut driver, held);
+    system.send(&mut driver, turn());
+    assert_eq!(turned.get(), Point { x: 10.0, y: 0.0 });
+    system.lose(&mut driver);
+    system.create(&mut driver, 120, 80, 1.0);
+    system.send(&mut driver, turn());
+    assert_eq!(turned.get(), Point { x: 0.0, y: 10.0 });
+}
+
 /// The attributes of a modal dialog.
 fn modal() -> WindowAttributes {
     small("Ask").role(SurfaceRole::Toplevel(ToplevelKind::Dialog { modal: true }))

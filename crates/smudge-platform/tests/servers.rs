@@ -10,6 +10,9 @@
 #![allow(clippy::print_stdout, reason = "the results are the output")]
 
 #[cfg(target_os = "linux")]
+#[path = "support/keys.rs"]
+mod keys;
+#[cfg(target_os = "linux")]
 #[path = "support/layers.rs"]
 mod layers;
 #[cfg(target_os = "linux")]
@@ -138,7 +141,10 @@ mod linux {
             return client(&arguments.next().unwrap_or_default());
         }
         let mut failed = 0;
-        let checks = CHECKS.iter().chain(crate::layers::CHECKS);
+        let checks = CHECKS
+            .iter()
+            .chain(crate::layers::CHECKS)
+            .chain(crate::keys::CHECKS);
         let count = checks.clone().count();
         for (name, check) in checks {
             let result = catch_unwind(AssertUnwindSafe(check));
@@ -256,7 +262,8 @@ mod linux {
             let _ = std::io::stdin().read(&mut [0]);
             return ExitCode::SUCCESS;
         }
-        if let Some(ended) = crate::layers::client(name) {
+        let shell = || crate::layers::client(name).or_else(|| crate::keys::client(name));
+        if let Some(ended) = shell() {
             return ended;
         }
         let options = WindowOptions {

@@ -84,7 +84,12 @@ const KEYMAP: &str = r#"xkb_keymap {
   xkb_keycodes { include "evdev+aliases(qwerty)" };
   xkb_types { include "complete" };
   xkb_compat { include "complete" };
-  xkb_symbols { include "pc+us+inet(evdev)" };
+  xkb_symbols {
+    include "pc+us(altgr-intl)+ru:2+inet(evdev)+compose(menu)"
+    replace key <FK16> { [ ISO_Enter ] };
+    replace key <FK17> { [ 0xfd1e ] };
+    replace key <FK18> { [ KP_Space ] };
+  };
 };
 "#;
 
@@ -281,6 +286,21 @@ impl Wayland {
     pub(crate) fn key(&self, code: u32, pressed: bool) {
         self.keyboard.key(0, code, u32::from(pressed));
         self.connection.flush().expect("the compositor listens");
+    }
+
+    /// Tells which modifiers are pressed, latched and locked, by their bits in the
+    /// keymap, and which layout the keyboard has. The second one is Russian.
+    pub(crate) fn modifiers(&self, held: [u32; 3], layout: u32) {
+        let [pressed, latched, locked] = held;
+        self.keyboard.modifiers(pressed, latched, locked, layout);
+        self.connection.flush().expect("the compositor listens");
+    }
+
+    /// Writes `bytes` to the file `name` of the session, and returns its path.
+    pub(crate) fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.dir.join(name);
+        fs::write(&path, bytes).expect("the directory is writable");
+        path
     }
 
     /// Clicks at `x` and `y` of the output on the left.
@@ -628,6 +648,11 @@ impl Client {
                 Err(_) => return (before, None),
             }
         }
+    }
+
+    /// Returns whether the client has ended.
+    pub(crate) fn has_ended(&mut self) -> bool {
+        self.process.0.try_wait().is_ok_and(|ended| ended.is_some())
     }
 
     /// Writes `line` to the client.

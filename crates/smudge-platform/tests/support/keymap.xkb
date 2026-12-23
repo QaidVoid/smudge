@@ -1,0 +1,67 @@
+xkb_keymap {
+  xkb_keycodes "test" {
+    minimum = 8;
+    maximum = 255;
+    <ESC> = 9;
+    <BKSP> = 22;
+    <TAB> = 23;
+    <AD01> = 24;
+    <AD03> = 26;
+    <RTRN> = 36;
+    <AC01> = 38;
+    <AC11> = 48;
+    <LFSH> = 50;
+    <SPCE> = 65;
+    <FK12> = 96;
+    <RALT> = 108;
+    <COMP> = 135;
+  };
+  xkb_types "test" {
+    type "ONE_LEVEL" {
+      modifiers = none;
+      level_name[1] = "Any";
+    };
+    type "TWO_LEVEL" {
+      modifiers = Shift;
+      map[Shift] = 2;
+      level_name[1] = "Base";
+      level_name[2] = "Shift";
+    };
+    type "ALPHABETIC" {
+      modifiers = Shift + Lock;
+      map[Shift] = 2;
+      map[Lock] = 2;
+      level_name[1] = "Base";
+      level_name[2] = "Caps";
+    };
+    type "THIRD" {
+      modifiers = Shift + Mod5;
+      map[Shift] = 2;
+      map[Mod5] = 3;
+      level_name[1] = "Base";
+      level_name[2] = "Shift";
+      level_name[3] = "AltGr";
+    };
+  };
+  xkb_compat "test" {
+  };
+  xkb_symbols "test" {
+    name[1] = "English";
+    name[2] = "Russian";
+    key <ESC> { [ Escape ] };
+    key <BKSP> { [ BackSpace ] };
+    key <TAB> { [ Tab, ISO_Left_Tab ] };
+    key <RTRN> { [ Return ] };
+    key <SPCE> { [ space ] };
+    key <FK12> { [ F12 ] };
+    key <AC01> { type = "ALPHABETIC", symbols[1] = [ a, A ], symbols[2] = [ Cyrillic_ef, Cyrillic_EF ] };
+    key <AD01> { type = "ALPHABETIC", symbols[1] = [ q, Q ], symbols[2] = [ Cyrillic_shorti, Cyrillic_SHORTI ] };
+    key <AD03> { type = "THIRD", symbols[1] = [ e, E, EuroSign ] };
+    key <AC11> { [ dead_acute, apostrophe ] };
+    key <LFSH> { repeat = no, [ Shift_L ] };
+    key <RALT> { repeat = no, [ ISO_Level3_Shift ] };
+    key <COMP> { repeat = no, [ Multi_key ] };
+    modifier_map Shift { <LFSH> };
+    modifier_map Mod5 { <RALT> };
+  };
+};
