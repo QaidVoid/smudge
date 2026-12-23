@@ -143,6 +143,7 @@ impl DamageAccumulator {
             self.out.push(surface);
             return &self.out;
         }
+        let mut inputs = 0;
         for rect in &self.clipped {
             let bounds = PixelRect::from_logical(rect.bounds, scale, surface_width, surface_height);
             let mut clip = PixelRect::from_logical(rect.clip, scale, surface_width, surface_height);
@@ -155,14 +156,12 @@ impl DamageAccumulator {
             if let (Some(bounds), Some(clip)) = (bounds, clip)
                 && let Some(intersection) = bounds.intersect(clip)
             {
-                self.out.push(intersection);
+                self.pre_merge_pixels = self.pre_merge_pixels.saturating_add(intersection.area());
+                inputs += 1;
+                gather(&mut self.out, intersection);
             }
         }
-        self.pre_merge_pixels = self
-            .out
-            .iter()
-            .fold(0u64, |sum, rect| sum.saturating_add(rect.area()));
-        if self.out.len() > 1 {
+        if inputs > 1 {
             self.merge(surface);
         }
         &self.out
@@ -200,6 +199,9 @@ impl DamageAccumulator {
         if self.out.iter().any(|rect| rect.area() > limit) {
             self.out.clear();
             self.out.push(surface);
+            return;
+        }
+        if self.out.len() == 1 {
             return;
         }
 
@@ -427,6 +429,25 @@ fn surface_rect(width: u32, height: u32) -> Option<PixelRect> {
         width,
         height,
     })
+}
+
+/// Adds `rect` to `rects`, or grows one of the last ones by it where the two
+/// cover a rectangle together.
+///
+/// A node that moves damages where it was and where it is, inside what the node
+/// around it damaged just before. A scroll adds both for every node it moves,
+/// so most of them end here instead of in every tile they touch.
+fn gather(rects: &mut Vec<PixelRect>, rect: PixelRect) {
+    const RECENT: usize = 3;
+    for last in rects.iter_mut().rev().take(RECENT) {
+        let both = last.union(rect);
+        let shared = last.intersect(rect).map_or(0, PixelRect::area);
+        if both.area() - last.area() == rect.area() - shared {
+            *last = both;
+            return;
+        }
+    }
+    rects.push(rect);
 }
 
 #[cfg(test)]

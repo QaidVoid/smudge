@@ -73,6 +73,28 @@ proptest! {
             }
         }
     }
+
+    #[test]
+    fn gathering_what_a_scroll_moved_changes_no_damage(
+        nodes in prop::collection::vec((0u32..300, 0u32..300, 1u32..120, 1u32..60), 1..24),
+        step in 0u32..40,
+    ) {
+        let surface = pixels(0, 0, 320, 320);
+        let moved = |y| nodes.iter().map(move |&(x, top, width, height)| pixels(x, top + y, width, height));
+        let inputs: Vec<PixelRect> = moved(0).zip(moved(step)).flat_map(|(from, to)| [from, to]).filter_map(|rect| rect.intersect(surface)).collect();
+        let limit = surface.area() * 3 / 5;
+        let mut every_input = Vec::new();
+        let covered = TileGrid::default().merge(&inputs, 10, 100, &mut every_input, limit);
+        if covered > limit {
+            every_input = vec![surface];
+        }
+        let mut damage = DamageAccumulator::new();
+        for rect in inputs {
+            let rect = Rect::new(rect.x as f32, rect.y as f32, (rect.x + rect.width) as f32, (rect.y + rect.height) as f32);
+            damage.add_clipped(rect, rect);
+        }
+        prop_assert_eq!(damage.finish(1.0, 320, 320), every_input);
+    }
 }
 
 #[test]
