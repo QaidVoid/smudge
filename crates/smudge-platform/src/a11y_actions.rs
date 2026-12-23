@@ -26,6 +26,8 @@ pub(crate) fn dispatch(app: &mut App, projection: &Projection, request: ActionRe
                 app.request_focus(id)
             }
         }
+        Action::Expand => app.set_expanded(id, true),
+        Action::Collapse => app.set_expanded(id, false),
         Action::Increment => app.step_value(id, true),
         Action::Decrement => app.step_value(id, false),
         Action::ScrollUp => app.scroll(id, ScrollDirection::Up),

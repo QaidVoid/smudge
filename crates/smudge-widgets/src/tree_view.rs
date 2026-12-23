@@ -305,6 +305,7 @@ where
         let move_focus = Rc::clone(&rows_focus);
         let press_key = item_key.clone();
         let press_selected = rows_selected.clone();
+        let (reader_expanded, reader_key) = (rows_expanded.clone(), item_key.clone());
         let arrow_key = item_key.clone();
         let arrow_expanded = rows_expanded.clone();
         let arrow_focus = Rc::clone(&rows_focus);
@@ -326,6 +327,15 @@ where
             .on_focus_within(move |_| move_focus.cancel())
             .activate_on_keys()
             .on_press(move || press_selected.set(Some(press_key.clone())))
+            .on_expand(move |open| {
+                reader_expanded.update(|set| {
+                    if open {
+                        set.insert(reader_key.clone());
+                    } else {
+                        set.remove(&reader_key);
+                    }
+                });
+            })
             .on_key_with_direction(move |event, direction| {
                 if !event.pressed {
                     return Handled::No;

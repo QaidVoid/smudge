@@ -1028,6 +1028,12 @@ fn build_node(node: &SemanticsNode, scale: f32, editable: bool) -> Node {
     }
     if let Some(expanded) = node.expanded {
         out.set_expanded(expanded);
+        if !node.disabled {
+            out.add_action(match expanded {
+                true => accesskit::Action::Collapse,
+                false => accesskit::Action::Expand,
+            });
+        }
     }
     if let Some(size) = node.set_size {
         out.set_size_of_set(size);

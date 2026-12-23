@@ -651,3 +651,35 @@ fn a_reader_scrolls_a_view_until_it_ends() {
     assert!(!ask(Action::ScrollDown));
     assert!(ask(Action::ScrollUp));
 }
+
+#[test]
+fn a_reader_is_offered_to_open_what_is_closed_and_to_close_what_is_open() {
+    let open = RwSignal::new(false);
+    let (shown, set) = (open.clone(), open.clone());
+    let mut harness = Harness::new(260.0, 150.0, 1.0, move || {
+        panel()
+            .role(smudge_core::semantics::Role::Button)
+            .accessible_expanded(move || shown.get())
+            .on_expand(move |open| set.set(open))
+    });
+    let mut projection = Projection::new("test");
+    for opens in [true, false] {
+        let update = project(&mut harness, &mut projection, true);
+        let (id, _) = field(&update, Role::Button);
+        let (_, node) = update
+            .nodes
+            .iter()
+            .find(|(node, _)| *node == id)
+            .expect("the button is there");
+        assert_eq!(node.supports_action(Action::Expand), opens);
+        assert_eq!(node.supports_action(Action::Collapse), !opens);
+        let action = if opens {
+            Action::Expand
+        } else {
+            Action::Collapse
+        };
+        let nothing = ActionData::Value("".into());
+        assert!(request(&mut harness, &projection, id, action, nothing));
+        assert_eq!(open.get(), opens);
+    }
+}

@@ -304,6 +304,7 @@ fn entry(
         Kind::Submenu(items) => {
             let (_, open) = sub_open.expect("a submenu has its signal");
             let (press, right, expanded) = (open.clone(), open.clone(), open.clone());
+            let reader = open.clone();
             let inner = Level {
                 close_all: Rc::clone(&level.close_all),
                 own: Some(open.clone()),
@@ -313,6 +314,7 @@ fn entry(
             item.child(label("\u{203a}").style_name("menu-arrow"))
                 .accessible_expanded(move || expanded.get())
                 .on_press(move || press.set(true))
+                .on_expand(move |open| reader.set(open))
                 .on_key_with_direction(move |event, direction| {
                     // Forward from inside an open submenu belongs to the menu bar.
                     if event.pressed

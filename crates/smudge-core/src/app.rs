@@ -2675,6 +2675,20 @@ impl App {
         !self.is_inert() && self.surface.tree.run_press(id)
     }
 
+    /// Opens what `id` opens, or closes it when `open` is `false`, as a screen
+    /// reader's expand and collapse actions would.
+    ///
+    /// It runs the handler of
+    /// [`Element::on_expand`](crate::element::Element::on_expand), or the press
+    /// handler of a node that has none. A node that says nothing of being open,
+    /// or that is in this state already, is left alone and `false` is returned,
+    /// and so it is wherever [`App::press`] does nothing. `true` means a
+    /// handler ran.
+    pub fn set_expanded(&mut self, id: WidgetId, open: bool) -> bool {
+        self.apply_updates();
+        !self.is_inert() && self.surface.tree.expand(id, open)
+    }
+
     /// Steps the value of `id` one step up, or down when `up` is `false`, as
     /// a screen reader's increment or decrement action would: it focuses the
     /// node and presses Up or Down there, which a slider or a spin button

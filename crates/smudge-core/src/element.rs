@@ -4030,8 +4030,36 @@ impl<W: Widget> Element<W> {
     ///
     /// This can be bound to a signal, like the style builders. It overrides
     /// the state the widget itself reports.
+    ///
+    /// A screen reader can also open and close it, which presses the node. One
+    /// whose press does something else needs [`on_expand`](Self::on_expand).
     pub fn accessible_expanded(mut self, expanded: impl Into<Value<bool>>) -> Self {
         self.a11y_expanded = Some(expanded.into());
+        self
+    }
+
+    /// Runs `handler` when a screen reader opens (`true`) or closes (`false`)
+    /// what the node opens, in the place of
+    /// [`on_press`](Self::on_press).
+    ///
+    /// It runs only for a node with
+    /// [`accessible_expanded`](Self::accessible_expanded), and only for the
+    /// state that the node is not in.
+    ///
+    /// ```
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_core::widget::panel;
+    ///
+    /// let open = RwSignal::new(false);
+    /// let (shown, set) = (open.clone(), open.clone());
+    /// let folder = panel()
+    ///     .on_press(|| println!("picked"))
+    ///     .accessible_expanded(move || shown.get())
+    ///     .on_expand(move |open| set.set(open));
+    /// ```
+    pub fn on_expand(mut self, handler: impl FnMut(bool) + 'static) -> Self {
+        let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
+        watchers.expand = Some(Box::new(crate::hot::wrap1_mut(handler)));
         self
     }
 

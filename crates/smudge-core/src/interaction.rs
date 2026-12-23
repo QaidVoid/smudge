@@ -394,6 +394,8 @@ pub(crate) struct Watchers {
     pub(crate) focus_on_descendant_press: bool,
     /// Observes a primary focus gesture from the previous focus chain.
     pub(crate) pointer_focus_gesture: Option<Box<dyn FnMut()>>,
+    /// Opens or closes what the node opens, for a reader that asks for it.
+    pub(crate) expand: Option<Box<dyn FnMut(bool)>>,
     /// Runs for keys that no ordinary handler took in this focus chain.
     pub(crate) on_unhandled_key: Option<KeyHandler>,
     /// Runs for keys travelling down to the focused node before they
@@ -2985,6 +2987,36 @@ impl WidgetTree {
             }
         });
         ran
+    }
+
+    /// Opens or closes what `id` opens. See
+    /// [`App::set_expanded`](crate::app::App::set_expanded).
+    pub(crate) fn expand(&mut self, id: WidgetId, open: bool) -> bool {
+        let state = self.semantics_node(id).and_then(|node| node.expanded);
+        if state != Some(!open) || !self.can_receive_input(id) {
+            return false;
+        }
+        let own = |node: &super::Node| {
+            let watchers = node.handlers.watchers.as_ref();
+            watchers.is_some_and(|watchers| watchers.expand.is_some())
+        };
+        if !self.nodes.get(id).is_some_and(own) {
+            return self.run_press(id);
+        }
+        let Some(owner) = self.owner(id).cloned() else {
+            return false;
+        };
+        owner.with(|| {
+            if let Some(expand) = self
+                .nodes
+                .get_mut(id)
+                .and_then(|node| node.handlers.watchers.as_mut())
+                .and_then(|watchers| watchers.expand.as_mut())
+            {
+                expand(open);
+            }
+        });
+        true
     }
 
     /// Runs the action of the link at `index` of the node `id`, as a screen
