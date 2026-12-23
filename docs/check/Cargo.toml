@@ -21,3 +21,6 @@ serde_json = "1"
 
 [target.wasm32-unknown-unknown.dev-dependencies]
 web-sys = { version = "0.3.106", default-features = false, features = ["std", "Window", "Storage"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-protocols-wlr = { version = "0.3.12", default-features = false, features = ["client"] }

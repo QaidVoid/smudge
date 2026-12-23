@@ -1,27 +1,28 @@
 #!/bin/sh
-# The consumers in this directory stand outside the workspace and pin down
-# the cargo feature unification the font and accessibility features rely on:
-# a direct smudge-widgets consumer finds a font with its defaults, a font
-# enabled by another dependency reaches the facade, a library that forwards
-# the font choice builds on native and wasm, the machine's fonts alone draw
-# text, the app's own fonts alone draw text and build on wasm, a headless
-# build needs no window, an app in a host program links no window system, every
-# configuration the small-binary guide documents builds on native, the
-# bundled-font and app-font ones build on wasm, wasm with system fonts alone
-# fails, an app that forbids unsafe code checks for Android, so does an app
-# with a crate that brings Android parts, a window from another crate shows an
-# app through public items only, and a build with no font source fails instead
-# of drawing no text. One builds and matches every pointer event as an
-# application crate does, and one has a text editor of its own that input
-# methods read and edit. Another is a small Wayland compositor that draws its
-# title bars through the `embed` feature. It needs the pixman and xkbcommon
-# development files and is skipped without them, except in CI. Its window opens
-# on a headless desktop, which needs labwc and bwrap and is skipped without
-# them. The check also reads the IR of generic reactive and text code compiled
-# in an application crate, which must reach the runtime and the text system
-# through calls into the core and the text crate and never address their
-# thread-locals, because a hot patch built from that crate would otherwise
-# carry empty copies of its own. Run it from anywhere.
+# The consumers in this directory stand outside the workspace and pin down the
+# cargo feature unification the font and accessibility features rely on: a
+# direct smudge-widgets consumer finds a font with its defaults, a font enabled
+# by another dependency reaches the facade, a library that forwards the font
+# choice builds on native and wasm, the machine's fonts alone draw text, the
+# app's own fonts alone draw text and build on wasm, a headless build needs no
+# window, an app in a host program links no window system, every configuration
+# the small-binary guide documents builds on native, the bundled-font and
+# app-font ones build on wasm, wasm with system fonts alone fails, an app that
+# forbids unsafe code checks for Android, so does an app with a crate that
+# brings Android parts, a window from another crate shows an app through public
+# items only, an app uses a Wayland protocol of its own, and a build with no
+# font source fails instead of drawing no text. One builds and matches every
+# pointer event as an application crate does, and one has a text editor of its
+# own that input methods read and edit. Another is a small Wayland compositor
+# that draws its title bars through the `embed` feature. It needs the pixman
+# and xkbcommon development files and is skipped without them, except in CI.
+# Its window opens on a headless desktop, which needs labwc and bwrap and is
+# skipped without them, as is the app with a protocol of its own. The check
+# also reads the IR of generic reactive and text code compiled in an
+# application crate, which must reach the runtime and the text system through
+# calls into the core and the text crate and never address their thread-locals,
+# because a hot patch built from that crate would otherwise carry empty copies
+# of its own. Run it from anywhere.
 set -e
 # A relative target directory would resolve inside each consumer, so make
 # it absolute against the caller's directory first.
@@ -167,6 +168,9 @@ echo 'consumer: an app with a crate that brings Android parts checks'
 
 echo 'consumer: a window from another crate shows an app'
 ( cd platform-backend && cargo test -q )
+
+echo 'consumer: an app uses a Wayland protocol of its own'
+( cd wayland-protocols && cargo test -q )
 
 echo 'consumer: application code reaches the runtime and the text system through calls'
 for profile in dev release; do

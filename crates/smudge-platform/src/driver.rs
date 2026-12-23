@@ -1548,6 +1548,17 @@ impl Driver {
         self.go_round(true)
     }
 
+    /// Does what [`Driver::turn`] does, and returns as well whether code of the
+    /// app may have run with it.
+    #[cfg(all(feature = "window", target_os = "linux"))]
+    pub(crate) fn turn_watched(&mut self) -> (Option<Instant>, bool) {
+        let panes = self.panes.len();
+        let due = earliest(self.next_deadline(), self.await_late_work());
+        let until = self.turn();
+        let ran = due.is_some_and(|due| due <= self.app.now()) || panes != self.panes.len();
+        (until, ran)
+    }
+
     /// Does what [`Driver::turn`] does, but leaves the timers that are due to
     /// the next turn, for which the returned instant has come then.
     #[cfg(all(

@@ -978,6 +978,7 @@ dependencies = [
  "serde_json",
  "smudge",
  "smudge-cpu",
+ "wayland-protocols-wlr",
  "web-sys",
 ]
 

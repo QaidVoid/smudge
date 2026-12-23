@@ -1,12 +1,61 @@
-//! The surfaces of a desktop shell on a Wayland compositor.
+//! The connection to a Wayland compositor, for the protocols of an app's own.
 //!
-//! An app whose first window has the role [`SurfaceRole::Layer`] runs here,
-//! on a connection of its own. One thread sleeps until the compositor or a
-//! service of this crate has news, hands them to the [`Driver`], and draws the
-//! windows whose turn it is.
+//! An app whose first window has the role [`SurfaceRole::Layer`] runs on a
+//! connection of this crate. The app can use protocols there that Smudge does
+//! not know, such as a list of the windows of other apps: [`connection`]
+//! returns the connection, on which the app makes an event queue, and
+//! [`on_events`] tells when to look into that queue. Any other app has a
+//! connection that this module does not reach.
 //!
-//! The protocol's events only change what [`Shown`] and [`Outputs`] hold. No
-//! code of the app runs until the run loop has looked at that.
+//! The types come from [`wayland_client`] in version 0.31, which this module
+//! exports. Crates with protocols, such as `wayland-protocols` in version 0.32,
+//! have to use the same one. A move to an incompatible version of it is a
+//! breaking change of this module.
+//!
+//! All queues share one connection, so a request that the compositor answers
+//! with a protocol error ends the app.
+//!
+//! # Examples
+//!
+//! ```no_run
+//! use smudge_core::reactive::{RwSignal, prelude::*};
+//! use smudge_platform::wayland::{self, wayland_client};
+//! use wayland_client::globals::{GlobalListContents, registry_queue_init};
+//! use wayland_client::protocol::wl_registry::{self, WlRegistry};
+//! use wayland_client::{Connection, Dispatch, QueueHandle};
+//!
+//! /// Counts the globals that come while the app runs.
+//! struct Globals(usize);
+//!
+//! impl Dispatch<WlRegistry, GlobalListContents> for Globals {
+//!     fn event(
+//!         globals: &mut Self,
+//!         _: &WlRegistry,
+//!         event: wl_registry::Event,
+//!         _: &GlobalListContents,
+//!         _: &Connection,
+//!         _: &QueueHandle<Self>,
+//!     ) {
+//!         if let wl_registry::Event::Global { .. } = event {
+//!             globals.0 += 1;
+//!         }
+//!     }
+//! }
+//!
+//! fn count_globals() -> Option<RwSignal<usize>> {
+//!     let connection = wayland::connection()?;
+//!     let (_, mut queue) = registry_queue_init::<Globals>(&connection).ok()?;
+//!     let count = RwSignal::new(0);
+//!     let counted = count.clone();
+//!     let mut globals = Globals(0);
+//!     wayland::on_events(move || {
+//!         if queue.dispatch_pending(&mut globals).is_ok_and(|events| events > 0) {
+//!             counted.set(globals.0);
+//!         }
+//!     });
+//!     Some(count)
+//! }
+//! ```
 //!
 //! [`SurfaceRole::Layer`]: smudge_core::window::SurfaceRole::Layer
 
@@ -47,6 +96,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::{self, 
 use web_time::Instant;
 
 use self::cursor::Theme;
+use self::events::Listeners;
 use self::outputs::Outputs;
 use self::pointer::Seats;
 use self::window::{News, Shown};
@@ -58,12 +108,16 @@ use crate::renderer::RendererChoice;
 use crate::shm::OutgoingBuffer;
 
 mod cursor;
+mod events;
 mod outputs;
 mod pointer;
 mod present;
 mod window;
 
+pub use events::{connection, on_events};
 pub(crate) use present::ShmPresenter;
+/// The types of the connection, in the version that it has.
+pub use wayland_client;
 pub(crate) use window::LayerWindow;
 
 /// The oldest version of the layers that lets a person choose whether a surface
@@ -77,8 +131,11 @@ const COMPOSITOR: std::ops::RangeInclusive<u32> = 4..=6;
 /// The newest version of a monitor that this module knows.
 const OUTPUT_VERSION: u32 = 4;
 
-/// The connection's objects that all windows share.
+/// The connection and its objects that all windows share.
 pub(crate) struct Shell {
+    connection: Connection,
+    /// The code of the app that has queues of its own.
+    listeners: RefCell<Listeners>,
     queue: QueueHandle<State>,
     registry: WlRegistry,
     compositor: WlCompositor,
@@ -219,6 +276,8 @@ impl Prepared {
         let lacks = |error| BackendError::new("the compositor lacks a part that draws", error);
         let viewporter: Option<WpViewporter> = globals.bind(&queue, 1..=1, ()).ok();
         let shell = Rc::new(Shell {
+            connection: connection.clone(),
+            listeners: RefCell::default(),
             registry: globals.registry().clone(),
             compositor: globals.bind(&queue, COMPOSITOR, ()).map_err(lacks)?,
             shm: globals.bind(&queue, 1..=1, ()).map_err(lacks)?,
@@ -281,6 +340,7 @@ impl Prepared {
         let connection = self.connection;
         let mut events = self.events;
         let mut state = State(Rc::clone(&self.shell));
+        events::running(&self.shell);
         let window = LayerWindow::new(&self.shell, &self.setup.options.window);
         let surface = if self.setup.options.window.visible {
             Some(show_first(&window, &mut events, &mut state, hold)?)
@@ -368,6 +428,11 @@ impl task::Wake for Ringer {
 }
 
 /// An app while it runs.
+///
+/// One thread sleeps until the compositor or a service of this crate has news,
+/// hands them to the [`Driver`], and draws the windows whose turn it is. The
+/// protocol's events only change what [`Shown`] and [`Outputs`] hold, and no
+/// code of the app runs until the loop has looked at that.
 struct Run {
     connection: Connection,
     events: EventQueue<State>,
@@ -409,17 +474,21 @@ impl Run {
                 }
                 driver.service(event);
             }
-            self.open_windows(driver);
-            self.draw(driver);
+            events::tell(&self.state.0);
+            let mut ran = self.open_windows(driver);
+            ran |= self.draw(driver);
             if driver.closing() {
                 return Ok(());
             }
-            let until = driver.turn();
-            self.open_windows(driver);
+            let (until, turned) = driver.turn_watched();
+            ran |= turned | self.open_windows(driver);
             if driver.closing() {
                 return Ok(());
             }
-            self.sleep(driver, until)?;
+            // The app's code may have read events of its own queues, for which
+            // nothing would end the sleep.
+            let again = ran && !self.state.0.listeners.borrow().is_empty();
+            self.sleep(driver, if again { Some(Instant::now()) } else { until })?;
         }
     }
 
@@ -510,7 +579,10 @@ impl Run {
 
     /// Opens the windows the app asked for, and hands over those that the
     /// compositor has answered. One that the app no longer wants goes at once.
-    fn open_windows(&mut self, driver: &mut Driver) {
+    ///
+    /// Returns whether the app heard of any.
+    fn open_windows(&mut self, driver: &mut Driver) -> bool {
+        let mut told = false;
         self.opening.retain(|(surface, window)| {
             let wanted = driver.wanted_attributes(*surface);
             if let Some(attributes) = wanted {
@@ -534,6 +606,7 @@ impl Run {
                 continue;
             };
             let (surface, window) = self.opening.remove(at);
+            told = true;
             match news {
                 News::Configured(size, scale) => {
                     if let Some(wanted) = driver.take_wanted_for(surface) {
@@ -558,17 +631,22 @@ impl Run {
                 self.opening.push((surface, window));
             } else if let Some(wanted) = driver.take_wanted_for(surface) {
                 driver.opened(wanted, Backend::Layer(window), None);
+                told = true;
             }
         }
+        told
     }
 
-    /// Draws the windows whose turn it is.
-    fn draw(&mut self, driver: &mut Driver) {
+    /// Draws the windows whose turn it is, and returns whether there were any.
+    fn draw(&mut self, driver: &mut Driver) -> bool {
+        let drew = Cell::new(false);
         self.each(driver, |driver, surface, window| {
             if window.take_redraw() {
                 driver.event(surface, BackendEvent::Redraw(None));
+                drew.set(true);
             }
         });
+        drew.get()
     }
 
     /// Sleeps until `until` or the next news, whichever comes first.

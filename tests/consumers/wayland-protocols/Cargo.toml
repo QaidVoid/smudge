@@ -1,0 +1,19 @@
+[package]
+name = "consumer-wayland-protocols"
+description = "A strip that lists the windows of other apps through a Wayland protocol of its own"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+# Standalone, so it reaches the public items only.
+[workspace]
+
+[dependencies]
+smudge = { version = "0.6.0", path = "../../../crates/smudge" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-protocols-wlr = { version = "0.3.12", default-features = false, features = ["client"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-client = { version = "0.31.15", default-features = false }
+wayland-protocols-misc = { version = "0.3.12", default-features = false, features = ["client"] }

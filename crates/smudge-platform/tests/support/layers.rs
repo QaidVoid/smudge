@@ -1,5 +1,6 @@
 //! The surfaces of a desktop shell, on a compositor that a check scripts.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -20,7 +21,10 @@ use smudge_core::window::{
     self, Cursor, ExclusiveZone, LayerAttributes, Output, OutputId, ShellLayer, WindowAttributes,
     WindowHandle,
 };
+use smudge_platform::wayland::{self, wayland_client};
 use smudge_platform::{PlatformError, RendererChoice, RunUntil, WindowOptions, run_with};
+use wayland_client::protocol::wl_callback::{self, WlCallback};
+use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_server::protocol::wl_pointer::{Axis, ButtonState, WlPointer};
 use wayland_server::protocol::wl_surface::WlSurface;
 
@@ -141,6 +145,14 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "the_cursor_theme_helps_out_where_cursors_have_no_names",
         the_cursor_theme_helps_out_where_cursors_have_no_names,
+    ),
+    (
+        "an_app_hears_its_own_protocols_until_its_scope_ends",
+        an_app_hears_its_own_protocols_until_its_scope_ends,
+    ),
+    (
+        "events_that_the_code_of_the_app_reads_are_not_lost",
+        events_that_the_code_of_the_app_reads_are_not_lost,
     ),
     (
         "an_ordinary_window_beside_a_strip_is_refused",
@@ -1005,6 +1017,69 @@ fn a_run_leaves_nothing_in_its_process() -> Result<(), String> {
     Ok(())
 }
 
+fn an_app_hears_its_own_protocols_until_its_scope_ends() -> Result<(), String> {
+    let compositor = Scripted::start("protocols", offer(&[PLAIN]));
+    let client = start(&compositor, "asks");
+    for wanted in [
+        "released before the run",
+        "answer 1",
+        "answer 2",
+        "ends its scope",
+        "released in the run",
+        "asks again",
+        "waited",
+    ] {
+        assert_eq!(client.line().as_deref(), Some(wanted));
+    }
+    assert!(client.finish());
+    Ok(())
+}
+
+fn events_that_the_code_of_the_app_reads_are_not_lost() -> Result<(), String> {
+    for (name, before, after) in [
+        ("reads", None, None),
+        ("reads-one", None, Some("answer")),
+        ("reads-two", Some("answer"), Some("answer")),
+    ] {
+        let compositor = Scripted::start(name, offer(&[PLAIN]));
+        let mut client = start(&compositor, name);
+        type Lead = fn(&mut Desk);
+        let places: [(&str, Lead); 3] = [
+            ("timer", |_| {}),
+            ("click", |desk| {
+                desk.point(0, enter(1, 5.0, 5.0));
+                desk.point(0, press(0x110, ButtonState::Pressed));
+            }),
+            ("bar", |desk| {
+                desk.point(0, press(0x111, ButtonState::Pressed))
+            }),
+        ];
+        for (width, (place, leads_there)) in (600_u32..).zip(places) {
+            compositor.with(leads_there);
+            assert_says(&client, &[place]);
+            if name == "reads" {
+                compositor.with(move |desk| desk.resize(0, (width, 32)));
+            }
+            client.say("go");
+            for line in before.into_iter().chain([place]).chain(after) {
+                assert_says(&client, &[line]);
+            }
+            if name == "reads" {
+                compositor.wait(&format!("a size from a {place}"), move |desk| {
+                    let picture = desk.surfaces[0].picture.as_ref()?;
+                    (picture.size == (width as i32, 32)).then_some(())
+                });
+            }
+        }
+        compositor.with(|desk| {
+            desk.point(0, press(0x110, ButtonState::Released));
+            desk.point(0, press(0x110, ButtonState::Pressed));
+        });
+        assert!(client.finish());
+    }
+    Ok(())
+}
+
 fn an_ordinary_window_beside_a_strip_is_refused() -> Result<(), String> {
     let compositor = Scripted::start("beside", offer(&[PLAIN]));
     let mut client = start(&compositor, "strip");
@@ -1272,6 +1347,138 @@ fn hidden(renderer: RendererChoice) -> WindowOptions {
     }
 }
 
+/// Says when the code that holds it is dropped.
+struct Held(&'static str);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        println!("released {}", self.0);
+    }
+}
+
+/// Counts the answers of the compositor to questions of the app.
+struct Answers(u32);
+
+impl Dispatch<WlCallback, ()> for Answers {
+    fn event(
+        answers: &mut Self,
+        _: &WlCallback,
+        _: wl_callback::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        answers.0 += 1;
+    }
+}
+
+/// Asks the compositor three times on a queue of its own, whose scope ends with
+/// the second answer.
+fn asks() -> Element<Panel> {
+    let connection = wayland::connection().expect("the app runs on a connection");
+    let mut queue = connection.new_event_queue();
+    let handle = queue.handle();
+    let ask = {
+        let connection = connection.clone();
+        move || {
+            connection.display().sync(&handle, ());
+        }
+    };
+    ask();
+    let asks_again = ask.clone();
+    let mut last = Some(move || {
+        println!("asks again");
+        asks_again();
+        connection.roundtrip().expect("the compositor answers");
+        timer::after(Duration::ZERO, || println!("waited"));
+    });
+    let scope = Owner::new();
+    let ends = scope.clone();
+    let outside = Owner::current().expect("a view has an owner");
+    let mut answers = Answers(0);
+    let held = Held("in the run");
+    scope.with(|| {
+        wayland::on_events(move || {
+            let _ = &held;
+            if queue
+                .dispatch_pending(&mut answers)
+                .is_ok_and(|new| new > 0)
+            {
+                println!("answer {}", answers.0);
+            }
+            if answers.0 == 2
+                && let Some(last) = last.take()
+            {
+                println!("ends its scope");
+                ends.cleanup();
+                outside.with(|| timer::after(Duration::ZERO, last));
+            }
+        });
+    });
+    timer::after(Duration::from_millis(200), ask);
+    panel()
+}
+
+/// Reads the socket in a timer, in a click, and while a second strip is built
+/// that a click with the other button opens. The answers to questions on
+/// `queues` queues come in with that.
+fn reads(queues: usize) -> Element<Panel> {
+    let connection = wayland::connection().expect("the app runs on a connection");
+    let queues: Vec<_> = (0..queues)
+        .map(|_| {
+            let queue = Rc::new(RefCell::new(connection.new_event_queue()));
+            let heard = Rc::clone(&queue);
+            wayland::on_events(move || {
+                let events = heard.borrow_mut().dispatch_pending(&mut Answers(0));
+                if events.is_ok_and(|events| events > 0) {
+                    println!("answer");
+                }
+            });
+            queue
+        })
+        .collect();
+    let read = Rc::new(move |place: &str| {
+        for queue in &queues {
+            connection.display().sync(&queue.borrow().handle(), ());
+        }
+        println!("{place}");
+        let mut line = String::new();
+        let _ = std::io::stdin().read_line(&mut line);
+        if line.trim().is_empty() {
+            return window::quit();
+        }
+        match &queues[..] {
+            [_, last] => {
+                let mut answers = Answers(0);
+                let read = last.borrow_mut().roundtrip(&mut answers);
+                read.expect("the compositor answers");
+                if answers.0 > 0 {
+                    println!("answer");
+                }
+            }
+            _ => {
+                connection.roundtrip().expect("the compositor answers");
+            }
+        }
+        println!("{place}");
+    });
+    let (clicked, built) = (Rc::clone(&read), Rc::clone(&read));
+    timer::after(Duration::from_millis(500), move || read("timer"));
+    let second = RefCell::new(None);
+    panel()
+        .width(pct(100.0))
+        .height(pct(100.0))
+        .on_pointer_down(move |_| clicked("click"))
+        .on_context_menu(move |_| {
+            let built = Rc::clone(&built);
+            let bar = window::open(strip(), move || {
+                built("bar");
+                panel()
+            });
+            second.replace(Some(bar));
+        })
+}
+
 /// Runs the client `name`, if it is one of this module.
 pub(crate) fn client(name: &str) -> Option<ExitCode> {
     let ended = match name {
@@ -1323,6 +1530,16 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
             print_rest();
             Ok(())
         }),
+        "reads" => run_with(strip(), || reads(0), |_| {}),
+        "reads-one" => run_with(strip(), || reads(1), |_| {}),
+        "reads-two" => run_with(strip(), || reads(2), |_| {}),
+        "asks" => {
+            let held = Held("before the run");
+            wayland::on_events(move || {
+                let _ = &held;
+            });
+            run_with(strip(), asks, |_| listen(RwSignal::new(0.0)))
+        }
         "maximized" => run_with(
             WindowOptions {
                 window: WindowAttributes::new()

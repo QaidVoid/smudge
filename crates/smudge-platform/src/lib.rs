@@ -160,7 +160,7 @@ mod renderer;
 #[cfg(all(feature = "window", target_os = "linux"))]
 mod shm;
 #[cfg(all(feature = "window", target_os = "linux"))]
-mod wayland;
+pub mod wayland;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod web_appearance;
 #[cfg(target_arch = "wasm32")]

@@ -144,6 +144,181 @@ To rearrange a strip from the hidden first window, write a signal that an effect
 
 A new namespace takes the surface off the screen and opens it again, because the protocol fixes the name while it is open, and so does `commands::set_output` with another monitor. The widgets and their state stay.
 
+## Protocols of your own
+
+Smudge knows only the protocols it needs itself. A shell needs more, such as the list of open windows for a taskbar. `smudge::window::wayland` lets the app use them on the connection that Smudge has:
+
+- `wayland::connection()` returns the connection. Make an event queue of your own on it, and bind what you need.
+- `wayland::on_events(run)` calls `run` when events may have come. There you dispatch your queue and write what changed into signals.
+
+This follows the windows of all apps with `wlr-foreign-toplevel-management-unstable-v1`. The app needs `wayland-protocols-wlr` in version 0.3 with its feature `client` as a dependency:
+
+```rust
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use smudge::prelude::*;
+use smudge::window::wayland::{self, wayland_client};
+use wayland_client::globals::{GlobalListContents, registry_queue_init};
+use wayland_client::protocol::wl_registry::{self, WlRegistry};
+use wayland_client::protocol::wl_seat::WlSeat;
+use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop, event_created_child};
+use wayland_protocols_wlr::foreign_toplevel::v1::client::{
+    zwlr_foreign_toplevel_handle_v1::{self as handle, ZwlrForeignToplevelHandleV1 as Handle},
+    zwlr_foreign_toplevel_manager_v1::{self as manager, ZwlrForeignToplevelManagerV1 as Manager},
+};
+
+/// The windows of all apps with their titles, and the seat that activates them.
+struct Taskbar {
+    windows: RwSignal<Vec<(Handle, String)>>,
+    seat: WlSeat,
+}
+
+/// Follows the windows until the scope of the calling code ends. Returns `None`
+/// where the compositor does not tell them.
+fn follow_windows() -> Option<Taskbar> {
+    let connection = wayland::connection()?;
+    let (globals, queue) = registry_queue_init::<Windows>(&connection).ok()?;
+    let manager: Manager = globals.bind(&queue.handle(), 1..=3, ()).ok()?;
+    let seat: WlSeat = globals.bind(&queue.handle(), 5..=9, ()).ok()?;
+    let windows = RwSignal::new(Vec::new());
+    let taskbar = Taskbar {
+        windows: windows.clone(),
+        seat: seat.clone(),
+    };
+    let state = Rc::new(RefCell::new((queue, Windows::default())));
+    let events = Rc::clone(&state);
+    wayland::on_events(move || {
+        let (queue, open) = &mut *events.borrow_mut();
+        if queue.dispatch_pending(open).is_ok_and(|events| events > 0) {
+            windows.set(open.told());
+        }
+    });
+    Owner::on_cleanup(move || {
+        let (queue, open) = &mut *state.borrow_mut();
+        manager.stop();
+        // Windows may still come until the compositor has heard of it.
+        let _ = queue.roundtrip(open);
+        for window in &open.0 {
+            window.handle.destroy();
+        }
+        seat.release();
+        let _ = queue.flush();
+    });
+    Some(taskbar)
+}
+
+/// A window, whose title counts once the compositor said that this was all.
+struct Window {
+    handle: Handle,
+    title: String,
+    told: Option<String>,
+}
+
+#[derive(Default)]
+struct Windows(Vec<Window>);
+
+impl Windows {
+    fn told(&self) -> Vec<(Handle, String)> {
+        let each = self.0.iter();
+        each.filter_map(|window| Some((window.handle.clone(), window.told.clone()?)))
+            .collect()
+    }
+}
+
+impl Dispatch<Manager, ()> for Windows {
+    fn event(
+        windows: &mut Self,
+        _: &Manager,
+        event: manager::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let manager::Event::Toplevel { toplevel } = event {
+            windows.0.push(Window {
+                handle: toplevel,
+                title: String::new(),
+                told: None,
+            });
+        }
+    }
+
+    event_created_child!(Windows, Manager, [
+        manager::EVT_TOPLEVEL_OPCODE => (Handle, ()),
+    ]);
+}
+
+impl Dispatch<Handle, ()> for Windows {
+    fn event(
+        windows: &mut Self,
+        handle: &Handle,
+        event: handle::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let mut each = windows.0.iter_mut();
+        let Some(window) = each.find(|window| window.handle == *handle) else {
+            return;
+        };
+        match event {
+            handle::Event::Title { title } => window.title = title,
+            handle::Event::Done => window.told = Some(window.title.clone()),
+            handle::Event::Closed => {
+                windows.0.retain(|window| window.handle != *handle);
+                handle.destroy();
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlRegistry, GlobalListContents> for Windows {
+    fn event(
+        _: &mut Self,
+        _: &WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+delegate_noop!(Windows: ignore WlSeat);
+```
+
+A taskbar shows the list as any other signal, and a press on a title activates its window:
+
+```rust
+fn taskbar() -> Element<Panel> {
+    let Some(Taskbar { windows, seat }) = follow_windows() else {
+        return row().child(label("This desktop does not list its windows"));
+    };
+    let list = for_each(
+        move || windows.get(),
+        |window| window.clone(),
+        move |(handle, title)| {
+            let seat = seat.clone();
+            button(title).on_press(move || handle.activate(&seat))
+        },
+    );
+    row().child(list.direction(Direction::Row))
+}
+```
+
+- A window tells its properties one by one, and `done` says that they belong together. Show them only then.
+- When its scope ends, the taskbar stops the list and destroys the handles. Otherwise the compositor goes on to send events for them.
+- Not every compositor has this protocol, and there `follow_windows` returns `None`.
+- Some know only `ext-foreign-toplevel-list-v1`, from `wayland-protocols` in version 0.32 with the features `client` and `staging`. It tells which windows there are, and cannot activate them.
+- `connection()` is `None` in an app of ordinary windows, and outside of the run. The module exists on Linux only.
+- The types come from `wayland-client` 0.31, which the module exports. Take crates with protocols in a version that uses the same one. A move of Smudge to an incompatible version of `wayland-client` is a breaking change.
+- `run` ends with the owner of the code that calls `on_events`.
+- `registry_queue_init` and `roundtrip` wait for the compositor. Use them to start and to end with, and not in `run`.
+- Dispatch every queue on the thread of the app. A read on another thread takes in the events of all queues, and `run` hears of those only once something else wakes the app.
+- A request that breaks a protocol makes the compositor end the connection, and with it the app.
+
 ## What does not work yet
 
 - **Ordinary windows and layer surfaces cannot share an app.** A window without the `layer` role, such as the settings of a shell, fails with `SurfaceError::Unsupported(Capability::Toplevel)` beside layer surfaces, and a layer surface fails with `Capability::LayerShell` beside ordinary windows. Start a second program for the settings until then.

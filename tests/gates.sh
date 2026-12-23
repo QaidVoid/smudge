@@ -305,13 +305,15 @@ check_android() {
         cargo check --target aarch64-linux-android --features smudge/devtools,smudge/image-jpeg,smudge/image-gif,smudge/image-svg,smudge/image-webp,smudge/image-ico "${args[@]}"
 }
 
-# The consumer that shows an app in a window of its own tests the contract
-# of smudge-platform for such windows from outside.
+# Two consumers test the contracts of smudge-platform from outside: one shows an
+# app in a window of its own, and one uses Wayland protocols of its own.
 check_window() {
-    local consumer=tests/consumers/platform-backend
-    cp Cargo.lock "$consumer/Cargo.lock" || return 1
-    CARGO_TARGET_DIR="$target/consumers" CARGO_BUILD_JOBS=4 \
-        cargo test --manifest-path "$consumer/Cargo.toml"
+    local consumer
+    for consumer in tests/consumers/{platform-backend,wayland-protocols}; do
+        cp Cargo.lock "$consumer/Cargo.lock" || return 1
+        CARGO_TARGET_DIR="$target/consumers" CARGO_BUILD_JOBS=4 \
+            cargo test --manifest-path "$consumer/Cargo.toml" || return 1
+    done
 }
 
 check_lockfile() {
