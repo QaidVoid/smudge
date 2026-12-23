@@ -29,6 +29,10 @@ const EDGE: f64 = 5.0;
 /// How far a corner reaches along the edges beside it.
 const CORNER: f64 = 16.0;
 
+/// How much of the length of a title bar stays in reach when the output or the
+/// bars on it change.
+const REACHABLE: i32 = 120;
+
 /// The smallest window that an edge can make, unless the client wants less.
 const SMALLEST: (i32, i32) = (140, 20);
 
@@ -194,6 +198,7 @@ impl Compositor {
     /// menu closes that offers what the window had before.
     pub fn follow_client(&mut self, bar: SurfaceId) {
         let scale = self.output.current_scale().fractional_scale();
+        let area = self.work_area();
         let mut windows = self.windows.iter_mut();
         let Some(framed) = windows.find(|framed| framed.bar.id() == bar) else {
             return;
@@ -201,7 +206,7 @@ impl Compositor {
         let width = framed.window.geometry().size.w;
         self.bars.resize(&mut framed.bar, (width, HEIGHT), scale);
         let before = (framed.state.maximized, framed.state.resizable);
-        framed.follow_client();
+        framed.follow_client(area);
         let is_same = before == (framed.state.maximized, framed.state.resizable);
         self.report(bar);
         if !is_same
@@ -240,19 +245,29 @@ impl Compositor {
         if self.hold.as_ref().is_some_and(|hold| hold.grabs(bar)) {
             self.hold = Some(Hold::Nothing);
         }
-        let whole = self.work_area();
+        let whole = self.work_area().size;
         if let Some(framed) = self.window_mut(bar) {
             framed.set_maximized(maximized, whole);
         }
     }
 
-    /// Fits the title bars and the maximized windows to the output, after that
-    /// got another size or scale.
+    /// Moves a window as little as its title bar needs to be in reach.
+    pub fn keep_in_reach(&mut self, bar: SurfaceId) {
+        let area = self.work_area();
+        if let Some(framed) = self.window_mut(bar) {
+            framed.keep_in_reach(area);
+            self.report(bar);
+        }
+    }
+
+    /// Fits the title bars and the windows to the output, after that or the
+    /// space on it got another size or scale.
     pub fn refit_windows(&mut self) {
-        let whole = self.work_area();
+        let whole = self.work_area().size;
         let mapped = self.windows.iter().filter(|framed| framed.is_mapped);
         for bar in mapped.map(|framed| framed.bar.id()).collect::<Vec<_>>() {
             self.follow_client(bar);
+            self.keep_in_reach(bar);
         }
         for framed in &mut self.windows {
             if framed.is_maximizing() {
@@ -464,6 +479,19 @@ impl Framed {
         }
     }
 
+    fn keep_in_reach(&mut self, area: Rectangle<i32, Logical>) {
+        if self.state.maximized {
+            return;
+        }
+        let width = self.window.geometry().size.w;
+        let length = REACHABLE.min(width).min(area.size.w);
+        let end = area.loc + area.size.to_point();
+        let x = self.location.x.min(end.x - length);
+        let y = self.location.y.min(end.y - HEIGHT);
+        let place = (x.max(area.loc.x + length - width), y.max(area.loc.y));
+        self.move_by(Point::from(place) - self.location);
+    }
+
     /// Asks the client to fill an area below its title bar, or to take its old
     /// size again.
     fn set_maximized(&mut self, maximized: bool, whole: Size<i32, Logical>) {
@@ -485,8 +513,9 @@ impl Framed {
     }
 
     /// Takes over what the client drew itself for: its size, its limits and
-    /// whether it is maximized.
-    fn follow_client(&mut self) {
+    /// whether it is maximized. A maximized window starts at the corner of the
+    /// work area.
+    fn follow_client(&mut self, area: Rectangle<i32, Logical>) {
         let (states, drawn) = self.with_attributes(|attributes| {
             let states = attributes.current.states.clone();
             (states, attributes.current_serial)
@@ -497,11 +526,11 @@ impl Framed {
         self.state = WindowState::default()
             .with_maximized(states.contains(State::Maximized))
             .with_resizable(!is_fixed);
-        if self.state.maximized != was_maximized {
-            self.location = match self.state.maximized {
-                true => (0, 0).into(),
-                false => self.floating.0,
-            };
+        if self.state.maximized {
+            self.location = area.loc;
+        } else if was_maximized {
+            self.location = self.floating.0;
+            self.keep_in_reach(area);
         }
         if let Some(Pulled { pull, corner, last }) = self.pulled {
             let size = self.window.geometry().size;
@@ -521,15 +550,7 @@ impl Framed {
     /// Finds where a surface of the client is now, also while the pointer is
     /// elsewhere.
     pub fn place_of(&self, surface: &WlSurface) -> Option<Point<f64, Logical>> {
-        let mut place = Point::default();
-        let mut surface = surface.clone();
-        while let Some(parent) = get_parent(&surface) {
-            place += with_states(&surface, |states| {
-                let mut cached = states.cached_state.get::<SubsurfaceCachedState>();
-                cached.current().location
-            });
-            surface = parent;
-        }
+        let (surface, place) = place_in_tree(surface);
         let is_popup = |(popup, _): &(PopupKind, _)| *popup.wl_surface() == surface;
         let origin = match surface == *self.toplevel.wl_surface() {
             true => self.origin(),
@@ -596,9 +617,24 @@ impl Framed {
     }
 }
 
+/// Finds the surface that a subsurface belongs to in the end, and where it is
+/// on that one.
+pub fn place_in_tree(surface: &WlSurface) -> (WlSurface, Point<i32, Logical>) {
+    let mut place = Point::default();
+    let mut surface = surface.clone();
+    while let Some(parent) = get_parent(&surface) {
+        place += with_states(&surface, |states| {
+            let mut cached = states.cached_state.get::<SubsurfaceCachedState>();
+            cached.current().location
+        });
+        surface = parent;
+    }
+    (surface, place)
+}
+
 /// Finds the surface at a place among one that starts at `origin` and its
 /// subsurfaces, and where it starts.
-fn surface_in(
+pub fn surface_in(
     surface: &WlSurface,
     origin: Point<i32, Logical>,
     location: Point<f64, Logical>,

@@ -1,6 +1,7 @@
 //! Runs the compositor without a screen, with clients in the same process.
 
 mod host;
+mod layers;
 mod shell;
 mod typing;
 
@@ -47,6 +48,7 @@ use wayland_protocols::xdg::shell::client::xdg_positioner::{self, XdgPositioner}
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
 
 /// The size of the output in logical pixels.
 const OUTPUT: (i32, i32) = (400, 300);
@@ -84,6 +86,7 @@ struct Client {
     compositor: WlCompositor,
     subcompositor: WlSubcompositor,
     shell: XdgWmBase,
+    layer_shell: ZwlrLayerShellV1,
     seat: WlSeat,
     clipboards: WlDataDeviceManager,
     clipboard: WlDataDevice,
@@ -116,6 +119,8 @@ struct Told {
     closes: usize,
     /// The popups in the order they opened.
     popups: Vec<Popup>,
+    /// The layer surfaces in the order they opened.
+    layers: Vec<layers::Layered>,
     /// How many frames the client may draw, and on how many outputs it is.
     frames: usize,
     outputs: usize,
@@ -435,6 +440,7 @@ impl Client {
         let subcompositor = globals.bind(&handle, 1..=1, ()).expect("subsurfaces");
         let shm: wl_shm::WlShm = globals.bind(&handle, 1..=1, ()).expect("shared memory");
         let shell: XdgWmBase = globals.bind(&handle, 1..=5, ()).expect("a shell");
+        let layer_shell = globals.bind(&handle, 1..=4, ()).expect("a layer shell");
         let seat: WlSeat = globals.bind(&handle, 1..=5, ()).expect("a seat");
         let _: WlOutput = globals.bind(&handle, 1..=1, ()).expect("an output");
         let clipboards: WlDataDeviceManager = globals.bind(&handle, 1..=3, ()).expect("clipboards");
@@ -460,6 +466,7 @@ impl Client {
             compositor,
             subcompositor,
             shell,
+            layer_shell,
             seat,
             clipboards,
             clipboard,

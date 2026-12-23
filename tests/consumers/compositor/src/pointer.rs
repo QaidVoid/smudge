@@ -10,6 +10,7 @@ use smudge::core::geometry::Point as AppPoint;
 use smudge::core::input::{InputEvent, Pointer, PointerButton};
 
 use crate::Compositor;
+use crate::layers::{ABOVE, BELOW};
 use crate::windows::Pull;
 
 /// The code of the left mouse button.
@@ -30,8 +31,9 @@ pub enum Target {
     Bar(SurfaceId),
     /// An edge of the window with this title bar.
     Edge(SurfaceId, Pull),
-    /// A surface in the window with this title bar, and where the surface is.
-    Client(SurfaceId, WlSurface, Point<f64, Logical>),
+    /// A surface of a client, and where it is. The title bar is that of its
+    /// window, which a layer surface does not have.
+    Client(Option<SurfaceId>, WlSurface, Point<f64, Logical>),
 }
 
 /// What the buttons belong to, from the first that goes down until the last
@@ -55,9 +57,8 @@ pub enum Hold {
     /// A title bar or the menu, which the pointer pressed at this place of the
     /// output.
     Drawn(SurfaceId, Point<f64, Logical>),
-    /// A surface in the window with this title bar, and where the surface was
-    /// when the pointer pressed it.
-    Client(SurfaceId, WlSurface, Point<f64, Logical>),
+    /// A surface of a client, and where it was when the pointer pressed it.
+    Client(WlSurface, Point<f64, Logical>),
     /// The press that opened a popup, which took the pointer over. The client
     /// named the serial of the press for it. Each surface of the client hears
     /// of the pointer while that is over it, so that the press can end on a
@@ -76,7 +77,8 @@ impl Target {
     fn window(&self) -> Option<SurfaceId> {
         match self {
             Target::Menu(_) | Target::Panel(_) => None,
-            Target::Bar(bar) | Target::Edge(bar, _) | Target::Client(bar, ..) => Some(*bar),
+            Target::Bar(bar) | Target::Edge(bar, _) => Some(*bar),
+            Target::Client(bar, ..) => *bar,
         }
     }
 
@@ -131,10 +133,10 @@ impl Compositor {
                 self.update_hover(false);
                 self.hold = Some(self.press(button));
             }
-            (Some(Hold::Popup), Some(Target::Client(bar, surface, place)))
+            (Some(Hold::Popup), Some(Target::Client(_, surface, place)))
                 if pressed && self.is_of_popup(self.over.as_ref()) =>
             {
-                self.hold = Some(Hold::Client(*bar, surface.clone(), *place));
+                self.hold = Some(Hold::Client(surface.clone(), *place));
             }
             (Some(Hold::Popup), _) if pressed => self.end_popup_grab(),
             _ => {}
@@ -196,6 +198,10 @@ impl Compositor {
         {
             return Some(Target::Menu(menu.drawn.id()));
         }
+        let of_layer = |(surface, place)| Target::Client(None, surface, place);
+        if let Some(found) = self.layer_under(ABOVE, location) {
+            return Some(of_layer(found));
+        }
         if let Some(panel) = &self.panel
             && Rectangle::new(self.panel_place(), panel.drawn.size())
                 .to_f64()
@@ -204,10 +210,10 @@ impl Compositor {
             return Some(Target::Panel(panel.drawn.id()));
         }
         let mut shown = self.windows.iter().rev().filter(|framed| framed.is_mapped);
-        shown.find_map(|framed| {
+        let of_window = shown.find_map(|framed| {
             let bar = framed.bar.id();
             if let Some((surface, place)) = framed.popup_under(location) {
-                return Some(Target::Client(bar, surface, place));
+                return Some(Target::Client(Some(bar), surface, place));
             }
             if framed.bar_area().to_f64().contains(location) {
                 return Some(Target::Bar(bar));
@@ -218,8 +224,9 @@ impl Compositor {
                 return Some(Target::Edge(bar, pull));
             }
             let (surface, place) = framed.surface_under(location)?;
-            Some(Target::Client(bar, surface, place))
-        })
+            Some(Target::Client(Some(bar), surface, place))
+        });
+        of_window.or_else(|| self.layer_under(BELOW, location).map(of_layer))
     }
 
     /// Lets what is under the pointer know of it, unless buttons hold it
@@ -260,6 +267,10 @@ impl Compositor {
         let target = self.over.clone();
         if !matches!(target, Some(Target::Menu(_))) {
             self.close_menu();
+            self.press_layer(match &target {
+                Some(Target::Client(_, surface, _)) => Some(surface),
+                _ => None,
+            });
         }
         if let Some(bar) = target.as_ref().and_then(Target::window)
             && !is_of_popup
@@ -270,7 +281,7 @@ impl Compositor {
             Some(Target::Menu(drawn) | Target::Panel(drawn) | Target::Bar(drawn)) => {
                 Hold::Drawn(drawn, self.pointer)
             }
-            Some(Target::Client(bar, surface, place)) => Hold::Client(bar, surface, place),
+            Some(Target::Client(_, surface, place)) => Hold::Client(surface, place),
             Some(Target::Edge(bar, pull)) if button == LEFT_BUTTON => {
                 let from = self.pointer;
                 let size = self.window_mut(bar).map(|one| one.start_resize(pull));
@@ -384,7 +395,7 @@ impl Compositor {
     /// The surface of a client that was pressed, and where it was then. There
     /// is none once the surface is gone.
     fn held(&self) -> Option<(WlSurface, Point<f64, Logical>)> {
-        let Some(Hold::Client(_, surface, pressed_at)) = &self.hold else {
+        let Some(Hold::Client(surface, pressed_at)) = &self.hold else {
             return None;
         };
         surface.is_alive().then(|| (surface.clone(), *pressed_at))
@@ -395,10 +406,7 @@ impl Compositor {
     pub fn release_from_popups(&mut self) {
         let is_over = match &self.hold {
             Some(Hold::Popup) => true,
-            Some(Hold::Client(bar, surface, _)) => {
-                let framed = self.window(*bar);
-                framed.and_then(|framed| framed.place_of(surface)).is_none()
-            }
+            Some(Hold::Client(surface, _)) => self.place_of(surface).is_none(),
             _ => false,
         };
         if is_over {
@@ -410,11 +418,10 @@ impl Compositor {
     /// Returns how far the surface that holds the pointer moved since the
     /// press.
     fn moved_since_press(&self) -> Point<f64, Logical> {
-        let Some(Hold::Client(bar, surface, pressed_at)) = &self.hold else {
+        let Some(Hold::Client(surface, pressed_at)) = &self.hold else {
             return Point::default();
         };
-        let framed = self.window(*bar);
-        let place = framed.and_then(|framed| framed.place_of(surface));
+        let place = self.place_of(surface);
         place.map_or_else(Point::default, |place| place - *pressed_at)
     }
 

@@ -321,7 +321,8 @@ impl Compositor {
     /// Only one of them has it, because a client repeats a held key by itself
     /// until it hears of the release or loses the keyboard. For the app the
     /// title bar of the active client has the focus, so that it shows as the
-    /// active one. A popup of the active client has the keyboard before its
+    /// active one. A layer surface that has the keyboard comes before the
+    /// windows. A popup of the active client has the keyboard before its
     /// window, and one of another client closes. The seat does not say when it
     /// takes the keyboard from everyone.
     pub fn give_keys(&mut self) {
@@ -330,6 +331,9 @@ impl Compositor {
         self.bars.app.set_focus(menu.or(bar));
         let active = self.active().filter(|_| menu.is_none());
         let mut client = active.map(|framed| framed.toplevel.wl_surface().clone());
+        if let Some(layer) = self.layer_with_keys().filter(|_| menu.is_none()) {
+            client = Some(layer);
+        }
         if let Some(grab) = &self.popup_grab {
             let root = grab.keyboard_grab_start_data().focus.as_ref();
             if grab.has_ended() || root != client.as_ref() {

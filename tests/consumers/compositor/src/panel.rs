@@ -3,7 +3,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use smithay::utils::{Logical, Point, Size as Extent};
+use smithay::utils::{Logical, Point, Rectangle};
 use smudge::commands::WindowHandle;
 use smudge::core::semantics::Role;
 use smudge::core::timer;
@@ -47,29 +47,35 @@ impl Compositor {
         self.refit_windows();
     }
 
-    /// Gives the panel the width of the output.
+    /// Gives the panel the width that the bars of other programs leave, and no
+    /// more than the height.
     pub fn fit_panel(&mut self) {
-        let width = self.output_size().w;
+        let free = self.layers.free.size;
+        let size = (free.w, HEIGHT.min(free.h));
         let scale = self.output.current_scale().fractional_scale();
         if let Some(panel) = &mut self.panel {
-            self.bars.resize(&mut panel.drawn, (width, HEIGHT), scale);
+            self.bars.resize(&mut panel.drawn, size, scale);
             self.screen.changed = true;
         }
     }
 
     /// The top left corner of the panel on the output.
     pub fn panel_place(&self) -> Point<i32, Logical> {
-        (0, self.output_size().h - HEIGHT).into()
+        let free = self.layers.free;
+        (free.loc.x, free.loc.y + free.size.h - self.panel_height()).into()
     }
 
-    /// The size of the area for maximized windows, which starts at the top
-    /// left corner of the output.
-    pub fn work_area(&self) -> Extent<i32, Logical> {
-        let whole = self.output_size();
-        match self.panel {
-            Some(_) => (whole.w, (whole.h - HEIGHT).max(1)).into(),
-            None => whole,
-        }
+    /// The area for the windows, which the panel and the bars of other programs
+    /// leave free.
+    pub fn work_area(&self) -> Rectangle<i32, Logical> {
+        let mut free = self.layers.free;
+        free.size.h -= self.panel_height();
+        free
+    }
+
+    fn panel_height(&self) -> i32 {
+        let panel = self.panel.as_ref();
+        panel.map_or(0, |panel| panel.drawn.size().h)
     }
 
     /// Tells the panel which windows show, in the order they opened. It draws

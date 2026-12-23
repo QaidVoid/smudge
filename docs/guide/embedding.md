@@ -257,6 +257,7 @@ Each part of the example is a file to start from:
 | `windows.rs` | The order, the size and the menu of the windows, and the field that renames one. |
 | `panel.rs` | A panel along the bottom that lists the windows and shows the time. Maximized windows leave its space free. |
 | `launcher.rs` | A field that finds a program by its name and starts it. |
+| `layers.rs` | Bars, launchers, notifications and wallpapers of other programs, through `zwlr_layer_shell_v1`. |
 | `pointer.rs`, `keyboard.rs` | Who gets the pointer and each key. |
 | `popups.rs` | The menus that the programs open. |
 | `text_input.rs`, `input_method.rs`, `virtual_keyboard.rs` | The input method of the desktop. |
@@ -264,7 +265,13 @@ Each part of the example is a file to start from:
 | `drawing.rs` | When a frame is due, and what it contains. |
 | `nested.rs` | The window on your desktop. A window manager has a display and input devices in its place. |
 
-The panel and the launcher belong to the compositor itself. They need no protocol, and they see its windows as they are.
+The panel and the launcher belong to the compositor itself. They need no protocol, and they see its windows as they are. A desktop can also have them as programs of their own, and `layers.rs` is what these need:
+
+- A bar gets the length of its edge and reserves its space there. Maximized windows and the panel of the compositor keep out of it, and a new window opens beside it. A bar that opens over the title of another window moves that window until its title is in reach. Afterwards the user can put it below the bar again. What a hidden or closed bar had is free at once.
+- A surface that wants the keyboard alone has it as long as it shows above the windows. Only the window menu and the launcher of the compositor come before it, and it has the keyboard again when they close. One that wants it on demand gets it with a press, until the next press on something else.
+- A surface above the windows hides them, and one below them is the wallpaper or a widget on it.
+
+The example has one output and puts every surface there. The menus of such surfaces close at once, and a window manager has to place them and give them the pointer and the keyboard. The toolkit behind the example ends a debug build when a program asks for a side of more than 2,147,483,647 pixels, and a release build takes that for no wish.
 
 A window manager has three parts, and it helps to know which one a question belongs to:
 

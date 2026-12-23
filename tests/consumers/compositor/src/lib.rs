@@ -4,7 +4,8 @@
 //! each a title bar and a window menu. A drag on the title moves the window,
 //! and one on its edges resizes it. The menus of the clients show above their
 //! windows. An input method types into the clients and into the fields of the
-//! compositor. A panel lists the windows, and a launcher starts programs.
+//! compositor. A panel lists the windows, and a launcher starts programs. Other
+//! programs can open bars and launchers of their own.
 //!
 //! Everything runs on one event loop: input reaches either a client or a
 //! title bar, a timer draws the next frame once something asks for one, and an
@@ -14,6 +15,7 @@ mod drawing;
 mod input_method;
 pub mod keyboard;
 pub mod launcher;
+mod layers;
 mod panel;
 mod pointer;
 mod popups;
@@ -49,6 +51,7 @@ use drawing::Screen;
 use input_method::InputMethod;
 use keyboard::{HeldKey, LentKey};
 use launcher::Programs;
+use layers::Layers;
 use panel::Panel;
 use pointer::{Hold, Target};
 use protocols::ClientState;
@@ -74,6 +77,7 @@ pub struct Compositor {
     clipboard_state: DataDeviceState,
     seat_state: SeatState<Compositor>,
     seat: Seat<Compositor>,
+    layers: Layers,
     bars: TitleBars,
     /// The object whose request runs, which a new window belongs to.
     new_role: Option<XdgSurface>,
@@ -154,7 +158,8 @@ impl Compositor {
         output.create_global::<Compositor>(&display);
         set_mode(&output, size, scale);
 
-        Ok(Compositor {
+        let mut compositor = Compositor {
+            layers: Layers::new(&display),
             compositor_state: CompositorState::new::<Compositor>(&display),
             shell_state: XdgShellState::new_with_capabilities::<Compositor>(
                 &display,
@@ -188,12 +193,15 @@ impl Compositor {
             programs: Programs::default(),
             screen: Screen::new(&output)?,
             output,
-        })
+        };
+        compositor.arrange_layers();
+        Ok(compositor)
     }
 
-    /// Gives the output another size in pixels and another scale. The windows
-    /// stay where they are, and the maximized ones fill it again. Menus close,
-    /// because their place was found for the old size.
+    /// Gives the output another size in pixels and another scale. The maximized
+    /// windows fill it again, and the others stay where they are as long as
+    /// their title bars are in reach. Menus close, because their place was found
+    /// for the old size.
     ///
     /// # Errors
     ///
@@ -204,6 +212,7 @@ impl Compositor {
         self.close_menu();
         self.end_popup_grab();
         self.windows.iter().for_each(Framed::dismiss_popups);
+        self.arrange_layers();
         self.give_keys();
         self.fit_panel();
         self.refit_windows();
@@ -235,6 +244,7 @@ impl Compositor {
     /// Ends a round of the event loop: does what the title bars asked for,
     /// plans the next frame and sends the clients what is waiting for them.
     pub fn settle(&mut self) {
+        self.fit_layers();
         self.answer_requests();
         if self.screen.changed {
             self.update_hover(false);

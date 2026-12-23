@@ -26,6 +26,7 @@ use smithay::utils::{Physical, Point, Rectangle};
 
 use smithay::wayland::compositor::SurfaceData;
 
+use crate::layers::{ABOVE, BELOW};
 use crate::{Compositor, Error};
 
 /// The time between two frames of the output.
@@ -196,6 +197,10 @@ impl Compositor {
             let element = self.bars.element(&mut menu.drawn, corner, renderer)?;
             shown.push(element.into());
         }
+        for (surface, corner) in self.layers.on(ABOVE) {
+            let corner = corner.to_physical_precise_round(scale);
+            shown.extend(surface_elements(renderer, surface, corner, scale));
+        }
         if let Some(panel) = &mut self.panel {
             let corner = panel_place.to_physical_precise_round(scale);
             let element = self.bars.element(&mut panel.drawn, corner, renderer)?;
@@ -222,6 +227,11 @@ impl Compositor {
             shown.extend(surface_elements(renderer, surface, origin, scale));
         }
 
+        for (surface, corner) in self.layers.on(BELOW) {
+            let corner = corner.to_physical_precise_round(scale);
+            shown.extend(surface_elements(renderer, surface, corner, scale));
+        }
+
         let mut target = renderer.bind(image)?;
         let background = Color32F::new(0.12, 0.12, 0.14, 1.0);
         let result = damage.render_output(renderer, &mut target, 1, &shown, background)?;
@@ -230,7 +240,9 @@ impl Compositor {
         *is_fresh |= !changes.is_empty();
 
         let (output, time) = (&self.output, started.elapsed());
-        if let Some((surface, _)) = &suggestions {
+        let layers = self.layers.on(ABOVE).chain(self.layers.on(BELOW));
+        let others = suggestions.iter().map(|(surface, _)| surface);
+        for surface in others.chain(layers.map(|(surface, _)| surface)) {
             let on_output = |_: &WlSurface, _: &SurfaceData| Some(output.clone());
             send_frames_surface_tree(surface, output, time, None, on_output);
         }

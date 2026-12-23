@@ -276,8 +276,7 @@ impl Compositor {
             (self.menu.as_ref()?.place.to_f64(), own.area)
         } else {
             let parent = method.clients.surface()?;
-            let mut windows = self.windows.iter().filter(|framed| framed.is_mapped);
-            let corner = windows.find_map(|framed| framed.place_of(parent))?;
+            let corner = self.place_of(parent)?;
             (corner, method.clients.active()?.2.caret)
         };
         let (x, y) = (corner.x as f32, corner.y as f32);

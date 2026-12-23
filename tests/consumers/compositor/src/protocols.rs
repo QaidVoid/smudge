@@ -19,7 +19,7 @@ use smithay::reexports::wayland_server::protocol::{
 use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, Resource, delegate_dispatch, delegate_global_dispatch,
 };
-use smithay::utils::{SERIAL_COUNTER, Serial};
+use smithay::utils::{Point, SERIAL_COUNTER, Serial};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     CompositorClientState, CompositorHandler, CompositorState, get_parent, is_sync_subsurface,
@@ -81,6 +81,11 @@ impl CompositorHandler for Compositor {
             .compositor_state
     }
 
+    /// A client may destroy a surface before the role that it gave it.
+    fn destroyed(&mut self, surface: &WlSurface) {
+        self.forget_layer(surface);
+    }
+
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Compositor>(surface);
         if is_sync_subsurface(surface) {
@@ -94,6 +99,8 @@ impl CompositorHandler for Compositor {
             self.screen.changed = true;
         } else if let Some(bar) = self.bar_of(&root) {
             self.window_committed(bar, surface == &root);
+        } else if self.is_layer(&root) {
+            self.layer_committed(&root, surface == &root);
         } else {
             self.popup_committed(&root);
         }
@@ -107,9 +114,10 @@ impl XdgShellHandler for Compositor {
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let step = 20 + 40 * self.windows.len() as i32;
+        let place = self.work_area().loc + Point::from((step, step));
         let role = self.new_role.take();
         let role = role.expect("a toplevel is made from an xdg_surface");
-        let framed = Framed::new(surface, role, self.bars.open_bar(), (step, step).into());
+        let framed = Framed::new(surface, role, self.bars.open_bar(), place);
         self.windows.push(framed);
     }
 
@@ -213,6 +221,8 @@ impl Compositor {
             (false, true) => {
                 framed.is_mapped = true;
                 self.follow_client(bar);
+                self.keep_in_reach(bar);
+                self.press_layer(None);
                 self.raise(bar);
             }
             (true, true) => self.follow_client(bar),

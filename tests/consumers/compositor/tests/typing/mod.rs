@@ -179,7 +179,7 @@ impl Typist {
     }
 
     /// Shows a window of suggestions in red.
-    fn suggest(&mut self) {
+    pub fn suggest(&mut self) {
         self.show_popup(RED);
     }
 
@@ -246,7 +246,7 @@ impl Desk {
     }
 
     /// Lets the first client have a field with some text.
-    fn enable_field(&mut self, text: &str) -> ZwpTextInputV3 {
+    pub fn enable_field(&mut self, text: &str) -> ZwpTextInputV3 {
         let client = &self.clients[0];
         let handle = client.queue.handle();
         let field = client.text_inputs.get_text_input(&client.seat, &handle, ());
