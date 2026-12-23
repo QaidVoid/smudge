@@ -42,6 +42,9 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 
+#[path = "screen.rs"]
+pub(crate) mod screen;
+
 /// The compositor's version in the checks that may not skip.
 const COMPOSITOR: &str = "labwc 0.20.3 ";
 

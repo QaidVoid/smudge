@@ -32,6 +32,7 @@ use wayland_server::protocol::wl_surface::WlSurface;
 
 use crate::linux::{Check, busy_ticks, this};
 use crate::scripted::{Desk, Offer, Screen, Scripted};
+use crate::server::screen::Picture;
 use crate::server::{Client, Wayland, wait_for};
 
 /// A monitor of scale 1.5.
@@ -177,6 +178,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_shell_ends_with_its_compositor",
         a_shell_ends_with_its_compositor,
+    ),
+    (
+        "a_strip_is_drawn_for_the_size_and_the_scale_of_its_monitor",
+        a_strip_is_drawn_for_the_size_and_the_scale_of_its_monitor,
     ),
     (
         "a_strip_docks_sleeps_and_takes_clicks",
@@ -1249,6 +1254,74 @@ fn a_shell_ends_with_its_compositor() -> Result<(), String> {
     Ok(())
 }
 
+/// Waits until a monitor of `session` shows the strip of [`view`] with its box at
+/// `left`, drawn for `scale`, and returns the picture.
+fn drawn_strip(session: &Wayland, size: (u32, u32), scale: f32, left: u32) -> Picture {
+    const RED: [u8; 3] = [0, 0, 255];
+    const WHITE: [u8; 3] = [255; 3];
+    let edges = |edges: [f32; 4]| edges.map(|edge| edge * scale);
+    let (width, left) = (size.0 as f32 / scale, 4.0 + left as f32);
+    let strip = edges([4.0, 2.0, width - 4.0, 34.0]);
+    let boxed = edges([left, 2.0, left + 10.0, 12.0]);
+    let near = |found: Option<[u32; 4]>, wanted: [f32; 4]| {
+        let each = |found: [u32; 4]| found.map(|edge| edge as f32).into_iter().zip(wanted);
+        found.is_some_and(|found| each(found).all(|(found, wanted)| (found - wanted).abs() < 1.0))
+    };
+    let mut last = Vec::new();
+    let shown = wait_for(|| {
+        last.clear();
+        session.pictures().into_iter().find(|picture| {
+            let found = picture.bounds(|pixel| pixel == WHITE || pixel == RED);
+            let red = picture.bounds(|pixel| pixel == RED);
+            last.push((picture.size, found, red));
+            picture.size == size && near(found, strip) && near(red, boxed)
+        })
+    });
+    shown.unwrap_or_else(|| panic!("no strip at {strip:?} with a box at {boxed:?}: {last:?}"))
+}
+
+fn a_strip_is_drawn_for_the_size_and_the_scale_of_its_monitor() -> Result<(), String> {
+    let needs = [
+        ("zwlr_layer_shell_v1", 4),
+        ("zwlr_output_manager_v1", 1),
+        ("zwlr_screencopy_manager_v1", 1),
+    ];
+    let session = Wayland::start("scales", &needs)?;
+    let start = |left: u32| {
+        let mut command = session.client(&this("strip"));
+        command.env("LEFT", left.to_string());
+        Client::start(command)
+    };
+    let mut left = 0;
+    let mut client = start(left);
+    for (size, scale) in [
+        ((1280, 720), 1.0),
+        ((1280, 720), 1.25),
+        ((1600, 900), 2.0),
+        ((1000, 600), 1.25),
+        ((1000, 600), 1.0),
+    ] {
+        session.arrange(size, scale.into());
+        drawn_strip(&session, size, scale, left);
+        client.say("step");
+        left += 10;
+        let changed = drawn_strip(&session, size, scale, left);
+
+        assert!(client.finish());
+        let gone = wait_for(|| {
+            let mut pictures = session.pictures().into_iter();
+            let empty = |one: Picture| one.bounds(|pixel| pixel == [255; 3]).is_none();
+            pictures.all(empty).then_some(())
+        });
+        assert!(gone.is_some(), "the strip stays at {scale}");
+        client = start(left);
+        let anew = drawn_strip(&session, size, scale, left);
+        assert!(changed == anew, "another picture at {scale}");
+    }
+    assert!(client.finish());
+    Ok(())
+}
+
 fn a_strip_docks_sleeps_and_takes_clicks() -> Result<(), String> {
     let session = Wayland::start("strip", &[("zwlr_layer_shell_v1", 4)])?;
     let window = Client::start(session.client(&this("maximized")));
@@ -1624,7 +1697,9 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
                 "glass" => Color::rgba(0, 0, 255, 51),
                 _ => Color::WHITE,
             };
-            let left = RwSignal::new(0.0);
+            let left = std::env::var("LEFT").ok();
+            let left = left.and_then(|left| left.parse().ok()).unwrap_or(0.0);
+            let left = RwSignal::new(left);
             let shown = left.clone();
             run_with(
                 strip().clear_color(color),
