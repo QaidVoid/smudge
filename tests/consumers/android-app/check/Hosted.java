@@ -1065,13 +1065,14 @@ public final class Hosted extends Instrumentation {
                 : new int[] {Collections.min(found), Collections.max(found), found.size()};
     }
 
-    private static boolean near(int a, int b) {
+    static boolean near(int a, int b) {
         return Math.abs(Color.red(a) - Color.red(b)) < 12
                 && Math.abs(Color.green(a) - Color.green(b)) < 12
                 && Math.abs(Color.blue(a) - Color.blue(b)) < 12;
     }
 
-    private static ViewGroup find(View view) {
+    /** Returns the view of the app under {@code view}, or null. */
+    static ViewGroup find(View view) {
         if (view.getClass().getName().equals("dev.smudge.SmudgeView")) {
             return (ViewGroup) view;
         }

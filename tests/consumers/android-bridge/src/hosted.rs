@@ -20,6 +20,7 @@ const MARK: Color = Color::rgb(0, 200, 10);
 const ABOVE: Color = Color::rgb(200, 0, 200);
 const BELOW: Color = Color::rgb(200, 100, 0);
 const PRESSED: Color = Color::rgb(0, 220, 220);
+const PLAIN: Color = Color::rgb(90, 90, 90);
 const DIALOG: Color = Color::rgb(40, 90, 220);
 
 fn at(left: f32, top: f32) -> Element<Panel> {
@@ -198,20 +199,36 @@ pub fn scene() -> impl IntoElement + 'static {
 /// A list over the whole window that mounts only the rows in sight. Each row
 /// has a view and, beside it, the same color drawn by the app.
 fn rows(views: &Bridge) -> Element<Panel> {
-    let named = |row: usize| (row, views.view(&format!("row {row}")));
-    let rows: Rc<[(usize, HostedView)]> = (0..200).map(named).collect();
+    colored(views, 200, "row", 1)
+}
+
+/// A list of colored rows, one in `every` of them with a view of this `kind`.
+/// `check/Step.java` flings it and compares the views with the colors beside
+/// them. A row without a view is gray.
+pub fn list(kind: &'static str, every: usize) -> impl IntoElement + 'static {
+    colored(&bridge("dev.smudge.echo.Views"), 1000, kind, every)
+}
+
+fn colored(views: &Bridge, count: usize, kind: &str, every: usize) -> Element<Panel> {
+    let named = |row: usize| {
+        let view = (row % every == 0).then(|| views.view(&format!("{kind} {row}")));
+        (row, view)
+    };
+    let rows: Rc<[(usize, Option<HostedView>)]> = (0..count).map(named).collect();
     let list = virtual_list_keyed(
         move || Rc::clone(&rows),
         |(row, _)| *row,
         70.0,
         |(number, view)| {
             let color = if number % 2 == 0 { EVEN } else { ODD };
+            let content = view.as_ref().map(hosted_view);
+            let color = if content.is_some() { color } else { PLAIN };
             let mark = panel().width(px(20.0)).height(pct(100.0)).background(color);
             row()
                 .height(px(61.0 + 10.0 * (number % 3) as f32))
                 .shrink(0.0)
                 .child(mark)
-                .child(hosted_view(view).width(px(260.0)).height(pct(100.0)))
+                .children(content.map(|view| view.width(px(260.0)).height(pct(100.0))))
         },
     );
     at(0.0, 0.0)

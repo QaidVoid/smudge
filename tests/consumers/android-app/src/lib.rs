@@ -10,9 +10,11 @@
 //! under a finger, and `chart` draws samples that another thread sends sixty
 //! times a second. The scenes `services` and `bridge` show nothing and answer
 //! `check/Services.java`, and `check/Bridge.java` with `check/Permissions.java`.
-//! With `form` the form is there for typing, and with `typing` it has a field
-//! for each kind of text. The variable names the scene for a person too, who
-//! opens the app from the launcher, when it is set while the app is built.
+//! `check/Step.java` flings the lists of `step`, `tenth` and `surfaces`, whose
+//! rows hold views of Android. With `form` the form is there for typing, and with
+//! `typing` it has a field for each kind of text. The variable names the scene
+//! for a person too, who opens the app from the launcher, when it is set while
+//! the app is built.
 #![forbid(unsafe_code)]
 
 use std::time::Duration;
@@ -74,6 +76,14 @@ pub fn main() -> Result<(), PlatformError> {
         Some("bridge") => run(options, consumer_android_bridge::scene),
         #[cfg(target_os = "android")]
         Some("hosted") => run(options, consumer_android_bridge::hosted::scene),
+        #[cfg(target_os = "android")]
+        Some("step") => run(options, || consumer_android_bridge::hosted::list("row", 1)),
+        #[cfg(target_os = "android")]
+        Some("tenth") => run(options, || consumer_android_bridge::hosted::list("row", 10)),
+        #[cfg(target_os = "android")]
+        Some("surfaces") => run(options, || {
+            consumer_android_bridge::hosted::list("surface", 4)
+        }),
         Some("idle") => run(options, || shapes(false)),
         _ => run(options, || shapes(true)),
     }

@@ -23,6 +23,7 @@
 - **The GPU renderer redraws the whole frame.** Damage tracking still decides whether a frame is needed at all, but a GPU frame draws everything.
 - **Edges differ a little on Android.** The system's canvas draws there. The inside of a shape has the colors of the CPU renderer, and its edge can be slightly lighter or darker. Two cases differ more: a few pixels along the edge of a free path, and two of the four corner pixels of a fill or a clip whose edges lie on parts of a pixel.
 - **Android draws images with at most 4096 pixels on a side.** A larger image is made smaller before it is drawn, so it is softer than on the desktop when it is shown larger than that.
+- **A map or a video in a list can trail its row on Android 10.** A `SurfaceView` that the app hosts shows its content on a surface of its own, which Android moves by itself. During a fast fling on an emulator with Android 10, about one surface in four was behind its row, some by the whole height of a row of 80 logical pixels. On Android 12L, 13 and 16 none was more than a pixel behind. Android 11 and the first Android 12 were not measured. Other hosted views move with their row on every version.
 - **Android pastes only text that the clipboard holds itself.** A copied file, picture or document is an address that another app has to resolve, and a paste of it does nothing for now.
 
 ## Text

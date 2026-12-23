@@ -179,6 +179,9 @@ public final class Views implements SmudgeHandler {
                 drawn = name.equals("draw") ? bad : drawn;
                 return bad;
             default:
+                if (name.startsWith("surface ")) {
+                    return surface(activity);
+                }
                 int row = Integer.parseInt(name.replace("row ", ""));
                 View colored = new View(activity);
                 colored.setBackgroundColor(row % 2 == 0 ? EVEN : ODD);

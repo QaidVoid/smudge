@@ -335,7 +335,7 @@ public final class Pace extends Instrumentation {
                         (float) made[1] / frames));
     }
 
-    private static float fastest(Display display) {
+    static float fastest(Display display) {
         Display.Mode now = display.getMode();
         float rate = now.getRefreshRate();
         for (Display.Mode mode : display.getSupportedModes()) {

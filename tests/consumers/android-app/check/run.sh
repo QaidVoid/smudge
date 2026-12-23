@@ -4,7 +4,8 @@
 # Usage: run.sh SERIAL [--pixels | --scroll SECONDS | --cards SECONDS |
 # --idle SECONDS | --motion SECONDS | --chart SECONDS | --around | --hands |
 # --looks | --services | --menu | --typing COUNT | --edits | --quiet | --bridge |
-# --permissions | --files | --hosted] [--release].
+# --permissions | --files | --hosted | --step | --surfaces | --tenth SECONDS]
+# [--release].
 # The tools come from ANDROID_HOME and JAVA_HOME, as for `cargo smudge android
 # build`. With --pixels it compares pages of cells with the CPU renderer. An
 # emulator has to keep its own density for that, because the one of Android 10
@@ -42,11 +43,18 @@
 # a provider of its own in the place of the system's, and ends the app at each
 # step of a save, which takes a debug build. killed.sh does so with the system's
 # screens. With --hosted views of Android stand in a list of the app, which
-# takes a debug build too. Otherwise it checks the life of the app and turns the
-# screen, which suits an emulator.
+# takes a debug build too. With --step it flings such a list, compares where the
+# views are in every picture with where the app drew their rows, and checks that
+# against copies of the window. With --surfaces it does so with a SurfaceView in
+# every fourth row and measures on the screen how far their surfaces are behind.
+# Both take a debug build. With --tenth it flings a list with a view in every
+# tenth row and counts the refreshes that it misses, for a phone with a release
+# build. Otherwise it checks the life of the app and turns the screen, which
+# suits an emulator.
 # Nothing else runs these checks, also not tests/gates.sh. After a change to how
 # or when SmudgeView draws, run the script without an option too, besides the
-# option that belongs to the change.
+# option that belongs to the change. After one to how the frames or the views of
+# Android come to the screen, run it with --step as well.
 set -eu
 serial="$1"
 shift
@@ -117,6 +125,17 @@ case "${1:-}" in
     --files)
         check=.Exports
         shift
+        ;;
+    --step | --surfaces)
+        check=.Step
+        extras="-e scene ${1#--} -e seconds 12"
+        shift
+        ;;
+    --tenth)
+        check=.Step
+        extras="-e scene tenth -e seconds $2"
+        echo "Unlock the phone, leave it alone for $2 seconds once the list moves, and watch whether each narrow blue bar and the wide blue field beside it move as one piece."
+        shift 2
         ;;
     --hosted)
         check=.Hosted
