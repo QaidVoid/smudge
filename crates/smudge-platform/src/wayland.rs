@@ -1,0 +1,599 @@
+//! The surfaces of a desktop shell on a Wayland compositor.
+//!
+//! An app whose first window has the role [`SurfaceRole::Layer`] runs here,
+//! on a connection of its own. One thread sleeps until the compositor or a
+//! service of this crate has news, hands them to the [`Driver`], and draws the
+//! windows whose turn it is.
+//!
+//! The protocol's events only change what [`Shown`] and [`Outputs`] hold. No
+//! code of the app runs until the run loop has looked at that.
+//!
+//! [`SurfaceRole::Layer`]: smudge_core::window::SurfaceRole::Layer
+
+use std::cell::{Cell, RefCell};
+use std::io::ErrorKind;
+use std::os::fd::{AsFd, OwnedFd};
+use std::rc::{Rc, Weak};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{self, Arc};
+use std::task::{self, Poll};
+use std::time::Duration;
+
+use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
+use rustix::io::Errno;
+use smudge_core::window::{Capability, SurfaceError, SurfaceId};
+use wayland_client::backend::WaylandError;
+use wayland_client::globals::{GlobalListContents, registry_queue_init};
+use wayland_client::protocol::wl_compositor::{self, WlCompositor};
+use wayland_client::protocol::wl_output::WlOutput;
+use wayland_client::protocol::wl_registry::{self, WlRegistry};
+use wayland_client::protocol::wl_shm::{self, WlShm};
+use wayland_client::{Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle};
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::{
+    self, WpFractionalScaleManagerV1,
+};
+use wayland_protocols::wp::viewporter::client::wp_viewporter::{self, WpViewporter};
+use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::{
+    self, ZxdgOutputManagerV1,
+};
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::{self, ZwlrLayerShellV1};
+use web_time::Instant;
+
+use self::outputs::Outputs;
+use self::window::{News, Shown};
+use crate::backend::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, Waker};
+use crate::color_scheme::Watch;
+use crate::driver::{Driver, FIRST_FRAME_HOLD, Setup};
+use crate::error::{BackendError, PlatformError};
+use crate::renderer::RendererChoice;
+
+mod outputs;
+mod present;
+mod window;
+
+pub(crate) use present::ShmPresenter;
+pub(crate) use window::LayerWindow;
+
+/// The oldest version of the layers that lets a person choose whether a surface
+/// has the keyboard, and the newest that this module knows.
+const LAYERS: std::ops::RangeInclusive<u32> = 4..=5;
+
+/// The versions of a surface that this module knows. The oldest counts damage
+/// in the pixels of the buffer.
+const COMPOSITOR: std::ops::RangeInclusive<u32> = 4..=6;
+
+/// The newest version of a monitor that this module knows.
+const OUTPUT_VERSION: u32 = 4;
+
+/// The connection's objects that all windows share.
+pub(crate) struct Shell {
+    queue: QueueHandle<State>,
+    registry: WlRegistry,
+    compositor: WlCompositor,
+    shm: WlShm,
+    layers: ZwlrLayerShellV1,
+    viewporter: Option<WpViewporter>,
+    /// Missing without the viewporter, which a fraction needs too.
+    fractional: Option<WpFractionalScaleManagerV1>,
+    output_details: Option<ZxdgOutputManagerV1>,
+    outputs: RefCell<Outputs>,
+    /// The windows that are open, by the name in their events.
+    windows: RefCell<Vec<(u64, Weak<Shown>)>>,
+    named: Cell<u64>,
+    /// Whether a window is on other monitors than the app knows.
+    moved: Cell<bool>,
+    /// What tells the app about the desktop, which ends with the run.
+    watches: RefCell<Vec<Watch>>,
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        for watch in self.watches.take() {
+            watch.end();
+        }
+    }
+}
+
+impl Shell {
+    /// Returns a new name for `window`, under which its events find it.
+    fn name(&self, window: &Rc<Shown>) -> u64 {
+        let key = self.named.get() + 1;
+        self.named.set(key);
+        let mut windows = self.windows.borrow_mut();
+        windows.retain(|(key, window)| window.upgrade().is_some_and(|window| window.is(*key)));
+        windows.push((key, Rc::downgrade(window)));
+        key
+    }
+
+    /// Returns the window that events call `key`, while it is open.
+    fn window(&self, key: u64) -> Option<Rc<Shown>> {
+        let windows = self.windows.borrow();
+        let (_, window) = windows.iter().find(|(known, _)| *known == key)?;
+        window.upgrade().filter(|window| window.is(key))
+    }
+
+    /// Starts to follow the monitor of the global numbered `global`.
+    fn add_output(&self, global: u32, version: u32) {
+        let queue = &self.queue;
+        let version = version.min(OUTPUT_VERSION);
+        let handle: WlOutput = self.registry.bind(global, version, queue, global);
+        let details = self.output_details.as_ref();
+        let details = details.map(|all| all.get_xdg_output(&handle, queue, global));
+        self.outputs.borrow_mut().add(global, handle, details);
+    }
+}
+
+/// What the events of the compositor change.
+pub(crate) struct State(Rc<Shell>);
+
+/// A connection that is ready to run an app.
+pub(crate) struct Prepared {
+    setup: Setup,
+    shell: Rc<Shell>,
+    connection: Connection,
+    events: EventQueue<State>,
+    waker: Waker,
+    posted: Receiver<PlatformEvent>,
+    /// Counts the posted events, so that they end the sleep.
+    bell: Arc<OwnedFd>,
+}
+
+/// Connects to the compositor of the session, to run `setup` there.
+///
+/// Returns [`PlatformError::Unsupported`] where the session has none or it has
+/// no layers, and [`PlatformError::Renderer`] when `setup` asks for the GPU,
+/// which draws no layers.
+pub(crate) fn prepare(setup: Setup) -> Result<Prepared, PlatformError> {
+    if setup.renderer == RendererChoice::Gpu {
+        return Err(PlatformError::Renderer(String::from(
+            "the GPU renderer cannot draw the surfaces of a desktop shell yet",
+        )));
+    }
+    let named = |name: &&str| std::env::var_os(name).is_some();
+    if !["WAYLAND_DISPLAY", "WAYLAND_SOCKET"].iter().any(named) {
+        return Err(PlatformError::Unsupported(Capability::LayerShell));
+    }
+    let connection = Connection::connect_to_env()
+        .map_err(|error| BackendError::new("the compositor could not be reached", error))?;
+    Prepared::on(connection, setup)
+}
+
+impl Prepared {
+    /// Finds on `connection` what the windows of `setup` need.
+    fn on(connection: Connection, setup: Setup) -> Result<Prepared, PlatformError> {
+        let globals = registry_queue_init::<State>(&connection)
+            .map_err(|error| BackendError::new("the compositor did not answer", error))?;
+        let (globals, mut events) = globals;
+        let queue = events.handle();
+        let missing = PlatformError::Unsupported(Capability::LayerShell);
+        let Ok(layers) = globals.bind(&queue, LAYERS, ()) else {
+            return Err(missing);
+        };
+        let lacks = |error| BackendError::new("the compositor lacks a part that draws", error);
+        let viewporter: Option<WpViewporter> = globals.bind(&queue, 1..=1, ()).ok();
+        let shell = Rc::new(Shell {
+            registry: globals.registry().clone(),
+            compositor: globals.bind(&queue, COMPOSITOR, ()).map_err(lacks)?,
+            shm: globals.bind(&queue, 1..=1, ()).map_err(lacks)?,
+            layers,
+            fractional: match viewporter {
+                Some(_) => globals.bind(&queue, 1..=1, ()).ok(),
+                None => None,
+            },
+            viewporter,
+            output_details: globals.bind(&queue, 1..=3, ()).ok(),
+            outputs: RefCell::default(),
+            windows: RefCell::default(),
+            named: Cell::default(),
+            moved: Cell::default(),
+            watches: RefCell::default(),
+            queue,
+        });
+        globals.contents().with_list(|all| {
+            let monitors = all.iter().filter(|one| is_output(&one.interface));
+            for global in monitors {
+                shell.add_output(global.name, global.version);
+            }
+        });
+        events
+            .roundtrip(&mut State(Rc::clone(&shell)))
+            .map_err(broken)?;
+
+        let bell = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)
+            .map_err(|error| BackendError::new("the event loop could not be created", error))?;
+        let bell = Arc::new(bell);
+        let (post, posted) = channel();
+        let ringer = Ringer(Arc::downgrade(&bell));
+        let waker = Waker::new(move |event| {
+            if post.send(event).is_ok() {
+                ringer.ring();
+            }
+        });
+        Ok(Prepared {
+            setup,
+            shell,
+            connection,
+            events,
+            waker,
+            posted,
+            bell,
+        })
+    }
+
+    /// Returns what posts to the event loop.
+    #[cfg(feature = "hot-reload")]
+    pub(crate) fn waker(&self) -> Waker {
+        self.waker.clone()
+    }
+
+    /// Runs the app until it ends.
+    pub(crate) fn run(self) -> Result<(), PlatformError> {
+        let hold = Instant::now() + FIRST_FRAME_HOLD;
+        let connection = self.connection;
+        let mut events = self.events;
+        let mut state = State(Rc::clone(&self.shell));
+        let window = LayerWindow::new(&self.shell, &self.setup.options.window);
+        let surface = if self.setup.options.window.visible {
+            Some(show_first(&window, &mut events, &mut state, hold)?)
+        } else {
+            None
+        };
+        let outputs = {
+            let mut outputs = self.shell.outputs.borrow_mut();
+            outputs.take_changed();
+            outputs.list()
+        };
+        let mut driver = Driver::open(
+            self.setup,
+            Backend::Layer(window),
+            self.waker,
+            outputs,
+            surface,
+        )?;
+        let mut run = Run {
+            connection: connection.clone(),
+            events,
+            state,
+            posted: self.posted,
+            ringer: Arc::new(Ringer(Arc::downgrade(&self.bell))).into(),
+            bell: self.bell,
+            hold: Some(hold),
+            opening: Vec::new(),
+            round: Vec::new(),
+        };
+        if let Err(error) = run.drive(&mut driver) {
+            let root = driver.root();
+            driver.event(root, BackendEvent::ConnectionLost(error));
+        }
+        let ended = driver.finish();
+        drop(run);
+        // The compositor takes the windows away once it hears that they went.
+        let _ = connection.flush();
+        ended
+    }
+}
+
+/// Opens the first `window`, and waits until the compositor said how large it
+/// is.
+fn show_first(
+    window: &LayerWindow,
+    events: &mut EventQueue<State>,
+    state: &mut State,
+    hold: Instant,
+) -> Result<SurfaceInfo, PlatformError> {
+    window.0.open();
+    loop {
+        match window.0.news() {
+            Some(News::Configured(size, scale)) => {
+                return Ok(window.0.info(size, scale, Some(hold)));
+            }
+            Some(_) => {
+                return Err(BackendError::new(
+                    "the window did not open",
+                    "the compositor closed it before it showed",
+                )
+                .into());
+            }
+            None => events.blocking_dispatch(state).map_err(broken)?,
+        };
+    }
+}
+
+/// Wakes the event loop from any thread, as long as there is one.
+struct Ringer(sync::Weak<OwnedFd>);
+
+impl Ringer {
+    fn ring(&self) {
+        if let Some(bell) = self.0.upgrade() {
+            // It fails only once so many rings wait that the loop wakes.
+            let _ = rustix::io::write(&bell, &1_u64.to_ne_bytes());
+        }
+    }
+}
+
+impl task::Wake for Ringer {
+    fn wake(self: Arc<Self>) {
+        self.ring();
+    }
+}
+
+/// An app while it runs.
+struct Run {
+    connection: Connection,
+    events: EventQueue<State>,
+    state: State,
+    posted: Receiver<PlatformEvent>,
+    bell: Arc<OwnedFd>,
+    /// Rings the bell for an event that anything but the loop reads, such as a
+    /// roundtrip in the app's code.
+    ringer: task::Waker,
+    /// Until when the first frame of a window waits for the desktop's first
+    /// appearance report.
+    hold: Option<Instant>,
+    /// The windows that the compositor has not answered yet.
+    opening: Vec<(SurfaceId, LayerWindow)>,
+    /// The windows to look at in this round, whose memory is used again.
+    round: Vec<(SurfaceId, Rc<Shown>)>,
+}
+
+impl Run {
+    /// Runs `driver` until the run is over.
+    fn drive(&mut self, driver: &mut Driver) -> Result<(), PlatformError> {
+        loop {
+            let mut context = task::Context::from_waker(&self.ringer);
+            if let Poll::Ready(Err(error)) = self
+                .events
+                .poll_dispatch_pending(&mut context, &mut self.state)
+            {
+                return Err(broken(error));
+            }
+            self.tell_news(driver);
+            while !driver.closing()
+                && let Ok(event) = self.posted.try_recv()
+            {
+                if matches!(event, PlatformEvent::AppearanceChanged(_)) {
+                    self.hold = None;
+                }
+                driver.service(event);
+            }
+            self.open_windows(driver);
+            self.draw(driver);
+            if driver.closing() {
+                return Ok(());
+            }
+            let until = driver.turn();
+            self.open_windows(driver);
+            if driver.closing() {
+                return Ok(());
+            }
+            self.sleep(driver, until)?;
+        }
+    }
+
+    /// Runs `each` with every window that has a pane.
+    fn each(&mut self, driver: &mut Driver, each: impl Fn(&mut Driver, SurfaceId, &Rc<Shown>)) {
+        let mut round = std::mem::take(&mut self.round);
+        round.extend(driver.panes.iter().filter_map(|pane| match &pane.backend {
+            Backend::Layer(window) => Some((pane.id, Rc::clone(&window.0))),
+            _ => None,
+        }));
+        for (surface, window) in round.drain(..) {
+            if driver.closing() {
+                break;
+            }
+            each(driver, surface, &window);
+        }
+        self.round = round;
+    }
+
+    /// Hands to `driver` what the compositor said.
+    fn tell_news(&mut self, driver: &mut Driver) {
+        let shell = Rc::clone(&self.state.0);
+        let changed = shell.outputs.borrow_mut().take_changed();
+        let moved = shell.moved.take();
+        if changed {
+            self.each(driver, |_, _, window| window.follow_outputs());
+        }
+        if changed || moved {
+            let outputs = shell.outputs.borrow().list();
+            driver.follow_outputs(outputs, |pane| match &pane.backend {
+                Backend::Layer(window) => window.0.on(),
+                _ => None,
+            });
+        }
+        let hold = self.hold;
+        self.each(driver, |driver, surface, window| match window.news() {
+            Some(News::Closed) => driver.event(surface, BackendEvent::Closed),
+            Some(News::Reopens) => {
+                driver.event(surface, BackendEvent::SurfaceLost);
+                window.hide();
+                window.open();
+            }
+            Some(News::Configured(size, scale)) => {
+                let shown = driver.pane(surface).is_some_and(|pane| pane.is_shown());
+                let event = if shown {
+                    BackendEvent::Configured {
+                        size,
+                        scale,
+                        maximized: false,
+                    }
+                } else {
+                    BackendEvent::SurfaceCreated(window.info(size, scale, hold))
+                };
+                driver.event(surface, event);
+            }
+            None => {}
+        });
+    }
+
+    /// Opens the windows the app asked for, and hands over those that the
+    /// compositor has answered. One that the app no longer wants goes at once.
+    fn open_windows(&mut self, driver: &mut Driver) {
+        self.opening.retain(|(surface, window)| {
+            let wanted = driver.wanted_attributes(*surface);
+            if let Some(attributes) = wanted {
+                window.0.follow(attributes);
+            }
+            wanted.is_some()
+        });
+        let mut at = 0;
+        while at < self.opening.len() {
+            let window = &self.opening[at].1.0;
+            let news = match window.news() {
+                Some(News::Reopens) => {
+                    window.hide();
+                    window.open();
+                    None
+                }
+                news => news,
+            };
+            let Some(news) = news else {
+                at += 1;
+                continue;
+            };
+            let (surface, window) = self.opening.remove(at);
+            match news {
+                News::Configured(size, scale) => {
+                    if let Some(wanted) = driver.take_wanted_for(surface) {
+                        let info = window.0.info(size, scale, self.hold);
+                        driver.opened(wanted, Backend::Layer(window), Some(info));
+                    }
+                }
+                _ => driver.refused(
+                    surface,
+                    SurfaceError::Refused,
+                    &"the compositor closed it before it showed",
+                ),
+            }
+        }
+        while let Some((surface, attributes)) = driver.next_wanted(|surface| {
+            let mut opening = self.opening.iter();
+            opening.any(|(open, _)| *open == surface)
+        }) {
+            let window = LayerWindow::new(&self.state.0, attributes);
+            if attributes.visible {
+                window.0.open();
+                self.opening.push((surface, window));
+            } else if let Some(wanted) = driver.take_wanted_for(surface) {
+                driver.opened(wanted, Backend::Layer(window), None);
+            }
+        }
+    }
+
+    /// Draws the windows whose turn it is.
+    fn draw(&mut self, driver: &mut Driver) {
+        self.each(driver, |driver, surface, window| {
+            if window.take_redraw() {
+                driver.event(surface, BackendEvent::Redraw(None));
+            }
+        });
+    }
+
+    /// Sleeps until `until` or the next news, whichever comes first.
+    fn sleep(&mut self, driver: &mut Driver, until: Option<Instant>) -> Result<(), PlatformError> {
+        let busy = Cell::new(false);
+        self.each(driver, |_, _, window| {
+            busy.set(busy.get() || window.is_busy())
+        });
+        let writes = match self.connection.flush() {
+            Err(WaylandError::Io(error)) if error.kind() == ErrorKind::WouldBlock => PollFlags::OUT,
+            // Reading tells why the connection broke.
+            _ => PollFlags::empty(),
+        };
+        let Some(guard) = self.events.prepare_read() else {
+            return Ok(());
+        };
+        let left = until.map(|until| until.saturating_duration_since(Instant::now()));
+        let left = if busy.get() {
+            Some(Duration::ZERO)
+        } else {
+            left
+        };
+        let left = left.and_then(|left| Timespec::try_from(left).ok());
+        let socket = guard.connection_fd();
+        let mut watched = [
+            PollFd::from_borrowed_fd(socket, PollFlags::IN | writes),
+            PollFd::from_borrowed_fd(self.bell.as_fd(), PollFlags::IN),
+        ];
+        match poll(&mut watched, left.as_ref()) {
+            Ok(_) | Err(Errno::INTR) => {}
+            Err(error) => {
+                return Err(BackendError::new("the event loop could not sleep", error).into());
+            }
+        }
+        if watched[0]
+            .revents()
+            .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
+        {
+            match guard.read() {
+                Err(WaylandError::Io(error)) if error.kind() == ErrorKind::WouldBlock => {}
+                read => {
+                    read.map_err(|error| broken(DispatchError::Backend(error)))?;
+                }
+            }
+        }
+        let _ = rustix::io::read(&self.bell, &mut [0; 8]);
+        Ok(())
+    }
+}
+
+/// Says why the connection to the compositor ended with `error`.
+fn broken(error: DispatchError) -> PlatformError {
+    match error {
+        DispatchError::Backend(WaylandError::Io(_)) => PlatformError::Disconnected,
+        error => BackendError::new("the compositor ended the connection", error).into(),
+    }
+}
+
+fn is_output(interface: &str) -> bool {
+    interface == WlOutput::interface().name
+}
+
+impl Dispatch<WlRegistry, GlobalListContents> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlRegistry,
+        event: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } if is_output(&interface) => state.0.add_output(name, version),
+            wl_registry::Event::GlobalRemove { name } => {
+                state.0.outputs.borrow_mut().remove(name);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Ignores the events of objects that have none this module needs.
+macro_rules! ignore {
+    ($($object:ident in $module:ident),* $(,)?) => {$(
+        impl Dispatch<$object, ()> for State {
+            fn event(
+                _: &mut Self,
+                _: &$object,
+                _: $module::Event,
+                (): &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+            }
+        }
+    )*};
+}
+
+ignore!(
+    WlCompositor in wl_compositor,
+    WlShm in wl_shm,
+    ZwlrLayerShellV1 in zwlr_layer_shell_v1,
+    WpViewporter in wp_viewporter,
+    WpFractionalScaleManagerV1 in wp_fractional_scale_manager_v1,
+    ZxdgOutputManagerV1 in zxdg_output_manager_v1,
+);

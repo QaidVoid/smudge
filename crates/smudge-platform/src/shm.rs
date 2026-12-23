@@ -76,6 +76,11 @@ impl OutgoingBuffer {
         self.held = false;
     }
 
+    /// Returns whether the server may be reading the buffer.
+    pub(crate) fn is_held(&self) -> bool {
+        self.held
+    }
+
     /// Copies the rows that `damage` touches from `frame`, which holds every
     /// pixel of the window.
     ///

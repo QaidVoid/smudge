@@ -565,6 +565,12 @@ impl Client {
         self.lines.recv_timeout(PATIENCE).ok()
     }
 
+    /// Writes `line` to the client.
+    pub(crate) fn say(&mut self, line: &str) {
+        let input = self.process.0.stdin.as_mut().expect("the input is piped");
+        writeln!(input, "{line}").expect("the client listens");
+    }
+
     /// Tells the client to end, and returns whether it did without an error.
     pub(crate) fn finish(mut self) -> bool {
         if let Some(input) = &mut self.process.0.stdin {

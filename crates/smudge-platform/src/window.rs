@@ -9,12 +9,14 @@ use smudge_core::element::AnyElement;
 #[cfg(all(feature = "window", not(target_os = "android")))]
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::Size;
+#[cfg(all(feature = "window", target_os = "linux"))]
+use smudge_core::window::SurfaceRole;
 use smudge_core::window::WindowAttributes;
 
-#[cfg(all(feature = "hot-reload", target_os = "linux"))]
-use crate::backend::PlatformEvent;
 #[cfg(all(feature = "window", not(target_os = "android")))]
-use crate::backend::winit::prepare;
+use crate::backend::winit;
+#[cfg(all(feature = "hot-reload", target_os = "linux"))]
+use crate::backend::{PlatformEvent, Waker};
 #[cfg(all(
     feature = "window",
     not(any(target_family = "wasm", target_os = "android"))
@@ -374,7 +376,7 @@ pub fn run_with<E: IntoElement + 'static>(
     build: impl FnOnce() -> E + 'static,
     configure: impl FnOnce(&mut App) + 'static,
 ) -> Result<(), PlatformError> {
-    prepare(setup(options.into(), build, configure)?)?.run()
+    Prepared::new(setup(options.into(), build, configure)?)?.run()
 }
 
 /// Opens a window that drives a script once per frame attempt after its initial
@@ -420,7 +422,7 @@ pub fn run_with_frame_script<E: IntoElement + 'static>(
         next: 0,
         finished: false,
     });
-    prepare(setup)?.run()
+    Prepared::new(setup)?.run()
 }
 
 /// Opens a window whose root `view` builds from `state`, and runs frames
@@ -623,7 +625,7 @@ pub fn run_view_with<S: 'static>(
             let view = crate::hot::current(view)?;
             Ok(app.remount(|| view(&state)))
         }));
-        let prepared = prepare(setup)?;
+        let prepared = Prepared::new(setup)?;
         let waker = prepared.waker();
         // The receiver's thread is left to run until the process ends, since
         // it waits on the builder's socket. A patch the closed loop does not
@@ -640,6 +642,46 @@ pub fn run_view_with<S: 'static>(
             crate::hot::state_probe::<S>(),
         );
         prepared.run()
+    }
+}
+
+/// An app and the event loop that its first window asks for.
+#[cfg(all(feature = "window", not(target_os = "android")))]
+enum Prepared {
+    /// The loop of the windowing library, for ordinary windows.
+    Winit(Box<winit::Prepared>),
+    /// The loop for the surfaces of a desktop shell.
+    #[cfg(target_os = "linux")]
+    Layer(Box<crate::wayland::Prepared>),
+}
+
+#[cfg(all(feature = "window", not(target_os = "android")))]
+impl Prepared {
+    /// Creates the event loop that runs `setup`.
+    fn new(setup: Setup) -> Result<Prepared, PlatformError> {
+        #[cfg(target_os = "linux")]
+        if matches!(setup.options.window.role, SurfaceRole::Layer(_)) {
+            return crate::wayland::prepare(setup).map(|layer| Prepared::Layer(Box::new(layer)));
+        }
+        winit::prepare(setup).map(|prepared| Prepared::Winit(Box::new(prepared)))
+    }
+
+    /// Returns what posts to the event loop.
+    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+    fn waker(&self) -> Waker {
+        match self {
+            Prepared::Winit(prepared) => prepared.waker(),
+            Prepared::Layer(prepared) => prepared.waker(),
+        }
+    }
+
+    /// Runs the app until it ends.
+    fn run(self) -> Result<(), PlatformError> {
+        match self {
+            Prepared::Winit(prepared) => prepared.run(),
+            #[cfg(target_os = "linux")]
+            Prepared::Layer(prepared) => prepared.run(),
+        }
     }
 }
 

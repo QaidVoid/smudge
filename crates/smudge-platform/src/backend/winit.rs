@@ -1003,12 +1003,7 @@ impl WinitWindow {
                 target_os = "macos"
             ))
         ))]
-        {
-            let waker = waker.clone();
-            crate::color_scheme::start(move |report| {
-                waker.post(PlatformEvent::AppearanceChanged(report));
-            });
-        }
+        let _lasts_for_the_process = super::follow_desktop(waker);
         #[cfg(any(target_os = "macos", target_os = "windows", target_arch = "wasm32"))]
         app.set_system_color_scheme(self.window.theme().map(color_scheme));
         #[cfg(target_arch = "wasm32")]
@@ -1454,12 +1449,7 @@ pub(super) fn watch_reduced_motion(app: &mut App, waker: &Waker) {
             target_os = "macos"
         ))
     ))]
-    {
-        let waker = waker.clone();
-        crate::color_scheme::start_reduced_motion(move |reduced| {
-            waker.post(PlatformEvent::ReducedMotionChanged(reduced));
-        });
-    }
+    let _lasts_for_the_process = follow_motion(waker);
     #[cfg(target_arch = "wasm32")]
     watch_motion_query(waker.clone());
     #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -1482,6 +1472,25 @@ pub(super) fn watch_reduced_motion(app: &mut App, waker: &Waker) {
         )
     )))]
     let _ = waker;
+}
+
+/// Starts posting the desktop's reduced-motion setting through `waker`, now and
+/// whenever it changes, until the watch ends.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+pub(super) fn follow_motion(waker: &Waker) -> crate::color_scheme::Watch {
+    let waker = waker.clone();
+    crate::color_scheme::start_reduced_motion(move |reduced| {
+        waker.post(PlatformEvent::ReducedMotionChanged(reduced));
+    })
 }
 
 /// Reports the page's `prefers-reduced-motion` media query through `waker`,

@@ -414,9 +414,32 @@ pub(crate) enum Backend {
         not(any(target_arch = "wasm32", target_os = "android"))
     ))]
     Embedded(embedded::EmbeddedWindow),
+    /// A surface of a desktop shell on Wayland.
+    #[cfg(all(feature = "window", target_os = "linux"))]
+    Layer(crate::wayland::LayerWindow),
     /// A window in memory.
     #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
     Fake(fake::FakeWindow),
+}
+
+/// Starts posting the desktop's appearance through `waker`, now and whenever it
+/// changes, until the watch ends.
+#[cfg(all(
+    feature = "window",
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+fn follow_desktop(waker: &Waker) -> crate::color_scheme::Watch {
+    let waker = waker.clone();
+    crate::color_scheme::start(move |report| {
+        waker.post(PlatformEvent::AppearanceChanged(report));
+    })
 }
 
 #[cfg_attr(
@@ -439,6 +462,8 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(ref mut window) => window.request(&request),
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(ref mut window) => window.request(request),
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(ref mut window) => window.request(request),
         }
@@ -456,6 +481,8 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(_) => {}
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(_) => {}
             #[cfg(all(test, feature = "window"))]
             Backend::Fake(_) => {}
         }
@@ -477,6 +504,8 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(_) => {}
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(_) => {}
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.lend_handles(surface),
         }
@@ -497,6 +526,8 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(ref window) => &window.host.capabilities,
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(_) => crate::wayland::LayerWindow::capabilities(),
             #[cfg(all(test, feature = "window"))]
             Backend::Fake(ref window) => window.capabilities(),
         }
@@ -514,6 +545,8 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(ref window) => window.state().maximized,
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(_) => false,
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => false,
         }
@@ -531,6 +564,8 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(ref window) => window.state().fullscreen,
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(_) => false,
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => false,
         }
@@ -550,6 +585,8 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(_) => false,
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(_) => false,
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.stops_without_surface(),
         }
@@ -568,6 +605,8 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(ref window) => window.focused(),
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(_) => false,
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.focused(),
         }
@@ -586,6 +625,8 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(_) => None,
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(_) => None,
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => Some(crate::driver::DEFAULT_PERIOD),
         }
@@ -604,6 +645,8 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(ref window) => window.wanted.set(true),
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(ref window) => window.request_redraw(),
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.request_redraw(),
         }
@@ -625,6 +668,8 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(ref window) => window.redraw_handle(),
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(ref window) => window.redraw_handle(),
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.redraw_handle(),
         }
@@ -652,6 +697,8 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(_) => Ok(Presenter::Embedded(Box::new(Frames::new(size)))),
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(ref window) => window.presenter(size, show_damage),
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.presenter(size, show_damage),
         }
@@ -669,9 +716,28 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(_) => Box::new(smudge_core::clipboard::MemoryClipboard::default()),
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(ref window) => window.clipboard(),
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => Box::new(smudge_core::clipboard::MemoryClipboard::default()),
         }
+    }
+
+    /// Returns whether the window keeps where it belongs while it has no
+    /// surface.
+    pub(crate) fn keeps_its_place(&self) -> bool {
+        #[cfg(all(feature = "window", target_os = "linux"))]
+        return matches!(self, Backend::Layer(_));
+        #[cfg(not(all(feature = "window", target_os = "linux")))]
+        false
+    }
+
+    /// Returns whether the window system is known to hold the next frame back.
+    pub(crate) fn is_blocked(&self) -> bool {
+        #[cfg(all(feature = "window", target_os = "linux"))]
+        return matches!(self, Backend::Layer(window) if window.is_blocked());
+        #[cfg(not(all(feature = "window", target_os = "linux")))]
+        false
     }
 
     /// Hands the system's colors and contrast to `app`, and starts posting
@@ -687,6 +753,8 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(_) => {}
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(ref window) => window.keep(follow_desktop(waker)),
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => {}
         }
@@ -705,6 +773,8 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(_) => {}
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(ref window) => window.keep(winit::follow_motion(waker)),
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => {}
         }
@@ -724,6 +794,8 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(_) => Arc::default(),
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(_) => Arc::default(),
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => Arc::default(),
         }
@@ -742,6 +814,8 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(_) => drop(update),
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(_) => drop(update),
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => drop(update),
         }

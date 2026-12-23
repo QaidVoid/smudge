@@ -1,0 +1,1043 @@
+//! The surfaces of a desktop shell, on a compositor that a check scripts.
+
+use std::collections::HashMap;
+use std::io::BufRead;
+use std::path::Path;
+use std::process::ExitCode;
+use std::rc::Rc;
+use std::thread;
+use std::time::Duration;
+
+use smudge_core::channel::channel;
+use smudge_core::element::Element;
+use smudge_core::geometry::{Color, Size};
+use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
+use smudge_core::style::{Direction, Edges, pct, px};
+use smudge_core::timer;
+use smudge_core::widget::{Panel, panel};
+use smudge_core::window::{
+    self, ExclusiveZone, LayerAttributes, Output, OutputId, ShellLayer, WindowAttributes,
+    WindowHandle,
+};
+use smudge_platform::{PlatformError, RendererChoice, RunUntil, WindowOptions, run_with};
+
+use crate::linux::{Check, busy_ticks, this};
+use crate::scripted::{Desk, Offer, Screen, Scripted};
+use crate::server::{Client, Wayland, wait_for};
+
+const WIDE: Screen = Screen {
+    name: "WIDE-1",
+    mode: (1920, 1080),
+    logical: (1280, 720),
+};
+
+const PLAIN: Screen = Screen {
+    name: "PLAIN-1",
+    mode: (800, 600),
+    logical: (800, 600),
+};
+
+pub(crate) const CHECKS: &[(&str, Check)] = &[
+    (
+        "a_layer_surface_opens_in_the_order_the_protocol_asks_for",
+        a_layer_surface_opens_in_the_order_the_protocol_asks_for,
+    ),
+    (
+        "no_shell_runs_where_the_compositor_has_no_layers",
+        no_shell_runs_where_the_compositor_has_no_layers,
+    ),
+    (
+        "a_strip_sits_on_each_monitor_and_comes_back_with_a_new_one",
+        a_strip_sits_on_each_monitor_and_comes_back_with_a_new_one,
+    ),
+    (
+        "a_hidden_window_stays_hidden_whatever_changes",
+        a_hidden_window_stays_hidden_whatever_changes,
+    ),
+    (
+        "a_change_of_the_namespace_opens_the_surface_again",
+        a_change_of_the_namespace_opens_the_surface_again,
+    ),
+    (
+        "a_change_while_the_surface_opens_again_is_kept",
+        a_change_while_the_surface_opens_again_is_kept,
+    ),
+    (
+        "a_strip_follows_its_size_and_its_scale",
+        a_strip_follows_its_size_and_its_scale,
+    ),
+    (
+        "a_strip_is_sharp_where_only_whole_scales_are_known",
+        a_strip_is_sharp_where_only_whole_scales_are_known,
+    ),
+    (
+        "a_strip_moves_to_the_monitor_that_the_app_names",
+        a_strip_moves_to_the_monitor_that_the_app_names,
+    ),
+    (
+        "a_scale_waits_for_the_first_size",
+        a_scale_waits_for_the_first_size,
+    ),
+    (
+        "a_strip_opens_where_its_build_and_its_effects_put_it",
+        a_strip_opens_where_its_build_and_its_effects_put_it,
+    ),
+    (
+        "timers_go_on_while_a_strip_is_covered",
+        timers_go_on_while_a_strip_is_covered,
+    ),
+    ("a_strip_stays_on_its_monitor", a_strip_stays_on_its_monitor),
+    (
+        "a_strip_reserves_what_the_compositor_gave_it",
+        a_strip_reserves_what_the_compositor_gave_it,
+    ),
+    (
+        "a_size_that_no_app_can_lay_out_shows_nothing",
+        a_size_that_no_app_can_lay_out_shows_nothing,
+    ),
+    (
+        "a_shell_says_why_it_cannot_run",
+        a_shell_says_why_it_cannot_run,
+    ),
+    (
+        "a_run_leaves_nothing_in_its_process",
+        a_run_leaves_nothing_in_its_process,
+    ),
+    (
+        "a_frame_names_what_changed_at_every_scale",
+        a_frame_names_what_changed_at_every_scale,
+    ),
+    (
+        "a_buffer_gets_all_that_changed_since_it_was_written",
+        a_buffer_gets_all_that_changed_since_it_was_written,
+    ),
+    (
+        "a_buffer_that_the_compositor_holds_is_never_written",
+        a_buffer_that_the_compositor_holds_is_never_written,
+    ),
+    (
+        "a_strip_that_the_compositor_closes_is_closed_for_the_app",
+        a_strip_that_the_compositor_closes_is_closed_for_the_app,
+    ),
+    (
+        "an_ordinary_window_beside_a_strip_is_refused",
+        an_ordinary_window_beside_a_strip_is_refused,
+    ),
+    (
+        "a_shell_ends_with_its_compositor",
+        a_shell_ends_with_its_compositor,
+    ),
+    (
+        "a_strip_keeps_its_space_free_and_sleeps",
+        a_strip_keeps_its_space_free_and_sleeps,
+    ),
+];
+
+fn offer(screens: &[Screen]) -> Offer {
+    Offer {
+        screens: screens.to_vec(),
+        layers: true,
+        fractions: true,
+        surfaces: 5,
+    }
+}
+
+/// Starts the client `name` on `compositor`.
+fn start(compositor: &Scripted, name: &str) -> Client {
+    Client::start(compositor.client(&this(name)))
+}
+
+/// Waits until `client` has handled what `compositor` and the check said, and
+/// `compositor` what `client` answered.
+fn settle(compositor: &Scripted, client: &mut Client) {
+    let tasks = format!("/proc/{}/task", client.id());
+    let watching = || count(&tasks, |task| is_thread(task, "smudge-color")) > 0;
+    wait_for(|| (!watching()).then_some(())).expect("the desktop's colors are known");
+    compositor.with(|_| ());
+    client.say("hello");
+    while client.line().expect("the client runs") != "hello" {}
+    compositor.with(|_| ());
+    compositor.with(|_| ());
+}
+
+/// Answers a [`settle`], after some rounds of the event loop that each read the
+/// socket and send what the app asked for.
+fn answer(rounds: u32) {
+    match rounds {
+        0 => println!("hello"),
+        _ => timer::after(Duration::ZERO, move || answer(rounds - 1)),
+    }
+}
+
+/// Counts the entries of `directory` that are `wanted`.
+fn count(directory: &str, wanted: fn(&Path) -> bool) -> usize {
+    let entries = std::fs::read_dir(directory).expect("a process has these");
+    entries.flatten().filter(|one| wanted(&one.path())).count()
+}
+
+/// Returns whether the name of the thread `task` starts with `name`.
+fn is_thread(task: &Path, name: &str) -> bool {
+    std::fs::read_to_string(task.join("comm")).is_ok_and(|its| its.starts_with(name))
+}
+
+/// Returns the trace of the surface numbered `at` once it shows something.
+fn shown(compositor: &Scripted, at: usize) -> Vec<String> {
+    compositor.wait("the surface shows nothing", move |desk| {
+        let surface = desk.surfaces.get(at)?;
+        surface.picture.as_ref().map(|_| surface.trace.clone())
+    })
+}
+
+fn a_layer_surface_opens_in_the_order_the_protocol_asks_for() -> Result<(), String> {
+    let compositor = Scripted::start("order", offer(&[PLAIN]));
+    let mut client = start(&compositor, "strip");
+    let trace = shown(&compositor, 0);
+    assert_eq!(
+        trace[..11],
+        [
+            "get_layer_surface Top strip",
+            "set_layer Top",
+            "set_size 0 32",
+            "set_anchor 13",
+            "set_exclusive_zone 32",
+            "set_margin 2 4 0 4",
+            "set_keyboard_interactivity None",
+            "commit",
+            "ack_configure",
+            "attach 800 32",
+            "commit",
+        ]
+    );
+    settle(&compositor, &mut client);
+    let presents = compositor.with(|desk| desk.surfaces[0].presents.len());
+    assert_eq!(presents, 1, "nothing changed, so there is nothing to show");
+    assert!(client.finish());
+    let gone = |desk: &Desk| (desk.open().count() == 0).then_some(());
+    compositor.wait("the strip stays", gone);
+    Ok(())
+}
+
+fn no_shell_runs_where_the_compositor_has_no_layers() -> Result<(), String> {
+    for name in ["strip", "strips"] {
+        let compositor = Scripted::start(
+            name,
+            Offer {
+                layers: false,
+                ..offer(&[PLAIN])
+            },
+        );
+        let client = start(&compositor, name);
+        let said = client.line();
+        assert_eq!(said.as_deref(), Some("missing LayerShell"), "{name}");
+        assert_eq!(client.line(), None, "nothing was built");
+        assert_eq!(compositor.with(|desk| desk.surfaces.len()), 0);
+    }
+    Ok(())
+}
+
+/// Returns the names of the monitors with a strip once there are `count`.
+fn strips(compositor: &Scripted, count: usize) -> Vec<&'static str> {
+    compositor.wait("another number of strips", move |desk| {
+        let shown = desk.open().filter(|one| one.picture.is_some());
+        let mut names: Vec<_> = shown.filter_map(|one| one.role.as_ref()?.screen).collect();
+        names.sort_unstable();
+        (names.len() == count && desk.open().count() == count).then_some(names)
+    })
+}
+
+fn a_strip_sits_on_each_monitor_and_comes_back_with_a_new_one() -> Result<(), String> {
+    let compositor = Scripted::start("map", offer(&[PLAIN, WIDE]));
+    let client = start(&compositor, "strips");
+    assert_eq!(strips(&compositor, 2), ["PLAIN-1", "WIDE-1"]);
+    assert_eq!(
+        compositor.with(|desk| desk.surfaces.len()),
+        2,
+        "the first window has no surface"
+    );
+    compositor.with(|desk| desk.unplug("WIDE-1"));
+    assert_eq!(strips(&compositor, 1), ["PLAIN-1"]);
+    compositor.with(|desk| desk.unplug("PLAIN-1"));
+    assert_eq!(strips(&compositor, 0), [""; 0]);
+
+    thread::sleep(Duration::from_millis(300));
+    let process = format!("/proc/{}", client.id());
+    let before = busy_ticks(&process);
+    thread::sleep(Duration::from_secs(2));
+    let ticks = busy_ticks(&process) - before;
+    assert!(ticks < 3, "it does not sleep: {ticks} ticks in two seconds");
+
+    compositor.with(|desk| desk.plug(WIDE));
+    assert_eq!(strips(&compositor, 1), ["WIDE-1"]);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_hidden_window_stays_hidden_whatever_changes() -> Result<(), String> {
+    let compositor = Scripted::start("hidden", offer(&[PLAIN, WIDE]));
+    let mut client = start(&compositor, "strips");
+    strips(&compositor, 2);
+    for change in ["overlay", "rename", "move WIDE-1", "move PLAIN-1"] {
+        client.say(change);
+    }
+    // The answer to this one shows that the client did all of them.
+    client.say("window");
+    let mut lines = std::iter::from_fn(|| client.line());
+    assert!(lines.any(|line| line == "Failed(Unsupported(Toplevel))"));
+    settle(&compositor, &mut client);
+    assert_eq!(compositor.with(|desk| desk.surfaces.len()), 2);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_change_of_the_namespace_opens_the_surface_again() -> Result<(), String> {
+    let compositor = Scripted::start("again", offer(&[PLAIN]));
+    let mut client = start(&compositor, "strip");
+    shown(&compositor, 0);
+    client.say("overlay");
+    let trace = compositor.wait("no other layer", |desk| {
+        let trace = &desk.surfaces[0].trace;
+        let at = trace.iter().position(|said| said == "set_layer Overlay")?;
+        let rest = trace[at..].to_vec();
+        rest.contains(&String::from("commit")).then_some(rest)
+    });
+    assert!(!trace.contains(&String::from("destroy")));
+    assert_eq!(compositor.with(|desk| desk.surfaces.len()), 1);
+
+    client.say("rename");
+    let trace = shown(&compositor, 1);
+    assert_eq!(trace[0], "get_layer_surface Overlay other");
+    let first = compositor.with(|desk| (desk.surfaces[0].alive, desk.surfaces[1].presents.clone()));
+    assert!(!first.0);
+    assert_eq!(first.1[0], [[0, 0, 800, 32]], "all of it is new");
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_change_while_the_surface_opens_again_is_kept() -> Result<(), String> {
+    let compositor = Scripted::start("kept", offer(&[PLAIN]));
+    let mut client = start(&compositor, "strip");
+    shown(&compositor, 0);
+    compositor.with(|desk| desk.silent = true);
+    client.say("rename");
+    compositor.wait("no other surface", |desk| desk.surfaces.get(1).map(|_| ()));
+    client.say("overlay");
+    settle(&compositor, &mut client);
+    compositor.with(|desk| {
+        desk.silent = false;
+        desk.resize(1, (800, 32));
+    });
+    compositor.wait("the change is lost", |desk| {
+        let trace = &desk.surfaces[1].trace;
+        let raised = trace.iter().any(|said| said == "set_layer Overlay");
+        (raised && desk.surfaces[1].picture.is_some()).then_some(())
+    });
+    assert_eq!(compositor.with(|desk| desk.surfaces.len()), 2);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_strip_follows_its_size_and_its_scale() -> Result<(), String> {
+    let compositor = Scripted::start("scale", offer(&[WIDE]));
+    let client = start(&compositor, "strip");
+    let size = |desk: &Desk| {
+        let picture = desk.surfaces.first()?.picture.as_ref()?;
+        Some((picture.size, picture.shows?))
+    };
+    shown(&compositor, 0);
+    let first = compositor.with(move |desk| size(desk));
+    assert_eq!(first, Some(((1920, 48), (1280, 32))), "sharp at once");
+    let becomes = |wanted| {
+        compositor.wait("another size", move |desk| {
+            (size(desk) == Some(wanted)).then_some(())
+        });
+    };
+    compositor.with(|desk| desk.resize(0, (1000, 32)));
+    becomes(((1500, 48), (1000, 32)));
+    compositor.with(|desk| desk.rescale(0, 240));
+    becomes(((2000, 64), (1000, 32)));
+    compositor.with(|desk| desk.rescale(0, 150));
+    becomes(((1250, 40), (1000, 32)));
+    compositor.with(|desk| desk.resize(0, (900, 0)));
+    becomes(((1125, 40), (900, 32)));
+    assert!(client.finish());
+    Ok(())
+}
+
+/// Lets the box of the client's strip, the surface numbered `at`, move, and returns what the frame that
+/// shows it says about its damage.
+fn step(compositor: &Scripted, client: &mut Client, at: usize) -> Vec<[i32; 4]> {
+    let before = compositor.with(move |desk| desk.surfaces[at].presents.len());
+    client.say("step");
+    compositor.wait("no frame", move |desk| {
+        desk.surfaces[at].presents.get(before).cloned()
+    })
+}
+
+fn a_strip_is_sharp_where_only_whole_scales_are_known() -> Result<(), String> {
+    let compositor = Scripted::start(
+        "whole",
+        Offer {
+            fractions: false,
+            ..offer(&[WIDE])
+        },
+    );
+    let client = start(&compositor, "strip");
+    compositor.wait("another size", |desk| {
+        let picture = desk.surfaces.first()?.picture.as_ref()?;
+        (picture.size == (2560, 64) && picture.scale == 2 && picture.shows.is_none()).then_some(())
+    });
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_strip_moves_to_the_monitor_that_the_app_names() -> Result<(), String> {
+    let compositor = Scripted::start("move", offer(&[PLAIN, WIDE]));
+    let mut client = start(&compositor, "strip");
+    assert_eq!(strips(&compositor, 1), ["PLAIN-1"]);
+    client.say("move WIDE-1");
+    shown(&compositor, 1);
+    assert_eq!(strips(&compositor, 1), ["WIDE-1"]);
+    client.say("move WIDE-1");
+    step(&compositor, &mut client, 1);
+    let count = compositor.with(|desk| desk.surfaces.len());
+    assert_eq!(count, 2, "it is there already");
+    assert!(client.finish());
+    Ok(())
+}
+
+/// Checks that `damage` covers a box of 10 logical pixels that moved from `left`
+/// at `scale`, and little else.
+fn assert_moved(damage: &[[i32; 4]], left: i32, scale: f32) {
+    let edge = |logical: i32| logical as f32 * scale;
+    for x in [left, left + 10] {
+        let (from, to) = (edge(x).floor() as i32, edge(x + 10).ceil() as i32);
+        for (x, y) in (from..to).flat_map(|x| (0..edge(10).ceil() as i32).map(move |y| (x, y))) {
+            let within = |[left, top, width, height]: &[i32; 4]| {
+                (*left..left + width).contains(&x) && (*top..top + height).contains(&y)
+            };
+            assert!(damage.iter().any(within), "{x} {y} is not in {damage:?}");
+        }
+    }
+    let area: i32 = damage.iter().map(|rect| rect[2] * rect[3]).sum();
+    let most = (edge(20) + 4.0) * (edge(10) + 4.0);
+    assert!(area as f32 <= most, "only the box moved: {damage:?}");
+}
+
+fn a_frame_names_what_changed_at_every_scale() -> Result<(), String> {
+    let compositor = Scripted::start("damage", offer(&[PLAIN]));
+    let mut client = start(&compositor, "strip");
+    shown(&compositor, 0);
+    let mut left = 0;
+    for scale in [120, 150, 180, 240] {
+        let height = 32 * scale as i32 / 120;
+        compositor.with(move |desk| desk.rescale(0, scale));
+        compositor.wait("another scale", move |desk| {
+            let picture = desk.surfaces[0].picture.as_ref()?;
+            (picture.size.1 == height).then_some(())
+        });
+        settle(&compositor, &mut client);
+        for _ in 0..2 {
+            let damage = step(&compositor, &mut client, 0);
+            assert_moved(&damage, left, scale as f32 / 120.0);
+            left += 10;
+        }
+    }
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_buffer_gets_all_that_changed_since_it_was_written() -> Result<(), String> {
+    let compositor = Scripted::start("missing", offer(&[PLAIN]));
+    let mut client = start(&compositor, "strip");
+    shown(&compositor, 0);
+    compositor.with(|desk| desk.keeps_buffers = true);
+    let mut left = 0;
+    // With one buffer free at a time, each comes back three frames old.
+    for free in [0, 0, 0, 1, 1, 1, 1] {
+        compositor.with(move |desk| desk.release_oldest(free));
+        let damage = step(&compositor, &mut client, 0);
+        assert_moved(&damage, left, 1.0);
+        left += 10;
+        let picture = compositor.with(|desk| desk.surfaces[0].picture.clone());
+        let picture = picture.expect("it shows something");
+        assert_boxed(picture.size, &picture.pixels, left);
+    }
+    compositor.with(|desk| desk.release());
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_buffer_that_the_compositor_holds_is_never_written() -> Result<(), String> {
+    let compositor = Scripted::start("held", offer(&[PLAIN]));
+    let mut client = start(&compositor, "strip");
+    shown(&compositor, 0);
+    compositor.with(|desk| desk.keeps_buffers = true);
+    for _ in 0..3 {
+        step(&compositor, &mut client, 0);
+    }
+    for _ in 0..2 {
+        client.say("step");
+        settle(&compositor, &mut client);
+    }
+    let (count, untouched) = compositor.with(|desk| {
+        let count = desk.surfaces[0].presents.len();
+        (count, desk.release())
+    });
+    assert_eq!(count, 4, "every buffer is taken");
+    assert!(untouched, "a buffer changed while the compositor held it");
+    let (picture, damage) = compositor.wait("the last frame never came", |desk| {
+        let surface = &desk.surfaces[0];
+        let damage = surface.presents.get(4)?.clone();
+        Some((surface.picture.clone()?, damage))
+    });
+    assert_boxed(picture.size, &picture.pixels, 50);
+    assert_eq!(damage, [[0, 0, 800, 32]], "it shows more than one step");
+    assert!(client.finish());
+    Ok(())
+}
+
+/// Checks that a red box of 10 pixels starts at `left`, on white.
+fn assert_boxed((width, height): (i32, i32), pixels: &[u8], left: i32) {
+    for (at, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+        let x = at as i32 % width;
+        let inside = x >= left && x < left + 10 && (at as i32 / width) < 10;
+        let color: &[u8] = if inside {
+            &[0, 0, 255]
+        } else {
+            &[255, 255, 255]
+        };
+        assert_eq!(&pixel[..3], color, "pixel {x} of {width} x {height}");
+    }
+}
+
+fn a_strip_that_the_compositor_closes_is_closed_for_the_app() -> Result<(), String> {
+    let compositor = Scripted::start("closed", offer(&[PLAIN]));
+    let client = start(&compositor, "strips");
+    assert_eq!(strips(&compositor, 1), ["PLAIN-1"]);
+    compositor.with(|desk| desk.close(0));
+    assert_eq!(client.line().as_deref(), Some("built"));
+    assert_eq!(client.line().as_deref(), Some("cleaned up"));
+    assert_eq!(client.line().as_deref(), Some("PLAIN-1 is Closed"));
+    assert_eq!(strips(&compositor, 0), [""; 0]);
+    assert!(client.finish());
+
+    let client = start(&compositor, "strip");
+    assert_eq!(strips(&compositor, 1), ["PLAIN-1"]);
+    compositor.with(|desk| desk.close(1));
+    assert_eq!(client.line().as_deref(), Some("built"));
+    assert_eq!(
+        client.line().as_deref(),
+        Some("ended"),
+        "it was the first one"
+    );
+    Ok(())
+}
+
+/// Waits until the surface numbered `at` was asked for, and tells it `scale`
+/// before its size.
+fn scale_first(compositor: &Scripted, client: &mut Client, at: usize, scale: u32) {
+    compositor.wait("no other surface", move |desk| {
+        desk.surfaces.get(at).map(|_| ())
+    });
+    compositor.with(move |desk| desk.rescale(at, scale));
+    settle(compositor, client);
+    let trace = compositor.with(move |desk| desk.surfaces[at].trace.clone());
+    let early = trace.iter().any(|said| said.starts_with("attach"));
+    assert!(!early, "a picture without a size: {trace:?}");
+}
+
+fn a_scale_waits_for_the_first_size() -> Result<(), String> {
+    let compositor = Scripted::start("scale-first", offer(&[PLAIN]));
+    let mut client = start(&compositor, "strip");
+    shown(&compositor, 0);
+    compositor.with(|desk| desk.silent = true);
+    client.say("rename");
+    scale_first(&compositor, &mut client, 1, 180);
+    compositor.with(|desk| desk.resize(1, (800, 32)));
+    shown(&compositor, 1);
+    let size = compositor.with(|desk| desk.surfaces[1].picture.clone().map(|one| one.size));
+    assert_eq!(size, Some((1200, 48)));
+    assert!(client.finish());
+
+    let compositor = Scripted::start(
+        "whole-first",
+        Offer {
+            fractions: false,
+            surfaces: 6,
+            ..offer(&[PLAIN, WIDE])
+        },
+    );
+    let mut client = start(&compositor, "strip");
+    shown(&compositor, 0);
+    compositor.with(|desk| desk.silent = true);
+    client.say("move WIDE-1");
+    scale_first(&compositor, &mut client, 1, 240);
+    compositor.with(|desk| desk.resize(1, (1280, 32)));
+    shown(&compositor, 1);
+    let picture = compositor.with(|desk| desk.surfaces[1].picture.clone());
+    let picture = picture.expect("it shows something");
+    assert_eq!((picture.size, picture.scale), ((2560, 64), 2));
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_strip_opens_where_its_build_and_its_effects_put_it() -> Result<(), String> {
+    let compositor = Scripted::start("build", offer(&[PLAIN, WIDE]));
+    compositor.with(|desk| desk.silent = true);
+    let mut client = start(&compositor, "shelf");
+    let trace = compositor.wait("no surface", |desk| {
+        let trace = &desk.surfaces.first()?.trace;
+        trace
+            .contains(&String::from("commit"))
+            .then(|| trace.clone())
+    });
+    let hidden = [
+        "get_layer_surface Overlay shelf",
+        "set_layer Overlay",
+        "set_size 0 32",
+        "set_anchor 13",
+        "set_exclusive_zone 0",
+        "set_margin -32 4 0 4",
+    ];
+    assert_eq!(trace[..6], hidden);
+    let screen = |at: usize| {
+        compositor.with(move |desk| desk.surfaces[at].role.as_ref().and_then(|one| one.screen))
+    };
+    assert_eq!(screen(0), Some("WIDE-1"));
+
+    // It has no size yet, and still follows the app.
+    client.say("show");
+    let shows = |trace: &[String]| trace.iter().any(|said| said == "set_exclusive_zone 32");
+    compositor.wait("it stays hidden", move |desk| {
+        shows(&desk.surfaces[0].trace).then_some(())
+    });
+    client.say("home");
+    compositor.wait("it stays there", |desk| desk.surfaces.get(1).map(|_| ()));
+    assert_eq!(screen(1), Some("PLAIN-1"));
+    compositor.with(|desk| {
+        desk.silent = false;
+        desk.resize(1, (792, 32));
+    });
+    let trace = shown(&compositor, 1);
+    assert!(
+        trace.contains(&String::from("set_margin 2 4 0 4")),
+        "{trace:?}"
+    );
+    assert_eq!(compositor.with(|desk| desk.surfaces.len()), 2);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn timers_go_on_while_a_strip_is_covered() -> Result<(), String> {
+    let compositor = Scripted::start("covered", offer(&[PLAIN]));
+    let client = start(&compositor, "animates");
+    shown(&compositor, 0);
+    let process = format!("/proc/{}", client.id());
+    assert_eq!(client.line().as_deref(), Some("built"));
+    compositor.with(|desk| desk.holds_frames = true);
+    assert_eq!(client.line().as_deref(), Some("covered"), "the timer waits");
+    let before = busy_ticks(&process);
+    let ticks = |line: Option<String>| {
+        assert_eq!(line.as_deref(), Some("still"), "the timer waits");
+        busy_ticks(&process) - before
+    };
+    let ticks = ticks(client.line());
+    assert!(ticks < 10, "it does not sleep: {ticks} ticks in a second");
+    assert_eq!(client.line().as_deref(), Some("ended"));
+    Ok(())
+}
+
+fn a_strip_stays_on_its_monitor() -> Result<(), String> {
+    let compositor = Scripted::start("stays", offer(&[PLAIN, WIDE]));
+    let mut client = start(&compositor, "strip");
+    shown(&compositor, 0);
+    client.say("visit WIDE-1");
+    settle(&compositor, &mut client);
+    let count = compositor.with(|desk| desk.surfaces.len());
+    assert_eq!(count, 1, "it went there and back at once");
+    compositor.with(|desk| desk.chooses = Some("WIDE-1"));
+    client.say("rename");
+    shown(&compositor, 1);
+    assert_eq!(strips(&compositor, 1), ["PLAIN-1"]);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_strip_reserves_what_the_compositor_gave_it() -> Result<(), String> {
+    let compositor = Scripted::start("zone", offer(&[PLAIN]));
+    let client = start(&compositor, "strip");
+    shown(&compositor, 0);
+    compositor.with(|desk| desk.resize(0, (800, 24)));
+    compositor.wait("the zone stays", |desk| {
+        let trace = &desk.surfaces[0].trace;
+        let at = trace
+            .iter()
+            .position(|said| said == "set_exclusive_zone 24")?;
+        trace[at..].contains(&String::from("commit")).then_some(())
+    });
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_size_that_no_app_can_lay_out_shows_nothing() -> Result<(), String> {
+    let compositor = Scripted::start("size", offer(&[PLAIN]));
+    let mut client = start(&compositor, "strip");
+    shown(&compositor, 0);
+    let presents = |desk: &mut Desk| desk.surfaces[0].presents.len();
+    let before = compositor.with(presents);
+    compositor.with(|desk| desk.resize(0, (16_777_217, 1)));
+    settle(&compositor, &mut client);
+    assert_eq!(compositor.with(presents), before);
+    compositor.with(|desk| desk.resize(0, (700, 32)));
+    compositor.wait("it stays away", |desk| {
+        let picture = desk.surfaces[0].picture.as_ref()?;
+        (picture.size == (700, 32)).then_some(())
+    });
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_shell_says_why_it_cannot_run() -> Result<(), String> {
+    let compositor = Scripted::start("why", offer(&[PLAIN]));
+    let mut nowhere = compositor.client(&this("strips"));
+    nowhere.env_remove("WAYLAND_DISPLAY");
+    let mut wrong = compositor.client(&this("strips"));
+    wrong.env("WAYLAND_DISPLAY", "wayland-of-nobody");
+    for (command, reason) in [
+        (nowhere, "missing LayerShell"),
+        (wrong, "the compositor could not be reached: "),
+        (
+            compositor.client(&this("gpu")),
+            "the GPU renderer cannot draw the surfaces of a desktop shell yet",
+        ),
+    ] {
+        let said = Client::start(command).line().unwrap_or_default();
+        assert!(said.contains(reason), "{said}");
+    }
+    assert_eq!(compositor.with(|desk| desk.surfaces.len()), 0);
+    Ok(())
+}
+
+fn a_run_leaves_nothing_in_its_process() -> Result<(), String> {
+    let session = Wayland::start("thrice", &[("zwlr_layer_shell_v1", 4)])?;
+    let client = Client::start(session.client(&this("thrice")));
+    let mut said = std::iter::from_fn(|| client.line()).filter(|line| line.starts_with("holds"));
+    let first = said.next().expect("the first run ends");
+    assert_eq!(said.next().as_ref(), Some(&first));
+    assert_eq!(said.next().as_ref(), Some(&first));
+    assert_eq!(first, "holds 0 rings and 0 watchers");
+    Ok(())
+}
+
+fn an_ordinary_window_beside_a_strip_is_refused() -> Result<(), String> {
+    let compositor = Scripted::start("beside", offer(&[PLAIN]));
+    let mut client = start(&compositor, "strip");
+    shown(&compositor, 0);
+    client.say("window");
+    assert_eq!(client.line().as_deref(), Some("built"));
+    let said = client.line();
+    assert_eq!(said.as_deref(), Some("Failed(Unsupported(Toplevel))"));
+    step(&compositor, &mut client, 0);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_shell_ends_with_its_compositor() -> Result<(), String> {
+    let compositor = Scripted::start("gone", offer(&[PLAIN]));
+    let client = start(&compositor, "strips");
+    assert_eq!(strips(&compositor, 1), ["PLAIN-1"]);
+    drop(compositor);
+    assert_eq!(client.line().as_deref(), Some("built"));
+    assert_eq!(client.line().as_deref(), Some("cleaned up"));
+    let said = client.line();
+    assert_eq!(
+        said.as_deref(),
+        Some("the connection to the window system broke")
+    );
+    Ok(())
+}
+
+fn a_strip_keeps_its_space_free_and_sleeps() -> Result<(), String> {
+    let session = Wayland::start("strip", &[("zwlr_layer_shell_v1", 4)])?;
+    let window = Client::start(session.client(&this("maximized")));
+    let height = |line: Option<String>| -> u32 {
+        let line = line.expect("the window draws");
+        line.parse().unwrap_or_else(|_| panic!("a height: {line}"))
+    };
+    let mut whole = height(window.line());
+    // The first frame can come before the compositor made the window larger.
+    while whole < 400 {
+        whole = height(window.line());
+    }
+    // The compositor alone knows which of its monitors has the window.
+    let strip = Client::start(session.client(&this("strips")));
+    // It can draw again before it has another size.
+    let other = |than: u32| {
+        let mut heights = std::iter::repeat_with(|| height(window.line()));
+        heights.find(|height| *height != than)
+    };
+    assert_eq!(other(whole), Some(whole - 34), "the strip and its margin");
+
+    thread::sleep(Duration::from_millis(500));
+    let process = format!("/proc/{}", strip.id());
+    let before = busy_ticks(&process);
+    thread::sleep(Duration::from_secs(5));
+    let ticks = busy_ticks(&process) - before;
+    assert!(
+        ticks < 5,
+        "it does not sleep: {ticks} ticks in five seconds"
+    );
+
+    assert!(strip.finish());
+    assert_eq!(other(whole - 34), Some(whole), "it leaves nothing behind");
+    assert!(window.finish());
+    Ok(())
+}
+
+/// A strip along the top edge.
+fn strip() -> WindowAttributes {
+    let layer = LayerAttributes::new()
+        .anchor(Edges {
+            bottom: false,
+            ..Edges::all(true)
+        })
+        .exclusive_zone(ExclusiveZone::Auto)
+        .margin(Edges {
+            top: 2.0,
+            right: 4.0,
+            bottom: 0.0,
+            left: 4.0,
+        })
+        .namespace("strip");
+    WindowAttributes::new()
+        .size(Size::new(0.0, 32.0))
+        .clear_color(Color::WHITE)
+        .layer(layer)
+}
+
+/// A white strip with a red box that starts at `left`.
+fn view(left: &RwSignal<f32>) -> Element<Panel> {
+    println!("built");
+    let left = left.clone();
+    panel()
+        .width(pct(100.0))
+        .height(pct(100.0))
+        .direction(Direction::Row)
+        .child(panel().width(move || px(left.get())))
+        .child(
+            panel()
+                .width(px(10.0))
+                .height(px(10.0))
+                .background(Color::rgb(255, 0, 0)),
+        )
+}
+
+/// Opens a strip on every monitor, also on those that come later, and says
+/// what becomes of each.
+fn strips_on_each_monitor() -> Element<Panel> {
+    let mut strips = HashMap::new();
+    RenderEffect::new(move || {
+        let mut before = std::mem::take(&mut strips);
+        for output in window::outputs() {
+            let shown = before.remove(&output.id).unwrap_or_else(|| {
+                let strip = window::open(strip().output(output.id), || {
+                    Owner::on_cleanup(|| println!("cleaned up"));
+                    view(&RwSignal::new(0.0))
+                });
+                let (state, name) = (strip.clone(), output.name.unwrap_or_default());
+                RenderEffect::new(move || {
+                    if state.state().is_over() {
+                        println!("{name} is {:?}", state.state());
+                    }
+                });
+                strip
+            });
+            strips.insert(output.id, shown);
+        }
+        for (_, gone) in before {
+            gone.close();
+        }
+    });
+    panel()
+}
+
+/// Returns the monitor called `name`.
+fn monitor(name: &str) -> OutputId {
+    let named = |output: &Output| output.name.as_deref() == Some(name);
+    let output = window::outputs().into_iter().find(named);
+    output.expect("a monitor").id
+}
+
+/// A strip on the monitor "PLAIN-1" that hides behind the edge of "WIDE-1" as
+/// long as `there` is false, and that goes home once `home` is true.
+fn shelf(there: &RwSignal<bool>, home: &RwSignal<bool>) -> WindowHandle {
+    let (there, home) = (there.clone(), home.clone());
+    window::open(strip().output(monitor("PLAIN-1")), move || {
+        window::update_layer(|layer| layer.layer(ShellLayer::Overlay).namespace("shelf"));
+        window::set_output(monitor("WIDE-1"));
+        RenderEffect::new(move || {
+            let (top, zone) = if there.get() {
+                (2.0, ExclusiveZone::Auto)
+            } else {
+                (-32.0, ExclusiveZone::None)
+            };
+            window::update_layer(|layer| {
+                let margin = Edges {
+                    top,
+                    ..layer.margin
+                };
+                layer.margin(margin).exclusive_zone(zone)
+            });
+        });
+        RenderEffect::new(move || {
+            if home.get() {
+                window::set_output(monitor("PLAIN-1"));
+            }
+        });
+        panel()
+    })
+}
+
+/// Prints how many descriptors and threads of the last run are left, once they
+/// had the time to go.
+fn print_rest() {
+    let is_ring =
+        |fd: &Path| std::fs::read_link(fd).is_ok_and(|to| to.to_string_lossy().contains("eventfd"));
+    let left = || {
+        let rings = count("/proc/self/fd", is_ring);
+        (
+            rings,
+            count("/proc/self/task", |task| is_thread(task, "smudge-")),
+        )
+    };
+    let gone = wait_for(|| Some(left()).filter(|left| *left == (0, 0)));
+    let (rings, watchers) = gone.unwrap_or_else(left);
+    println!("holds {rings} rings and {watchers} watchers");
+}
+
+/// Does what the check says, one line after the other, until an empty one ends
+/// the run.
+fn listen(left: RwSignal<f32>) {
+    let heard = channel(move |line: String| match line.as_str() {
+        "step" => left.update(|left| *left += 10.0),
+        "hello" => answer(4),
+        "overlay" => window::update_layer(|layer| layer.layer(ShellLayer::Overlay)),
+        "rename" => window::update_layer(|layer| layer.namespace("other")),
+        "window" => println!("{:?}", window::open(WindowAttributes::new(), panel).state()),
+        "" => window::quit(),
+        other => {
+            let (what, name) = other.split_once(' ').expect("a verb and a monitor");
+            let here = window::output().map(|output| output.id);
+            window::set_output(monitor(name));
+            if let Some(here) = here.filter(|_| what == "visit") {
+                window::set_output(here);
+            }
+        }
+    });
+    read_lines(move |line| heard.send(line).is_ok());
+}
+
+/// Hands every line of the input to `heard`, as long as that is true.
+fn read_lines(heard: impl Fn(String) -> bool + Send + 'static) {
+    thread::spawn(move || {
+        let mut lines = std::io::stdin().lock().lines().map_while(Result::ok);
+        lines.all(heard)
+    });
+}
+
+/// The options of an app that opens its surfaces itself.
+fn hidden(renderer: RendererChoice) -> WindowOptions {
+    WindowOptions {
+        window: WindowAttributes::new()
+            .layer(LayerAttributes::new())
+            .visible(false),
+        run_until: RunUntil::Quit,
+        renderer,
+        ..WindowOptions::default()
+    }
+}
+
+/// Runs the client `name`, if it is one of this module.
+pub(crate) fn client(name: &str) -> Option<ExitCode> {
+    let ended = match name {
+        "strip" => {
+            let left = RwSignal::new(0.0);
+            let shown = left.clone();
+            run_with(strip(), move || view(&shown), move |_| listen(left))
+        }
+        "shelf" => {
+            let there = RwSignal::new(false);
+            let home = RwSignal::new(false);
+            let (shows, returns) = (there.clone(), home.clone());
+            run_with(
+                hidden(RendererChoice::Cpu),
+                move || {
+                    let shelf = shelf(&there, &home);
+                    Owner::on_cleanup(move || drop(shelf));
+                    panel()
+                },
+                move |_| {
+                    let heard = channel(move |line: String| match line.as_str() {
+                        "show" => shows.set(true),
+                        "home" => returns.set(true),
+                        _ => window::quit(),
+                    });
+                    read_lines(move |line| heard.send(line).is_ok());
+                },
+            )
+        }
+        "animates" => run_with(
+            strip(),
+            || view(&RwSignal::new(0.0)),
+            |app| {
+                app.set_tick(|_| {});
+                timer::after(Duration::from_secs(1), || println!("covered"));
+                timer::after(Duration::from_secs(2), || println!("still"));
+                timer::after(Duration::from_millis(2100), window::quit);
+            },
+        ),
+        "gpu" => run_with(hidden(RendererChoice::Gpu), panel, |_| {}),
+        "thrice" => (0..3).try_for_each(|_| {
+            let build = || {
+                window::reduced_motion();
+                panel()
+            };
+            run_with(strip(), build, |_| {
+                timer::after(Duration::from_millis(500), window::quit);
+            })?;
+            print_rest();
+            Ok(())
+        }),
+        "maximized" => run_with(
+            WindowOptions {
+                window: WindowAttributes::new()
+                    .size(Size::new(300.0, 200.0))
+                    .maximized(true),
+                on_frame: Some(Rc::new(|_, stats| println!("{}", stats.surface_height))),
+                ..WindowOptions::default()
+            },
+            panel,
+            |_| listen(RwSignal::new(0.0)),
+        ),
+        "strips" => run_with(
+            hidden(RendererChoice::default()),
+            strips_on_each_monitor,
+            |_| listen(RwSignal::new(0.0)),
+        ),
+        _ => return None,
+    };
+    Some(match ended {
+        Ok(()) => {
+            println!("ended");
+            ExitCode::SUCCESS
+        }
+        Err(PlatformError::Unsupported(missing)) => {
+            println!("missing {missing:?}");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            println!("{error}");
+            ExitCode::FAILURE
+        }
+    })
+}

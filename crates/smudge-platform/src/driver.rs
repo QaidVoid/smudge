@@ -1130,7 +1130,8 @@ impl Driver {
     }
 
     /// Runs the window commands the app queued, and returns whether there
-    /// were any.
+    /// were any. The surface of a desktop shell that has not opened yet opens
+    /// where the commands put it.
     fn obey(&mut self) -> bool {
         let commands = self.app.take_window_commands();
         let any = !commands.is_empty();
@@ -1158,6 +1159,21 @@ impl Driver {
                     host.push(HostRequest::Window(surface, command));
                 }
                 WindowCommand::Quit => self.closing = true,
+                #[cfg(all(feature = "window", target_os = "linux"))]
+                command
+                    if let Some(wanted) = self.wanted.iter_mut().find(|wanted| {
+                        wanted.surface == surface
+                            && matches!(wanted.attributes.role, SurfaceRole::Layer(_))
+                    }) =>
+                {
+                    match command {
+                        WindowCommand::SetLayer(layer) => {
+                            wanted.attributes.role = SurfaceRole::Layer(layer);
+                        }
+                        WindowCommand::MoveTo(output) => wanted.attributes.output = Some(output),
+                        _ => {}
+                    }
+                }
                 command => {
                     self.on(surface, |pane, app| pane.apply_command(app, command));
                 }
@@ -1272,11 +1288,35 @@ impl Driver {
         self.wanted.pop_front()
     }
 
+    /// Returns the next window the app asked for, unless `known` says that the
+    /// backend is at it already.
+    #[cfg(all(feature = "window", target_os = "linux"))]
+    pub(crate) fn next_wanted(
+        &self,
+        known: impl Fn(SurfaceId) -> bool,
+    ) -> Option<(SurfaceId, &WindowAttributes)> {
+        let mut wanted = self.wanted.iter().filter(|_| !self.closing);
+        let next = wanted.find(|wanted| !known(wanted.surface))?;
+        Some((next.surface, &next.attributes))
+    }
+
+    /// Returns what the window that shows `surface` opens with, as long as the
+    /// app wants it and it has not opened yet.
+    #[cfg(all(feature = "window", target_os = "linux"))]
+    pub(crate) fn wanted_attributes(&self, surface: SurfaceId) -> Option<&WindowAttributes> {
+        let mut wanted = self.wanted.iter();
+        let found = wanted.find(|wanted| wanted.surface == surface)?;
+        Some(&found.attributes)
+    }
+
     /// Takes the window the app asked for that shows `surface`, as
     /// [`Driver::take_wanted`] takes the next one.
-    #[cfg(all(
-        feature = "embed",
-        not(any(target_arch = "wasm32", target_os = "android"))
+    #[cfg(any(
+        all(feature = "window", target_os = "linux"),
+        all(
+            feature = "embed",
+            not(any(target_arch = "wasm32", target_os = "android"))
+        )
     ))]
     pub(crate) fn take_wanted_for(&mut self, surface: SurfaceId) -> Option<Wanted> {
         let mut wanted = self.wanted.iter();
@@ -1593,7 +1633,9 @@ impl Driver {
     ///
     /// A window that draws frame after frame runs the timers in its frames.
     /// With several windows they run here as well, because the one that draws
-    /// may be covered, and then its frames can stand still.
+    /// may be covered, and then its frames can stand still. The same holds for
+    /// one window whose backend tells that the window system holds its frames
+    /// back.
     ///
     /// An app with nothing that draws runs its due timers between frames: one
     /// that writes a signal wakes a window through the app's wake callback,
@@ -1615,7 +1657,7 @@ impl Driver {
             driven |= pace == Pace::Driven;
             soonest = earliest(soonest, at);
         });
-        let alone = self.panes.len() == 1;
+        let alone = matches!(&self.panes[..], [pane] if !pane.backend.is_blocked());
         if held || driven && alone || self.is_stopped() {
             return soonest;
         }

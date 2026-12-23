@@ -158,11 +158,9 @@ mod a11y_delivery;
 mod reduced_motion;
 mod renderer;
 #[cfg(all(feature = "window", target_os = "linux"))]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no window presents through shared memory yet")
-)]
 mod shm;
+#[cfg(all(feature = "window", target_os = "linux"))]
+mod wayland;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod web_appearance;
 #[cfg(target_arch = "wasm32")]

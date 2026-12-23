@@ -1012,9 +1012,14 @@ impl Pane {
     /// and refuse the gesture later; the release that then arrives reaches
     /// no handler, because the app ignores the release of a press it ended.
     ///
-    /// Without a surface no command is carried out.
+    /// Without a surface only a command that says where a surface of a desktop
+    /// shell belongs is carried out, because the next one opens there.
     pub(super) fn apply_command(&mut self, app: &mut App, command: WindowCommand) {
-        if !self.is_shown() {
+        let places = matches!(
+            command,
+            WindowCommand::MoveTo(_) | WindowCommand::SetLayer(_)
+        );
+        if !self.is_shown() && !(places && self.backend.keeps_its_place()) {
             return;
         }
         match command {

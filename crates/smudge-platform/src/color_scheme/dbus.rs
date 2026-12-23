@@ -92,6 +92,11 @@ impl Connection {
         None
     }
 
+    /// Returns another handle to the socket, for closing it from outside.
+    pub(super) fn stream(&self) -> Option<UnixStream> {
+        self.stream.try_clone().ok()
+    }
+
     /// Builds a connection on a socket that is already connected, naming
     /// the user `uid` to the bus over the handshake.
     fn authenticated(stream: UnixStream, uid: u32) -> Option<Connection> {

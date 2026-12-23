@@ -1,0 +1,885 @@
+//! A small compositor that a check scripts, and that records what a client
+//! asks of it in the order it arrives.
+//!
+//! It shows nothing. It answers a layer surface as a real compositor does,
+//! unless the check holds an answer back, and it ends the connection of a
+//! client that breaks a rule of the protocol.
+
+use std::fs::File;
+use std::os::unix::fs::FileExt;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use wayland_protocols::wp::fractional_scale::v1::server::{
+    wp_fractional_scale_manager_v1::{self, WpFractionalScaleManagerV1},
+    wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+};
+use wayland_protocols::wp::viewporter::server::{
+    wp_viewport::{self, WpViewport},
+    wp_viewporter::{self, WpViewporter},
+};
+use wayland_protocols::xdg::xdg_output::zv1::server::{
+    zxdg_output_manager_v1::{self, ZxdgOutputManagerV1},
+    zxdg_output_v1::{self, ZxdgOutputV1},
+};
+use wayland_protocols_wlr::layer_shell::v1::server::{
+    zwlr_layer_shell_v1::{self, ZwlrLayerShellV1},
+    zwlr_layer_surface_v1::{self, Anchor, ZwlrLayerSurfaceV1},
+};
+use wayland_server::backend::{ClientData, GlobalId};
+use wayland_server::protocol::{
+    wl_buffer::{self, WlBuffer},
+    wl_callback::{self, WlCallback},
+    wl_compositor::{self, WlCompositor},
+    wl_output::{self, WlOutput},
+    wl_region::{self, WlRegion},
+    wl_shm::{self, WlShm},
+    wl_shm_pool::{self, WlShmPool},
+    wl_surface::{self, WlSurface},
+};
+use wayland_server::{
+    Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, ListeningSocket, New,
+    Resource,
+};
+
+use crate::server::{private, private_dir, wait_for};
+
+/// The name of the compositor's socket.
+const SOCKET: &str = "wayland-scripted";
+
+/// Something to do on the compositor's thread.
+type Task = Box<dyn FnOnce(&mut Desk) + Send>;
+
+/// A monitor of the compositor.
+#[derive(Clone, Copy)]
+pub(crate) struct Screen {
+    pub(crate) name: &'static str,
+    /// The size in physical pixels.
+    pub(crate) mode: (i32, i32),
+    /// The size in logical pixels.
+    pub(crate) logical: (i32, i32),
+}
+
+/// What the compositor offers.
+pub(crate) struct Offer {
+    pub(crate) screens: Vec<Screen>,
+    /// Whether it knows the surfaces of a desktop shell.
+    pub(crate) layers: bool,
+    /// Whether it scales by fractions, for which it stretches buffers.
+    pub(crate) fractions: bool,
+    /// The version of the surfaces. From 6 on they have whole scales of their own.
+    pub(crate) surfaces: u32,
+}
+
+/// The running compositor. It ends with the check.
+pub(crate) struct Scripted {
+    /// Missing once the compositor has to end.
+    tasks: Option<Sender<Task>>,
+    thread: Option<JoinHandle<()>>,
+    dir: PathBuf,
+}
+
+impl Drop for Scripted {
+    /// Waits until the socket is gone, so that a later compositor can have the
+    /// same name.
+    fn drop(&mut self) {
+        self.tasks = None;
+        let ended = self.thread.take().map(JoinHandle::join);
+        let _ = std::fs::remove_dir_all(&self.dir);
+        if matches!(ended, Some(Err(_))) && !thread::panicking() {
+            panic!("the compositor broke");
+        }
+    }
+}
+
+impl Scripted {
+    /// Starts a compositor for the check `name`.
+    pub(crate) fn start(name: &str, offer: Offer) -> Scripted {
+        let dir = private_dir(name);
+        let (tasks, waiting) = channel();
+        let (ready, started) = channel();
+        let socket = dir.join(SOCKET);
+        let thread = thread::spawn(move || {
+            let socket = ListeningSocket::bind_absolute(socket).expect("a new socket");
+            let mut display = Display::new().expect("a display");
+            let mut desk = Desk::new(display.handle(), offer);
+            ready.send(()).expect("the check waits");
+            serve(&mut display, &mut desk, &socket, &waiting);
+        });
+        started.recv().expect("the compositor starts");
+        Scripted {
+            tasks: Some(tasks),
+            thread: Some(thread),
+            dir,
+        }
+    }
+
+    /// Prepares `program` as a client.
+    pub(crate) fn client(&self, program: &Command) -> Command {
+        let mut command = private(program, &self.dir);
+        command.env("WAYLAND_DISPLAY", SOCKET);
+        command
+    }
+
+    /// Runs `task` with the state of the compositor.
+    pub(crate) fn with<T: Send + 'static>(
+        &self,
+        task: impl FnOnce(&mut Desk) -> T + Send + 'static,
+    ) -> T {
+        let (answer, answered) = channel();
+        let task = Box::new(move |desk: &mut Desk| {
+            let _ = answer.send(task(desk));
+        });
+        let tasks = self.tasks.as_ref().expect("only a drop ends it");
+        tasks.send(task).expect("the compositor runs");
+        answered.recv().expect("the compositor runs")
+    }
+
+    /// Asks `ready` until it has an answer.
+    ///
+    /// # Panics
+    ///
+    /// Panics with `what` when none comes.
+    pub(crate) fn wait<T: Send + 'static>(
+        &self,
+        what: &str,
+        ready: impl Fn(&Desk) -> Option<T> + Send + Sync + 'static,
+    ) -> T {
+        let ready = Arc::new(ready);
+        let found = wait_for(|| {
+            let ready = Arc::clone(&ready);
+            self.with(move |desk| ready(desk))
+        });
+        found.unwrap_or_else(|| {
+            let traces = self.with(|desk| {
+                let each = desk.surfaces.iter();
+                each.map(|one| one.trace.clone()).collect::<Vec<_>>()
+            });
+            panic!("{what}, after {traces:#?}")
+        })
+    }
+}
+
+fn serve(
+    display: &mut Display<Desk>,
+    desk: &mut Desk,
+    socket: &ListeningSocket,
+    tasks: &Receiver<Task>,
+) {
+    struct Nothing;
+    impl ClientData for Nothing {}
+
+    loop {
+        while let Ok(Some(stream)) = socket.accept() {
+            let mut display = display.handle();
+            let _ = display.insert_client(stream, Arc::new(Nothing));
+        }
+        display.dispatch_clients(desk).expect("the socket works");
+        if !desk.holds_frames {
+            for callback in desk.callbacks.drain(..) {
+                callback.done(0);
+            }
+        }
+        display.flush_clients().expect("the socket works");
+        match tasks.recv_timeout(Duration::from_millis(1)) {
+            Ok(task) => task(desk),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// What the compositor holds.
+pub(crate) struct Desk {
+    display: DisplayHandle,
+    monitors: Vec<Monitor>,
+    /// Every surface that a client ever made.
+    pub(crate) surfaces: Vec<Surface>,
+    /// Whether nobody tells the clients when to draw the next frame.
+    pub(crate) holds_frames: bool,
+    /// Whether the compositor keeps every buffer it gets.
+    pub(crate) keeps_buffers: bool,
+    /// Whether a new layer surface gets no size.
+    pub(crate) silent: bool,
+    /// The monitor for a surface that names none, instead of the first one.
+    pub(crate) chooses: Option<&'static str>,
+    callbacks: Vec<WlCallback>,
+    /// The buffers that the compositor keeps, with their pixels.
+    kept: Vec<(WlBuffer, Vec<u8>)>,
+    serial: u32,
+}
+
+struct Monitor {
+    screen: Screen,
+    global: GlobalId,
+    bound: Vec<WlOutput>,
+}
+
+/// A surface and what a client asked of it.
+pub(crate) struct Surface {
+    object: WlSurface,
+    /// Every request since it exists.
+    pub(crate) trace: Vec<String>,
+    pub(crate) role: Option<Role>,
+    /// Whether it is there still.
+    pub(crate) alive: bool,
+    /// The buffer of the next commit.
+    attached: Option<WlBuffer>,
+    damage: Vec<[i32; 4]>,
+    frame: Option<WlCallback>,
+    destination: Option<(i32, i32)>,
+    scale: i32,
+    fraction: Option<WpFractionalScaleV1>,
+    /// What it shows.
+    pub(crate) picture: Option<Picture>,
+    /// What each commit with a buffer said that changed.
+    pub(crate) presents: Vec<Vec<[i32; 4]>>,
+}
+
+/// The pixels of a surface and how large they show.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Picture {
+    pub(crate) size: (i32, i32),
+    pub(crate) shows: Option<(i32, i32)>,
+    /// How many pixels of the buffer make one of the surface.
+    pub(crate) scale: i32,
+    pub(crate) pixels: Vec<u8>,
+}
+
+impl Picture {
+    /// Takes the parts of `pixels` that `damage` names, as a compositor may that
+    /// keeps a copy.
+    fn update(&mut self, pixels: &[u8], damage: &[[i32; 4]]) {
+        let (columns, rows) = self.size;
+        for [x, y, width, height] in damage {
+            let (left, right) = ((*x).max(0), (x + width).min(columns));
+            for row in (*y).max(0)..(y + height).min(rows) {
+                let at = |column: i32| ((row * columns + column) * 4) as usize;
+                let part = at(left)..at(right);
+                self.pixels[part.clone()].copy_from_slice(&pixels[part]);
+            }
+        }
+    }
+}
+
+/// The place of a layer surface.
+pub(crate) struct Role {
+    object: ZwlrLayerSurfaceV1,
+    /// The name of the monitor that shows it, if there is one.
+    pub(crate) screen: Option<&'static str>,
+    size: (u32, u32),
+    anchor: Anchor,
+    /// The serial that the client has to answer before it shows pixels.
+    configured: Option<u32>,
+    answered: bool,
+}
+
+impl Desk {
+    fn new(display: DisplayHandle, offer: Offer) -> Desk {
+        display.create_global::<Desk, WlCompositor, ()>(offer.surfaces, ());
+        display.create_global::<Desk, WlShm, ()>(1, ());
+        display.create_global::<Desk, ZxdgOutputManagerV1, ()>(3, ());
+        if offer.layers {
+            display.create_global::<Desk, ZwlrLayerShellV1, ()>(4, ());
+        }
+        if offer.fractions {
+            display.create_global::<Desk, WpViewporter, ()>(1, ());
+            display.create_global::<Desk, WpFractionalScaleManagerV1, ()>(1, ());
+        }
+        let mut desk = Desk {
+            display,
+            monitors: Vec::new(),
+            surfaces: Vec::new(),
+            holds_frames: false,
+            keeps_buffers: false,
+            silent: false,
+            chooses: None,
+            callbacks: Vec::new(),
+            kept: Vec::new(),
+            serial: 0,
+        };
+        for screen in offer.screens {
+            desk.plug(screen);
+        }
+        desk
+    }
+
+    /// Connects a monitor.
+    pub(crate) fn plug(&mut self, screen: Screen) {
+        let global = self
+            .display
+            .create_global::<Desk, WlOutput, _>(4, screen.name);
+        self.monitors.push(Monitor {
+            screen,
+            global,
+            bound: Vec::new(),
+        });
+    }
+
+    /// Takes the monitor `name` away with the surfaces on it.
+    pub(crate) fn unplug(&mut self, name: &str) {
+        for surface in &self.surfaces {
+            if let Some(role) = &surface.role
+                && role.screen == Some(name)
+                && surface.alive
+            {
+                role.object.closed();
+            }
+        }
+        let at = self
+            .monitors
+            .iter()
+            .position(|one| one.screen.name == name)
+            .expect("a monitor");
+        let gone = self.monitors.remove(at);
+        self.display.disable_global::<Desk>(gone.global);
+    }
+
+    /// Gives back every buffer that the compositor kept, and returns whether
+    /// none of them changed meanwhile.
+    pub(crate) fn release(&mut self) -> bool {
+        self.release_oldest(self.kept.len())
+    }
+
+    /// Does what [`Desk::release`] does with the `count` buffers that the
+    /// compositor has had for the longest time.
+    pub(crate) fn release_oldest(&mut self, count: usize) -> bool {
+        let mut untouched = true;
+        for (buffer, before) in self.kept.drain(..count) {
+            let pixels: &Pixels = buffer.data().expect("shared memory");
+            untouched &= pixels.read() == before;
+            buffer.release();
+        }
+        untouched
+    }
+
+    /// Returns the layer surfaces that are there.
+    pub(crate) fn open(&self) -> impl Iterator<Item = &Surface> {
+        let each = self.surfaces.iter();
+        each.filter(|one| one.alive && one.role.is_some())
+    }
+
+    /// Tells the layer surface numbered `at` another size.
+    pub(crate) fn resize(&mut self, at: usize, size: (u32, u32)) {
+        self.serial += 1;
+        let role = self.surfaces[at].role.as_mut().expect("a layer surface");
+        role.configured = Some(self.serial);
+        role.object.configure(self.serial, size.0, size.1);
+    }
+
+    /// Tells the surface numbered `at` another scale, in steps of 1/120.
+    pub(crate) fn rescale(&mut self, at: usize, scale: u32) {
+        let surface = &self.surfaces[at];
+        match &surface.fraction {
+            Some(fraction) => fraction.preferred_scale(scale),
+            None => surface.object.preferred_buffer_scale(scale as i32 / 120),
+        }
+    }
+
+    /// Takes the layer surface numbered `at` away.
+    pub(crate) fn close(&mut self, at: usize) {
+        let role = self.surfaces[at].role.as_ref().expect("a layer surface");
+        role.object.closed();
+    }
+
+    fn surface(&mut self, object: &WlSurface) -> &mut Surface {
+        let mut each = self.surfaces.iter_mut();
+        each.find(|one| one.object == *object).expect("a surface")
+    }
+
+    fn layer(&mut self, object: &ZwlrLayerSurfaceV1) -> &mut Surface {
+        let mut each = self.surfaces.iter_mut();
+        let found = each.find(|one| one.role.as_ref().is_some_and(|role| role.object == *object));
+        found.expect("a layer surface")
+    }
+
+    fn commit(&mut self, object: &WlSurface) {
+        let (silent, serial) = (self.silent, self.serial + 1);
+        let sizes: Vec<Screen> = self.monitors.iter().map(|one| one.screen).collect();
+        let surface = self.surface(object);
+        surface.trace.push(String::from("commit"));
+        let frame = surface.frame.take();
+        let damage = std::mem::take(&mut surface.damage);
+        let buffer = surface.attached.take();
+        let mut entered = None;
+        if let Some(role) = &mut surface.role {
+            let (left, right) = (Anchor::Left, Anchor::Right);
+            let (top, bottom) = (Anchor::Top, Anchor::Bottom);
+            if role.size.0 == 0 && !role.anchor.contains(left | right)
+                || role.size.1 == 0 && !role.anchor.contains(top | bottom)
+            {
+                let error = zwlr_layer_surface_v1::Error::InvalidSize;
+                role.object.post_error(error, "a size of zero");
+                return;
+            }
+            if buffer.is_some() && !role.answered {
+                let error = zwlr_layer_surface_v1::Error::InvalidSurfaceState;
+                role.object
+                    .post_error(error, "a buffer before the first answer");
+                return;
+            }
+            if role.configured.is_none() && !silent {
+                let screen = sizes.iter().find(|one| Some(one.name) == role.screen);
+                match screen {
+                    Some(screen) => {
+                        let or = |own: u32, all: i32| if own == 0 { all as u32 } else { own };
+                        let width = or(role.size.0, screen.logical.0);
+                        let height = or(role.size.1, screen.logical.1);
+                        role.configured = Some(serial);
+                        role.object.configure(serial, width, height);
+                    }
+                    None => role.object.closed(),
+                }
+            }
+            if buffer.is_some() && surface.picture.is_none() {
+                entered = role.screen;
+            }
+        }
+        if let Some(buffer) = &buffer {
+            let pixels: &Pixels = buffer.data().expect("a buffer of shared memory");
+            let whole = pixels.read();
+            let (width, height) = pixels.size;
+            assert!(
+                width % surface.scale == 0 && height % surface.scale == 0,
+                "a part of a logical pixel"
+            );
+            if let Some(shown) = &mut surface.picture
+                && shown.size == pixels.size
+            {
+                shown.update(&whole, &damage);
+                let same = shown.pixels == whole;
+                assert!(same, "the damage or the buffer misses a change: {damage:?}");
+            }
+            surface.picture = Some(Picture {
+                size: pixels.size,
+                shows: surface.destination,
+                scale: surface.scale,
+                pixels: whole,
+            });
+            surface.presents.push(damage);
+        }
+        self.serial = serial;
+        self.callbacks.extend(frame);
+        if let Some(name) = entered {
+            let mut each = self.monitors.iter();
+            let monitor = each.find(|one| one.screen.name == name);
+            let bound = monitor.iter().flat_map(|one| &one.bound);
+            for output in bound.filter(|output| output.client() == object.client()) {
+                object.enter(output);
+            }
+        }
+        match buffer {
+            Some(buffer) if self.keeps_buffers => {
+                let pixels: &Pixels = buffer.data().expect("shared memory");
+                let now = pixels.read();
+                self.kept.push((buffer, now));
+            }
+            Some(buffer) => buffer.release(),
+            None => {}
+        }
+    }
+}
+
+/// The part of a client's memory that a buffer names.
+struct Pixels {
+    memory: Arc<File>,
+    offset: i32,
+    stride: i32,
+    size: (i32, i32),
+}
+
+/// The memory that a client shares, and how much of it the client named.
+struct Pool {
+    memory: Arc<File>,
+    size: AtomicI32,
+}
+
+impl Pixels {
+    /// Reads the red, green, blue and unused bytes of every pixel.
+    fn read(&self) -> Vec<u8> {
+        let row = self.size.0 as usize * 4;
+        let mut pixels = vec![0; row * self.size.1 as usize];
+        for (at, row) in pixels.chunks_exact_mut(row).enumerate() {
+            let at = self.offset as u64 + at as u64 * self.stride as u64;
+            self.memory
+                .read_exact_at(row, at)
+                .expect("the client gave all of its memory");
+        }
+        pixels
+    }
+}
+
+/// Hands out a global that says nothing when a client binds it.
+macro_rules! offer {
+    ($($global:ty),* $(,)?) => {$(
+        impl GlobalDispatch<$global, ()> for Desk {
+            fn bind(
+                _: &mut Desk,
+                _: &DisplayHandle,
+                _: &Client,
+                new: New<$global>,
+                (): &(),
+                init: &mut DataInit<'_, Desk>,
+            ) {
+                init.init(new, ());
+            }
+        }
+    )*};
+}
+
+offer!(
+    WlCompositor,
+    ZxdgOutputManagerV1,
+    ZwlrLayerShellV1,
+    WpViewporter,
+    WpFractionalScaleManagerV1,
+);
+
+/// Answers the requests of an object, for which `$desk`, `$object`, `$request`,
+/// `$data` and `$init` name what a request comes with.
+macro_rules! requests {
+    ($object:ty, $data:ty, $module:ident,
+     |$desk:pat_param, $resource:pat_param, $request:ident, $user:pat_param, $init:pat_param| $body:expr) => {
+        impl Dispatch<$object, $data> for Desk {
+            fn request(
+                $desk: &mut Desk,
+                _: &Client,
+                $resource: &$object,
+                $request: $module::Request,
+                $user: &$data,
+                _: &DisplayHandle,
+                $init: &mut DataInit<'_, Desk>,
+            ) {
+                $body
+            }
+        }
+    };
+}
+
+impl GlobalDispatch<WlShm, ()> for Desk {
+    fn bind(
+        _: &mut Desk,
+        _: &DisplayHandle,
+        _: &Client,
+        new: New<WlShm>,
+        (): &(),
+        init: &mut DataInit<'_, Desk>,
+    ) {
+        let shm = init.init(new, ());
+        shm.format(wl_shm::Format::Xrgb8888);
+    }
+}
+
+impl GlobalDispatch<WlOutput, &'static str> for Desk {
+    fn bind(
+        desk: &mut Desk,
+        _: &DisplayHandle,
+        _: &Client,
+        new: New<WlOutput>,
+        name: &&'static str,
+        init: &mut DataInit<'_, Desk>,
+    ) {
+        let output = init.init(new, *name);
+        let mut each = desk.monitors.iter_mut();
+        let Some(monitor) = each.find(|one| one.screen.name == *name) else {
+            return;
+        };
+        let (width, height) = monitor.screen.mode;
+        let scale = (width + monitor.screen.logical.0 - 1) / monitor.screen.logical.0;
+        output.geometry(
+            0,
+            0,
+            0,
+            0,
+            wl_output::Subpixel::Unknown,
+            String::new(),
+            String::new(),
+            wl_output::Transform::Normal,
+        );
+        output.mode(wl_output::Mode::Current, width, height, 60_000);
+        output.scale(scale);
+        output.name((*name).to_owned());
+        output.done();
+        monitor.bound.push(output);
+    }
+}
+
+requests!(WlOutput, &'static str, wl_output, |_, _, request, _, _| {
+    let _ = request;
+});
+requests!(WlRegion, (), wl_region, |_, _, request, _, _| {
+    let _ = request;
+});
+requests!(WlCallback, (), wl_callback, |_, _, request, _, _| {
+    let _ = request;
+});
+requests!(WlBuffer, Pixels, wl_buffer, |_, _, request, _, _| {
+    let _ = request;
+});
+requests!(ZxdgOutputV1, (), zxdg_output_v1, |_, _, request, _, _| {
+    let _ = request;
+});
+requests!(
+    WpFractionalScaleV1,
+    (),
+    wp_fractional_scale_v1,
+    |_, _, request, _, _| {
+        let _ = request;
+    }
+);
+
+requests!(
+    WlCompositor,
+    (),
+    wl_compositor,
+    |desk, _, request, _, init| match request {
+        wl_compositor::Request::CreateSurface { id } => {
+            let object = init.init(id, ());
+            desk.surfaces.push(Surface {
+                object,
+                trace: Vec::new(),
+                role: None,
+                alive: true,
+                attached: None,
+                damage: Vec::new(),
+                frame: None,
+                destination: None,
+                scale: 1,
+                fraction: None,
+                picture: None,
+                presents: Vec::new(),
+            });
+        }
+        wl_compositor::Request::CreateRegion { id } => {
+            init.init(id, ());
+        }
+        _ => {}
+    }
+);
+
+requests!(WlShm, (), wl_shm, |_, _, request, _, init| {
+    if let wl_shm::Request::CreatePool { id, fd, size } = request {
+        let pool = Pool {
+            memory: Arc::new(File::from(fd)),
+            size: AtomicI32::new(size),
+        };
+        init.init(id, pool);
+    }
+});
+
+requests!(
+    WlShmPool,
+    Pool,
+    wl_shm_pool,
+    |_, _, request, pool, init| match request {
+        wl_shm_pool::Request::CreateBuffer {
+            id,
+            offset,
+            width,
+            height,
+            stride,
+            ..
+        } => {
+            let end = i64::from(offset) + i64::from(stride) * i64::from(height);
+            assert!(
+                offset >= 0 && width > 0 && height > 0 && stride >= width * 4,
+                "no room for a picture"
+            );
+            assert!(
+                end <= i64::from(pool.size.load(Ordering::Relaxed)),
+                "the buffer ends behind its pool"
+            );
+            init.init(
+                id,
+                Pixels {
+                    memory: Arc::clone(&pool.memory),
+                    offset,
+                    stride,
+                    size: (width, height),
+                },
+            );
+        }
+        wl_shm_pool::Request::Resize { size } => pool.size.store(size, Ordering::Relaxed),
+        _ => {}
+    }
+);
+
+requests!(
+    WlSurface,
+    (),
+    wl_surface,
+    |desk, object, request, _, init| {
+        if matches!(request, wl_surface::Request::Commit) {
+            return desk.commit(object);
+        }
+        let surface = desk.surface(object);
+        match request {
+            wl_surface::Request::Attach { buffer, .. } => {
+                surface.trace.push(match &buffer {
+                    Some(buffer) => {
+                        let pixels: &Pixels = buffer.data().expect("shared memory");
+                        format!("attach {} {}", pixels.size.0, pixels.size.1)
+                    }
+                    None => String::from("attach nothing"),
+                });
+                surface.attached = buffer;
+            }
+            wl_surface::Request::DamageBuffer {
+                x,
+                y,
+                width,
+                height,
+            } => surface.damage.push([x, y, width, height]),
+            wl_surface::Request::SetBufferScale { scale } => surface.scale = scale,
+            wl_surface::Request::Frame { callback } => {
+                surface.frame = Some(init.init(callback, ()));
+            }
+            wl_surface::Request::Destroy => {
+                surface.trace.push(String::from("destroy"));
+                surface.alive = false;
+            }
+            _ => {}
+        }
+    }
+);
+
+requests!(
+    ZxdgOutputManagerV1,
+    (),
+    zxdg_output_manager_v1,
+    |desk, _, request, _, init| {
+        if let zxdg_output_manager_v1::Request::GetXdgOutput { id, output } = request {
+            let details = init.init(id, ());
+            let name: &&str = output.data().expect("a monitor");
+            let mut each = desk.monitors.iter();
+            if let Some(monitor) = each.find(|one| one.screen.name == *name) {
+                details.logical_position(0, 0);
+                let (width, height) = monitor.screen.logical;
+                details.logical_size(width, height);
+                output.done();
+            }
+        }
+    }
+);
+
+requests!(WpViewporter, (), wp_viewporter, |_, _, request, _, init| {
+    if let wp_viewporter::Request::GetViewport { id, surface } = request {
+        init.init(id, surface);
+    }
+});
+
+requests!(
+    WpViewport,
+    WlSurface,
+    wp_viewport,
+    |desk, _, request, surface, _| {
+        if let wp_viewport::Request::SetDestination { width, height } = request {
+            desk.surface(surface).destination = Some((width, height));
+        }
+    }
+);
+
+requests!(
+    WpFractionalScaleManagerV1,
+    (),
+    wp_fractional_scale_manager_v1,
+    |desk, _, request, _, init| {
+        if let wp_fractional_scale_manager_v1::Request::GetFractionalScale { id, surface } = request
+        {
+            desk.surface(&surface).fraction = Some(init.init(id, ()));
+        }
+    }
+);
+
+requests!(
+    ZwlrLayerShellV1,
+    (),
+    zwlr_layer_shell_v1,
+    |desk, _, request, _, init| {
+        if let zwlr_layer_shell_v1::Request::GetLayerSurface {
+            id,
+            surface,
+            output,
+            layer,
+            namespace,
+        } = request
+        {
+            let object = init.init(id, ());
+            let screen = match &output {
+                Some(output) => output.data::<&'static str>().copied(),
+                None => {
+                    let first = desk.monitors.first().map(|one| one.screen.name);
+                    desk.chooses.or(first)
+                }
+            };
+            let known = desk
+                .monitors
+                .iter()
+                .any(|one| Some(one.screen.name) == screen);
+            let surface = desk.surface(&surface);
+            let layer = layer.into_result().expect("a known layer");
+            surface
+                .trace
+                .push(format!("get_layer_surface {layer:?} {namespace}"));
+            surface.role = Some(Role {
+                object,
+                screen: screen.filter(|_| known),
+                size: (0, 0),
+                anchor: Anchor::empty(),
+                configured: None,
+                answered: false,
+            });
+        }
+    }
+);
+
+requests!(
+    ZwlrLayerSurfaceV1,
+    (),
+    zwlr_layer_surface_v1,
+    |desk, object, request, _, _| {
+        use zwlr_layer_surface_v1::Request;
+        let surface = desk.layer(object);
+        let role = surface.role.as_mut().expect("a layer surface");
+        let said = match request {
+            Request::SetSize { width, height } => {
+                role.size = (width, height);
+                format!("set_size {width} {height}")
+            }
+            Request::SetAnchor { anchor } => {
+                role.anchor = anchor.into_result().expect("known edges");
+                format!("set_anchor {}", role.anchor.bits())
+            }
+            Request::SetExclusiveZone { zone } => format!("set_exclusive_zone {zone}"),
+            Request::SetMargin {
+                top,
+                right,
+                bottom,
+                left,
+            } => format!("set_margin {top} {right} {bottom} {left}"),
+            Request::SetKeyboardInteractivity {
+                keyboard_interactivity,
+            } => {
+                let keys = keyboard_interactivity.into_result().expect("a known way");
+                format!("set_keyboard_interactivity {keys:?}")
+            }
+            Request::SetLayer { layer } => {
+                format!(
+                    "set_layer {:?}",
+                    layer.into_result().expect("a known layer")
+                )
+            }
+            Request::AckConfigure { serial } => {
+                role.answered |= role.configured == Some(serial);
+                String::from("ack_configure")
+            }
+            _ => return,
+        };
+        surface.trace.push(said);
+    }
+);

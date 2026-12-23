@@ -10,6 +10,12 @@
 #![allow(clippy::print_stdout, reason = "the results are the output")]
 
 #[cfg(target_os = "linux")]
+#[path = "support/layers.rs"]
+mod layers;
+#[cfg(target_os = "linux")]
+#[path = "support/scripted.rs"]
+mod scripted;
+#[cfg(target_os = "linux")]
 #[path = "support/server.rs"]
 mod server;
 
@@ -76,7 +82,7 @@ mod linux {
     ];
 
     /// A check, which returns why it could not run.
-    type Check = fn() -> Result<(), String>;
+    pub(crate) type Check = fn() -> Result<(), String>;
 
     const CHECKS: &[(&str, Check)] = &[
         (
@@ -122,7 +128,9 @@ mod linux {
             return client(&arguments.next().unwrap_or_default());
         }
         let mut failed = 0;
-        for (name, check) in CHECKS {
+        let checks = CHECKS.iter().chain(crate::layers::CHECKS);
+        let count = checks.clone().count();
+        for (name, check) in checks {
             let result = catch_unwind(AssertUnwindSafe(check));
             match result {
                 Ok(Ok(())) => println!("test {name} ... ok"),
@@ -137,12 +145,12 @@ mod linux {
                 }
             }
         }
-        println!("{} checks, {failed} failed", CHECKS.len());
+        println!("{count} checks, {failed} failed");
         ExitCode::from(u8::from(failed > 0))
     }
 
     /// Returns this program as the client `name`.
-    fn this(name: &str) -> Command {
+    pub(crate) fn this(name: &str) -> Command {
         let mut command = Command::new(std::env::current_exe().expect("the program has a path"));
         command.args([CLIENT, name]);
         command
@@ -228,6 +236,9 @@ mod linux {
             println!("ready");
             let _ = std::io::stdin().read(&mut [0]);
             return ExitCode::SUCCESS;
+        }
+        if let Some(ended) = crate::layers::client(name) {
+            return ended;
         }
         let options = WindowOptions {
             window: WindowAttributes::new()
@@ -408,7 +419,7 @@ mod linux {
 
     /// Returns the processor time of `process` in ticks, of which Linux
     /// counts a hundred in a second.
-    fn busy_ticks(process: &str) -> u64 {
+    pub(crate) fn busy_ticks(process: &str) -> u64 {
         let stat = fs::read_to_string(format!("{process}/stat")).expect("the client runs");
         let (_, fields) = stat.rsplit_once(')').expect("the name is in brackets");
         fields

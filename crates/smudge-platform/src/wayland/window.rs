@@ -1,0 +1,671 @@
+//! One surface of a desktop shell and its place on a monitor.
+
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+
+use smudge_core::clipboard::{Clipboard, MemoryClipboard};
+use smudge_core::geometry::{PixelRect, Size};
+use smudge_core::style::Edges;
+use smudge_core::window::{
+    Capability, ExclusiveZone, KeyboardInteractivity as Keyboard, LayerAttributes, OutputId,
+    ShellLayer, SurfaceRole, WindowAttributes, WindowCommand,
+};
+use wayland_client::protocol::wl_buffer::WlBuffer;
+use wayland_client::protocol::wl_callback::{self, WlCallback};
+use wayland_client::protocol::wl_output::WlOutput;
+use wayland_client::protocol::wl_surface::{self, WlSurface};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::{
+    self, WpFractionalScaleV1,
+};
+use wayland_protocols::wp::viewporter::client::wp_viewport::{self, WpViewport};
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
+    self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1,
+};
+
+use super::outputs::SCALE_STEPS;
+use super::present::ShmPresenter;
+use super::{Shell, State};
+use crate::backend::{SurfaceInfo, SurfaceRequest};
+use crate::color_scheme::Watch;
+use crate::driver::usable;
+use crate::error::PlatformError;
+use crate::present::Presenter;
+
+/// The protocol objects of a window that shows.
+struct Objects {
+    /// Names them in the events of the compositor.
+    key: u64,
+    surface: WlSurface,
+    layer: ZwlrLayerSurfaceV1,
+    /// What it opened as, which is fixed while it is open.
+    namespace: String,
+    viewport: Option<WpViewport>,
+    fractional: Option<WpFractionalScaleV1>,
+}
+
+impl Drop for Objects {
+    fn drop(&mut self) {
+        if let Some(fractional) = &self.fractional {
+            fractional.destroy();
+        }
+        if let Some(viewport) = &self.viewport {
+            viewport.destroy();
+        }
+        self.layer.destroy();
+        self.surface.destroy();
+    }
+}
+
+/// What the compositor asked for with a `configure`.
+#[derive(Clone, Copy)]
+struct Configure {
+    serial: u32,
+    size: (u32, u32),
+}
+
+/// A window as the run loop, its presenter and the compositor's events share
+/// it.
+pub(crate) struct Shown {
+    /// What it shares with the other windows.
+    pub(super) shell: Rc<Shell>,
+    /// Missing while the window is hidden or opens again.
+    objects: RefCell<Option<Objects>>,
+    layer: RefCell<LayerAttributes>,
+    /// The size that the app asked for.
+    size: Size,
+    /// The monitor to open on, if the app chose one.
+    output: Cell<Option<OutputId>>,
+    /// The monitors that show some of the window.
+    entered: RefCell<Vec<WlOutput>>,
+    configure: Cell<Option<Configure>>,
+    /// The size in logical pixels that the compositor agreed to.
+    logical: Cell<(u32, u32)>,
+    /// The scale in steps of 1/[`SCALE_STEPS`].
+    scale: Cell<u32>,
+    /// Whether the scale is another one than the app knows.
+    rescaled: Cell<bool>,
+    /// Whether the compositor took the window away.
+    closed: Cell<bool>,
+    /// The other monitor that the app wants the window on, for which it has to
+    /// open again.
+    moves_to: Cell<Option<OutputId>>,
+    /// The space that it reserves by the last request.
+    reserved: Cell<i32>,
+    /// Whether a frame is asked for.
+    redraw: Cell<bool>,
+    /// Whether the compositor will tell when to draw the next frame.
+    waits: Cell<bool>,
+}
+
+/// What happened to a window since the run loop last looked.
+pub(super) enum News {
+    /// The compositor took it away.
+    Closed,
+    /// It has to open again.
+    Reopens,
+    /// It has this extent in physical pixels and this scale. The extent is empty
+    /// where the app cannot lay out for it.
+    Configured((u32, u32), f32),
+}
+
+impl Shown {
+    /// Opens the window: it is described to the compositor, whose first
+    /// `configure` says how large it is.
+    pub(super) fn open(self: &Rc<Shown>) {
+        let shell = &self.shell;
+        let queue = &shell.queue;
+        let key = shell.name(self);
+        let surface = shell.compositor.create_surface(queue, key);
+        let layer = self.layer.borrow();
+        let outputs = shell.outputs.borrow();
+        let output = self.output.get();
+        let object = shell.layers.get_layer_surface(
+            &surface,
+            output.and_then(|output| outputs.handle(output)),
+            level(layer.layer),
+            // The protocol ends a text at its first zero byte.
+            layer.namespace.replace('\0', ""),
+            queue,
+            key,
+        );
+        let viewport = shell.viewporter.as_ref();
+        let viewport = viewport.map(|all| all.get_viewport(&surface, queue, ()));
+        let fractional = shell.fractional.as_ref();
+        let fractional = fractional.map(|all| all.get_fractional_scale(&surface, queue, key));
+        self.scale
+            .set(match (&fractional, outputs.likely_scale(output)) {
+                (Some(_), Some(likely)) => likely,
+                _ => SCALE_STEPS,
+            });
+        self.objects.replace(Some(Objects {
+            key,
+            surface,
+            layer: object,
+            namespace: layer.namespace.clone(),
+            viewport,
+            fractional,
+        }));
+        drop(layer);
+        self.arrange();
+    }
+
+    /// Takes the window off the screen.
+    pub(super) fn hide(&self) {
+        self.objects.take();
+        self.entered.take();
+        self.configure.take();
+        self.logical.take();
+        self.moves_to.take();
+        for flag in [&self.rescaled, &self.closed, &self.redraw, &self.waits] {
+            flag.set(false);
+        }
+    }
+
+    /// Returns whether the window has to open again to change what is fixed
+    /// while it is open.
+    fn reopens(&self) -> bool {
+        let objects = self.objects.borrow();
+        let renamed = |objects: &Objects| objects.namespace != self.layer.borrow().namespace;
+        self.moves_to.get().is_some() || objects.as_ref().is_some_and(renamed)
+    }
+
+    /// Sits like `layer` from now on.
+    fn sit(&self, layer: LayerAttributes) {
+        self.layer.replace(layer);
+        if !self.reopens() {
+            self.arrange();
+        }
+    }
+
+    /// Goes to the monitor `output`, and returns whether that is there.
+    fn go_to(&self, output: OutputId) -> bool {
+        let there = self.shell.outputs.borrow().handle(output).is_some();
+        if there && self.objects.borrow().is_none() {
+            self.output.set(Some(output));
+        } else if there {
+            let moves = self.on() != Some(output);
+            self.moves_to.set(moves.then_some(output));
+        }
+        there
+    }
+
+    /// Follows what the app changed in `attributes` while the window opens.
+    pub(super) fn follow(&self, attributes: &WindowAttributes) {
+        if let SurfaceRole::Layer(layer) = &attributes.role
+            && *layer != *self.layer.borrow()
+        {
+            self.sit(layer.clone());
+        }
+        if let Some(output) = attributes.output {
+            self.go_to(output);
+        }
+    }
+
+    /// Returns the space to reserve, as the protocol counts it. It follows the
+    /// size that the compositor gave, once it did.
+    fn zone(&self) -> i32 {
+        let (width, height) = self.logical.get();
+        let size = if width == 0 {
+            self.size
+        } else {
+            Size::new(width as f32, height as f32)
+        };
+        zone(&self.layer.borrow(), size)
+    }
+
+    /// Sends everything that says where the window sits.
+    fn arrange(&self) {
+        let objects = self.objects.borrow();
+        let Some(objects) = objects.as_ref() else {
+            return;
+        };
+        let layer = self.layer.borrow();
+        let object = &objects.layer;
+        let (width, height) = wished(self.size, layer.anchor);
+        object.set_layer(level(layer.layer));
+        object.set_size(width, height);
+        object.set_anchor(anchor(layer.anchor));
+        self.reserved.set(self.zone());
+        object.set_exclusive_zone(self.reserved.get());
+        let margin = |length: f32| length.round() as i32;
+        object.set_margin(
+            margin(layer.margin.top),
+            margin(layer.margin.right),
+            margin(layer.margin.bottom),
+            margin(layer.margin.left),
+        );
+        object.set_keyboard_interactivity(match layer.keyboard {
+            Keyboard::Exclusive => KeyboardInteractivity::Exclusive,
+            Keyboard::OnDemand => KeyboardInteractivity::OnDemand,
+            _ => KeyboardInteractivity::None,
+        });
+        objects.surface.commit();
+    }
+
+    /// Returns what happened since the last call, if anything did.
+    pub(super) fn news(&self) -> Option<News> {
+        if self.closed.take() {
+            return Some(News::Closed);
+        }
+        if self.reopens() {
+            self.output.set(self.moves_to.take().or_else(|| self.on()));
+            return Some(News::Reopens);
+        }
+        let configure = self.configure.take();
+        let rescaled = self.rescaled.take();
+        if let Some(Configure { serial, size }) = configure {
+            let own = |length: f32| (length.round() as u32).max(1);
+            let or = |given: u32, own: u32| if given == 0 { own } else { given };
+            self.logical.set((
+                or(size.0, own(self.size.width)),
+                or(size.1, own(self.size.height)),
+            ));
+            if let Some(objects) = self.objects.borrow().as_ref() {
+                objects.layer.ack_configure(serial);
+                let zone = self.zone();
+                if self.reserved.replace(zone) != zone {
+                    objects.layer.set_exclusive_zone(zone);
+                }
+            }
+        } else if !rescaled || self.logical.get().0 == 0 {
+            // A scale alone says nothing before the first size.
+            self.rescaled.set(rescaled);
+            return None;
+        }
+        let (width, height) = self.logical.get();
+        let scale = self.scale.get();
+        let (size, scale) = usable(
+            (physical(width, scale), physical(height, scale)),
+            scale as f32 / SCALE_STEPS as f32,
+        );
+        Some(News::Configured(size, scale))
+    }
+
+    /// Describes the window at `size` physical pixels and `scale`.
+    pub(super) fn info(
+        &self,
+        size: (u32, u32),
+        scale: f32,
+        hold: Option<web_time::Instant>,
+    ) -> SurfaceInfo {
+        SurfaceInfo {
+            output: self.on(),
+            first_frame_hold: hold,
+            ..SurfaceInfo::new(size, scale)
+        }
+    }
+
+    /// Returns the monitor the window is on, or the one it will open on.
+    pub(super) fn on(&self) -> Option<OutputId> {
+        let outputs = self.shell.outputs.borrow();
+        let entered = self.entered.borrow();
+        let on = entered.iter().find_map(|handle| outputs.id(handle));
+        on.or_else(|| {
+            let wished = self.output.get();
+            wished.filter(|wished| outputs.handle(*wished).is_some())
+        })
+    }
+
+    /// Returns whether to draw a frame now, which answers the wish for one.
+    pub(super) fn take_redraw(&self) -> bool {
+        self.draws() && self.redraw.take()
+    }
+
+    /// Returns whether a frame is asked for and can be drawn now.
+    fn draws(&self) -> bool {
+        self.redraw.get() && !self.waits.get()
+    }
+
+    /// Asks the compositor to tell with the next commit when to draw again.
+    pub(super) fn await_next_frame(&self) {
+        if let Some(objects) = self.objects.borrow().as_ref()
+            && !self.waits.replace(true)
+        {
+            objects.surface.frame(&self.shell.queue, objects.key);
+        }
+    }
+
+    /// Returns whether the run loop has something to do for the window at once.
+    pub(super) fn is_busy(&self) -> bool {
+        self.draws() || self.reopens()
+    }
+
+    /// Hands what was asked of the surface to the compositor as one change.
+    pub(super) fn commit(&self) {
+        if let Some(objects) = self.objects.borrow().as_ref() {
+            objects.surface.commit();
+        }
+    }
+
+    /// Shows `buffer`, which differs in `changed` from what shows now.
+    pub(super) fn present(&self, buffer: &WlBuffer, changed: &[PixelRect]) {
+        self.await_next_frame();
+        let objects = self.objects.borrow();
+        let Some(Objects {
+            surface, viewport, ..
+        }) = objects.as_ref()
+        else {
+            return;
+        };
+        if let Some(viewport) = viewport {
+            let (width, height) = self.logical.get();
+            viewport.set_destination(width as i32, height as i32);
+        } else {
+            surface.set_buffer_scale((self.scale.get() / SCALE_STEPS) as i32);
+        }
+        surface.attach(Some(buffer), 0, 0);
+        for rect in changed {
+            surface.damage_buffer(
+                rect.x as i32,
+                rect.y as i32,
+                rect.width as i32,
+                rect.height as i32,
+            );
+        }
+        surface.commit();
+    }
+
+    /// Takes another scale from the compositor.
+    fn rescale(&self, scale: u32) {
+        if scale > 0 && self.scale.replace(scale) != scale {
+            self.rescaled.set(true);
+        }
+    }
+
+    /// Takes the scale of the monitors the window is on, from a compositor that
+    /// tells it in no other way.
+    pub(super) fn follow_outputs(&self) {
+        let objects = self.objects.borrow();
+        let told = objects.as_ref().is_none_or(|objects| {
+            let since = wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE;
+            objects.fractional.is_some() || objects.surface.version() >= since
+        });
+        let outputs = self.shell.outputs.borrow();
+        if !told && let Some(scale) = outputs.whole_scale(&self.entered.borrow()) {
+            self.rescale(scale * SCALE_STEPS);
+        }
+    }
+
+    /// Returns whether the protocol objects are those called `key`.
+    pub(super) fn is(&self, key: u64) -> bool {
+        let objects = self.objects.borrow();
+        objects.as_ref().is_some_and(|objects| objects.key == key)
+    }
+}
+
+/// The backend's side of a window.
+pub(crate) struct LayerWindow(pub(super) Rc<Shown>);
+
+impl Drop for LayerWindow {
+    fn drop(&mut self) {
+        self.0.hide();
+    }
+}
+
+impl LayerWindow {
+    /// Creates a window with `attributes`, which nobody sees until it opens.
+    pub(super) fn new(shell: &Rc<Shell>, attributes: &WindowAttributes) -> LayerWindow {
+        let layer = match &attributes.role {
+            SurfaceRole::Layer(layer) => layer.clone(),
+            _ => LayerAttributes::default(),
+        };
+        LayerWindow(Rc::new(Shown {
+            shell: Rc::clone(shell),
+            objects: RefCell::default(),
+            layer: RefCell::new(layer),
+            size: attributes.size,
+            output: Cell::new(attributes.output),
+            entered: RefCell::default(),
+            configure: Cell::default(),
+            logical: Cell::default(),
+            scale: Cell::new(SCALE_STEPS),
+            rescaled: Cell::default(),
+            closed: Cell::default(),
+            moves_to: Cell::default(),
+            reserved: Cell::default(),
+            redraw: Cell::default(),
+            waits: Cell::default(),
+        }))
+    }
+
+    /// Returns what the windows of this module can do.
+    pub(crate) fn capabilities() -> &'static [Capability] {
+        &[
+            Capability::SeveralWindows,
+            Capability::LayerShell,
+            Capability::Hide,
+            Capability::OutputPlacement,
+        ]
+    }
+
+    /// Carries out `request`, and returns whether the window took it. A hidden
+    /// window keeps what it says and stays hidden.
+    pub(crate) fn request(&mut self, request: SurfaceRequest<'_>) -> bool {
+        let shown = &*self.0;
+        match request {
+            SurfaceRequest::Command(WindowCommand::SetLayer(layer)) => shown.sit(layer),
+            SurfaceRequest::Command(WindowCommand::MoveTo(output)) => return shown.go_to(output),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Returns whether the compositor has yet to tell when to draw the next
+    /// frame, which it may not do while the window is covered.
+    pub(crate) fn is_blocked(&self) -> bool {
+        self.0.waits.get()
+    }
+
+    /// Asks for a frame.
+    pub(crate) fn request_redraw(&self) {
+        self.0.redraw.set(true);
+    }
+
+    /// Returns what asks for a frame while the window is there.
+    pub(crate) fn redraw_handle(&self) -> Rc<dyn Fn()> {
+        let shown: Weak<Shown> = Rc::downgrade(&self.0);
+        Rc::new(move || {
+            if let Some(shown) = shown.upgrade() {
+                shown.redraw.set(true);
+            }
+        })
+    }
+
+    /// Creates what presents frames of `size` physical pixels.
+    pub(crate) fn presenter(
+        &self,
+        size: (u32, u32),
+        show_damage: bool,
+    ) -> Result<Presenter, PlatformError> {
+        let presenter = ShmPresenter::new(&self.0, size, show_damage)?;
+        Ok(Presenter::Shm(Box::new(presenter)))
+    }
+
+    /// Lets `watch` run for as long as the app does.
+    pub(crate) fn keep(&self, watch: Watch) {
+        self.0.shell.watches.borrow_mut().push(watch);
+    }
+
+    /// Opens the system's clipboard, or one in memory when there is none.
+    pub(crate) fn clipboard(&self) -> Box<dyn Clipboard> {
+        crate::clipboard::open(|| None).unwrap_or_else(|| Box::new(MemoryClipboard::default()))
+    }
+}
+
+/// Returns how many physical pixels `length` logical ones take at `scale`.
+fn physical(length: u32, scale: u32) -> u32 {
+    let steps = u64::from(length) * u64::from(scale) + u64::from(SCALE_STEPS / 2);
+    u32::try_from(steps / u64::from(SCALE_STEPS)).unwrap_or(u32::MAX)
+}
+
+/// Returns the size to ask for, with zero where the compositor fits the window
+/// between two edges. Zero is an error anywhere else.
+pub(super) fn wished(size: Size, anchor: Edges<bool>) -> (u32, u32) {
+    let own = |length: f32| (length.round() as u32).max(1);
+    (
+        if anchor.left && anchor.right {
+            0
+        } else {
+            own(size.width)
+        },
+        if anchor.top && anchor.bottom {
+            0
+        } else {
+            own(size.height)
+        },
+    )
+}
+
+/// Returns the space that a window of `size` reserves, as the protocol counts
+/// it.
+pub(super) fn zone(layer: &LayerAttributes, size: Size) -> i32 {
+    match layer.exclusive_zone {
+        ExclusiveZone::Pixels(length) => i32::try_from(length).unwrap_or(i32::MAX),
+        ExclusiveZone::Ignore => -1,
+        ExclusiveZone::Auto => {
+            let Edges {
+                top,
+                right,
+                bottom,
+                left,
+            } = layer.anchor;
+            let length = if top != bottom && left == right {
+                size.height
+            } else if left != right && top == bottom {
+                size.width
+            } else {
+                0.0
+            };
+            length.round() as i32
+        }
+        _ => 0,
+    }
+}
+
+fn anchor(anchor: Edges<bool>) -> Anchor {
+    let mut edges = Anchor::empty();
+    edges.set(Anchor::Top, anchor.top);
+    edges.set(Anchor::Right, anchor.right);
+    edges.set(Anchor::Bottom, anchor.bottom);
+    edges.set(Anchor::Left, anchor.left);
+    edges
+}
+
+fn level(layer: ShellLayer) -> Layer {
+    match layer {
+        ShellLayer::Background => Layer::Background,
+        ShellLayer::Bottom => Layer::Bottom,
+        ShellLayer::Top => Layer::Top,
+        ShellLayer::Overlay => Layer::Overlay,
+    }
+}
+
+impl Dispatch<ZwlrLayerSurfaceV1, u64> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        key: &u64,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(window) = state.0.window(*key) else {
+            return;
+        };
+        match event {
+            zwlr_layer_surface_v1::Event::Configure {
+                serial,
+                width,
+                height,
+            } => window.configure.set(Some(Configure {
+                serial,
+                size: (width, height),
+            })),
+            zwlr_layer_surface_v1::Event::Closed => window.closed.set(true),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlSurface, u64> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlSurface,
+        event: wl_surface::Event,
+        key: &u64,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(window) = state.0.window(*key) else {
+            return;
+        };
+        match event {
+            wl_surface::Event::Enter { output } => window.entered.borrow_mut().push(output),
+            wl_surface::Event::Leave { output } => {
+                window.entered.borrow_mut().retain(|on| *on != output);
+            }
+            wl_surface::Event::PreferredBufferScale { factor } => {
+                let objects = window.objects.borrow();
+                if objects.as_ref().is_some_and(|one| one.fractional.is_none()) {
+                    window.rescale(factor.clamp(1, 64).unsigned_abs() * SCALE_STEPS);
+                }
+                return;
+            }
+            _ => return,
+        }
+        window.follow_outputs();
+        state.0.moved.set(true);
+    }
+}
+
+impl Dispatch<WpFractionalScaleV1, u64> for State {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        key: &u64,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event
+            && let Some(window) = state.0.window(*key)
+        {
+            window.rescale(scale);
+        }
+    }
+}
+
+impl Dispatch<WlCallback, u64> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        event: wl_callback::Event,
+        key: &u64,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, wl_callback::Event::Done { .. })
+            && let Some(window) = state.0.window(*key)
+        {
+            window.waits.set(false);
+        }
+    }
+}
+
+impl Dispatch<WpViewport, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &WpViewport,
+        _: wp_viewport::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+#[cfg(test)]
+#[path = "window_tests.rs"]
+mod tests;
