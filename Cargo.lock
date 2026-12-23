@@ -3362,6 +3362,7 @@ dependencies = [
  "accesskit",
  "accesskit_winit",
  "arboard",
+ "bytemuck",
  "futures-executor",
  "objc2-app-kit 0.3.2",
  "proptest",
