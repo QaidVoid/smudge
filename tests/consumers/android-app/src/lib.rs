@@ -7,10 +7,11 @@
 //! `rests` they move for five seconds and rest for five in turn. With `around`
 //! bars show what the system covers and the sizes of its text, and `dialog`
 //! opens a dialog over a form. With `bands` a list of colored bands scrolls
-//! under a finger, and `services` shows nothing and answers
-//! `check/Services.java`. With `form` the form is there for typing, and with
-//! `typing` it has a field for each kind of text. The variable names the scene for a person too, who
-//! opens the app from the launcher, when it is set while the app is built.
+//! under a finger. The scenes `services` and `bridge` show nothing and answer
+//! `check/Services.java` and `check/Bridge.java`. With `form` the form is there
+//! for typing, and with `typing` it has a field for each kind of text. The
+//! variable names the scene for a person too, who opens the app from the
+//! launcher, when it is set while the app is built.
 #![forbid(unsafe_code)]
 
 use std::time::Duration;
@@ -59,6 +60,8 @@ pub fn main() -> Result<(), PlatformError> {
         Some("services") => services::run(options),
         Some("form") => form::run_form(options),
         Some("typing") => typing::run_fields(options),
+        #[cfg(target_os = "android")]
+        Some("bridge") => run(options, consumer_android_bridge::scene),
         Some("idle") => run(options, || shapes(false)),
         _ => run(options, || shapes(true)),
     }

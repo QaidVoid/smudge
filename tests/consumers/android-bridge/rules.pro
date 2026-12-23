@@ -1,0 +1,1 @@
+-keepclassmembers class dev.smudge.echo.Echo { public static *; }

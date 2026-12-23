@@ -30,7 +30,7 @@ fn java_and_rust_agree_on_every_number() {
     java.append(&mut numbers(MOTION, "static final int "));
     java.append(&mut numbers(INPUT, "static final int "));
     java.append(&mut numbers(CONNECTION, "static final int "));
-    assert_eq!(rust.len(), 96, "a constant was added, or one is not read");
+    assert_eq!(rust.len(), 97, "a constant was added, or one is not read");
     assert_eq!(java, rust);
 }
 
@@ -41,6 +41,7 @@ fn java_declares_every_method_with_its_signature() {
         "long" => "J",
         "float" => "F",
         "boolean" => "Z",
+        "byte[]" => "[B",
         "int[]" => "[I",
         "long[]" => "[J",
         "float[]" => "[F",

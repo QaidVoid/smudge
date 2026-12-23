@@ -153,6 +153,12 @@ pub mod window {
 #[cfg(all(feature = "window", target_os = "android"))]
 pub use smudge_android::android_main;
 
+/// What only an app on Android can do.
+#[cfg(all(feature = "window", target_os = "android"))]
+pub mod android {
+    pub use smudge_android::bridge;
+}
+
 /// Lets Android start the app through its `main`. It does nothing on other
 /// systems, where the binary of the app calls the same function.
 ///

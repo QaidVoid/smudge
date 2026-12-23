@@ -31,3 +31,4 @@ targets = ["aarch64-linux-android"]
 
 [package.metadata.smudge.android]
 java = "java"
+rules = "rules.pro"

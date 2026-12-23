@@ -149,6 +149,9 @@ expect_fail 'guide-app on wasm with system fonts only' sh -c 'cd guide-app && ca
 echo 'consumer: an app without unsafe code checks for Android and native'
 ( cd android-app && RUSTFLAGS="-D warnings" cargo check -q --target aarch64-linux-android && cargo test -q )
 
+echo 'consumer: a crate without unsafe code calls its own Java code'
+( cd android-bridge && RUSTFLAGS="-D warnings" cargo check -q --tests --target aarch64-linux-android )
+
 echo 'consumer: an app with a crate that brings Android parts checks'
 ( cd android-parts && cargo check -q --target aarch64-linux-android && cargo check -q )
 

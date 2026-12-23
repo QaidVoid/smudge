@@ -39,6 +39,18 @@ fn log(text: &str) {
     LOG.with_borrow_mut(|log| log.push(String::from(text)));
 }
 
+impl Host {
+    /// What the last answer asked Java for.
+    pub(crate) fn requests(&self) -> i32 {
+        header(self, wire::REQUESTS)
+    }
+
+    /// Whether the app asked for a call since the last one.
+    pub(crate) fn is_woken(&self) -> bool {
+        matches!((&self.woken).read(&mut [0]), Ok(read) if read > 0)
+    }
+}
+
 /// What the app under test does besides drawing its bar.
 #[derive(Clone, Copy, PartialEq)]
 enum Acts {

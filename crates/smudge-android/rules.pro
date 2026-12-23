@@ -1,0 +1,1 @@
+-keep class * implements dev.smudge.SmudgeHandler { public <init>(); }

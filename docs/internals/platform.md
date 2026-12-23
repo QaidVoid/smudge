@@ -139,9 +139,9 @@ Each pane keeps the damage of its last three shown frames. A buffer of the age N
 
 ## The Android window
 
-`smudge-android` provides the window on Android through that contract. It has a Java side of six classes. `SmudgeActivity` loads the app's library and forwards the lifecycle. `SmudgeView` covers the whole window, draws and keeps the time. `Replay` turns a picture into calls on a `Canvas`, `Motion` hands the events of touch, pens and mice over, `Services` reaches the clipboard and other apps, and `Native` declares the native methods.
+`smudge-android` provides the window on Android through that contract. The Java side has these parts. `SmudgeActivity` loads the app's library and forwards the lifecycle. `SmudgeView` covers the whole window, draws and keeps the time. `Replay` turns a picture into calls on a `Canvas`, `Motion` hands the events of touch, pens and mice over, `Services` reaches the clipboard and other apps, `Handlers` runs the Java code that the app calls, and `Native` declares the native methods.
 
-**One thread runs the app.** The app, the driver and the encoder run on Android's UI thread, and Smudge starts no other. Android's render thread turns the recorded canvas into pixels.
+**One thread runs the app.** The app, the driver, the encoder and the Java code that the app calls run on Android's UI thread, and Smudge starts no other. Android's render thread turns the recorded canvas into pixels.
 
 **Only Java calls Rust.** A native method does its work, writes what the app wants from Android into a header, and returns. Java then reads the header and carries it out. It asks the choreographer for a frame or takes that back, sets one delayed message for the next deadline, or finishes the activity. No native method ever calls Java, so no call can find the driver busy with another one.
 
@@ -173,6 +173,28 @@ The two streams hold integers and floats in memory that Rust owns, reuses and le
 **The size of text.** The view asks Android what twelve sizes from 8 to 96 become, at the start and after every change of the configuration, and the core draws lines between them. One factor would be wrong since Android 14, where large text grows less than small text.
 
 **Services.** The app asks for its clipboard in the middle of a handler, where Rust cannot ask Java. A paste therefore starts in Java, which reads the clipboard and passes the text with the call, and the app finds it there while it handles the paste. The driver tells the window when the input is handled, before it does anything else, and the text is gone then. A cut runs twice, because the text may go only when the clipboard has it: the first run hands the text to Java, and after a write that worked Java sends the cut again. Whether there is text comes from the clip's description, which Java passes on when it or the focus changes. What the app copies and the links it opens wait in Rust. The header says that something waits, and Java fetches one after the other, each with its text in a buffer of its own. Java answers a link with another call. What the app asks for during that call is fetched by the same loop, which pauses after a while so that the thread gets to other work. A copy needs no view, only the context of the application. A screen that stays on is a bit of the header, which Java sets on its own view. Android combines it with what other parts of the window ask for.
+
+**Calls to Java code of the app.** A call waits in Rust as one record of bytes, and the header says so. Java fetches the records after the native call has returned, one after the other, and runs the handlers, so a handler never meets a borrowed driver. Two ways lead back.
+
+```text
+ any thread            UI thread, Java             UI thread, Rust           thread of the app
+      │                      │                            │                         │
+      │                      │◄── returns "a call" ───────│                         │
+      │                      │── bridge() ───────────────►│                         │
+      │                      │ onCall                     │                         │
+      │── ok, event ────────►│ one queue                  │                         │
+      │                      │── replied, event ─────────►│ in the scope that asked │
+      │                      │                            │                         │
+      │── publish ──────────────────────────────────────────── a full one drops ───►│ recv
+```
+
+Replies and events go through one queue on the UI thread. It keeps their order, and it runs as a message of its own, so an answer inside `onCall` waits until that call is over. Rust runs the closure in the scope that asked, which it remembers without keeping it alive. What a handler publishes takes the other way. That native method is the only one that runs on any thread. It puts a copy into a table of the process that a lock guards, and touches neither the app nor its wake. The end of a receiver, its queue and its losses share one lock, so each message is received, or counted as lost at its place.
+
+Java decides when a call is over. It has the numbers of the calls without an answer, and whoever takes a number out gives the one answer. A handler does that on any thread. When the activity goes, Java takes out the rest and sends `Cancelled` through the same queue, so an answer that came before stays the answer. Rust takes the closure out of its table with the answer, or when the scope that asked is gone.
+
+An app that ends with its activity hears the answers that wait, ends its receivers, and cleans up. Java carries out the calls from that before it takes the activity from the handlers. A handler has a number that no later app of the process gives again, so a bridge or a sender from before reaches nothing.
+
+The handlers belong to the activity of the view that shows the app, and hear of a pause inside the activity's own callback.
 
 **The last pixels.** The layout ends at a whole logical pixel, which can be up to half of one before the edge of the surface. At a density of 2.625 that leaves a strip of one physical pixel on many phones. The encoder moves every edge that lies at the end of the layout to the end of the surface, so a background covers the strip.
 

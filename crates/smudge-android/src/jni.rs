@@ -1,7 +1,7 @@
 //! The native methods, and every use of unsafe code in this crate.
 //!
 //! The [`wire`] module describes the methods. Android's UI thread runs all of
-//! them, which is also the thread that loads the library.
+//! them but `publish`, which is also the thread that loads the library.
 
 use std::cell::RefCell;
 use std::ffi::{CString, c_char, c_int, c_void};
@@ -10,12 +10,13 @@ use std::os::fd::IntoRawFd;
 use std::ptr;
 
 use jni_sys::{
-    JNI_ERR, JNI_OK, JNI_VERSION_1_6, JNIEnv, JNINativeMethod, JavaVM, jboolean, jclass, jfloat,
-    jfloatArray, jint, jintArray, jlong, jlongArray, jobject, jstring,
+    JNI_ERR, JNI_OK, JNI_VERSION_1_6, JNIEnv, JNINativeMethod, JavaVM, jboolean, jbyteArray,
+    jclass, jfloat, jfloatArray, jint, jintArray, jlong, jlongArray, jobject, jstring,
 };
 
 use smudge_core::style::Edges;
 
+use crate::bridge::{self, Reply};
 use crate::host::keyboard::{Call, characters};
 use crate::host::{self, Host};
 use crate::motion::{Motion, newest};
@@ -121,6 +122,10 @@ pub unsafe fn load<E: Display>(
         service as *mut c_void,
         service_text as *mut c_void,
         opened as *mut c_void,
+        next_wish as *mut c_void,
+        replied as *mut c_void,
+        event as *mut c_void,
+        publish as *mut c_void,
         ints as *mut c_void,
         floats as *mut c_void,
         bitmap as *mut c_void,
@@ -462,6 +467,57 @@ extern "system" fn opened(_: *mut JNIEnv, _: jclass, opened: jboolean) -> jint {
     with(|host| host.opened(opened))
 }
 
+extern "system" fn next_wish(env: *mut JNIEnv, _: jclass) -> jobject {
+    let (data, len) = with(|host| host.bridge());
+    // SAFETY: Java passes the environment of this thread. The record is
+    // initialized and stays until the next call of this method, and Java copies
+    // what it needs before that and never writes to it.
+    unsafe { buffer(env, data.cast_mut().cast(), len) }
+}
+
+extern "system" fn replied(
+    env: *mut JNIEnv,
+    _: jclass,
+    call: jint,
+    message: jbyteArray,
+    failure: jstring,
+) -> jint {
+    let reply = if !message.is_null() {
+        // SAFETY: Java passes the environment of this thread, and the array is
+        // live.
+        Reply::Ok(unsafe { bytes(env, message) })
+    } else if !failure.is_null() {
+        // SAFETY: as above, with a live text.
+        Reply::Failed(String::from_utf16_lossy(&unsafe { units(env, failure) }))
+    } else {
+        Reply::Cancelled
+    };
+    with(|host| host.replied(call, reply))
+}
+
+extern "system" fn event(env: *mut JNIEnv, _: jclass, handler: jint, message: jbyteArray) -> jint {
+    // SAFETY: Java passes the environment of this thread and a live array.
+    let message = unsafe { bytes(env, message) };
+    with(|host| host.event(handler, &message))
+}
+
+/// Runs on any thread, so it stays away from the host.
+extern "system" fn publish(
+    env: *mut JNIEnv,
+    _: jclass,
+    handler: jint,
+    topic: jstring,
+    message: jbyteArray,
+) {
+    // SAFETY: Java passes the environment of the thread that calls, and a live
+    // text, because `SmudgeSender` takes no null.
+    let topic = String::from_utf16_lossy(&unsafe { units(env, topic) });
+    bridge::publish(handler, &topic, || {
+        // SAFETY: as above, with a live array or null.
+        (!message.is_null()).then(|| unsafe { bytes(env, message) })
+    });
+}
+
 extern "system" fn ints(env: *mut JNIEnv, _: jclass) -> jobject {
     let (data, len) = with(|host| host.ints());
     // SAFETY: Java passes the environment of this thread. The memory is
@@ -497,6 +553,20 @@ unsafe fn units(env: *mut JNIEnv, text: jstring) -> Vec<u16> {
     // SAFETY: as above, and the vector has room for the whole string.
     unsafe { ((**env).v1_2.GetStringRegion)(env, text, 0, len, units.as_mut_ptr()) };
     units
+}
+
+/// Returns a copy of a Java array.
+///
+/// # Safety
+///
+/// `env` belongs to this thread, and `array` is a live array of bytes.
+unsafe fn bytes(env: *mut JNIEnv, array: jbyteArray) -> Vec<u8> {
+    // SAFETY: the caller keeps the promise above.
+    let len = unsafe { ((**env).v1_1.GetArrayLength)(env, array) };
+    let mut bytes = vec![0_u8; usize::try_from(len).unwrap_or(0)];
+    // SAFETY: as above, and the vector has room for the whole array.
+    unsafe { ((**env).v1_1.GetByteArrayRegion)(env, array, 0, len, bytes.as_mut_ptr().cast()) };
+    bytes
 }
 
 extern "system" fn system_fonts(_: *mut JNIEnv, _: jclass) -> jboolean {

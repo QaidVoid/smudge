@@ -6,7 +6,7 @@ Android support is not finished. An app opens, draws, and keeps its state while 
 
 - The wheel of a mouse does not reach the app.
 - The system's dark mode, its reduced motion setting and screen readers have no effect.
-- An app can list a permission, but Smudge has no call yet that asks the person for it.
+- An app can list a permission, but Smudge has no call yet that asks the person for it. [Java code of your own](#calling-android-code) can ask for it, and see the answer when `onResume` comes.
 - There are no app bundles for Google Play.
 
 Drawing looks as it does on the desktop, apart from a few edges. [Known limits](/reference/limits#drawing) lists them.
@@ -156,6 +156,138 @@ smudge = { version = "0.6", default-features = false, features = ["window", "a11
 ```
 
 Emoji then draw in color, with the emoji font that Android itself uses, also after Android has updated it.
+
+## Calling Android code
+
+An app calls Java code of its own through a bridge, without unsafe code on either side. Write a public class that implements `dev.smudge.SmudgeHandler`, in the folder that the key `java` names. This one reads the light sensor:
+
+```java
+package com.example.light;
+
+import android.app.Activity;
+import android.content.Context;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import dev.smudge.SmudgeHandler;
+import dev.smudge.SmudgeReply;
+import dev.smudge.SmudgeSender;
+import java.nio.ByteBuffer;
+
+public final class Light implements SmudgeHandler, SensorEventListener {
+    private SmudgeSender app;
+    private SensorManager sensors;
+    private Sensor light;
+
+    @Override
+    public void onCreate(Activity activity, SmudgeSender sender) {
+        app = sender;
+        Context context = activity.getApplicationContext();
+        sensors = context.getSystemService(SensorManager.class);
+        light = sensors.getDefaultSensor(Sensor.TYPE_LIGHT);
+    }
+
+    @Override
+    public void onResume(Activity activity) {
+        if (light != null) {
+            sensors.registerListener(this, light, SensorManager.SENSOR_DELAY_UI);
+        }
+    }
+
+    @Override
+    public void onPause(Activity activity) {
+        sensors.unregisterListener(this);
+    }
+
+    @Override
+    public void onCall(Activity activity, String method, byte[] message, SmudgeReply reply) {
+        if (light == null) {
+            reply.failed("This phone has no light sensor.");
+        } else {
+            reply.ok(light.getName().getBytes());
+        }
+    }
+
+    @Override
+    public void onSensorChanged(SensorEvent event) {
+        app.publish("lux", ByteBuffer.allocate(4).putFloat(event.values[0]).array());
+    }
+
+    @Override
+    public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+}
+```
+
+The app names the class. Smudge creates it at its first use:
+
+```rust
+use std::thread;
+use std::time::Duration;
+
+use smudge::android::bridge::{Reply, bridge};
+use smudge::core::channel::channel;
+use smudge::prelude::*;
+
+fn light() -> impl IntoElement {
+    let text = RwSignal::new(String::from("Measuring"));
+    let (failed, measured, shown) = (text.clone(), text.clone(), text);
+
+    let light = bridge("com.example.light.Light");
+    light.call("name", &[], move |reply| {
+        if let Reply::Failed(reason) = reply {
+            failed.set(reason);
+        }
+    });
+
+    let mut samples = light.receiver("lux", 16);
+    let result = channel(move |lux: f32| measured.set(format!("{lux:.0} lux")));
+    thread::spawn(move || {
+        let mut smooth = 0.0;
+        while let Ok(sample) = samples.recv(Duration::MAX) {
+            let lux = sample.try_into().map_or(0.0, f32::from_be_bytes);
+            smooth += (lux - smooth) / 8.0;
+            if result.send(smooth).is_err() {
+                break;
+            }
+        }
+    });
+
+    label(move || shown.get())
+}
+```
+
+The module exists only on Android, so an app that also runs on the desktop puts such code behind `#[cfg(target_os = "android")]`.
+
+**Three ways to send.** Messages are bytes, and one can hold up to 1 MiB.
+
+| From | To | For |
+|---|---|---|
+| `Bridge::call` | `onCall`, and from its `SmudgeReply` back to the closure | A question with one answer. The handler can answer later and from any thread. |
+| `SmudgeSender.event` | `Bridge::on_event` | News that the user interface shows. It wakes the app. |
+| `SmudgeSender.publish` | `Bridge::receiver` | A stream for a thread of the app, such as samples or pictures. The user interface sleeps on. |
+
+Calls run after the event that the app handles, in the order the app made them. Replies and events arrive in the order they were sent, and only while the part of the app that asked is there.
+
+**The UI thread.** Android calls every method of a handler on the thread that also runs the app. Slow work there stops the user interface, so do it on a thread of its own and answer from there.
+
+**A device that others use too,** such as a camera or a sensor, belongs to the app only while it is in front. Open it in `onResume` and close it in `onPause`. The activity waits until `onPause` returns, so the device is free before the next app comes.
+
+**A receiver** holds as many messages as you ask for. When it is full, the oldest one goes, because for a camera only the newest picture matters. `Receiver::dropped` tells how many were lost before the message that `recv` returned last. When it grew with a sample, the gap is right before that sample. After `Disconnected` it also counts those that were lost at the end. One thread receives, because `recv` needs the receiver for itself. `recv` returns `RecvTimeoutError::Timeout` when nothing came in time, and `Disconnected` when nothing can come anymore, which is when the app ends or asks for another receiver of the same topic. Receivers end before the app is cleaned up, so an `Owner::on_cleanup` of the app can join the thread. A part of the app that goes earlier has to tell its thread to stop, and the thread looks for that between two calls of `recv` with a short time.
+
+**How long it lasts.**
+
+- Two bridges to one class lead to the same handler.
+- The handler stays until the app ends, also when the last bridge to it is dropped. Calls that run are still answered, and topics go on.
+- When the activity goes, calls without an answer are `Reply::Cancelled`, and a late answer is ignored. The handler hears `onDestroy`, and `onCreate` with the next activity. Let go of everything that belongs to the old one.
+- With two windows, the handler belongs to the one that shows the app. When the app moves to the other, the handler hears the same as for a new activity.
+- A call that is made while there is no activity is `Reply::Cancelled` too. Do not call again from that reply, because it goes round until an activity comes. Call again in an effect that sees `window::activity()` become `Active`.
+- When the app ends, the calls that its parts make while they are cleaned up still reach the handler, before `onDestroy`. That is the place to tell a camera to stop.
+- Do not keep a `Bridge` in a `thread_local!`. Android can start the app again in the same process, and then a bridge from before fails every call and its receivers have ended.
+
+**When something is wrong,** the call is `Reply::Failed` with a text that names the class and the method, and Android's log has the same text once, under the tag `smudge`. That covers a class that is missing or no handler, an exception, and a handler that lets go of its `SmudgeReply` without an answer. Java finds the last one only when it cleans up its memory. No message goes to the log, and neither does the text of an exception.
+
+**Shrinking.** Every build drops the Java classes that nothing names, and a release build renames the others. Smudge brings the rule that keeps each class that implements `SmudgeHandler`, with its name. Other classes that you look up by their name need a rule of your own.
 
 ## Build an app
 

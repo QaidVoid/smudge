@@ -3,7 +3,7 @@
 # they found.
 # Usage: run.sh SERIAL [--pixels | --scroll SECONDS | --cards SECONDS |
 # --idle SECONDS | --motion SECONDS | --around | --hands | --services |
-# --typing COUNT | --edits | --quiet] [--release].
+# --typing COUNT | --edits | --quiet | --bridge] [--release].
 # The tools come from ANDROID_HOME and JAVA_HOME, as for
 # `cargo smudge android build`. With --pixels it compares pages of cells with
 # the CPU renderer. With --scroll or --cards it measures the memory and the
@@ -23,8 +23,10 @@
 # the layout. None may take more than a millisecond in a release build on a
 # phone, and an emulator or a debug build only reports the times. With --quiet a
 # keyboard of its own types words, which the log must not hold, and that
-# keyboard takes the place of the system's meanwhile. Otherwise it checks the
-# life of the app and turns the screen, which suits an emulator.
+# keyboard takes the place of the system's meanwhile. With --bridge the app
+# calls Java code of its own while the activity comes and goes, on an emulator
+# too. Otherwise it checks the life of the app and turns the screen, which suits
+# an emulator.
 set -eu
 serial="$1"
 shift
@@ -73,6 +75,10 @@ case "${1:-}" in
     --quiet)
         check=.Typing
         extras='-e quiet 1'
+        shift
+        ;;
+    --bridge)
+        check=.Bridge
         shift
         ;;
 esac

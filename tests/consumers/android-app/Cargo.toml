@@ -22,3 +22,6 @@ label = "Smudge shapes"
 # Standalone, so this build's feature unification is the one an ordinary
 # consumer sees.
 [workspace]
+
+[target.'cfg(target_os = "android")'.dependencies]
+consumer-android-bridge = { version = "0.1.0", path = "../android-bridge" }

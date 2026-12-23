@@ -8,7 +8,6 @@
 #![allow(dead_code)]
 #![allow(unreachable_pub, reason = "samples stay as the page shows them")]
 
-
 mod my_app {
     use smudge::prelude::*;
 
@@ -121,6 +120,43 @@ mod screen {
     fn keep_on(measuring: RwSignal<bool>) {
         let awake = Cell::new(None);
         RenderEffect::new(move || awake.set(measuring.get().then(window::inhibit_idle)));
+    }
+}
+
+#[cfg(target_os = "android")]
+mod light {
+    use std::thread;
+    use std::time::Duration;
+
+    use smudge::android::bridge::{Reply, bridge};
+    use smudge::core::channel::channel;
+    use smudge::prelude::*;
+
+    fn light() -> impl IntoElement {
+        let text = RwSignal::new(String::from("Measuring"));
+        let (failed, measured, shown) = (text.clone(), text.clone(), text);
+
+        let light = bridge("com.example.light.Light");
+        light.call("name", &[], move |reply| {
+            if let Reply::Failed(reason) = reply {
+                failed.set(reason);
+            }
+        });
+
+        let mut samples = light.receiver("lux", 16);
+        let result = channel(move |lux: f32| measured.set(format!("{lux:.0} lux")));
+        thread::spawn(move || {
+            let mut smooth = 0.0;
+            while let Ok(sample) = samples.recv(Duration::MAX) {
+                let lux = sample.try_into().map_or(0.0, f32::from_be_bytes);
+                smooth += (lux - smooth) / 8.0;
+                if result.send(smooth).is_err() {
+                    break;
+                }
+            }
+        });
+
+        label(move || shown.get())
     }
 }
 

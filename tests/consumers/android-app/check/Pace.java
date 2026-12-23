@@ -32,7 +32,7 @@ import java.util.regex.Pattern;
 /**
  * Counts what wakes the app while it shows one picture, or the refreshes that a moving list misses.
  * The argument {@code scene} is {@code idle} or {@code motion}, and {@code seconds} the time to
- * count for.
+ * count for. An idle app has not used the Java class that another scene calls either.
  */
 public final class Pace extends Instrumentation {
     private static final String TAG = "smudge-check";
@@ -107,7 +107,16 @@ public final class Pace extends Instrumentation {
             }
         }
         Log.i(TAG, "in " + seconds + " s: " + found + " messages, at most " + wakes + " wakes");
-        return found == 0 && wakes <= 1;
+        boolean used = used();
+        Log.i(TAG, "a class that the app does not call was used: " + used);
+        return found == 0 && wakes <= 1 && !used;
+    }
+
+    /** Whether the class that another scene calls was used before now. */
+    private boolean used() throws Exception {
+        long now = SystemClock.uptimeMillis();
+        ClassLoader classes = getTargetContext().getClassLoader();
+        return classes.loadClass("dev.smudge.echo.Echo").getField("FIRST_USE").getLong(null) < now;
     }
 
     /** How often each thread of the process has gone to sleep, by its number and name. */

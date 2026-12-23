@@ -60,6 +60,14 @@ final class Native {
 
     static native int opened(boolean opened);
 
+    static native ByteBuffer bridge();
+
+    static native int replied(int call, byte[] message, String failure);
+
+    static native int event(int handler, byte[] message);
+
+    static native void publish(int handler, String topic, byte[] message);
+
     static native ByteBuffer ints();
 
     static native ByteBuffer floats();

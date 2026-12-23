@@ -25,6 +25,7 @@ use smudge_platform::backend::{
 use self::keyboard::{Call, Keyboard, Report};
 use self::services::{Services, SystemClipboard};
 use crate::bitmaps::Pixels;
+use crate::bridge::{Bridges, Reply};
 use crate::encode::Encoder;
 use crate::motion::{Motion, Pointers};
 use crate::{run, wire};
@@ -42,6 +43,7 @@ const SLOW: Duration = Duration::from_millis(16);
 /// The app and the view of this process.
 pub(crate) struct Host {
     canvas: Rc<Canvas>,
+    bridges: Rc<Bridges>,
     app: Option<DriverHandle>,
     view: Option<View>,
     /// The surface the app draws on: its size in physical pixels, and its
@@ -97,16 +99,24 @@ impl Host {
         let (woken, wake) = UnixStream::pair()?;
         woken.set_nonblocking(true)?;
         wake.set_nonblocking(true)?;
+        let canvas = Rc::new(Canvas {
+            encoder: RefCell::new(Encoder::new()),
+            open: Cell::new(false),
+            redraw: Cell::new(false),
+            picture: Cell::new(false),
+            called: Cell::new(false),
+            services: Rc::default(),
+            wake: Arc::new(wake),
+        });
+        let asked = Rc::downgrade(&canvas);
+        let bridges = Bridges::host(move || {
+            if let Some(canvas) = asked.upgrade().filter(|canvas| !canvas.called.get()) {
+                ring(&*canvas.wake);
+            }
+        });
         Ok(Host {
-            canvas: Rc::new(Canvas {
-                encoder: RefCell::new(Encoder::new()),
-                open: Cell::new(false),
-                redraw: Cell::new(false),
-                picture: Cell::new(false),
-                called: Cell::new(false),
-                services: Rc::default(),
-                wake: Arc::new(wake),
-            }),
+            canvas,
+            bridges,
             app: None,
             view: None,
             surface: None,
@@ -364,6 +374,26 @@ impl Host {
         })
     }
 
+    /// Takes the next thing that a handler of the app shall do. Returns the
+    /// memory of its record, which is empty after the last one.
+    pub(crate) fn bridge(&self) -> (*const u8, usize) {
+        self.bridges.take()
+    }
+
+    pub(crate) fn replied(&mut self, call: i32, reply: Reply) -> i32 {
+        self.call(|host| {
+            host.bridges.replied(call, reply);
+            host.turn();
+        })
+    }
+
+    pub(crate) fn event(&mut self, handler: i32, message: &[u8]) -> i32 {
+        self.call(|host| {
+            host.bridges.event(handler, message);
+            host.turn();
+        })
+    }
+
     pub(crate) fn trim(&mut self) -> i32 {
         self.call(|host| {
             if host.surface.is_none() {
@@ -400,6 +430,9 @@ impl Host {
     fn call(&mut self, run: impl FnOnce(&mut Host)) -> i32 {
         self.canvas.called.set(true);
         run(self);
+        if self.bridges.sweep() {
+            self.turn();
+        }
         let memory = self.answer();
         self.canvas.called.set(false);
         memory
@@ -518,6 +551,15 @@ impl Host {
 
     /// Starts the app that `main` hands over.
     fn launch(&mut self) {
+        self.bridges.open();
+        self.start();
+        if self.app.is_none() {
+            self.bridges.end();
+            self.bridges.close();
+        }
+    }
+
+    fn start(&mut self) {
         (self.main)();
         let Some(setup) = run::take() else {
             (self.log)("main returned without running an app");
@@ -614,9 +656,11 @@ impl Host {
             app.event(ExternalEvent::BackProgress(None));
         }
         if let Some(app) = self.app.take_if(|app| app.closing()) {
+            self.bridges.end();
             if let Err(error) = app.finish() {
                 (self.log)(&format!("the app ended: {error}"));
             }
+            self.bridges.close();
             self.canvas.open.set(false);
             self.canvas.redraw.set(false);
             self.surface = None;
@@ -651,6 +695,9 @@ impl Host {
         }
         if self.canvas.services.wait() {
             requests |= wire::SERVICES;
+        }
+        if self.bridges.wait() {
+            requests |= wire::BRIDGE;
         }
         if self.surface.is_some() && self.canvas.services.awake.get() {
             requests |= wire::SCREEN_ON;

@@ -1,0 +1,17 @@
+[package]
+name = "consumer-android-bridge"
+description = "A crate that calls Java code of its own without unsafe code"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+smudge = { version = "0.6.0", path = "../../../crates/smudge", default-features = false, features = ["window", "system-fonts"] }
+
+[package.metadata.smudge.android]
+java = "java"
+rules = "rules.pro"
+
+# Standalone, so this build's feature unification is the one an ordinary
+# consumer sees.
+[workspace]

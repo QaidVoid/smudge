@@ -44,7 +44,7 @@ rules() {
 "$smudge" smudge android build --release > "$copy/said"
 grep -q 'android.permission.CAMERA, needed by consumer-android-part 0.1.0' "$copy/said"
 with="$(found | sort -u | tr '\n' ' ')"
-want='android.permission.CAMERA dev.smudge.part.Watch dev/smudge/part/Kept dev/smudge/part/Watch string/part_word '
+want='android.permission.CAMERA dev.smudge.part.Watch dev/smudge/part/Called dev/smudge/part/Kept dev/smudge/part/Watch string/part_word '
 [ "$with" = "$want" ] || {
     echo "the APK holds: $with" >&2
     exit 1

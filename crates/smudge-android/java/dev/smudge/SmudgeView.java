@@ -83,6 +83,9 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
     /** Whether the activity is paused. */
     private boolean paused;
 
+    /** Whether the activity has the person's attention. */
+    private boolean resumed;
+
     /** Whether the memory has to go when the activity stops. */
     private boolean trimming;
 
@@ -142,6 +145,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         forget();
         number = ++last;
         density = density();
+        Handlers.attach(activity, resumed);
         follow(Native.create(number, getWidth(), getHeight(), density));
         tellFontScale();
         tellInsets(getRootWindowInsets(), false);
@@ -181,6 +185,10 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
 
     void paused(boolean paused) {
         this.paused = paused;
+        resumed = !paused;
+        if (current == this) {
+            Handlers.resume(resumed);
+        }
         follow(Native.paused(number, paused));
     }
 
@@ -219,12 +227,20 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         }
         ended = true;
         OPEN.remove(this);
+        boolean last = finishing && OPEN.isEmpty();
+        if (last) {
+            Handlers.deliver();
+        }
         rest();
-        if (current == this) {
+        boolean shows = current == this;
+        if (shows) {
             current = null;
             activity.takeBack(false);
         }
-        follow(Native.destroyed(number, finishing && OPEN.isEmpty()));
+        follow(Native.destroyed(number, last));
+        if (shows) {
+            Handlers.detach();
+        }
         for (SmudgeView view : new ArrayList<>(OPEN)) {
             if (current == null) {
                 view.chosen();
@@ -337,6 +353,13 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         }
         if ((requests & Replay.SERVICES) != 0) {
             Services.run(current);
+        }
+        if ((requests & Replay.BRIDGE) != 0) {
+            if (current != null && current.drawing) {
+                HANDLER.post(Handlers::run);
+            } else {
+                Handlers.run();
+            }
         }
         return answer;
     }

@@ -39,6 +39,7 @@ final class Replay {
     static final int BACK = 8;
     static final int SERVICES = 16;
     static final int SCREEN_ON = 32;
+    static final int BRIDGE = 4096;
 
     static final int CLEAR = 1;
     static final int RECT = 2;

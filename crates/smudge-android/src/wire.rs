@@ -1,7 +1,7 @@
 //! What crosses the boundary between Java and Rust.
 //!
-//! Only Java calls Rust, always on Android's UI thread, through the class
-//! `dev.smudge.Native`. A call returns after its work is done and never calls
+//! Only Java calls Rust, through the class `dev.smudge.Native`, and always on
+//! Android's UI thread except for `publish`. A call returns after its work is done and never calls
 //! back. What the app wants from Android waits in the header of the integer
 //! stream, and `SmudgeView.java` carries it out after the call returned, so
 //! no call can meet a driver that still runs another one.
@@ -37,6 +37,10 @@
 //! | `service` | nothing | Takes the next thing to do for the app after a call that asked for [`SERVICES`], and returns what it is, or zero after the last one. The module `host::services` lists them |
 //! | `serviceText` | nothing | Returns the text that belongs to it in UTF-8 as a direct buffer, which counts until the next `service` |
 //! | `opened` | opened | Whether an app took the link that `service` returned |
+//! | `bridge` | nothing | Takes the next thing that a handler of the app shall do after a call that asked for [`BRIDGE`]. Returns it as a direct buffer, which counts until the next `bridge` and is empty after the last one. The module `bridge` describes the record |
+//! | `replied` | call, message, failure | What became of a call: the message, the text of the failure, or neither when it was cancelled. A call that has its answer already changes nothing |
+//! | `event` | handler, message | The handler sent an event |
+//! | `publish` | handler, topic, message | The handler published a message, or one that was too long when it is null. This one runs on any thread, and never touches the app |
 //! | `ints`, `floats` | nothing | Return the memory of a stream as a direct buffer |
 //! | `bitmap` | number | Returns the pixels of a bitmap that the last picture brings or changes as a direct buffer |
 //! | `systemFonts` | nothing | Returns whether text can use the fonts of the system. Java asks before the first `create`, so that it can name an emoji font first |
@@ -46,8 +50,8 @@
 //! created the next one. An older view that shows again comes with a new
 //! number through `create`. A size is zero until the view has one.
 //!
-//! Every method but `wakes`, `clip`, `service`, `systemFonts` and those that
-//! return a buffer returns the number of the streams' memory, which starts at
+//! Every method but `wakes`, `clip`, `service`, `publish`, `systemFonts` and
+//! those that return a buffer returns the number of the streams' memory, which starts at
 //! one and changes when a stream outgrew its memory or gave it back. The
 //! buffers Java got before then point to freed memory, so it calls `ints` and
 //! `floats` again before it reads.
@@ -128,7 +132,7 @@
 use std::ffi::CStr;
 
 /// The native methods, by name and signature.
-pub(crate) const METHODS: [(&CStr, &CStr); 31] = [
+pub(crate) const METHODS: [(&CStr, &CStr); 35] = [
     (c"wakes", c"(J)I"),
     (c"create", c"(IIIF)I"),
     (c"started", c"(I)I"),
@@ -156,6 +160,10 @@ pub(crate) const METHODS: [(&CStr, &CStr); 31] = [
     (c"service", c"()I"),
     (c"serviceText", c"()Ljava/nio/ByteBuffer;"),
     (c"opened", c"(Z)I"),
+    (c"bridge", c"()Ljava/nio/ByteBuffer;"),
+    (c"replied", c"(I[BLjava/lang/String;)I"),
+    (c"event", c"(I[B)I"),
+    (c"publish", c"(ILjava/lang/String;[B)V"),
     (c"ints", c"()Ljava/nio/ByteBuffer;"),
     (c"floats", c"()Ljava/nio/ByteBuffer;"),
     (c"bitmap", c"(I)Ljava/nio/ByteBuffer;"),
@@ -170,7 +178,8 @@ pub(crate) const FLOATS: usize = 1;
 pub(crate) const WIDTH: usize = 2;
 /// Where the height is that the picture was drawn for.
 pub(crate) const HEIGHT: usize = 3;
-/// Where the requests are, the constants from [`FRAME`] to [`HIDE`], added up.
+/// Where the requests are, the constants from [`FRAME`] to [`BRIDGE`], added
+/// up.
 pub(crate) const REQUESTS: usize = 4;
 /// Where the time is after which to call `woke`, in milliseconds, or -1 to
 /// wait for another thread.
@@ -225,6 +234,8 @@ pub(crate) const CARET: i32 = 512;
 pub(crate) const SHOW: i32 = 1024;
 /// Hide the keyboard.
 pub(crate) const HIDE: i32 = 2048;
+/// Call `bridge` until the buffer it returns is empty.
+pub(crate) const BRIDGE: i32 = 4096;
 
 /// A field for any text.
 pub(crate) const PLAIN: i32 = 1;
