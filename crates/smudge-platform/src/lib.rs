@@ -105,6 +105,7 @@ pub mod embed;
 mod error;
 #[cfg(all(feature = "window", not(target_os = "android")))]
 mod events;
+pub mod files;
 #[cfg(feature = "gpu")]
 #[cfg_attr(
     not(all(feature = "window", not(target_os = "android"))),

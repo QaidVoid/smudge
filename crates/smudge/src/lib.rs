@@ -152,6 +152,7 @@ pub use smudge_platform::embed;
 /// Window creation, input and presentation, available with the `window` feature.
 #[cfg(all(feature = "window", target_os = "android"))]
 pub mod window {
+    pub use crate::files;
     pub use crate::permissions;
     pub use smudge_android::{run, run_view, run_view_with, run_with};
     pub use smudge_platform::*;
@@ -169,6 +170,20 @@ pub mod permissions {
 
 #[cfg(all(feature = "window", not(target_os = "android")))]
 pub use smudge_platform::permissions;
+
+/// Saving a file where the person chooses, sharing one with another app, and
+/// opening one that the person picks.
+///
+/// Only Android does this through these functions. Elsewhere each request fails,
+/// so shared code needs no `cfg`.
+#[cfg(all(feature = "window", target_os = "android"))]
+pub mod files {
+    pub use smudge_android::files::{open, save, share, share_text, supported};
+    pub use smudge_platform::files::{Export, FileError, OpenResult, SaveResult};
+}
+
+#[cfg(all(feature = "window", not(target_os = "android")))]
+pub use smudge_platform::files;
 
 #[cfg(all(feature = "window", target_os = "android"))]
 pub use smudge_android::android_main;

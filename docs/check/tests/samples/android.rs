@@ -145,6 +145,68 @@ mod screen {
     }
 }
 
+mod backup {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use smudge::files::{self, Export, FileError, OpenResult, SaveResult};
+    use smudge::prelude::*;
+
+    const LARGEST: u64 = 10 * 1024 * 1024;
+
+    fn backup(table: RwSignal<String>, folder: PathBuf) -> impl IntoElement {
+        let told = RwSignal::new(String::new());
+        let (saved, shared, opened) = (told.clone(), told.clone(), told.clone());
+        let (to_save, to_share) = (table.clone(), table.clone());
+        column()
+            .hidden(|| !files::supported())
+            .child(button("Export").on_press(move || {
+                let told = saved.clone();
+                files::save(export(&to_save), move |result| {
+                    told.set(match result {
+                        SaveResult::Saved => String::from("Saved"),
+                        SaveResult::Failed(error) => error.to_string(),
+                        _ => String::new(),
+                    });
+                });
+            }))
+            .child(button("Send").on_press(move || {
+                let told = shared.clone();
+                files::share(export(&to_share), move |error: FileError| {
+                    told.set(error.to_string());
+                });
+            }))
+            .child(button("Import").on_press(move || {
+                let (table, told) = (table.clone(), opened.clone());
+                let copy = folder.join("import.csv");
+                files::open(&["text/*"], copy.clone(), LARGEST, move |result| {
+                    told.set(match result {
+                        OpenResult::Opened { name } => read(&copy, &table, &name),
+                        OpenResult::Failed(error) => error.to_string(),
+                        _ => String::new(),
+                    });
+                });
+            }))
+            .child(label(move || told.get()))
+    }
+
+    fn export(table: &RwSignal<String>) -> Export {
+        Export::bytes("sleep.csv", "text/csv", table.get())
+    }
+
+    fn read(copy: &Path, table: &RwSignal<String>, name: &str) -> String {
+        let text = fs::read_to_string(copy);
+        let _ = fs::remove_file(copy);
+        match text {
+            Ok(text) => {
+                table.set(text);
+                format!("Opened {name}")
+            }
+            Err(_) => format!("{name} is no text"),
+        }
+    }
+}
+
 #[cfg(target_os = "android")]
 mod light {
     use std::thread;

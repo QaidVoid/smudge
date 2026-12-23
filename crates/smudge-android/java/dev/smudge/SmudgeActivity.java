@@ -1,6 +1,7 @@
 package dev.smudge;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -40,6 +41,7 @@ public final class SmudgeActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         Permissions.created(this, state);
+        FileRequests.created(this, state);
         load();
         coverScreen();
         view = new SmudgeView(this);
@@ -58,6 +60,7 @@ public final class SmudgeActivity extends Activity {
     protected void onResume() {
         super.onResume();
         view.paused(false);
+        Documents.settle(this);
     }
 
     /** Two windows can be on the screen at once, and the app follows the person to the other one. */
@@ -86,13 +89,21 @@ public final class SmudgeActivity extends Activity {
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         Permissions.save(this, state);
+        FileRequests.save(this, state);
     }
 
     @Override
     protected void onDestroy() {
         Permissions.destroyed(this);
+        FileRequests.destroyed(this);
         view.end(isFinishing());
         super.onDestroy();
+    }
+
+    @Override
+    protected void onActivityResult(int number, int result, Intent data) {
+        super.onActivityResult(number, result, data);
+        FileRequests.answered(this, number, result, data);
     }
 
     @Override

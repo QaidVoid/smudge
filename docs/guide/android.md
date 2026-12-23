@@ -596,6 +596,98 @@ fn keep_on(measuring: RwSignal<bool>) {
 
 The request ends when the value is dropped. Here the effect owns the cell that holds it, so a page that closes never leaves the screen on. Every call is a request of its own, and the screen can go off once the last one has ended. A request also belongs to the window that shows the calling scope and holds only while that window is on the screen. It needs no permission and costs nothing in the background. On other systems the call does nothing yet.
 
+## Saving, sharing and opening files
+
+The person says where a file goes and which one the app gets, in screens of the system. No permission is needed for it. This page saves a table, sends it to another app and takes one back:
+
+```rust
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use smudge::files::{self, Export, FileError, OpenResult, SaveResult};
+use smudge::prelude::*;
+
+const LARGEST: u64 = 10 * 1024 * 1024;
+
+fn backup(table: RwSignal<String>, folder: PathBuf) -> impl IntoElement {
+    let told = RwSignal::new(String::new());
+    let (saved, shared, opened) = (told.clone(), told.clone(), told.clone());
+    let (to_save, to_share) = (table.clone(), table.clone());
+    column()
+        .hidden(|| !files::supported())
+        .child(button("Export").on_press(move || {
+            let told = saved.clone();
+            files::save(export(&to_save), move |result| {
+                told.set(match result {
+                    SaveResult::Saved => String::from("Saved"),
+                    SaveResult::Failed(error) => error.to_string(),
+                    _ => String::new(),
+                });
+            });
+        }))
+        .child(button("Send").on_press(move || {
+            let told = shared.clone();
+            files::share(export(&to_share), move |error: FileError| {
+                told.set(error.to_string());
+            });
+        }))
+        .child(button("Import").on_press(move || {
+            let (table, told) = (table.clone(), opened.clone());
+            let copy = folder.join("import.csv");
+            files::open(&["text/*"], copy.clone(), LARGEST, move |result| {
+                told.set(match result {
+                    OpenResult::Opened { name } => read(&copy, &table, &name),
+                    OpenResult::Failed(error) => error.to_string(),
+                    _ => String::new(),
+                });
+            });
+        }))
+        .child(label(move || told.get()))
+}
+
+fn export(table: &RwSignal<String>) -> Export {
+    Export::bytes("sleep.csv", "text/csv", table.get())
+}
+
+fn read(copy: &Path, table: &RwSignal<String>, name: &str) -> String {
+    let text = fs::read_to_string(copy);
+    let _ = fs::remove_file(copy);
+    match text {
+        Ok(text) => {
+            table.set(text);
+            format!("Opened {name}")
+        }
+        Err(_) => format!("{name} is no text"),
+    }
+}
+```
+
+`Export::file` takes the path of a file instead, for content that is too large to hold in memory. `files::share_text` sends a text of up to 64 KiB, which is as much as Android takes. A longer one gets `FileError::TooLarge`, so share it as a file, with `files::share` and `Export::bytes("notes.txt", "text/plain", text)`. `folder` is a folder of the app's own. A [handler of your own](#calling-android-code) can answer with the path that `activity.getFilesDir()` gives.
+
+Reading and writing happen on threads of their own. The answer comes after the call, and not at all when the part of the app that asked is gone. One request waits for the person at a time, and a second one meanwhile fails with `FileError::Busy`. The same happens to a save to a file that an earlier save still writes.
+
+The place a person chooses can belong to an app that is slow or has no connection. Smudge sets no limit, because a slow service is no failure, so the answer can take as long as that app does. Let the person go on meanwhile, and do not make a page wait for it.
+
+**Saving.** `Saved` means that the place the person chose took every byte. When that place belongs to another app, such as one that uploads its files to a service, that app goes on by itself, and Android does not say whether it gets to the end. The person can also choose a file they had before and replace it. When a write fails, Smudge deletes nothing at that place, because Android does not say for certain whether the file is new. `Unwritten { part_left: true }` says that a part of the file, or an empty one, can be there. Tell the person then.
+
+Android can end the app while the screen of the system is open, or while the file is written. The next start finishes the save, and the app that has started afresh hears nothing of it. A file that is half written is finished however late that start comes. When its place cannot be reached, the starts after it try again for a day, and a later one tries once more. A save that had not begun to write is given up after a day, so that no old content appears by surprise. A file that somebody has changed meanwhile is left alone, and a newer save to the same file takes the place of the older one.
+
+**Sharing.** The person chooses the app. Android does not say which one it was, or whether there was one, so the closure hears only of errors. When no app takes the type, the screen of the system says so itself. When the app has gone to the background before the screen could open, the closure gets `FileError::Unavailable`. The request is over once the screen opens, so another one can follow. The other app can read this one file and nothing else, until its screen closes. What it has read is its own from then on, and you cannot take it back.
+
+**Opening.** The app gets a copy at the path you give, which appears once it is whole. It cannot read the original again later. Smudge counts the bytes and stops at the limit you name, whatever the file says of its size. A copy that fails leaves the file that was at the path before. Show `name` to the person if you like, and do not make a path of it, because whoever made the file chose it. Read the content with the same care. When Android has ended the app meanwhile, the choice is dropped, and the person starts again.
+
+**What stays where.** A private copy of what you save lies in the folder `smudge-files` below the path that `activity.getNoBackupFilesDir()` gives, and one of what you share in the folder of the same name in the app's cache. Only the app can read them, and Android never copies them to a backup. A file that is being opened lies in the folder you chose.
+
+| Copy | How long it stays |
+|---|---|
+| of a file to save | until it is saved, cancelled or failed, and at most until the first start after a day, which finishes a file that is half written |
+| of a file to share | It can be read for a day. The first start of the app after that deletes it. |
+| of a file being opened | until it is at your path, or has failed. It lies beside your path, and its name begins with `.smudge-`. |
+
+When the app ends in the middle, its next start finishes the save or deletes the copy, as described above. Android can also empty the cache when the phone runs out of space, and the person can do so in the settings. That ends what you have shared, but no save.
+
+On other systems `files::supported()` is `false` and each request fails with `FileError::Unsupported`. A desktop app opens a dialog of its own, as in [Opening a file picker](/guide/drag-and-drop#opening-a-file-picker).
+
 ## The debug key
 
 Android installs only signed apps, so the first build makes a key and later builds use it again. It lies in `cargo-smudge/debug.keystore` in your data directory, which is `~/.local/share` on Linux, and only you can read it. Debug and release builds are both signed with it, so both install, but Google Play does not accept them. A device refuses an update signed with another key. Uninstall the app first if you removed the key or build on another machine.

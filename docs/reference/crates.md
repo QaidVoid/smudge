@@ -58,6 +58,7 @@ The diagram shows the main paths; most crates also depend on `smudge-core` direc
 | `smudge::commands` | The window commands, the window state and the cursors, which is `smudge::core::window` under a name apart from `smudge::window` |
 | `smudge::window` | `smudge-platform`, with the `window` feature (on by default) |
 | `smudge::permissions` | What the person has to allow, such as the camera, with the `window` feature |
+| `smudge::files` | Saving, sharing and opening a file through screens of the system, which only Android does. With the `window` feature |
 | `smudge::embed` | The `embed` module of `smudge-platform`, with the `embed` feature |
 | `smudge::gpu` | `smudge-gpu`, with the `gpu` feature |
 | `smudge::image` | `smudge-image`, with the `image` feature |

@@ -19,6 +19,7 @@ use std::time::Duration;
 
 mod around;
 mod chart;
+mod files;
 mod form;
 mod motion;
 mod services;
@@ -57,6 +58,7 @@ pub fn main() -> Result<(), PlatformError> {
         Some("motion") => motion::run(options),
         Some("rests") => motion::run_and_rest(options),
         Some("chart") => run(options, chart::view),
+        Some("files") => run(options, files::view),
         Some("around") => around::run_bars(options),
         Some("dialog") => around::run_dialog(options),
         Some("bands") => run(options, bands),

@@ -31,4 +31,5 @@ targets = ["aarch64-linux-android"]
 
 [package.metadata.smudge.android]
 java = "java"
+manifest = "android.xml"
 rules = "rules.pro"

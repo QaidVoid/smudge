@@ -21,6 +21,8 @@ pub mod bridge;
 #[cfg(any(target_os = "android", all(test, unix)))]
 mod encode;
 #[cfg(any(target_os = "android", all(test, unix)))]
+pub mod files;
+#[cfg(any(target_os = "android", all(test, unix)))]
 mod host;
 #[cfg(target_os = "android")]
 #[allow(

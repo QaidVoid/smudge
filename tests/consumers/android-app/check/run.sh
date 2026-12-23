@@ -4,7 +4,7 @@
 # Usage: run.sh SERIAL [--pixels | --scroll SECONDS | --cards SECONDS |
 # --idle SECONDS | --motion SECONDS | --chart SECONDS | --around | --hands |
 # --services | --menu | --typing COUNT | --edits | --quiet | --bridge |
-# --permissions] [--release].
+# --permissions | --files] [--release].
 # The tools come from ANDROID_HOME and JAVA_HOME, as for `cargo smudge android
 # build`. With --pixels it compares pages of cells with the CPU renderer. An
 # emulator has to keep its own density for that, because the one of Android 10
@@ -34,8 +34,11 @@
 # --bridge the app calls Java code of its own while the activity comes and goes,
 # on an emulator too. With --permissions it presses the buttons of Android's
 # dialogs and takes a permission from the app, which runs only on an emulator
-# and clears the app's data. Otherwise it checks the life of the app and turns
-# the screen, which suits an emulator.
+# and clears the app's data. With --files it saves, opens and shares files, with
+# a provider of its own in the place of the system's, and ends the app at each
+# step of a save, which takes a debug build. killed.sh does so with the system's
+# screens. Otherwise it checks the life of
+# the app and turns the screen, which suits an emulator.
 set -eu
 serial="$1"
 shift
@@ -99,6 +102,10 @@ case "${1:-}" in
         extras='-e part asks'
         shift
         ;;
+    --files)
+        check=.Exports
+        shift
+        ;;
 esac
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../../.." && pwd)"
@@ -109,6 +116,10 @@ adb="$ANDROID_HOME/platform-tools/adb"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 profile=debug
 [ "${1:-}" = --release ] && profile=release
+if [ "$check" = .Exports ] && [ "$profile" = release ]; then
+    echo '--files takes a debug build, because a release build renames the classes'
+    exit 1
+fi
 qemu="$("$adb" -s "$serial" shell 'getprop ro.boot.qemu; getprop ro.kernel.qemu' | tr -d '\r\n')"
 if [ "$check" = .Permissions ] && [ -z "$qemu" ]; then
     echo 'the check of permissions runs only on an emulator' >&2
@@ -165,6 +176,25 @@ if [ "$check" = .Permissions ]; then
         passed=no
     fi
     run -e part after || passed=no
+fi
+# Ends the app at one point of a save, until it has met that point.
+ends() {
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        run -e point "$1" -e part ends && return 1
+        run -e point "$1" -e part follows && return
+        grep -q 'FAILED: AGAIN' "$work/result" || return 1
+    done
+    return 1
+}
+if [ "$check" = .Exports ]; then
+    check=.Ended
+    for point in chosen asked open half last written away newer; do
+        ends "$point" || passed=no
+    done
+    for point in away newer; do
+        ends "$point" || passed=no
+        run -e point "$point" -e part later || passed=no
+    done
 fi
 "$adb" -s "$serial" logcat -d -T "$since" -s smudge-check:V smudge:V
 [ "$passed" = yes ]

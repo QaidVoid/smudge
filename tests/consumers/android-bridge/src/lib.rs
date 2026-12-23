@@ -15,6 +15,8 @@ use smudge::core::window;
 use smudge::permissions::{self, Permission};
 use smudge::prelude::*;
 
+mod files;
+
 /// Shows nothing until the class asks for a field, and does what its events say.
 pub fn scene() -> impl IntoElement + 'static {
     let echo = bridge("dev.smudge.echo.Echo");
@@ -73,6 +75,7 @@ fn obey(echo: &Bridge, cancelled: &Rc<Cell<u32>>, command: &str) {
         "ask" => ask(echo, rest),
         "follow" => follow(echo, rest),
         "settings" => permissions::open_settings(),
+        _ if files::obey(echo, name, rest) => {}
         _ => echo.call(name, &vec![7; count], report),
     }
 }
