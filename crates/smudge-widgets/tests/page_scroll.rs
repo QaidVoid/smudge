@@ -7,7 +7,7 @@ use smudge_core::element::IntoElement;
 use smudge_core::geometry::Rect;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, ScrollDirection, ScrollRoom, SemanticsNode};
-use smudge_core::style::{WritingDirection, px};
+use smudge_core::style::{Overflow, WritingDirection, px};
 use smudge_core::tree::WidgetId;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
@@ -66,18 +66,18 @@ fn shown(harness: &mut Harness) -> (Vec<usize>, Vec<usize>) {
 /// sight shows whole on the next page and that no row is passed over.
 fn read_through(harness: &mut Harness, direction: ScrollDirection, count: usize) {
     let id = view(harness);
-    let (mut page, whole) = shown(harness);
-    let mut seen: BTreeSet<usize> = whole.into_iter().collect();
+    let mut page = shown(harness);
+    let mut seen: BTreeSet<usize> = page.1.iter().copied().collect();
     while go(harness, id, direction) {
-        let (next, whole) = shown(harness);
+        let next = shown(harness);
         let last = match direction {
-            ScrollDirection::Down => page.iter().max(),
-            _ => page.iter().min(),
+            ScrollDirection::Down => page.0.iter().max(),
+            _ => page.0.iter().min(),
         };
         let last = last.expect("a page shows rows");
-        assert!(whole.contains(last), "{whole:?} holds row {last}");
+        assert!(next.1.contains(last), "{next:?} holds row {last}");
         assert_ne!(next, page, "a scroll that moved shows other rows");
-        seen.extend(&whole);
+        seen.extend(&next.1);
         page = next;
     }
     assert_eq!(seen, (0..count).collect());
@@ -128,6 +128,45 @@ fn a_row_taller_than_the_view_still_scrolls_by_half_of_it() {
     let id = view(&mut harness);
     assert!(go(&mut harness, id, ScrollDirection::Down));
     assert_eq!(room(&mut harness, id).up, WINDOW.1 * 0.5);
+}
+
+#[test]
+fn a_page_of_rows_that_nearly_fill_the_view_keeps_the_last_one() {
+    for heights in [[70.0, 70.0], [30.0, 90.0], [10.0, 95.0]] {
+        let mut harness = harness(move || {
+            let rows = (0..9).map(|row| {
+                panel()
+                    .height(px(heights[row % 2]))
+                    .shrink(0.0)
+                    .role(Role::ListItem)
+                    .accessible_position(row)
+            });
+            scroll(rows.fold(column(), |column, row| column.child(row))).height(px(WINDOW.1))
+        });
+        read_through(&mut harness, ScrollDirection::Down, 9);
+        read_through(&mut harness, ScrollDirection::Up, 9);
+    }
+}
+
+#[test]
+fn a_page_is_what_shows_of_a_view_that_something_cuts_off() {
+    let mut harness = harness(|| {
+        let rows = (0..40).map(|row| {
+            panel()
+                .height(px(ROW))
+                .shrink(0.0)
+                .role(Role::ListItem)
+                .accessible_position(row)
+        });
+        let view = scroll(rows.fold(column(), |column, row| column.child(row)));
+        column()
+            .height(px(WINDOW.1))
+            .overflow(Overflow::Clip)
+            .child(view.height(px(300.0)).shrink(0.0))
+    });
+    let id = view(&mut harness);
+    assert!(go(&mut harness, id, ScrollDirection::Down));
+    assert_eq!(room(&mut harness, id).up, WINDOW.1 - ROW);
 }
 
 #[test]

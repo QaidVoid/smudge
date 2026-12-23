@@ -1214,9 +1214,10 @@ impl WidgetTree {
     }
 
     /// Returns how far a page of `node` goes in `direction`: until the row at
-    /// the edge it scrolls towards lies whole at the other edge, or what it
-    /// shows less a line when no row is at that edge. It goes at least half of
-    /// what it shows, so a row that fills the view does not hold it.
+    /// the edge it scrolls towards lies whole at the other edge, or what shows
+    /// of it less a line when no row is at that edge. A row that does not fit
+    /// or lies there already does not hold the view, which goes at least half
+    /// of what shows then.
     fn page_step(&self, id: WidgetId, node: &Node, direction: ScrollDirection) -> f32 {
         let sideways = matches!(direction, ScrollDirection::Left | ScrollDirection::Right);
         let forward = matches!(direction, ScrollDirection::Down | ScrollDirection::Right);
@@ -1227,7 +1228,12 @@ impl WidgetTree {
                 (rect.y0, rect.y1)
             }
         };
-        let (start, end) = along(node.content);
+        let shown = node.content.intersect(node.clip);
+        let (start, end) = along(if shown.is_empty() {
+            node.content
+        } else {
+            shown
+        });
         let mut edge: Option<(f32, f32)> = None;
         let mut stack = vec![id];
         while let Some(parent) = stack.pop() {
@@ -1274,11 +1280,14 @@ impl WidgetTree {
             } else {
                 (row.0 - start, end - row.1)
             };
-            (beyond < row.1 - row.0).then_some(step)
+            let size = row.1 - row.0;
+            (beyond < size).then_some((step, size <= page && step >= 1.0))
         });
-        to_row
-            .unwrap_or(page - node.text.size * node.text.line_height)
-            .max(page * 0.5)
+        match to_row {
+            Some((step, true)) => step,
+            Some((step, false)) => step.max(page * 0.5),
+            None => (page - node.text.size * node.text.line_height).max(page * 0.5),
+        }
     }
 
     /// Returns whether the tree holds work only a frame can finish: a node to
