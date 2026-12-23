@@ -31,9 +31,16 @@ mod wayland;
     ))
 ))]
 pub(crate) use wayland::{
-    BestMime, READ_LIMIT, READ_TIMEOUT, TEXT_MIMES, decode, flush_within, read_to_end_with, serve,
+    BestMime, READ_LIMIT, READ_TIMEOUT, SECRET_MIME, TEXT_MIMES, decode, flush_within, offered,
+    read_to_end_with, serve_as,
 };
 
+#[cfg(target_os = "macos")]
+use arboard::SetExtApple as _;
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
+use arboard::SetExtLinux as _;
+#[cfg(windows)]
+use arboard::SetExtWindows as _;
 use smudge_core::clipboard::Clipboard;
 
 /// Opens the first available system clipboard, or returns none for app memory.
@@ -100,6 +107,19 @@ impl Clipboard for ArboardClipboard {
 
     fn try_set(&mut self, text: String) -> bool {
         self.inner.set_text(text).is_ok()
+    }
+
+    fn try_set_sensitive(&mut self, text: String) -> bool {
+        let set = self.inner.set();
+        #[cfg(windows)]
+        let set = set.exclude_from_monitoring();
+        #[cfg(not(windows))]
+        let set = set.exclude_from_history();
+        set.text(text).is_ok()
+    }
+
+    fn try_set_sensitive_for_cut(&mut self, text: String) -> bool {
+        self.try_set_sensitive(text)
     }
 }
 

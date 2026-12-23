@@ -21,8 +21,8 @@ use smudge_core::window::{
     WindowAttributes, WindowHandle,
 };
 
-use crate::backend::BackendEvent;
 use crate::backend::fake::{FakeLoop, Screen};
+use crate::backend::{BackendEvent, SurfaceInfo};
 use crate::driver::Driver;
 use crate::error::BackendError;
 use crate::handle::raw_window_handle::HandleError;
@@ -583,6 +583,126 @@ fn commands_and_titles_reach_the_window_they_are_for() {
         assert!(asked.iter().any(|asked| asked == request), "{asked:?}");
     }
     assert!(system.screen.requests.borrow().is_empty());
+}
+
+/// Returns what `screen` was asked about staying on since the last call.
+fn idle_requests(screen: &Screen) -> Vec<String> {
+    let mut requests = screen.requests.take();
+    requests.retain(|text| text.starts_with("InhibitIdle"));
+    requests
+}
+
+/// A view that keeps the screen on while `wanted` says so.
+fn awake(wanted: &RwSignal<bool>) -> Element<Panel> {
+    let wanted = wanted.clone();
+    let awake = Cell::new(None);
+    RenderEffect::new(move || awake.set(wanted.get().then(window::inhibit_idle)));
+    pad()
+}
+
+#[test]
+fn each_window_keeps_the_screen_on_for_itself() {
+    let (first, second) = (RwSignal::new(true), RwSignal::new(true));
+    let wanted = first.clone();
+    let (mut system, mut driver) = start(RunUntil::default(), move || awake(&wanted));
+    let wanted = second.clone();
+    let other = open(&mut system, &mut driver, small("Other"), move || {
+        awake(&wanted)
+    });
+    let screen = system.screen_of(other.id());
+    assert_eq!(idle_requests(&system.screen), ["InhibitIdle(true)"]);
+    assert_eq!(idle_requests(&screen), ["InhibitIdle(true)"]);
+
+    first.set(false);
+    system.settle(&mut driver);
+    assert_eq!(idle_requests(&system.screen), ["InhibitIdle(false)"]);
+    assert!(idle_requests(&screen).is_empty(), "the other still asks");
+
+    first.set(true);
+    system.settle(&mut driver);
+    assert_eq!(idle_requests(&system.screen), ["InhibitIdle(true)"]);
+    other.close();
+    system.settle(&mut driver);
+    assert_eq!(idle_requests(&screen), ["InhibitIdle(false)"]);
+    assert!(idle_requests(&system.screen).is_empty());
+}
+
+#[test]
+fn a_hidden_window_lets_the_screen_go_off_and_asks_again_when_it_returns() {
+    let wanted = RwSignal::new(true);
+    let asks = wanted.clone();
+    let (mut system, mut driver) = start(RunUntil::default(), pad);
+    let other = open(&mut system, &mut driver, small("Other"), move || {
+        awake(&asks)
+    });
+    let screen = system.screen_of(other.id());
+    assert_eq!(idle_requests(&screen), ["InhibitIdle(true)"]);
+    let hide = |system: &mut FakeLoop, driver: &mut Driver| {
+        driver.event(other.id(), BackendEvent::SurfaceLost);
+        screen.open.set(false);
+        system.settle(driver);
+    };
+    let show = |system: &mut FakeLoop, driver: &mut Driver| {
+        screen.open.set(true);
+        let surface = SurfaceInfo::new((80, 60), 1.0);
+        system.send_to(driver, other.id(), BackendEvent::SurfaceCreated(surface));
+    };
+    hide(&mut system, &mut driver);
+    assert_eq!(idle_requests(&screen), ["InhibitIdle(false)"]);
+    show(&mut system, &mut driver);
+    assert_eq!(idle_requests(&screen), ["InhibitIdle(true)"]);
+
+    hide(&mut system, &mut driver);
+    assert_eq!(idle_requests(&screen), ["InhibitIdle(false)"]);
+    wanted.set(false);
+    system.pass(&mut driver, 1000 * MS);
+    show(&mut system, &mut driver);
+    assert!(idle_requests(&screen).is_empty(), "it asks no longer");
+    assert!(idle_requests(&system.screen).is_empty());
+}
+
+#[test]
+fn the_first_window_lets_the_screen_go_off_when_the_run_outlives_it() {
+    let wanted = RwSignal::new(true);
+    let (mut system, mut driver) = start(RunUntil::Quit, move || awake(&wanted));
+    assert_eq!(idle_requests(&system.screen), ["InhibitIdle(true)"]);
+    driver.app.configure(|_| window::close());
+    system.settle(&mut driver);
+    assert!(!driver.closing());
+    assert!(
+        driver.app.idle_inhibited(),
+        "its code lives as long as the run"
+    );
+    assert_eq!(idle_requests(&system.screen), ["InhibitIdle(false)"]);
+}
+
+#[test]
+fn a_link_opens_although_its_window_closes_at_once_and_tells_nobody() {
+    let answers = Rc::new(Cell::new(0));
+    let heard = Rc::clone(&answers);
+    let (mut system, mut driver) = start(RunUntil::default(), pad);
+    let other = open(&mut system, &mut driver, small("Other"), move || {
+        pad().on_press(move || {
+            let heard = Rc::clone(&heard);
+            window::open_url("https://example.com", move |_| heard.set(heard.get() + 1));
+            window::close();
+        })
+    });
+    let screen = system.screen_of(other.id());
+    system.send_to(&mut driver, other.id(), click());
+    assert_eq!(other.state(), SurfaceState::Closed);
+    let opened = |text: &String| text == "OpenUrl(UrlRequest)";
+    assert_eq!(
+        screen
+            .requests
+            .borrow()
+            .iter()
+            .filter(|text| opened(text))
+            .count(),
+        1
+    );
+    assert!(!system.screen.requests.borrow().iter().any(opened));
+    assert_eq!(answers.get(), 0);
 }
 
 #[test]

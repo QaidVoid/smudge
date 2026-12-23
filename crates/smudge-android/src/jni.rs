@@ -11,7 +11,7 @@ use std::ptr;
 
 use jni_sys::{
     JNI_ERR, JNI_OK, JNI_VERSION_1_6, JNIEnv, JNINativeMethod, JavaVM, jboolean, jclass, jfloat,
-    jfloatArray, jint, jintArray, jlong, jlongArray, jobject,
+    jfloatArray, jint, jintArray, jlong, jlongArray, jobject, jstring,
 };
 
 use smudge_core::style::Edges;
@@ -105,6 +105,11 @@ pub unsafe fn load<E: Display>(
         stopped as *mut c_void,
         destroyed as *mut c_void,
         trim as *mut c_void,
+        clipboard as *mut c_void,
+        clip as *mut c_void,
+        service as *mut c_void,
+        service_text as *mut c_void,
+        opened as *mut c_void,
         ints as *mut c_void,
         floats as *mut c_void,
         bitmap as *mut c_void,
@@ -341,6 +346,39 @@ extern "system" fn trim(_: *mut JNIEnv, _: jclass) -> jint {
     with(Host::trim)
 }
 
+extern "system" fn clipboard(
+    env: *mut JNIEnv,
+    _: jclass,
+    view: jint,
+    action: jint,
+    pasted: jstring,
+) -> jint {
+    // SAFETY: Java passes the environment of this thread and a live text or
+    // null.
+    let text = (!pasted.is_null()).then(|| unsafe { string(env, pasted) });
+    with(|host| host.clipboard(view, action, text))
+}
+
+extern "system" fn clip(_: *mut JNIEnv, _: jclass, text: jboolean) {
+    with(|host| host.clip(text));
+}
+
+extern "system" fn service(_: *mut JNIEnv, _: jclass) -> jint {
+    with(|host| host.service())
+}
+
+extern "system" fn service_text(env: *mut JNIEnv, _: jclass) -> jobject {
+    let (data, len) = with(|host| host.service_text());
+    // SAFETY: Java passes the environment of this thread. The text is
+    // initialized and stays until the next `service`, and Java copies it
+    // before that and never writes to it.
+    unsafe { buffer(env, data.cast_mut().cast(), len) }
+}
+
+extern "system" fn opened(_: *mut JNIEnv, _: jclass, opened: jboolean) -> jint {
+    with(|host| host.opened(opened))
+}
+
 extern "system" fn ints(env: *mut JNIEnv, _: jclass) -> jobject {
     let (data, len) = with(|host| host.ints());
     // SAFETY: Java passes the environment of this thread. The memory is
@@ -362,6 +400,21 @@ extern "system" fn bitmap(env: *mut JNIEnv, _: jclass, number: jint) -> jobject 
     // initialized and stay until the next call, before which Java has copied
     // them and dropped the buffer, and it never writes to them.
     unsafe { buffer(env, data.cast_mut().cast(), len) }
+}
+
+/// Returns the text of a Java string, where half of a character becomes the
+/// sign for a broken one.
+///
+/// # Safety
+///
+/// `env` belongs to this thread, and `text` is a live string.
+unsafe fn string(env: *mut JNIEnv, text: jstring) -> String {
+    // SAFETY: the caller keeps the promise above.
+    let len = unsafe { ((**env).v1_1.GetStringLength)(env, text) };
+    let mut units = vec![0; usize::try_from(len).unwrap_or(0)];
+    // SAFETY: as above, and the vector has room for the whole string.
+    unsafe { ((**env).v1_2.GetStringRegion)(env, text, 0, len, units.as_mut_ptr()) };
+    String::from_utf16_lossy(&units)
 }
 
 /// Returns a direct buffer over `len` bytes at `data`.

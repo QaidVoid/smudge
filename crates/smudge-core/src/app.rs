@@ -1147,6 +1147,20 @@ impl App {
         crate::window::take_icon(&self.surface.window)
     }
 
+    /// Takes the links that [`window::open_url`](crate::window::open_url)
+    /// was asked to open since the last call. The windowing layer opens them
+    /// and [answers](crate::window::UrlRequest::answer) each one. An answer can
+    /// open more links, for another call.
+    pub fn take_url_requests(&mut self) -> Vec<crate::window::UrlRequest> {
+        crate::window::requests::take_urls(&self.surface.window)
+    }
+
+    /// Returns whether something in the surface asks to keep the screen on
+    /// through [`window::inhibit_idle`](crate::window::inhibit_idle).
+    pub fn idle_inhibited(&self) -> bool {
+        crate::window::requests::idle_inhibited(&self.surface.window)
+    }
+
     /// Reports the window's [`size`](crate::window::size),
     /// [`position`](crate::window::position) and [`maximized`](crate::window::maximized) state.
     ///

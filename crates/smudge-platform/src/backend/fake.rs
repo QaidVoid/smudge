@@ -18,7 +18,9 @@ use smudge_core::app::{App, FrameOutput, RepaintMode};
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, PixelRect, Size};
 use smudge_core::timer::VirtualClock;
-use smudge_core::window::{Capability, SurfaceError, SurfaceId, WindowState as Geometry};
+use smudge_core::window::{
+    Capability, SurfaceError, SurfaceId, UrlRequest, WindowState as Geometry,
+};
 use web_time::Instant;
 
 use super::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker};
@@ -57,6 +59,10 @@ pub(crate) struct Screen {
     pub(crate) presents: RefCell<Vec<Vec<PixelRect>>>,
     /// Every request that reached the window, as text.
     pub(crate) requests: RefCell<Vec<String>>,
+    /// The links that reached the window, which nobody answers.
+    links: RefCell<Vec<UrlRequest>>,
+    /// Whether the window opens no links.
+    pub(crate) declines: Cell<bool>,
     /// How many presenters exist.
     pub(crate) presenters: Cell<usize>,
     /// What the window system says it can do.
@@ -104,7 +110,7 @@ impl FakeWindow {
     }
 
     /// Records `request`, which a window without a surface refuses.
-    pub(super) fn request(&mut self, request: &SurfaceRequest<'_>) -> bool {
+    pub(super) fn request(&mut self, request: SurfaceRequest<'_>) -> bool {
         assert!(
             self.screen.open.get(),
             "a window without a surface was asked for {request:?}"
@@ -113,6 +119,12 @@ impl FakeWindow {
             .requests
             .borrow_mut()
             .push(format!("{request:?}"));
+        if let SurfaceRequest::OpenUrl(link) = request {
+            if self.screen.declines.get() {
+                return false;
+            }
+            self.screen.links.borrow_mut().push(link);
+        }
         true
     }
 

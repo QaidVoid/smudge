@@ -54,6 +54,35 @@ pub trait Clipboard {
     fn try_set_for_cut(&mut self, text: String) -> bool {
         self.try_set(text)
     }
+
+    /// Writes `text` like [`try_set`](Self::try_set) and marks it as a secret,
+    /// such as a password.
+    ///
+    /// The mark asks the system, and tools that keep a history of the
+    /// clipboard, not to show or keep the text. It is a request that they can
+    /// ignore, and every app that may paste still gets the text. The default
+    /// writes the text without the mark, as for a system that has none.
+    fn try_set_sensitive(&mut self, text: String) -> bool {
+        self.try_set(text)
+    }
+
+    /// Writes `text` like [`try_set_for_cut`](Self::try_set_for_cut) and marks
+    /// it as a secret like [`try_set_sensitive`](Self::try_set_sensitive).
+    ///
+    /// The default writes the text without the mark.
+    fn try_set_sensitive_for_cut(&mut self, text: String) -> bool {
+        self.try_set_for_cut(text)
+    }
+
+    /// Returns whether there is text to paste.
+    ///
+    /// A system that tells the person about each read answers this without
+    /// one. The default reads the whole text to find out, which can wait for
+    /// the app that copied it, so call it when something needs the answer and
+    /// not for every frame.
+    fn has_text(&mut self) -> bool {
+        self.get().is_some()
+    }
 }
 
 /// A clipboard that keeps its text in memory.

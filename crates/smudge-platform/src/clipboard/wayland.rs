@@ -47,6 +47,9 @@ pub(crate) const TEXT_MIMES: [&str; 5] = [
     "STRING",
 ];
 
+/// The type that marks a copy as a secret, which history tools leave out.
+pub(crate) const SECRET_MIME: &str = "x-kde-passwordManagerHint";
+
 /// How long a paste waits for its request to reach the compositor and for
 /// the copying application to send its text, and how long a copy waits for
 /// its request to reach the compositor.
@@ -185,6 +188,22 @@ impl Clipboard for WaylandClipboard {
     }
 
     fn try_set(&mut self, text: String) -> bool {
+        self.copy(text, false)
+    }
+
+    fn try_set_sensitive(&mut self, text: String) -> bool {
+        self.copy(text, true)
+    }
+
+    fn try_set_sensitive_for_cut(&mut self, text: String) -> bool {
+        self.copy(text, true)
+    }
+}
+
+impl WaylandClipboard {
+    /// Makes `text` the selection of every seat, and returns whether the
+    /// compositor was told in time.
+    fn copy(&mut self, text: String, secret: bool) -> bool {
         if !self.alive.load(Ordering::Acquire) {
             return false;
         }
@@ -194,7 +213,9 @@ impl Clipboard for WaylandClipboard {
             return false;
         }
         for seat in seats.iter_mut() {
-            let source = self.manager.create_source(Arc::clone(&text), &self.queue);
+            let source = self
+                .manager
+                .create_source(Arc::clone(&text), secret, &self.queue);
             seat.device.set_selection(&source);
             if let Some(previous) = seat.source.replace(source) {
                 previous.destroy();
@@ -326,12 +347,27 @@ pub(crate) fn read_to_end_with(
     }
 }
 
+/// Returns the types under which a copy is offered.
+pub(crate) fn offered(secret: bool) -> impl Iterator<Item = &'static str> {
+    TEXT_MIMES.into_iter().chain(secret.then_some(SECRET_MIME))
+}
+
+/// [Serves](serve) what a copy of `text` holds under the type `mime`.
+pub(crate) fn serve_as(mime: &str, text: &Arc<str>, fd: OwnedFd) {
+    let held = if mime == SECRET_MIME {
+        Arc::from("secret")
+    } else {
+        Arc::clone(text)
+    };
+    serve(held, fd);
+}
+
 /// Writes `text` to `fd` on a thread of its own, then closes it.
 ///
 /// A reader that is slow stalls only that thread, not the dispatch thread,
 /// and one that stops reading ends it after [`SEND_STALL`]. See
 /// [`write_within`].
-pub(crate) fn serve(text: Arc<str>, fd: OwnedFd) {
+fn serve(text: Arc<str>, fd: OwnedFd) {
     let _ = std::thread::Builder::new()
         .name("smudge-clipboard-send".into())
         .spawn(move || {
@@ -552,12 +588,12 @@ impl Manager {
     }
 
     /// Creates a source that serves `text` under every accepted text type.
-    fn create_source(&self, text: Arc<str>, queue: &QueueHandle<State>) -> Source {
+    fn create_source(&self, text: Arc<str>, secret: bool, queue: &QueueHandle<State>) -> Source {
         let source = match self {
             Manager::Ext(manager) => Source::Ext(manager.create_data_source(queue, text)),
             Manager::Wlr(manager) => Source::Wlr(manager.create_data_source(queue, text)),
         };
-        for mime in TEXT_MIMES {
+        for mime in offered(secret) {
             match &source {
                 Source::Ext(source) => source.offer(mime.into()),
                 Source::Wlr(source) => source.offer(mime.into()),
@@ -778,7 +814,7 @@ macro_rules! dispatch_data_control {
                 _: &QueueHandle<Self>,
             ) {
                 match event {
-                    $source::Event::Send { fd, .. } => serve(Arc::clone(text), fd),
+                    $source::Event::Send { mime_type, fd } => serve_as(&mime_type, text, fd),
                     $source::Event::Cancelled => state.cancelled(Source::$variant(source.clone())),
                     _ => {}
                 }

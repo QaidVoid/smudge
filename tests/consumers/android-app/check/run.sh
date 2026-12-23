@@ -2,7 +2,8 @@
 # Builds the app and its checks, installs both on one device and prints what
 # they found.
 # Usage: run.sh SERIAL [--pixels | --scroll SECONDS | --cards SECONDS |
-# --idle SECONDS | --motion SECONDS | --around | --hands] [--release].
+# --idle SECONDS | --motion SECONDS | --around | --hands | --services]
+# [--release].
 # The tools come from ANDROID_HOME and JAVA_HOME, as for
 # `cargo smudge android build`. With --pixels it compares pages of cells with
 # the CPU renderer. With --scroll or --cards it measures the memory and the
@@ -12,8 +13,10 @@
 # the way of the back action with what Android says. On an emulator it changes
 # the font scale for that and puts it back, and a phone keeps its own. With
 # --hands a view inside the app gives a finger up, which has to scroll the list
-# behind it, and a touchpad scrolls the list and drags on it. Otherwise it checks
-# the life of the app and turns the screen, which suits an emulator.
+# behind it, and a touchpad scrolls the list and drags on it. With --services it
+# checks the clipboard, links and a screen that stays on, which runs only on an
+# emulator, and one without a mail app. Otherwise it checks the life of the app
+# and turns the screen, which suits an emulator.
 set -eu
 serial="$1"
 shift
@@ -43,6 +46,10 @@ case "${1:-}" in
         ;;
     --hands)
         check=.Hands
+        shift
+        ;;
+    --services)
+        check=.Services
         shift
         ;;
 esac

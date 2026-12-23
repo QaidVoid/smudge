@@ -182,6 +182,8 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
     define_value(navigator.unchecked_ref(), "clipboard", fake.as_ref());
     let focused = Rc::new(Cell::new(false));
     let observed_focus = focused.clone();
+    let pasteable = Rc::new(Cell::new(None));
+    let found = pasteable.clone();
     let page = document.clone();
     let frames = Rc::new(Cell::new(0));
     let presented = Rc::clone(&frames);
@@ -211,6 +213,10 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
                             clipboard::with(|slot| slot.try_set("from button".into()));
                         })
                         .on_clipboard(move |action| {
+                            if action == ClipboardAction::Paste {
+                                found.set(clipboard::with(|slot| slot.has_text()));
+                                return Handled::Yes;
+                            }
                             assert_eq!(action, ClipboardAction::Copy);
                             page.get_element_by_id("page-field")
                                 .expect("page field")
@@ -463,6 +469,15 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
     let previous = frames.get();
     wait_for_present(&window, &frames, previous).await;
     assert!(focused.get(), "the button press left the focus on the app");
+    for (kind, text) in [("text/plain", true), ("text/html", false)] {
+        let data = DataTransfer::new().expect("synthetic clipboard data");
+        data.set_data(kind, "asked for").expect("seed the paste");
+        assert!(
+            !clipboard(canvas.as_ref(), "paste", Some(&data)).default_prevented(),
+            "asking whether there is text leaves the paste to the browser"
+        );
+        assert_eq!(pasteable.take(), Some(text));
+    }
     let previous = frames.get();
     let data = DataTransfer::new().expect("synthetic clipboard data");
     assert!(clipboard(canvas.as_ref(), "copy", Some(&data)).default_prevented());

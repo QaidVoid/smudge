@@ -12,7 +12,9 @@ use smudge_core::app::{App, FrameOutput};
 use smudge_core::geometry::PixelRect;
 use smudge_core::geometry::Rect;
 use smudge_core::input::{ImePurpose, InputEvent, Pointer, PointerKind};
-use smudge_core::window::{Activity, Cursor, SurfaceId, WindowCommand, WindowState as Geometry};
+use smudge_core::window::{
+    Activity, Cursor, OpenUrlError, SurfaceId, WindowCommand, WindowState as Geometry,
+};
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 use smudge_core::window::{SurfaceRole, ToplevelKind};
 use web_time::Instant;
@@ -41,6 +43,10 @@ use crate::error::PlatformError;
 use crate::present::{Attempt, PresentStats, PresentStatsHandle, PresentedFrame, Presenter};
 use crate::renderer::RendererChoice;
 use crate::window::{EventHook, FrameHook, WindowOptions};
+
+/// How often in a row the answers to links can open more links. What an app
+/// opens beyond that waits for the next event.
+const LINK_ROUNDS: usize = 16;
 
 /// One window of the app: what it shows, when it draws and what the window
 /// system was last told about it.
@@ -156,6 +162,8 @@ pub(crate) struct Pane {
     pub(super) title: String,
     /// The window's icon, which every new surface shows again.
     pub(super) icon: Option<smudge_core::image::Image>,
+    /// Whether the surface was asked to keep the screen on.
+    idle_inhibited: bool,
     /// The window system. It is dropped last, after everything that draws
     /// to its window.
     pub(crate) backend: Backend,
@@ -308,6 +316,7 @@ impl Pane {
             delivery: A11yDelivery::default(),
             title: options.window.title,
             icon: options.window.icon,
+            idle_inhibited: false,
             backend,
         }
     }
@@ -434,9 +443,13 @@ impl Pane {
     /// Lets go of the surface and of everything the window showed, and keeps
     /// the app.
     ///
-    /// The input focus and the pointer go with the surface.
+    /// The input focus and the pointer go with the surface, and the screen may
+    /// go off, whoever in the window still asks to keep it on.
     pub(super) fn detach(&mut self, app: &mut App) {
         self.let_go(app);
+        if std::mem::take(&mut self.idle_inhibited) {
+            self.backend.request(SurfaceRequest::InhibitIdle(false));
+        }
         self.presenter = None;
         self.pacing.lose_surface();
         #[cfg(all(
@@ -1007,9 +1020,11 @@ impl Pane {
         }
     }
 
-    /// Shows the title, the icon and the cursor the app asks for. Without a
-    /// surface a title and an icon wait for the next one.
+    /// Hands on what the app asks of the system, and shows the title, the icon
+    /// and the cursor it asks for. Without a surface a title and an icon wait
+    /// for the next one.
     pub(super) fn apply_look(&mut self, app: &mut App) {
+        self.apply_requests(app);
         if let Some(icon) = app.take_window_icon() {
             self.icon = icon;
             if self.is_shown() {
@@ -1019,6 +1034,31 @@ impl Pane {
         }
         self.apply_window_title(app);
         self.update_cursor(app);
+    }
+
+    /// Hands on what the app asks of the system beyond its window. Without a
+    /// surface nobody sees the app, so no link opens and the next surface hears
+    /// whether to keep the screen on.
+    pub(super) fn apply_requests(&mut self, app: &mut App) {
+        let shown = self.is_shown();
+        for _ in 0..LINK_ROUNDS {
+            let links = app.take_url_requests();
+            if links.is_empty() {
+                break;
+            }
+            for link in links {
+                if shown {
+                    self.backend.request(SurfaceRequest::OpenUrl(link));
+                } else {
+                    link.answer(Err(OpenUrlError::Unavailable));
+                }
+            }
+        }
+        let inhibited = app.idle_inhibited();
+        if shown && inhibited != self.idle_inhibited {
+            self.idle_inhibited = inhibited;
+            self.backend.request(SurfaceRequest::InhibitIdle(inhibited));
+        }
     }
 
     /// Shows the cursor the app asks for, and locks or frees the pointer as

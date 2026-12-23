@@ -7,14 +7,16 @@
 //! `rests` they move for five seconds and rest for five in turn. With `around`
 //! bars show what the system covers and the sizes of its text, and `dialog`
 //! opens a dialog over a form. With `bands` a list of colored bands scrolls
-//! under a finger. The variable names the scene for a person too, who opens the
-//! app from the launcher, when it is set while the app is built.
+//! under a finger, and `services` shows nothing and answers
+//! `check/Services.java`. The variable names the scene for a person too, who
+//! opens the app from the launcher, when it is set while the app is built.
 #![forbid(unsafe_code)]
 
 use std::time::Duration;
 
 mod around;
 mod motion;
+mod services;
 
 use smudge::core::style::{Edges, Length};
 use smudge::core::timer;
@@ -49,6 +51,7 @@ pub fn main() -> Result<(), PlatformError> {
         Some("around") => around::run_bars(options),
         Some("dialog") => around::run_dialog(options),
         Some("bands") => run(options, bands),
+        Some("services") => services::run(options),
         Some("idle") => run(options, || shapes(false)),
         _ => run(options, || shapes(true)),
     }

@@ -139,7 +139,7 @@ Each pane keeps the damage of its last three shown frames. A buffer of the age N
 
 ## The Android window
 
-`smudge-android` provides the window on Android through that contract. It has a Java side of four classes. `SmudgeActivity` loads the app's library and forwards the lifecycle. `SmudgeView` covers the whole window, draws and keeps the time. `Replay` turns a picture into calls on a `Canvas`, and `Native` declares the native methods.
+`smudge-android` provides the window on Android through that contract. It has a Java side of six classes. `SmudgeActivity` loads the app's library and forwards the lifecycle. `SmudgeView` covers the whole window, draws and keeps the time. `Replay` turns a picture into calls on a `Canvas`, `Motion` hands the events of touch, pens and mice over, `Services` reaches the clipboard and other apps, and `Native` declares the native methods.
 
 **One thread runs the app.** The app, the driver and the encoder run on Android's UI thread, and Smudge starts no other. Android's render thread turns the recorded canvas into pixels.
 
@@ -171,6 +171,8 @@ The two streams hold integers and floats in memory that Rust owns, reuses and le
 **The back action.** Every answer says whether something in the app takes the back action. The activity registers a callback with Android when that begins and removes it in the same turn when it ends, because Android plays its own animation only while no callback is registered. Up to Android 12 there is no callback, and the activity looks at the last answer when Android calls it. What the app does not take always runs the platform's own method, so Smudge never decides between closing the app and sending it to the background.
 
 **The size of text.** The view asks Android what twelve sizes from 8 to 96 become, at the start and after every change of the configuration, and the core draws lines between them. One factor would be wrong since Android 14, where large text grows less than small text.
+
+**Services.** The app asks for its clipboard in the middle of a handler, where Rust cannot ask Java. A paste therefore starts in Java, which reads the clipboard and passes the text with the call, and the app finds it there while it handles the paste. The driver tells the window when the input is handled, before it does anything else, and the text is gone then. A cut runs twice, because the text may go only when the clipboard has it: the first run hands the text to Java, and after a write that worked Java sends the cut again. Whether there is text comes from the clip's description, which Java passes on when it or the focus changes. What the app copies and the links it opens wait in Rust. The header says that something waits, and Java fetches one after the other, each with its text in a buffer of its own. Java answers a link with another call. What the app asks for during that call is fetched by the same loop, which pauses after a while so that the thread gets to other work. A copy needs no view, only the context of the application. A screen that stays on is a bit of the header, which Java sets on its own view. Android combines it with what other parts of the window ask for.
 
 **The last pixels.** The layout ends at a whole logical pixel, which can be up to half of one before the edge of the surface. At a density of 2.625 that leaves a strip of one physical pixel on many phones. The encoder moves every edge that lies at the end of the layout to the end of the surface, so a background covers the strip.
 

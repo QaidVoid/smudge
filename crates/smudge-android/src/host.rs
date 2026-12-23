@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use smudge_core::app::FrameOutput;
+use smudge_core::clipboard::Clipboard;
 use smudge_core::style::Edges;
 use smudge_core::text::TextScale;
 use smudge_core::window::{BackEdge, BackProgress};
@@ -20,10 +21,13 @@ use smudge_platform::backend::{
     DriverHandle, ExternalEvent, ExternalPresenter, ExternalWindow, Outcome, SurfaceRequest,
 };
 
+use self::services::{Services, SystemClipboard};
 use crate::bitmaps::Pixels;
 use crate::encode::Encoder;
 use crate::motion::{Motion, Pointers};
 use crate::{run, wire};
+
+mod services;
 
 /// What the app assumes before a view says anything.
 const NO_INSETS: (Edges<f32>, f32) = (Edges::all(0.0), 0.0);
@@ -92,6 +96,7 @@ impl Host {
                 redraw: Cell::new(false),
                 picture: Cell::new(false),
                 called: Cell::new(false),
+                services: Rc::default(),
                 wake: Arc::new(wake),
             }),
             app: None,
@@ -124,6 +129,9 @@ impl Host {
 
     pub(crate) fn create(&mut self, view: i32, width: i32, height: i32, density: f32) -> i32 {
         self.call(|host| {
+            if host.app.is_none() {
+                host.canvas.services.forget();
+            }
             host.view = None;
             host.follow();
             host.turn();
@@ -462,6 +470,9 @@ impl Host {
             return;
         };
         self.canvas.open.set(surface.is_some());
+        if self.surface.is_none() {
+            self.canvas.services.awake.set(false);
+        }
         app.event(match (self.surface, surface) {
             (_, None) => ExternalEvent::SurfaceLost,
             (None, Some((size, scale))) => ExternalEvent::SurfaceCreated { size, scale },
@@ -520,6 +531,12 @@ impl Host {
         if self.app.as_ref().is_some_and(DriverHandle::takes_back) {
             requests |= wire::BACK;
         }
+        if self.canvas.services.wait() {
+            requests |= wire::SERVICES;
+        }
+        if self.surface.is_some() && self.canvas.services.awake.get() {
+            requests |= wire::SCREEN_ON;
+        }
         let now = Instant::now();
         let until = self.until.filter(|until| !redraw || *until > now);
         let wait = until.map_or(-1, |until| {
@@ -570,6 +587,7 @@ struct Canvas {
     picture: Cell<bool>,
     /// Whether a call from Java runs.
     called: Cell<bool>,
+    services: Rc<Services>,
     /// Ends the sleep of the thread, through the other end of
     /// [`Host::woken`].
     wake: Arc<UnixStream>,
@@ -586,8 +604,16 @@ fn ring(mut wake: impl Write) {
 struct Window(Rc<Canvas>);
 
 impl ExternalWindow for Window {
-    fn request(&self, _: SurfaceRequest<'_>) -> bool {
-        false
+    fn request(&self, request: SurfaceRequest<'_>) -> bool {
+        self.0.services.request(request)
+    }
+
+    fn input_done(&self) {
+        self.0.services.input_done();
+    }
+
+    fn clipboard(&self) -> Box<dyn Clipboard> {
+        Box::new(SystemClipboard(Rc::clone(&self.0.services)))
     }
 
     /// Notes the wish, which travels in the answer to the call that runs. Other

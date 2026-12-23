@@ -1,7 +1,7 @@
 //! Headless tests for Wayland file drag events and URI lists.
 
 use std::cell::RefCell;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -401,6 +401,64 @@ fn serials_follow_input_dispatch_order_and_stay_on_the_keyboard_seat() {
 }
 
 #[test]
+fn only_a_secret_is_offered_with_the_mark_that_histories_respect() {
+    let mark = b"x-kde-passwordManagerHint";
+    for secret in [true, false] {
+        let Some((_, mut state)) = inert_seats() else {
+            return;
+        };
+        let (socket, mut compositor) = UnixStream::pair().expect("a local socket pair");
+        let conn = Connection::from_socket(socket).expect("the library is there");
+        let queue = conn.new_event_queue::<State>().handle();
+        let registry = conn.display().get_registry(&queue, ());
+        let manager = registry.bind(1, 3, &queue, ());
+        let seat = registry.bind::<wl_seat::WlSeat, _, _>(2, 1, &queue, 7);
+        let device = wl_data_device_manager::WlDataDeviceManager::get_data_device(
+            &manager, &seat, &queue, 7,
+        );
+        state.manager = Some(manager);
+        state.keyboard_seat = Some(7);
+        let seat = state.seats.get_mut(&7).expect("seat");
+        seat.device = device;
+        seat.focused = true;
+        seat.serial = Some(1);
+        let copy = state.begin_copy(Arc::from("hunter2"), secret, &queue);
+        let copy = copy.expect("a focused seat takes a copy");
+        conn.flush().expect("the compositor reads");
+        let mut told = [0; 4096];
+        let length = compositor.read(&mut told).expect("the requests arrive");
+        let marked = told[..length].windows(mark.len()).any(|part| part == mark);
+        assert_eq!(marked, secret);
+
+        let (reader, writer) = std::io::pipe().expect("private send pipe");
+        let data = state.seats[&7]
+            .pending
+            .as_ref()
+            .expect("a copy")
+            .data
+            .clone();
+        State::event(
+            &mut state,
+            &copy.source,
+            wl_data_source::Event::Send {
+                mime_type: String::from("x-kde-passwordManagerHint"),
+                fd: writer.into(),
+            },
+            &data,
+            &conn,
+            &queue,
+        );
+        let held = crate::clipboard::read_to_end_with(
+            reader,
+            Duration::from_secs(1),
+            32,
+            None::<fn() -> bool>,
+        );
+        assert_eq!(held.as_deref(), Some(b"secret".as_slice()));
+    }
+}
+
+#[test]
 fn copy_refuses_a_lost_focus_even_when_another_seat_keeps_focus() {
     let Some((conn, mut state)) = inert_seats() else {
         return;
@@ -432,7 +490,11 @@ fn copy_refuses_a_lost_focus_even_when_another_seat_keeps_focus() {
         &conn,
         &queue,
     );
-    assert!(state.begin_copy(Arc::from("not copied"), &queue).is_none());
+    assert!(
+        state
+            .begin_copy(Arc::from("not copied"), false, &queue)
+            .is_none()
+    );
     assert!(state.seats[&8].focused);
     assert_eq!(state.seats[&7].serial, None);
     assert!(state.seats.values().all(|seat| seat.source.is_none()));
@@ -734,7 +796,11 @@ fn an_unsynced_attempt_is_bounded_until_a_focused_barrier_resolves_it() {
     };
     assert!(!state.finish_copy(copy, false));
     assert!(source.is_alive());
-    assert!(state.begin_copy(Arc::from("second copy"), &queue).is_none());
+    assert!(
+        state
+            .begin_copy(Arc::from("second copy"), false, &queue)
+            .is_none()
+    );
     barrier.store(true, Ordering::Relaxed);
     state.settle_copies();
     assert!(

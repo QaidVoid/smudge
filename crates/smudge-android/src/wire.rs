@@ -27,6 +27,11 @@
 //! | `stopped` | view | The activity left the screen |
 //! | `destroyed` | view, finishing | The activity of the view ended. The app ends too when it finished, unless another view shows the app |
 //! | `trim` | nothing | Frees what the next frame can make anew, unless the app is on the screen |
+//! | `clipboard` | view, action, text | The person copies, cuts or pastes, or the clipboard has the text of the cut. A paste brings the text of the clipboard, which the app can read only during this call |
+//! | `clip` | text | Whether the clipboard has text, which Java learns from its description |
+//! | `service` | nothing | Takes the next thing to do for the app after a call that asked for [`SERVICES`], and returns what it is, or zero after the last one. The module `host::services` lists them |
+//! | `serviceText` | nothing | Returns the text that belongs to it in UTF-8 as a direct buffer, which counts until the next `service` |
+//! | `opened` | opened | Whether an app took the link that `service` returned |
 //! | `ints`, `floats` | nothing | Return the memory of a stream as a direct buffer |
 //! | `bitmap` | number | Returns the pixels of a bitmap that the last picture brings or changes as a direct buffer |
 //!
@@ -35,10 +40,11 @@
 //! created the next one. An older view that shows again comes with a new
 //! number through `create`. A size is zero until the view has one.
 //!
-//! Every method but `wakes`, `ints` and `floats` returns the number of the
-//! streams' memory, which starts at one and changes when a stream outgrew its
-//! memory or gave it back. The buffers Java got before then point to freed
-//! memory, so it calls `ints` and `floats` again before it reads.
+//! Every method but `wakes`, `clip`, `service` and those that return a buffer
+//! returns the number of the streams' memory, which starts at one and changes
+//! when a stream outgrew its memory or gave it back. The buffers Java got
+//! before then point to freed memory, so it calls `ints` and `floats` again
+//! before it reads.
 //!
 //! # The pointers
 //!
@@ -87,7 +93,7 @@
 use std::ffi::CStr;
 
 /// The native methods, by name and signature.
-pub(crate) const METHODS: [(&CStr, &CStr); 20] = [
+pub(crate) const METHODS: [(&CStr, &CStr); 25] = [
     (c"wakes", c"(J)I"),
     (c"create", c"(IIIF)I"),
     (c"started", c"(I)I"),
@@ -105,6 +111,11 @@ pub(crate) const METHODS: [(&CStr, &CStr); 20] = [
     (c"stopped", c"(I)I"),
     (c"destroyed", c"(IZ)I"),
     (c"trim", c"()I"),
+    (c"clipboard", c"(IILjava/lang/String;)I"),
+    (c"clip", c"(Z)V"),
+    (c"service", c"()I"),
+    (c"serviceText", c"()Ljava/nio/ByteBuffer;"),
+    (c"opened", c"(Z)I"),
     (c"ints", c"()Ljava/nio/ByteBuffer;"),
     (c"floats", c"()Ljava/nio/ByteBuffer;"),
     (c"bitmap", c"(I)Ljava/nio/ByteBuffer;"),
@@ -118,7 +129,7 @@ pub(crate) const FLOATS: usize = 1;
 pub(crate) const WIDTH: usize = 2;
 /// Where the height is that the picture was drawn for.
 pub(crate) const HEIGHT: usize = 3;
-/// Where the requests are: [`FRAME`], [`PICTURE`], [`FINISH`] and [`BACK`],
+/// Where the requests are, the constants from [`FRAME`] to [`SCREEN_ON`],
 /// added up.
 pub(crate) const REQUESTS: usize = 4;
 /// Where the time is after which to call `woke`, in milliseconds, or -1 to
@@ -138,6 +149,10 @@ pub(crate) const PICTURE: i32 = 2;
 pub(crate) const FINISH: i32 = 4;
 /// The app takes the back action. Without it the action is the system's.
 pub(crate) const BACK: i32 = 8;
+/// Call `service` until it returns zero.
+pub(crate) const SERVICES: i32 = 16;
+/// Keep the screen on. Without it the screen may go off.
+pub(crate) const SCREEN_ON: i32 = 32;
 
 /// Fills the view. Integers: the color.
 pub(crate) const CLEAR: i32 = 1;

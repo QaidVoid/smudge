@@ -351,3 +351,60 @@ fn a_focused_password_field_asks_the_input_method_for_a_password() {
         smudge_core::input::ImePurpose::Normal
     );
 }
+
+#[test]
+fn a_shown_password_is_copied_and_cut_as_a_secret() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use smudge_core::clipboard::Clipboard;
+    use smudge_core::input::Key;
+
+    /// Notes how each text arrives.
+    #[derive(Clone, Default)]
+    struct Marks(Rc<RefCell<Vec<(&'static str, String)>>>);
+
+    impl Marks {
+        fn note(&self, how: &'static str, text: String) -> bool {
+            self.0.borrow_mut().push((how, text));
+            true
+        }
+    }
+
+    impl Clipboard for Marks {
+        fn get(&mut self) -> Option<String> {
+            None
+        }
+
+        fn set(&mut self, text: String) {
+            self.note("plain", text);
+        }
+
+        fn try_set_sensitive(&mut self, text: String) -> bool {
+            self.note("secret", text)
+        }
+
+        fn try_set_sensitive_for_cut(&mut self, text: String) -> bool {
+            self.note("secret cut", text)
+        }
+    }
+
+    for starts_masked in [false, true] {
+        let masked = RwSignal::new(starts_masked);
+        let (mut harness, value, _) = password(masked.clone());
+        let marks = Marks::default();
+        harness.app().set_clipboard(Box::new(marks.clone()));
+        masked.set(false);
+        harness.settle();
+        harness.type_text("hunter2");
+        for key in ["a", "c", "x"] {
+            harness.press_key_with(Key::Character(String::from(key)), command());
+        }
+        let hunter = || String::from("hunter2");
+        assert_eq!(
+            marks.0.take(),
+            [("secret", hunter()), ("secret cut", hunter())]
+        );
+        assert_eq!(value.get(), "");
+    }
+}

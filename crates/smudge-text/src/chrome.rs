@@ -110,6 +110,9 @@ pub(crate) struct InputChrome {
     /// wheel turns this off, so the paint after it keeps the scroll the
     /// wheel chose, and the next caret change turns it back on.
     pub(crate) follow_caret: Cell<bool>,
+    /// Whether the text is a password, also while the field shows it, so a
+    /// copy marks it as a secret.
+    pub(crate) password: Cell<bool>,
     /// The selection rectangles the last paint built, kept so the next
     /// paint fills the same buffer.
     pub(crate) selection: RefCell<Vec<Rect>>,
@@ -205,6 +208,7 @@ impl InputChrome {
             last_click: Cell::new(None),
             blink: RefCell::new(None),
             follow_caret: Cell::new(true),
+            password: Cell::new(false),
             selection: RefCell::new(Vec::new()),
             hold: RwSignal::new(None),
             handles: Handles::new(),
@@ -854,12 +858,24 @@ pub(crate) fn handle_clipboard(chrome: &InputChrome, action: ClipboardAction) ->
                 return Handled::No;
             }
             if let Some(text) = chrome.editor.selected_text() {
-                clipboard::with(|slot| slot.try_set(text));
+                clipboard::with(|slot| {
+                    if chrome.password.get() {
+                        slot.try_set_sensitive(text)
+                    } else {
+                        slot.try_set(text)
+                    }
+                });
             }
         }
         ClipboardAction::Cut => {
             if let Some(text) = chrome.editor.selected_text()
-                && clipboard::with(|slot| slot.try_set_for_cut(text)) == Some(true)
+                && clipboard::with(|slot| {
+                    if chrome.password.get() {
+                        slot.try_set_sensitive_for_cut(text)
+                    } else {
+                        slot.try_set_for_cut(text)
+                    }
+                }) == Some(true)
             {
                 chrome.editor.delete_selection();
                 chrome.touched();

@@ -38,8 +38,8 @@ use wayland_client::{
 use winit::event_loop::OwnedDisplayHandle;
 
 use crate::clipboard::{
-    BestMime, READ_LIMIT as TEXT_LIMIT, READ_TIMEOUT as TEXT_TIMEOUT, TEXT_MIMES, decode,
-    flush_within, read_to_end_with, serve,
+    BestMime, READ_LIMIT as TEXT_LIMIT, READ_TIMEOUT as TEXT_TIMEOUT, SECRET_MIME, TEXT_MIMES,
+    decode, flush_within, offered, read_to_end_with, serve_as,
 };
 
 mod drag_reader;
@@ -214,13 +214,13 @@ impl Client {
     /// Publishes fresh text on the last keyboard seat using its latest serial.
     /// Distinguishes an accepted selection from a flush or a late reply.
     /// Cut must leave the editor alone unless copy has been confirmed.
-    fn copy(&mut self, text: String) -> bool {
+    fn copy(&mut self, text: String, secret: bool) -> bool {
         if !self.dispatch() {
             return false;
         }
         self.state.settle_copies();
         let queue = self.queue.handle();
-        let Some(copy) = self.state.begin_copy(text.into(), &queue) else {
+        let Some(copy) = self.state.begin_copy(text.into(), secret, &queue) else {
             return false;
         };
         self.connection
@@ -273,10 +273,24 @@ impl Clipboard for CoreClipboard {
     }
 
     fn try_set(&mut self, text: String) -> bool {
+        self.copy(text, false)
+    }
+
+    fn try_set_sensitive(&mut self, text: String) -> bool {
+        self.copy(text, true)
+    }
+
+    fn try_set_sensitive_for_cut(&mut self, text: String) -> bool {
+        self.copy(text, true)
+    }
+}
+
+impl CoreClipboard {
+    fn copy(&self, text: String, secret: bool) -> bool {
         self.0.upgrade().is_some_and(|client| {
             client
                 .try_borrow_mut()
-                .is_ok_and(|mut client| client.copy(text))
+                .is_ok_and(|mut client| client.copy(text, secret))
         })
     }
 }
@@ -471,7 +485,12 @@ impl State {
     }
 
     /// Queues an unconfirmed source without dropping the previous owner.
-    fn begin_copy(&mut self, text: Arc<str>, queue: &QueueHandle<Self>) -> Option<PendingCopy> {
+    fn begin_copy(
+        &mut self,
+        text: Arc<str>,
+        secret: bool,
+        queue: &QueueHandle<Self>,
+    ) -> Option<PendingCopy> {
         let name = self.keyboard_seat?;
         let manager = self.manager.as_ref()?;
         let seat = self.seats.get_mut(&name).filter(|seat| seat.focused)?;
@@ -481,7 +500,7 @@ impl State {
         }
         let data = CopyText::new(name, text);
         let source = manager.create_data_source(queue, data.clone());
-        for mime in TEXT_MIMES {
+        for mime in offered(secret) {
             source.offer(mime.into());
         }
         source.offer(data.tag.clone());
@@ -1087,9 +1106,11 @@ impl Dispatch<wl_data_source::WlDataSource, CopyText> for State {
     ) {
         match event {
             wl_data_source::Event::Send { mime_type, fd }
-                if TEXT_MIMES.contains(&mime_type.as_str()) || mime_type == data.tag =>
+                if TEXT_MIMES.contains(&mime_type.as_str())
+                    || mime_type == SECRET_MIME
+                    || mime_type == data.tag =>
             {
-                serve(Arc::clone(&data.text), fd);
+                serve_as(&mime_type, &data.text, fd);
             }
             wl_data_source::Event::Cancelled => {
                 if let Some(seat) = state.seats.get_mut(&data.seat) {

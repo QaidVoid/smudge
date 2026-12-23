@@ -478,7 +478,9 @@ pub trait TextInputExt: Sized {
     /// plain keys, as native password fields do. On macOS it stays on, and
     /// one there may show what it composes in a window of its own. Bind
     /// it to a "show password" toggle to show the text again, which keeps
-    /// the caret and the selection where they were.
+    /// the caret and the selection where they were. The field stays a password
+    /// field then, so a copy or a cut of the shown text is
+    /// [marked as a secret](smudge_core::clipboard::Clipboard::try_set_sensitive).
     ///
     /// ```
     /// use smudge_core::reactive::{RwSignal, prelude::*};
@@ -698,6 +700,7 @@ impl Default for PressHold {
 
 /// Masks the input's text or shows it again.
 fn set_masked(input: &mut TextInput, masked: bool) -> Dirty {
+    input.chrome.password.set(true);
     if input.chrome.editor.is_masked() == masked {
         return Dirty::Clean;
     }

@@ -26,7 +26,7 @@ fn java_and_rust_agree_on_every_number() {
     let rust = numbers(WIRE, "pub(crate) const ");
     let mut java = numbers(REPLAY, "static final int ");
     java.append(&mut numbers(MOTION, "static final int "));
-    assert_eq!(rust.len(), 49, "a constant was added, or one is not read");
+    assert_eq!(rust.len(), 51, "a constant was added, or one is not read");
     assert_eq!(java, rust);
 }
 
@@ -40,6 +40,8 @@ fn java_declares_every_method_with_its_signature() {
         "int[]" => "[I",
         "long[]" => "[J",
         "float[]" => "[F",
+        "void" => "V",
+        "String" => "Ljava/lang/String;",
         "ByteBuffer" => "Ljava/nio/ByteBuffer;",
         _ => panic!("the test does not know the type {name}"),
     };

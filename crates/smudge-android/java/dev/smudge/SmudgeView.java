@@ -60,7 +60,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
     /** Keeps what the pictures need. Rust sends all of it again to a view that takes over. */
     private Replay replay = new Replay();
 
-    private int number;
+    int number;
 
     /** Whether the activity has ended. */
     private boolean ended;
@@ -99,6 +99,9 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
     /** Whether that movement has begun. */
     private boolean begun;
 
+    /** Whether the app wants the screen to stay on. */
+    private boolean awake;
+
     /** Whether {@link #onDraw} runs. */
     private boolean drawing;
 
@@ -113,6 +116,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             setWindowInsetsAnimationCallback(new Movement());
         }
+        Services.attach(this);
     }
 
     void create() {
@@ -124,6 +128,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         if (current != null) {
             current.rest();
             current.activity.takeBack(false);
+            current.keepScreenOn(false);
         }
         current = this;
         forget();
@@ -303,9 +308,19 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         if (wait >= 0) {
             HANDLER.postDelayed(TURN, wait);
         }
+        int requests = Replay.header(Replay.REQUESTS);
         if (current != null) {
-            current.answer(Replay.header(Replay.REQUESTS));
+            current.answer(requests);
         }
+        if ((requests & Replay.SERVICES) != 0) {
+            Services.run(current);
+        }
+    }
+
+    /** Asks for a call once the thread has done what waits already. */
+    static void turnSoon() {
+        HANDLER.removeCallbacks(TURN);
+        HANDLER.post(TURN);
     }
 
     private void answer(int requests) {
@@ -328,6 +343,18 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         activity.takeBack((requests & Replay.BACK) != 0);
         if ((requests & Replay.FINISH) != 0) {
             activity.finish();
+        }
+        keepScreenOn((requests & Replay.SCREEN_ON) != 0);
+    }
+
+    /**
+     * Android combines this with what other parts of the window ask for. It forgets what a view asks
+     * for while it is laid out, so this waits until that is over.
+     */
+    private void keepScreenOn(boolean on) {
+        if (awake != on) {
+            awake = on;
+            post(() -> setKeepScreenOn(awake));
         }
     }
 

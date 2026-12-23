@@ -80,6 +80,39 @@ mod text_size {
     }
 }
 
+mod links {
+    use smudge::core::window;
+    use smudge::prelude::*;
+    use smudge::widgets::hyperlink;
+
+    fn guide() -> impl IntoElement {
+        let failed = RwSignal::new(String::new());
+        let shown = failed.clone();
+        let link = hyperlink("Read the guide", move || {
+            let failed = failed.clone();
+            window::open_url("https://example.com/guide", move |opened| {
+                if let Err(error) = opened {
+                    failed.set(error.to_string());
+                }
+            });
+        });
+        column().child(link).child(label(move || shown.get()))
+    }
+}
+
+mod screen {
+    use std::cell::Cell;
+
+    use smudge::core::reactive::RenderEffect;
+    use smudge::core::window;
+    use smudge::prelude::*;
+
+    fn keep_on(measuring: RwSignal<bool>) {
+        let awake = Cell::new(None);
+        RenderEffect::new(move || awake.set(measuring.get().then(window::inhibit_idle)));
+    }
+}
+
 mod binary {
     use super::my_app;
 

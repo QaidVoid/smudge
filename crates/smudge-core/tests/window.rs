@@ -1221,3 +1221,170 @@ fn an_effect_reacts_to_a_message_without_a_frame() {
     app.run_waiting_work();
     assert_eq!(seen.get(), 7);
 }
+
+#[test]
+fn the_screen_stays_on_until_the_last_request_ends() {
+    let mut app = App::new(config(), panel);
+    let mut requests = Vec::new();
+    app.configure(|_| requests.extend([window::inhibit_idle(), window::inhibit_idle()]));
+    assert!(app.idle_inhibited());
+    requests.pop();
+    assert!(app.idle_inhibited(), "the first one still asks");
+    requests.pop();
+    assert!(!app.idle_inhibited());
+}
+
+#[test]
+fn effects_of_one_scope_keep_the_screen_on_each_for_itself() {
+    let states = [RwSignal::new(true), RwSignal::new(true)];
+    let follows = states.clone();
+    let mut page = None;
+    let mut app = App::new(config(), panel);
+    app.configure(|_| {
+        let scope = Owner::new();
+        scope.with(|| {
+            for state in follows {
+                let awake = Cell::new(None);
+                RenderEffect::new(move || awake.set(state.get().then(window::inhibit_idle)));
+            }
+        });
+        page = Some(scope);
+    });
+    app.frame();
+    assert!(app.idle_inhibited());
+    states[1].set(false);
+    app.frame();
+    assert!(app.idle_inhibited(), "the first effect still asks");
+    states[0].set(false);
+    app.frame();
+    assert!(!app.idle_inhibited());
+    states[1].set(true);
+    app.frame();
+    assert!(app.idle_inhibited());
+    page.expect("the setup ran").cleanup();
+    assert!(!app.idle_inhibited(), "a closed page asks for nothing");
+}
+
+#[test]
+fn a_link_is_answered_once_in_the_scope_that_opened_it() {
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let mut app = App::new(config(), panel);
+    let mut scopes = Vec::new();
+    app.configure(|_| scopes.extend([Owner::new(), Owner::new()]));
+    for (scope, url) in scopes.iter().zip(["https://a.example", "MAILTO:b@example"]) {
+        let answers = Rc::clone(&answers);
+        scope.with(|| {
+            window::open_url(url, move |opened| {
+                answers
+                    .borrow_mut()
+                    .push((url, opened, Owner::current().is_some()));
+            });
+        });
+    }
+    let mut requests = app.take_url_requests();
+    assert_eq!(app.take_url_requests().len(), 0);
+    let urls: Vec<_> = requests.iter().map(|request| request.url()).collect();
+    assert_eq!(urls, ["https://a.example", "MAILTO:b@example"]);
+
+    scopes[0].cleanup();
+    let mail = requests.pop().expect("two links");
+    mail.answer(Err(window::OpenUrlError::NoApp));
+    let gone = requests.pop().expect("two links");
+    gone.answer(Ok(()));
+    assert_eq!(
+        answers.take(),
+        [("MAILTO:b@example", Err(window::OpenUrlError::NoApp), true)],
+        "a scope that is gone hears nothing"
+    );
+}
+
+#[test]
+fn a_link_that_could_reach_into_the_device_is_refused() {
+    let refused = [
+        "",
+        "example.com",
+        "https:",
+        "file:///etc/hosts",
+        "content://contacts/people",
+        "javascript:alert(1)",
+        "intent://scan#Intent;end",
+        "tel:123",
+        " https://example.com",
+        "https:\n",
+        "https://example.com ",
+        "https://example.com/a b",
+        "https://example.com/\u{0}",
+        "https://exam\tple.com",
+        "https://example.com/\u{a0}",
+    ];
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let mut app = App::new(config(), panel);
+    app.configure(|_| {
+        for url in refused {
+            let answers = Rc::clone(&answers);
+            window::open_url(url, move |opened| answers.borrow_mut().push((url, opened)));
+        }
+    });
+    assert_eq!(answers.take(), [], "the answer comes after the call");
+    assert_eq!(app.take_url_requests().len(), 0);
+    assert_eq!(
+        answers.take(),
+        refused.map(|url| (url, Err(window::OpenUrlError::Scheme)))
+    );
+}
+
+#[test]
+fn a_link_opened_in_the_answer_to_a_refused_one_is_handed_out_with_it() {
+    let mut app = App::new(config(), panel);
+    app.configure(|_| {
+        window::open_url("file:///a", |_| {
+            window::open_url("file:///b", |_| {
+                window::open_url("https://c.example", |_| {})
+            });
+        });
+    });
+    let requests = app.take_url_requests();
+    let urls: Vec<_> = requests.iter().map(|request| request.url()).collect();
+    assert_eq!(urls, ["https://c.example"]);
+}
+
+#[test]
+fn a_refused_link_that_always_opens_another_does_not_hold_the_app_up() {
+    fn again(count: Rc<Cell<u32>>) {
+        window::open_url("file:///a", move |_| {
+            count.set(count.get() + 1);
+            assert!(count.get() < 10_000, "the app never gets on");
+            again(count);
+        });
+    }
+    let count = Rc::new(Cell::new(0));
+    let mut app = App::new(config(), panel);
+    let counted = Rc::clone(&count);
+    app.configure(|_| again(counted));
+    assert_eq!(app.take_url_requests().len(), 0);
+    let first = count.get();
+    app.take_url_requests();
+    assert!(count.get() > first, "the rest is answered the next time");
+}
+
+#[test]
+fn a_link_that_nobody_answers_is_unavailable() {
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let mut app = App::new(config(), panel);
+    let mut scopes = Vec::new();
+    app.configure(|_| scopes.extend([Owner::new(), Owner::new()]));
+    for (name, scope) in ["kept", "gone"].into_iter().zip(&scopes) {
+        let answers = Rc::clone(&answers);
+        scope.with(|| {
+            window::open_url("https://example.com", move |opened| {
+                answers.borrow_mut().push((name, opened));
+            });
+        });
+    }
+    scopes[1].cleanup();
+    drop(app.take_url_requests());
+    assert_eq!(
+        answers.take(),
+        [("kept", Err(window::OpenUrlError::Unavailable))]
+    );
+}

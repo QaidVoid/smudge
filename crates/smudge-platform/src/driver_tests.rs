@@ -19,7 +19,7 @@ use smudge_core::style::{pct, px};
 use smudge_core::theme::ColorValue;
 use smudge_core::timer;
 use smudge_core::widget::panel;
-use smudge_core::window::{self, Cursor, WindowAttributes};
+use smudge_core::window::{self, Cursor, OpenUrlError, WindowAttributes};
 use smudge_text::{TextInputExt, TextSystem, text_input};
 
 use super::{DEFAULT_PERIOD, Driver};
@@ -281,6 +281,84 @@ fn the_next_surface_learns_the_cursor_again() {
     system.create(&mut driver, 120, 80, 1.0);
     system.send(&mut driver, click());
     assert_eq!(cursors(), 1);
+}
+
+#[test]
+fn each_surface_is_asked_once_to_keep_the_screen_on() {
+    let mut system = FakeLoop::new();
+    let screen = Rc::clone(&system.screen);
+    let wanted = RwSignal::new(true);
+    let follows = wanted.clone();
+    let mut driver = system.start(
+        move || {
+            let awake = Cell::new(None);
+            RenderEffect::new(move || awake.set(follows.get().then(window::inhibit_idle)));
+            panel()
+        },
+        |_| {},
+    );
+    let asked = || {
+        let mut requests = screen.requests.take();
+        requests.retain(|text| text.starts_with("InhibitIdle"));
+        requests
+    };
+    system.create(&mut driver, 120, 80, 1.0);
+    system.send(&mut driver, click());
+    assert_eq!(asked(), ["InhibitIdle(true)"]);
+    system.lose(&mut driver);
+    assert_eq!(asked(), ["InhibitIdle(false)"], "nobody sees the app");
+    system.create(&mut driver, 120, 80, 1.0);
+    assert_eq!(asked(), ["InhibitIdle(true)"], "the app still asks");
+    wanted.set(false);
+    system.send(&mut driver, click());
+    assert_eq!(asked(), ["InhibitIdle(false)"]);
+}
+
+#[test]
+fn a_link_opens_only_while_the_app_is_in_sight() {
+    let mut system = FakeLoop::new();
+    let screen = Rc::clone(&system.screen);
+    let mut driver = system.start(panel, |_| {});
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let open = |driver: &mut Driver| {
+        let answers = Rc::clone(&answers);
+        driver.app.configure(|_| {
+            window::open_url("https://example.com", move |opened| {
+                answers.borrow_mut().push(opened);
+            });
+        });
+    };
+    open(&mut driver);
+    system.settle(&mut driver);
+    assert_eq!(answers.take(), [Err(OpenUrlError::Unavailable)]);
+    system.create(&mut driver, 120, 80, 1.0);
+    screen.requests.take();
+    open(&mut driver);
+    system.settle(&mut driver);
+    assert_eq!(screen.requests.take(), ["OpenUrl(UrlRequest)"]);
+    assert_eq!(answers.take(), [], "the window has yet to answer");
+}
+
+#[test]
+fn a_link_that_the_window_declines_is_unavailable_and_so_is_the_next_one() {
+    let mut system = FakeLoop::new();
+    let screen = Rc::clone(&system.screen);
+    screen.declines.set(true);
+    let mut driver = system.start(panel, |_| {});
+    system.create(&mut driver, 120, 80, 1.0);
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let heard = Rc::clone(&answers);
+    driver.app.configure(|_| {
+        window::open_url("https://a.example", move |first| {
+            window::open_url("https://b.example", move |second| {
+                heard.borrow_mut().extend([first, second]);
+            });
+        });
+    });
+    screen.requests.take();
+    system.settle(&mut driver);
+    assert_eq!(answers.take(), [Err(OpenUrlError::Unavailable); 2]);
+    assert_eq!(screen.requests.take(), ["OpenUrl(UrlRequest)"; 2]);
 }
 
 #[test]

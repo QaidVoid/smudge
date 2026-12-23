@@ -1759,10 +1759,21 @@ dependencies = [
 name = "smudge"
 version = "0.6.0"
 dependencies = [
+ "smudge-android",
  "smudge-core",
  "smudge-platform",
  "smudge-text",
  "smudge-widgets",
+]
+
+[[package]]
+name = "smudge-android"
+version = "0.6.0"
+dependencies = [
+ "jni-sys 0.4.1",
+ "smudge-core",
+ "smudge-cpu",
+ "smudge-platform",
 ]
 
 [[package]]

@@ -19,4 +19,7 @@
     <instrumentation
         android:name="dev.smudge.consumer.check.Hands"
         android:targetPackage="dev.smudge.consumer" />
+    <instrumentation
+        android:name="dev.smudge.consumer.check.Services"
+        android:targetPackage="dev.smudge.consumer" />
 </manifest>

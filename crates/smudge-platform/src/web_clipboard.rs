@@ -38,19 +38,10 @@ struct Transfer {
 
 impl Clipboard for BrowserClipboard {
     fn get(&mut self) -> Option<String> {
-        if let Some(memory) = self.fallback.try_borrow_mut().ok()?.as_mut() {
-            return memory.get();
+        let text = self.peek()?;
+        if let Some(transfer) = self.current.try_borrow().ok()?.as_ref() {
+            transfer.event.prevent_default();
         }
-        let current = self.current.try_borrow().ok()?;
-        let transfer = current.as_ref()?;
-        if transfer.action != ClipboardAction::Paste {
-            return None;
-        }
-        let text = transfer.data.get_data(TEXT).ok()?;
-        if text.is_empty() {
-            return None;
-        }
-        transfer.event.prevent_default();
         Some(text)
     }
 
@@ -65,9 +56,27 @@ impl Clipboard for BrowserClipboard {
     fn try_set_for_cut(&mut self, text: String) -> bool {
         self.write(text, true)
     }
+
+    fn has_text(&mut self) -> bool {
+        self.peek().is_some()
+    }
 }
 
 impl BrowserClipboard {
+    /// Returns the text to paste, and leaves the event to the browser.
+    fn peek(&self) -> Option<String> {
+        if let Some(memory) = self.fallback.try_borrow_mut().ok()?.as_mut() {
+            return memory.get();
+        }
+        let current = self.current.try_borrow().ok()?;
+        let transfer = current.as_ref()?;
+        if transfer.action != ClipboardAction::Paste {
+            return None;
+        }
+        let text = transfer.data.get_data(TEXT).ok()?;
+        (!text.is_empty()).then_some(text)
+    }
+
     fn write(&self, text: String, cut: bool) -> bool {
         match self.fallback.try_borrow_mut() {
             Ok(mut fallback) => {

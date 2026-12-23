@@ -40,6 +40,16 @@ final class Native {
 
     static native int trim();
 
+    static native int clipboard(int view, int action, String text);
+
+    static native void clip(boolean text);
+
+    static native int service();
+
+    static native ByteBuffer serviceText();
+
+    static native int opened(boolean opened);
+
     static native ByteBuffer ints();
 
     static native ByteBuffer floats();

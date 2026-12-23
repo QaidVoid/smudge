@@ -821,6 +821,7 @@ impl WinitWindow {
                 winit::dpi::LogicalPosition::new(f64::from(area.x0), f64::from(area.y0)),
                 LogicalSize::new(f64::from(area.width()), f64::from(area.height())),
             ),
+            SurfaceRequest::InhibitIdle(_) | SurfaceRequest::OpenUrl(_) => return false,
         }
         true
     }

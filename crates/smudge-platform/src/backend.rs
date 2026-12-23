@@ -58,7 +58,7 @@ use smudge_core::text::TextScale;
 use smudge_core::window::SurfaceId;
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::window::{BackProgress, Capability};
-use smudge_core::window::{Cursor, WindowCommand, WindowState as Geometry};
+use smudge_core::window::{Cursor, UrlRequest, WindowCommand, WindowState as Geometry};
 use web_time::Instant;
 
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
@@ -366,6 +366,20 @@ pub enum SurfaceRequest<'a> {
     ImeAllowed(bool),
     /// Tell the input method where the text is, in logical pixels.
     ImeArea(Rect),
+    /// Keep the screen on while the window is in sight, or no longer. A new
+    /// surface starts without it.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a web page has no use for it yet")
+    )]
+    InhibitIdle(bool),
+    /// Open this link in another app, and answer it once that is known. A
+    /// window that opens none drops it, which counts as an answer too.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a web page opens no links yet")
+    )]
+    OpenUrl(UrlRequest),
 }
 
 /// The window system an app runs on.
@@ -412,7 +426,24 @@ impl Backend {
             ))]
             Backend::Embedded(ref mut window) => window.request(&request),
             #[cfg(all(test, not(target_arch = "wasm32")))]
-            Backend::Fake(ref mut window) => window.request(&request),
+            Backend::Fake(ref mut window) => window.request(request),
+        }
+    }
+
+    /// Tells a window from another crate that the app has handled its input.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn input_done(&self) {
+        match *self {
+            #[cfg(not(target_os = "android"))]
+            Backend::Winit(_) => {}
+            Backend::External(ref window) => window.input_done(),
+            #[cfg(all(
+                feature = "embed",
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ))]
+            Backend::Embedded(_) => {}
+            #[cfg(test)]
+            Backend::Fake(_) => {}
         }
     }
 
@@ -615,7 +646,7 @@ impl Backend {
             #[cfg(not(target_os = "android"))]
             Backend::Winit(ref window) => window.clipboard(),
             #[cfg(not(target_arch = "wasm32"))]
-            Backend::External(_) => Box::new(smudge_core::clipboard::MemoryClipboard::default()),
+            Backend::External(ref window) => window.clipboard(),
             #[cfg(all(
                 feature = "embed",
                 not(any(target_arch = "wasm32", target_os = "android"))

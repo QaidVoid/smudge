@@ -4,7 +4,7 @@
 
 Android support is not finished. An app opens, draws, and keeps its state while the phone turns or another app is in front. This does not work yet:
 
-- The keyboard, the wheel of a mouse and the clipboard do not reach the app.
+- The keyboard and the wheel of a mouse do not reach the app. Of a connected keyboard, only the keys that copy, cut and paste do.
 - The system's dark mode, its reduced motion setting and screen readers have no effect.
 - An app can list a permission, but Smudge has no call yet that asks the person for it.
 - There are no app bundles for Google Play.
@@ -293,6 +293,63 @@ fn axis_label_size() -> f32 {
 ```
 
 The role says what the text is for. Android treats all roles alike.
+
+## Platform services
+
+**The clipboard.** Text inputs copy, cut and paste with the clipboard of the phone. Since version 12 Android shows the person a notice when an app reads what another app copied, so Smudge reads it only when the person pastes. It pastes the text that the clipboard itself holds. A copied file or picture is only an address there, and pastes nothing for now. That has one consequence for code of your own: `Clipboard::get` returns the text while the app handles a paste, as in `Element::on_clipboard`, and `None` at any other time, also in the handler of a button.
+
+A cut takes two steps. The app hears `ClipboardAction::Cut`, and `Clipboard::try_set_for_cut` returns `false` while the text goes to Android. Once the clipboard has it, the app hears the same action again, and then the call returns `true` for that text. Text inputs handle this. A handler of your own does too when it removes the text only after `true`, and outside of a cut the call always returns `false`.
+
+These work at any time:
+
+| Call, inside `smudge::core::clipboard::with` | Effect |
+|---|---|
+| `has_text()` | Tells whether there is text to paste, without reading it and without a notice. It is `false` while another window has the focus, because Android hides the clipboard from the app then. |
+| `try_set(text)` | Copies the text. It returns `false` for more than 256 KiB, which Android could not take. |
+| `try_set_sensitive(text)` | Copies a secret, such as a password. Android 13 and later hide it in the preview they show after a copy. |
+
+A copy also arrives when nothing shows the app anymore, so an app can clear the clipboard when it is left. A password field copies nothing while it hides its text, and marks what it copies as a secret while it shows it.
+
+**Links.** `window::open_url` opens a link in the browser or the mail app, and tells what became of it:
+
+```rust
+use smudge::core::window;
+use smudge::prelude::*;
+use smudge::widgets::hyperlink;
+
+fn guide() -> impl IntoElement {
+    let failed = RwSignal::new(String::new());
+    let shown = failed.clone();
+    let link = hyperlink("Read the guide", move || {
+        let failed = failed.clone();
+        window::open_url("https://example.com/guide", move |opened| {
+            if let Err(error) = opened {
+                failed.set(error.to_string());
+            }
+        });
+    });
+    column().child(link).child(label(move || shown.get()))
+}
+```
+
+It takes `https`, `http` and `mailto` links. Every other scheme is refused with `OpenUrlError::Scheme`, on desktop systems as on Android, because a link from elsewhere could reach into another app or into files. The same goes for a link with white space or a control character in it. `NoApp` means that no app on the phone took the link, and `Unavailable` that the app was not on the screen or that the link is longer than 256 KiB. The answer comes after the call, and not at all when the part of the app that asked is gone. Other systems open no links yet and answer `Unavailable` to the three allowed schemes.
+
+**A screen that stays on.** The phone turns its screen off when nobody touches it for a while. `window::inhibit_idle()` returns a value that prevents that for as long as it lives, for example during a measurement:
+
+```rust
+use std::cell::Cell;
+
+use smudge::core::reactive::RenderEffect;
+use smudge::core::window;
+use smudge::prelude::*;
+
+fn keep_on(measuring: RwSignal<bool>) {
+    let awake = Cell::new(None);
+    RenderEffect::new(move || awake.set(measuring.get().then(window::inhibit_idle)));
+}
+```
+
+The request ends when the value is dropped. Here the effect owns the cell that holds it, so a page that closes never leaves the screen on. Every call is a request of its own, and the screen can go off once the last one has ended. A request also belongs to the window that shows the calling scope and holds only while that window is on the screen. It needs no permission and costs nothing in the background. On other systems the call does nothing yet.
 
 ## The debug key
 

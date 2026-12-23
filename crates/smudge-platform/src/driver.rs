@@ -753,6 +753,8 @@ impl Driver {
                     for input in inputs.drain(..) {
                         pane.input(app, input);
                     }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    pane.backend.input_done();
                     pane.spare_inputs = inputs;
                     pane.update_ime(app, false);
                 });
@@ -1093,7 +1095,7 @@ impl Driver {
 
     /// Closes the window that shows `surface`, and ends the run when that is
     /// the first one and the run lasts as long. One that is gone already stays
-    /// as it is.
+    /// as it is. A link that the closing window asked for still opens.
     fn close(&mut self, surface: SurfaceId) {
         if surface == self.root() && self.run_until == RunUntil::FirstWindowCloses {
             self.closing = true;
@@ -1101,7 +1103,10 @@ impl Driver {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.on(surface, |pane, app| pane.detach(app));
+            self.on(surface, |pane, app| {
+                pane.apply_requests(app);
+                pane.detach(app);
+            });
             self.end(surface, SurfaceState::Closed);
         }
     }

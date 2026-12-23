@@ -368,9 +368,21 @@ While an input method composes, for example typing pinyin for Chinese or romaji 
 
 ### Clipboard
 
-Copy, cut and paste use the system clipboard on the desktop. Wayland uses the compositor's data-control protocol when available. Otherwise, a Wayland window uses its core data device, including on GNOME. Copy on that route needs keyboard focus and a recent input event on the current seat. If neither route is available, Smudge tries the regular desktop clipboard (including Xwayland), then falls back to an in-memory clipboard inside the application. In a browser, copy, cut and paste use the browser’s plain-text clipboard events while the canvas has focus. Custom widgets can handle the same actions with `Element::on_clipboard`. Outside a clipboard event, a copy such as one from a button press asks the browser to write the text during the press, and reading the clipboard is unavailable.
+Copy, cut and paste use the system clipboard on the desktop. Wayland uses the compositor's data-control protocol when available. Otherwise, a Wayland window uses its core data device, including on GNOME. Copy on that route needs keyboard focus and a recent input event on the current seat. If neither route is available, Smudge tries the regular desktop clipboard (including Xwayland), then falls back to an in-memory clipboard inside the application. In a browser, copy, cut and paste use the browser’s plain-text clipboard events while the canvas has focus. Custom widgets can handle the same actions with `Element::on_clipboard`. Outside a clipboard event, a copy such as one from a button press asks the browser to write the text during the press, and reading the clipboard is unavailable. On Android the app can read the clipboard only while the person pastes, as [On Android](/guide/android#platform-services) describes.
 
 A single-line input flattens line breaks into spaces, so multi-line clipboard content, an input method commit or a write to the signal stays one line, and the input writes that line back to the signal. A paste into a text area keeps the breaks.
+
+Two calls of `Clipboard` differ between the systems. `try_set_sensitive` copies a secret and asks the system not to show or keep it, and `has_text` tells whether there is text to paste:
+
+| System | What the mark of a secret does | How `has_text` finds out |
+|---|---|---|
+| Windows | Keeps the text out of the clipboard history and off the person's other devices. | Reads the whole text. |
+| macOS | Asks clipboard managers to leave it out. macOS itself does not look at the mark. | Reads the whole text. |
+| Linux | Asks clipboard managers to leave it out. Klipper does so, and others may ignore it. | Reads the whole text, and can wait a second or longer for an app that does not answer. |
+| Android | Hides the text in the preview that version 13 and later show after a copy. | Looks at the description only, without a notice to the person. |
+| Web | Nothing, because browsers have no such mark. | Answers during a paste, and is `false` at any other time. |
+
+The mark never hides the text from an app that pastes it.
 
 ### Passwords
 
@@ -392,7 +404,7 @@ let fields = column()
     .child(smudge::widgets::checkbox("Show password", shown));
 ```
 
-`password` masks the field while its value reads `true`, drawing one bullet for each character typed, and bullets for an input method's composition too. The signal holds the text, and the field shows nothing else: a screen reader hears a password field and the bullets, and a copy or a cut does nothing. On Wayland the input method is also told the text is a password, so it suggests and learns nothing. On Windows and X11, which cannot tell it, the field turns the input method off and takes plain keys, as native password fields do, and accents typed with dead keys still work. macOS combines those accents only through the input method, so there it stays on, and one may show what it composes in a window of its own. Paste and undo work as usual. A word move goes to the start or the end, word deletion takes everything before or after the caret, and a double click selects it all, because a word would tell where the text breaks. A backspace takes a whole character, accent and all. Binding the mask to a toggle, as here, shows the text and hides it again with the caret and the selection where they were.
+`password` masks the field while its value reads `true`, drawing one bullet for each character typed, and bullets for an input method's composition too. The signal holds the text, and the field shows nothing else: a screen reader hears a password field and the bullets, and a copy or a cut does nothing while the text is hidden. While it is shown, a copy or a cut marks it as a [secret](#clipboard). On Wayland the input method is also told the text is a password, so it suggests and learns nothing. On Windows and X11, which cannot tell it, the field turns the input method off and takes plain keys, as native password fields do, and accents typed with dead keys still work. macOS combines those accents only through the input method, so there it stays on, and one may show what it composes in a window of its own. Paste and undo work as usual. A word move goes to the start or the end, word deletion takes everything before or after the caret, and a double click selects it all, because a word would tell where the text breaks. A backspace takes a whole character, accent and all. Binding the mask to a toggle, as here, shows the text and hides it again with the caret and the selection where they were.
 
 ### Invalid fields
 

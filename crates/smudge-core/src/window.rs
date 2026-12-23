@@ -37,6 +37,9 @@
 //! keeps content clear of them. [`on_back`] takes the system's back action, and
 //! [`back_progress`] follows the gesture that leads to it.
 //!
+//! [`open_url`] opens a link in another app, and [`inhibit_idle`] keeps the
+//! screen on.
+//!
 //! [`Cursor`] chooses the pointer's look over a node, set with the
 //! [`cursor`](crate::element::Element::cursor) builder. The cursor shows
 //! wherever the pointer is over the node, and setting one does not change
@@ -76,6 +79,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub use self::requests::{IdleInhibitor, OpenUrlError, UrlRequest, inhibit_idle, open_url};
 use crate::element::{AnyElement, IntoElement, UpdateQueue, WeakUpdateQueue};
 use crate::geometry::{Point, Size};
 use crate::image::Image;
@@ -119,6 +123,8 @@ impl SurfaceId {
         self.0
     }
 }
+
+pub(crate) mod requests;
 
 /// The edge or corner of a window that an interactive resize pulls.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -993,6 +999,8 @@ pub(crate) fn new_book(
             shared: Rc::clone(shared),
             title: None,
             icon: None,
+            inhibiting: Rc::default(),
+            urls: Vec::new(),
             root: root.clone(),
             pointer: Cell::default(),
             shown_title: Shown::new(String::new()),
@@ -1067,6 +1075,10 @@ pub(crate) struct WindowBook {
     /// The icon set since the windowing layer last took it, `Some(None)`
     /// when it was taken away.
     icon: Option<Option<Image>>,
+    /// Shared with every live request to keep the screen on.
+    inhibiting: Rc<()>,
+    /// The links to open since the windowing layer last took them.
+    urls: Vec<UrlRequest>,
     /// The owner of the surface.
     root: Owner,
     /// Where the pointer was last, in the window's logical pixels.

@@ -185,6 +185,8 @@ A window without decorations needs a way to be moved, resized and closed. [`wind
 | `quit()` | Close every window and end the run. |
 | `set_title(text)` | Show `text` in the title bar, as an editor names the open file. |
 | `set_icon(image)` | Show an icon, an `Image`, or none with `None`. |
+| `open_url(url, done)` | Open an `https`, `http` or `mailto` link in another app. Every system refuses all other schemes, and links with white space or control characters. Only [Android](/guide/android#platform-services) opens links so far. |
+| `inhibit_idle()` | Keep the screen on while the returned value lives and the window shows. Only [Android](/guide/android#platform-services) does so far. |
 
 `maximized()` reads whether the window is maximized, and a binding that reads it reruns when that changes, so a header can swap its maximize icon or hide its resize handles. `fullscreen()`, `resizable()`, `title()` and `tiled()` work the same way. `tiled()` names the edges that touch another window, and stays empty in the windows of this release, because Smudge does not hear of that yet. On the web every command does nothing and `maximized()` stays `false`, as [the web guide](/guide/web) explains.
 

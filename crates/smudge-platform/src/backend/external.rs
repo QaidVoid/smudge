@@ -5,6 +5,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use smudge_core::app::FrameOutput;
+use smudge_core::clipboard::{Clipboard, MemoryClipboard};
 use smudge_core::input::InputEvent;
 use smudge_core::style::Edges;
 use smudge_core::text::TextScale;
@@ -116,8 +117,15 @@ pub trait ExternalWindow {
     /// Carries out `request`, and returns whether the window system took it.
     ///
     /// A request the window has no use for returns `false`. Closing the window
-    /// is never requested, because [`DriverHandle::closing`] tells it.
+    /// is never requested, because [`DriverHandle::closing`] tells it. The
+    /// app hears that a link cannot be opened when its request is dropped
+    /// without an answer.
     fn request(&self, request: SurfaceRequest<'_>) -> bool;
+
+    /// Tells that the app has handled an [`ExternalEvent::Input`], before
+    /// anything else of the app runs. A window that lends its app something for
+    /// that input, such as the text of a paste, takes it back here.
+    fn input_done(&self) {}
 
     /// Asks for one [`ExternalEvent::Redraw`] at the next refresh of the
     /// display.
@@ -150,6 +158,12 @@ pub trait ExternalWindow {
     /// ends the app. A surface that went away meanwhile is no such error. Its
     /// presenter says so at the first frame, with [`Outcome::SurfaceLost`].
     fn presenter(&self, size: (u32, u32)) -> Result<Box<dyn ExternalPresenter>, PlatformError>;
+
+    /// Returns the clipboard for the app, which asks once when it starts. The
+    /// default is one in memory.
+    fn clipboard(&self) -> Box<dyn Clipboard> {
+        Box::new(MemoryClipboard::default())
+    }
 }
 
 /// Shows the frames of an app on the surface of an [`ExternalWindow`].
