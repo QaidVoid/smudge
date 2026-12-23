@@ -199,6 +199,21 @@ impl Compositor {
         }
     }
 
+    /// Fits the title bars and the maximized windows to the output, after that
+    /// got another size or scale.
+    pub fn refit_windows(&mut self) {
+        let whole = self.output_size();
+        let mapped = self.windows.iter().filter(|framed| framed.is_mapped);
+        for bar in mapped.map(|framed| framed.bar.id()).collect::<Vec<_>>() {
+            self.follow_client(bar);
+        }
+        for framed in &mut self.windows {
+            if framed.is_maximizing() {
+                framed.set_maximized(true, whole);
+            }
+        }
+    }
+
     /// Opens the menu of a window at a place on its title bar, or as near as
     /// the output has room for it.
     pub fn open_menu(&mut self, bar: SurfaceId, at: (i32, i32)) {
@@ -383,7 +398,7 @@ impl Framed {
             state.states.unset(State::Resizing);
             if maximized {
                 state.states.set(State::Maximized);
-                state.size = Some((whole.w, whole.h - HEIGHT).into());
+                state.size = Some((whole.w.max(1), (whole.h - HEIGHT).max(1)).into());
             } else {
                 state.states.unset(State::Maximized);
                 state.size = Some(self.floating.1);

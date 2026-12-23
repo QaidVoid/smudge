@@ -28,6 +28,7 @@ use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::WmC
 use smithay::reexports::wayland_server::{Display, DisplayHandle};
 use smithay::utils::{Logical, Point};
 use smithay::wayland::compositor::CompositorState;
+use smithay::wayland::selection::data_device::DataDeviceState;
 use smithay::wayland::shell::xdg::XdgShellState;
 use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
 use smithay::wayland::shm::ShmState;
@@ -53,6 +54,7 @@ pub struct Compositor {
     shell_state: XdgShellState,
     _decoration_state: XdgDecorationState,
     shm_state: ShmState,
+    clipboard_state: DataDeviceState,
     seat_state: SeatState<Compositor>,
     seat: Seat<Compositor>,
     bars: TitleBars,
@@ -114,12 +116,7 @@ impl Compositor {
         };
         let output = Output::new("memory".into(), properties);
         output.create_global::<Compositor>(&display);
-        let mode = Mode {
-            size: size.into(),
-            refresh: 60_000,
-        };
-        let scale = Scale::Fractional(scale);
-        output.change_current_state(Some(mode), None, Some(scale), Some((0, 0).into()));
+        set_mode(&output, size, scale);
 
         Ok(Compositor {
             compositor_state: CompositorState::new::<Compositor>(&display),
@@ -129,6 +126,7 @@ impl Compositor {
             ),
             _decoration_state: XdgDecorationState::new::<Compositor>(&display),
             shm_state: ShmState::new::<Compositor>(&display, []),
+            clipboard_state: DataDeviceState::new::<Compositor>(&display),
             seat_state,
             seat,
             display,
@@ -146,6 +144,20 @@ impl Compositor {
             screen: Screen::new(&output)?,
             output,
         })
+    }
+
+    /// Gives the output another size in pixels and another scale. The windows
+    /// stay where they are, and the maximized ones fill it again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the memory for the output cannot be created.
+    pub fn resize(&mut self, size: (i32, i32), scale: f64) -> Result<(), Error> {
+        set_mode(&self.output, size, scale);
+        self.screen.resize(&self.output)?;
+        self.close_menu();
+        self.refit_windows();
+        Ok(())
     }
 
     /// Takes a client that connected.
@@ -206,5 +218,20 @@ impl Compositor {
                 _ => {}
             }
         }
+    }
+}
+
+/// Tells an output and its clients its size in pixels and its scale. The
+/// output forgets the size it had, which it cannot go back to.
+fn set_mode(output: &Output, size: (i32, i32), scale: f64) {
+    let mode = Mode {
+        size: size.into(),
+        refresh: 60_000,
+    };
+    let scale = Scale::Fractional(scale);
+    let before = output.current_mode().filter(|before| *before != mode);
+    output.change_current_state(Some(mode), None, Some(scale), Some((0, 0).into()));
+    if let Some(before) = before {
+        output.delete_mode(before);
     }
 }

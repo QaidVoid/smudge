@@ -1,7 +1,7 @@
 //! The pointer: what it is over, and what its buttons belong to.
 
 use smithay::backend::input::ButtonState;
-use smithay::input::pointer::{ButtonEvent, MotionEvent};
+use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size};
 use smudge::commands::SurfaceId;
@@ -92,10 +92,14 @@ impl Compositor {
     }
 
     /// Presses or releases a button of the pointer. What the first button went
-    /// down on hears of all of them until the last one comes up.
+    /// down on hears of all of them until the last one comes up. The release of
+    /// a button that is not down does nothing.
     pub fn pointer_button(&mut self, button: u32, state: ButtonState, time: u32) {
         self.pointer_time = time;
         let pressed = state == ButtonState::Pressed;
+        if !pressed && !self.buttons.contains(&button) {
+            return;
+        }
         if pressed && self.hold.is_none() {
             self.update_hover(false);
             self.hold = Some(self.press(button));
@@ -115,6 +119,33 @@ impl Compositor {
         if self.buttons.is_empty() {
             self.hold = None;
             self.update_hover(true);
+        }
+    }
+
+    /// Whether a button is down.
+    pub fn is_pressed(&self) -> bool {
+        !self.buttons.is_empty()
+    }
+
+    /// Lets go of every button that is down. The screen calls it when it cannot
+    /// say any more whether they are, for example because another program has
+    /// the mouse now. A press on a title bar or the menu ends without a click.
+    pub fn release_buttons(&mut self, time: u32) {
+        if let Some(Hold::Drawn(surface, _)) = self.hold {
+            self.hold = Some(Hold::Nothing);
+            let pointer = Pointer::MOUSE;
+            self.tell(surface, InputEvent::PointerCancelled { pointer });
+        }
+        for button in self.buttons.clone() {
+            self.pointer_button(button, ButtonState::Released, time);
+        }
+    }
+
+    /// Scrolls the client below the pointer.
+    pub fn pointer_scrolled(&mut self, turn: AxisFrame) {
+        if let Some(pointer) = self.seat.get_pointer() {
+            pointer.axis(self, turn);
+            pointer.frame(self);
         }
     }
 

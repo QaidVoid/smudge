@@ -42,6 +42,8 @@ pub struct Screen {
     damage: OutputDamageTracker,
     /// Whether anything but a title bar asks for a frame.
     pub changed: bool,
+    /// Whether a frame was drawn that nobody took yet.
+    is_fresh: bool,
     started: Instant,
     drawn: Instant,
     changes: Vec<Rectangle<i32, Physical>>,
@@ -50,21 +52,28 @@ pub struct Screen {
 
 impl Screen {
     pub fn new(output: &Output) -> Result<Screen, Error> {
-        let mode = output.current_mode().expect("the output has a mode");
         let mut renderer = PixmanRenderer::new()?;
-        let size = (mode.size.w, mode.size.h).into();
-        let image = renderer.create_buffer(Fourcc::Xrgb8888, size)?;
+        let image = image_of(&mut renderer, output)?;
         let now = Instant::now();
         Ok(Screen {
             renderer,
             image,
             damage: OutputDamageTracker::from_output(output),
             changed: true,
+            is_fresh: false,
             started: now,
             drawn: now - REFRESH,
             changes: Vec::new(),
             timer: None,
         })
+    }
+
+    /// Starts over with the size that the output has now.
+    pub fn resize(&mut self, output: &Output) -> Result<(), Error> {
+        self.image = image_of(&mut self.renderer, output)?;
+        self.damage = OutputDamageTracker::from_output(output);
+        self.changed = true;
+        Ok(())
     }
 
     /// Returns when the next frame is due.
@@ -73,7 +82,22 @@ impl Screen {
     }
 }
 
+/// Creates the memory for the pixels of an output.
+fn image_of(
+    renderer: &mut PixmanRenderer,
+    output: &Output,
+) -> Result<pixman::Image<'static, 'static>, Error> {
+    let mode = output.current_mode().expect("the output has a mode");
+    let size = (mode.size.w, mode.size.h).into();
+    Ok(renderer.create_buffer(Fourcc::Xrgb8888, size)?)
+}
+
 impl Compositor {
+    /// Returns whether a frame was drawn since the last call.
+    pub fn take_frame(&mut self) -> bool {
+        std::mem::take(&mut self.screen.is_fresh)
+    }
+
     /// Returns what the last frame changed on the output.
     pub fn changes(&self) -> &[Rectangle<i32, Physical>] {
         &self.screen.changes
@@ -139,6 +163,7 @@ impl Compositor {
             image,
             damage,
             changes,
+            is_fresh,
             started,
             ..
         } = &mut self.screen;
@@ -172,6 +197,7 @@ impl Compositor {
         let result = damage.render_output(renderer, &mut target, 1, &shown, background)?;
         changes.clear();
         changes.extend(result.damage.into_iter().flatten());
+        *is_fresh |= !changes.is_empty();
 
         let (output, time) = (&self.output, started.elapsed());
         for framed in self.windows.iter().filter(|framed| framed.is_mapped) {

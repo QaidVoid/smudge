@@ -24,6 +24,11 @@ use smithay::wayland::compositor::{
     CompositorClientState, CompositorHandler, CompositorState, get_parent, is_sync_subsurface,
 };
 use smithay::wayland::output::OutputHandler;
+use smithay::wayland::selection::SelectionHandler;
+use smithay::wayland::selection::data_device::{
+    ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+    set_data_device_focus,
+};
 use smithay::wayland::shell::xdg::decoration::XdgDecorationHandler;
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgPositionerUserData, XdgShellHandler,
@@ -31,7 +36,7 @@ use smithay::wayland::shell::xdg::{
 };
 use smithay::wayland::shm::{ShmHandler, ShmState};
 use smithay::{
-    delegate_compositor, delegate_output, delegate_seat, delegate_shm, delegate_xdg_decoration,
+    delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm, delegate_xdg_decoration,
 };
 
 use smudge::commands::SurfaceId;
@@ -252,10 +257,28 @@ impl SeatHandler for Compositor {
         &mut self.seat_state
     }
 
-    fn focus_changed(&mut self, _seat: &Seat<Compositor>, _focused: Option<&WlSurface>) {}
+    fn focus_changed(&mut self, seat: &Seat<Compositor>, focused: Option<&WlSurface>) {
+        let client = focused.and_then(Resource::client);
+        set_data_device_focus(&self.display, seat, client);
+    }
 
     fn cursor_image(&mut self, _seat: &Seat<Compositor>, _image: CursorImageStatus) {}
 }
+
+/// The clipboard, which passes from client to client along with the keyboard.
+impl SelectionHandler for Compositor {
+    type SelectionUserData = ();
+}
+
+impl DataDeviceHandler for Compositor {
+    fn data_device_state(&self) -> &DataDeviceState {
+        &self.clipboard_state
+    }
+}
+
+impl ClientDndGrabHandler for Compositor {}
+
+impl ServerDndGrabHandler for Compositor {}
 
 impl BufferHandler for Compositor {
     fn buffer_destroyed(&mut self, _buffer: &wl_buffer::WlBuffer) {}
@@ -270,6 +293,7 @@ impl ShmHandler for Compositor {
 impl OutputHandler for Compositor {}
 
 delegate_compositor!(Compositor);
+delegate_data_device!(Compositor);
 delegate_output!(Compositor);
 delegate_seat!(Compositor);
 delegate_shm!(Compositor);

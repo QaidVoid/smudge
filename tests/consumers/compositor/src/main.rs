@@ -1,15 +1,22 @@
-//! Runs the compositor on an output in memory, for clients that connect to the
-//! socket it prints.
+//! Runs the compositor in a window on the desktop, for programs that connect
+//! to the display it names.
+
+mod nested;
 
 use consumer_compositor::{Compositor, Error};
+use nested::Nested;
 use smithay::reexports::calloop::EventLoop;
 use smithay::wayland::socket::ListeningSocketSource;
 
 fn main() -> Result<(), Error> {
     let mut events: EventLoop<Compositor> = EventLoop::try_new()?;
-    let mut compositor = Compositor::new(events.handle(), (1280, 720), 1.0)?;
+    let mut nested = Nested::open(&events.handle())?;
+    let (size, scale) = nested.size();
+    let mut compositor = Compositor::new(events.handle(), size, scale)?;
+
     let socket = ListeningSocketSource::new_auto()?;
-    println!("WAYLAND_DISPLAY={}", socket.socket_name().display());
+    let display = socket.socket_name().display();
+    println!("Start a program in the window with: WAYLAND_DISPLAY={display} foot");
     events
         .handle()
         .insert_source(socket, |stream, (), compositor| {
@@ -17,7 +24,11 @@ fn main() -> Result<(), Error> {
                 eprintln!("a client did not connect: {error}");
             }
         })?;
-    compositor.settle();
-    events.run(None, &mut compositor, Compositor::settle)?;
+
+    while nested.hand_over(&mut compositor)? {
+        compositor.settle();
+        nested.show(&mut compositor)?;
+        events.dispatch(None, &mut compositor)?;
+    }
     Ok(())
 }

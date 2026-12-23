@@ -1,5 +1,7 @@
 //! Runs the compositor without a screen, with clients in the same process.
 
+mod host;
+
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::fd::AsFd;
@@ -8,8 +10,9 @@ use std::time::{Duration, Instant};
 
 use consumer_compositor::keyboard::key_event;
 use consumer_compositor::{Compositor, LEFT_BUTTON, RIGHT_BUTTON};
-use smithay::backend::input::{ButtonState, KeyState, Keycode};
+use smithay::backend::input::{Axis, ButtonState, KeyState, Keycode};
 use smithay::input::keyboard::{Keysym, ModifiersState};
+use smithay::input::pointer::AxisFrame;
 use smithay::reexports::calloop::EventLoop;
 use smudge::core::input::Key;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
@@ -17,8 +20,12 @@ use wayland_client::protocol::{
     wl_buffer::WlBuffer,
     wl_callback::WlCallback,
     wl_compositor::WlCompositor,
+    wl_data_device::{self, WlDataDevice},
+    wl_data_device_manager::WlDataDeviceManager,
+    wl_data_offer::{self, WlDataOffer},
+    wl_data_source::WlDataSource,
     wl_keyboard,
-    wl_output::WlOutput,
+    wl_output::{self, WlOutput},
     wl_pointer,
     wl_registry::WlRegistry,
     wl_seat::WlSeat,
@@ -28,7 +35,9 @@ use wayland_client::protocol::{
     wl_subsurface::WlSubsurface,
     wl_surface::{self, WlSurface},
 };
-use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
+use wayland_client::{
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
+};
 use wayland_protocols::xdg::shell::client::xdg_popup::{self, XdgPopup};
 use wayland_protocols::xdg::shell::client::xdg_positioner::XdgPositioner;
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
@@ -60,6 +69,8 @@ struct Client {
     compositor: WlCompositor,
     subcompositor: WlSubcompositor,
     shell: XdgWmBase,
+    clipboards: WlDataDeviceManager,
+    clipboard: WlDataDevice,
     shm: wl_shm::WlShm,
     surface: WlSurface,
     role: XdgSurface,
@@ -92,11 +103,17 @@ struct Told {
     /// Whether the client has the pointer, and the keyboard.
     has_pointer: bool,
     has_keys: bool,
+    /// The sizes that an output says it can have.
+    modes: Vec<(i32, i32)>,
     /// How often the client got the keyboard.
     keys_given: usize,
     /// The pointer's buttons and the keys that went down and up, in order.
     buttons: Vec<bool>,
     keys: Vec<(u32, bool)>,
+    /// How far the wheel turned down.
+    scrolled: f64,
+    /// The kinds of data that the clipboard offers.
+    offered: Vec<String>,
     /// The modifiers that are held, as the bits of the keymap.
     modifiers: u32,
     /// How often the pointer moved over the client, and where it was last.
@@ -180,6 +197,13 @@ impl Desk {
 
     fn button(&mut self, state: ButtonState) {
         self.compositor.pointer_button(LEFT_BUTTON, state, 0);
+        self.compositor.settle();
+    }
+
+    /// Scrolls down by some pixels, or up if there are less than none.
+    fn scroll(&mut self, by: f64) {
+        let turn = AxisFrame::new(0).value(Axis::Vertical, by);
+        self.compositor.pointer_scrolled(turn);
         self.compositor.settle();
     }
 
@@ -280,6 +304,8 @@ impl Client {
         let shell: XdgWmBase = globals.bind(&handle, 1..=5, ()).expect("a shell");
         let seat: WlSeat = globals.bind(&handle, 1..=5, ()).expect("a seat");
         let _: WlOutput = globals.bind(&handle, 1..=1, ()).expect("an output");
+        let clipboards: WlDataDeviceManager = globals.bind(&handle, 1..=3, ()).expect("clipboards");
+        let clipboard = clipboards.get_data_device(&seat, &handle, ());
         seat.get_pointer(&handle, ());
         seat.get_keyboard(&handle, ());
 
@@ -300,6 +326,8 @@ impl Client {
             compositor,
             subcompositor,
             shell,
+            clipboards,
+            clipboard,
             shm,
             surface,
             role,
@@ -440,6 +468,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Told {
         _: &QueueHandle<Told>,
     ) {
         match event {
+            wl_pointer::Event::Axis { value, .. } => told.scrolled += value,
             wl_pointer::Event::Enter { .. } => told.has_pointer = true,
             wl_pointer::Event::Leave { .. } => told.has_pointer = false,
             wl_pointer::Event::Motion {
@@ -503,6 +532,21 @@ impl Dispatch<WlSurface, ()> for Told {
     }
 }
 
+impl Dispatch<WlOutput, ()> for Told {
+    fn event(
+        told: &mut Told,
+        _: &WlOutput,
+        event: wl_output::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Told>,
+    ) {
+        if let wl_output::Event::Mode { width, height, .. } = event {
+            told.modes.push((width, height));
+        }
+    }
+}
+
 impl Dispatch<WlCallback, ()> for Told {
     fn event(
         told: &mut Told,
@@ -543,13 +587,48 @@ impl Dispatch<WlRegistry, GlobalListContents> for Told {
     }
 }
 
+impl Dispatch<WlDataDevice, ()> for Told {
+    fn event(
+        told: &mut Told,
+        _: &WlDataDevice,
+        event: wl_data_device::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Told>,
+    ) {
+        if let wl_data_device::Event::DataOffer { .. } = event {
+            told.offered.clear();
+        }
+    }
+
+    event_created_child!(Told, WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, ()),
+    ]);
+}
+
+impl Dispatch<WlDataOffer, ()> for Told {
+    fn event(
+        told: &mut Told,
+        _: &WlDataOffer,
+        event: wl_data_offer::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Told>,
+    ) {
+        if let wl_data_offer::Event::Offer { mime_type } = event {
+            told.offered.push(mime_type);
+        }
+    }
+}
+
+delegate_noop!(Told: WlDataDeviceManager);
+delegate_noop!(Told: ignore WlDataSource);
 delegate_noop!(Told: WlCompositor);
 delegate_noop!(Told: WlShmPool);
 delegate_noop!(Told: ignore WlSeat);
 delegate_noop!(Told: WlSubcompositor);
 delegate_noop!(Told: WlSubsurface);
 delegate_noop!(Told: XdgPositioner);
-delegate_noop!(Told: ignore WlOutput);
 delegate_noop!(Told: ignore WlBuffer);
 delegate_noop!(Told: ignore wl_shm::WlShm);
 delegate_noop!(Told: ignore XdgWmBase);
@@ -631,6 +710,21 @@ fn the_close_button_lights_up_and_asks_the_client_to_close() {
     desk.point(1, 1);
     desk.rest();
     assert_eq!(desk.area(BAR.0, BAR.1), plain);
+}
+
+#[test]
+fn a_press_on_a_title_bar_clicks_nothing_when_the_screen_loses_the_mouse() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.point(CLOSE.0, CLOSE.1);
+    desk.button(ButtonState::Pressed);
+    desk.compositor.release_buttons(0);
+    desk.rest();
+    assert_eq!(desk.clients[0].told.closes, 0);
+    assert_eq!(desk.clients[0].told.buttons, []);
+    assert!(!desk.compositor.is_pressed());
+    desk.click(CLOSE, LEFT_BUTTON);
+    assert_eq!(desk.clients[0].told.closes, 1);
 }
 
 #[test]
@@ -1376,4 +1470,145 @@ fn a_window_that_hides_loses_its_limits() {
     desk.rest();
     desk.drag((222, 100), (242, 100));
     assert_eq!(desk.clients[0].told.wanted, (220, 100));
+}
+
+#[test]
+fn the_wheel_scrolls_the_client_below_the_pointer() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.point(100, 100);
+    desk.scroll(30.0);
+    desk.scroll(-15.0);
+    desk.rest();
+    assert_eq!(desk.clients[0].told.scrolled, 15.0);
+    desk.point(100, 34);
+    desk.scroll(15.0);
+    desk.rest();
+    assert_eq!(desk.clients[0].told.scrolled, 15.0);
+}
+
+#[test]
+fn a_client_offers_what_it_copied_to_the_next_one_with_the_keyboard() {
+    let mut desk = Desk::new(1.0);
+    desk.open("One");
+    desk.open("Two");
+    let client = &desk.clients[1];
+    let source = client
+        .clipboards
+        .create_data_source(&client.queue.handle(), ());
+    source.offer("text/plain".to_owned());
+    client.clipboard.set_selection(Some(&source), 1);
+    desk.rest();
+    assert!(desk.clients[0].told.offered.is_empty());
+    desk.click((40, 34), LEFT_BUTTON);
+    assert_eq!(desk.clients[0].told.offered, ["text/plain"]);
+}
+
+#[test]
+fn an_output_of_another_size_shows_everything_and_refits_maximized_windows() {
+    let mut desk = Desk::new(1.0);
+    desk.open("One");
+    desk.open("Two");
+    desk.clients[0].window.set_maximized();
+    desk.rest();
+    desk.clients[1].told.activated.clear();
+    desk.compositor
+        .resize((900, 600), 1.5)
+        .expect("the output takes the size");
+    desk.rest();
+    assert_eq!(desk.clients[0].told.wanted, (600, 370));
+    assert_eq!(desk.clients[1].told.activated, []);
+    let pixels = desk.compositor.pixels().expect("the output is readable");
+    assert_eq!(pixels.len(), 900 * 600 * 4);
+    let corner = pixels.as_chunks().0[595 * 900 + 895];
+    assert_eq!(corner, GREEN, "the window reaches the corner");
+}
+
+/// The compositor's own window opens on a headless desktop, which this needs
+/// `labwc` for. `SMUDGE_LABWC` names another program for it.
+#[test]
+fn the_window_shows_the_output_and_hands_the_input_over() {
+    let mut host = match host::Host::start("window") {
+        Ok(host) => host,
+        Err(reason) if !host::server::required() => return eprintln!("skipped: {reason}"),
+        Err(reason) => panic!("{reason}"),
+    };
+    let path = env!("CARGO_BIN_EXE_consumer-compositor");
+    let program = host::server::Client::start(host.program(path));
+    let line = program.line().expect("it says how to start a program");
+    let display = line.split("WAYLAND_DISPLAY=").nth(1).expect("its display");
+    let display = display.split(' ').next().expect("the name of it");
+    let stream = host::connect(&mut host.program(path), Some(display));
+    let connection = Connection::from_socket(stream).expect("the client connects");
+    let mut client = Client::connect(connection, "Terminal");
+    client.told.waits = false;
+    client.surface.commit();
+
+    let is_green = |pixel: &[u8; 4]| pixel[..3] == GREEN[..3];
+    let (x, y) = host::server::wait_for(|| {
+        client.answer();
+        let picture = host.picture();
+        let count = picture
+            .pixels
+            .iter()
+            .filter(|pixel| is_green(pixel))
+            .count();
+        let first = picture.pixels.iter().position(is_green)? as i32;
+        let whole = count == (WINDOW.0 * WINDOW.1) as usize;
+        whole.then_some((first % picture.width, first / picture.width))
+    })
+    .expect("the window shows what the client drew");
+
+    let wait = |client: &mut Client, done: fn(&Told) -> bool| {
+        host::server::wait_for(|| {
+            client.answer();
+            done(&client.told).then_some(())
+        })
+        .is_some()
+    };
+    host.point((x + 100, y + 50));
+    host.scroll();
+    host.click();
+    assert!(wait(&mut client, |told| told.buttons == [true, false]));
+    assert_eq!(client.told.pointer, (100.0, 50.0));
+    assert_eq!(client.told.scrolled, 15.0);
+    host.key(LETTER - 8, true);
+    assert!(wait(&mut client, |told| told.keys == [(LETTER, true)]));
+    host.button(true);
+    assert!(wait(&mut client, |told| told.buttons.len() == 3));
+
+    let other = host::server::Client::start(host.program(path));
+    assert!(wait(&mut client, |told| told.keys.len() == 2), "it let go");
+    assert_eq!(client.told.keys[1], (LETTER, false));
+    assert!(wait(&mut client, |told| told.buttons.len() == 4));
+    host.key(LETTER - 8, false);
+    host.button(false);
+    drop(other);
+    host.point((x + 180, y - 16));
+    host.click();
+    assert!(wait(&mut client, |told| told.closes == 1));
+    assert_eq!(client.told.buttons, [true, false, true, false]);
+}
+
+#[test]
+fn a_new_client_hears_of_the_size_that_the_output_has_alone() {
+    let mut desk = Desk::new(1.0);
+    for size in [(300, 200), (500, 400), (300, 200)] {
+        let resized = desk.compositor.resize(size, 1.0);
+        resized.expect("the output takes the size");
+    }
+    desk.open("Terminal");
+    assert_eq!(desk.clients[0].told.modes, [(300, 200)]);
+}
+
+#[test]
+fn a_maximized_window_keeps_a_size_on_an_output_as_low_as_its_title() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.clients[0].window.set_maximized();
+    desk.rest();
+    let resized = desk.compositor.resize((400, 20), 1.0);
+    resized.expect("the output takes the size");
+    desk.rest();
+    assert_eq!(desk.clients[0].told.wanted, (400, 1));
 }

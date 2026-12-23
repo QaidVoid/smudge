@@ -15,10 +15,11 @@
 # editor of its own that input methods read and edit. Another is a small
 # Wayland compositor that draws its title bars through the `embed` feature. It
 # needs the pixman and xkbcommon development files and is skipped without
-# them, except in CI. The check also reads the IR of generic reactive and text
-# code compiled in an application crate, which must reach the runtime and the
-# text system through calls into the core and the text crate and never address
-# their thread-locals, because a hot patch built from that crate would
+# them, except in CI. Its window opens on a headless desktop, which needs labwc
+# and is skipped without it. The check also reads the IR of generic reactive
+# and text code compiled in an application crate, which must reach the runtime
+# and the text system through calls into the core and the text crate and never
+# address their thread-locals, because a hot patch built from that crate would
 # otherwise carry empty copies of its own. Run it from anywhere.
 set -e
 # A relative target directory would resolve inside each consumer, so make
