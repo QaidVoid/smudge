@@ -6,11 +6,17 @@
 use smudge_core::app::{App, AppConfig, RepaintMode};
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, Point, Size};
-use smudge_core::input::{Handled, InputEvent, Key, KeyEvent, Modifiers, PointerButton};
+use smudge_core::input::{
+    Handled, InputEvent, Key, KeyEvent, Modifiers, Pointer, PointerButton, event_time,
+};
 use smudge_core::semantics::Role;
+use smudge_core::timer;
 use smudge_core::widget::panel;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
+use std::time::Duration;
+use web_time::Instant;
 
 /// An app with a one-panel tree, at a scale of one.
 fn app() -> App {
@@ -189,4 +195,75 @@ fn an_accessible_step_presses_plain_arrows_and_keeps_the_held_modifiers() {
     app.handle_event(InputEvent::ModifiersChanged(Modifiers::default()));
     assert!(app.step_value(slider, true));
     assert_eq!(app.modifiers(), Modifiers::default());
+}
+
+/// A press of the mouse at the origin that the device saw at `time`, or that
+/// has no time.
+fn press_at(time: Option<Instant>) -> InputEvent {
+    InputEvent::PointerDown {
+        position: Point::default(),
+        button: PointerButton::Primary,
+        pointer: time.map_or(Pointer::MOUSE, |time| Pointer::MOUSE.with_time(time)),
+    }
+}
+
+#[test]
+fn a_handler_reads_when_its_event_happened() {
+    let seen = Rc::new(Cell::new(None));
+    let heard = Rc::clone(&seen);
+    let mut app = app_with(move || {
+        panel().on_pointer_down(move |_| heard.set(Some((event_time(), timer::now()))))
+    });
+    app.frame();
+    let long_ago = Instant::now() - Duration::from_secs(60);
+    app.handle_event(press_at(Some(long_ago)));
+    assert_eq!(seen.take().map(|(time, _)| time), Some(long_ago));
+    app.handle_event(InputEvent::pointer_up(
+        Point::default(),
+        PointerButton::Primary,
+    ));
+
+    app.handle_event(press_at(None));
+    let (time, now) = seen.take().expect("a press");
+    assert!(now - time < Duration::from_secs(30), "the clock's time");
+    assert!(
+        event_time() > long_ago + Duration::from_secs(30),
+        "no event is left"
+    );
+}
+
+#[test]
+fn an_event_inside_another_gives_its_time_back() {
+    let long_ago = Instant::now() - Duration::from_secs(60);
+    let earlier = long_ago - Duration::from_secs(60);
+    for breaks in [false, true] {
+        for inner_time in [Some(earlier), None] {
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let (outer, within) = (Rc::clone(&seen), Rc::clone(&seen));
+            let inner = RefCell::new(app_with(move || {
+                panel().on_pointer_down(move |_| {
+                    within.borrow_mut().push(event_time());
+                    assert!(!breaks, "the handler breaks");
+                })
+            }));
+            inner.borrow_mut().frame();
+            let mut app = app_with(move || {
+                panel().on_pointer_down(move |_| {
+                    let press = || inner.borrow_mut().handle_event(press_at(inner_time));
+                    let ended = catch_unwind(AssertUnwindSafe(press));
+                    assert_eq!(ended.is_err(), breaks);
+                    outer.borrow_mut().push(event_time());
+                })
+            });
+            app.frame();
+            app.handle_event(press_at(Some(long_ago)));
+            let seen = seen.borrow();
+            assert_eq!(seen.len(), 2);
+            match inner_time {
+                Some(time) => assert_eq!(seen[0], time),
+                None => assert!(seen[0] > long_ago + Duration::from_secs(30), "the clock"),
+            }
+            assert_eq!(seen[1], long_ago, "the outer event goes on");
+        }
+    }
 }

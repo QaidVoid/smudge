@@ -19,6 +19,7 @@ use smudge_text::{
     CaretRange, Editor, TextAreaExt, TextInput, TextInputExt, TextStyle, select_all_by_touch,
     text_area, text_input,
 };
+use web_time::Instant;
 
 const LONG: Duration = Duration::from_millis(500);
 const TICK: Duration = Duration::from_millis(16);
@@ -133,6 +134,23 @@ impl Field {
     fn tap(&mut self, point: Point) {
         self.down(point);
         self.up(point);
+    }
+
+    /// Taps at `point` with a finger that the device saw at `time`.
+    fn tap_at(&mut self, point: Point, time: Instant) {
+        let pointer = Pointer::touch(PointerId(1)).with_time(time);
+        let button = PointerButton::Primary;
+        self.harness.event(InputEvent::PointerDown {
+            position: point,
+            button,
+            pointer,
+        });
+        self.harness.event(InputEvent::PointerUp {
+            position: point,
+            button,
+            pointer,
+        });
+        self.harness.settle();
     }
 
     fn long_press(&mut self, point: Point) {
@@ -870,6 +888,34 @@ fn a_double_tap_whose_second_tap_lands_on_the_handle_selects_the_word() {
         field.tap(lower);
         let (start, end) = field.selection();
         assert_eq!(start, end, "later it only holds the handle");
+    }
+}
+
+#[test]
+fn taps_that_arrive_late_are_as_far_apart_as_they_were() {
+    for on_handle in [false, true] {
+        for (text, apart, selected) in [
+            ("hello brave new world", 100, true),
+            ("hello brave new world", 400, false),
+            ("", 100, false),
+        ] {
+            let mut field = Field::new(false, text);
+            let point = field.at(text.len().min(8));
+            let begun = field.harness.app().now();
+            field.harness.advance(Duration::from_millis(700));
+            field.tap_at(point, begun);
+            field.harness.advance(Duration::from_millis(700));
+            let second = match field.handles().first() {
+                Some(handle) if on_handle => moved(tip(*handle), 3.0, 6.0),
+                _ => point,
+            };
+            field.tap_at(second, begun + Duration::from_millis(apart));
+            let (start, end) = field.selection();
+            assert_eq!(start != end, selected, "{text:?} after {apart} ms");
+            if text.is_empty() {
+                assert_eq!(field.touch(), TextTouch::Idle, "two taps find no word");
+            }
+        }
     }
 }
 

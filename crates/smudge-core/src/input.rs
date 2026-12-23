@@ -16,6 +16,58 @@ use crate::geometry::{Point, Rect};
 
 thread_local! {
     static FINGER_DRAG: Cell<Option<FingerDrag>> = const { Cell::new(None) };
+
+    /// When the pointer event being handled happened, if it tells.
+    static EVENT_TIME: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Returns when the pointer event that is being handled happened, which can be
+/// well before its handler runs on a busy machine.
+///
+/// That is the [time of its pointer](Pointer::time). Without one, and when no
+/// pointer event is being handled, such as when a finger has rested long enough
+/// for a long press or a timer fires, this is the time of the app's clock, as
+/// [`timer::now`](crate::timer::now) returns it.
+///
+/// Compare two of these times to tell how far two events lie apart, for example
+/// whether two taps make a double tap. The time between two events stays the one
+/// that the person took, however late the app hears of them. To measure from an
+/// event to something that the app does itself, use the app's clock for both.
+///
+/// ```
+/// use std::cell::Cell;
+/// use std::time::Duration;
+///
+/// use smudge_core::input::event_time;
+/// use smudge_core::widget::panel;
+///
+/// let last = Cell::new(None);
+/// let area = panel().on_pointer_down(move |_| {
+///     let now = event_time();
+///     let before = last.replace(Some(now));
+///     if before.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(300)) {
+///         println!("twice");
+///     }
+/// });
+/// ```
+pub fn event_time() -> Instant {
+    EVENT_TIME.get().unwrap_or_else(crate::timer::now)
+}
+
+/// Makes [`event_time`] return the time of one event while it lives, and gives
+/// back the one before it when dropped.
+pub(crate) struct EventTime(Option<Instant>);
+
+impl EventTime {
+    pub(crate) fn enter(event: &InputEvent) -> EventTime {
+        EventTime(EVENT_TIME.replace(event.time()))
+    }
+}
+
+impl Drop for EventTime {
+    fn drop(&mut self) {
+        EVENT_TIME.set(self.0);
+    }
 }
 
 /// Where a finger that extends a selection drags, for the node that hears it.
@@ -234,6 +286,19 @@ pub enum InputEvent {
 }
 
 impl InputEvent {
+    /// Returns when the device took the sample of a pointer event, if it tells.
+    fn time(&self) -> Option<Instant> {
+        match self {
+            InputEvent::PointerMoved { pointer, .. }
+            | InputEvent::PointerDown { pointer, .. }
+            | InputEvent::PointerUp { pointer, .. }
+            | InputEvent::PointerLeft { pointer }
+            | InputEvent::PointerCancelled { pointer }
+            | InputEvent::PointerHandedOver { pointer, .. } => pointer.time,
+            _ => None,
+        }
+    }
+
     /// The mouse moved to `position`.
     pub fn pointer_moved(position: Point) -> InputEvent {
         InputEvent::PointerMoved {

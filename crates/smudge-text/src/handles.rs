@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use smudge_core::element::Element;
 use smudge_core::geometry::{Corners, Point, Rect};
-use smudge_core::input::{Drag, Handled, PointerKind, TextTouch, finger_drag};
+use smudge_core::input::{Drag, Handled, PointerKind, TextTouch, event_time, finger_drag};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Edges, Length, px};
@@ -446,11 +446,10 @@ pub(crate) fn handle_lift(chrome: &Rc<InputChrome>) {
         let (x, y) = text_point(chrome, position);
         chrome.editor.move_to_point(x, y);
         show_caret(chrome);
-        let now = timer::now();
-        chrome.handles.tapped.set(Some((position, now)));
+        chrome.handles.tapped.set(Some((position, event_time())));
         if LAST_COPY
             .get()
-            .is_some_and(|copied| now.saturating_duration_since(copied) <= COPIED)
+            .is_some_and(|copied| timer::now().saturating_duration_since(copied) <= COPIED)
         {
             chrome.handles.open_menu(chrome);
         }
@@ -479,7 +478,7 @@ fn long_press(chrome: &Rc<InputChrome>, position: Point) {
     let twice = handles
         .tapped
         .take()
-        .is_some_and(|(_, lifted)| timer::now().saturating_duration_since(lifted) <= DOUBLE_TAP);
+        .is_some_and(|(_, lifted)| event_time().saturating_duration_since(lifted) <= DOUBLE_TAP);
     if chrome.holds_press() {
         return;
     }
@@ -540,7 +539,7 @@ fn grab(chrome: &Rc<InputChrome>, at: usize, position: Point) {
     };
     if let Some((tap, lifted)) = handles.tapped.get()
         && handles.shown.get() == Shown::Caret
-        && timer::now().saturating_duration_since(lifted) <= DOUBLE_TAP
+        && event_time().saturating_duration_since(lifted) <= DOUBLE_TAP
     {
         long_press(chrome, tap);
         handles.guessed.set(true);

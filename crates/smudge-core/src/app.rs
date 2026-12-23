@@ -18,7 +18,7 @@ use web_time::Instant;
 use crate::editor::EditorOrigin;
 use crate::element::{IntoElement, mount_app_root};
 use crate::geometry::{Color, PixelRect, Point, Rect, Size};
-use crate::input::{InputEvent, Modifiers, Pointer, PointerKind};
+use crate::input::{EventTime, InputEvent, Modifiers, Pointer, PointerKind};
 use crate::paint::{DisplayList, ExternalTable};
 use crate::reactive::runtime::Scope;
 use crate::reactive::{self, DeferredWakes, Owner, RenderEffect};
@@ -1581,6 +1581,7 @@ impl App {
             self.take_focus_from_others();
         }
         let _origin = self.surface.tree.editor_origin(EditorOrigin::of(&event));
+        let _time = EventTime::enter(&event);
         match event {
             InputEvent::PointerMoved { position, pointer } => {
                 self.surface.window.borrow().pointer.set(position);
