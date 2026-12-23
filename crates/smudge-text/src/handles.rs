@@ -109,6 +109,8 @@ pub(crate) struct Handles {
     /// Where a finger tapped last, relative to the widget, and when.
     tapped: Cell<Option<(Point, Instant)>>,
     dragged: Cell<Option<Dragged>>,
+    /// Whether the press that ended last dragged something.
+    drew: Cell<bool>,
     /// Where the finger is, relative to the widget.
     at: Cell<Point>,
     /// Where it was when the drag began.
@@ -159,6 +161,7 @@ impl Handles {
             press: Cell::new(None),
             tapped: Cell::new(None),
             dragged: Cell::new(None),
+            drew: Cell::new(false),
             at: Cell::new(Point::default()),
             from: Cell::new(Point::default()),
             guessed: Cell::new(false),
@@ -396,7 +399,7 @@ fn handle(chrome: &Rc<InputChrome>, at: usize) -> Element<smudge_core::widget::P
             )
             .on_pointer_down(move |position| grab(&chrome, at, position))
             .on_pointer_up(move |_| toggle_menu(&lifted))
-            .on_pointer_cancel(move || lost.handles.still.set(false))
+            .on_pointer_cancel(move || handle_cancel(&lost))
             .keep_pointer_drag()
             .keeps_focus(),
     )
@@ -455,6 +458,15 @@ pub(crate) fn handle_lift(chrome: &Rc<InputChrome>) {
         }
     }
     handle_release(chrome);
+}
+
+/// Ends the press of a finger that was not lifted, which asks for no menu.
+pub(crate) fn handle_cancel(chrome: &InputChrome) {
+    handle_release(chrome);
+    chrome.handles.still.set(false);
+    if chrome.handles.drew.take() {
+        chrome.handles.close_menu();
+    }
 }
 
 /// Opens the menu or closes it after a finger tapped the handle of the caret.
@@ -633,6 +645,7 @@ fn drag(chrome: &Rc<InputChrome>, step: Drag) {
             handles.scroll.take();
             settle(chrome);
             let dragged = handles.dragged.take();
+            handles.drew.set(dragged.is_some());
             if matches!(dragged, Some(Dragged::End(_))) {
                 handles.open_menu(chrome);
             }

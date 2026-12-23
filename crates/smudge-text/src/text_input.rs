@@ -39,10 +39,10 @@ use smudge_core::window::Cursor;
 use crate::chrome::{
     Direction, HoldSlot, InputChrome, ParagraphCache, Placeholder, apply_active, apply_move,
     apply_outside_write, caret_node, click_at, handle_clipboard, handle_commit, handle_focus,
-    handle_move, handle_preedit, handle_press, handle_release, is_shortcut, outside_write,
-    paint_paragraphs, paint_selection, types_text,
+    handle_move, handle_preedit, handle_press, is_shortcut, outside_write, paint_paragraphs,
+    paint_selection, types_text,
 };
-use crate::handles::{by_touch, handle_lift};
+use crate::handles::{by_touch, handle_cancel, handle_lift};
 use crate::style::TextStyle;
 use crate::system::TextSystem;
 
@@ -415,7 +415,7 @@ pub fn text_input(value: RwSignal<String>) -> Element<TextInput> {
         .keep_pointer_drag()
         .on_pointer_move(move |position| handle_move(&move_chrome, position))
         .on_pointer_up(move |_| handle_lift(&up_chrome))
-        .on_pointer_cancel(move || handle_release(&cancel_chrome))
+        .on_pointer_cancel(move || handle_cancel(&cancel_chrome))
         .on_focus(move |focused| handle_focus(&focus_chrome, focused))
         .on_ime_commit(move |text| handle_commit(&commit_chrome, text))
         .on_ime_preedit(move |text, cursor| handle_preedit(&preedit_chrome, text, cursor))

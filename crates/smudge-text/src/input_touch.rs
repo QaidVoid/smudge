@@ -44,6 +44,12 @@ impl Ahead {
     }
 }
 
+/// Returns how far a finger at `x` is before `edge`, in the direction `out`. A
+/// finger past the edge does not lead.
+fn lead_to(edge: f32, x: f32, out: f32) -> f32 {
+    ((edge - x) * out).max(0.0) * out
+}
+
 /// A character beside a place in the text.
 struct Beside {
     /// The side away from that place.
@@ -196,19 +202,19 @@ impl Editor {
                             ahead.edge.min(x)
                         };
                     } else {
-                        ahead.by = ahead.edge - x;
+                        ahead.by = lead_to(ahead.edge, x, ahead.out);
                     }
                 } else {
                     byte = session.byte_at(led, y);
                 }
             }
-            if !beyond(byte, other) && same_row && rtl != own {
-                byte = session.run_end(held, last);
-            }
-            let nearest = session
+            let (nearest, reads) = session
                 .cluster_beside(other, last)
-                .map_or(held, |beside| beside.far);
-            if !beyond(byte, nearest) {
+                .map_or((held, own), |beside| (beside.far, beside.rtl));
+            let row = session.box_at(session.anchor_at(nearest, last));
+            if !beyond(byte, other) && rtl != reads && (row.y0..=row.y1).contains(&y) {
+                byte = session.run_end(nearest, last);
+            } else if !beyond(byte, nearest) {
                 byte = nearest;
             }
             session.select_between(byte.min(other)..byte.max(other), last);
@@ -363,7 +369,7 @@ impl Session<'_> {
             begin: begin.unwrap_or(f32::NEG_INFINITY * out),
             slack: if edge.is_some() { 0.0 } else { NEAR },
             out,
-            by: edge.map_or(0.0, |edge| edge - x),
+            by: edge.map_or(0.0, |edge| lead_to(edge, x, out)),
         }
     }
 }

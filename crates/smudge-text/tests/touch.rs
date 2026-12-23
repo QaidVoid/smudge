@@ -1132,6 +1132,72 @@ fn an_end_past_its_run_stays_at_the_edge_of_the_run() {
 }
 
 #[test]
+fn an_end_that_comes_from_the_other_side_takes_its_run_at_once() {
+    let text =
+        "abc \u{5d9}\u{5dc}\u{5d3} \u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd} def";
+    let mut field = Field::new(false, text);
+    let point = moved(field.at(13), 1.0, 0.0);
+    field.long_press(point);
+    field.up(point);
+    let end = field.handles()[0];
+    let finger = grip(end, false);
+    field.down(finger);
+    let to = |field: &Field, byte: usize| moved(finger, field.at(byte).x - tip(end).x, 0.0);
+    field.go(to(&field, 31));
+    assert!(field.selection().1 > 28, "{:?}", field.selection());
+    field.go(to(&field, 1));
+    assert_eq!(field.selection(), (11, 28));
+}
+
+#[test]
+fn an_end_that_was_dragged_past_the_text_comes_back_with_the_finger() {
+    for area in [false, true] {
+        for at_once in [false, true] {
+            let mut field = Field::new(area, "hello brave new world");
+            let point = field.at(13);
+            field.long_press(point);
+            field.up(point);
+            let finger = grip(field.handles()[1], true);
+            field.down(finger);
+            let base = field.at(15).x;
+            if !at_once {
+                field.go(moved(finger, field.at(19).x - base, 0.0));
+            }
+            field.go(moved(finger, field.at(21).x - base + 25.0, 0.0));
+            assert_eq!(field.selection(), (12, 21), "the whole word");
+            let back = moved(finger, field.at(18).x - base, 0.0);
+            field.go(back);
+            assert_eq!(field.selection(), (12, 18));
+            field.up(back);
+        }
+    }
+}
+
+#[test]
+fn a_touch_that_is_taken_away_opens_no_menu() {
+    for area in [false, true] {
+        let mut field = Field::new(area, "hello brave new world");
+        let point = field.at(8);
+        field.long_press(point);
+        field.harness.touch_cancel(1);
+        field.harness.settle();
+        assert_eq!(field.touch(), TextTouch::Idle);
+        assert_eq!((field.selection(), field.handles().len()), ((6, 11), 2));
+
+        let finger = grip(field.handles()[1], true);
+        field.down(finger);
+        field.up(finger);
+        assert_eq!(field.touch(), TextTouch::Menu, "a lift opens it");
+        field.down(finger);
+        field.go(moved(finger, 40.0, 0.0));
+        field.harness.touch_cancel(1);
+        field.harness.settle();
+        assert_eq!(field.touch(), TextTouch::Idle);
+        assert_eq!(field.handles().len(), 2);
+    }
+}
+
+#[test]
 fn an_end_inside_a_word_grows_by_characters() {
     for area in [false, true] {
         let mut field = Field::new(area, "hello brave new world");
@@ -1570,7 +1636,7 @@ fn the_menu_opens_when_the_finger_that_selected_lifts() {
             assert_eq!(field.touch(), TextTouch::Drags);
             field.harness.touch_cancel(1);
             field.harness.settle();
-            assert_eq!(field.touch(), TextTouch::Menu);
+            assert_eq!(field.touch(), TextTouch::Idle, "nobody lifted it");
 
             field.wait();
             field.tap(point);
