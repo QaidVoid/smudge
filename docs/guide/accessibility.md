@@ -1,6 +1,6 @@
 # Accessibility
 
-<p class="lead">On the desktop, Smudge describes the widget tree to the platform's accessibility API, so screen readers can find, read and operate the interface. Keyboard focus works everywhere.</p>
+<p class="lead">On the desktop and on Android, Smudge describes the widget tree to the platform's accessibility API, so screen readers can find, read and operate the interface. Keyboard focus works everywhere.</p>
 
 ## What is exposed
 
@@ -21,11 +21,11 @@ When an `Element::bind` callback updates a custom widget, Smudge compares its ro
 
 A link inside a `rich_text` paragraph, and so inside markdown, is a link of its own to a screen reader, named by its text, which the reader can focus and activate. Keyboard focus is reported on the link itself, not on its paragraph. Neighbouring spans that share one handler are one link.
 
-A reader can move the caret and set the selection of a text input or area. Where the desktop adapter sends a whole-value edit, the field applies it as one undo step. Smudge also handles the AccessKit action for replacing just the selection, but its current native desktop adapters do not forward that action. A password field exposes only its mask bullets, not the underlying text. The field declines text-editing requests while an input method is composing.
+A reader can move the caret and set the selection of a text input or area. Where the desktop adapter sends a whole-value edit, the field applies it as one undo step. Smudge also handles the AccessKit action for replacing just the selection, but its current native desktop adapters do not forward that action. A password field exposes only its mask bullets, not the underlying text, and on Android not even those, because they tell how long it is. The field declines text-editing requests while an input method is composing.
 
 A field's placeholder is its name when it has no other. With an `accessible_label`, or the name of the `field` around it, that is the name and the placeholder is reported as the hint beside it.
 
-A scroll view and the virtual lists report how much further they scroll each way. When a reader asks one to scroll, it moves by a page and keeps the last row or line it showed in sight, and a list builds its rows on the way. The current native desktop adapters do not forward that action, so there a reader moves through the mounted rows. `App::scroll` does the same in a headless test, and returns whether the view moved.
+A scroll view and the virtual lists report how much further they scroll each way. When a reader asks one to scroll, it moves by a page and keeps the last row or line it showed in sight, and a list builds its rows on the way. Android does that. The current native desktop adapters do not forward that action, so there a reader moves through the mounted rows. `App::scroll` does the same in a headless test, and returns whether the view moved.
 
 A selection made in a [selection scope](./text-and-input#selecting-text) reaches a reader block by block: each label or rich text the selection covers reports the part of its text that is selected. Blocks a virtual list has not mounted report nothing. On Linux a block that does not hold focus may not announce selection changes, though a reader can still ask what is selected.
 
@@ -33,7 +33,7 @@ Smudge also reports bounds, keyboard focus and the press action. A screen reader
 
 During continuous updates, the reader still receives tree changes and announcements. If painting wakes a binding, Smudge checks a new focus again on the next frame. If that frame updates the focused widget, Smudge checks once more. It then reports the target if it has held focus throughout, even if the widget keeps changing. Until then, the reader keeps its previous focus if available, or focuses the window. Leaving a target and returning to it starts a new check.
 
-The projection is on by default through the `a11y` feature of `smudge`, which forwards to `smudge-platform` and reaches the platform accessibility APIs on Windows, macOS and Linux. Building with the feature off drops the projection, and the screen reader sees nothing. It has no effect on the web: see [Known limits](/reference/limits).
+The projection is on by default through the `a11y` feature of `smudge`, which forwards to `smudge-platform` and reaches the platform accessibility APIs on Windows, macOS, Linux and Android. Building with the feature off drops the projection, and a screen reader finds nothing that Smudge draws. It still finds the [views of Android](/guide/android#android-views-in-a-smudge-app) that an app shows, because Android describes those. It has no effect on the web: see [Known limits](/reference/limits).
 
 ## Naming your own elements
 
@@ -63,7 +63,7 @@ let toggle = panel()
     .accessible_label(move || if named.get() { "Unmute" } else { "Mute" }.to_owned());
 ```
 
-The roles are `Window`, `Group`, `Button`, `Label`, `TextInput`, `PasswordInput`, `MultilineTextInput`, `ScrollView`, `List`, `ListItem`, `Splitter`, `CheckBox`, `Switch`, `RadioButton`, `ProgressBar`, `Link`, `Heading`, `MenuBar`, `Menu`, `MenuItem`, `MenuItemCheckBox`, `ComboBox`, `ListBox`, `ListBoxOption`, `Tooltip`, `Slider`, `SpinButton`, `TabList`, `Tab`, `TabPanel`, `Dialog` and `ColorWell`.
+The roles are `Window`, `Group`, `Button`, `Label`, `Image`, `TextInput`, `PasswordInput`, `MultilineTextInput`, `ScrollView`, `List`, `ListItem`, `Splitter`, `CheckBox`, `Switch`, `RadioButton`, `ProgressBar`, `Link`, `Heading`, `MenuBar`, `Menu`, `MenuItem`, `MenuItemCheckBox`, `ComboBox`, `ListBox`, `ListBoxOption`, `Tooltip`, `Slider`, `SpinButton`, `TabList`, `Tab`, `TabPanel`, `Dialog` and `ColorWell`.
 
 A heading reports its level with `accessible_level`, from 1 for the top level down, so a screen reader can move between headings. A heading or a link with no `accessible_label` is named by its text. The markdown view reports its headings this way, and a split's divider reports the share its ratio asks the first pane to take as a value from 0 to 100.
 
@@ -89,7 +89,7 @@ let progress = panel()
     .accessible_range(move || ValueRange { value: done.get(), min: 0.0, max: 1.0 });
 ```
 
-A list of your own reports its rows the same way the virtual lists do: give the list `Role::List` and `accessible_set_size(count)`, and each row `Role::ListItem` and `accessible_position(index)`, counted from zero, so a screen reader announces place 39 as "item 40 of 3,000". Both accept a closure, for a count that grows or a row whose place moves.
+The tabs and the options of a dropdown report their place among the others. A list of your own reports its rows the same way the virtual lists do: give the list `Role::List` and `accessible_set_size(count)`, and each row `Role::ListItem` and `accessible_position(index)`, counted from zero, so a screen reader announces place 39 as "item 40 of 3,000". Both accept a closure, for a count that grows or a row whose place moves.
 
 Four more builders cover what a name and a role leave out. `accessible_value` sets what a control holds, such as the choice a combo box shows, `accessible_description` adds a longer description after the name, as a tooltip's text, `accessible_selected` marks the picked option of a list box, and `accessible_expanded` tells whether what a node opens, such as a menu or a list, is open. Each accepts a closure. The menus, the dropdown and `tooltip_text` set them for you.
 
@@ -99,7 +99,7 @@ A column header of your own reports its sort with `accessible_sort_direction`, w
 
 A screen reader toggles a checkbox or a switch by pressing it, so its `on_press` handler is what flips the state, and one without a handler reads as read only. It steps a slider or a spin button by focusing it and pressing Up or Down with no modifiers, whatever keys the user holds, and a held Shift still applies to the next wheel turn. A progress bar without a range reads as busy, with no known progress, and so does one whose range is not finite or runs backwards. `Checked::Mixed` reports a checkbox that is neither checked nor unchecked, such as one over a list whose boxes are partly checked.
 
-A screen reader reads only the visible, reachable part of the window. Hiding the entire view leaves the window itself in the accessibility tree. A modal dialog removes the controls behind it from that tree until the dialog closes. These changes are reported without resizing the window.
+A screen reader reads only the visible, reachable part of the window. On the desktop that includes what a scroll view cuts off, and [on Android](./android#screen-readers) it does not. Hiding the entire view leaves the window itself in the accessibility tree. A modal dialog removes the controls behind it from that tree until the dialog closes. These changes are reported without resizing the window.
 
 ## Announcing what no widget shows
 
@@ -135,4 +135,4 @@ let item = panel()
 
 ## Testing with a screen reader
 
-Turn on your platform's screen reader, run one of the repository's examples, and move through it with Tab. The screen reader should announce each button and input by name as focus arrives.
+Turn on your platform's screen reader, run one of the repository's examples, and move through it with Tab. The screen reader should announce each button and input by name as focus arrives. The Android guide says [what to try with TalkBack](./android#screen-readers).

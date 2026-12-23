@@ -111,6 +111,8 @@ With this manifest, `cargo build --release` builds the defaults, `--no-default-f
 
 The accessibility projection that screen readers read. Without it, the build drops the stack that talks to the platform's accessibility APIs. The feature costs 3,896,808 bytes on the default release profile and 1,539,992 on the size profile, the largest single opt-out. What is lost: a screen reader can no longer see, read or operate the interface. Keyboard navigation still works, without narration. Leave it off only where no assistive tool will ever connect, such as a dedicated appliance build.
 
+On Android it costs less: 428,952 bytes in the arm64 library of the app that `cargo smudge android new` makes, measured on 2026-12-24 in its release build.
+
 ### `bundled-fonts`
 
 The five embedded font faces, Noto Sans in regular, bold, italic and bold italic, and Noto Sans Mono, that make text layout produce the same result on every machine. With the feature off, the application needs another font source: the machine's fonts through `system-fonts`, or its own through `app-fonts`.

@@ -2,10 +2,7 @@
 
 <p class="lead"><code>cargo smudge android</code> makes an app, packs it into an APK with the tools of the Android SDK, and runs it on a phone. There is no Gradle project, no Java file and no manifest to keep.</p>
 
-Android support is not finished. An app opens, draws, and keeps its state while the phone turns or another app is in front. This does not work yet:
-
-- The wheel of a mouse does not reach the app.
-- Screen readers have no effect.
+Android support is not finished. An app opens, draws, and keeps its state while the phone turns or another app is in front. The wheel of a mouse does not reach the app yet.
 
 Drawing looks as it does on the desktop, apart from a few edges. [Known limits](/reference/limits#drawing) lists them.
 
@@ -792,6 +789,33 @@ The menu goes away while a finger drags and while the text scrolls, and comes ba
 Over text in a [`selection_scope`](/guide/text-and-input#in-a-selection-scope) the same menu opens after a finger selected something. It has two items, Copy and Select all, which selects every block of the scope. A copy, the back action and a tap end that selection.
 
 The items that other apps add in Android's own text fields, such as a translation, are missing on purpose, because each of them would hand the selected text to another app. An app cannot add items of its own yet.
+
+## Screen readers
+
+TalkBack and other screen readers read the app and operate it, through the `a11y` feature of `smudge`, which is on by default. The app has nothing to turn on, and while no reader is on, it does no work for one. [Accessibility](/guide/accessibility) says what each widget reports. On Android a reader also hears the hint and the error of a field, headings, the title of a dialog, and the place of a row, a tab or a choice among the others. It can scroll a list by the page, and set, copy, cut and paste the text of a field.
+
+A field shows the keyboard after a double tap, not when the reader only comes across it. When a dialog, a menu or the list of a dropdown closes, the reader goes back to where it was before.
+
+A password field that hides its text gives a reader neither the text nor its length, not even as bullets. While the field shows the text, a reader can read it, but not copy it.
+
+Some things only you can say:
+
+- **Names for what has no text.** Give a button that shows only an icon an `accessible_label` that says what it does, such as "Delete". A picture that says something needs `role(Role::Image)` and an `accessible_label`. One that only decorates needs neither, and a reader passes over it.
+- **Headings.** Give the title of a screen and of each of its parts `role(Role::Heading)`, so that a person can jump from one to the next.
+- **Roles for your own controls.** [Naming your own elements](/guide/accessibility#naming-your-own-elements) shows them.
+
+Then try the app with TalkBack, which is in the settings of Android under Accessibility:
+
+1. Swipe right from the top of each screen to its end. Every control is reached once, in an order that makes sense, and what you hear says what it is and what it does.
+2. Move a finger over the screen. You hear what lies under it.
+3. Do what the app is for with the screen covered: fill in a form, make a mistake in it, open a dialog and close it.
+4. Scroll through a long list with two fingers and by swiping past its last visible row.
+
+When a handler of your own calls Java and that asks for the accessibility tree at once, it gets no answer, because the app is still at work.
+
+[Views of Android in the app](#android-views-in-a-smudge-app) are read after the rest of the app, not at their place in it. A finger that explores the screen finds them where they are. While a dialog is open, a reader reaches only those inside the dialog.
+
+What a scroll view cuts off is not there for a reader until it scrolls into view, as in other Android apps. A text that changes is not read out by itself, whether it shows or not. For news that a person must hear, use an [announcement](/guide/accessibility#announcing-what-no-widget-shows), which needs no place on the screen.
 
 ## Insets and the back action
 
