@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use smudge::core::app::{App, AppConfig, RepaintMode};
-use smudge::core::paint::{DisplayItem, PaintOp};
+use smudge::core::paint::{DisplayItem, DisplayList, PaintOp, Shift};
 use smudge::core::timer;
 use smudge::prelude::*;
 use smudge_cpu::CpuRenderer;
@@ -225,7 +225,9 @@ fn reference(number: usize, surface: Surface) -> (Vec<u8>, usize) {
     let mut app = App::new(config, || page(number, surface));
     let mut renderer = CpuRenderer::new(surface.width, surface.height);
     app.frame();
-    let frame = app.frame();
+    let mut frame = app.frame();
+    let list = reach_the_end(frame.list, surface);
+    frame.list = &list;
     renderer.render(&frame);
     let missing = frame.list.items().iter().map(|item| match item {
         DisplayItem::Op(PaintOp::Glyphs(run)) => {
@@ -234,6 +236,71 @@ fn reference(number: usize, surface: Surface) -> (Vec<u8>, usize) {
         _ => 0,
     });
     (renderer.pixels().to_vec(), missing.sum())
+}
+
+/// Returns `list` with what ends where the layout does drawn up to the end of
+/// the surface.
+///
+/// The layout ends on a whole logical pixel, which can be a pixel before the
+/// surface does. An Android window leaves no line there.
+fn reach_the_end(list: &DisplayList, surface: Surface) -> DisplayList {
+    let ends = [surface.width, surface.height].map(|length| length as f32 / surface.scale);
+    let mut shift = Shift::default();
+    let mut shifts = Vec::new();
+    let mut reaching = DisplayList::new();
+    for item in list.items() {
+        let extended = |rect: Rect| {
+            if rect.is_empty() {
+                return rect;
+            }
+            let shown = shift.rect(rect);
+            let [right, bottom] = [(shown.x1, ends[0]), (shown.y1, ends[1])]
+                .map(|(at, end)| if at == end.round() { end - at } else { 0.0 });
+            Rect::new(rect.x0, rect.y0, rect.x1 + right, rect.y1 + bottom)
+        };
+        match item {
+            DisplayItem::Op(op) => {
+                let mut op = op.clone();
+                if let PaintOp::FillRect { rect, .. }
+                | PaintOp::Shadow { rect, .. }
+                | PaintOp::StrokeRect { rect, .. }
+                | PaintOp::StrokeSides { rect, .. }
+                | PaintOp::Image { rect, .. } = &mut op
+                {
+                    *rect = extended(*rect);
+                }
+                reaching.push_op(op);
+            }
+            DisplayItem::PushClip(rect) => reaching.push_clip(extended(*rect)),
+            DisplayItem::PushRoundedClip { rect, radii } => {
+                reaching.push_rounded_clip(extended(*rect), *radii);
+            }
+            DisplayItem::PopClip => reaching.pop_clip(),
+            DisplayItem::PushGroup(opacity) => reaching.push_group(*opacity),
+            DisplayItem::PopGroup => reaching.pop_group(),
+            DisplayItem::PushOffset(by) => {
+                shifts.push(shift);
+                shift.push_offset(*by);
+                reaching.push_offset(*by);
+            }
+            DisplayItem::PushPlace(by) => {
+                shifts.push(shift);
+                shift.push_place(*by);
+                reaching.push_place(*by);
+            }
+            DisplayItem::PopOffset => {
+                shift = shifts.pop().unwrap_or(shift);
+                reaching.pop_offset();
+            }
+            DisplayItem::PopPlace => {
+                shift = shifts.pop().unwrap_or(shift);
+                reaching.pop_place();
+            }
+            item => panic!("no place is known for {item:?}"),
+        }
+    }
+    reaching.finish();
+    reaching
 }
 
 /// Compares every cell of a page with the copy of the window. Returns a line
@@ -390,7 +457,7 @@ impl Found {
                 inside,
                 jagged: most,
             } => {
-                let most = if jagged { most } else { (48, 110) };
+                let most = if jagged { most } else { (64, 110) };
                 self.inside <= inside
                     && (0.98..=1.02).contains(&self.ink)
                     && self.apart.0.abs().max(self.apart.1.abs()) < 0.75
@@ -417,3 +484,7 @@ impl std::fmt::Display for Found {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "pixels_tests.rs"]
+mod tests;

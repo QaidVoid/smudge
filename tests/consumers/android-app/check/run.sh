@@ -6,7 +6,9 @@
 # --services | --menu | --typing COUNT | --edits | --quiet | --bridge]
 # [--release].
 # The tools come from ANDROID_HOME and JAVA_HOME, as for `cargo smudge android
-# build`. With --pixels it compares pages of cells with the CPU renderer. With
+# build`. With --pixels it compares pages of cells with the CPU renderer. An
+# emulator has to keep its own density for that, because the one of Android 10
+# rounds a picture with an opacity one shade too far at a density of 420. With
 # --scroll or --cards it measures the memory and the frames of a list of text
 # or of cards that scrolls. With --idle it counts what wakes an app that has
 # nothing to do, and with --motion the refreshes that a moving list misses.
