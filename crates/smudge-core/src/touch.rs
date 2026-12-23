@@ -62,6 +62,13 @@ const FLING_TIME: f32 = 0.825_4;
 /// The speed [`FLING_TIME`] belongs to, in logical pixels per second.
 const FLING_SPEED: f32 = 2223.9;
 
+/// How long after a tap a second one still makes a double tap.
+const DOUBLE_TAP: Duration = Duration::from_millis(300);
+
+/// How far from a tap a second one still makes a double tap, in logical
+/// pixels. Two taps of one finger land much further apart than two clicks.
+const DOUBLE_TAP_REACH: f32 = 100.0;
+
 /// What a finger is doing.
 #[derive(Clone, Copy, PartialEq)]
 enum Hold {
@@ -283,6 +290,8 @@ pub(crate) struct Touch {
     hoverer: Option<PointerId>,
     /// Whether a finger holds the press.
     pressing: bool,
+    /// Whether the last press or move came from a finger.
+    by_finger: bool,
     /// Whether the finger moved or rested too long for its press to click.
     spent: bool,
     /// Where the pointer was before the finger pressed.
@@ -291,6 +300,9 @@ pub(crate) struct Touch {
     flash: Option<(WidgetId, Instant)>,
     /// How long a long press takes, or none for [`LONG_PRESS`].
     long_press: Option<Duration>,
+    /// The node that keeps drags after a long press and was just tapped,
+    /// where, and when the finger was lifted.
+    tap: Option<(WidgetId, Point, Instant)>,
 }
 
 impl Touch {
@@ -310,6 +322,11 @@ impl Touch {
 
     pub(super) fn pressing(&self) -> bool {
         self.pressing
+    }
+
+    /// Returns whether the last press or move came from a finger.
+    pub(super) fn by_finger(&self) -> bool {
+        self.by_finger
     }
 
     /// Returns whether the release of the held press is no click.
@@ -357,9 +374,19 @@ fn keeps_drag(handlers: &Handlers) -> bool {
         .is_some_and(|watchers| watchers.keep_pointer_drag && watchers.long_press.is_none())
 }
 
+/// Returns whether a drag belongs to the node after a long press, as one that
+/// extends a selection does.
+pub(super) fn drags_after_long_press(handlers: &Handlers) -> bool {
+    handlers
+        .watchers
+        .as_ref()
+        .is_some_and(|watchers| watchers.keep_pointer_drag && watchers.long_press.is_some())
+}
+
 /// Returns whether the node follows a drag from its first move.
 fn observes_drag(handlers: &Handlers) -> bool {
     handlers.on_drag.is_some()
+        && !drags_after_long_press(handlers)
         && handlers
             .watchers
             .as_ref()
@@ -380,6 +407,7 @@ impl WidgetTree {
     /// While a pointer holds a press, a move of another one reaches only the
     /// buttons that one holds. `now` is there for a finger.
     pub(crate) fn input_moved(&mut self, pointer: Pointer, position: Point, now: Option<Instant>) {
+        self.touch.by_finger = now.is_some();
         if let Some(now) = now {
             if let Some(at) = self.touch.find(pointer) {
                 self.contact_moved(at, pointer, position, Some(now));
@@ -405,6 +433,7 @@ impl WidgetTree {
         button: PointerButton,
         now: Option<Instant>,
     ) {
+        self.touch.by_finger = now.is_some();
         if let Some(now) = now {
             self.contact_down(pointer, position, now, true);
             return;
@@ -526,18 +555,25 @@ impl WidgetTree {
             .catch_fling(origin)
             .map_or(Hold::Waiting, Hold::Panning);
         let new = self.touch.contacts.len();
+        let time = pointer.time.unwrap_or(now);
+        let reach = self.reach(&chain, position);
+        let again = self.touch.tap.take().is_some_and(|(id, place, lifted)| {
+            reach[4] == Some(id)
+                && time.saturating_duration_since(lifted) <= DOUBLE_TAP
+                && !past_slop(place, position, DOUBLE_TAP_REACH)
+        });
         self.touch.contacts.push(Contact {
             pointer,
             down: pointer,
             hold,
-            reach: self.reach(&chain, position),
+            reach,
             chain,
             trap: self.active_focus_trap(),
             start: position,
             began: now,
             at: position,
-            path: vec![(position, pointer.time.unwrap_or(now))],
-            joined: pointer.time.unwrap_or(now),
+            path: vec![(position, time)],
+            joined: time,
             timed: pointer.time.is_some(),
             presses: false,
             strayed: false,
@@ -577,8 +613,10 @@ impl WidgetTree {
         if presses && self.touch.contacts[new].hold == Hold::Waiting {
             let contact = &mut self.touch.contacts[new];
             contact.presses = true;
-            contact.rests = true;
-            if self.pan_target(new, &scrolls).is_none() {
+            contact.rests = !again;
+            if again {
+                self.long_press(new);
+            } else if self.pan_target(new, &scrolls).is_none() {
                 self.press_contact(new);
             }
         }
@@ -644,6 +682,16 @@ impl WidgetTree {
         let velocity = contact.velocity(now);
         let (menu, taps) = (contact.menu, contact.presses && !contact.strayed);
         let hold = contact.hold;
+        let time = pointer.time.unwrap_or(now);
+        let tapped =
+            contact.reach[4].filter(|_| taps && !(hold == Hold::Pressing && self.touch.spent));
+        self.touch.tap = tapped
+            .filter(|&id| {
+                self.nodes
+                    .get(id)
+                    .is_some_and(|node| drags_after_long_press(&node.handlers))
+            })
+            .map(|id| (id, start, time));
         match hold {
             Hold::Waiting if taps && self.lands(at) => {
                 let unseen = self.touch.contacts[at].shown.flatten().is_none();

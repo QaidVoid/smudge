@@ -547,6 +547,7 @@ fn an_overlay_root_does_not_read_its_hosts_text_color() {
             placement: Placement::Window(Point::default()),
             open,
             passes_pointer: false,
+            marks: false,
             layer: Layer::Popup,
         },
     );

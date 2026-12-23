@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use smudge_core::element::{Element, IntoElement, Value};
 use smudge_core::geometry::{Point, Rect, Size};
-use smudge_core::input::{Drag, Handled};
+use smudge_core::input::{Drag, Handled, finger_drag};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics};
@@ -67,6 +67,14 @@ const AUTO_SCROLL_RATE: f32 = 0.2;
 /// How far past the edge the pointer still speeds the auto-scroll up, in
 /// logical pixels.
 const AUTO_SCROLL_REACH: f32 = 100.0;
+
+/// How near to an edge a finger that extends a selection scrolls the view, in
+/// logical pixels. Such a finger cannot leave the window as the
+/// mouse can.
+const FINGER_EDGE: f32 = 16.0;
+
+/// How far such a finger moves towards an edge before that, in logical pixels.
+const FINGER_SLOP: f32 = 8.0;
 
 /// How far from the end of the content a wheel step down may land, in
 /// logical pixels, and still engage following.
@@ -840,19 +848,24 @@ fn build_scroll(
             else {
                 return Handled::No;
             };
-            let beyond = |at: f32, size: f32| {
-                if at < 0.0 {
-                    at
-                } else if at > size {
-                    at - size
-                } else {
-                    0.0
-                }
+            let finger = finger_drag();
+            let (view, went) = finger.map_or_else(
+                || (Rect::new(0.0, 0.0, width, height), Point::default()),
+                |drag| (drag.shown, drag.went),
+            );
+            let beyond = |at: f32, went: f32, start: f32, end: f32| {
+                let (zone, slop) = match finger {
+                    Some(_) => (FINGER_EDGE.min((end - start) * 0.25), FINGER_SLOP),
+                    None => (0.0, f32::NEG_INFINITY),
+                };
+                let before = (at - start - zone).max(went + slop);
+                let after = (at - end + zone).min(went - slop);
+                if before < 0.0 { before } else { after.max(0.0) }
             };
             let axis = drag_chrome.axis.get();
             let reach = Point {
-                x: beyond(at.x, width),
-                y: beyond(at.y, height),
+                x: beyond(at.x, went.x, view.x0, view.x1),
+                y: beyond(at.y, went.y, view.y0, view.y1),
             };
             let past = auto.unclaimed(Point {
                 x: if axis.horizontal()

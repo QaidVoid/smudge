@@ -41,6 +41,11 @@ use crate::style::TextStyle;
 use crate::system::TextSystem;
 use icu_segmenter::GraphemeClusterSegmenter;
 
+#[path = "input_touch.rs"]
+mod touch;
+
+pub(crate) use touch::Lead;
+
 /// How many bytes the undo and redo steps of one editor may hold together.
 /// Older undo steps are forgotten past this, but the newest one is always
 /// kept, so a text larger than the bound can still undo once.

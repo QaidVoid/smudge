@@ -18,8 +18,8 @@ use crate::dropped_file::DroppedFile;
 use crate::element::GestureOrder;
 use crate::geometry::{Corners, Point, Rect};
 use crate::input::{
-    ButtonEvent, ClipboardAction, Drag, GestureEvent, Handled, Key, KeyEvent, Pointer,
-    PointerButton, PointerId,
+    ButtonEvent, ClipboardAction, Drag, FingerDrag, GestureEvent, Handled, Key, KeyEvent, Pointer,
+    PointerButton, PointerId, set_finger_drag,
 };
 use crate::reactive::{RwSignal, prelude::*};
 use crate::style::WritingDirection;
@@ -2292,6 +2292,62 @@ impl WidgetTree {
         chain
     }
 
+    /// Returns the nodes a drag that began on `origin` can be heard by,
+    /// deepest first, and how many of them lie in the same overlay. From one
+    /// that marks a rectangle of its host, the chain goes on through the host.
+    fn drag_chain(&self, origin: Option<WidgetId>) -> (Vec<WidgetId>, usize) {
+        let mut chain = self.chain(origin);
+        let inside = chain.len();
+        while let Some(host) = chain.last().and_then(|&top| self.marked_host(top)) {
+            chain.extend(self.chain(Some(host)));
+        }
+        (chain, inside)
+    }
+
+    /// Returns what the node hears of a finger at `position` that extends a
+    /// selection and went down at `began_at`.
+    fn finger_drag(&self, id: WidgetId, position: Point, began_at: Point) -> FingerDrag {
+        let node = &self.nodes[id];
+        let origin = Point {
+            x: -node.rect.x0,
+            y: -node.rect.y0,
+        };
+        let window = self.viewport.unwrap_or_default();
+        FingerDrag {
+            shown: node.rect.intersect(node.clip).translated(origin),
+            window: Rect::new(0.0, 0.0, window.width, window.height).translated(origin),
+            went: Point {
+                x: position.x - began_at.x,
+                y: position.y - began_at.y,
+            },
+        }
+    }
+
+    /// Lets the nodes in `subtree` that keep a drag after a long press hear
+    /// it again, because a scroll moved them under a pointer that rests. That
+    /// pointer is a finger, so whether one hovers the window does not matter.
+    pub(super) fn redeliver_drag(&mut self, subtree: WidgetId) {
+        let Some(drag) = &self.drag else {
+            return;
+        };
+        let moved: Vec<_> = drag
+            .observers
+            .iter()
+            .copied()
+            .filter(|&id| {
+                self.enabled_hit(id)
+                    && self.is_within(id, subtree)
+                    && super::touch::drags_after_long_press(&self.nodes[id].handlers)
+            })
+            .collect();
+        let began_at = drag.began_at;
+        for id in moved {
+            set_finger_drag(Some(self.finger_drag(id, self.pointer, began_at)));
+            self.run_drag(id, Drag::Moved(self.local_position(id, self.pointer)));
+        }
+        set_finger_drag(None);
+    }
+
     /// Returns `target` and every ancestor, deepest first, through the
     /// hosts of overlays, so a node inside an overlay lies inside the node
     /// that opened it.
@@ -2867,16 +2923,18 @@ impl WidgetTree {
             .get(origin)
             .map_or_else(Rect::default, |node| node.clip);
         let origin = Some(origin);
-        let observers: Vec<_> = self
-            .chain(origin)
+        let (chain, inside) = self.drag_chain(origin);
+        let observers: Vec<_> = chain
             .into_iter()
-            .filter(|&id| {
+            .enumerate()
+            .filter(|&(at, id)| {
                 self.nodes.get(id).is_some_and(|node| {
                     (node.handlers.on_drag.is_some()
                         || (self.enabled_hit(id) && self.observes_drag_claim(id)))
-                        && node.rect.contains(position)
+                        && (at >= inside || node.rect.contains(position))
                 })
             })
+            .map(|(_, id)| id)
             .collect();
         let claimant = observers
             .iter()
@@ -2929,7 +2987,7 @@ impl WidgetTree {
         let Some(mut drag) = self.drag.take() else {
             return;
         };
-        let mut chain = self.chain(drag.observer_origin);
+        let (mut chain, _) = self.drag_chain(drag.observer_origin);
         for &id in &drag.observers {
             if !chain.contains(&id) {
                 self.run_drag(id, Drag::Ended);
@@ -2988,8 +3046,13 @@ impl WidgetTree {
                     && Some(holder.pointer.id) == self.touch.presser()
             });
         let began_at = drag.began_at;
+        let finger = self.touch.pressing()
+            && observers
+                .iter()
+                .any(|&id| super::touch::drags_after_long_press(&self.nodes[id].handlers));
         let mut taken = false;
         for &id in observers {
+            set_finger_drag(finger.then(|| self.finger_drag(id, position, began_at)));
             let step = if taken {
                 Drag::Taken
             } else if self.nodes[id].handlers.drag_delta {
@@ -3028,6 +3091,7 @@ impl WidgetTree {
                 may_claim = false;
             }
         }
+        set_finger_drag(None);
     }
 
     /// Returns the area a drag-over falls back to, as it is now, so a drag

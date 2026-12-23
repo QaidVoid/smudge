@@ -9,7 +9,8 @@ use smudge_core::app::App;
 use smudge_core::element::{Element, IntoElement, for_each};
 use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::input::{
-    GestureEvent, GesturePhase, Handled, InputEvent, Pointer, PointerButton, PointerId, PointerKind,
+    Drag, GestureEvent, GesturePhase, Handled, InputEvent, Pointer, PointerButton, PointerId,
+    PointerKind,
 };
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::px;
@@ -1495,4 +1496,88 @@ fn a_node_that_keeps_its_drag_takes_a_finger_from_the_scrolling() {
     up(&mut harness, finger(1), at(50.0, 70.0));
     assert_eq!(lines(&log), ["down", "move 70", "up"]);
     assert_eq!(offset.get(), 0.0);
+}
+
+/// A box with a selection to drag, in content that a finger scrolls.
+fn selecting(log: &Log, offset: &RwSignal<f32>) -> Harness {
+    let (held, drags, read) = (Rc::clone(log), Rc::clone(log), offset.clone());
+    harness(scroller(
+        offset,
+        panel().scroll_offset(move || at(0.0, read.get())).child(
+            target(log)
+                .height(px(400.0))
+                .shrink(0.0)
+                .keep_pointer_drag()
+                .on_long_press(move |at| say(&held, format!("long {}", at.y)))
+                .on_drag(move |step| {
+                    if let Drag::Moved(at) = step {
+                        say(&drags, format!("drag {}", at.y));
+                    }
+                    Handled::No
+                }),
+        ),
+    ))
+}
+
+#[test]
+fn the_second_tap_of_a_double_tap_is_a_long_press_at_once() {
+    let log = Log::default();
+    let offset = RwSignal::new(0.0);
+    let mut harness = selecting(&log, &offset);
+    let tap = |harness: &mut Harness, y: f32| {
+        down(harness, finger(1), at(50.0, y));
+        up(harness, finger(1), at(50.0, y));
+    };
+    tap(&mut harness, 50.0);
+    assert_eq!(lines(&log), ["down", "press", "up"]);
+    harness.advance(Duration::from_millis(200));
+    down(&mut harness, finger(1), at(50.0, 60.0));
+    assert_eq!(lines(&log), ["down", "long 60"]);
+    moved(&mut harness, finger(1), at(50.0, 90.0));
+    up(&mut harness, finger(1), at(50.0, 90.0));
+    assert_eq!(
+        lines(&log),
+        ["drag 90", "up"],
+        "no press, and one long press"
+    );
+    assert_eq!(offset.get(), 0.0, "the drag scrolls nothing");
+
+    tap(&mut harness, 50.0);
+    assert_eq!(lines(&log), ["down", "press", "up"], "a new first tap");
+    harness.advance(Duration::from_millis(301));
+    tap(&mut harness, 50.0);
+    assert_eq!(lines(&log), ["down", "press", "up"], "too late");
+    tap(&mut harness, 151.0);
+    assert_eq!(lines(&log), ["down", "press", "up"], "too far away");
+}
+
+#[test]
+fn a_node_that_keeps_no_drag_hears_no_double_tap() {
+    let log = Log::default();
+    let held = Rc::clone(&log);
+    let mut harness = harness(target(&log).on_long_press(move |_| say(&held, "long")));
+    for _ in 0..2 {
+        down(&mut harness, finger(1), at(50.0, 50.0));
+        up(&mut harness, finger(1), at(50.0, 50.0));
+    }
+    assert_eq!(lines(&log), ["down", "press", "up", "down", "press", "up"]);
+}
+
+#[test]
+fn a_drag_after_a_long_press_is_heard_again_when_the_content_scrolls() {
+    let log = Log::default();
+    let offset = RwSignal::new(0.0);
+    let mut harness = selecting(&log, &offset);
+    down(&mut harness, finger(1), at(50.0, 50.0));
+    harness.advance(Duration::from_millis(500));
+    moved(&mut harness, finger(1), at(50.0, 80.0));
+    assert_eq!(lines(&log), ["down", "long 50", "drag 80"]);
+    offset.set(30.0);
+    harness.frame();
+    assert_eq!(lines(&log), ["drag 110"]);
+    up(&mut harness, finger(1), at(50.0, 80.0));
+    lines(&log);
+    offset.set(0.0);
+    harness.frame();
+    assert!(lines(&log).is_empty(), "nothing is dragged any more");
 }

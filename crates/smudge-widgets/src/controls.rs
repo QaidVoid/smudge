@@ -20,7 +20,7 @@ use smudge_core::timer::{self, TimerHandle};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{MeasureInput, PaintCx, Panel, Widget, panel};
 use smudge_core::window::{self, Cursor};
-use smudge_text::{PressHold, TextInputExt, label, text_input};
+use smudge_text::{PressHold, TextInputExt, label, select_all_by_touch, text_input};
 
 use crate::containers::{column, row};
 use crate::marks::{Shape, mark};
@@ -1228,7 +1228,7 @@ impl IntoElement for NumberField {
             })
         };
         let (announced, reported) = (value.clone(), range.clone());
-        let mut input = text_input(text.text)
+        let mut input = select_all_by_touch(text_input(text.text))
             .role(Role::SpinButton)
             .accessible_label(name)
             .accessible_range(move || ValueRange {

@@ -27,6 +27,7 @@ use smudge_core::widget::{PaintCx, Widget};
 use smudge_core::window;
 use web_time::Instant;
 
+use crate::handles::Handles;
 use crate::input::Editor;
 use crate::layout::{TextLayout, break_rtl};
 use crate::style::TextStyle;
@@ -115,6 +116,8 @@ pub(crate) struct InputChrome {
     /// The press a widget outside holds back, present only when the widget
     /// was built with [`TextInputExt::press_hold`](crate::TextInputExt::press_hold).
     pub(crate) hold: RwSignal<Option<Rc<HoldSlot>>>,
+    /// What a finger does to the text, and the handles it leaves.
+    pub(crate) handles: Handles,
 }
 
 /// What answers the end of a hold, installed by the input: it places the
@@ -204,7 +207,15 @@ impl InputChrome {
             follow_caret: Cell::new(true),
             selection: RefCell::new(Vec::new()),
             hold: RwSignal::new(None),
+            handles: Handles::new(),
         }
+    }
+
+    /// Answers an edit or a caret move that no finger made, which also hides
+    /// the handles.
+    pub(crate) fn touched(&self) {
+        self.handles.hide();
+        self.moved();
     }
 
     /// Restarts the blink after an edit: the caret shows at once and the
@@ -212,7 +223,7 @@ impl InputChrome {
     ///
     /// The edit counter rises so the next frame places the caret and
     /// repaints the widget together.
-    pub(crate) fn touched(&self) {
+    pub(crate) fn moved(&self) {
         self.follow_caret.set(true);
         self.caret_on.set(true);
         let mut blink = self.blink.borrow_mut();
@@ -277,6 +288,13 @@ impl InputChrome {
         if active {
             self.caret_on.set(true);
             self.start_blink();
+            if let Some((content, _)) = self.laid_out.get() {
+                self.handles.place(self, content);
+            }
+        } else if self.focused.read(|focused| *focused) {
+            self.handles.pause();
+        } else {
+            self.handles.hide();
         }
         active
     }
@@ -384,6 +402,30 @@ impl InputChrome {
         if self.caret.read(|current| *current) != paint {
             self.caret.set(paint);
         }
+        self.handles.place(self, content);
+    }
+
+    /// Returns the inset of the content box from the widget's rectangle.
+    pub(crate) fn inset(&self) -> Point {
+        self.laid_out
+            .get()
+            .map(|(_, inset)| inset)
+            .unwrap_or_default()
+    }
+
+    /// Returns the content box relative to the widget's rectangle.
+    pub(crate) fn inside(&self) -> Rect {
+        let inset = self.inset();
+        let content = self
+            .laid_out
+            .get()
+            .map_or_else(Rect::default, |(content, _)| content);
+        Rect::new(
+            inset.x,
+            inset.y,
+            inset.x + content.width(),
+            inset.y + content.height(),
+        )
     }
 
     /// Returns the physical horizontal scroll range and the maximum vertical
@@ -578,6 +620,9 @@ pub(crate) fn handle_press(chrome: &InputChrome, position: Point) {
         hold.held.set(Some((timer::now(), position)));
         return;
     }
+    if chrome.handles.take_press(position) {
+        return;
+    }
     click_at(chrome, position, timer::now());
 }
 
@@ -608,18 +653,6 @@ pub(crate) fn click_at(chrome: &InputChrome, position: Point, pressed_at: Instan
     chrome.touched();
 }
 
-/// Selects the word at `position`, which a drag then extends word by word.
-pub(crate) fn select_word(chrome: &InputChrome, position: Point) {
-    if chrome.holds_press() {
-        return;
-    }
-    chrome.dragging.set(true);
-    chrome.last_click.set(None);
-    let (x, y) = layout_position(chrome, position);
-    chrome.editor.select_word_at_point(x, y);
-    chrome.touched();
-}
-
 /// Extends the selection while the pointer is held down and moves.
 pub(crate) fn handle_move(chrome: &InputChrome, position: Point) {
     if !chrome.dragging.get() {
@@ -640,16 +673,13 @@ pub(crate) fn handle_move(chrome: &InputChrome, position: Point) {
 /// Ends the drag when the button comes up or the press is cancelled.
 pub(crate) fn handle_release(chrome: &InputChrome) {
     chrome.dragging.set(false);
+    chrome.handles.press.set(None);
 }
 
 /// Turns `position`, relative to the widget's rectangle, into the editor's
 /// own coordinates.
 pub(crate) fn layout_position(chrome: &InputChrome, position: Point) -> (f32, f32) {
-    let origin = chrome
-        .laid_out
-        .get()
-        .map(|(_, inset)| inset)
-        .unwrap_or_default();
+    let origin = chrome.inset();
     (
         position.x - origin.x + chrome.scroll_x.get() - chrome.align_x.get(),
         position.y - origin.y + chrome.scroll_y.get() - chrome.align_y.get(),
@@ -683,14 +713,21 @@ pub(crate) fn handle_wheel(chrome: &InputChrome, delta: Point) -> Handled {
 }
 
 /// Returns how far the text can scroll from where it is, as the rectangle of
-/// the steps it can take.
+/// the steps it can take. Less than a pixel, which is left where a field as
+/// high as its text is rounded, is no room.
 pub(crate) fn scroll_room(chrome: &InputChrome) -> Rect {
     let Some((content, _)) = chrome.laid_out.get() else {
         return Rect::default();
     };
     let (horizontal, max_y) = chrome.scroll_limits(content);
     let (x, y) = (chrome.scroll_x.get(), chrome.scroll_y.get());
-    Rect::new(horizontal.start() - x, -y, horizontal.end() - x, max_y - y)
+    let room = |side: f32| if side.abs() < 1.0 { 0.0 } else { side };
+    Rect::new(
+        room(horizontal.start() - x),
+        room(-y),
+        room(horizontal.end() - x),
+        room(max_y - y),
+    )
 }
 
 /// Records the keyboard focus moving into or out of the widget.
@@ -847,6 +884,7 @@ pub(crate) fn apply_outside_write(chrome: &InputChrome, value: &str) -> Dirty {
         return Dirty::Clean;
     }
     chrome.editor.set_text(value);
+    chrome.handles.hide();
     chrome.follow_caret.set(true);
     chrome.place_before_paint();
     Dirty::Paint

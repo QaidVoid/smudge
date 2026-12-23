@@ -3241,7 +3241,7 @@ impl<W: Widget> Element<W> {
             open,
             Value::Dynamic(Rc::new(move || Placement::At(at.get()))),
             build,
-            true,
+            [true, false],
             Layer::Dialog,
         )
     }
@@ -3484,6 +3484,10 @@ impl<W: Widget> Element<W> {
     /// the finger then belongs to a drag: [`on_pointer_down`](Self::on_pointer_down)
     /// has run, the moves and the release follow, nothing scrolls under the
     /// finger, and lifting it runs no [`on_press`](Self::on_press).
+    ///
+    /// On a node that also has [`keep_pointer_drag`](Self::keep_pointer_drag),
+    /// the second tap of a double tap is a long press as soon as the finger
+    /// comes down, so a drag can follow it at once.
     pub fn on_long_press(mut self, handler: impl FnMut(Point) + 'static) -> Self {
         let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
         watchers.long_press = Some(Box::new(crate::hot::wrap1_mut(handler)));
@@ -4452,8 +4456,33 @@ impl<W: Widget> Element<W> {
             open,
             placement.into(),
             Rc::new(move || build().into_any()),
-            false,
+            [false, false],
             layer,
+        )
+    }
+
+    /// Hangs the element `build` returns below `rect` while `open` is `true`,
+    /// as the handle under a selection. `rect` is relative to the top left of
+    /// the node.
+    ///
+    /// Only a finger takes hold of it, and every other pointer reaches what
+    /// lies under it. The node and the views around it hear a drag that begins
+    /// on it. It draws right above the overlay the node lies in, stays in part
+    /// above the bottom of the window and hides while the rectangle is
+    /// scrolled out of the views around the node.
+    #[doc(hidden)]
+    pub fn touch_handle<E: IntoElement>(
+        self,
+        open: RwSignal<bool>,
+        rect: impl Fn() -> Rect + 'static,
+        build: impl Fn() -> E + 'static,
+    ) -> Self {
+        self.with_overlay(
+            open,
+            Value::Dynamic(Rc::new(move || Placement::BelowRect(rect()))),
+            Rc::new(move || build().into_any()),
+            [false, true],
+            Layer::Floating,
         )
     }
 
@@ -4561,9 +4590,45 @@ impl<W: Widget> Element<W> {
             open,
             placement,
             Rc::new(move || build().into_any()),
-            true,
+            [true, false],
             Layer::Tooltip,
         )
+    }
+
+    /// Adds the overlays that `add` gives a stand-in for this node, once `when`
+    /// first returns `true`. Until then they cost the node a single binding.
+    ///
+    /// Everything but the overlays of the stand-in is dropped. `add` runs
+    /// inside the node's owner. `when` runs inside a binding, and not again
+    /// after it returned `true`.
+    #[doc(hidden)]
+    pub fn late_overlays(
+        mut self,
+        when: impl Fn() -> bool + 'static,
+        add: impl FnOnce(Element<Slot>) -> Element<Slot> + 'static,
+    ) -> Self {
+        self.bindings.push(Binding {
+            key: None,
+            install: Box::new(move |id, queue| {
+                let queue = queue.clone();
+                let mut add = Some(add);
+                RenderEffect::new_unwrapped(move || {
+                    let Some(add) = add.take_if(|_| when()) else {
+                        return;
+                    };
+                    queue.push_mount(id, move |tree, child_queue| {
+                        if let Some(owner) = tree.owner(id) {
+                            owner.with(|| {
+                                for binding in add(Element::new(Slot)).bindings {
+                                    (binding.install)(id, child_queue);
+                                }
+                            });
+                        }
+                    });
+                })
+            }),
+        });
+        self
     }
 
     /// Adds the binding that mounts the overlay `build` builds while `open`
@@ -4574,7 +4639,7 @@ impl<W: Widget> Element<W> {
         open: RwSignal<bool>,
         placement: Value<Placement>,
         build: Rc<dyn Fn() -> AnyElement>,
-        passes_pointer: bool,
+        [passes_pointer, marks]: [bool; 2],
         layer: Layer,
     ) -> Self {
         self.bindings.push(Binding {
@@ -4608,6 +4673,7 @@ impl<W: Widget> Element<W> {
                                         placement,
                                         open,
                                         passes_pointer,
+                                        marks,
                                         layer,
                                     };
                                     mount_overlay(id, tree, child_queue, opening, || build())

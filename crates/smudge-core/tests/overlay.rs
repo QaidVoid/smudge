@@ -4,9 +4,9 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use smudge_core::element::{Element, Placement, show};
-use smudge_core::geometry::{Color, Point};
-use smudge_core::input::{Handled, Key};
+use smudge_core::element::{Element, Layer, Placement, show};
+use smudge_core::geometry::{Color, Point, Rect};
+use smudge_core::input::{Drag, Handled, Key};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Edges, Length, Overflow, WritingDirection, px};
 use smudge_core::widget::{Panel, panel};
@@ -735,4 +735,200 @@ fn a_focus_removed_from_an_overlay_does_not_return_to_a_node_since_disabled() {
     item.set(false);
     harness.frame();
     assert!(!focused.get(), "a disabled field is not given the focus");
+}
+
+#[test]
+fn a_handle_hides_and_drags_with_the_view_around_its_rectangle() {
+    let offset = RwSignal::new(0.0_f32);
+    let drags = Rc::new(RefCell::new(Vec::new()));
+    let (scrolled, heard) = (offset.clone(), Rc::clone(&drags));
+    let mut harness = Harness::new(200.0, 200.0, 1.0, move || {
+        let (scrolled, heard) = (scrolled.clone(), Rc::clone(&heard));
+        let host = panel()
+            .width(px(100.0))
+            .height(px(300.0))
+            .shrink(0.0)
+            .touch_handle(
+                RwSignal::new(true),
+                || Rect::new(10.0, 0.0, 10.0, 20.0),
+                || popup(|| {}),
+            );
+        let view = panel()
+            .width(px(100.0))
+            .height(px(60.0))
+            .shrink(0.0)
+            .overflow(Overflow::Clip)
+            .scroll_offset(move || Point {
+                x: 0.0,
+                y: scrolled.get(),
+            })
+            .on_drag(move |step| {
+                heard.borrow_mut().push(step);
+                Handled::No
+            })
+            .child(host);
+        panel().column().child(view)
+    });
+    harness.settle();
+    assert!(popup_at(&harness, 50, 50));
+    let start = Point { x: 50.0, y: 65.0 };
+    let past = Point { x: 50.0, y: 190.0 };
+    harness.touch_down(1, start);
+    harness.touch_move(1, past);
+    harness.touch_up(1, past);
+    harness.settle();
+    let heard = std::mem::take(&mut *drags.borrow_mut());
+    assert!(heard.contains(&Drag::Moved(past)), "{heard:?}");
+    harness.button_down(start);
+    harness.move_to(past);
+    harness.button_up(past);
+    harness.settle();
+    assert!(drags.borrow().is_empty(), "the mouse passes through");
+    offset.set(40.0);
+    harness.frame();
+    assert!(
+        !popup_at(&harness, 50, 1),
+        "its rectangle is out of the view"
+    );
+    harness.assert_matches_full_repaint();
+    offset.set(0.0);
+    harness.frame();
+    assert!(popup_at(&harness, 50, 50));
+}
+
+#[test]
+fn a_floating_panel_below_a_rectangle_is_a_panel_as_any_other() {
+    let offset = RwSignal::new(0.0_f32);
+    let clicks = Rc::new(Cell::new(0));
+    let (scrolled, clicked) = (offset.clone(), Rc::clone(&clicks));
+    let mut harness = Harness::new(200.0, 200.0, 1.0, move || {
+        let (scrolled, clicked) = (scrolled.clone(), Rc::clone(&clicked));
+        let wide = || {
+            panel()
+                .width(px(180.0))
+                .height(px(180.0))
+                .background(Color::rgb(10, 10, 90))
+        };
+        panel()
+            .width(px(200.0))
+            .height(px(60.0))
+            .overflow(Overflow::Clip)
+            .scroll_offset(move || Point {
+                x: 0.0,
+                y: scrolled.get(),
+            })
+            .overlay_in(
+                Layer::Floating,
+                RwSignal::new(true),
+                Placement::Window(Point { x: 0.0, y: 0.0 }),
+                wide,
+            )
+            .child(
+                panel()
+                    .width(px(100.0))
+                    .height(px(300.0))
+                    .shrink(0.0)
+                    .overlay_in(
+                        Layer::Floating,
+                        RwSignal::new(true),
+                        Placement::BelowRect(Rect::new(10.0, 0.0, 10.0, 20.0)),
+                        move || {
+                            let clicked = Rc::clone(&clicked);
+                            popup(move || clicked.set(clicked.get() + 1))
+                        },
+                    ),
+            )
+    });
+    harness.settle();
+    assert!(popup_at(&harness, 50, 50), "the newer one is on top");
+    harness.click(Point { x: 50.0, y: 50.0 });
+    assert_eq!(clicks.get(), 1);
+    offset.set(40.0);
+    harness.settle();
+    assert!(popup_at(&harness, 50, 1), "it stays when its host scrolls");
+}
+
+/// A window whose overlay in `layer` covers its middle and marks a rectangle
+/// near its own top with a small panel in the popup color. Another overlay of
+/// the same layer covers it all but a strip at the left.
+fn marked(layer: Layer) -> Harness {
+    let mut harness = Harness::new(200.0, 200.0, 1.0, move || {
+        let host = |x: f32, marks: bool| {
+            panel()
+                .absolute()
+                .inset(at(x, 0.0))
+                .width(px(10.0))
+                .height(px(10.0))
+                .overlay_in(
+                    layer,
+                    RwSignal::new(true),
+                    Placement::Window(Point { x, y: 40.0 }),
+                    move || {
+                        let body = panel()
+                            .width(px(120.0))
+                            .height(px(120.0))
+                            .background(Color::rgb(10, 10, 90));
+                        if !marks {
+                            return body;
+                        }
+                        body.touch_handle(
+                            RwSignal::new(true),
+                            || Rect::new(0.0, 0.0, 0.0, 20.0),
+                            || panel().width(px(20.0)).height(px(20.0)).background(POPUP),
+                        )
+                    },
+                )
+        };
+        panel()
+            .width(px(200.0))
+            .height(px(200.0))
+            .child(host(20.0, true))
+            .child(host(30.0, false))
+    });
+    harness.settle();
+    harness
+}
+
+#[test]
+fn a_mark_lies_right_above_the_overlay_its_node_lies_in() {
+    for layer in [
+        Layer::Floating,
+        Layer::Popup,
+        Layer::Tooltip,
+        Layer::Dialog,
+        Layer::Toast,
+    ] {
+        let harness = marked(layer);
+        assert!(popup_at(&harness, 25, 70), "{layer:?}: above its own");
+        assert!(!popup_at(&harness, 35, 70), "{layer:?}: below the next");
+    }
+}
+
+#[test]
+fn a_mark_comes_along_when_its_floating_panel_is_raised() {
+    let mut harness = marked(Layer::Floating);
+    let mark = Point { x: 25.0, y: 70.0 };
+    let own = Point { x: 25.0, y: 120.0 };
+    let other = Point { x: 145.0, y: 100.0 };
+    for (press, shown) in [(own, true), (other, false), (mark, true)] {
+        harness.touch_down(1, press);
+        harness.touch_up(1, press);
+        harness.settle();
+        assert_eq!(popup_at(&harness, 35, 70), shown, "after {press:?}");
+        harness.assert_matches_full_repaint();
+    }
+}
+
+#[test]
+fn a_handle_at_the_bottom_of_the_window_stays_in_reach() {
+    let mut harness = Harness::new(200.0, 200.0, 1.0, move || {
+        panel().width(px(200.0)).height(px(200.0)).touch_handle(
+            RwSignal::new(true),
+            || Rect::new(20.0, 180.0, 20.0, 199.0),
+            || popup(|| {}),
+        )
+    });
+    harness.settle();
+    assert!(popup_at(&harness, 30, 178));
+    assert!(!popup_at(&harness, 30, 170));
 }

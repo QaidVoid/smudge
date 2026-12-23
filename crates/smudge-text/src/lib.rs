@@ -75,6 +75,7 @@ const _: () = assert!(
 
 mod fonts;
 mod glyphs;
+mod handles;
 mod input;
 mod input_index;
 mod label;
@@ -106,6 +107,8 @@ pub use selection::{
 pub use style::TextStyle;
 pub use system::{FontError, TextSystem};
 pub use text_area::{TextArea, TextAreaExt, text_area, text_area_document};
+#[doc(hidden)]
+pub use text_input::select_all_by_touch;
 pub use text_input::{PressHold, TextAlign, TextInput, TextInputExt, text_input};
 pub use tooltip::TooltipExt;
 

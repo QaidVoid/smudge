@@ -2433,7 +2433,7 @@ fn hiding_and_showing_a_long_input_preserves_its_scroll_position() {
 fn a_long_press_selects_the_word_and_a_drag_extends_it() {
     let (mut harness, value) = mounted("foo bar");
     let point = Point {
-        x: VIEWPORT.0 - 10.0,
+        x: 40.0,
         y: VIEWPORT.1 / 2.0,
     };
     harness.touch_down(1, point);

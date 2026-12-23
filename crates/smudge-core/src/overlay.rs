@@ -224,9 +224,19 @@ pub(crate) struct Opening {
     pub(crate) open: RwSignal<bool>,
     /// Whether the pointer passes through it to what lies under it.
     pub(crate) passes_pointer: bool,
+    /// Whether it marks the rectangle it hangs under, as
+    /// [`Element::touch_handle`](crate::element::Element::touch_handle) says.
+    pub(crate) marks: bool,
     /// The layer it draws in.
     pub(crate) layer: Layer,
 }
+
+/// How much of what hangs under a mark stays inside the window at its bottom,
+/// so a finger can still take hold of it, in logical pixels.
+const MARK_ROOM: f32 = 24.0;
+
+/// Where an overlay sorts, as [`Overlay::order`] describes.
+type OverlayOrder = (u64, u8, u64, u64);
 
 /// An overlay the tree shows.
 pub(crate) struct Overlay {
@@ -242,13 +252,16 @@ pub(crate) struct Overlay {
     /// Whether the pointer passes through it to what lies under it, as it
     /// does through a tooltip.
     pub(crate) passes_pointer: bool,
+    /// Whether it marks the rectangle it hangs under.
+    pub(crate) marks: bool,
     /// The layer it draws in.
     pub(crate) layer: Layer,
     /// Where it sorts among the overlays: the dialog it belongs to, by the
     /// order the dialogs opened, zero for the app's tree and the most for a
     /// toast, then its rank in that dialog's layers, then the order it
-    /// opened in.
-    pub(crate) order: (u64, u8, u64),
+    /// opened in. One that marks a rectangle has the order of the overlay its
+    /// host lies in, and then its own, which is zero for all others.
+    pub(crate) order: OverlayOrder,
     /// When it last opened, in the count that also orders the handlers of
     /// the back action. A handler inside it is newer than it.
     pub(crate) opened: u64,
@@ -259,6 +272,14 @@ pub(crate) struct Overlay {
 }
 
 impl Overlay {
+    /// Returns the rectangle of its host that it marks, if it does.
+    fn mark(&self) -> Option<Rect> {
+        match self.placement {
+            Placement::BelowRect(rect) if self.marks => Some(rect),
+            _ => None,
+        }
+    }
+
     /// Returns whether Escape can close it.
     pub(crate) fn dismissible(&self) -> bool {
         matches!(self.layer, Layer::Popup | Layer::Tooltip | Layer::Dialog)
@@ -289,9 +310,29 @@ impl WidgetTree {
         }
     }
 
+    /// Returns the host of the overlay whose top node is `root`, when it marks
+    /// a rectangle of that host.
+    pub(super) fn marked_host(&self, root: WidgetId) -> Option<WidgetId> {
+        self.overlays
+            .iter()
+            .find(|overlay| overlay.root == root && overlay.mark().is_some())?;
+        self.nodes.get(root)?.parent
+    }
+
     /// Returns whether the overlay `overlay` shows: its host and every
-    /// ancestor of the host are live and neither hidden nor fading out.
+    /// ancestor of the host are live and neither hidden nor fading out, and
+    /// the rectangle it marks, if any, is not scrolled out of sight. A rounded
+    /// rectangle at the edge still counts as in sight.
     pub(crate) fn overlay_shown(&self, overlay: &Overlay) -> bool {
+        if let Some(mark) = overlay.mark()
+            && let Some(host) = self.marked_host(overlay.root)
+        {
+            let (rect, clip) = (self.nodes[host].rect, self.nodes[host].clip);
+            let (x, y) = (rect.x0 + mark.x0, rect.y0 + (mark.y0 + mark.y1) * 0.5);
+            if x < clip.x0 - 1.0 || x > clip.x1 + 1.0 || y < clip.y0 || y > clip.y1 {
+                return false;
+            }
+        }
         let mut next = self.nodes.get(overlay.root).and_then(|node| node.parent);
         while let Some(id) = next {
             let Some(node) = self.nodes.get(id) else {
@@ -327,7 +368,11 @@ impl WidgetTree {
                 .nodes
                 .get(overlay.root)
                 .is_none_or(|node| node.withdrawn());
-            if overlay.passes_pointer || fading || !self.overlay_shown(overlay) {
+            if overlay.passes_pointer
+                || (overlay.marks && !self.touch.by_finger())
+                || fading
+                || !self.overlay_shown(overlay)
+            {
                 continue;
             }
             if overlay.layer == Layer::Toast {
@@ -426,7 +471,21 @@ impl WidgetTree {
                         width: free.width(),
                         height: free.height(),
                     };
-                    let at = placement.place(anchor, size, room, direction);
+                    let at = match self.overlays[at].mark() {
+                        Some(mark) => {
+                            let line = mark.translated(anchor.origin());
+                            let lowest = if (line.y0 + line.y1) * 0.5 < room.height {
+                                room.height - MARK_ROOM
+                            } else {
+                                f32::INFINITY
+                            };
+                            Point {
+                                x: line.x0,
+                                y: line.y1.min(lowest),
+                            }
+                        }
+                        None => placement.place(anchor, size, room, direction),
+                    };
                     Point {
                         x: at.x + start.x,
                         y: at.y + start.y,
@@ -593,21 +652,72 @@ impl WidgetTree {
 }
 
 impl WidgetTree {
-    /// Returns where an overlay of `layer` that `host` opens sorts among
-    /// the overlays, and counts it as opened.
-    pub(crate) fn overlay_order(&mut self, host: WidgetId, layer: Layer) -> (u64, u8, u64) {
+    /// Returns where an overlay of `layer` that `host` opens sorts among the
+    /// overlays, and counts it as opened.
+    pub(crate) fn overlay_order(
+        &mut self,
+        host: WidgetId,
+        layer: Layer,
+        marks: bool,
+    ) -> OverlayOrder {
         self.overlay_count += 1;
         let opened = self.overlay_count;
+        if marks {
+            let (stack, rank, order, _) = self.enclosing_order(host);
+            return (stack, rank, order, opened);
+        }
         match layer {
-            Layer::Dialog => (opened, 0, opened),
-            Layer::Floating => (self.overlay_stack(host), 1, opened),
-            Layer::Popup => (self.overlay_stack(host), 2, opened),
-            Layer::Tooltip => (self.overlay_stack(host), 3, opened),
-            Layer::Toast => (u64::MAX, 0, opened),
+            Layer::Dialog => (opened, 0, opened, 0),
+            Layer::Floating => (self.overlay_stack(host), 1, opened, 0),
+            Layer::Popup => (self.overlay_stack(host), 2, opened, 0),
+            Layer::Tooltip => (self.overlay_stack(host), 3, opened, 0),
+            Layer::Toast => (u64::MAX, 0, opened, 0),
         }
     }
 
-    /// Raises the floating overlay under a press within its own stack.
+    /// Returns the order of the overlay `node` lies in, or that of the app's
+    /// tree.
+    fn enclosing_order(&self, node: WidgetId) -> OverlayOrder {
+        let mut next = Some(node);
+        while let Some(id) = next {
+            if let Some(overlay) = self.overlays.iter().find(|overlay| overlay.root == id) {
+                return overlay.order;
+            }
+            next = self.nodes.get(id).and_then(|node| node.parent);
+        }
+        OverlayOrder::default()
+    }
+
+    /// Sorts the overlays after the order of some changed, with those that
+    /// mark a rectangle right above the overlay their host lies in.
+    ///
+    /// They are few and nearly in order, so each moves down one by one, which
+    /// takes less room in a web build than a sort.
+    fn restack_overlays(&mut self) {
+        for at in 0..self.overlays.len() {
+            let root = self.overlays[at].root;
+            let Some(host) = self.marked_host(root) else {
+                continue;
+            };
+            let (stack, rank, order, _) = self.enclosing_order(host);
+            let own = self.overlays[at].order.3;
+            if self.overlays[at].order != (stack, rank, order, own) {
+                self.overlays[at].order = (stack, rank, order, own);
+                self.queue_subtree_damage(root);
+                self.push_a11y(root);
+            }
+        }
+        for end in 1..self.overlays.len() {
+            let mut at = end;
+            while at > 0 && self.overlays[at - 1].order > self.overlays[at].order {
+                self.overlays.swap(at - 1, at);
+                at -= 1;
+            }
+        }
+    }
+
+    /// Raises the floating overlay under a press within its own stack, also
+    /// for a press on an overlay that marks a rectangle inside it.
     pub(crate) fn raise_floating(&mut self, position: Point) {
         if !self
             .overlays
@@ -619,7 +729,7 @@ impl WidgetTree {
         let Some(mut hit) = self.hit_any(position, true) else {
             return;
         };
-        while let Some(parent) = self.pointer_parent(hit) {
+        while let Some(parent) = self.pointer_parent(hit).or_else(|| self.marked_host(hit)) {
             hit = parent;
         }
         let Some(at) = self
@@ -629,24 +739,18 @@ impl WidgetTree {
         else {
             return;
         };
-        let mut end = at + 1;
-        let (stack, rank, _) = self.overlays[at].order;
-        while self
-            .overlays
-            .get(end)
-            .is_some_and(|overlay| overlay.order.0 == stack && overlay.order.1 == rank)
-        {
-            end += 1;
-        }
-        if end == at + 1 {
+        let (stack, rank, order, _) = self.overlays[at].order;
+        if !self.overlays[at..].iter().any(|overlay| {
+            overlay.order.0 == stack && overlay.order.1 == rank && overlay.order.2 > order
+        }) {
             return;
         }
-        let mut overlay = self.overlays.remove(at);
-        self.queue_subtree_damage(overlay.root);
-        self.push_a11y(overlay.root);
+        let root = self.overlays[at].root;
+        self.queue_subtree_damage(root);
+        self.push_a11y(root);
         self.overlay_count += 1;
-        overlay.order.2 = self.overlay_count;
-        self.overlays.insert(end - 1, overlay);
+        self.overlays[at].order.2 = self.overlay_count;
+        self.restack_overlays();
     }
 
     fn overlay_stack(&self, host: WidgetId) -> u64 {
@@ -686,7 +790,7 @@ impl WidgetTree {
             }
         }
         if restacked {
-            self.overlays.sort_unstable_by_key(|overlay| overlay.order);
+            self.restack_overlays();
         }
     }
 
@@ -696,16 +800,17 @@ impl WidgetTree {
     /// overlay that shows again after it began to fade out reopens this way.
     pub(crate) fn reopen_overlay(&mut self, top: WidgetId) {
         for at in 0..self.overlays.len() {
-            let (root, layer) = (self.overlays[at].root, self.overlays[at].layer);
+            let overlay = &self.overlays[at];
+            let (root, layer, marks) = (overlay.root, overlay.layer, overlay.marks);
             if !self.is_within(root, top) {
                 continue;
             }
             let Some(host) = self.nodes.get(root).and_then(|node| node.parent) else {
                 continue;
             };
-            self.overlays[at].order = self.overlay_order(host, layer);
+            self.overlays[at].order = self.overlay_order(host, layer, marks);
         }
-        self.overlays.sort_by_key(|overlay| overlay.order);
+        self.restack_overlays();
         self.requeue_focus_first(top);
     }
 

@@ -1617,7 +1617,7 @@ impl WidgetTree {
     ) -> WidgetId {
         assert!(self.nodes.contains_key(host), "the host id is a live node");
         let id = self.new_node(Some(host), owner, widget, style);
-        let order = self.overlay_order(host, opening.layer);
+        let order = self.overlay_order(host, opening.layer, opening.marks);
         let at = self
             .overlays
             .partition_point(|overlay| overlay.order <= order);
@@ -1629,6 +1629,7 @@ impl WidgetTree {
                 open: opening.open,
                 origin: Point::default(),
                 passes_pointer: opening.passes_pointer,
+                marks: opening.marks,
                 layer: opening.layer,
                 order,
                 opened: crate::reactive::runtime::next_gesture(),

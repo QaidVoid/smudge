@@ -651,7 +651,7 @@ A finger presses through the same handlers as the primary mouse button, so `on_p
 - A finger that moves more than eight logical pixels is no tap any more, so lifting it runs no `on_press`, even when it comes back. A press that waits also ends when a list moves another row under the finger, when the node is disabled or when a dialog opens.
 - A finger that moves more than eight logical pixels along an axis scrolls the innermost view that can move that way, and presses nothing. When it is lifted in motion, the content keeps moving and slows to a stop. A finger that lands on moving content stops it and presses nothing. The content also stops when the app writes the offset itself.
 - A finger that drags along an axis nothing scrolls on drags the node under it, such as a slider in a list that scrolls down.
-- A finger that rests for half a second is a long press. It selects a word in a text field, opens the menu of `on_context_menu`, or runs your own `on_long_press(f)`. It also picks up a drag source inside a view that scrolls. When that source has a context menu too, as a dock tab does, moving on drags it and lifting the finger where it is opens the menu.
+- A finger that rests for half a second is a long press. It [selects a word in a text field](#selecting-by-touch), opens the menu of `on_context_menu`, or runs your own `on_long_press(f)`. It also picks up a drag source inside a view that scrolls. When that source has a context menu too, as a dock tab does, moving on drags it and lifting the finger where it is opens the menu.
 - When the system takes a finger away, for example for a gesture of its own, `on_pointer_cancel` runs and nothing is pressed. Neither `on_pointer_up` nor `on_button_up` runs then, so clear what a press or a held button started in `on_pointer_cancel` as well.
 - Each press belongs to the pointer that made it. A press of the mouse ends the one a finger holds, and a pen leaves the press of the mouse alone.
 
@@ -710,6 +710,28 @@ fn describe(event: &InputEvent) -> Option<Point> {
     }
 }
 ```
+
+### Selecting by touch
+
+A finger edits `text_input` and `text_area` with handles, on every system with a touch screen. The app has nothing to turn on:
+
+| Gesture | Result |
+|---|---|
+| Tap | The caret goes there and any selection ends. If the field has text, a handle hangs under the caret for four seconds. |
+| Double tap or long press on text | The word under the finger is selected, with a handle at each end. In a password field and in a `number_field` all of it is selected. |
+| Long press beside the text | The caret goes there, with its handle. |
+| Drag after a double tap or a long press | The selection grows and shrinks by whole words and always keeps the first one. If the press placed the caret, the drag moves it. |
+| Drag a handle of the selection | That end grows by whole words once the finger is past the middle of one, and shrinks by characters. From inside a word it also grows by characters, up to the end of the word. At least one character stays selected. |
+| Drag the handle of the caret | The caret moves by characters. |
+
+A double tap is two taps within 300 milliseconds and 100 logical pixels. Before either gesture, a finger that moves scrolls the field or the page. After it, the drag belongs to the text. When the finger rests and then rolls a little as it lifts, the selection stays where it rested. A drag that moves to an edge of the field and is held there scrolls it and goes on selecting. When the field lies in a `scroll`, a drag near the edge of that view or past it scrolls the view in the same way.
+
+The handles have the accent color of the theme. Only a finger shows them and takes hold of them. The mouse and a pen reach the text under them. A press of either, a key, an edit, a text that the app replaces and the loss of the focus hide them. When only the window loses the focus, the handles of a selection come back with it.
+
+The handles are floating panels of the field, so these limits apply:
+
+- An edge of the window cuts off the part of a handle that hangs past it.
+- `on_drag`, `on_pan`, `on_long_press` and `on_button_down` of your own on a field replace the ones that select by touch. Put yours on a node around the field.
 
 ### Locking the pointer
 

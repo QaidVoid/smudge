@@ -711,6 +711,7 @@ fn overlay_scroll_range_tracks_flowing_content_once_per_live_layout() {
             placement: Placement::TopLeft,
             open,
             passes_pointer: false,
+            marks: false,
             layer: Layer::Popup,
         },
     );
@@ -1912,6 +1913,7 @@ fn moving_a_subtree_changes_its_direction_and_that_of_its_overlays() {
             placement: Placement::Window(Point { x: 5.0, y: 70.0 }),
             open: open.clone(),
             passes_pointer: false,
+            marks: false,
             layer: Layer::Popup,
         },
     );
@@ -1925,6 +1927,7 @@ fn moving_a_subtree_changes_its_direction_and_that_of_its_overlays() {
             placement: Placement::Window(Point { x: 85.0, y: 70.0 }),
             open,
             passes_pointer: false,
+            marks: false,
             layer: Layer::Floating,
         },
     );

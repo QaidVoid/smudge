@@ -6,10 +6,44 @@
 //! code never sees a windowing library. Positions are logical pixels, with the
 //! origin at the top left of the window.
 
+use std::cell::Cell;
+
 use web_time::Instant;
 
 use crate::dropped_file::DroppedFile;
-use crate::geometry::Point;
+use crate::geometry::{Point, Rect};
+
+thread_local! {
+    static FINGER_DRAG: Cell<Option<FingerDrag>> = const { Cell::new(None) };
+}
+
+/// Where a finger that extends a selection drags, for the node that hears it.
+///
+/// Such a finger reaches no further than the screen, so a view scrolls for it
+/// already near an edge.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct FingerDrag {
+    /// The part of the node that shows, relative to the top left of its
+    /// rectangle.
+    pub shown: Rect,
+    /// The window, relative to the same point.
+    pub window: Rect,
+    /// How far the finger is from where it went down.
+    pub went: Point,
+}
+
+/// Returns the drag of a finger that extends a selection while an
+/// [`Element::on_drag`](crate::element::Element::on_drag) handler runs for
+/// it, and `None` for every other drag.
+#[doc(hidden)]
+pub fn finger_drag() -> Option<FingerDrag> {
+    FINGER_DRAG.get()
+}
+
+pub(crate) fn set_finger_drag(drag: Option<FingerDrag>) {
+    FINGER_DRAG.set(drag);
+}
 
 /// One input event, translated from the windowing system or injected by a
 /// test.

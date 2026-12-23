@@ -39,8 +39,9 @@ use crate::chrome::{
     Direction, HoldSlot, InputChrome, ParagraphCache, Placeholder, apply_active, apply_edit_count,
     apply_move, apply_outside_write, caret_node, click_at, handle_clipboard, handle_commit,
     handle_focus, handle_move, handle_preedit, handle_press, handle_release, is_shortcut,
-    outside_write, paint_paragraphs, paint_selection, select_word, types_text,
+    outside_write, paint_paragraphs, paint_selection, types_text,
 };
+use crate::handles::{by_touch, handle_lift};
 use crate::style::TextStyle;
 use crate::system::TextSystem;
 
@@ -328,7 +329,6 @@ pub fn text_input(value: RwSignal<String>) -> Element<TextInput> {
     let clipboard_chrome = Rc::clone(&chrome);
     let press_chrome = Rc::clone(&chrome);
     let move_chrome = Rc::clone(&chrome);
-    let word_chrome = Rc::clone(&chrome);
     let up_chrome = Rc::clone(&chrome);
     let cancel_chrome = Rc::clone(&chrome);
     let focus_chrome = Rc::clone(&chrome);
@@ -340,7 +340,7 @@ pub fn text_input(value: RwSignal<String>) -> Element<TextInput> {
     let value_chrome = Rc::clone(&chrome);
     let line_height = chrome.line_height.clone();
 
-    Element::new(TextInput::new(Rc::clone(&chrome)))
+    let field = Element::new(TextInput::new(Rc::clone(&chrome)))
         .style_name("text-input")
         .default_stylesheet(crate::default_stylesheet())
         .clip(true)
@@ -364,10 +364,9 @@ pub fn text_input(value: RwSignal<String>) -> Element<TextInput> {
         .on_key(move |event| handle_key(&key_chrome, event))
         .on_clipboard(move |action| handle_clipboard(&clipboard_chrome, action))
         .on_pointer_down(move |position| handle_press(&press_chrome, position))
-        .on_long_press(move |position| select_word(&word_chrome, position))
         .keep_pointer_drag()
         .on_pointer_move(move |position| handle_move(&move_chrome, position))
-        .on_pointer_up(move |_| handle_release(&up_chrome))
+        .on_pointer_up(move |_| handle_lift(&up_chrome))
         .on_pointer_cancel(move || handle_release(&cancel_chrome))
         .on_focus(move |focused| handle_focus(&focus_chrome, focused))
         .on_ime_commit(move |text| handle_commit(&commit_chrome, text))
@@ -381,7 +380,8 @@ pub fn text_input(value: RwSignal<String>) -> Element<TextInput> {
                 .height(move || px(line_height.get()))
                 .shrink(0.0),
         )
-        .child(caret_node(&caret_chrome))
+        .child(caret_node(&caret_chrome));
+    by_touch(field, &chrome)
 }
 
 /// Where a field draws its line along its box when the line has room to
@@ -569,6 +569,19 @@ impl TextInputExt for Element<TextInput> {
         self.bind(TextAlignKey, align, set_text_align)
     }
 }
+
+/// Lets a long press or a double tap in `input` select all of its text, as a
+/// field that holds one value does.
+#[doc(hidden)]
+pub fn select_all_by_touch(input: Element<TextInput>) -> Element<TextInput> {
+    input.bind(WholeKey, Value::Static(true), |input, whole| {
+        input.chrome.handles.whole.set(whole);
+        Dirty::Clean
+    })
+}
+
+/// The key of [`select_all_by_touch`].
+struct WholeKey;
 
 /// The key of the input's mask binding.
 struct PasswordKey;

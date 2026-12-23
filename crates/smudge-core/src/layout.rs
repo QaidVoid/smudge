@@ -526,6 +526,7 @@ impl WidgetTree {
                 self.deliver_drag_over();
                 self.redeliver_dnd();
             }
+            self.redeliver_drag(id);
         }
     }
 
