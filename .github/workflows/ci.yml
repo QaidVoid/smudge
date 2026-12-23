@@ -81,8 +81,12 @@ jobs:
           persist-credentials: false
       - name: Install Rust toolchain
         run: rustup toolchain install stable --profile minimal && rustup default stable
-      - name: Install the message bus and the client libraries
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus-daemon libwayland-client0 libxkbcommon0
+      - name: Install the message bus, the sandbox and the client libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap dbus-daemon libwayland-client0 libxkbcommon0
+      # Ubuntu lets only programs with a profile of their own create the
+      # namespace that the sandbox needs.
+      - name: Let the sandbox start
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # The compositor is labwc 0.20.3 from the Alpine image the script pins.
       # It offers every global the checks name, which Sway 1.12 does not.
       - name: Unpack the compositor

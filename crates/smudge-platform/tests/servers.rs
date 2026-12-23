@@ -83,6 +83,10 @@ mod linux {
             a_child_gets_no_descriptor_but_the_standard_ones,
         ),
         (
+            "the_compositor_keeps_its_x_server_out_of_the_shared_directory",
+            the_compositor_keeps_its_x_server_out_of_the_shared_directory,
+        ),
+        (
             "a_wayland_window_opens_presents_and_closes",
             a_wayland_window_opens_presents_and_closes,
         ),
@@ -229,6 +233,15 @@ mod linux {
         open.sort();
         assert_eq!(open, ["0", "1", "2"]);
         assert!(child.finish());
+        Ok(())
+    }
+
+    fn the_compositor_keeps_its_x_server_out_of_the_shared_directory() -> Result<(), String> {
+        let session = Wayland::start("shared", UNION)?;
+        let sockets = fs::read_dir(session.temporary().join(".X11-unix"));
+        let sockets =
+            sockets.map_err(|error| format!("the compositor has no X server: {error}"))?;
+        assert_eq!(sockets.count(), 1);
         Ok(())
     }
 

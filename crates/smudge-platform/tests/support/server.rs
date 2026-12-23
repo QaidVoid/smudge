@@ -4,6 +4,10 @@
 //! Every server and every client starts with an empty environment, without
 //! the descriptors its parent may have left open, and with a private directory
 //! for its sockets and a message bus of its own that starts no service.
+//!
+//! The servers have no network and a `/tmp` of their own, which `bwrap` gives
+//! them. The compositor starts an X server beside it, whose lock and socket go
+//! to `/tmp` whatever the environment says.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -112,7 +116,7 @@ impl Drop for Server {
 }
 
 impl Server {
-    /// Starts `program` with `variables` in the session of `dir`, where its
+    /// Starts `program` with `variables` in the sandbox of `dir`, where its
     /// errors go to the file `errors`.
     fn start(
         program: &Command,
@@ -125,7 +129,7 @@ impl Server {
             .args(["-c", GUARDED])
             .arg(program.get_program())
             .args(program.get_args());
-        private(&shell, dir)
+        sandboxed(&shell, dir)
             .envs(variables.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -140,16 +144,16 @@ impl Server {
 ///
 /// # Errors
 ///
-/// Returns that the program does not start.
+/// Returns that the program does not start in its sandbox.
 fn version(program: &str, dir: &Path) -> Result<String, String> {
     let mut command = Command::new(program);
     command.arg("--version");
-    private(&command, dir)
+    sandboxed(&command, dir)
         .output()
         .ok()
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-        .ok_or_else(|| format!("{program} does not start"))
+        .ok_or_else(|| format!("{program} does not start, or bwrap does not"))
 }
 
 /// A headless Wayland session: a compositor with two outputs, a seat with a
@@ -268,6 +272,11 @@ impl Wayland {
         let mut command = private(program, &self.dir);
         command.env("WAYLAND_DISPLAY", &self.socket);
         command
+    }
+
+    /// Returns the directory that is `/tmp` for the compositor.
+    pub(crate) fn temporary(&self) -> PathBuf {
+        self.dir.join("tmp")
     }
 
     /// Returns the titles of the windows that show something.
@@ -439,6 +448,38 @@ pub(crate) fn private(program: &Command, dir: &Path) -> Command {
         )
         .stdin(Stdio::null());
     command
+}
+
+/// Returns `program` as [`private`] does, but without a network and with an
+/// empty directory for `/tmp`. What `program` needs of the shared one stays:
+/// `dir` and the directories its paths are in, or the path alone where that
+/// directory is `/tmp` itself.
+fn sandboxed(program: &Command, dir: &Path) -> Command {
+    let temporary = dir.join("tmp");
+    let _ = fs::create_dir_all(&temporary);
+    let mut sandbox = Command::new("bwrap");
+    sandbox
+        .args(["--unshare-net", "--dev-bind", "/", "/", "--bind"])
+        .arg(&temporary)
+        .arg("/tmp");
+    let words = std::iter::once(program.get_program()).chain(program.get_args());
+    let below = |dir: &&Path| dir.starts_with("/tmp") && *dir != "/tmp";
+    let needed = words.map(Path::new).filter_map(|word| {
+        let parent = word.parent()?;
+        Some(if parent == Path::new("/tmp") {
+            word
+        } else {
+            parent
+        })
+    });
+    for shown in needed.chain([dir]).filter(below) {
+        sandbox.arg("--bind-try").args([shown, shown]);
+    }
+    sandbox
+        .arg("--")
+        .arg(program.get_program())
+        .args(program.get_args());
+    private(&sandbox, dir)
 }
 
 /// Creates an empty directory below the target directory that only this user

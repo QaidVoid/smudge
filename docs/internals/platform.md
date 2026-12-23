@@ -250,7 +250,7 @@ A run ends when the first window closes, unless `RunUntil` says otherwise, when 
 
 ## Testing with a real window system
 
-Most tests run on the window system in memory. The checks in `crates/smudge-platform/tests/servers.rs` open windows on a real compositor, which draws to two outputs that exist in memory only. The compositor, a message bus and each app under test start with an empty environment, with no open descriptor but the standard three and with a private directory for their sockets, so they reach nothing of the session they run in, and nothing shows on the screen. The checks give the compositor a virtual keyboard and pointer, because it has neither without a screen.
+Most tests run on the window system in memory. The checks in `crates/smudge-platform/tests/servers.rs` open windows on a real compositor, which draws to two outputs that exist in memory only. The compositor, a message bus and each app under test start with an empty environment, with no open descriptor but the standard three and with a private directory for their sockets, so they reach nothing of the session they run in, and nothing shows on the screen. The compositor and the bus also get a `/tmp` of their own from `bwrap`, of the package `bubblewrap`, because the compositor opens the socket of an X server there. The checks give the compositor a virtual keyboard and pointer, because it has neither without a screen.
 
 The compositor is labwc 0.20.3, whose files a script unpacks from a pinned container image with docker or podman:
 
@@ -281,4 +281,4 @@ One compositor has to offer everything the checks name. The two that were compar
 
 labwc is the one, because Sway stops at version 5 of `xdg_wm_base`.
 
-Without `SMUDGE_LABWC` the checks look for `labwc` on the `PATH`. A check whose compositor is missing, or offers too little, is skipped with the reason. With `SMUDGE_REQUIRE_SERVERS` set to `1`, as in CI, it fails instead, and so does another version of the compositor.
+Without `SMUDGE_LABWC` the checks look for `labwc` on the `PATH`. A check whose compositor or `bwrap` is missing, or whose compositor offers too little, is skipped with the reason. With `SMUDGE_REQUIRE_SERVERS` set to `1`, as in CI, it fails instead, and so does another version of the compositor.
