@@ -1555,3 +1555,58 @@ fn a_paste_into_a_word_in_progress_loses_nothing() {
         ("wordX".into(), [4, 4, -1, -1])
     );
 }
+
+#[test]
+fn a_cut_removes_only_where_it_was_made() {
+    let texts = values(["one", "one"]);
+    let fields = texts.clone();
+    let moves = RwSignal::new(false);
+    let focus = moves.clone();
+    let mut phone = Phone::new(move || {
+        let (leave, go) = (focus.clone(), focus.clone());
+        let first = field(&fields[0]).on_key(move |event| {
+            if event.pressed && event.key == Key::Character("X".into()) {
+                leave.set(true);
+            }
+            Handled::No
+        });
+        let second = field(&fields[1]).focus_when(move || go.get());
+        vec![first.into_any(), second.into_any()]
+    });
+    let select = |phone: &mut Phone, row| {
+        phone.tap_row(row);
+        let connection = phone.connect();
+        phone.call(connection, wire::SELECT, 0, 3);
+        connection
+    };
+    for real in [false, true] {
+        select(&mut phone, 1);
+        let connection = select(&mut phone, 0);
+        let connection = if real { 0 } else { connection };
+        phone.host.key(1, connection, 0, 277, 0, 0);
+        select(&mut phone, 1);
+        assert_eq!(phone.follow(""), took("one").1);
+        assert_eq!(texts.clone().map(|text| text.get()), ["one", "one"]);
+    }
+
+    let connection = select(&mut phone, 0);
+    phone.host.key(1, connection, 0, 52, 0x1001, 'X' as i32);
+    assert!(moves.get() && phone.asks(wire::BEGIN), "the focus moved");
+    let connection = phone.connect();
+    phone.call(connection, wire::SELECT, 0, 3);
+    assert_eq!(phone.follow(""), took("one").1);
+    assert_eq!(texts.map(|text| text.get()), ["one", "one"]);
+}
+
+#[test]
+fn a_cut_removes_nothing_once_the_selection_changed() {
+    let (mut phone, value, connection) = Phone::typing("one one", false);
+    phone.call(connection, wire::SELECT, 0, 3);
+    phone.host.key(1, 0, 0, 277, 0, 0);
+    phone.call(connection, wire::SELECT, 4, 7);
+    assert_eq!(phone.follow(""), took("one").1);
+    assert_eq!(value.get(), "one one");
+    phone.host.key(1, 0, 0, 277, 0, 0);
+    assert_eq!(phone.follow(""), took("one").1);
+    assert_eq!(value.get(), "one ");
+}

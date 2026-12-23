@@ -323,7 +323,7 @@ The role says what the text is for. Android treats all roles alike.
 
 **The clipboard.** Text inputs copy, cut and paste with the clipboard of the phone. Since version 12 Android shows the person a notice when an app reads what another app copied, so Smudge reads it only when the person pastes. It pastes the text that the clipboard itself holds. A copied file or picture is only an address there, and pastes nothing for now. That has one consequence for code of your own: `Clipboard::get` returns the text while the app handles a paste, as in `Element::on_clipboard`, and `None` at any other time, also in the handler of a button.
 
-A cut takes two steps. The app hears `ClipboardAction::Cut`, and `Clipboard::try_set_for_cut` returns `false` while the text goes to Android. Once the clipboard has it, the app hears the same action again, and then the call returns `true` for that text. Text inputs handle this. A handler of your own does too when it removes the text only after `true`, and outside of a cut the call always returns `false`.
+A cut takes two steps. The app hears `ClipboardAction::Cut`, and `Clipboard::try_set_for_cut` returns `false` while the text goes to Android. Once the clipboard has it, the app hears the same action again, and then the call returns `true` for that text. When the focus, the selection or the text of the field changed meanwhile, the app does not hear it again and nothing is removed. Text inputs handle this. A handler of your own does too when it removes the text only after `true`, and outside of a cut the call always returns `false`.
 
 These work at any time:
 

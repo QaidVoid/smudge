@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use smudge_core::app::App;
 use smudge_core::clipboard::Clipboard;
+use smudge_core::editor::EditorKey;
 use smudge_core::input::{ClipboardAction, InputEvent};
 use smudge_core::window::{OpenUrlError, UrlRequest};
 use smudge_platform::backend::{DriverHandle, ExternalEvent, SurfaceRequest};
@@ -52,7 +53,12 @@ const LONGEST: usize = 256 * 1024;
 
 /// Something for Java to do.
 enum Service {
-    Copy { text: String, kind: i32 },
+    Copy {
+        text: String,
+        kind: i32,
+        /// Where the text of a cut goes away.
+        cut: Option<Place>,
+    },
     Open(UrlRequest),
     Read(Paste),
 }
@@ -66,13 +72,32 @@ struct Paste {
     focus: u64,
 }
 
+/// Where a cut takes its text: what has the focus, and the state of its text
+/// and selection when it is an editor.
+#[derive(Clone, Copy, PartialEq)]
+struct Place {
+    focus: u64,
+    editor: Option<EditorKey>,
+}
+
+impl Place {
+    fn of(app: &App) -> Place {
+        Place {
+            focus: app.focus_revision(),
+            editor: app.editor_key(app.root_surface()),
+        }
+    }
+}
+
 /// The cut that the app handles.
 ///
 /// It takes two rounds, because Java writes to the clipboard only after the
 /// app has handled an event. The first one fetches the text and leaves it in
-/// place, and the second one comes when the clipboard has it.
+/// place, and the second one comes when the clipboard has it. The second one
+/// needs the place of the first one unchanged, because another field can hold
+/// the same text.
 enum Cut {
-    Wanted,
+    Wanted(Place),
     Written(String),
 }
 
@@ -89,6 +114,8 @@ pub(super) struct Services {
     /// The text of the paste that the app handles.
     pasted: RefCell<Option<String>>,
     cut: RefCell<Option<Cut>>,
+    /// The place of the cut that Java writes to the clipboard.
+    cutting: Cell<Option<Place>>,
     /// Whether the clipboard has text.
     has_text: Cell<bool>,
     /// Whether the app wants the screen to stay on.
@@ -128,7 +155,10 @@ impl Services {
     fn next(&self) -> i32 {
         let (kind, text) = match self.waiting.borrow_mut().pop_front() {
             None => (0, String::new()),
-            Some(Service::Copy { text, kind }) => (kind, text),
+            Some(Service::Copy { text, kind, cut }) => {
+                self.cutting.set(cut);
+                (kind, text)
+            }
             Some(Service::Open(request)) => {
                 let url = String::from(request.url());
                 self.opening.replace(Some(request));
@@ -148,11 +178,11 @@ impl Services {
 pub(super) struct SystemClipboard(pub(super) Rc<Services>);
 
 impl SystemClipboard {
-    fn copy(&self, text: String, kind: i32) -> bool {
+    fn copy(&self, text: String, kind: i32, cut: Option<Place>) -> bool {
         let fits = text.len() <= LONGEST;
         if fits {
             let mut waiting = self.0.waiting.borrow_mut();
-            waiting.push_back(Service::Copy { text, kind });
+            waiting.push_back(Service::Copy { text, kind, cut });
         }
         fits
     }
@@ -162,8 +192,8 @@ impl SystemClipboard {
     fn cut(&self, text: String, kind: i32) -> bool {
         match self.0.cut.take() {
             Some(Cut::Written(written)) => written == text,
-            Some(Cut::Wanted) => {
-                self.copy(text, kind);
+            Some(Cut::Wanted(place)) => {
+                self.copy(text, kind, Some(place));
                 false
             }
             None => false,
@@ -183,11 +213,11 @@ impl Clipboard for SystemClipboard {
     }
 
     fn try_set(&mut self, text: String) -> bool {
-        self.copy(text, COPY)
+        self.copy(text, COPY, None)
     }
 
     fn try_set_sensitive(&mut self, text: String) -> bool {
-        self.copy(text, COPY_SECRET)
+        self.copy(text, COPY_SECRET, None)
     }
 
     fn try_set_for_cut(&mut self, text: String) -> bool {
@@ -240,7 +270,10 @@ pub(super) fn hand_over(
                 .push_back(Service::Read(paste));
             return;
         }
-        Some(ClipboardAction::Cut) => drop(services.cut.replace(Some(Cut::Wanted))),
+        Some(ClipboardAction::Cut) => {
+            let place = Place::of(app.app());
+            services.cut.replace(Some(Cut::Wanted(place)));
+        }
         _ => {}
     }
     app.event(ExternalEvent::Input(vec![input]));
@@ -307,6 +340,9 @@ impl Host {
                 WANTS_CUT => ClipboardAction::Cut,
                 WANTS_PASTE => ClipboardAction::Paste,
                 HAS_CUT => {
+                    if services.cutting.take() != Some(Place::of(app.app())) {
+                        return;
+                    }
                     let written = Cut::Written(services.text.borrow().clone());
                     services.cut.replace(Some(written));
                     let cut = InputEvent::Clipboard(ClipboardAction::Cut);

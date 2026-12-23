@@ -290,6 +290,14 @@ fn a_cut_removes_only_the_text_that_the_clipboard_has() {
     phone.follow();
     assert_eq!(phone.android.clip.as_deref(), Some("first"));
     assert_eq!(*held.borrow(), "second");
+    phone.host.clipboard(1, 0, WANTS_CUT, None);
+    let app = phone.host.app.as_mut().expect("the app").app();
+    let focused = app.focused().expect("the focus");
+    app.clear_focus();
+    assert!(app.request_focus(focused));
+    phone.follow();
+    assert_eq!(phone.android.clip.as_deref(), Some("second"));
+    assert_eq!(*held.borrow(), "second", "the focus was elsewhere");
     let cut = || clipboard::with(|clipboard| clipboard.try_set_for_cut(String::from("first")));
     assert_eq!(phone.app(cut), Some(false), "nobody cuts");
 }
