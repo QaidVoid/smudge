@@ -9,7 +9,8 @@
 # --scroll or --cards it measures the memory and the frames of a list of text
 # or of cards that scrolls. With --idle it counts what wakes an app that has
 # nothing to do, and with --motion the refreshes that a moving list misses.
-# With --chart it looks for pauses in a chart that gets sixty samples a second.
+# With --chart it looks for pauses in a chart that gets sixty samples a second
+# and for frames that no sample caused.
 # With --around it compares the insets, the size of text and the way of the
 # back action with what Android says. On an emulator it changes the font scale
 # for that and puts it back, and a phone keeps its own. With --hands a view

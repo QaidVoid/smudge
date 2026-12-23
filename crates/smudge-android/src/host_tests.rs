@@ -797,6 +797,30 @@ fn another_thread_makes_the_descriptor_readable_until_the_app_was_called() {
 }
 
 #[test]
+fn a_value_of_another_thread_draws_one_frame_of_the_two_that_the_display_has_time_for() {
+    let mut phone = Phone::new(Acts::Never);
+    phone.show(1, (4000, 100));
+    phone.refresh(1);
+    let descriptor = phone.host.wakes(0).expect("a descriptor");
+    let mut watched = UnixStream::from(descriptor);
+    let sender = phone.life.sender.borrow().clone().expect("a sender");
+    let (mut frames, mut pictures) = (0, 0);
+    for refresh in 0..120 {
+        if refresh % 2 == 0 {
+            assert!(sender.send(2 + refresh).is_ok());
+        }
+        while watched.read(&mut [0; 8]).is_ok() {
+            phone.host.woke();
+        }
+        if phone.asks(wire::FRAME) {
+            frames += 1;
+            pictures += u32::from(phone.refresh(1));
+        }
+    }
+    assert_eq!((frames, pictures), (60, 60));
+}
+
+#[test]
 fn a_signal_written_between_two_calls_makes_the_descriptor_readable() {
     let mut phone = Phone::new(Acts::Never);
     phone.show(1, (200, 100));

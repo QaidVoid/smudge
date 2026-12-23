@@ -39,6 +39,9 @@ import java.util.regex.Pattern;
 public final class Pace extends Instrumentation {
     private static final String TAG = "smudge-check";
 
+    /** How many samples the chart gets each second. */
+    private static final int SAMPLES = 60;
+
     /** The threads that belong to Android's runtime, which wake up for the check's own garbage. */
     private static final Pattern RUNTIME =
             Pattern.compile(
@@ -228,33 +231,44 @@ public final class Pace extends Instrumentation {
     /**
      * At most one of 100 new frames comes later than 40 ms after the one before, which is when a
      * second sample in a row is late, and no part of the time that is longer than 100 ms has none.
+     * The window draws no more often than samples come, which its own draws show and not the
+     * reports.
      */
     private boolean chart() throws Exception {
-        List<Long> times = Collections.synchronizedList(new ArrayList<>());
+        Set<Long> refreshes = Collections.synchronizedSet(new TreeSet<>());
+        AtomicInteger draws = new AtomicInteger();
+        View decor = activity.getWindow().getDecorView();
+        ViewTreeObserver.OnDrawListener drawn = draws::incrementAndGet;
         List<Long> total = Collections.synchronizedList(new ArrayList<>());
         HandlerThread thread = new HandlerThread("frame times");
         thread.start();
         OnFrameMetricsAvailableListener listener =
                 (window, metrics, dropped) -> {
-                    times.add(metrics.getMetric(FrameMetrics.VSYNC_TIMESTAMP));
+                    refreshes.add(metrics.getMetric(FrameMetrics.VSYNC_TIMESTAMP));
                     total.add(metrics.getMetric(FrameMetrics.TOTAL_DURATION));
                 };
         activity.getWindow()
                 .addOnFrameMetricsAvailableListener(listener, new Handler(thread.getLooper()));
+        runOnMainSync(() -> decor.getViewTreeObserver().addOnDrawListener(drawn));
         long start = System.nanoTime();
+        draws.set(0);
         SystemClock.sleep(seconds * 1000L);
+        int drew = draws.get();
+        int reports = total.size();
         long end = System.nanoTime();
         SystemClock.sleep(500);
+        runOnMainSync(() -> decor.getViewTreeObserver().removeOnDrawListener(drawn));
         activity.getWindow().removeOnFrameMetricsAvailableListener(listener);
         thread.quitSafely();
         thread.join();
         countObjects();
-        times.removeIf(time -> time < start || time >= end);
-        int frames = times.size();
+        refreshes.removeIf(time -> time < start || time >= end);
+        int frames = refreshes.size();
         if (frames == 0) {
             Log.i(TAG, "nothing moved");
             return false;
         }
+        List<Long> times = new ArrayList<>(refreshes);
         times.add(start);
         times.add(end);
         Collections.sort(times);
@@ -267,20 +281,25 @@ public final class Pace extends Instrumentation {
         }
         Collections.sort(total);
         String text =
-                "%d frames in %d s, %d late, the longest pause was %.1f ms, frames took %.1f ms at"
-                        + " the median and at most %.1f ms";
+                "%d draws, %d reports and new frames at %d refreshes in %d s, %d pauses between"
+                        + " two of these refreshes were late and the longest was %.1f ms, frames"
+                        + " took %.1f ms at the median and at most %.1f ms";
         Log.i(
                 TAG,
                 String.format(
                         Locale.ROOT,
                         text,
+                        drew,
+                        reports,
                         frames,
                         seconds,
                         late,
                         longest / 1e6,
                         total.get(total.size() / 2) / 1e6,
                         total.get(total.size() - 1) / 1e6));
-        return late * 100 <= frames && longest <= 100_000_000L;
+        return late * 100 <= frames
+                && longest <= 100_000_000L
+                && drew <= seconds * SAMPLES * 1.01f;
     }
 
     /** Tells how many Java objects the UI thread makes for a frame. */
