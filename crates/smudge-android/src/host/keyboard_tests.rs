@@ -32,6 +32,10 @@ const SCALE: f32 = 2.0;
 const ROW: f32 = 60.0;
 /// Android's code for the key that deletes backwards.
 const DELETE_KEY: i32 = 67;
+/// What the clock of Java says when a phone starts. It is far past every time
+/// that the tests give, so the time between two taps is the one they say, however
+/// slow the machine is.
+const LATER: i64 = 3_600_000_000_000;
 
 fn log(text: &str) {
     LOG.with_borrow_mut(|log| log.push(String::from(text)));
@@ -84,6 +88,7 @@ impl Phone {
             run::run(WindowOptions::default(), view).expect("the options are sound");
         };
         let mut host = Host::new(main, log).expect("a pair of sockets");
+        host.wakes(LATER).expect("a descriptor");
         host.create(1, 0, 0, SCALE);
         host.started(1);
         host.resized(1, 400, 800, SCALE);
