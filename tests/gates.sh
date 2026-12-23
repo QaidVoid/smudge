@@ -365,6 +365,9 @@ if $hot && ((${#failed[@]} == 0)); then
     step ran check_ran || failed+=(ran)
 fi
 step lockfile check_lockfile || failed+=(lockfile)
+if $built; then
+    grep -o 'skipped, because.*' "$logs/tests.log" | sort | uniq -c
+fi
 
 if $full; then
     echo "scope: every gate"

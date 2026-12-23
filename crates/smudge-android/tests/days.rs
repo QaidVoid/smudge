@@ -3,6 +3,7 @@
 //! from Android.
 
 use std::env;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -21,7 +22,7 @@ fn each_day_has_one_notification_whatever_the_clock_does() {
         .output()
         .is_err()
     {
-        println!("skipped, because there is no JDK");
+        let _ = writeln!(std::io::stderr(), "skipped, because there is no JDK");
         return;
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
