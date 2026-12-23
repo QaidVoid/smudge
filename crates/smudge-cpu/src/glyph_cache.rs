@@ -15,6 +15,7 @@
 //! filtering.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 use skrifa::GlyphId;
 use skrifa::MetadataProvider;
@@ -59,7 +60,7 @@ pub(crate) const MAX_INSTANCES: usize = 256;
 /// The subpixel bin is the quarter-pixel phase of the glyph's x origin, so a
 /// glyph needs one mask per phase and none for y, which is snapped to whole
 /// physical pixels.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MaskKey {
     /// The identifier of the font bytes, as [`FontBlob`] reports it.
     pub(crate) font_id: u64,
@@ -85,6 +86,19 @@ pub(crate) struct MaskKey {
     /// The opaque text RGB, for the image of a color glyph whose
     /// paint uses it, or `None` for every other entry.
     pub(crate) foreground: Option<u32>,
+}
+
+/// Every glyph of every frame is looked up by its key, so this feeds the hasher
+/// three packed numbers and not each field. It leaves out what seldom differs
+/// between glyphs that agree in the rest.
+impl Hash for MaskKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let pair = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
+        let phase = self.instance << 2 | self.subpixel;
+        state.write_u64(self.font_id);
+        state.write_u64(pair(self.glyph_id, self.size.cast_unsigned()));
+        state.write_u64(pair(phase, self.foreground.map_or(0, |color| !color)));
+    }
 }
 
 /// What the bytes of a [`GlyphMask`] hold.

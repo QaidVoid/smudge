@@ -9,6 +9,8 @@
 //! [`Glyphs::mask`] rasterizes one of them. A renderer keeps the pixels under
 //! the [`GlyphKey`] and asks for a mask only once.
 
+use std::hash::{Hash, Hasher};
+
 use smudge_core::geometry::{Color, Point};
 use smudge_core::paint::GlyphRun;
 
@@ -21,12 +23,20 @@ const BUDGET: usize = 512 * 1024;
 
 /// What decides the pixels of a rasterized glyph: its font, its variable
 /// instance, its size, its synthesis and the part of a pixel it starts at.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct GlyphKey {
     mask: MaskKey,
     /// How often the numbers of the variable instances had started over when
     /// the key's instance got its number, or zero for the default instance.
     round: u32,
+}
+
+/// Leaves out the round, which differs only between keys of a variable
+/// instance that got its number anew.
+impl Hash for GlyphKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.mask.hash(state);
+    }
 }
 
 impl GlyphKey {

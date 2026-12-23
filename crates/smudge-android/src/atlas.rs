@@ -423,10 +423,12 @@ impl Pages {
         scale: f32,
         shows: impl Fn(Extent) -> bool,
     ) -> Option<Slot> {
-        if let Some(Entry::Tinted) = self.entries.get(&key) {
+        let mut entry = self.entries.get_mut(&key);
+        if let Some(Entry::Tinted) = entry {
             key = key.tinted(run.color);
+            entry = self.entries.get_mut(&key);
         }
-        match self.entries.get_mut(&key) {
+        match entry {
             Some(Entry::Slot(slot)) if !shows(slot.extent) => return None,
             Some(Entry::Slot(slot)) => {
                 let first = slot.used != self.frame;
