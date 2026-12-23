@@ -3959,7 +3959,9 @@ impl<W: Widget> Element<W> {
         self
     }
 
-    /// Supplies an accessible name when the control does not report one.
+    /// Supplies an accessible name when the control does not report one. A
+    /// field that is named by its placeholder takes this name instead, and
+    /// reports the placeholder beside it.
     ///
     /// An explicit [`accessible_label`](Self::accessible_label) always takes
     /// precedence. If called more than once, the first default wins.

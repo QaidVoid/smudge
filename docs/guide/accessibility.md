@@ -23,7 +23,7 @@ A link inside a `rich_text` paragraph, and so inside markdown, is a link of its 
 
 A reader can move the caret and set the selection of a text input or area. Where the desktop adapter sends a whole-value edit, the field applies it as one undo step. Smudge also handles the AccessKit action for replacing just the selection, but its current native desktop adapters do not forward that action. A password field exposes only its mask bullets, not the underlying text. The field declines text-editing requests while an input method is composing.
 
-A field's placeholder is its name when it has no other. With an `accessible_label`, the label is the name and the placeholder is reported as the hint beside it.
+A field's placeholder is its name when it has no other. With an `accessible_label`, or the name of the `field` around it, that is the name and the placeholder is reported as the hint beside it.
 
 A scroll view and the virtual lists report how much further they scroll each way. When a reader asks one to scroll, it moves by a page and keeps the last row or line it showed in sight, and a list builds its rows on the way. The current native desktop adapters do not forward that action, so there a reader moves through the mounted rows. `App::scroll` does the same in a headless test, and returns whether the view moved.
 

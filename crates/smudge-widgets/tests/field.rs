@@ -10,7 +10,7 @@ use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, px};
 use smudge_core::theme::ColorToken;
 use smudge_test::Harness;
-use smudge_text::{TextSystem, label, text_input};
+use smudge_text::{TextInputExt, TextSystem, label, text_input};
 use smudge_widgets::{FieldExt, column, field, row};
 
 fn input(harness: &mut Harness) -> SemanticsNode {
@@ -36,6 +36,37 @@ fn rects(harness: &mut Harness) -> Vec<Rect> {
     let mut rects = Vec::new();
     harness.app().visit_nodes(|_, _, rect| rects.push(rect));
     rects
+}
+
+#[test]
+fn the_name_of_a_field_goes_before_its_placeholder() {
+    TextSystem::bundled_only().install();
+    let hint = || text_input(RwSignal::new(String::new())).placeholder("name@example.com");
+    let mut harness = Harness::new(200.0, 110.0, 1.0, move || field("Email", hint()));
+    harness.frame();
+    let named = input(&mut harness);
+    assert_eq!(named.label.as_deref(), Some("Email"));
+    assert_eq!(named.placeholder.as_deref(), Some("name@example.com"));
+
+    let address = || text_input(RwSignal::new(String::from("example.com"))).role(Role::Link);
+    for hint in ["", "Enter an address"] {
+        let build = move || field("Website", address().placeholder(hint));
+        let mut harness = Harness::new(200.0, 110.0, 1.0, build);
+        harness.frame();
+        let nodes = harness.app().semantics_nodes();
+        let link = nodes.iter().find(|node| node.role == Role::Link);
+        let link = link.expect("the field is there");
+        assert_eq!(link.label.as_deref(), Some("Website"));
+    }
+
+    let alone = Harness::new(200.0, 110.0, 1.0, hint);
+    let nameless = Harness::new(200.0, 110.0, 1.0, move || field("", hint()));
+    for mut harness in [alone, nameless] {
+        harness.frame();
+        let unnamed = input(&mut harness);
+        assert_eq!(unnamed.label.as_deref(), Some("name@example.com"));
+        assert_eq!(unnamed.placeholder, None);
+    }
 }
 
 #[test]

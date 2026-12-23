@@ -4003,8 +4003,13 @@ impl WidgetTree {
         for run in &mut text_runs {
             run.bounds = run.bounds.translated(content);
         }
-        let mut label = node.a11y_label.clone().or(label);
         let extra = node.a11y_extra.as_deref();
+        let default_label = extra
+            .and_then(|extra| extra.default_label.clone())
+            .filter(|name| !name.is_empty());
+        let named_by_hint = label.is_some() && label == placeholder;
+        let label = label.filter(|_| !named_by_hint || default_label.is_none());
+        let mut label = node.a11y_label.clone().or(label).or(default_label);
         let mut value = extra.and_then(|extra| extra.value.clone()).or(value);
         // A screen reader announces a heading or a link by its name, so one
         // with no name of its own takes its text, and the text is no value
@@ -4014,7 +4019,6 @@ impl WidgetTree {
             let text = value.take();
             label = label.or(text);
         }
-        let label = label.or_else(|| extra.and_then(|extra| extra.default_label.clone()));
         let description = match extra {
             Some(extra) if extra.description_is_default => description
                 .filter(|text| !text.is_empty())
