@@ -128,6 +128,7 @@ fn options(
         column()
             .style_name("listbox")
             .role(Role::ListBox)
+            .accessible_set_size(count)
             .trap_focus()
             .navigate_with_arrows(Direction::Column),
         |list, (index, choice)| {
@@ -137,6 +138,7 @@ fn options(
                 .role(Role::ListBoxOption)
                 .accessible_label(choice.clone())
                 .accessible_selected(move || state.get() == index)
+                .accessible_position(index)
                 .focusable()
                 .activate_on_keys()
                 .on_press(move || {

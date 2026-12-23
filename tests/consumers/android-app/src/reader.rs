@@ -1,8 +1,9 @@
 //! What a screen reader meets in an app: names, fields, a password, a list that
-//! builds its rows as it scrolls, a dialog, a choice, views of Android, and a
+//! builds its rows as it scrolls, a dialog with a link, a choice, views of Android, and a
 //! handler that calls Java.
 
 use smudge::core::semantics::Role;
+use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};
 use smudge::prelude::*;
 use smudge::widgets::{checkbox, dropdown, field, virtual_list};
 
@@ -90,12 +91,15 @@ fn rows() -> Element<ScrollView> {
 }
 
 fn question(open: RwSignal<bool>) -> Element<Panel> {
+    let rules = MarkdownSource::new();
+    rules.push("Read [the rules](rules) first");
     column()
         .gap(px(12.0))
         .padding(px(20.0))
         .background(ColorToken::SURFACE)
         .accessible_label("Delete the account?")
         .child(label("This cannot be undone"))
+        .child(markdown(&rules, MarkdownOptions::default().on_link(|_| {})))
         .child(hosted("row 2"))
         .child(button("Keep it").on_press(move || open.set(false)))
 }

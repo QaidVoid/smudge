@@ -9,7 +9,7 @@ use std::ffi::c_void;
 
 use accesskit_android::PlatformAction;
 use accesskit_android::jni::errors::{LogErrorAndDefault, Result};
-use accesskit_android::jni::objects::{JClass, JObject};
+use accesskit_android::jni::objects::{JClass, JObject, JString};
 use accesskit_android::jni::sys::{jboolean, jfloat, jint};
 use accesskit_android::jni::{Env, EnvUnowned};
 
@@ -83,12 +83,15 @@ extern "system" fn act<'local>(
     id: jint,
     action: jint,
     arguments: JObject<'local>,
+    text: JString<'local>,
 ) -> jint {
     answer(env, |env| {
+        let text = (!text.is_null()).then(|| text.try_to_string(env));
+        let text = text.transpose()?;
         let Some(read) = PlatformAction::from_java(env, action, &arguments)? else {
             return Ok(0);
         };
-        Ok(with(|host| host.act(number, id, action, &read)).unwrap_or(0))
+        Ok(with(|host| host.act(env, number, id, action, &read, text)).unwrap_or(0))
     })
 }
 
@@ -118,7 +121,8 @@ extern "system" fn reaches<'local>(
 
 extern "system" fn tell<'local>(env: EnvUnowned<'local>, _: JClass<'local>, view: JObject<'local>) {
     answer(env, |env| {
-        for events in with(Host::told).unwrap_or_default() {
+        let told = with(|host| host.told(env)).transpose()?;
+        for events in told.unwrap_or_default() {
             events.raise(env, &view)?;
         }
         Ok(())

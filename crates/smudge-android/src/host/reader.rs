@@ -6,6 +6,7 @@
 //! for a reader.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 #[cfg(target_os = "android")]
 use accesskit_android::PlatformAction;
@@ -13,22 +14,45 @@ use accesskit_android::PlatformAction;
 use accesskit_android::jni::{Env, errors::Result, objects::JObject};
 use accesskit_android::{Adapter, QueuedEvents};
 use smudge_core::app::App;
+use smudge_core::input::{ClipboardAction, InputEvent};
+use smudge_core::semantics::Role as Kind;
 use smudge_core::tree::WidgetId;
 use smudge_platform::backend::DriverHandle;
 #[cfg(target_os = "android")]
 use smudge_platform::backend::accesskit::ActionHandler;
 use smudge_platform::backend::accesskit::{
-    Action, ActionRequest, ActivationHandler, Node, NodeId, Role, TreeUpdate,
+    Action, ActionData, ActionRequest, ActivationHandler, Node, NodeId, Role, TreeId, TreeUpdate,
 };
 
-use super::Host;
-use super::keyboard::Keyboard;
+use self::details::Details;
+use super::keyboard::{Keyboard, Source};
+use super::{Host, services};
 #[cfg(target_os = "android")]
 use crate::bridge::HostedSlot;
 
+mod details;
+
+/// Android's number for the action that gives a node the keyboard focus.
+#[cfg(target_os = "android")]
+const FOCUS: i32 = 1;
 /// Android's number for the action of a double tap.
 #[cfg(target_os = "android")]
 const CLICK: i32 = 16;
+/// Android's number for the action that takes the reader to a node.
+#[cfg(target_os = "android")]
+const READ: i32 = 64;
+/// Android's number for the action that takes the reader away from a node.
+#[cfg(target_os = "android")]
+const LEAVE: i32 = 128;
+/// Android's number for the whole view.
+#[cfg(target_os = "android")]
+const VIEW: i32 = -1;
+/// Android's number for the focus of the keyboard.
+#[cfg(target_os = "android")]
+const KEYS: i32 = 1;
+/// How many nodes the way back holds of each popup, and of what is in none.
+#[cfg(any(target_os = "android", test))]
+const STOPS: usize = 16;
 
 /// What the reader of the app knows and still has to hear.
 #[derive(Default)]
@@ -42,6 +66,25 @@ pub(crate) struct Reader {
     anew: bool,
     veil: Veil,
     events: Vec<QueuedEvents>,
+    /// The nodes that the reader went to, the latest one last.
+    stops: Vec<Stop>,
+    /// Whether what held the last of them has closed.
+    returns: bool,
+    /// The node that Android says the reader is on.
+    #[cfg(target_os = "android")]
+    reads: Option<i32>,
+}
+
+/// A node that the reader went to.
+#[cfg_attr(
+    not(any(target_os = "android", test)),
+    expect(dead_code, reason = "a reader goes somewhere only through Java")
+)]
+struct Stop {
+    /// Android's number for it.
+    id: i32,
+    /// The dialog, the menu or the list of choices around it.
+    popup: Option<WidgetId>,
 }
 
 impl Reader {
@@ -58,11 +101,34 @@ impl Reader {
             let _ = self.adapter.update_if_active(|| hidden);
         }
         self.events.extend(self.adapter.update_if_active(|| update));
+        let app = app.app();
+        let closed = |stop: &Stop| {
+            let open = |popup| app.is_projected(popup) || app.has_visible_part(popup);
+            stop.popup.is_some_and(|popup| !open(popup))
+        };
+        self.returns |= self.stops.last().is_some_and(closed);
+        self.stops.retain(|stop| !closed(stop));
     }
 
     /// Returns whether there are events to raise.
     pub(crate) fn has_events(&self) -> bool {
-        !self.events.is_empty()
+        self.returns || !self.events.is_empty()
+    }
+
+    fn take_events(&mut self) -> Vec<QueuedEvents> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Notes where the reader is.
+    #[cfg(any(target_os = "android", test))]
+    fn visit(&mut self, stop: Stop) {
+        self.stops.retain(|before| before.id != stop.id);
+        let beside = |before: &Stop| before.popup == stop.popup;
+        if self.stops.iter().filter(|before| beside(before)).count() == STOPS {
+            let oldest = self.stops.iter().position(beside);
+            oldest.map(|at| self.stops.remove(at));
+        }
+        self.stops.push(stop);
     }
 
     /// Does what the adapter wants from the app, and returns whether the app
@@ -199,6 +265,73 @@ impl Veil {
     }
 }
 
+/// Returns the dialog, the menu or the list of choices around `node`.
+#[cfg(any(target_os = "android", test))]
+fn popup(app: &mut DriverHandle, node: NodeId) -> Option<WidgetId> {
+    let link = app.accessibility_link(node);
+    let app = app.app();
+    let mut next = app.semantics_node(link.unwrap_or(WidgetId::from_u64(node.0)));
+    while let Some(node) = next {
+        if matches!(node.role, Kind::Dialog | Kind::Menu | Kind::ListBox) {
+            return Some(node.id);
+        }
+        next = node.parent.and_then(|parent| app.semantics_node(parent));
+    }
+    None
+}
+
+/// The methods that need Java, and with it a device.
+#[cfg(target_os = "android")]
+impl Reader {
+    /// Returns the node that Android knows as `id`. The adapter tells it with
+    /// the request that an action makes, which goes nowhere here.
+    fn node(&mut self, env: &mut Env<'_>, id: i32) -> Option<NodeId> {
+        let focus = PlatformAction::from_java(env, FOCUS, &JObject::null()).ok()??;
+        let mut wishes = Wishes::default();
+        let _ = self.adapter.perform_action(&mut wishes, id, &focus)?;
+        wishes.0.pop().map(|wish| wish.target_node)
+    }
+
+    /// Has the adapter forget that the reader was on the node `id`, which is
+    /// gone. The adapter lets go only of nodes that are there, so the reader
+    /// goes to the whole view and leaves it, and nobody hears of that. A node
+    /// that comes back would otherwise say that the reader is on it.
+    fn forget(&mut self, env: &mut Env<'_>, id: i32) {
+        if self.reads != Some(id) {
+            return;
+        }
+        self.reads = None;
+        for code in [READ, LEAVE] {
+            if let Ok(Some(action)) = PlatformAction::from_java(env, code, &JObject::null()) {
+                let _ = self
+                    .adapter
+                    .perform_action(&mut Wishes::default(), VIEW, &action);
+            }
+        }
+    }
+
+    /// Takes the reader back to the last node it was on that is still there.
+    fn go_back(&mut self, env: &mut Env<'_>) -> Result<()> {
+        if !std::mem::take(&mut self.returns) {
+            return Ok(());
+        }
+        let Some(read) = PlatformAction::from_java(env, READ, &JObject::null())? else {
+            return Ok(());
+        };
+        let back = (0..self.stops.len()).rev().map(|at| self.stops[at].id);
+        let ids: Vec<_> = back.collect();
+        let id = ids.into_iter().find(|id| self.node(env, *id).is_some());
+        if let Some(id) = id.filter(|_| self.reads != id) {
+            self.reads = Some(id);
+            let events = self
+                .adapter
+                .perform_action(&mut Wishes::default(), id, &read);
+            self.events.extend(events);
+        }
+        Ok(())
+    }
+}
+
 /// The methods that need Java, and with it a device.
 #[cfg(target_os = "android")]
 impl Host {
@@ -220,7 +353,13 @@ impl Host {
             return Ok(JObject::null());
         };
         let (adapter, mut tree) = self.reader.ask(app);
-        adapter.create_accessibility_node_info(&mut tree, env, view, id)
+        let info = adapter.create_accessibility_node_info(&mut tree, env, view, id)?;
+        if id != VIEW
+            && let Some(node) = self.reader.node(env, id)
+        {
+            self.complete(env, &info, node)?;
+        }
+        Ok(info)
     }
 
     /// Returns the node that has the focus of this kind like [`Host::node`].
@@ -240,7 +379,80 @@ impl Host {
             return Ok(JObject::null());
         };
         let (adapter, mut tree) = self.reader.ask(app);
-        adapter.find_focus(&mut tree, env, view, kind)
+        let info = adapter.find_focus(&mut tree, env, view, kind)?;
+        let node = match kind {
+            KEYS => self.reader.veil.focus,
+            _ => {
+                let reads = self.reader.reads;
+                reads.and_then(|id| self.reader.node(env, id))
+            }
+        };
+        if let Some(node) = node {
+            self.complete(env, &info, node)?;
+        }
+        Ok(info)
+    }
+
+    /// Adds to `info`, which is what the adapter says about `node`, what it
+    /// leaves out.
+    fn complete(&mut self, env: &mut Env<'_>, info: &JObject<'_>, node: NodeId) -> Result<()> {
+        let pastes = self.canvas.services.has_text.get();
+        let Some(app) = self.app.as_mut().filter(|_| !info.is_null()) else {
+            return Ok(());
+        };
+        if app.accessibility_link(node).is_some() {
+            return details::mark_link(env, info);
+        }
+        match Details::of(app.app(), WidgetId::from_u64(node.0), pastes) {
+            Some(details) => details::add(env, info, &details),
+            None => Ok(()),
+        }
+    }
+
+    /// Has the adapter do something to a node, and returns whether the app did
+    /// it. The reader does not go where it is already. Android would take it
+    /// away from the node it was on, and that is the same one.
+    fn act_as_adapter(
+        &mut self,
+        id: i32,
+        node: NodeId,
+        code: i32,
+        action: &PlatformAction,
+    ) -> bool {
+        let there = self.reader.reads == Some(id);
+        let Some(app) = self.app.as_mut().filter(|_| code != READ || !there) else {
+            return false;
+        };
+        let mut wishes = Wishes::default();
+        let events = self.reader.adapter.perform_action(&mut wishes, id, action);
+        let mut done = events.is_some();
+        for wish in wishes.0 {
+            done = self
+                .reader
+                .grant(app, &mut self.keyboard, wish, code == CLICK);
+        }
+        self.reader.events.extend(events.filter(|_| done));
+        if code == READ && done {
+            let popup = popup(app, node);
+            self.reader.visit(Stop { id, popup });
+            self.reader.reads = Some(id);
+        }
+        if code == LEAVE && there {
+            self.reader.reads = None;
+        }
+        done
+    }
+
+    /// Takes the events that wait, and first takes the reader back from what
+    /// has closed. Whoever raises them must have let go of the host, because
+    /// Android can ask about a node meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a call to Java.
+    pub(crate) fn told(&mut self, env: &mut Env<'_>) -> Result<Vec<QueuedEvents>> {
+        self.reader.go_back(env)?;
+        Ok(self.reader.take_events())
     }
 
     /// Returns whether a reader may go to the hosted view with this number. It
@@ -255,26 +467,82 @@ impl Host {
     }
 
     /// Does what the reader asks of the node `id`. `code` is Android's number
-    /// for `action`.
-    pub(crate) fn act(&mut self, view: i32, id: i32, code: i32, action: &PlatformAction) -> i32 {
+    /// for `action`, and `text` is what the reader brings with it.
+    pub(crate) fn act(
+        &mut self,
+        env: &mut Env<'_>,
+        view: i32,
+        id: i32,
+        code: i32,
+        action: &PlatformAction,
+        text: Option<String>,
+    ) -> i32 {
         self.call(|host| {
-            let shows = host.shows(view);
-            let Some(app) = host.app.as_mut().filter(|_| shows) else {
+            if !host.shows(view) {
+                return;
+            }
+            let Some(node) = host.reader.node(env, id) else {
+                if code == LEAVE {
+                    host.reader.forget(env, id);
+                }
                 return;
             };
-            let mut wishes = Wishes::default();
-            let events = host.reader.adapter.perform_action(&mut wishes, id, action);
-            let mut done = events.is_some();
-            for wish in wishes.0 {
-                done = host
-                    .reader
-                    .grant(app, &mut host.keyboard, wish, code == CLICK);
-            }
+            let own = host.act_beyond(node, code, text);
+            let done = own.unwrap_or_else(|| host.act_as_adapter(id, node, code, action));
             host.keyboard.did(done);
-            host.reader.events.extend(events.filter(|_| done));
             host.follow_changes();
             host.turn();
         })
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+impl Host {
+    /// Does something to a node that the adapter knows no action for. Returns
+    /// whether the app did it, or `None` for an action of the adapter.
+    fn act_beyond(&mut self, node: NodeId, code: i32, text: Option<String>) -> Option<bool> {
+        let app = self.app.as_mut()?;
+        let pastes = self.canvas.services.has_text.get();
+        let widget = WidgetId::from_u64(node.0);
+        let mut ask = |action, data| {
+            let wish = ActionRequest {
+                action,
+                target_tree: TreeId::ROOT,
+                target_node: node,
+                data,
+            };
+            Some(app.accessibility_action(wish))
+        };
+        let clip = match code {
+            details::SET_TEXT => {
+                let text = Some(ActionData::Value(text.unwrap_or_default().into()));
+                return ask(Action::SetValue, text);
+            }
+            details::EXPAND => return ask(Action::Expand, None),
+            details::COLLAPSE => return ask(Action::Collapse, None),
+            details::COPY => ClipboardAction::Copy,
+            details::CUT => ClipboardAction::Cut,
+            details::PASTE => ClipboardAction::Paste,
+            _ => return None,
+        };
+        let details = Details::of(app.app(), widget, pastes);
+        if details.is_none_or(|details| !details.actions.contains(&code)) {
+            return Some(false);
+        }
+        if self.surface.is_none() {
+            return Some(false);
+        }
+        let services = Rc::clone(&self.canvas.services);
+        let input = InputEvent::Clipboard(clip);
+        services::hand_over(
+            &services,
+            &mut self.keyboard,
+            app,
+            Source::Keys,
+            true,
+            input,
+        );
+        Some(true)
     }
 }
 
@@ -289,12 +557,6 @@ impl Host {
                 host.reader.events.extend(events);
             }
         })
-    }
-
-    /// Takes the events that wait. Whoever raises them must have let go of the
-    /// host, because Android can ask about a node meanwhile.
-    pub(crate) fn told(&mut self) -> Vec<QueuedEvents> {
-        std::mem::take(&mut self.reader.events)
     }
 
     /// Forgets the reader, which was switched off.

@@ -50,6 +50,7 @@ impl Tabs {
             .role(Role::Tab)
             .accessible_label(name.clone())
             .accessible_selected(move || state.get() == index)
+            .accessible_position(index)
             .focusable()
             .activate_on_keys()
             .on_press(move || press.set(index))
@@ -80,7 +81,7 @@ impl IntoElement for Tabs {
         panel()
             .style_name("tabs")
             .default_stylesheet(crate::default_stylesheet())
-            .child(self.list)
+            .child(self.list.accessible_set_size(self.count))
             .child(self.panels.grow(1.0))
             .into_any()
     }

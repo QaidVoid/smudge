@@ -152,10 +152,12 @@ fn a_dropdown_reports_its_choice_and_opens_its_list_on_the_picked_option() {
     };
     harness.click(center);
     harness.frame();
-    assert!(with_role(&mut harness, Role::ListBox).is_some());
+    let list = with_role(&mut harness, Role::ListBox).expect("the list shows");
+    assert_eq!(list.set_size, Some(3));
     let banana = named(&mut harness, "Banana").expect("the list shows");
     assert_eq!(banana.role, Role::ListBoxOption);
     assert_eq!(banana.selected, Some(true));
+    assert_eq!(banana.position, Some(1));
     assert!(banana.focused, "the picked option takes the focus");
     assert_eq!(
         named(&mut harness, "Apple").and_then(|node| node.selected),

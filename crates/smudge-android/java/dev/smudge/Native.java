@@ -99,7 +99,7 @@ final class Native {
 
     static native AccessibilityNodeInfo focused(View host, int view, int kind);
 
-    static native int act(int view, int id, int action, Bundle arguments);
+    static native int act(int view, int id, int action, Bundle arguments, String text);
 
     static native int hover(int view, int action, float x, float y);
 

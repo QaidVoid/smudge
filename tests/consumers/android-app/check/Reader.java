@@ -1,5 +1,6 @@
 package dev.smudge.consumer.check;
 
+import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
 import android.app.Instrumentation;
@@ -11,7 +12,9 @@ import android.os.Bundle;
 import android.os.ParcelFileDescriptor.AutoCloseInputStream;
 import android.os.SystemClock;
 import android.system.Os;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.URLSpan;
 import android.util.Log;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -85,7 +88,9 @@ public final class Reader extends Instrumentation {
             open();
             names();
             whole();
+            edits();
             presses();
+            returns();
             explores();
             behind();
             passwords();
@@ -258,7 +263,7 @@ public final class Reader extends Instrumentation {
 
     /** Everything has its name and its kind, and lies where it is drawn. */
     private void names() {
-        holds(text("Account") != null, "a heading");
+        holds(named("Account").isHeading(), "a heading");
         AccessibilityNodeInfo settings = named("Settings");
         kind(settings, "android.widget.Button");
         Rect place = new Rect();
@@ -272,6 +277,116 @@ public final class Reader extends Instrumentation {
         kind(check, "android.widget.CheckBox");
         holds(check.isCheckable() && !check.isChecked(), "the box is not checked");
         holds(!named("Rows").getPackageName().toString().isEmpty(), "the list has a package");
+    }
+
+    /** A field says what goes into it and what is wrong with it, and takes a text from the reader. */
+    private void edits() {
+        AccessibilityNodeInfo name = field("Name");
+        holds("First and last".contentEquals(orEmpty(name.getHintText())), "the field has a hint");
+        holds(name.getError() == null && !name.isContentInvalid(), "nothing is wrong");
+        holds(write("Ada 4"), "the field takes a text");
+        holds(text("Hello Ada 4") != null, "the app has the text");
+        await("the error", () -> field("Name").isContentInvalid());
+        holds(
+                "A name has no digits".contentEquals(orEmpty(field("Name").getError())),
+                "the field says what is wrong");
+        holds(field("Name").performAction(AccessibilityNodeInfo.ACTION_FOCUS), "the focus");
+        await("the field", () -> field("Name").isFocused());
+        Bundle all = new Bundle();
+        all.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0);
+        all.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 3);
+        holds(
+                field("Name").performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, all),
+                "the reader selects");
+        await("the selection", () -> field("Name").getTextSelectionEnd() == 3);
+        holds(field("Name").performAction(AccessibilityNodeInfo.ACTION_COPY), "the reader copies");
+        holds(write(""), "the field is emptied");
+        await(
+                "the paste",
+                () ->
+                        field("Name").getActionList()
+                                .contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_PASTE));
+        holds(field("Name").performAction(AccessibilityNodeInfo.ACTION_PASTE), "the reader pastes");
+        holds(text("Hello Ada") != null, "the field has the copy");
+        await("no error", () -> !field("Name").isContentInvalid());
+    }
+
+    private boolean write(String text) {
+        Bundle bundle = new Bundle();
+        bundle.putCharSequence(
+                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+        return field("Name").performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, bundle);
+    }
+
+    /** The reader is back where it was once a list, a dialog or a window over the app has closed. */
+    private void returns() {
+        read("Size");
+        holds(named("Size").performAction(AccessibilityNodeInfo.ACTION_EXPAND), "the list opens");
+        holds(named("Large") != null, "the list is open");
+        holds(
+                named("Size").performAction(AccessibilityNodeInfo.ACTION_COLLAPSE),
+                "the list closes");
+        holds(named("Size").performAction(AccessibilityNodeInfo.ACTION_EXPAND), "it opens again");
+        AccessibilityNodeInfo large = named("Large");
+        AccessibilityNodeInfo.CollectionItemInfo place = large.getCollectionItemInfo();
+        holds(place != null && place.getRowIndex() == 1, "the second choice says its place");
+        AccessibilityNodeInfo.CollectionInfo size = large.getParent().getCollectionInfo();
+        holds(size != null && size.getRowCount() == 2, "the list says its size");
+        read("Large");
+        holds(named("Large").performAction(CLICK), "the choice is taken");
+        await("the way back from the list", () -> isRead("Size"));
+        holds("Large".contentEquals(orEmpty(named("Size").getText())), "the box has the choice");
+
+        read("Delete");
+        holds(named("Delete").performAction(CLICK), "the dialog opens");
+        read("Keep it");
+        holds(
+                find("the dialog", node -> node.getPaneTitle() != null) != null,
+                "the dialog has a title");
+        AccessibilityNodeInfo rules = text("the rules");
+        holds(rules != null && rules.getText() instanceof Spanned, "the link has a text");
+        Spanned link = (Spanned) rules.getText();
+        holds(link.getSpans(0, link.length(), URLSpan.class).length == 1, "it says that it is one");
+        holds(rules.performAction(READ), "the reader goes to the link");
+        await("the reader at the link", () -> rules.refresh() && rules.isAccessibilityFocused());
+        holds(named("Keep it").performAction(CLICK), "the dialog closes");
+        await("the way back from the dialog", () -> isRead("Delete"));
+        holds(!named("Delete").performAction(READ), "the reader is there already");
+        SystemClock.sleep(500);
+        holds(isRead("Delete"), "and it stays there");
+
+        holds(named("Delete").performAction(CLICK), "the dialog opens again");
+        holds(named("Keep it").performAction(CLICK), "it closes, and the reader was not in it");
+        SystemClock.sleep(1000);
+        holds(
+                named("Delete").isAccessibilityFocused() == isRead("Delete"),
+                "the button knows whether the reader is on it");
+        if (!isRead("Delete")) {
+            read("Delete");
+        }
+
+        AccessibilityNodeInfo before = named("Delete");
+        system.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS);
+        await("the shade", () -> !activity.hasWindowFocus());
+        SystemClock.sleep(1000);
+        system.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
+        await("the app again", activity::hasWindowFocus);
+        await("the button after the shade", before::refresh);
+        SystemClock.sleep(1000);
+        Log.i(TAG, "    after the shade the reader is on " + says(readers()));
+        holds(isRead("Delete") || before.performAction(READ), "the reader can go back");
+        await("the reader at Delete", () -> isRead("Delete"));
+    }
+
+    private void read(String name) {
+        holds(isRead(name) || named(name).performAction(READ), "the reader goes to " + name);
+        await("the reader at " + name, () -> isRead(name));
+    }
+
+    /** Whether Android says that the reader is on the node with this name. */
+    private boolean isRead(String name) {
+        AccessibilityNodeInfo node = readers();
+        return node != null && says(node, name);
     }
 
     /** A press runs the handler, and the reader hears of what it changed. */

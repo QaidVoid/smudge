@@ -56,7 +56,7 @@
 //! | `reads` | nothing | Returns whether the app has the methods below |
 //! | `node` | the view, view, id | Returns what Android calls the node with this number of the app's accessibility tree, or null without one. The number -1 stands for the whole view |
 //! | `focused` | the view, view, kind | Returns the node that has the focus of the keyboard (1) or of the reader (2), or null |
-//! | `act` | view, id, action, arguments | The reader does something to a node. The numbers of the actions are Android's |
+//! | `act` | view, id, action, arguments, text | The reader does something to a node. The numbers of the actions are Android's, and the text is the one to set, or null |
 //! | `hover` | view, action, x, y | A finger explores the view, in physical pixels. The action is Android's for a mouse that hovers |
 //! | `reaches` | view, number | Returns whether the reader may go to the hosted view with this number, which it must not while a dialog lies above it |
 //! | `tell` | the view | Raises the events that wait after a call that asked for [`TELL`]. Android can ask for a node meanwhile |
@@ -238,7 +238,7 @@ pub(crate) const READER: [(&CStr, &CStr); 7] = [
         c"focused",
         c"(Landroid/view/View;II)Landroid/view/accessibility/AccessibilityNodeInfo;",
     ),
-    (c"act", c"(IIILandroid/os/Bundle;)I"),
+    (c"act", c"(IIILandroid/os/Bundle;Ljava/lang/String;)I"),
     (c"hover", c"(IIFF)I"),
     (c"reaches", c"(II)Z"),
     (c"tell", c"(Landroid/view/View;)V"),

@@ -89,6 +89,17 @@ fn a_press_on_a_tab_shows_its_panel_alone() {
 }
 
 #[test]
+fn a_tab_reports_its_place_among_the_tabs() {
+    let mut harness = scene(RwSignal::new(0), Rc::new(Cell::new(0)));
+    let places = ["One", "Two", "Three"]
+        .map(|name| named(&mut harness, Role::Tab, name).and_then(|tab| tab.position));
+    assert_eq!(places, [Some(0), Some(1), Some(2)]);
+    let nodes = harness.app().semantics_nodes();
+    let list = nodes.iter().find(|node| node.role == Role::TabList);
+    assert_eq!(list.and_then(|list| list.set_size), Some(3));
+}
+
+#[test]
 fn the_arrows_move_along_the_tabs_and_show_each_panel() {
     let selected = RwSignal::new(0);
     let mut harness = scene(selected.clone(), Rc::new(Cell::new(0)));

@@ -1,25 +1,28 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use accesskit_android::Adapter;
 use proptest::prelude::*;
-use smudge_core::element::{IntoElement, show};
+use smudge_core::element::{IntoElement, Placement, show};
 use smudge_core::geometry::Point;
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::semantics::Role as Kind;
+use smudge_core::semantics::{Role as Kind, TextAffinity, TextOffset, TextSelection};
 use smudge_core::style::{Overflow, px};
+use smudge_core::tree::WidgetId;
 use smudge_core::widget::panel;
 use smudge_platform::WindowOptions;
 use smudge_platform::backend::accesskit::{
     Action, ActionData, ActionRequest, ActivationHandler, Node, NodeId, Role, TextPosition,
-    TextSelection, TreeId, TreeUpdate,
+    TextSelection as Selected, TreeId, TreeUpdate,
 };
-use smudge_text::{TextInputExt, TextSystem, label, text_input};
-use smudge_widgets::modal;
+use smudge_text::{Span, SpanStyle, TextInputExt, TextSystem, label, rich_text, text_input};
+use smudge_widgets::{dropdown, modal};
 
-use super::Veil;
+use super::details::{self, Details};
+use super::{STOPS, Stop, Veil, popup};
 use crate::host::keyboard::Call;
-use crate::host::{Host, lend};
+use crate::host::{Host, lend, services};
 use crate::{run, wire};
 
 /// Android's number for a mouse that enters a view.
@@ -118,7 +121,7 @@ fn a_reader_hears_what_changes_until_it_is_switched_off() {
     settle(&mut host);
     host.hover(1, ENTER, 10.0, 10.0);
     assert!(asks(&host, wire::TELL));
-    host.told();
+    host.reader.take_events();
     host.woke();
     assert!(!asks(&host, wire::TELL), "nothing changed");
     text.set(String::from("after"));
@@ -136,7 +139,7 @@ fn a_reader_hears_what_changes_until_it_is_switched_off() {
 fn a_reader_that_asks_before_the_first_frame_hears_of_the_tree_after_it() {
     let (mut host, _text) = said();
     host.hover(1, ENTER, 10.0, 10.0);
-    host.told();
+    host.reader.take_events();
     settle(&mut host);
     assert!(asks(&host, wire::TELL));
 }
@@ -160,7 +163,10 @@ fn a_view_that_ends_takes_only_its_own_reader_along() {
     host.destroyed(1, false);
     assert!(asks(&host, wire::TELL), "the first view is long gone");
     host.destroyed(2, false);
-    assert!(host.told().is_empty(), "nobody is left to hear it");
+    assert!(
+        host.reader.take_events().is_empty(),
+        "nobody is left to hear it"
+    );
 }
 
 #[test]
@@ -211,7 +217,7 @@ fn select(host: &mut Host, anchor: usize, focus: usize) -> bool {
         action: Action::SetTextSelection,
         target_tree: TreeId::ROOT,
         target_node: id,
-        data: Some(ActionData::SetTextSelection(TextSelection {
+        data: Some(ActionData::SetTextSelection(Selected {
             anchor: at(anchor),
             focus: at(focus),
         })),
@@ -261,7 +267,7 @@ fn a_reader_hears_of_the_selection_that_stays_when_the_app_refuses_another() {
     });
     settle(&mut host);
     host.hover(1, ENTER, 10.0, 10.0);
-    host.told();
+    host.reader.take_events();
     host.woke();
     assert!(!asks(&host, wire::TELL));
     let mut update = tree(&mut host, true).expect("the app has drawn");
@@ -274,7 +280,7 @@ fn a_reader_hears_of_the_selection_that_stays_when_the_app_refuses_another() {
         node: line,
         character_index,
     };
-    update.nodes[0].1.set_text_selection(TextSelection {
+    update.nodes[0].1.set_text_selection(Selected {
         anchor: at(1),
         focus: at(3),
     });
@@ -592,7 +598,7 @@ fn a_password_that_grows_past_one_run_changes_nothing() {
     let children = field.expect("the tree has the field").1.children().to_vec();
     host.reader = Default::default();
     host.hover(1, ENTER, 10.0, 10.0);
-    host.told();
+    host.reader.take_events();
     for length in [256, 600, 3, 0] {
         value.set("q".repeat(length));
         host.woke();
@@ -622,11 +628,351 @@ fn a_reader_hears_that_a_password_shows_or_hides_but_not_that_it_grows() {
         ("quixotry", true, true),
     ];
     for (text, hides, heard) in steps {
-        host.told();
+        host.reader.take_events();
         value.set(String::from(text));
         masked.set(hides);
         host.woke();
         settle(&mut host);
         assert_eq!(asks(&host, wire::TELL), heard, "{text:?}, hidden: {hides}");
     }
+}
+
+/// What Android hears of the first node of this kind.
+fn details(host: &mut Host, kind: Kind) -> Option<Details> {
+    let id = widget(host, kind)?;
+    let app = host.app.as_mut().expect("the app has started").app();
+    Details::of(app, id, true)
+}
+
+fn widget(host: &mut Host, kind: Kind) -> Option<WidgetId> {
+    let app = host.app.as_mut().expect("the app has started").app();
+    let nodes = app.semantics_nodes();
+    Some(nodes.iter().find(|node| node.role == kind)?.id)
+}
+
+#[test]
+fn a_field_says_its_hint_and_why_its_value_is_refused() {
+    let refused = RwSignal::new(false);
+    let refuses = refused.clone();
+    let mut host = phone(move || {
+        let (refuses, why) = (refuses.clone(), refuses.clone());
+        text_input(RwSignal::new(String::new()))
+            .placeholder("First and last")
+            .accessible_label("Name")
+            .invalid(move || refuses.get())
+            .accessible_description(move || {
+                String::from(if why.get() {
+                    "Too short"
+                } else {
+                    "As in the passport"
+                })
+            })
+    });
+    settle(&mut host);
+    let sound = details(&mut host, Kind::TextInput).expect("the field has a node");
+    assert_eq!(
+        sound.hint.as_deref(),
+        Some("First and last, As in the passport")
+    );
+    assert_eq!(sound.error, None);
+    refused.set(true);
+    host.woke();
+    settle(&mut host);
+    let wrong = details(&mut host, Kind::TextInput).expect("the field has a node");
+    assert_eq!(wrong.hint.as_deref(), Some("First and last"));
+    assert_eq!(wrong.error.as_deref(), Some("Too short"));
+}
+
+#[test]
+fn a_tab_has_its_place_in_a_row_and_an_option_in_a_column() {
+    let set = |holder, kind| {
+        panel().role(holder).accessible_set_size(3_usize).child(
+            panel()
+                .role(kind)
+                .accessible_position(2_usize)
+                .accessible_selected(true),
+        )
+    };
+    let mut host = phone(move || {
+        let tabs = set(Kind::TabList, Kind::Tab);
+        panel()
+            .child(tabs)
+            .child(set(Kind::ListBox, Kind::ListBoxOption))
+    });
+    settle(&mut host);
+    for (holder, kind, size, place) in [
+        (Kind::TabList, Kind::Tab, [1, 3], [0, 2]),
+        (Kind::ListBox, Kind::ListBoxOption, [3, 1], [2, 0]),
+    ] {
+        let holder = details(&mut host, holder).expect("the set has a node");
+        let item = details(&mut host, kind).expect("the item has a node");
+        assert_eq!((holder.size, item.place), (Some(size), Some(place)));
+        assert!(item.selected);
+    }
+}
+
+#[test]
+fn a_heading_a_link_and_a_dialog_say_what_they_are() {
+    let mut host = phone(|| {
+        panel()
+            .role(Kind::Dialog)
+            .accessible_label("Delete?")
+            .child(label("Account").role(Kind::Heading))
+            .child(label("Help").role(Kind::Link))
+    });
+    settle(&mut host);
+    let title = details(&mut host, Kind::Dialog).and_then(|dialog| dialog.pane);
+    assert_eq!(title.as_deref(), Some("Delete?"));
+    assert!(details(&mut host, Kind::Heading).is_some_and(|it| it.heading && !it.link));
+    assert!(details(&mut host, Kind::Link).is_some_and(|it| it.link && !it.heading));
+}
+
+/// Has the reader do `code` to the field.
+fn act(host: &mut Host, field: WidgetId, code: i32, text: Option<&str>) -> Option<bool> {
+    let mut done = None;
+    host.call(|host| {
+        done = host.act_beyond(NodeId(field.as_u64()), code, text.map(String::from));
+        host.turn();
+    });
+    settle(host);
+    done
+}
+
+/// Selects the first letters of the field and returns whether the reader can
+/// copy, cut and paste there.
+fn offers(host: &mut Host, field: WidgetId) -> [bool; 3] {
+    let focus = ActionRequest {
+        action: Action::Focus,
+        target_tree: TreeId::ROOT,
+        target_node: NodeId(field.as_u64()),
+        data: None,
+    };
+    let app = host.app.as_mut().expect("the app has started");
+    app.accessibility_action(focus);
+    let at = |byte| TextOffset {
+        byte,
+        affinity: TextAffinity::Downstream,
+    };
+    let letters = TextSelection {
+        anchor: at(0),
+        focus: at(3),
+    };
+    assert!(app.app().set_text_selection(field, letters));
+    let details = Details::of(app.app(), field, true).expect("the field has a node");
+    [details::COPY, details::CUT, details::PASTE].map(|code| details.actions.contains(&code))
+}
+
+#[test]
+fn a_reader_replaces_the_text_of_a_field_and_copies_from_it() {
+    let value = RwSignal::new(String::from("before"));
+    let bound = value.clone();
+    let mut host = phone(move || text_input(bound.clone()));
+    settle(&mut host);
+    tree(&mut host, true);
+    let field = widget(&mut host, Kind::TextInput).expect("the field has a node");
+    let new = Some("new words");
+    assert_eq!(act(&mut host, field, details::SET_TEXT, new), Some(true));
+    assert_eq!(value.get(), "new words");
+    let copied = act(&mut host, field, details::COPY, None);
+    assert_eq!(copied, Some(false), "the field has no focus");
+    assert_eq!(offers(&mut host, field), [true; 3]);
+    assert_eq!(act(&mut host, field, details::COPY, None), Some(true));
+    assert!(asks(&host, wire::SERVICES), "the clipboard gets the text");
+}
+
+#[test]
+fn a_reader_copies_no_password() {
+    let (mut host, _value, masked) = secret("quixotry");
+    tree(&mut host, true);
+    let field = widget(&mut host, Kind::PasswordInput).expect("the field has a node");
+    for hides in [true, false] {
+        masked.set(hides);
+        host.woke();
+        settle(&mut host);
+        assert_eq!(offers(&mut host, field), [false, false, true]);
+        assert_eq!(act(&mut host, field, details::COPY, None), Some(false));
+        assert_eq!(act(&mut host, field, details::CUT, None), Some(false));
+    }
+}
+
+/// Takes the reader to the node with this name, and returns its number.
+fn read(host: &mut Host, name: &str, id: i32) -> i32 {
+    let app = host.app.as_mut().expect("the app has started");
+    let nodes = app.app().semantics_nodes();
+    let node = nodes
+        .iter()
+        .find(|node| node.label.as_deref().or(node.value.as_deref()) == Some(name));
+    let node = NodeId(node.expect("the node shows").id.as_u64());
+    host.reader.visit(Stop {
+        id,
+        popup: popup(app, node),
+    });
+    id
+}
+
+/// The nodes that the reader can go back to when something has closed, the
+/// next one last.
+fn back(host: &mut Host) -> Option<Vec<i32>> {
+    host.woke();
+    settle(host);
+    let stops = host.reader.stops.iter().map(|stop| stop.id).collect();
+    std::mem::take(&mut host.reader.returns).then_some(stops)
+}
+
+#[test]
+fn a_reader_goes_back_when_what_held_it_closes() {
+    let open = RwSignal::new(true);
+    let shown = open.clone();
+    let mut host = phone(move || {
+        let list = || {
+            let option = |name| label(name).role(Kind::ListBoxOption);
+            panel()
+                .role(Kind::ListBox)
+                .child(option("Small"))
+                .child(option("Large"))
+        };
+        panel()
+            .role(Kind::ComboBox)
+            .accessible_label("Size")
+            .width(px(100.0))
+            .height(px(40.0))
+            .overlay(shown.clone(), Placement::Below, list)
+    });
+    settle(&mut host);
+    host.hover(1, ENTER, 10.0, 10.0);
+    let size = read(&mut host, "Size", 0);
+    for id in 1..=STOPS as i32 {
+        read(&mut host, if id % 2 == 0 { "Small" } else { "Large" }, id);
+    }
+    assert_eq!(back(&mut host), None, "the list is open");
+    open.set(false);
+    assert_eq!(back(&mut host), Some(vec![size]), "only the box is left");
+}
+
+#[test]
+fn a_reader_goes_back_to_the_dialog_below_the_one_that_closes() {
+    let [first, second] = [true, false].map(RwSignal::new);
+    let (outer, inner) = (first.clone(), second.clone());
+    let mut host = phone(move || {
+        let button = |name| label(name).role(Kind::Button);
+        panel()
+            .column()
+            .child(button("Account"))
+            .child(modal(outer.clone(), move || button("Delete")))
+            .child(modal(inner.clone(), move || button("Sure")))
+    });
+    settle(&mut host);
+    host.hover(1, ENTER, 10.0, 10.0);
+    first.set(false);
+    host.woke();
+    settle(&mut host);
+    let account = read(&mut host, "Account", 1);
+    first.set(true);
+    assert_eq!(back(&mut host), None);
+    let delete = read(&mut host, "Delete", 2);
+    second.set(true);
+    assert_eq!(back(&mut host), None, "it is covered and not closed");
+    read(&mut host, "Sure", 3);
+    second.set(false);
+    assert_eq!(back(&mut host), Some(vec![account, delete]));
+    second.set(true);
+    assert_eq!(back(&mut host), None);
+    read(&mut host, "Sure", 3);
+    first.set(false);
+    assert_eq!(back(&mut host), None, "the one above is open");
+    second.set(false);
+    assert_eq!(back(&mut host), Some(vec![account]));
+}
+
+#[test]
+fn a_reader_on_a_link_goes_back_when_the_dialog_around_its_text_closes() {
+    let open = RwSignal::new(true);
+    let shown = open.clone();
+    let mut host = phone(move || {
+        modal(shown.clone(), || {
+            rich_text(Rc::<[Span]>::from([
+                Span::new("See ", SpanStyle::default()),
+                Span::link("the rules", || {}),
+            ]))
+        })
+    });
+    settle(&mut host);
+    host.hover(1, ENTER, 10.0, 10.0);
+    host.reader.take_events();
+    let update = tree(&mut host, true).expect("the app has drawn");
+    let link = field(&update, Role::Link);
+    let app = host.app.as_mut().expect("the app has started");
+    let popup = popup(app, link);
+    assert!(popup.is_some());
+    host.reader.visit(Stop { id: 1, popup });
+    open.set(false);
+    assert_eq!(back(&mut host), Some(vec![]));
+}
+
+#[test]
+fn a_reader_opens_and_closes_a_branch_without_pressing_it() {
+    let open = RwSignal::new(false);
+    let (shown, set) = (open.clone(), open.clone());
+    let mut host = phone(move || {
+        let (shown, set) = (shown.clone(), set.clone());
+        panel()
+            .role(Kind::TreeItem)
+            .on_press(|| panic!("it is not picked"))
+            .accessible_expanded(move || shown.get())
+            .on_expand(move |open| set.set(open))
+    });
+    settle(&mut host);
+    tree(&mut host, true);
+    let branch = widget(&mut host, Kind::TreeItem).expect("the branch shows");
+    let other = act(&mut host, branch, details::COLLAPSE, None);
+    assert_eq!(other, Some(false), "it is closed");
+    assert_eq!(act(&mut host, branch, details::EXPAND, None), Some(true));
+    assert!(open.get());
+    assert_eq!(act(&mut host, branch, details::COLLAPSE, None), Some(true));
+    assert!(!open.get());
+}
+
+#[test]
+fn a_reader_opens_a_list_again_before_the_next_frame() {
+    let choices = || ["Small", "Large"].map(String::from).to_vec();
+    let mut host = phone(move || dropdown(choices, RwSignal::new(0)));
+    settle(&mut host);
+    tree(&mut host, true);
+    let list = widget(&mut host, Kind::ComboBox).expect("the list shows");
+    let codes = [details::EXPAND, details::COLLAPSE, details::EXPAND];
+    let done = codes.map(|code| {
+        let mut done = None;
+        host.call(|host| {
+            done = host.act_beyond(NodeId(list.as_u64()), code, None);
+            host.turn();
+        });
+        done
+    });
+    assert_eq!(done, [Some(true); 3]);
+}
+
+#[test]
+fn a_reader_pastes_into_a_word_that_the_keyboard_still_works_on() {
+    let value = RwSignal::new(String::new());
+    let bound = value.clone();
+    let mut host = phone(move || text_input(bound.clone()).autofocus());
+    settle(&mut host);
+    tree(&mut host, true);
+    host.clip(true);
+    host.connect(1);
+    let connection = host.canvas.encoder.borrow().ints()[wire::CONNECTION].get();
+    host.edit(Call {
+        connection,
+        what: wire::COMPOSE,
+        a: 0,
+        b: 0,
+        caret: 1,
+        text: String::from("pass"),
+    });
+    settle(&mut host);
+    let field = widget(&mut host, Kind::TextInput).expect("the field has a node");
+    assert_eq!(act(&mut host, field, details::PASTE, None), Some(true));
+    host.service();
+    host.clipboard(1, 0, services::HAS_TEXT, Some(String::from("word")));
+    assert_eq!(value.get(), "password");
 }

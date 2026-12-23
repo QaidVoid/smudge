@@ -403,6 +403,18 @@ impl DriverHandle {
         self.driver.leave_out_hidden(root);
     }
 
+    /// Returns the widget whose text has the link `id`, or `None` when `id` is
+    /// no link inside a text. Such a link is a node of the tree without a
+    /// widget of its own.
+    #[cfg(feature = "a11y")]
+    pub fn accessibility_link(
+        &mut self,
+        id: accesskit::NodeId,
+    ) -> Option<smudge_core::tree::WidgetId> {
+        let root = self.driver.root();
+        self.driver.a11y_link(root, id)
+    }
+
     /// Carries out what a reader asks for, and returns whether the app did it.
     /// A view that is at its end already does not scroll, for example.
     ///

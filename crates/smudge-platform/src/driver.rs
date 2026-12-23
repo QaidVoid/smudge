@@ -1121,6 +1121,17 @@ impl Driver {
         self.on(surface, |pane, _| pane.a11y.leave_out_hidden());
     }
 
+    /// Returns the widget whose text has the link `id` on `surface`.
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    pub(crate) fn a11y_link(
+        &mut self,
+        surface: SurfaceId,
+        id: accesskit::NodeId,
+    ) -> Option<smudge_core::tree::WidgetId> {
+        self.on(surface, |pane, _| pane.a11y.link_target(id))?
+            .map(|(owner, _)| owner)
+    }
+
     /// Carries out `request` of an assistive tool on `surface`, and returns
     /// whether the app did what it asks for.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]

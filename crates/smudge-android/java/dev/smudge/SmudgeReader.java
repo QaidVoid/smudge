@@ -72,7 +72,14 @@ final class SmudgeReader extends AccessibilityNodeProvider
 
     @Override
     public boolean performAction(int id, int action, Bundle arguments) {
-        return follow(Native.act(view.number, id, action, arguments));
+        CharSequence text =
+                arguments == null
+                        ? null
+                        : arguments.getCharSequence(
+                                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE);
+        return follow(
+                Native.act(
+                        view.number, id, action, arguments, text == null ? null : text.toString()));
     }
 
     /**
