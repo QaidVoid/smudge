@@ -12,7 +12,7 @@ use smudge::core::style::{Edges, Length};
 use smudge::core::timer;
 use smudge::core::window::keyboard_inset;
 use smudge::prelude::*;
-use smudge::widgets::{menu, menu_item, toast_host_at, virtual_list_keyed};
+use smudge::widgets::{Toast, menu, menu_item, toast_host_at, virtual_list_keyed};
 
 const EVEN: Color = Color::rgb(0x30, 0x60, 0xf0);
 const ODD: Color = Color::rgb(0xf0, 0xa0, 0x30);
@@ -83,6 +83,7 @@ pub fn scene() -> impl IntoElement + 'static {
     let (beats, open) = (RwSignal::new(false), RwSignal::new(false));
     let (pressed, fielded) = (RwSignal::new(false), RwSignal::new(false));
     let (presses, press, writes) = (pressed.clone(), pressed.clone(), fielded.clone());
+    let (dialogs, toasted, chosen) = (pressed.clone(), pressed.clone(), pressed.clone());
     let (swing, written) = (views.clone(), views.view("field"));
     let (failing, swinging) = (RwSignal::new(false), RwSignal::new(false));
     let (fails, swings) = (failing.clone(), swinging.clone());
@@ -111,7 +112,11 @@ pub fn scene() -> impl IntoElement + 'static {
         b"dialog" => open.set(true),
         b"rows" => listed.set(true),
         b"closed" => open.set(false),
-        b"toast" => (0..4).for_each(|at| told.show(format!("Saved page {at} of this app"))),
+        b"toast" => (0..4).for_each(|at| {
+            let press = toasted.clone();
+            let text = format!("Saved page {at} of this app");
+            told.show_toast(Toast::new(text).on_press(move || press.set(true)));
+        }),
         b"drop" => {
             there.set(false);
             kept.take();
@@ -144,10 +149,12 @@ pub fn scene() -> impl IntoElement + 'static {
             hosted_view(&surface).width(px(260.0)).height(pct(100.0)),
         ))
         .child(panel().height(px(900.0)).shrink(0.0));
-    let items = || {
-        (0..4)
-            .map(|at| menu_item(format!("Item {at}"), || {}))
-            .collect()
+    let items = move || {
+        let item = |at| {
+            let press = chosen.clone();
+            menu_item(format!("Item {at}"), move || press.set(true))
+        };
+        (0..4).map(item).collect()
     };
     panel()
         .width(pct(100.0))
@@ -193,11 +200,13 @@ pub fn scene() -> impl IntoElement + 'static {
                 .height(px(20.0))
                 .background(move || if presses.get() { PRESSED } else { ABOVE }.into()),
         )
-        .child(modal(dialog, || {
+        .child(modal(dialog, move || {
+            let press = dialogs.clone();
             panel()
                 .width(px(120.0))
-                .height(px(400.0))
+                .height(px(600.0))
                 .background(DIALOG)
+                .on_press(move || press.set(true))
         }))
         .child(show(move || lists.get(), move || rows(&views)))
         .child(toast_host_at(&toasts, Placement::TopLeft))

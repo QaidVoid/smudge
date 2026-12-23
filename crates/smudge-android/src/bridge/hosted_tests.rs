@@ -477,6 +477,31 @@ fn a_finger_that_came_down_on_a_view_scrolls_the_list_without_a_loss() {
 }
 
 #[test]
+fn an_app_without_a_view_draws_and_scrolls_as_if_there_were_none_to_have() {
+    let places = |host: &Host| {
+        let ints = host.integers();
+        ints[wire::INTS] - ints[wire::BITMAPS]
+    };
+    for hosts in [false, true] {
+        let (mut host, offset, _) = list(hosts);
+        let mut asked = host.requests();
+        assert_eq!(places(&host) > 0, hosts);
+        let down = if hosts { wire::HANDED } else { wire::DOWN };
+        for (action, y) in [(down, 90.0), (wire::MOVED, 40.0), (wire::UP, 20.0)] {
+            finger(&mut host, action, y);
+            asked |= host.requests();
+            host.frame(1, 0);
+            asked |= host.requests();
+            assert_eq!(places(&host) > 0, hosts);
+        }
+        assert!(*offset.borrow() > 0.0);
+        let of_views = wire::PANS | wire::BRIDGE;
+        assert_eq!(asked & of_views, if hosts { of_views } else { 0 });
+        host.destroyed(1, true);
+    }
+}
+
+#[test]
 fn a_view_that_claims_its_finger_keeps_the_list_still() {
     let (mut host, offset, _) = list(true);
     finger(&mut host, wire::HANDED, 90.0);

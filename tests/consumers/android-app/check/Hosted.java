@@ -328,6 +328,13 @@ public final class Hosted extends Instrumentation {
         heard("a tap on the dialog");
         tell("closed");
         SystemClock.sleep(700);
+        pressed("the dialog", true);
+        tap(80, 70);
+        SystemClock.sleep(700);
+        tap(100, 150);
+        heard("a tap on an item of the menu");
+        SystemClock.sleep(700);
+        pressed("the item", true);
         tap(80, 70);
         SystemClock.sleep(700);
         tap(230, 240);
@@ -335,6 +342,28 @@ public final class Hosted extends Instrumentation {
         SystemClock.sleep(700);
         tap(230, 240);
         heard("a tap after it", MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP);
+
+        tell("unpressed");
+        tell("toast");
+        SystemClock.sleep(1500);
+        float y = 110;
+        Bitmap shown = screen();
+        while (y < 250
+                && (red(shown, 100, y - 8) || red(shown, 100, y) || red(shown, 100, y + 8))) {
+            y += 4;
+        }
+        check("a toast lies over the view at " + y, y < 250);
+        tap(100, y);
+        heard("a tap on a toast");
+        SystemClock.sleep(6000);
+        pressed("the toast", true);
+    }
+
+    private boolean red(Bitmap shown, float x, float y) {
+        return near(
+                shown.getPixel(
+                        corner[0] + Math.round(x * density), corner[1] + Math.round(y * density)),
+                RED);
     }
 
     /** What comes over a view while it is touched takes the end of the touch from it. */
@@ -507,6 +536,9 @@ public final class Hosted extends Instrumentation {
     private void pressed(String what, boolean expected) throws Exception {
         waitForIdleSync();
         SystemClock.sleep(100);
+        Screen.await(
+                "the mark without a dialog above it",
+                () -> near(at(340, 70), PRESSED) || near(at(340, 70), ABOVE));
         boolean was = near(at(340, 70), PRESSED);
         check(what + (was ? " pressed" : " did not press") + " the app", was == expected);
         tell("unpressed");

@@ -21,6 +21,9 @@ import android.view.ViewGroup;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Collections;
+import java.util.List;
+import java.util.TreeSet;
 
 /**
  * Drags the list of {@code bands} in {@code src/lib.rs}, first on the list itself and then on a view
@@ -33,6 +36,11 @@ import java.nio.file.Files;
 public final class Hands extends Instrumentation {
     private static final String TAG = "smudge-check";
     private static final int STEPS = 12;
+
+    /** The native methods that only an app with a view or a handler of its own needs. */
+    private static final List<String> OF_VIEWS =
+            List.of("viewAt", "viewHeight", "bridge", "replied", "event", "publish");
+
     private static final int API_WITH_KINDS = 35;
 
     /** The icons of the bands, which begin anew after the last one. Zero is none at all. */
@@ -92,10 +100,18 @@ public final class Hands extends Instrumentation {
         float alone = offset();
         Debug.stopMethodTracing();
         String called = new String(Files.readAllBytes(calls.toPath()), StandardCharsets.ISO_8859_1);
+        TreeSet<String> natives = new TreeSet<>();
+        for (String line : called.split("\n")) {
+            String[] parts = line.split("\t");
+            if (parts.length > 2 && parts[1].equals("dev.smudge.Native")) {
+                natives.add(parts[2]);
+            }
+        }
+        Log.i(TAG, "without a hosted view a drag calls " + natives);
         boolean plain =
-                called.contains("dev.smudge.Native\tmotion\t")
-                        && !called.contains("dev.smudge.Native\tviewAt\t");
-        Log.i(TAG, "without a hosted view " + (plain ? "no" : "a") + " call asks for one");
+                natives.contains("motion")
+                        && natives.contains("frame")
+                        && Collections.disjoint(natives, OF_VIEWS);
         View above = new View(activity);
         int[] heard = new int[1];
         int[] clicks = new int[1];
