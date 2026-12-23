@@ -26,3 +26,6 @@ smudge-text = { path = "../smudge-text" }
 [package.metadata.docs.rs]
 default-target = "aarch64-linux-android"
 targets = ["aarch64-linux-android"]
+
+[package.metadata.smudge.android]
+java = "java"

@@ -1,23 +1,31 @@
-//! The `android build` command, which packs a Smudge app into an APK with
-//! the tools of the Android SDK, the NDK and a JDK, and without Gradle.
+//! The `android` commands. `build` packs a Smudge app into an APK with the
+//! tools of the Android SDK, the NDK and a JDK, and without Gradle. `run`
+//! also starts it on a device, and `new` makes such an app.
 //!
 //! The steps run in a fixed order: cargo builds the app's library, `aapt2`
-//! turns the manifest into a first APK, `javac` and R8 turn the Java
+//! turns the manifest and the resources into a first APK, `javac` and R8 turn the Java
 //! sources into a dex file, `jar` stores that file and the library in the
 //! APK, `zipalign` aligns it and `apksigner` signs it. Everything is made
 //! in a work directory, and only a finished APK reaches the output path.
 
 mod app;
+mod device;
 mod key;
+mod parts;
 mod tools;
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-use app::App;
+use app::{App, Built};
+use device::Device;
+use parts::{Entries, Part};
 use tools::Tools;
+
+use crate::scaffold::{self, Scaffold};
 
 /// The oldest Android version an app runs on, as an API level.
 const MIN_API: u32 = 29;
@@ -53,29 +61,65 @@ const ABIS: [Abi; 2] = [
     },
 ];
 
-/// One `android build` invocation.
+/// One `android` invocation.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Task {
+    /// `new`, which makes an app.
+    New(Scaffold),
+    /// `build`, which packs one.
+    Build(Options),
+    /// `run`, which packs one for the device of this name, or for the only
+    /// one there is, and starts it there.
+    Run(Options, Option<String>),
+}
+
+/// What to pack.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Options {
     /// The package to build, or none for the one of the current directory.
     package: Option<String>,
     /// Whether to build with the release profile.
     release: bool,
-    /// The architectures the APK holds a library for.
+    /// The architectures the APK holds a library for. The device decides
+    /// for `run`.
     abis: Vec<Abi>,
 }
 
 /// Parses an `android` invocation, answering none when the arguments name
 /// another command, and the reason when they name this one wrongly.
-pub(crate) fn parse(args: &[String]) -> Option<Result<Options, String>> {
+pub(crate) fn parse(args: &[String]) -> Option<Result<Task, String>> {
     let (command, rest) = args.split_first()?;
     (command == "android").then(|| match rest.split_first() {
-        Some((command, rest)) if command == "build" => parse_build(rest),
-        _ => Err(String::from("android takes the command build")),
+        Some((command, rest)) if command == "new" => scaffold::parse_android(rest).map(Task::New),
+        Some((command, rest)) if command == "build" => {
+            let (mut options, _) = parse_options(command, rest, &["--target"])?;
+            if options.abis.is_empty() {
+                options.abis.push(ABIS[0]);
+            }
+            Ok(Task::Build(options))
+        }
+        Some((command, rest)) if command == "run" => {
+            let (options, device) = parse_options(command, rest, &["--device"])?;
+            Ok(Task::Run(options, device))
+        }
+        _ => Err(String::from(
+            "android takes one of the commands new, build and run",
+        )),
     })
 }
 
-/// Parses the options that follow `android build`.
-fn parse_build(args: &[String]) -> Result<Options, String> {
+/// Parses the options that follow `android` and `command`, which takes `own`
+/// besides the common ones. Answers the device they name beside the rest.
+///
+/// # Errors
+///
+/// Returns the option that is not one, or that lacks its value.
+fn parse_options(
+    command: &str,
+    args: &[String],
+    own: &[&str],
+) -> Result<(Options, Option<String>), String> {
+    let mut device = None;
     let mut options = Options {
         package: None,
         release: false,
@@ -91,10 +135,11 @@ fn parse_build(args: &[String]) -> Result<Options, String> {
             Some((flag, value)) => (flag, Some(String::from(value))),
             None => (arg.as_str(), None),
         };
-        if !["-p", "--package", "--target"].contains(&flag) {
+        if !["-p", "--package"].contains(&flag) && !own.contains(&flag) {
             return Err(format!(
-                "{arg} is not an option of android build, which takes -p, \
-                 --release and --target"
+                "{arg} is not an option of android {command}, which takes -p, \
+                 --release and {}",
+                own.join(", ")
             ));
         }
         let value = inline
@@ -109,23 +154,26 @@ fn parse_build(args: &[String]) -> Result<Options, String> {
             if !options.abis.contains(abi) {
                 options.abis.push(*abi);
             }
+        } else if flag == "--device" {
+            device = Some(value);
         } else {
             options.package = Some(value);
         }
     }
-    if options.abis.is_empty() {
-        options.abis.push(ABIS[0]);
-    }
-    Ok(options)
+    Ok((options, device))
 }
 
-/// Builds the APK, and answers success, or reports why it failed.
-pub(crate) fn run(options: &Options) -> ExitCode {
-    match build(options) {
-        Ok(apk) => {
-            println!("made {}", apk.display());
-            ExitCode::SUCCESS
-        }
+/// Does the task, and answers success, or reports why it failed.
+pub(crate) fn run(task: Task) -> ExitCode {
+    let done = match task {
+        Task::New(scaffold) => return scaffold::run(&scaffold),
+        Task::Build(options) => Tools::find()
+            .and_then(|tools| build(&tools, &options))
+            .map(|_| ()),
+        Task::Run(options, device) => start(options, device.as_deref()),
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
         Err(reason) => {
             eprintln!("cargo smudge: {reason}");
             ExitCode::FAILURE
@@ -133,7 +181,24 @@ pub(crate) fn run(options: &Options) -> ExitCode {
     }
 }
 
-/// Runs every step and answers the path of the APK.
+/// Builds the app for the device `wanted` names, starts it there and shows
+/// its log.
+///
+/// # Errors
+///
+/// Returns why the device, the build or the start failed.
+fn start(mut options: Options, wanted: Option<&str>) -> Result<(), String> {
+    let tools = Tools::find()?;
+    let device = Device::find(tools.adb()?, wanted)?;
+    options.abis = vec![device.abi()?];
+    let (apk, id, _lock) = build(&tools, &options)?;
+    println!("installing on {}", device.model);
+    device.install(&apk, &id)?;
+    device.start(&id)
+}
+
+/// Runs every step, and answers the path of the APK, the app's id, and the
+/// lock that keeps another build from replacing the APK.
 ///
 /// The APK holds the library without its symbols, and the one cargo built
 /// keeps them for a debugger. Stored files carry a fixed date, so an
@@ -143,43 +208,47 @@ pub(crate) fn run(options: &Options) -> ExitCode {
 ///
 /// Returns what is missing, or the message of the step that failed. The
 /// output path then holds what it held before.
-fn build(options: &Options) -> Result<PathBuf, String> {
-    let tools = Tools::find()?;
-    let app = App::read(options.package.as_deref())?;
+fn build(tools: &Tools, options: &Options) -> Result<(PathBuf, String, File), String> {
+    let app = App::read(options.package.as_deref(), &options.abis)?;
     let profile = if options.release { "release" } else { "debug" };
     let out = app.target_dir.join("android").join(profile);
     let work = app.build_dir().join(profile);
     make_dir(&out)?;
     make_dir(&work)?;
-    let _lock = lock(&work.join("lock"))?;
+    let lock = lock(&work.join("lock"))?;
+    app.entries(std::slice::from_ref(&app.own))?;
+    compile_resources(tools, &work, &app, std::slice::from_ref(&app.own))?;
 
     let stage = work.join("stage");
     fresh_dir(&stage)?;
     let mut entries = Vec::new();
-    let mut java = None;
+    let mut parts: Vec<Part> = Vec::new();
     for abi in &options.abis {
         let entry = format!("lib/{}/lib{}.so", abi.name, app.library);
         make_dir(&stage.join("lib").join(abi.name))?;
-        let (library, sources) = build_library(&app, &tools, *abi, options.release)?;
-        if java.get_or_insert_with(|| sources.clone()) != &sources {
-            return Err(String::from(
-                "the targets use different versions of smudge-android. Build them one by one",
-            ));
+        let built = build_library(&app, tools, *abi, options.release)?;
+        for part in built.parts {
+            if !parts.contains(&part) {
+                parts.push(part);
+            }
         }
         step(
             "llvm-strip",
             Command::new(tools.ndk_tool("llvm-strip"))
                 .args(["--strip-unneeded", "-o"])
                 .arg(stage.join(&entry))
-                .arg(library),
+                .arg(built.library),
         )?;
-        check_needed(&tools, *abi, &stage.join(&entry))?;
+        check_needed(tools, *abi, &stage.join(&entry))?;
         entries.push(entry);
     }
-    let java = java.ok_or("no target was named")?;
+    parts.sort_by(|one, other| (&one.name, &one.version).cmp(&(&other.name, &other.version)));
+    let wanted = app.entries(&parts)?;
+    report(&wanted);
 
     let manifest = work.join("AndroidManifest.xml");
-    write(&manifest, app.manifest(options.release))?;
+    write(&manifest, app.manifest(options.release, &wanted))?;
+    let resources = compile_resources(tools, &work, &app, &parts)?;
     let raw = work.join("raw.apk");
     let kept = work.join("manifest.pro");
     step(
@@ -193,10 +262,12 @@ fn build(options: &Options) -> Result<PathBuf, String> {
             .arg("--manifest")
             .arg(&manifest)
             .arg("--proguard")
-            .arg(&kept),
+            .arg(&kept)
+            .args(resources),
     )?;
 
-    let dex = build_dex(&java, &tools, &work, &kept, options.release)?;
+    let dex = build_dex(&parts, tools, &work, &kept, options.release)?;
+    check_classes(tools, &work.join("classes"), &wanted)?;
     let mut store = tools.java("jar");
     store
         .args(["--update", "--no-compress", "--no-manifest"])
@@ -220,7 +291,7 @@ fn build(options: &Options) -> Result<PathBuf, String> {
             .arg(&aligned),
     )?;
     let signed = work.join("signed.apk");
-    let key = key::debug(&tools)?;
+    let key = key::debug(tools)?;
     step(
         "apksigner",
         tools
@@ -237,10 +308,83 @@ fn build(options: &Options) -> Result<PathBuf, String> {
             .arg(&signed)
             .arg(&aligned),
     )
-    .map_err(|reason| key::explain(&tools, &key, reason))?;
+    .map_err(|reason| key::explain(tools, &key, reason))?;
     let apk = out.join(format!("{}.apk", app.name));
     std::fs::rename(&signed, &apk).map_err(|error| format!("{}: {error}", apk.display()))?;
-    Ok(apk)
+    println!("made {}", apk.display());
+    Ok((apk, app.id, lock))
+}
+
+/// Prints each permission of the app with the packages that ask for it, so
+/// none is added unseen.
+fn report(entries: &Entries) {
+    for (permission, owners) in entries.permissions() {
+        println!("the app asks for {permission}, needed by {owners}");
+    }
+}
+
+/// Compiles the resources of the `parts` and the backup rules of the app,
+/// and answers a file for each that has some.
+///
+/// # Errors
+///
+/// Returns what is wrong with a resource.
+fn compile_resources(
+    tools: &Tools,
+    work: &Path,
+    app: &App,
+    parts: &[Part],
+) -> Result<Vec<PathBuf>, String> {
+    let dir = work.join("resources");
+    fresh_dir(&dir)?;
+    let own = dir.join("own");
+    let rules = app.backup_rules();
+    for (name, text) in &rules {
+        make_dir(&own.join("xml"))?;
+        write(&own.join("xml").join(format!("{name}.xml")), text)?;
+    }
+    let mut compiled = Vec::new();
+    let folders = parts.iter().filter_map(|part| part.resources.as_ref());
+    for resources in folders.chain((!rules.is_empty()).then_some(&own)) {
+        let file = dir.join(format!("{}.zip", compiled.len()));
+        step(
+            "aapt2",
+            Command::new(&tools.aapt2)
+                .args(["compile", "--dir"])
+                .arg(resources)
+                .arg("-o")
+                .arg(&file),
+        )?;
+        compiled.push(file);
+    }
+    Ok(compiled)
+}
+
+/// Refuses a component of the manifest whose class is neither among the
+/// compiled ones in `classes` nor a part of Android. The app would install
+/// and fail when Android starts it.
+///
+/// # Errors
+///
+/// Returns the class and who asked for it, or why Android's classes could
+/// not be listed.
+fn check_classes(tools: &Tools, classes: &Path, entries: &Entries) -> Result<(), String> {
+    let file = |class: &str| format!("{}.class", class.replace('.', "/"));
+    let mut missing = entries
+        .classes()
+        .filter(|(class, _)| !classes.join(file(class)).is_file())
+        .peekable();
+    if missing.peek().is_none() {
+        return Ok(());
+    }
+    let mut list = tools.java("jar");
+    let android = step("jar", list.arg("--list").arg("--file").arg(&tools.platform))?;
+    match missing.find(|(class, _)| android.lines().all(|line| line != file(class))) {
+        None => Ok(()),
+        Some((class, owners)) => Err(format!(
+            "the manifest entries of {owners} name the class {class}, which no Java source holds"
+        )),
+    }
 }
 
 /// Refuses a library that needs another one Android does not have, since
@@ -280,8 +424,8 @@ fn check_needed(tools: &Tools, abi: Abi, library: &Path) -> Result<(), String> {
     }
 }
 
-/// Builds the app's library for `abi`, and answers its path and the
-/// directory of the Java sources that belong to it.
+/// Builds the app's library for `abi`, and answers it with what the
+/// packages in it bring.
 ///
 /// The crate type comes from here, so the app's own library stays an
 /// ordinary one that its binary can use. It is the only crate type of the
@@ -293,12 +437,7 @@ fn check_needed(tools: &Tools, abi: Abi, library: &Path) -> Result<(), String> {
 ///
 /// Returns that cargo failed, whose own output already said why, or that
 /// the app was built without its Android side.
-fn build_library(
-    app: &App,
-    tools: &Tools,
-    abi: Abi,
-    release: bool,
-) -> Result<(PathBuf, PathBuf), String> {
+fn build_library(app: &App, tools: &Tools, abi: Abi, release: bool) -> Result<Built, String> {
     let dir = app.build_dir().join("cargo");
     let name = abi.triple.replace('-', "_");
     let clang = tools.clang(abi.triple, "clang");
@@ -339,25 +478,37 @@ fn build_library(
 /// Both compilers are skipped when nothing they read has changed since
 /// they last succeeded and the dex files are still there. A text beside
 /// those tells, which holds the calls, what identifies the tools, the
-/// sources, and the size of each dex file.
+/// sources, and the size of each dex file. Rules that read further files,
+/// which that text does not hold, compile every time.
 ///
 /// # Errors
 ///
 /// Returns the message of the compiler that failed, or why a file could
 /// not be read or written.
 fn build_dex(
-    java: &Path,
+    parts: &[Part],
     tools: &Tools,
     work: &Path,
     kept: &Path,
     release: bool,
 ) -> Result<PathBuf, String> {
     let dex = work.join("dex");
-    let sources = files(java, "java")?;
-    if sources.is_empty() {
-        return Err(format!("{} holds no Java source", java.display()));
+    let mut sources = Vec::new();
+    for java in parts.iter().filter_map(|part| part.java.as_ref()) {
+        sources.extend(files(java, "java")?);
     }
+    let shrinker: Vec<&Path> = parts
+        .iter()
+        .filter_map(|part| part.rules.as_deref())
+        .chain([kept])
+        .collect();
     let classes = work.join("classes");
+    let named = work.join("sources");
+    let quoted = |path: &PathBuf| {
+        let path = path.display().to_string();
+        format!("\"{}\"\n", path.replace('\\', r"\\").replace('"', "\\\""))
+    };
+    write(&named, sources.iter().map(quoted).collect::<String>())?;
     let mut javac = tools.java("javac");
     javac
         .args(["--release", "17", "-encoding", "UTF-8"])
@@ -365,7 +516,7 @@ fn build_dex(
         .arg(&tools.platform)
         .arg("-d")
         .arg(&classes)
-        .args(&sources);
+        .arg(argument_file(&named));
     let rules = work.join("rules.pro");
     write(&rules, RULES)?;
     let mode = if release {
@@ -383,18 +534,26 @@ fn build_dex(
         .arg("--lib")
         .arg(&tools.platform)
         .arg("--pg-conf")
-        .arg(kept)
-        .arg("--pg-conf")
         .arg(&rules)
+        .args(
+            shrinker
+                .iter()
+                .flat_map(|file| [Path::new("--pg-conf"), file]),
+        )
         .arg("--output")
         .arg(&dex);
 
     let mut input = format!("{javac:?}\n{r8:?}\n{}{RULES}", tools.identity()?);
-    for path in sources.iter().map(PathBuf::as_path).chain([kept]) {
+    let mut reads_more = false;
+    for path in &shrinker {
+        reads_more |= includes(&read(path)?);
+    }
+    for path in sources.iter().map(PathBuf::as_path).chain(shrinker) {
         input.push_str(&format!("{path:?}\n{}\n", read(path)?));
     }
     let stamp = dex.join("input");
-    if let Ok(last) = std::fs::read_to_string(&stamp)
+    if !reads_more
+        && let Ok(last) = std::fs::read_to_string(&stamp)
         && last == format!("{input}{}", sizes(&dex)?)
     {
         return Ok(dex);
@@ -402,9 +561,32 @@ fn build_dex(
     fresh_dir(&classes)?;
     fresh_dir(&dex)?;
     step("javac", &mut javac)?;
-    step("R8", r8.args(files(&classes, "class")?))?;
+    let named = work.join("compiled");
+    let compiled: String = files(&classes, "class")?
+        .iter()
+        .map(|path| format!("{}\n", path.display()))
+        .collect();
+    write(&named, compiled)?;
+    step("R8", r8.arg(argument_file(&named)))?;
     write(&stamp, format!("{input}{}", sizes(&dex)?))?;
     Ok(dex)
+}
+
+/// The argument that makes a compiler read further ones from the file at
+/// `path`, since a command line can be too short for every class of an app.
+fn argument_file(path: &Path) -> OsString {
+    let mut argument = OsString::from("@");
+    argument.push(path);
+    argument
+}
+
+/// Whether the shrinker `rules` read another file, by an option or by its
+/// short form.
+fn includes(rules: &str) -> bool {
+    rules.contains("-include ")
+        || rules
+            .lines()
+            .any(|line| line.trim_start().starts_with('@') || line.trim_end().ends_with("-include"))
 }
 
 /// The dex files in `dir`, each with its size.

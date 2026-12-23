@@ -1,4 +1,4 @@
-//! Integration tests for `cargo smudge android build`.
+//! Integration tests for `cargo smudge android build` and `run`.
 //!
 //! Cargo builds a small app for real. The SDK, the NDK and the JDK are
 //! folders of scripts that write down how they were called and make the
@@ -23,7 +23,7 @@ after() { want=$1; shift; while [ "$1" != "$want" ]; do shift; done; out=$2; }
 /// What each script does, by its path below the scratch directory. Each
 /// passes on the contents of what it reads, so the APK shows what it was
 /// made of.
-const TOOLS: [(&str, &str); 14] = [
+const TOOLS: [(&str, &str); 15] = [
     ("sdk/build-tools/36.1.0/aapt2", AAPT2),
     ("sdk/build-tools/36.1.0/zipalign", ZIPALIGN),
     ("NDK/aarch64-linux-android29-clang", CLANG),
@@ -37,14 +37,12 @@ const TOOLS: [(&str, &str); 14] = [
         "printf 'NeededLibraries [\\n  libc.so\\n%s]\\n' \"${FAKE_NEEDED:+  $FAKE_NEEDED
 }\"",
     ),
-    (
-        "jdk/bin/javac",
-        "after -d \"$@\"; echo class > \"$out/A.class\"",
-    ),
+    ("jdk/bin/javac", JAVAC),
     ("jdk/bin/jar", JAR),
     ("jdk/bin/keytool", KEYTOOL),
     ("jdk/bin/java", JAVA),
     ("sdk/build-tools/9.0.0/aapt2", "exit 1"),
+    ("sdk/platform-tools/adb", ADB),
 ];
 
 /// Joins the object files, which hold the names of the app's functions.
@@ -55,15 +53,57 @@ mv "$out.new" "$out""#;
 /// Copies the library, late enough for another build to replace it.
 const STRIP: &str = "after -o \"$@\"; sleep 0.3; cat \"$last\" > \"$out\"";
 
-/// Writes the first APK and the rules `aapt2` derives from the manifest.
-const AAPT2: &str = r#"after -o "$@"; echo base > "$out"
+/// Compiles resources, or writes the first APK and the rules `aapt2`
+/// derives from the manifest.
+const AAPT2: &str = r#"if [ "$1" = compile ]; then
+    after --dir "$@"; dir=$out; after -o "$@"
+    find "$dir" -type f -exec cat {} + > "$out"; exit
+fi
+after --manifest "$@"; manifest=$out
+after -o "$@"; { echo base; cat "$manifest"; } > "$out"
+for each; do case "$each" in *.zip) cat "$each" >> "$out";; esac; done
 after --proguard "$@"; echo "-keep class A" > "$out""#;
 
-/// Adds the contents of each stored file.
-const JAR: &str = r#"after --file "$@"; apk=$out
+/// Plays a phone and an emulator, whose log holds the lines of two apps.
+const ADB: &str = r#"case "$*" in
+    "devices -l") printf 'List of devices attached\n%s\n' "$FAKE_DEVICES";;
+    *getprop*) echo x86_64,arm64-v8a;;
+    *install*) if [ "$FAKE_FAILURE" = "other key" ]; then
+        echo "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]" >&2; exit 1
+    fi
+        if [ -n "$FAKE_SLOW" ]; then
+            touch "$FAKE_LOG.installing"
+            for _ in 1 2 3 4 5 6 7 8; do grep -q SECOND "$last" && break; sleep 0.5; done
+            cat "$last" > "$FAKE_LOG.installed"
+        fi; echo Success;;
+    *get-current-user*) echo 10;;
+    *"list packages --user 10 "*) echo "package:dev.smudge.hello.beta uid:1010300"
+        echo "package:dev.smudge.hello uid:1010234";;
+    *"list packages"*) echo "package:dev.smudge.hello uid:10234,1010234";;
+    *"am start --user 10 "*) echo "Starting: Intent { cmp=com.example.Error/dev.smudge.SmudgeActivity }";;
+    *"am start"*) echo "Error: no user was named";;
+    *date*) echo 1700000000;;
+    *logcat*) echo "12-22 19:00:00.123 10300  41  43 I smudge  : of another app"
+        echo "12-22 19:00:00.124 10234  45  46 I smudge  : of another person"
+        echo "12-22 19:00:00.124       1010234    47 I smudge  : of a process"
+        echo "12-22 19:00:00.125 1010234  42  44 I smudge  : of this app"
+        if [ -n "$FAKE_IDLE" ]; then echo $$ > "$FAKE_LOG.pid"; exec sleep 30; fi;;
+esac"#;
+
+/// Lists the classes of Android, or adds the contents of each stored file.
+const JAR: &str = r#"if [ "$1" = --list ]; then echo android/app/Service.class; exit; fi
+after --file "$@"; apk=$out
 while [ $# -gt 0 ]; do
     if [ "$1" = -C ]; then cat "$2/$3" >> "$apk"; shift 2; fi
     shift
+done"#;
+
+/// Compiles each source in the argument file to a class of its own.
+const JAVAC: &str = r#"after -d "$@"; classes=$out
+sed 's/^"//; s/"$//; s/\\\(.\)/\1/g' "${last#@}" | while IFS= read -r source; do
+    package=$(sed -n 's/^ *package \([A-Za-z.]*\);.*/\1/p' "$source" | head -n 1 | tr . /)
+    mkdir -p "$classes/$package"
+    cat "$source" > "$classes/$package/$(basename "$source" .java).class"
 done"#;
 
 /// Copies the APK.
@@ -78,6 +118,10 @@ echo half >> "$out"; sleep 0.5; echo key >> "$out""#;
 /// half way when the test asks it to or the key is empty.
 const JAVA: &str = r#"if [ "$name" = r8 ]; then
     after --output "$@"; echo dex > "$out/classes.dex"
+    for each; do case "$each" in
+        *.pro) cat "$each" >> "$out/classes.dex";;
+        @*) while IFS= read -r class; do cat "$class" >> "$out/classes.dex"; done < "${each#@}";;
+    esac; done
 else
     after --ks "$@"; key=$out
     after --out "$@"; echo half > "$out"
@@ -86,6 +130,9 @@ else
     fi
     { cat "$last"; echo signed; } > "$out"
 fi"#;
+
+/// A phone in the list of devices.
+const PHONE: &str = "PHONE1 device usb:1-2 model:Pixel_8";
 
 /// A copy of the fixture beside fake tools, in a directory whose name a
 /// shell would take apart. It is removed again when the test passes.
@@ -130,10 +177,15 @@ impl Scratch {
     /// The command `android build` in the app's directory, with the fake
     /// tools and `failure` as the one that fails.
     fn command(&self, args: &[&str], failure: &str) -> Command {
+        self.android("build", args, failure)
+    }
+
+    /// The command `android` with `task`, as [`Scratch::command`] runs it.
+    fn android(&self, task: &str, args: &[&str], failure: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-smudge"));
         command
             .current_dir(self.0.join("app/app"))
-            .args(["smudge", "android", "build"])
+            .args(["smudge", "android", task])
             .args(args)
             .env("CARGO_NET_OFFLINE", "true")
             .env("CARGO_TARGET_DIR", self.0.join("target"))
@@ -146,6 +198,9 @@ impl Scratch {
             .env("XDG_DATA_HOME", self.0.join("data"))
             .env("LC_ALL", "C")
             .env("FAKE_NEEDED", "")
+            .env("FAKE_DEVICES", PHONE)
+            .env("FAKE_SLOW", "")
+            .env("FAKE_IDLE", "")
             .env("FAKE_LOG", self.0.join("log"))
             .env("FAKE_FAILURE", failure);
         command
@@ -154,11 +209,13 @@ impl Scratch {
     /// Runs `android build` and answers its output and the calls of the
     /// tools, each with its arguments.
     fn build(&self, args: &[&str], failure: &str) -> (Output, Vec<Vec<String>>) {
+        self.logged(&mut self.command(args, failure))
+    }
+
+    /// Runs `command` and answers the same as [`Scratch::build`].
+    fn logged(&self, command: &mut Command) -> (Output, Vec<Vec<String>>) {
         let _ = std::fs::remove_file(self.0.join("log"));
-        let output = self
-            .command(args, failure)
-            .output()
-            .expect("cargo smudge could not start");
+        let output = command.output().expect("cargo smudge could not start");
         let log = std::fs::read_to_string(self.0.join("log")).unwrap_or_default();
         let calls = log
             .split("== ")
@@ -615,7 +672,7 @@ fn takes_the_newest_ndk_that_is_complete_and_relative_folders() {
     assert_ok(&output);
     let log = std::fs::read_to_string(scratch.0.join("log")).expect("a log");
     assert!(
-        !log.lines().any(|line| line.starts_with('@')),
+        !log.lines().any(|line| line.starts_with("@sdk")),
         "a tool would read an argument file: {log}"
     );
 }
@@ -633,4 +690,358 @@ fn refuses_an_sdk_path_java_takes_apart() {
     assert!(!output.status.success(), "the path was accepted");
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(errors.contains("separator"), "{errors}");
+}
+
+/// Adds a crate to the fixture's app that brings a Java class, a resource, a
+/// service, a rule for the shrinker and a permission.
+fn add_camera(scratch: &Scratch) {
+    let camera = scratch.0.join("app/camera");
+    for (file, text) in [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"camera\"\nversion = \"1.0.0\"\nedition = \"2024\"\n\
+             [package.metadata.smudge.android]\npermissions = [\"android.permission.CAMERA\"]\n\
+             java = \"java\"\nresources = \"res\"\nmanifest = \"entries.xml\"\n\
+             rules = \"rules.pro\"\n",
+        ),
+        ("src/lib.rs", ""),
+        ("java/cam/Scan.java", "package cam; class Scan {}\n"),
+        ("java/cam/Watch.java", "package cam; class Watch {}\n"),
+        (
+            "res/values/strings.xml",
+            "<resources><!-- a word --></resources>\n",
+        ),
+        ("rules.pro", "-keep class cam.Scan\n"),
+        (
+            "entries.xml",
+            "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\
+             <application><service android:name=\"cam.Watch\"/></application></manifest>",
+        ),
+    ] {
+        write(&camera.join(file), text);
+    }
+    let workspace = scratch.0.join("app/Cargo.toml");
+    let text = std::fs::read_to_string(&workspace).expect("a manifest");
+    write(
+        &workspace,
+        &text.replace("[\"app\"", "[\"app\", \"camera\""),
+    );
+    let app = scratch.0.join("app/app/Cargo.toml");
+    let text = std::fs::read_to_string(&app).expect("a manifest");
+    let with = "[dependencies]\ncamera = { path = \"../camera\" }\n";
+    write(&app, &text.replace("[dependencies]\n", with));
+}
+
+#[test]
+fn a_crate_brings_its_parts_and_takes_them_with_it() {
+    let scratch = Scratch::new("parts");
+    let app = scratch.0.join("app/app/Cargo.toml");
+    let without = std::fs::read_to_string(&app).expect("a manifest");
+    add_camera(&scratch);
+    let parts = [
+        "class Scan",
+        "a word",
+        "cam.Watch",
+        "-keep class cam.Scan",
+        "android.permission.CAMERA",
+    ];
+    let (output, _) = scratch.build(&[], "");
+    assert_ok(&output);
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        said.contains("android.permission.CAMERA, needed by camera 1.0.0"),
+        "the permission was added unseen:\n{said}"
+    );
+    for part in parts {
+        assert!(scratch.holds("hello-android", part), "{part} is missing");
+    }
+
+    let (output, calls) = scratch.build(&[], "");
+    assert_ok(&output);
+    let calls = names(&calls);
+    assert!(
+        !calls.contains(&"javac") && !calls.contains(&"r8"),
+        "nothing changed, and Java was compiled again: {calls:?}"
+    );
+    write(
+        &scratch.0.join("app/camera/rules.pro"),
+        "-keep class cam.**\n",
+    );
+    let (output, _) = scratch.build(&[], "");
+    assert_ok(&output);
+    assert!(scratch.holds("hello-android", "-keep class cam.**"));
+
+    write(&app, &without);
+    let (output, _) = scratch.build(&[], "");
+    assert_ok(&output);
+    for part in parts {
+        assert!(!scratch.holds("hello-android", part), "{part} stayed");
+    }
+}
+
+#[test]
+fn names_a_part_that_is_not_there() {
+    let scratch = Scratch::new("lost");
+    add_camera(&scratch);
+    std::fs::remove_file(scratch.0.join("app/camera/rules.pro")).expect("the rules");
+    let (output, _) = scratch.build(&[], "");
+    assert!(!output.status.success(), "the lost file went unseen");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        errors.contains("camera names") && errors.contains("rules.pro"),
+        "{errors}"
+    );
+}
+
+#[test]
+fn run_installs_on_the_only_device_and_prints_only_the_apps_lines() {
+    let scratch = Scratch::new("run");
+    let (output, calls) = scratch.logged(&mut scratch.android("run", &[], ""));
+    let said = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("Pixel 8"), "{said}\n{errors}");
+    assert!(said.contains(": of this app"), "{said}\n{errors}");
+    for other in ["of another app", "of another person", "of a process"] {
+        assert!(!said.contains(other), "{said}");
+    }
+    assert!(errors.contains("no log any more"), "{errors}");
+    assert!(
+        calls
+            .iter()
+            .any(|call| call[0] == "x86_64-linux-android29-clang"),
+        "the app was not built for the device: {calls:?}"
+    );
+    let adb: Vec<_> = calls.iter().filter(|call| call[0] == "adb").collect();
+    assert_eq!(adb[0][1..], ["devices", "-l"]);
+    for call in &adb[1..] {
+        assert_eq!(call[1..3], ["-s", "PHONE1"], "a call names no device");
+    }
+    for (word, arg) in [
+        ("install", "-r"),
+        ("start", "dev.smudge.hello/dev.smudge.SmudgeActivity"),
+        ("logcat", "1700000000.000"),
+    ] {
+        assert!(
+            adb.iter().any(|call| {
+                call.iter().any(|each| each == word) && call.iter().any(|each| each == arg)
+            }),
+            "adb was not told to {word} with {arg}: {adb:?}"
+        );
+    }
+}
+
+#[test]
+fn run_builds_nothing_before_the_device_is_clear() {
+    let scratch = Scratch::new("several");
+    let two = format!("{PHONE}\nemulator-5560 device model:sdk_gphone64");
+    let (output, calls) = scratch.logged(scratch.android("run", &[], "").env("FAKE_DEVICES", &two));
+    assert!(!output.status.success(), "a device was guessed");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    for part in ["--device", "Pixel 8", "sdk gphone64"] {
+        assert!(errors.contains(part), "{part} is not in\n{errors}");
+    }
+    assert_eq!(names(&calls), ["adb"]);
+}
+
+#[test]
+fn run_never_removes_an_app_signed_with_another_key() {
+    let scratch = Scratch::new("other");
+    let (output, calls) = scratch.logged(&mut scratch.android("run", &[], "other key"));
+    assert!(!output.status.success(), "the refusal went unseen");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    for part in ["dev.smudge.hello", "another key", "deletes its data"] {
+        assert!(errors.contains(part), "{part} is not in\n{errors}");
+    }
+    let count = |word: &str| {
+        let named = calls
+            .iter()
+            .filter(|call| call.iter().any(|arg| arg == word));
+        named.count()
+    };
+    assert_eq!((count("install"), count("uninstall")), (1, 0), "{calls:?}");
+}
+
+/// Puts `lines` into the app's table for Android.
+fn configure(scratch: &Scratch, lines: &str) {
+    let app = scratch.0.join("app/app/Cargo.toml");
+    let text = std::fs::read_to_string(&app).expect("a manifest");
+    let table = "[package.metadata.smudge.android]\n";
+    write(&app, &text.replace(table, &format!("{table}{lines}\n")));
+}
+
+/// Panics unless `output` failed with every one of `parts` in its errors.
+fn assert_refused(output: &Output, parts: &[&str]) {
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "it went unseen: {parts:?}");
+    for part in parts {
+        assert!(errors.contains(part), "{part} is not in\n{errors}");
+    }
+}
+
+#[test]
+fn the_apps_own_mistakes_show_before_the_library_is_built() {
+    let scratch = Scratch::new("early");
+    configure(&scratch, "manifest = \"entries.xml\"");
+    write(
+        &scratch.0.join("app/app/entries.xml"),
+        "<manifest><uses-sdk/></manifest>",
+    );
+    let (output, calls) = scratch.build(&[], "");
+    assert_refused(&output, &["entries.xml", "<uses-sdk>"]);
+    assert!(calls.is_empty(), "a tool ran: {calls:?}");
+}
+
+#[test]
+fn two_versions_of_a_crate_keep_their_own_resources() {
+    let scratch = Scratch::new("versions");
+    add_camera(&scratch);
+    let newer = scratch.0.join("newer");
+    copy(&scratch.0.join("app/camera"), &newer);
+    for (file, from, to) in [
+        ("newer/Cargo.toml", "1.0.0", "2.0.0"),
+        ("newer/Cargo.toml", "java = \"java\"\n", ""),
+        ("newer/res/values/strings.xml", "a word", "a newer word"),
+        (
+            "app/app/Cargo.toml",
+            "[dependencies]\n",
+            "[dependencies]\nnewer = { package = \"camera\", path = \"../../newer\" }\n",
+        ),
+    ] {
+        let path = scratch.0.join(file);
+        let text = std::fs::read_to_string(&path).expect("a file");
+        write(&path, &text.replace(from, to));
+    }
+    let (output, _) = scratch.build(&[], "");
+    assert_ok(&output);
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("camera 1.0.0, camera 2.0.0"), "{said}");
+    for word in ["a word", "a newer word"] {
+        assert!(scratch.holds("hello-android", word), "{word} is missing");
+    }
+}
+
+#[test]
+fn a_part_of_one_architecture_reaches_an_apk_for_two() {
+    let scratch = Scratch::new("union");
+    add_camera(&scratch);
+    let app = scratch.0.join("app/app/Cargo.toml");
+    let text = std::fs::read_to_string(&app).expect("a manifest");
+    let camera = "camera = { path = \"../camera\" }\n";
+    let only = "[target.'cfg(target_arch = \"aarch64\")'.dependencies]\n";
+    write(
+        &app,
+        &format!("{}\n{only}{camera}", text.replace(camera, "")),
+    );
+    let (output, _) = scratch.build(&["--target", "x86_64", "--target", "arm64-v8a"], "");
+    assert_ok(&output);
+    assert!(scratch.holds("hello-android", "cam.Watch"));
+}
+
+#[test]
+fn rules_that_read_another_file_are_read_every_time() {
+    let scratch = Scratch::new("include");
+    add_camera(&scratch);
+    write(
+        &scratch.0.join("app/camera/rules.pro"),
+        "-include more.pro\n",
+    );
+    assert_ok(&scratch.build(&[], "").0);
+    let (output, calls) = scratch.build(&[], "");
+    assert_ok(&output);
+    assert!(
+        names(&calls).contains(&"r8"),
+        "an included file went unread"
+    );
+}
+
+#[test]
+fn refuses_a_component_without_its_class() {
+    let scratch = Scratch::new("class");
+    add_camera(&scratch);
+    let entries = scratch.0.join("app/camera/entries.xml");
+    let text = std::fs::read_to_string(&entries).expect("the entries");
+    write(&entries, &text.replace("cam.Watch", "cam.Wach"));
+    assert_refused(&scratch.build(&[], "").0, &["camera 1.0.0", "cam.Wach"]);
+    write(&entries, &text.replace("cam.Watch", "android.app.Service"));
+    assert_ok(&scratch.build(&[], "").0);
+}
+
+#[test]
+fn the_backup_rules_of_the_app_are_packed() {
+    let scratch = Scratch::new("backup");
+    assert_ok(&scratch.build(&[], "").0);
+    assert!(
+        !scratch.holds("hello-android", "ackup"),
+        "a rule was added unasked"
+    );
+    configure(&scratch, "backup = \"device-only\"");
+    assert_ok(&scratch.build(&[], "").0);
+    for part in ["<cloud-backup>", "requireFlags=\"deviceToDeviceTransfer\""] {
+        assert!(scratch.holds("hello-android", part), "{part} is missing");
+    }
+}
+
+#[test]
+fn another_build_waits_until_the_apk_is_installed() {
+    let scratch = Scratch::new("slow");
+    let mut run = scratch
+        .android("run", &[], "")
+        .env("FAKE_SLOW", "1")
+        .spawn()
+        .expect("a run");
+    let installing = scratch.0.join("log.installing");
+    while !installing.exists() {
+        assert!(
+            run.try_wait().expect("a state").is_none(),
+            "nothing was installed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    configure(&scratch, "permissions = [\"a.SECOND\"]");
+    assert_ok(&scratch.build(&[], "").0);
+    run.wait().expect("an exit");
+    assert!(scratch.holds("hello-android", "a.SECOND"));
+    let installed = std::fs::read(scratch.0.join("log.installed")).expect("an APK");
+    assert!(
+        !installed.windows(8).any(|part| part == b"a.SECOND"),
+        "the APK of another build was installed"
+    );
+}
+
+#[test]
+fn a_signal_to_the_command_alone_ends_the_log_too() {
+    let scratch = Scratch::new("signal");
+    let mut run = scratch
+        .android("run", &[], "")
+        .env("FAKE_IDLE", "1")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("a run");
+    let pid = scratch.0.join("log.pid");
+    let pid = loop {
+        match std::fs::read_to_string(&pid) {
+            Ok(pid) if pid.ends_with('\n') => break pid,
+            _ => assert!(
+                run.try_wait().expect("a state").is_none(),
+                "no log was read"
+            ),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let kill = |signal: &str, pid: &str| {
+        let mut kill = Command::new("kill");
+        kill.args([signal, pid]).stderr(std::process::Stdio::null());
+        kill.status().expect("kill could not start").success()
+    };
+    assert!(kill("-TERM", &run.id().to_string()));
+    run.wait().expect("an exit");
+    for _ in 0..50 {
+        if !kill("-0", pid.trim()) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    kill("-KILL", pid.trim());
+    panic!("adb still reads the log");
 }

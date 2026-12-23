@@ -139,7 +139,7 @@ Most apps depend on `smudge` alone, which re-exports the rest.
 | `smudge-android` | The Android window, drawn through the system's canvas. |
 | `smudge-a11y` | The bridge to the platform accessibility APIs. |
 | `smudge-devtools` | The devtools panel drawn over a running app. |
-| `cargo-smudge` | `cargo smudge new`, `cargo smudge dev`, which hot-patches a running app, and `cargo smudge android build`, which packs it into an APK. |
+| `cargo-smudge` | `cargo smudge new`, `cargo smudge dev`, which hot-patches a running app, and `cargo smudge android`, which makes an app for Android, packs it into an APK and runs it on a phone. |
 
 [Crates](docs/reference/crates.md) in the guide shows how they fit together.
 

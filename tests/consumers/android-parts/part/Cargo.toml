@@ -1,0 +1,13 @@
+[package]
+name = "consumer-android-part"
+description = "The Android side of a crate: Java, resources, manifest entries and shrinker rules"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[package.metadata.smudge.android]
+permissions = ["android.permission.CAMERA"]
+java = "android/java"
+resources = "android/res"
+manifest = "android/entries.xml"
+rules = "android/rules.pro"

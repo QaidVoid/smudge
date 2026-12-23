@@ -1,0 +1,18 @@
+[package]
+name = "consumer-android-parts"
+description = "An Android app with a crate that brings a class, a resource, a service and a permission"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+consumer-android-part = { path = "part" }
+smudge = { path = "../../../crates/smudge", default-features = false, features = ["window", "system-fonts"] }
+
+[package.metadata.smudge.android]
+id = "dev.smudge.parts"
+backup = "device-only"
+
+# Standalone, so this build's feature unification is the one an ordinary
+# consumer sees.
+[workspace]

@@ -48,7 +48,7 @@ fn adds_smudge_at_this_commands_own_version_exactly() {
     // The arguments run in the package's directory, so they name no path
     // a second time.
     assert_eq!(
-        super::add_arguments(env!("CARGO_PKG_VERSION")),
+        super::add_arguments(env!("CARGO_PKG_VERSION"), &[]),
         vec![
             String::from("add"),
             format!("smudge@={}", env!("CARGO_PKG_VERSION")),

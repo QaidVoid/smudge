@@ -89,6 +89,8 @@ jobs:
         run: echo "SMUDGE_LABWC=$(crates/smudge-platform/tests/support/labwc.sh "$RUNNER_TEMP/labwc")" >> "$GITHUB_ENV"
       - name: Test
         run: cargo test --locked -p smudge-platform --all-features --test servers
+      - name: Test hot reload in a window
+        run: cargo test --locked -p cargo-smudge --test dev patches_the_view_of_an_app_made_for_android
 
   static-cargo-smudge:
     name: Static cargo-smudge

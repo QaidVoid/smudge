@@ -1,13 +1,13 @@
 //! The `cargo smudge` subcommand: `new` and `init` make a Smudge app from
-//! the template, `dev` builds, runs and hot-patches it, and `android build`
-//! packs it for Android.
+//! the template, `dev` builds, runs and hot-patches it, and the `android`
+//! commands make, pack and run one for Android.
 //!
 //! Behind `dev`, one executable plays three roles, chosen by how it is
 //! invoked. The driver runs cargo with this executable as the rustc
 //! wrapper and the linker, so one build produces the original binary and
 //! the records every later patch replays. See the `driver` module for the
 //! session, the `patch` module for one patch step, the `scaffold` module
-//! for `new` and `init` and the `android` module for `android build`.
+//! for `new` and `init` and the `android` module for Android.
 
 #![allow(clippy::print_stdout)]
 // A dev tool reports its progress on stdout, like cargo itself.
@@ -56,7 +56,7 @@ fn main() -> ExitCode {
         None => {}
     }
     match android::parse(command) {
-        Some(Ok(options)) => return android::run(&options),
+        Some(Ok(task)) => return android::run(task),
         Some(Err(reason)) => {
             eprintln!("cargo smudge: {reason}");
             return usage();
@@ -140,7 +140,9 @@ fn usage() -> ExitCode {
          cargo smudge init [PATH] [--name NAME] [--vcs VCS] [--edition YEAR]\n       \
          cargo smudge dev [--bin NAME | --example NAME] [-p NAME] \
          [--features FEATURES] [--profile NAME]\n       \
-         cargo smudge android build [-p NAME] [--release] [--target ABI]...\n\
+         cargo smudge android new PATH [--name NAME] [--vcs VCS] [--edition YEAR]\n       \
+         cargo smudge android build [-p NAME] [--release] [--target ABI]...\n       \
+         cargo smudge android run [-p NAME] [--release] [--device NAME]\n\
          While dev runs, type `r` to restart the app and `q` to quit."
     );
     ExitCode::FAILURE

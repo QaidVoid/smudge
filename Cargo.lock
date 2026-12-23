@@ -620,6 +620,7 @@ dependencies = [
  "libc",
  "mimalloc",
  "object",
+ "roxmltree",
  "serde",
  "serde_json",
 ]

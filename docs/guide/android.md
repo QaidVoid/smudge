@@ -1,12 +1,13 @@
 # On Android
 
-<p class="lead"><code>cargo smudge android build</code> packs an app into an APK with the tools of the Android SDK. There is no Gradle project, no Java file and no manifest to keep.</p>
+<p class="lead"><code>cargo smudge android</code> makes an app, packs it into an APK with the tools of the Android SDK, and runs it on a phone. There is no Gradle project, no Java file and no manifest to keep.</p>
 
 Android support is not finished. An app opens, draws, and keeps its state while the phone turns or another app is in front. This does not work yet:
 
 - The keyboard, the wheel of a mouse and the clipboard do not reach the app.
 - The system's dark mode, its reduced motion setting and screen readers have no effect.
-- There are no app bundles for Google Play, no icons and no permissions.
+- An app can list a permission, but Smudge has no call yet that asks the person for it.
+- There are no app bundles for Google Play.
 
 Drawing looks as it does on the desktop, apart from a few edges. [Known limits](/reference/limits#drawing) lists them.
 
@@ -28,7 +29,29 @@ rustup target add aarch64-linux-android x86_64-linux-android
 
 The command downloads none of them. When one is missing, it names it and says how to install it. It is tested on Linux.
 
-## Set up the app
+## Create and run an app
+
+```sh
+cargo smudge android new my-app
+cd my-app
+cargo run
+cargo smudge android run
+```
+
+`new` makes one app for both places. `cargo run` opens it in a window on the desktop, and `cargo smudge android run` starts it on a phone. It draws text with the fonts of the system, and its release profile keeps it small. Its `Cargo.toml` holds an id that starts with `com.example`. Choose your own before people install the app, because it cannot change later. The icon is `android/res/mipmap-anydpi/icon.xml`.
+
+The app is in `src/lib.rs`. On x86-64 Linux, `cargo smudge dev` patches it in the desktop window on every save, as [Hot reload](/guide/hot-reload) describes. In a workspace, cargo reads profiles only from the root `Cargo.toml`, so `new` prints the lines for it instead of writing them.
+
+`run` needs a phone with USB debugging turned on, or an emulator, and `adb`, which `sdkmanager "platform-tools"` installs. It builds the app for the architecture of that device, installs it, starts it, and prints its log until you stop it with Ctrl+C. The log holds what this app's processes write, and no lines of other apps.
+
+| Option | Effect |
+|---|---|
+| `--device NAME` | The device, by its model, such as `"Pixel 8"`, or by the serial number `adb devices` shows. With one device connected it can be left out. With several, the command lists them and stops. |
+| `-p NAME`, `--release` | The same as for [`build`](#build-an-app). |
+
+An app that is on the device already, signed with another key, stays there. The command says so and stops, because replacing it means removing it together with its data.
+
+## Set up an app you have
 
 Android loads an app as a library, while a desktop starts a binary. Keep the app in `src/lib.rs` and let both use its `main`:
 
@@ -58,7 +81,7 @@ fn main() -> Result<(), smudge::prelude::PlatformError> {
 }
 ```
 
-`Cargo.toml` needs no `[lib]` section and no `crate-type`, because the command asks cargo for the kind of library Android loads. It needs one table, which says what the app is called:
+`Cargo.toml` needs no `crate-type`, because the command asks cargo for the kind of library Android loads. Hot reload cannot patch a library that shares its name with the app, so give it one of its own with `name` in `[lib]`, and call that name in `src/main.rs`. Android needs one table, which says what the app is called:
 
 ```toml
 [package.metadata.smudge.android]
@@ -72,6 +95,56 @@ label = "My app"
 | `label` | The name people see. Any text. | the package's name |
 | `version` | The version people see. | the package's version |
 | `version-code` | A whole number that grows with every version you publish. | `1` |
+| `icon` | The resource that is the icon, such as `@mipmap/icon`. | the system's |
+| `backup` | Less backup than Android makes by itself: `device-only` or `none`. | Android's own backup |
+
+The keys `permissions`, `resources`, `java`, `manifest` and `rules` add Android parts to the app itself, in the way the next section describes for a crate.
+
+**Backup.** Android copies the data of an app to the person's cloud backup, and directly to a new phone when they move to one. Smudge leaves both on. `backup = "device-only"` keeps the data out of the cloud and allows the direct copy, and `backup = "none"` stops both. Files in the cache and in the folder that `getNoBackupFilesDir()` names are never copied.
+
+## Adding Android code from a crate
+
+Some features of Android need Java, a resource or an entry in the app's manifest. A crate can bring them, and an app gets them by depending on the crate. The crate names them in its own `Cargo.toml`:
+
+```toml
+[package.metadata.smudge.android]
+permissions = ["android.permission.CAMERA"]
+java = "android/java"
+resources = "android/res"
+manifest = "android/entries.xml"
+rules = "android/rules.pro"
+```
+
+| Key | What it names |
+|---|---|
+| `permissions` | The full names of the permissions the crate needs. |
+| `java` | A folder of Java sources. They see the classes of Android and of the other crates, and no others. |
+| `resources` | A folder of Android resources, such as `values/strings.xml`. There is no `R` class. Java finds a resource with `getResources().getIdentifier(name, type, getPackageName())`. |
+| `manifest` | A file with entries for the manifest. |
+| `rules` | A file with rules for R8, which drops every class that nothing names. A class that Android starts by its entry in the manifest needs no rule. One that is found by its name needs `-keep class`. |
+
+All paths start at the crate's folder and stay inside it. A crate that is published has to include these files in its package.
+
+The manifest file holds only the crate's own entries:
+
+```xml
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <application>
+        <service android:name="com.example.camera.Watch" android:exported="false" />
+    </application>
+</manifest>
+```
+
+It can hold `uses-permission`, `uses-feature` and `queries`, and `activity`, `service`, `receiver` and `provider` inside `application`, with all they contain. The build refuses anything else by name, attributes of `application` too, because they would change the whole app. Every attribute needs its `android:` prefix, because Android does not read one without it. Write the full name of a class, which has to be in the Java sources or a part of Android. `${applicationId}` stands for the id of the app.
+
+An entry that two crates bring appears once. When they bring different versions of it, the build stops and names both crates. The build also prints every permission with the crates that ask for it:
+
+```
+the app asks for android.permission.CAMERA, needed by camera 1.2.0
+```
+
+Only crates that are built into the Android app count. One that is left out by a feature, or that only a build script needs, brings nothing.
 
 ### Fonts
 
@@ -90,7 +163,7 @@ Emoji then draw in color, with the emoji font that Android itself uses, also aft
 cargo smudge android build
 ```
 
-This writes `target/android/debug/my-app.apk` for `arm64-v8a`, the architecture of phones. Install it with `adb install -r`. When a step fails, the command shows the message of the tool that failed, and the APK of the last good build stays as it was.
+This writes `target/android/debug/my-app.apk` for `arm64-v8a`, the architecture of phones. `cargo smudge android run` also installs and starts it. When a step fails, the command shows the message of the tool that failed, and the APK of the last good build stays as it was.
 
 | Option | Effect |
 |---|---|
@@ -227,7 +300,7 @@ Android installs only signed apps, so the first build makes a key and later buil
 
 ## When it does not start
 
-An error that `main` returns, and the message of a panic, go to Android's log under the tag `smudge`:
+An error that `main` returns, and the message of a panic, go to Android's log under the tag `smudge`. `cargo smudge android run` prints them, and this shows them for an app that is installed already:
 
 ```sh
 adb logcat -s smudge

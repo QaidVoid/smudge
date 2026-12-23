@@ -1,4 +1,4 @@
-//! Integration tests for `cargo smudge new` and `cargo smudge init`.
+//! Integration tests for `cargo smudge new`, `init` and `android new`.
 //!
 //! Each test makes a package in a fresh directory outside this repository,
 //! so cargo never adds it to this workspace, with the switch that writes
@@ -171,5 +171,91 @@ fn init_overwrites_no_source() {
             "init touched {source}"
         );
         assert!(!dir.join("Cargo.toml").exists(), "init wrote a manifest");
+    }
+}
+
+#[test]
+fn android_new_makes_an_app_that_checks_on_the_desktop() {
+    let scratch = Scratch::new("android-new");
+    let made = ["android", "new", "my-app", "--vcs", "none"];
+    let output = smudge(&scratch.0, &made);
+    assert_ok(&output, "cargo smudge android new");
+    let said = String::from_utf8_lossy(&output.stdout);
+    for step in ["cd my-app", "cargo run", "cargo smudge android run"] {
+        assert!(said.contains(step), "{step} is not in:\n{said}");
+    }
+    let dir = scratch.0.join("my-app");
+    let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).expect("a manifest");
+    for part in [
+        &*format!("version = \"={}\"", env!("CARGO_PKG_VERSION")),
+        "default-features = false",
+        "\"system-fonts\"",
+        "id = \"com.example.my_app\"",
+        "lto = \"fat\"",
+        "[lib]\nname = \"my_app_lib\"",
+    ] {
+        assert!(manifest.contains(part), "{part} is not in:\n{manifest}");
+    }
+    assert!(dir.join("android/res/mipmap-anydpi/icon.xml").is_file());
+    let output = check(&dir);
+    assert_ok(&output, "cargo check");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !errors.contains("warning: `my-app`"),
+        "the template warns:\n{errors}"
+    );
+}
+
+#[test]
+fn refuses_what_would_not_become_an_app_before_it_makes_a_folder() {
+    let scratch = Scratch::new("refused");
+    for (args, part) in [
+        (&["android", "new", "\u{e9}t\u{e9}"][..], "--name"),
+        (&["new", "a", "--name", "\u{65e5}\u{672c}"], "--name"),
+        (&["android", "new", "a", "--edition", "2015"], "2018"),
+        (&["android", "new", "."], "android new my-app"),
+        (&["new", "."], "cargo smudge init"),
+    ] {
+        let output = smudge(&scratch.0, args);
+        assert!(!output.status.success(), "{args:?} went ahead");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(errors.contains(part), "{part} is not in:\n{errors}");
+        assert!(!errors.contains("cargo init"), "{errors}");
+        let made = std::fs::read_dir(&scratch.0)
+            .expect("the directory")
+            .count();
+        assert_eq!(made, 0, "{args:?} made something");
+    }
+    let named = ["android", "new", "\u{e9}t\u{e9}", "--name", "ete"];
+    assert_ok(
+        &smudge(&scratch.0, &named),
+        "a folder with a name of its own",
+    );
+}
+
+#[test]
+fn a_profile_goes_to_the_root_of_a_workspace() {
+    let scratch = Scratch::new("member");
+    std::fs::write(
+        scratch.0.join("Cargo.toml"),
+        "[workspace]\nresolver = \"3\"\n",
+    )
+    .expect("a workspace");
+    let output = smudge(&scratch.0, &["android", "new", "my-app", "--vcs", "none"]);
+    assert_ok(&output, "cargo smudge android new");
+    let manifest = scratch.0.join("my-app/Cargo.toml");
+    let manifest = std::fs::read_to_string(manifest).expect("a manifest");
+    assert!(
+        !manifest.contains("[profile"),
+        "cargo ignores it:\n{manifest}"
+    );
+    let said = String::from_utf8_lossy(&output.stdout);
+    let root = scratch.0.join("Cargo.toml");
+    for part in [
+        "[profile.release]",
+        "lto = \"fat\"",
+        &*root.display().to_string(),
+    ] {
+        assert!(said.contains(part), "{part} is not in:\n{said}");
     }
 }

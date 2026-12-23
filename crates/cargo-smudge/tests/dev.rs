@@ -9035,3 +9035,142 @@ fn watches_a_source_the_walk_reaches_only_deep() {
     );
     session.quit();
 }
+
+/// A compositor that shows its windows to nobody, with a home, a runtime
+/// directory and no message bus, so nothing in it reaches the session of
+/// whoever runs the test.
+///
+/// It runs below a shell that waits for the end of its input and then kills
+/// it. The system closes that input however the test ends, so a test that is
+/// killed leaves no compositor behind either.
+struct Compositor {
+    shell: Child,
+    dir: PathBuf,
+}
+
+impl Drop for Compositor {
+    fn drop(&mut self) {
+        drop(self.shell.stdin.take());
+        let _ = self.shell.wait();
+    }
+}
+
+impl Compositor {
+    /// Starts one below `dir`, from the program `SMUDGE_LABWC` names.
+    ///
+    /// # Errors
+    ///
+    /// Returns why there is none.
+    fn start(dir: &Path) -> Result<Compositor, String> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let program = std::env::var("SMUDGE_LABWC").unwrap_or_else(|_| String::from("labwc"));
+        let dir = dir.join("run");
+        fs::create_dir_all(dir.join("home")).expect("a directory");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("a private directory");
+        let command = |program: &str| {
+            let mut command = Command::new(program);
+            command.env_clear().env("PATH", "/usr/bin:/bin");
+            Compositor::enclose(&mut command, &dir)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            command
+        };
+        let version = command(&program).arg("--version").status();
+        if !version.is_ok_and(|status| status.success()) {
+            return Err(format!("{program} does not start"));
+        }
+        let shell = command("/bin/sh")
+            .args([
+                "-c",
+                "trap '' HUP INT TERM; \"$0\" </dev/null & read -r _; kill -KILL $!; wait",
+            ])
+            .arg(&program)
+            .env("WLR_BACKENDS", "headless")
+            .env("WLR_RENDERER", "pixman")
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("no shell starts: {error}"))?;
+        let compositor = Compositor { shell, dir };
+        let started = Instant::now();
+        while !compositor.dir.join("wayland-0").exists() {
+            if started.elapsed() > STEP_TIMEOUT {
+                return Err(format!("{program} opened no socket"));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(compositor)
+    }
+
+    /// Keeps `command` away from every other session.
+    fn enclose<'a>(command: &'a mut Command, dir: &Path) -> &'a mut Command {
+        let nowhere = format!("unix:path={}", dir.join("no-bus").display());
+        command
+            .env("HOME", dir.join("home"))
+            .env("XDG_RUNTIME_DIR", dir)
+            .env("XDG_CONFIG_HOME", dir.join("home/config"))
+            .env("XDG_DATA_HOME", dir.join("home/data"))
+            .env("DBUS_SESSION_BUS_ADDRESS", &nowhere)
+            .env("AT_SPI_BUS_ADDRESS", &nowhere)
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
+            .env("WAYLAND_DISPLAY", "wayland-0")
+    }
+}
+
+#[test]
+fn patches_the_view_of_an_app_made_for_android() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("android-template");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join(".cargo")).expect("a directory");
+    let compositor = match Compositor::start(&dir) {
+        Ok(compositor) => compositor,
+        Err(reason) => {
+            let required = std::env::var("SMUDGE_REQUIRE_SERVERS");
+            assert!(required.as_deref() != Ok("1"), "{reason}");
+            println!("skipped: {reason}");
+            return;
+        }
+    };
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = root.canonicalize().expect("the repository");
+    fs::write(dir.join("Cargo.toml"), "[workspace]\nresolver = \"3\"\n").expect("a workspace");
+    fs::write(
+        dir.join(".cargo/config.toml"),
+        format!(
+            "[patch.crates-io]\nsmudge = {{ path = {:?} }}\n",
+            root.join("crates/smudge").display().to_string()
+        ),
+    )
+    .expect("a configuration");
+    fs::copy(root.join("Cargo.lock"), dir.join("Cargo.lock")).expect("the lockfile");
+    let made = Command::new(env!("CARGO_BIN_EXE_cargo-smudge"))
+        .args(["android", "new", "demo", "--vcs", "none"])
+        .current_dir(&dir)
+        .env("CARGO_SMUDGE_SKIP_ADD", "1")
+        .status()
+        .expect("cargo smudge could not start");
+    assert!(made.success(), "no app was made");
+
+    let app = dir.join("demo");
+    let mut command = Session::command(&app, Some(&dir.join("target")), &[]);
+    for (name, folder) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
+        if std::env::var_os(name).is_none() {
+            let home = std::env::home_dir().expect("a home directory");
+            command.env(name, home.join(folder));
+        }
+    }
+    Compositor::enclose(&mut command, &compositor.dir);
+    let mut session = Session::spawn(command);
+    session.wait("app running", 1, FAT_TIMEOUT);
+    let view = "    let count = state.count.clone();";
+    let edits = [(
+        view,
+        "    println!(\"the edited view\");\n    let count = state.count.clone();",
+    )];
+    edit_in(&app, "src/lib.rs", &edits);
+    session.wait("patch 1: applied", 1, STEP_TIMEOUT);
+    session.wait("the edited view", 1, STEP_TIMEOUT);
+    session.quit();
+}

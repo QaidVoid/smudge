@@ -7,7 +7,8 @@ use std::process::Command;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{ABIS, MIN_API, TARGET_API};
+use super::parts::{Backup, Entries, Part, Place, Table};
+use super::{Abi, MIN_API, TARGET_API};
 
 /// The highest version code Google Play takes.
 const HIGHEST_CODE: u32 = 2_100_000_000;
@@ -30,46 +31,103 @@ pub(super) struct App {
     /// directory of their own.
     pub(super) splits_build: bool,
     /// The app's application id, which names it on a device and in a store.
-    id: String,
+    pub(super) id: String,
     /// The name people see.
     label: String,
     /// The version people see.
     version: String,
     /// The number that orders the app's versions.
     code: u32,
+    /// The resource that is the app's icon.
+    icon: Option<String>,
+    /// What stays out of the copies Android makes of the app's data.
+    backup: Option<Backup>,
+    /// What the app itself brings.
+    pub(super) own: Part,
+    /// Every package that brings something to an Android app.
+    packages: Vec<Package>,
 }
 
-/// The table `[package.metadata.smudge.android]` of an app.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-struct Config {
-    /// The application id.
-    id: String,
-    /// The name people see, which the package's name stands in for.
-    label: Option<String>,
-    /// The version people see, which the package's version stands in for.
-    version: Option<String>,
-    /// The number that orders the app's versions.
-    #[serde(default = "first_code")]
-    version_code: u32,
+/// A package with a table for Android.
+#[derive(Debug)]
+struct Package {
+    /// Its name.
+    name: String,
+    /// Its version.
+    version: String,
+    /// The path of its `Cargo.toml`.
+    manifest_path: PathBuf,
+    /// Its table.
+    table: Value,
 }
 
-/// The version code of an app that names none.
-fn first_code() -> u32 {
-    1
+impl Package {
+    /// Reads a `package` of `cargo metadata`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the field that is not there.
+    fn new(package: &Value) -> Result<Package, String> {
+        Ok(Package {
+            name: text(&package["name"])?,
+            version: text(&package["version"])?,
+            manifest_path: PathBuf::from(text(&package["manifest_path"])?),
+            table: package["metadata"]["smudge"]["android"].clone(),
+        })
+    }
+
+    /// What it brings to an app.
+    ///
+    /// # Errors
+    ///
+    /// Returns what is wrong with its table.
+    fn part(&self) -> Result<Part, String> {
+        let dir = self.manifest_path.parent().unwrap_or(&self.manifest_path);
+        Part::new(
+            &self.name,
+            &self.version,
+            dir,
+            table(&self.name, &self.table)?,
+        )
+    }
+}
+
+/// Every place Android copies an app's data from.
+const DOMAINS: [&str; 9] = [
+    "root",
+    "file",
+    "database",
+    "sharedpref",
+    "external",
+    "device_root",
+    "device_file",
+    "device_database",
+    "device_sharedpref",
+];
+
+/// What a build for one target made.
+#[derive(Debug, PartialEq)]
+pub(super) struct Built {
+    /// The app's library.
+    pub(super) library: PathBuf,
+    /// What the packages in it bring, the app's own part among them.
+    pub(super) parts: Vec<Part>,
 }
 
 impl App {
     /// Asks cargo about the package `name`, or about the one of the
-    /// current directory.
+    /// current directory, and about what it depends on for `abis`.
     ///
     /// # Errors
     ///
     /// Returns why cargo could not answer, or what the package lacks.
-    pub(super) fn read(name: Option<&str>) -> Result<App, String> {
+    pub(super) fn read(name: Option<&str>, abis: &[Abi]) -> Result<App, String> {
         let output = Command::new("cargo")
             .args(["metadata", "--format-version", "1"])
-            .args(["--filter-platform", ABIS[0].triple])
+            .args(
+                abis.iter()
+                    .flat_map(|abi| ["--filter-platform", abi.triple]),
+            )
             .output()
             .map_err(|error| format!("cargo could not start: {error}"))?;
         if !output.status.success() {
@@ -109,22 +167,28 @@ impl App {
                  id = \"com.example.app\"\nlabel = \"My app\""
             ));
         }
-        let config = Config::deserialize(config).map_err(|error| {
-            format!("[package.metadata.smudge.android] of {name} is not right: {error}")
+        let config = table(&name, config)?;
+        let app_id = config.id.ok_or_else(|| {
+            format!(
+                "[package.metadata.smudge.android] of {name} has no id, such as com.example.app"
+            )
         })?;
         let label = config.label.unwrap_or_else(|| name.clone());
         let version = match config.version {
             Some(version) => version,
             None => text(&package["version"])?,
         };
-        check_id(&config.id)?;
+        check_id(&app_id)?;
         check_text("label", &label)?;
         check_text("version", &version)?;
-        if !(1..=HIGHEST_CODE).contains(&config.version_code) {
+        let code = config.version_code.unwrap_or(1);
+        if !(1..=HIGHEST_CODE).contains(&code) {
             return Err(format!(
-                "the version-code {} is not between 1 and {HIGHEST_CODE}",
-                config.version_code
+                "the version-code {code} is not between 1 and {HIGHEST_CODE}"
             ));
+        }
+        if let Some(icon) = &config.icon {
+            check_icon(icon)?;
         }
         let library = list(&package["targets"])
             .iter()
@@ -144,6 +208,11 @@ impl App {
                  % in it. Set CARGO_TARGET_DIR to another directory"
             ));
         }
+        let packages = list(&metadata["packages"])
+            .iter()
+            .filter(|package| !package["metadata"]["smudge"]["android"].is_null())
+            .map(Package::new)
+            .collect::<Result<_, String>>()?;
         Ok(App {
             library: text(&library["name"])?.replace('-', "_"),
             manifest_path: PathBuf::from(text(&package["manifest_path"])?),
@@ -151,8 +220,12 @@ impl App {
                 .as_str()
                 .is_some_and(|dir| dir != target_dir),
             target_dir: PathBuf::from(target_dir),
-            id: config.id,
-            code: config.version_code,
+            id: app_id,
+            code,
+            icon: config.icon,
+            backup: config.backup,
+            own: Package::new(package)?.part()?,
+            packages,
             name,
             label,
             version,
@@ -173,13 +246,14 @@ impl App {
     }
 
     /// The library in the messages cargo wrote while it built the app into
-    /// `dir`, and the Java sources of the `smudge-android` it built there.
-    /// What it built elsewhere is for this machine, not for Android.
+    /// `dir`, and what each package it built there brings. What it built
+    /// elsewhere is for this machine, not for Android.
     ///
     /// # Errors
     ///
-    /// Returns that cargo built no library, or no `smudge-android`.
-    pub(super) fn built(&self, messages: &[u8], dir: &Path) -> Result<(PathBuf, PathBuf), String> {
+    /// Returns that cargo built no library or no `smudge-android`, or what
+    /// is wrong with a package's table.
+    pub(super) fn built(&self, messages: &[u8], dir: &Path) -> Result<Built, String> {
         let messages: Vec<Value> = String::from_utf8_lossy(messages)
             .lines()
             .filter_map(|line| serde_json::from_str(line).ok())
@@ -199,66 +273,174 @@ impl App {
             .filter_map(|file| file.as_str().map(PathBuf::from))
             .find(|file| file.extension().is_some_and(|extension| extension == "so"))
             .ok_or("cargo named no library")?;
-        let java = messages
-            .iter()
-            .filter(|message| is_library(&message["target"]))
-            .find(|message| {
-                message["target"]["name"]
-                    .as_str()
-                    .is_some_and(|name| name.replace('-', "_") == "smudge_android")
-            })
-            .and_then(manifest)
-            .ok_or_else(|| {
-                format!(
-                    "{} was built without smudge-android, which holds the Android side of an \
-                     app. The smudge crate brings it along on Android from the version that \
-                     supports it. It has to be a normal dependency, which no feature of the \
-                     app leaves out",
-                    self.name
-                )
-            })?;
-        Ok((library, java.with_file_name("java")))
+        let mut parts = Vec::new();
+        for package in &self.packages {
+            if messages
+                .iter()
+                .any(|message| manifest(message).as_ref() == Some(&package.manifest_path))
+            {
+                parts.push(package.part()?);
+            }
+        }
+        if parts.iter().all(|part| part.name != "smudge-android") {
+            return Err(format!(
+                "{} was built without smudge-android, which holds the Android side of an \
+                 app. The smudge crate brings it along on Android from the version that \
+                 supports it. It has to be a normal dependency, which no feature of the \
+                 app leaves out",
+                self.name
+            ));
+        }
+        Ok(Built { library, parts })
     }
 
-    /// The app's `AndroidManifest.xml`. The activity takes the name of the
-    /// library to load from the entry `android.app.lib_name`.
-    pub(super) fn manifest(&self, release: bool) -> String {
+    /// The entries of the manifest that `parts` ask for, after Smudge's own
+    /// activity. That one takes the name of the library to load from the
+    /// entry `android.app.lib_name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns what a package may not ask for, or which two disagree.
+    pub(super) fn entries(&self, parts: &[Part]) -> Result<Entries, String> {
+        let activity = format!(
+            r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<application>
+    <activity
+        android:name="dev.smudge.SmudgeActivity"
+        android:exported="true"
+        android:launchMode="singleTop"
+        android:windowSoftInputMode="stateHidden|adjustResize"
+        android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|fontScale|uiMode|locale|layoutDirection">
+        <meta-data android:name="android.app.lib_name" android:value="{}" />
+        <intent-filter>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent-filter>
+    </activity>
+</application>
+</manifest>"#,
+            escape(&self.library)
+        );
+        Entries::collect(&activity, &self.id, parts)
+    }
+
+    /// The app's `AndroidManifest.xml` with `entries`.
+    pub(super) fn manifest(&self, release: bool, entries: &Entries) -> String {
+        let icon = self.icon.as_ref().map_or_else(String::new, |icon| {
+            format!("\n        android:icon=\"{icon}\"")
+        });
+        let backup = match self.backup {
+            None => "",
+            Some(Backup::DeviceOnly) => {
+                "\n        android:dataExtractionRules=\"@xml/smudge_data_extraction\"\
+                 \n        android:fullBackupContent=\"@xml/smudge_full_backup\""
+            }
+            Some(Backup::None) => {
+                "\n        android:allowBackup=\"false\"\
+                 \n        android:dataExtractionRules=\"@xml/smudge_data_extraction\""
+            }
+        };
         format!(
             r#"<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="{id}"
     android:versionCode="{code}"
     android:versionName="{version}">
-    <uses-sdk android:minSdkVersion="{MIN_API}" android:targetSdkVersion="{TARGET_API}" />
-    <application
-        android:label="{label}"
-        android:allowBackup="false"
+<uses-sdk android:minSdkVersion="{MIN_API}" android:targetSdkVersion="{TARGET_API}" />
+{top}<queries>
+{queries}</queries>
+<application{icon}
+        android:label="{label}"{backup}
         android:debuggable="{debuggable}"
         android:extractNativeLibs="false"
         android:enableOnBackInvokedCallback="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        <activity
-            android:name="dev.smudge.SmudgeActivity"
-            android:exported="true"
-            android:launchMode="singleTop"
-            android:windowSoftInputMode="stateHidden|adjustResize"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|fontScale|uiMode|locale|layoutDirection">
-            <meta-data android:name="android.app.lib_name" android:value="{library}" />
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-    </application>
+{application}</application>
 </manifest>
 "#,
             id = self.id,
             code = self.code,
             version = escape(&self.version),
+            top = entries.text(Place::Top),
+            queries = entries.text(Place::Queries),
             label = escape(&self.label),
             debuggable = !release,
-            library = escape(&self.library),
+            application = entries.text(Place::Application),
         )
+    }
+
+    /// The resources that hold the app's backup rules, each with its name.
+    /// An app that keeps Android's own backup has none.
+    ///
+    /// Android 12 and later read the first. There, a direct copy to a new
+    /// device runs even where `allowBackup` is off, so it takes a section to
+    /// stop it, and one that is not mentioned runs. A copy to another
+    /// platform needs a section that names the app there, so nothing has to
+    /// stop it. Earlier versions read the second, where a rule that includes
+    /// something leaves out everything else, and theirs holds only for a
+    /// direct copy.
+    pub(super) fn backup_rules(&self) -> Vec<(&'static str, String)> {
+        let rules = |start: &str, end: &str| -> String {
+            DOMAINS
+                .iter()
+                .map(|domain| format!("<{start} domain=\"{domain}\" path=\".\"{end}/>\n"))
+                .collect()
+        };
+        let nothing = rules("exclude", "");
+        let extraction = |sections: &[&str]| {
+            let sections: String = sections
+                .iter()
+                .map(|section| format!("<{section}>\n{nothing}</{section}>\n"))
+                .collect();
+            (
+                "smudge_data_extraction",
+                format!("<data-extraction-rules>\n{sections}</data-extraction-rules>\n"),
+            )
+        };
+        match self.backup {
+            None => Vec::new(),
+            Some(Backup::DeviceOnly) => {
+                let direct = rules("include", " requireFlags=\"deviceToDeviceTransfer\"");
+                vec![
+                    extraction(&["cloud-backup"]),
+                    (
+                        "smudge_full_backup",
+                        format!("<full-backup-content>\n{direct}</full-backup-content>\n"),
+                    ),
+                ]
+            }
+            Some(Backup::None) => vec![extraction(&["cloud-backup", "device-transfer"])],
+        }
+    }
+}
+
+/// Reads the table `android` of the package `name`.
+///
+/// # Errors
+///
+/// Returns the key that is not right.
+fn table(name: &str, android: &Value) -> Result<Table, String> {
+    Table::deserialize(android).map_err(|error| {
+        format!("[package.metadata.smudge.android] of {name} is not right: {error}")
+    })
+}
+
+/// Refuses an icon that is not the name of a resource.
+///
+/// # Errors
+///
+/// Returns how such a name looks.
+fn check_icon(icon: &str) -> Result<(), String> {
+    let part = |part: &str| {
+        let known = |each: char| each.is_ascii_lowercase() || each.is_ascii_digit() || each == '_';
+        !part.is_empty() && part.chars().all(known)
+    };
+    match icon.strip_prefix('@').and_then(|icon| icon.split_once('/')) {
+        Some((kind, name)) if part(kind) && part(name) => Ok(()),
+        _ => Err(format!(
+            "the icon {icon:?} is not the name of a resource, such as @mipmap/icon for \
+             mipmap-anydpi/icon.xml in the folder that resources names"
+        )),
     }
 }
 

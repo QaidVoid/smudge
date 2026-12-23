@@ -165,6 +165,24 @@ impl Tools {
         }
     }
 
+    /// The `adb` executable, which only a device needs.
+    ///
+    /// # Errors
+    ///
+    /// Returns how to install it.
+    pub(super) fn adb(&self) -> Result<PathBuf, String> {
+        let sdk = self.platform.ancestors().nth(3).unwrap_or(&self.platform);
+        let adb = executable(&sdk.join("platform-tools"), "adb");
+        if adb.is_file() {
+            return Ok(adb);
+        }
+        Err(format!(
+            "{} is not there, and only it reaches a device. Install it with \
+             `sdkmanager \"platform-tools\"`",
+            adb.display()
+        ))
+    }
+
     /// The NDK's compiler `name` for the Rust target `triple` and the
     /// oldest Android version an app runs on.
     pub(super) fn clang(&self, triple: &str, name: &str) -> PathBuf {

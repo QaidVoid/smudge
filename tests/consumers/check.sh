@@ -8,17 +8,17 @@
 # build needs no window, every configuration the small-binary guide
 # documents builds on native, the bundled-font and app-font ones build on
 # wasm, wasm with system fonts alone fails, an app that forbids unsafe code
-# checks for Android, a window from another crate shows an app through public
-# items only, and a build with no font source fails instead of drawing no
-# text. One builds and matches every pointer event as an application crate
-# does. Another is a small Wayland compositor that draws its title bars
-# through the `embed` feature. It needs the pixman and xkbcommon development
-# files and is skipped without them, except in CI. The check also reads the IR
-# of generic reactive and text code compiled in an application crate, which
-# must reach the runtime and the text system through calls into the core and
-# the text crate and never address their thread-locals, because a hot patch
-# built from that crate would otherwise carry empty copies of its own. Run it
-# from anywhere.
+# checks for Android, so does an app with a crate that brings Android parts,
+# a window from another crate shows an app through public items only, and a
+# build with no font source fails instead of drawing no text. One builds and
+# matches every pointer event as an application crate does. Another is a small
+# Wayland compositor that draws its title bars through the `embed` feature. It
+# needs the pixman and xkbcommon development files and is skipped without
+# them, except in CI. The check also reads the IR of generic reactive and text
+# code compiled in an application crate, which must reach the runtime and the
+# text system through calls into the core and the text crate and never address
+# their thread-locals, because a hot patch built from that crate would
+# otherwise carry empty copies of its own. Run it from anywhere.
 set -e
 # A relative target directory would resolve inside each consumer, so make
 # it absolute against the caller's directory first.
@@ -37,6 +37,23 @@ log="$CARGO_TARGET_DIR/consumer.log"
 for dir in */; do
     cp "$root/Cargo.lock" "$dir/Cargo.lock"
 done
+
+# The real Android tools take a while, so they pack an app beside the other
+# steps, in a build directory of their own.
+android="${ANDROID_HOME:-}"
+lacking() {
+    [ -d "$android/platforms/android-36" ] || echo 'ANDROID_HOME names no SDK with the platform 36'
+    ls -d "$android"/build-tools/*/aapt2 > /dev/null 2>&1 || echo 'the SDK has no build tools'
+    [ -d "${ANDROID_NDK_HOME:-}" ] || ls -d "$android"/ndk/*/ > /dev/null 2>&1 || echo 'there is no NDK'
+    [ -x "${JAVA_HOME:-}/bin/javac" ] || command -v javac > /dev/null || echo 'there is no JDK'
+    [ -d "$(rustc --print target-libdir --target aarch64-linux-android)" ] || echo 'rustup has no target aarch64-linux-android'
+}
+lack="$(lacking)"
+packing=
+if [ -z "$lack" ]; then
+    ( CARGO_TARGET_DIR="${CARGO_TARGET_DIR%/consumers}" android-parts/check/run.sh ) > "$CARGO_TARGET_DIR/android-parts.log" 2>&1 &
+    packing=$!
+fi
 
 expect_fail() {
     name="$1"
@@ -128,6 +145,9 @@ expect_fail 'guide-app on wasm with system fonts only' sh -c 'cd guide-app && ca
 echo 'consumer: an app without unsafe code checks for Android and native'
 ( cd android-app && RUSTFLAGS="-D warnings" cargo check -q --target aarch64-linux-android && cargo test -q )
 
+echo 'consumer: an app with a crate that brings Android parts checks'
+( cd android-parts && cargo check -q --target aarch64-linux-android && cargo check -q )
+
 echo 'consumer: a window from another crate shows an app'
 ( cd platform-backend && cargo test -q )
 
@@ -189,6 +209,16 @@ for profile in dev release; do
         fi
     done
 done
+
+if [ -n "$packing" ]; then
+    echo 'consumer: the parts of a crate reach the APK'
+    wait "$packing" || {
+        cat "$CARGO_TARGET_DIR/android-parts.log" >&2
+        exit 1
+    }
+else
+    echo "consumer: skipped packing an APK, because $(printf '%s\n' "$lack" | head -n 1)"
+fi
 
 for dir in */; do
     if grep -q 'source = "git+' "$dir/Cargo.lock"; then

@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::App;
+use super::super::parts::Part;
+use super::{App, Built};
 
 /// The answer of `cargo metadata` for the package `my-app`.
 fn metadata() -> Value {
@@ -31,6 +32,11 @@ fn table(metadata: &mut Value) -> &mut Value {
     &mut metadata["packages"][0]["metadata"]["smudge"]["android"]
 }
 
+/// The manifest of `app` without any package's entries.
+fn manifest(app: &App, release: bool) -> String {
+    app.manifest(release, &app.entries(&[]).expect("Smudge's own entries"))
+}
+
 /// Why the app in `metadata` cannot be packed.
 fn refusal(metadata: &Value) -> String {
     App::from_metadata(metadata, None).expect_err("the app was accepted")
@@ -39,7 +45,7 @@ fn refusal(metadata: &Value) -> String {
 #[test]
 fn an_id_alone_names_the_app_after_its_package() {
     let app = App::from_metadata(&metadata(), Some("my-app")).expect("an app");
-    let manifest = app.manifest(true);
+    let manifest = manifest(&app, true);
     for part in [
         r#"package="com.example.app""#,
         r#"android:versionCode="1""#,
@@ -53,7 +59,14 @@ fn an_id_alone_names_the_app_after_its_package() {
     ] {
         assert!(manifest.contains(part), "{part} is not in\n{manifest}");
     }
-    assert!(app.manifest(false).contains(r#"android:debuggable="true""#));
+    for part in ["allowBackup", "dataExtractionRules", "fullBackupContent"] {
+        assert!(
+            !manifest.contains(part),
+            "{part} changes Android's own backup"
+        );
+    }
+    assert!(app.backup_rules().is_empty());
+    assert!(self::manifest(&app, false).contains(r#"android:debuggable="true""#));
 }
 
 #[test]
@@ -65,9 +78,8 @@ fn the_label_and_version_reach_the_manifest_as_text() {
         "version": "?1#2",
         "version-code": 7,
     });
-    let manifest = App::from_metadata(&metadata, None)
-        .expect("an app")
-        .manifest(true);
+    let app = App::from_metadata(&metadata, None).expect("an app");
+    let manifest = manifest(&app, true);
     for part in [
         r#"android:label="\u0040string/a \&quot;b\&quot; &lt;c&gt; &amp; \&apos;d\&apos; \\n""#,
         r#"android:versionName="\u003f1#2""#,
@@ -109,11 +121,15 @@ fn refuses_other_values_a_manifest_cannot_carry() {
         ("version-code", json!(2_100_000_001_u32)),
         ("version-code", json!("7")),
         ("lable", json!("a typing mistake")),
+        ("icon", json!("icon.png")),
+        ("backup", json!("cloud-only")),
+        ("icon", json!("@mipmap/a\" b")),
     ] {
         let mut metadata = metadata();
         table(&mut metadata)[field] = value.clone();
         assert!(
             refusal(&metadata).contains("version-code")
+                || refusal(&metadata).contains("@mipmap/icon")
                 || refusal(&metadata).contains("metadata.smudge.android"),
             "{field}"
         );
@@ -144,8 +160,19 @@ fn says_what_a_package_lacks() {
 }
 
 #[test]
-fn takes_the_java_sources_only_from_what_was_built_for_android() {
-    let app = App::from_metadata(&metadata(), None).expect("an app");
+fn takes_the_parts_only_of_what_was_built_for_android() {
+    let mut metadata = metadata();
+    let packages = metadata["packages"].as_array_mut().expect("packages");
+    for name in ["smudge-android", "unused"] {
+        packages.push(json!({
+            "id": name,
+            "name": name,
+            "version": "2.0.0",
+            "manifest_path": format!("/registry/{name}/Cargo.toml"),
+            "metadata": { "smudge": { "android": { "permissions": ["a.B"] } } },
+        }));
+    }
+    let app = App::from_metadata(&metadata, None).expect("an app");
     let artifact = |manifest: &str, name: &str, file: &str| {
         json!({
             "reason": "compiler-artifact",
@@ -154,6 +181,15 @@ fn takes_the_java_sources_only_from_what_was_built_for_android() {
             "filenames": [file],
         })
         .to_string()
+    };
+    let part = |name: &str, version: &str, permissions: &[&str]| Part {
+        name: String::from(name),
+        version: String::from(version),
+        permissions: permissions.iter().map(ToString::to_string).collect(),
+        java: None,
+        resources: None,
+        manifest: None,
+        rules: None,
     };
     let java = |file: &str| {
         artifact(
@@ -171,10 +207,13 @@ fn takes_the_java_sources_only_from_what_was_built_for_android() {
     let messages = format!("{}\nnot json\n{library}\n", java("/build/phone/liba.rlib"));
     assert_eq!(
         app.built(messages.as_bytes(), phone),
-        Ok((
-            PathBuf::from("/build/phone/libmy_app.so"),
-            PathBuf::from("/registry/smudge-android/java")
-        ))
+        Ok(Built {
+            library: PathBuf::from("/build/phone/libmy_app.so"),
+            parts: vec![
+                part("my-app", "1.2.0", &[]),
+                part("smudge-android", "2.0.0", &["a.B"])
+            ],
+        })
     );
     let messages = format!("{}\n{library}\n", java("/build/debug/liba.rlib"));
     let reason = app
@@ -190,4 +229,62 @@ fn packages_of_one_name_build_apart() {
     other["packages"][0]["manifest_path"] = json!("/elsewhere/app/Cargo.toml");
     let other = App::from_metadata(&other, None).expect("an app");
     assert_ne!(one.build_dir(), other.build_dir());
+}
+
+/// The app that asks for `backup`.
+fn with_backup(backup: &str) -> App {
+    let mut metadata = metadata();
+    table(&mut metadata)["backup"] = json!(backup);
+    App::from_metadata(&metadata, None).expect("an app")
+}
+
+#[test]
+fn device_only_stops_the_cloud_and_leaves_the_direct_copy() {
+    let app = with_backup("device-only");
+    let manifest = manifest(&app, true);
+    assert!(!manifest.contains("allowBackup"), "{manifest}");
+    let rules = app.backup_rules();
+    for (name, _) in &rules {
+        assert!(manifest.contains(&format!("\"@xml/{name}\"")), "{manifest}");
+    }
+    let [(_, new), (_, old)] = &rules[..] else {
+        panic!("one form of the rules is missing: {rules:?}");
+    };
+    assert!(!new.contains("transfer"), "{new}");
+    assert_eq!(new.matches("<exclude domain=").count(), 9, "{new}");
+    assert!(!old.contains("exclude"), "{old}");
+    assert_eq!(
+        old.matches("path=\".\" requireFlags=\"deviceToDeviceTransfer\"")
+            .count(),
+        9,
+        "{old}"
+    );
+}
+
+#[test]
+fn none_stops_the_cloud_and_the_direct_copy() {
+    let app = with_backup("none");
+    let manifest = manifest(&app, true);
+    assert!(
+        manifest.contains("android:allowBackup=\"false\""),
+        "{manifest}"
+    );
+    let rules = app.backup_rules();
+    let [(name, rules)] = &rules[..] else {
+        panic!("{rules:?}");
+    };
+    assert!(manifest.contains(name), "{manifest}");
+    for section in ["cloud-backup", "device-transfer"] {
+        let (_, rest) = rules.split_once(&format!("<{section}>")).expect(section);
+        let (rules, _) = rest.split_once(&format!("</{section}>")).expect(section);
+        for domain in ["root", "file", "database", "sharedpref"] {
+            for domain in [String::from(domain), format!("device_{domain}")] {
+                assert!(
+                    rules.contains(&format!("\"{domain}\"")),
+                    "{section}: {domain}"
+                );
+            }
+        }
+        assert!(rules.contains("\"external\""), "{section}");
+    }
 }
