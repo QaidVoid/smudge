@@ -2,7 +2,8 @@
 //! tools of the Android SDK, the NDK and a JDK, and without Gradle. `run`
 //! also starts it on a device, and `new` makes such an app. `release` makes
 //! an app bundle for Google Play, or an APK for other people, and signs it
-//! with a key of the person.
+//! with a key of the person. An app with ads also gets the Java libraries that
+//! the ads crate names, which are the only thing a build downloads.
 //!
 //! The steps run in a fixed order: cargo builds the app's library, `aapt2`
 //! turns the manifest and the resources into a first APK, `javac` and R8 turn the Java
@@ -16,6 +17,7 @@ mod archive;
 mod bundle;
 mod device;
 mod key;
+mod libraries;
 mod pages;
 mod parts;
 mod place;
@@ -33,7 +35,8 @@ use std::process::{Command, ExitCode, Stdio};
 
 use app::{App, Built};
 use device::Device;
-use parts::{Entries, Part};
+use libraries::{Libraries, Library};
+use parts::{ADS, Entries, Part, TEST_ADS};
 use release::ReleaseKey;
 use tools::Tools;
 
@@ -41,6 +44,11 @@ use crate::scaffold::{self, Scaffold};
 
 /// The oldest Android version an app runs on, as an API level.
 const MIN_API: u32 = 29;
+
+/// The files that tell what the dex files and the unpacked libraries were made
+/// from, with the sizes of all that is there.
+const DEX_STAMP: &str = "dex-input";
+const LIBRARIES_STAMP: &str = "libraries-input";
 
 /// The Android version an app is made for, as an API level, which also
 /// names the SDK platform the build needs.
@@ -51,6 +59,9 @@ const TARGET_API: &str = "36";
 /// Android reads this form since API 28, but only under tags of its own before
 /// API 30.
 const PACKED: &str = "link-arg=-Wl,--pack-dyn-relocs=relr,--use-android-relr-tags";
+
+/// The permission to read the id by which advertisers know a phone.
+const ADVERTISING_ID: &str = "com.google.android.gms.permission.AD_ID";
 
 /// The rules that keep what the shrinker sees nobody use. Native code calls the
 /// native methods, with the classes that declare them and the types they take.
@@ -309,6 +320,13 @@ fn build(
     let work = dir.join(if format.is_some() { "signed" } else { profile });
     let cargo = dir.join("cargo");
     let built = [&*app.target_dir, &app.cargo_dir, &out, &dir, &work, &cargo];
+    let ads = app.ads_app_id.as_deref();
+    if format.is_some() && ads.is_some_and(|id| id.starts_with(TEST_ADS)) {
+        return Err(String::from(
+            "ads-app-id in [package.metadata.smudge.android] is the one of Google for trying ads \
+             out, which earns nothing. Give the app an id of its own before other people get it",
+        ));
+    }
     let own = [&*app.workspace, app.dir()];
     let find = |format| ReleaseKey::find(tools, &own, &built, format);
     let purpose = match format {
@@ -355,33 +373,64 @@ fn build(
         check_needed(tools, *abi, &stage.join(&entry))?;
         entries.push(entry);
     }
+    if format.is_some() {
+        for stamp in [DEX_STAMP, LIBRARIES_STAMP] {
+            remove(&work.join(stamp))?;
+        }
+    }
     parts.sort_by(|one, other| (&one.name, &one.version).cmp(&(&other.name, &other.version)));
-    let wanted = app.entries(&parts)?;
+    if app.ads_app_id.is_some() && parts.iter().all(|part| part.name != ADS) {
+        return Err(format!(
+            "{} has an ads-app-id in [package.metadata.smudge.android], and is built without \
+             {ADS}, which shows the ads",
+            app.name
+        ));
+    }
+    let mut wanted = app.entries(&parts)?;
+    let libraries = Libraries::find(tools, &parts, &work)?;
+    let packages = libraries.ask(&mut wanted, &app.id)?;
     report(&wanted);
 
     let manifest = work.join("AndroidManifest.xml");
     write(&manifest, app.manifest(options.release, &wanted))?;
     let resources = compile_resources(tools, &work, &app, &parts)?;
+    let mut brought = Vec::new();
+    for (at, folder) in libraries
+        .all
+        .iter()
+        .filter_map(Library::resources)
+        .enumerate()
+    {
+        let file = work.join(format!("resources/library-{at}.zip"));
+        compile_folder(tools, &folder, &file)?;
+        brought.push(file);
+    }
     let raw = work.join("raw.apk");
     let kept = work.join("manifest.pro");
-    step(
-        "aapt2",
-        tool(&tools.aapt2)
-            .arg("link")
-            .args(matches!(purpose, Purpose::Bundle(..)).then_some("--proto-format"))
-            .arg("-o")
-            .arg(&raw)
-            .arg("-I")
-            .arg(&tools.platform)
-            .arg("--manifest")
-            .arg(&manifest)
-            .arg("--proguard")
-            .arg(&kept)
-            .args(resources),
-    )?;
+    let numbers = work.join("numbers");
+    fresh_dir(&numbers)?;
+    if !brought.is_empty() {
+        let unused = work.join("check.apk");
+        step(
+            "aapt2",
+            &mut linker(tools, &manifest, &unused, &resources, &brought),
+        )?;
+    }
+    let mut last = linker(tools, &manifest, &raw, &brought, &resources);
+    last.args(matches!(purpose, Purpose::Bundle(..)).then_some("--proto-format"))
+        .arg("--proguard")
+        .arg(&kept);
+    if !packages.is_empty() {
+        last.args(["--non-final-ids", "--custom-package", "dev.smudge.numbers"])
+            .arg("--extra-packages")
+            .arg(packages.join(":"))
+            .arg("--java")
+            .arg(&numbers);
+    }
+    step("aapt2", &mut last)?;
 
-    let dex = build_dex(&parts, tools, &work, &kept, options.release)?;
-    check_classes(tools, &work.join("classes"), &wanted)?;
+    let dex = build_dex(&parts, &libraries, tools, &work, &kept, options.release)?;
+    check_classes(tools, &work.join("classes"), &libraries, &wanted)?;
     let (made, kind) = match &purpose {
         Purpose::Trial => (
             make_apk(tools, &work, &dex, &entries, options, None)?,
@@ -403,8 +452,27 @@ fn build(
         }
     };
     let path = out.join(format!("{}.{kind}", app.name));
-    std::fs::rename(&made, &path).map_err(|error| format!("{}: {error}", path.display()))?;
-    println!("made {}", path.display());
+    let place = |made: &Path, path: &Path| {
+        std::fs::rename(made, path).map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let shown = out.join(format!("{}-licenses.txt", app.name));
+    if libraries.all.is_empty() {
+        remove(&shown)?;
+        place(&made, &path)?;
+        println!("made {}", path.display());
+    } else {
+        let licenses = libraries.licenses()?;
+        let written = work.join("licenses.txt");
+        write(&written, &licenses)?;
+        place(&written, &shown)?;
+        place(&made, &path)?;
+        println!("made {}", path.display());
+        println!(
+            "The app has to show the licenses of its Java libraries, which are in {} with {} KB",
+            shown.display(),
+            licenses.len().div_ceil(1000)
+        );
+    }
     if options.release && matches!(purpose, Purpose::Trial) {
         println!(
             "It is signed with the debug key and only for trying the app. `cargo smudge android \
@@ -442,6 +510,9 @@ fn make_apk(
     }
     for entry in entries {
         store.arg("-C").arg(&stage).arg(entry);
+    }
+    for file in data(dex)? {
+        store.arg("-C").arg(dex).arg(file);
     }
     step("jar", &mut store)?;
 
@@ -482,11 +553,23 @@ fn make_apk(
     Ok(signed)
 }
 
-/// Prints each permission of the app with the packages that ask for it, so
-/// none is added unseen.
+/// Prints each permission of the app with the packages that ask for it, and
+/// what else its libraries open, want and define, so nothing is added unseen.
 fn report(entries: &Entries) {
+    let mut advertises = false;
     for (permission, owners) in entries.permissions() {
         println!("the app asks for {permission}, needed by {owners}");
+        advertises |= permission == ADVERTISING_ID;
+    }
+    for line in entries.additions() {
+        println!("{line}");
+    }
+    if advertises {
+        println!(
+            "AD_ID lets the app read the advertising id of the phone. The Play Console asks two \
+             questions about that. Answer that the app uses an advertising id, for advertising or \
+             marketing, and that it contains ads"
+        );
     }
 }
 
@@ -518,32 +601,73 @@ fn compile_resources(
     let folders = parts.iter().filter_map(|part| part.resources.as_ref());
     for resources in folders.chain([&own]) {
         let file = dir.join(format!("{}.zip", compiled.len()));
-        step(
-            "aapt2",
-            tool(&tools.aapt2)
-                .args(["compile", "--dir"])
-                .arg(resources)
-                .arg("-o")
-                .arg(&file),
-        )?;
+        compile_folder(tools, resources, &file)?;
         compiled.push(file);
     }
     Ok(compiled)
 }
 
+/// Compiles the resources in `folder` to `file`.
+///
+/// # Errors
+///
+/// Returns what is wrong with a resource.
+fn compile_folder(tools: &Tools, folder: &Path, file: &Path) -> Result<(), String> {
+    let mut compile = tool(&tools.aapt2);
+    compile.args(["compile", "--dir"]).arg(folder);
+    step("aapt2", compile.arg("-o").arg(file)).map(|_| ())
+}
+
+/// The call of `aapt2` that links the `first` resources with `manifest` to
+/// `linked`. What the `rest` defines takes the place of the same thing in the
+/// first ones. No two of the first ones can define the same thing.
+fn linker(
+    tools: &Tools,
+    manifest: &Path,
+    linked: &Path,
+    first: &[PathBuf],
+    rest: &[PathBuf],
+) -> Command {
+    let (first, rest) = if first.is_empty() {
+        (rest, first)
+    } else {
+        (first, rest)
+    };
+    let mut link = tool(&tools.aapt2);
+    link.arg("link")
+        .args((!rest.is_empty()).then_some("--auto-add-overlay"))
+        .arg("-o")
+        .arg(linked)
+        .arg("-I")
+        .arg(&tools.platform)
+        .arg("--manifest")
+        .arg(manifest)
+        .args(first)
+        .args(rest.iter().flat_map(|file| [Path::new("-R"), file]));
+    link
+}
+
 /// Refuses a component of the manifest whose class is neither among the
-/// compiled ones in `classes` nor a part of Android. The app would install
-/// and fail when Android starts it.
+/// compiled ones in `classes` nor in a library nor a part of Android. The app
+/// would install and fail when Android starts it.
 ///
 /// # Errors
 ///
 /// Returns the class and who asked for it, or why Android's classes could
 /// not be listed.
-fn check_classes(tools: &Tools, classes: &Path, entries: &Entries) -> Result<(), String> {
+fn check_classes(
+    tools: &Tools,
+    classes: &Path,
+    libraries: &Libraries,
+    entries: &Entries,
+) -> Result<(), String> {
     let file = |class: &str| format!("{}.class", class.replace('.', "/"));
+    let brought = libraries.classes()?;
     let mut missing = entries
         .classes()
-        .filter(|(class, _)| !classes.join(file(class)).is_file())
+        .filter(|(class, _)| {
+            !classes.join(file(class)).is_file() && !brought.contains(&file(class))
+        })
         .peekable();
     if missing.peek().is_none() {
         return Ok(());
@@ -645,7 +769,8 @@ fn build_library(app: &App, tools: &Tools, abi: Abi, release: bool) -> Result<Bu
     app.built(&output.stdout, &dir.join(abi.triple))
 }
 
-/// Compiles the Java sources and answers the directory of the dex files.
+/// Compiles the Java sources and answers the directory of the dex files, which
+/// also holds what the `libraries` keep beside their classes.
 ///
 /// Both compilers are skipped when nothing they read has changed since
 /// they last succeeded and the dex files are still there. A text beside
@@ -659,6 +784,7 @@ fn build_library(app: &App, tools: &Tools, abi: Abi, release: bool) -> Result<Bu
 /// not be read or written.
 fn build_dex(
     parts: &[Part],
+    libraries: &Libraries,
     tools: &Tools,
     work: &Path,
     kept: &Path,
@@ -669,11 +795,19 @@ fn build_dex(
     for java in parts.iter().filter_map(|part| part.java.as_ref()) {
         sources.extend(files(java, "java")?);
     }
-    let shrinker: Vec<&Path> = parts
+    let numbers = work.join("numbers");
+    if numbers.is_dir() {
+        sources.extend(files(&numbers, "java")?);
+    }
+    let shrinker: Vec<PathBuf> = parts
         .iter()
-        .filter_map(|part| part.rules.as_deref())
-        .chain([kept])
+        .filter_map(|part| part.rules.clone())
+        .chain([kept.to_path_buf()])
+        .chain(libraries.all.iter().filter_map(Library::rules))
         .collect();
+    let jars: Vec<PathBuf> = libraries.all.iter().map(Library::jar).collect();
+    let known = std::env::join_paths([&tools.platform].into_iter().chain(&jars))
+        .map_err(|error| format!("the libraries lie where Java cannot read them: {error}"))?;
     let classes = work.join("classes");
     let named = work.join("sources");
     let quoted = |path: &PathBuf| {
@@ -685,12 +819,17 @@ fn build_dex(
     javac
         .args(["--release", "17", "-encoding", "UTF-8"])
         .args(["-nowarn", "-proc:none", "-cp"])
-        .arg(&tools.platform)
+        .arg(known)
         .arg("-d")
         .arg(&classes)
         .arg(argument_file(&named));
     let rules = work.join("rules.pro");
-    write(&rules, RULES)?;
+    let own = if jars.is_empty() {
+        String::from(RULES)
+    } else {
+        format!("{RULES}{}", libraries::RULES)
+    };
+    write(&rules, &own)?;
     let mode = if release {
         ["--release"].as_slice()
     } else {
@@ -710,32 +849,35 @@ fn build_dex(
         .args(
             shrinker
                 .iter()
-                .flat_map(|file| [Path::new("--pg-conf"), file]),
+                .flat_map(|file| [Path::new("--pg-conf"), file.as_path()]),
         )
         .arg("--output")
         .arg(&dex);
 
-    let mut input = format!("{javac:?}\n{r8:?}\n{}{RULES}", tools.identity()?);
+    let list = &libraries.list;
+    let mut input = format!("{javac:?}\n{r8:?}\n{}{own}{list}", tools.identity()?);
     let mut reads_more = false;
-    for path in &shrinker {
+    for path in parts.iter().filter_map(|part| part.rules.as_deref()) {
         reads_more |= includes(&read(path)?);
     }
-    for path in sources.iter().map(PathBuf::as_path).chain(shrinker) {
+    for path in sources.iter().chain(&shrinker) {
         input.push_str(&format!("{path:?}\n{}\n", read(path)?));
     }
-    let stamp = dex.join("input");
+    let stamp = work.join(DEX_STAMP);
     if !reads_more
         && let Ok(last) = std::fs::read_to_string(&stamp)
         && last == format!("{input}{}", sizes(&dex)?)
     {
         return Ok(dex);
     }
+    remove(&stamp)?;
     fresh_dir(&classes)?;
     fresh_dir(&dex)?;
     step("javac", &mut javac)?;
     let named = work.join("compiled");
     let compiled: String = files(&classes, "class")?
         .iter()
+        .chain(&jars)
         .map(|path| format!("{}\n", path.display()))
         .collect();
     write(&named, compiled)?;
@@ -761,14 +903,32 @@ fn includes(rules: &str) -> bool {
             .any(|line| line.trim_start().starts_with('@') || line.trim_end().ends_with("-include"))
 }
 
-/// The dex files in `dir`, each with its size.
+/// The files that the libraries keep beside their classes and look for while
+/// the app runs, by their paths in the directory `dex`. The notes for tools in
+/// `META-INF` stay out of the app, and so do those of Kotlin.
+///
+/// # Errors
+///
+/// Returns why a directory could not be read.
+fn data(dex: &Path) -> Result<Vec<PathBuf>, String> {
+    let is_read = |path: &PathBuf| {
+        let is_note = path.starts_with("META-INF") && !path.starts_with("META-INF/services");
+        let extension = path.extension().and_then(OsStr::to_str);
+        !is_note && !matches!(extension, Some("dex" | "kotlin_metadata"))
+    };
+    let found = below(dex, |_| true)?;
+    let found = found.iter().filter_map(|path| path.strip_prefix(dex).ok());
+    Ok(found.map(Path::to_path_buf).filter(is_read).collect())
+}
+
+/// The files in `dir`, each with its size.
 ///
 /// # Errors
 ///
 /// Returns why a file could not be read.
 fn sizes(dir: &Path) -> Result<String, String> {
     let mut text = String::new();
-    for path in files(dir, "dex")? {
+    for path in below(dir, |_| true)? {
         let data =
             std::fs::metadata(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         text.push_str(&format!("{path:?} {}\n", data.len()));
@@ -854,6 +1014,17 @@ fn lock(path: &Path) -> Result<File, String> {
 ///
 /// Returns why a directory could not be read.
 fn files(dir: &Path, extension: &str) -> Result<Vec<PathBuf>, String> {
+    below(dir, |path| {
+        path.extension().is_some_and(|found| found == extension)
+    })
+}
+
+/// Every file below `dir` that is `wanted`, sorted.
+///
+/// # Errors
+///
+/// Returns why a directory could not be read.
+fn below(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
     let mut open = vec![dir.to_path_buf()];
     while let Some(dir) = open.pop() {
@@ -865,7 +1036,7 @@ fn files(dir: &Path, extension: &str) -> Result<Vec<PathBuf>, String> {
                 .path();
             if path.is_dir() {
                 open.push(path);
-            } else if path.extension().is_some_and(|found| found == extension) {
+            } else if wanted(&path) {
                 found.push(path);
             }
         }
@@ -894,6 +1065,20 @@ fn fresh_dir(path: &Path) -> Result<(), String> {
             Err(format!("{}: {error}", path.display()))
         }
         _ => make_dir(path),
+    }
+}
+
+/// Removes the file at `path`, if there is one.
+///
+/// # Errors
+///
+/// Returns why it could not be removed.
+fn remove(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {error}", path.display()))
+        }
+        _ => Ok(()),
     }
 }
 

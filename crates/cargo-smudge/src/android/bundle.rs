@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::release::ReleaseKey;
 use super::tools::Tools;
-use super::{archive, files, fresh_dir, make_dir, pages, step, write};
+use super::{archive, data, files, fresh_dir, make_dir, pages, step, write};
 
 /// Has Google Play align the libraries for memory pages of 16 KB, and leave
 /// them uncompressed, so that Android maps them from the APK.
@@ -15,7 +15,7 @@ pub(super) struct Content<'a> {
     /// What `aapt2` linked, with the manifest and the resources in the
     /// format of a bundle.
     pub(super) linked: &'a Path,
-    /// The directory of the dex files.
+    /// The directory of the dex files and of what libraries keep beside them.
     pub(super) dex: &'a Path,
     /// The directory that holds `lib`.
     pub(super) stage: &'a Path,
@@ -57,6 +57,12 @@ pub(super) fn make(
             .join("dex")
             .join(file.file_name().unwrap_or_default());
         std::fs::copy(&file, &to).map_err(|error| format!("{}: {error}", to.display()))?;
+    }
+    for file in data(content.dex)? {
+        let to = module.join("root").join(&file);
+        make_dir(to.parent().unwrap_or(&module))?;
+        std::fs::copy(content.dex.join(&file), &to)
+            .map_err(|error| format!("{}: {error}", to.display()))?;
     }
     let base = work.join("base.zip");
     let mut store = tools.java("jar");

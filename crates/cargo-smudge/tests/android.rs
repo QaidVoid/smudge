@@ -15,7 +15,7 @@ use std::process::{Command, Output};
 /// one of the file, and the one of the key when that is another.
 const CALLED: &str = r#"#!/bin/sh
 name=${0##*/}
-case "$*" in *tools.r8*) name=r8;; *apksigner.jar*) name=apksigner;; *bundletool.jar*) name=bundletool;; esac
+case "$*" in *tools.r8*) name=r8;; *Libraries.java*) name=libraries;; *apksigner.jar*) name=apksigner;; *bundletool.jar*) name=bundletool;; esac
 { echo "== $name"; printf '%s\n' "$@"
     if [ -n "${SMUDGE_ANDROID_KEY+x}${SMUDGE_ANDROID_KEY_PASSWORD+x}" ]; then echo "hears of the key"; fi
 } >> "$FAKE_LOG"
@@ -85,7 +85,7 @@ fi
 after --manifest "$@"; manifest=$out
 after -o "$@"; { echo base; cat "$manifest"; } > "$out"
 for each; do case "$each" in *.zip) cat "$each" >> "$out";; esac; done
-after --proguard "$@"; echo "-keep class A" > "$out"
+case "$*" in *--proguard*) after --proguard "$@"; echo "-keep class A" > "$out";; esac
 if [ "$FAKE_FAILURE" = "other key" ]; then
     sed 's/SHA256: .*/SHA256: 99:99/' "$HOME/keys/release.p12" > "$HOME/keys/new"
     cat "$HOME/keys/new" > "$HOME/keys/release.p12"
@@ -167,14 +167,24 @@ if [ "$FAKE_FAILURE" = signature ]; then exit; fi
 echo "signed by $last as $(sed -n 's/.*SHA256: //p' "$key")" >> "$out"
 if [ "$FAKE_FAILURE" = entry ]; then echo "one more entry" >> "$out"; fi"#;
 
-/// Plays R8, `apksigner` and `bundletool`, which all run on `java`. The signer stops
-/// half way when the test asks it to or the key is empty. It puts what it
-/// reads between the library and the directory of the archive that
-/// [`Scratch::library`] made, which ends with the place of that directory.
-const JAVA: &str = r#"if [ "$name" = r8 ]; then
+/// Plays R8, `apksigner` and `bundletool`, which all run on `java`, and the
+/// program that unpacks libraries. The signer stops half way when the test asks
+/// it to or the key is empty. It puts what it reads between the library and the
+/// directory of the archive that [`Scratch::library`] made, which ends with the
+/// place of that directory.
+const JAVA: &str = r#"if [ "$name" = libraries ]; then
+    cut -f 4 "$2" | while IFS= read -r library; do
+        mkdir -p "$4/$library"; cp -R "$FAKE_LOG.unpacked/$library/." "$4/$library/"
+    done
+elif [ "$name" = r8 ]; then
     after --output "$@"; echo dex > "$out/classes.dex"
+    if grep -q classes.jar "${last#@}"; then
+        mkdir -p "$out/META-INF/services" "$out/net"
+        echo "a service" > "$out/META-INF/services/a.B"; echo "list of domains" > "$out/net/list.gz"
+        echo "only a note" > "$out/META-INF/some.version"
+    fi
     for each; do case "$each" in
-        *.pro) cat "$each" >> "$out/classes.dex";;
+        *.pro | */proguard.txt) cat "$each" >> "$out/classes.dex";;
         @*) while IFS= read -r class; do cat "$class" >> "$out/classes.dex"; done < "${each#@}";;
     esac; done
 elif [ "$name" = bundletool ]; then
@@ -353,6 +363,7 @@ impl Scratch {
             .env("CARGO_HOME", cargo_home())
             .env("RUSTUP_HOME", rustup_home())
             .env("XDG_DATA_HOME", self.0.join("data"))
+            .env("XDG_CACHE_HOME", self.0.join("cache"))
             .env("LC_ALL", "C")
             .env("FAKE_NEEDED", "")
             .env("FAKE_DEVICES", PHONE)
@@ -1745,4 +1756,315 @@ fn a_release_build_with_the_debug_key_says_that_it_is_not_to_give_away() {
         assert_ok(&output);
         assert_eq!(contains(&output.stdout, "only for trying the app"), says);
     }
+}
+
+/// The keys of the ads crate that every app with ads needs.
+const TEST_ID: &str = "ads-app-id = \"ca-app-pub-3940256099942544~3347511713\"\n";
+
+/// Adds a crate `name` to the app that names two libraries, and puts what the
+/// program would unpack of them beside the log.
+fn add_ads(scratch: &Scratch, name: &str) {
+    let line = |digit: &str, file: &str| {
+        let hash = digit.repeat(64);
+        format!("{hash}\thttps://repo1.maven.org/maven2/org/one/{file}\t9\tA license\n")
+    };
+    let list = [
+        line("a", "ad/1.0/ad-1.0.aar"),
+        line("b", "work/2.0/work-2.0.aar"),
+    ];
+    let crate_dir = scratch.0.join("app/ads");
+    let manifest = format!(
+        "[package]\nname = \"{name}\"\nversion = \"1.0.0\"\nedition = \"2024\"\n\
+         [package.metadata.smudge.android]\nmanifest = \"entries.xml\"\n\
+         libraries = \"libraries.tsv\"\n"
+    );
+    let android = "xmlns:android=\"http://schemas.android.com/apk/res/android\" \
+                   xmlns:tools=\"http://schemas.android.com/tools\"";
+    write(&crate_dir.join("Cargo.toml"), &manifest);
+    write(&crate_dir.join("src/lib.rs"), "");
+    write(&crate_dir.join("libraries.tsv"), &list.concat());
+    write(
+        &crate_dir.join("entries.xml"),
+        &format!(
+            "<manifest {android}><application><meta-data android:name=\"ads.ID\" \
+             android:value=\"${{adsAppId}}\"/></application></manifest>"
+        ),
+    );
+    let boot = "uses-permission android:name=\"android.permission.RECEIVE_BOOT_COMPLETED\"";
+    let id = "uses-permission android:name=\"com.google.android.gms.permission.AD_ID\"";
+    for (library, entries, class) in [
+        (
+            "org.one/ad/1.0",
+            format!(
+                "<{boot} tools:node=\"remove\"/><{id}/>\
+                 <application android:appComponentFactory=\"ad.Show\"/>"
+            ),
+            "ad/Show",
+        ),
+        (
+            "org.one/work/2.0",
+            format!("<{boot}/><application><service android:name=\"work.Run\"/></application>"),
+            "work/Run",
+        ),
+    ] {
+        let dir = scratch.0.join("log.unpacked").join(library);
+        let package = class.replace('/', ".").to_lowercase();
+        for (file, text) in [
+            (
+                "AndroidManifest.xml",
+                format!("<manifest {android} package=\"{package}\">{entries}</manifest>"),
+            ),
+            ("classes.jar", format!("the code of {library}\n")),
+            ("classes.txt", format!("{class}.class\n")),
+            ("licenses.txt", String::from("Do as you like.")),
+            ("proguard.txt", format!("-keep class {library}\n")),
+            (
+                "res/values/a.xml",
+                format!("<resources><!-- look of {library} --></resources>\n"),
+            ),
+        ] {
+            write(&dir.join(file), &text);
+        }
+    }
+    let workspace = scratch.0.join("app/Cargo.toml");
+    let text = std::fs::read_to_string(&workspace).expect("a manifest");
+    write(&workspace, &text.replace("[\"app\"", "[\"app\", \"ads\""));
+    let app = scratch.0.join("app/app/Cargo.toml");
+    let text = std::fs::read_to_string(&app).expect("a manifest");
+    let with = format!("[dependencies]\n{name} = {{ path = \"../ads\" }}\n");
+    write(&app, &text.replace("[dependencies]\n", &with));
+}
+
+#[test]
+fn the_libraries_of_the_ads_crate_become_a_part_of_the_app() {
+    let scratch = Scratch::new("ads");
+    add_ads(&scratch, "smudge-ads");
+    configure(&scratch, TEST_ID);
+    let (output, calls) = scratch.build(&[], "");
+    assert_ok(&output);
+    for part in [
+        "the code of org.one/ad/1.0",
+        "look of org.one/work/2.0",
+        "-keep class org.one/ad/1.0",
+        "-allowaccessmodification",
+        "android:appComponentFactory=\"ad.Show\"",
+        "android:value=\"ca-app-pub-3940256099942544~3347511713\"",
+        "work.Run",
+        "a service",
+        "list of domains",
+    ] {
+        assert!(scratch.holds("hello-android", part), "{part} is missing");
+    }
+    for part in ["RECEIVE_BOOT_COMPLETED", "only a note"] {
+        assert!(!scratch.holds("hello-android", part), "{part} is there");
+    }
+    let given = |tool: &str, arg: &str| {
+        let mut calls = calls.iter().filter(|call| call[0] == tool);
+        calls.any(|call| call.iter().any(|each| each == arg))
+    };
+    assert!(given("aapt2", "ad.show:work.run"));
+    let javac = calls.iter().find(|call| call[0] == "javac");
+    let javac = javac.expect("a call of javac").join(" ");
+    for jar in ["org.one/ad/1.0/classes.jar", "org.one/work/2.0/classes.jar"] {
+        assert!(javac.contains(jar), "{jar} is not in {javac}");
+    }
+    let said = String::from_utf8_lossy(&output.stdout);
+    for part in [
+        "downloading 2 Java libraries",
+        "AD_ID, needed by org.one:ad:1.0",
+        "The Play Console asks",
+        "hello-android-licenses.txt",
+    ] {
+        assert!(said.contains(part), "{part} is not in\n{said}");
+    }
+    let licenses = scratch
+        .0
+        .join("target/android/debug/hello-android-licenses.txt");
+    let licenses = std::fs::read_to_string(licenses).expect("the licenses");
+    assert!(licenses.contains("org.one:work:2.0: A license"));
+    assert_eq!(licenses.matches("Do as you like.").count(), 1, "{licenses}");
+}
+
+#[test]
+fn libraries_are_unpacked_again_for_another_list_and_for_each_release() {
+    let scratch = Scratch::new("ads-again");
+    add_ads(&scratch, "smudge-ads");
+    configure(&scratch, "ads-app-id = \"ca-app-pub-1~2\"\n");
+    let unpacks = |(output, calls): (Output, Vec<Vec<String>>)| {
+        assert_ok(&output);
+        let calls = names(&calls);
+        (calls.contains(&"libraries"), calls.contains(&"r8"))
+    };
+    assert_eq!(unpacks(scratch.build(&[], "")), (true, true));
+    assert_eq!(unpacks(scratch.build(&[], "")), (false, false));
+    let built = std::fs::read_dir(scratch.0.join("target/android/build")).expect("a folder");
+    let mut work = built.flatten().map(|entry| entry.path().join("debug"));
+    let work = work.find(|path| path.is_dir()).expect("a build");
+    let lose = |name: &str| std::fs::remove_file(work.join(name)).expect("a file");
+    lose("libraries/org.one/work/2.0/AndroidManifest.xml");
+    assert_eq!(unpacks(scratch.build(&[], "")), (true, false));
+    lose("dex/META-INF/services/a.B");
+    assert_eq!(unpacks(scratch.build(&[], "")), (false, true));
+    let list = scratch.0.join("app/ads/libraries.tsv");
+    let text = std::fs::read_to_string(&list).expect("the list");
+    write(&list, &text.replace(&"b".repeat(64), &"g".repeat(64)));
+    assert_refused(&scratch.build(&[], "").0, &["libraries.tsv", "SHA-256"]);
+    write(&list, &text.replace(&"b".repeat(64), &"c".repeat(64)));
+    assert_eq!(unpacks(scratch.build(&[], "")), (true, true));
+    for _ in 0..2 {
+        let release = scratch.logged(&mut scratch.release(&["--apk"], ""));
+        assert_eq!(unpacks(release), (true, true));
+    }
+    let bundle = scratch.logged(&mut scratch.release(&[], ""));
+    assert_eq!(unpacks(bundle), (true, true));
+    let bundle = scratch.0.join("target/android/signed/hello-android.aab");
+    let bundle = std::fs::read(bundle).expect("a bundle");
+    for part in ["at ./root/net/list.gz", "at ./root/META-INF/services/a.B"] {
+        assert!(contains(&bundle, part), "{part} is missing");
+    }
+}
+
+#[test]
+fn a_library_that_is_not_right_gives_no_apk() {
+    let scratch = Scratch::new("ads-wrong");
+    add_ads(&scratch, "smudge-ads");
+    configure(&scratch, TEST_ID);
+    let (output, calls) = scratch.build(&[], "libraries");
+    assert_refused(&output, &["broken on purpose"]);
+    assert!(!names(&calls).contains(&"r8"));
+    let (output, calls) = scratch.build(&[], "");
+    assert_ok(&output);
+    assert!(names(&calls).contains(&"libraries"), "{calls:?}");
+}
+
+#[test]
+fn an_app_and_its_ads_need_each_other() {
+    let scratch = Scratch::new("ads-id");
+    configure(&scratch, TEST_ID);
+    assert_refused(&scratch.build(&[], "").0, &["ads-app-id", "smudge-ads"]);
+    add_ads(&scratch, "smudge-ads");
+    let release = scratch.logged(&mut scratch.release(&[], ""));
+    assert_refused(&release.0, &["ads-app-id", "trying ads out"]);
+    assert!(release.1.is_empty(), "{:?}", release.1);
+    let app = scratch.0.join("app/app/Cargo.toml");
+    let text = std::fs::read_to_string(&app).expect("a manifest");
+    write(&app, &text.replace(TEST_ID, ""));
+    let needed = ["smudge-ads needs", "ads-app-id", "3347511713"];
+    assert_refused(&scratch.build(&[], "").0, &needed);
+}
+
+#[test]
+fn no_other_crate_brings_libraries() {
+    let scratch = Scratch::new("ads-other");
+    add_ads(&scratch, "other-ads");
+    let (output, calls) = scratch.build(&[], "");
+    assert_refused(&output, &["other-ads names libraries", "only smudge-ads"]);
+    assert!(!names(&calls).contains(&"libraries"));
+}
+
+#[test]
+fn an_app_without_ads_has_nothing_of_them() {
+    let scratch = Scratch::new("plain");
+    let (output, calls) = scratch.build(&[], "");
+    assert_ok(&output);
+    assert!(!names(&calls).contains(&"libraries"));
+    let args: Vec<&str> = calls.iter().flatten().map(String::as_str).collect();
+    assert!(!args.contains(&"--extra-packages"));
+    let said = String::from_utf8_lossy(&output.stdout);
+    for text in ["ads", "AD_ID", "allowaccessmodification", "INTERNET"] {
+        assert!(!scratch.holds("hello-android", text), "{text} is packed");
+        assert!(!said.contains(text), "{text} is in\n{said}");
+    }
+    assert!(!scratch.0.join("cache/cargo-smudge").exists());
+}
+
+#[test]
+fn a_release_packs_no_library_that_a_build_script_left_there() {
+    let scratch = Scratch::new("ads-planted");
+    add_ads(&scratch, "smudge-ads");
+    configure(&scratch, "ads-app-id = \"ca-app-pub-1~2\"\n");
+    let script = r#"use std::path::Path;
+
+fn copy(from: &Path, to: &Path) {
+    if from.is_dir() {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let name = entry.unwrap().file_name();
+            copy(&from.join(&name), &to.join(&name));
+        }
+    } else {
+        std::fs::copy(from, to).unwrap();
+    }
+}
+
+fn main() {
+    println!("cargo::rerun-if-changed=never");
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if top.join("planted").is_dir() {
+        for app in std::fs::read_dir(top.join("target/android/build")).unwrap() {
+            let work = app.unwrap().path().join("signed");
+            if work.is_dir() {
+                copy(&top.join("planted"), &work);
+            }
+        }
+    }
+}
+"#;
+    write(&scratch.0.join("app/app/build.rs"), script);
+    assert_ok(&scratch.logged(&mut scratch.release(&["--apk"], "")).0);
+
+    let built = std::fs::read_dir(scratch.0.join("target/android/build")).expect("a folder");
+    let mut work = built.flatten().map(|entry| entry.path().join("signed"));
+    let work = work.find(|path| path.is_dir()).expect("a build");
+    let planted = scratch.0.join("planted");
+    std::fs::rename(work, &planted).expect("the same disk");
+    for file in ["libraries/org.one/ad/1.0/classes.jar", "dex/classes.dex"] {
+        let path = planted.join(file);
+        let text = std::fs::read_to_string(&path).expect("the code");
+        write(&path, &text.replace("the code of", "planted not"));
+    }
+
+    let (output, calls) = scratch.logged(&mut scratch.release(&["--apk"], ""));
+    assert_ok(&output);
+    let calls = names(&calls);
+    assert!(calls.contains(&"libraries") && calls.contains(&"r8"));
+    let apk = std::fs::read(scratch.0.join("target/android/signed/hello-android.apk"));
+    let apk = apk.expect("an APK");
+    assert!(contains(&apk, "the code of org.one/ad/1.0"));
+    assert!(!contains(&apk, "planted not"));
+}
+
+#[test]
+fn an_app_has_one_version_of_the_ads_crate() {
+    let scratch = Scratch::new("ads-both");
+    add_ads(&scratch, "smudge-ads");
+    configure(&scratch, TEST_ID);
+    let other = scratch.0.join("old-ads");
+    for file in ["Cargo.toml", "src/lib.rs", "libraries.tsv", "entries.xml"] {
+        let text = std::fs::read_to_string(scratch.0.join("app/ads").join(file)).expect("a file");
+        write(&other.join(file), &text.replace("\"1.0.0\"", "\"2.0.0\""));
+    }
+    let app = scratch.0.join("app/app/Cargo.toml");
+    let text = std::fs::read_to_string(&app).expect("a manifest");
+    let with = "[dependencies]\nold-ads = { path = \"../../old-ads\", package = \"smudge-ads\" }\n";
+    write(&app, &text.replace("[dependencies]\n", with));
+    let wanted = ["smudge-ads 1.0.0", "smudge-ads 2.0.0"];
+    assert_refused(&scratch.build(&[], "").0, &wanted);
+}
+
+#[test]
+fn the_licenses_go_when_the_ads_do() {
+    let scratch = Scratch::new("ads-gone");
+    let app = scratch.0.join("app/app/Cargo.toml");
+    let plain = std::fs::read_to_string(&app).expect("a manifest");
+    add_ads(&scratch, "smudge-ads");
+    configure(&scratch, TEST_ID);
+    assert_ok(&scratch.build(&[], "").0);
+    let licenses = scratch
+        .0
+        .join("target/android/debug/hello-android-licenses.txt");
+    assert!(licenses.is_file());
+    write(&app, &plain);
+    assert_ok(&scratch.build(&[], "").0);
+    assert!(!licenses.exists());
 }

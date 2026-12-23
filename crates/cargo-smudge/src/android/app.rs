@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::parts::{Background, Backup, Entries, Notifications, Part, Place, Schemes, Table};
+use super::parts::{
+    Background, Backup, Entries, Notifications, Part, Place, Schemes, TEST_ADS, Table,
+};
 use super::{Abi, MIN_API, TARGET_API, tool};
 
 /// The highest version code Google Play takes.
@@ -48,6 +50,8 @@ pub(super) struct App {
     background: [[u8; 3]; 2],
     /// What the app does with notifications.
     notifications: Option<Notifications>,
+    /// The app's id at AdMob.
+    pub(super) ads_app_id: Option<String>,
     /// What the app itself brings.
     pub(super) own: Part,
     /// Every package that brings something to an Android app.
@@ -227,6 +231,10 @@ impl App {
         for icon in [&config.icon, &small.and_then(|small| small.icon.clone())] {
             icon.as_deref().map_or(Ok(()), check_icon)?;
         }
+        config
+            .ads_app_id
+            .as_deref()
+            .map_or(Ok(()), check_ads_app_id)?;
         let background = match config.background {
             None => WINDOW,
             Some(Background::Always(color)) => [read_color("background", &color)?; 2],
@@ -270,6 +278,7 @@ impl App {
             backup: config.backup,
             background,
             notifications: config.notifications,
+            ads_app_id: config.ads_app_id,
             own: Package::new(package)?.part()?,
             packages,
             name,
@@ -378,7 +387,7 @@ impl App {
 </manifest>"#,
             escape(&self.library)
         );
-        Entries::collect(&own, &self.id, parts)
+        Entries::collect(&own, &self.id, self.ads_app_id.as_deref(), parts)
     }
 
     /// The app's `AndroidManifest.xml` with `entries`.
@@ -397,6 +406,9 @@ impl App {
                  \n        android:dataExtractionRules=\"@xml/smudge_data_extraction\""
             }
         };
+        let factory = entries.factory().map_or_else(String::new, |class| {
+            format!("\n        android:appComponentFactory=\"{class}\"")
+        });
         let small = self
             .notifications
             .as_ref()
@@ -416,7 +428,7 @@ impl App {
 <uses-sdk android:minSdkVersion="{MIN_API}" android:targetSdkVersion="{TARGET_API}" />
 {top}<queries>
 {queries}</queries>
-<application{icon}
+<application{icon}{factory}
         android:label="{label}"{backup}
         android:debuggable="{debuggable}"
         android:extractNativeLibs="false"
@@ -587,6 +599,25 @@ fn check_id(id: &str) -> Result<(), String> {
          between them, such as com.example.app. Each part starts with a letter and holds \
          only letters, digits and underscores, and the id has at most {LONGEST_ID} characters"
     ))
+}
+
+/// Refuses an id at AdMob that has another form than theirs.
+///
+/// # Errors
+///
+/// Returns how such an id looks.
+fn check_ads_app_id(id: &str) -> Result<(), String> {
+    let is_number = |part: &str| !part.is_empty() && part.bytes().all(|each| each.is_ascii_digit());
+    match id
+        .strip_prefix("ca-app-pub-")
+        .and_then(|id| id.split_once('~'))
+    {
+        Some((account, app)) if is_number(account) && is_number(app) => Ok(()),
+        _ => Err(format!(
+            "the ads-app-id {id:?} in [package.metadata.smudge.android] is no id of an app at \
+             AdMob, such as {TEST_ADS}~3347511713. An id with a slash names one ad and not the app"
+        )),
+    }
 }
 
 /// Refuses a `label` or a `version` that is empty or holds a character a

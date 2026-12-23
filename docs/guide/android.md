@@ -25,7 +25,7 @@ sdkmanager "platforms;android-36" "build-tools;36.1.0" "ndk;28.2.13676358"
 rustup target add aarch64-linux-android x86_64-linux-android
 ```
 
-An app bundle for Google Play also needs `bundletool`, as [Release your app](#release-your-app) describes. The command downloads none of them. When one is missing, it names it and says how to install it. It is tested on Linux.
+An app bundle for Google Play also needs `bundletool`, as [Release your app](#release-your-app) describes. The command downloads none of these tools. When one is missing, it names it and says how to install it. It is tested on Linux.
 
 ## Create and run an app
 
@@ -97,6 +97,7 @@ label = "My app"
 | `backup` | Less backup than Android makes by itself: `device-only` or `none`. | Android's own backup |
 | `background` | The color of the window before the first frame, as `"#rrggbb"`, or one for each color scheme as `{ light = "#rrggbb", dark = "#rrggbb" }`. See [Appearance](#appearance). | the window color of the default palette |
 | `notifications` | What the app needs to post notifications. See [Notifications](#notifications). | nothing |
+| `ads-app-id` | The id of the app at AdMob, such as `ca-app-pub-3940256099942544~3347511713`, which is the one of Google for trying ads out. Only an app with the crate `smudge-ads` can have it, and needs it. See [Java libraries for ads](#java-libraries-for-ads). | none |
 
 The keys `permissions`, `resources`, `java`, `manifest` and `rules` add Android parts to the app itself, in the way the next section describes for a crate.
 
@@ -136,7 +137,7 @@ The manifest file holds only the crate's own entries:
 </manifest>
 ```
 
-It can hold `uses-permission`, `uses-feature` and `queries`, and `activity`, `service`, `receiver` and `provider` inside `application`, with all they contain. The build refuses anything else by name, attributes of `application` too, because they would change the whole app. Every attribute needs its `android:` prefix, because Android does not read one without it. Write the full name of a class, which has to be in the Java sources or a part of Android. `${applicationId}` stands for the id of the app.
+It can hold `uses-permission`, `uses-feature` and `queries`, and `activity`, `service`, `receiver`, `provider` and `meta-data` inside `application`, with all they contain. The build refuses anything else by name, attributes of `application` too, because they would change the whole app. Every attribute needs its `android:` prefix, because Android does not read one without it. Write the full name of a class, which has to be in the Java sources or a part of Android. `${applicationId}` stands for the id of the app.
 
 An entry that two crates bring appears once. When they bring different versions of it, the build stops and names both crates. The build also prints every permission with the crates that ask for it:
 
@@ -145,6 +146,21 @@ the app asks for android.permission.CAMERA, needed by camera 1.2.0
 ```
 
 Only crates that are built into the Android app count. One that is left out by a feature, or that only a build script needs, brings nothing.
+
+### Java libraries for ads
+
+A crate brings Java sources and no compiled libraries. The one exception is `smudge-ads`, because Google gives its SDK for ads only as compiled files. The key `libraries` names the list of these files, and it works for no other crate.
+
+An app without `smudge-ads` downloads nothing and holds nothing of this. For an app with it, the build does the following:
+
+- **It downloads each file once for the machine,** from Google's Maven repository or Maven Central and from nowhere else. They stay in the user's folder for caches, below `cargo-smudge/libraries`. One build with a network is enough for all later ones.
+- **It checks the SHA-256 of a file before it uses it,** also when the file comes from the cache. When it is not the one in the list, the build stops and names the file.
+- **It adds what the libraries ask for,** and prints their permissions like those of a crate. It also prints each part of a library that other apps can use, and each feature that a library wants a phone to have. A library cannot change what the app or a crate says. When both have a resource with the same name, the one of the app counts.
+- **It writes the licenses** to `my-app-licenses.txt` beside the APK or the bundle. The app has to show them to people, for example on a page in its settings. Each text is there once, with the names of all it belongs to, and the build prints the size of the file.
+
+One of the permissions is `com.google.android.gms.permission.AD_ID`, which lets the app read the advertising id of the phone. The Play Console asks whether the app or an SDK in it uses one, and why. Answer yes, for advertising or marketing. It also asks whether the app contains ads. The Play Console may word these questions differently.
+
+`cargo smudge android release` refuses an app with Google's id for trying ads out, because its ads earn nothing.
 
 ### Fonts
 

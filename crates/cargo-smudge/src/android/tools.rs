@@ -1,6 +1,6 @@
 //! Finds the tools of the Android SDK, the NDK and the JDK.
 //!
-//! Nothing is downloaded. A tool that is not there is named together with
+//! No tool is downloaded. One that is not there is named together with
 //! the command that installs it.
 
 use std::ffi::OsString;

@@ -207,6 +207,7 @@ fn takes_the_parts_only_of_what_was_built_for_android() {
         resources: None,
         manifest: None,
         rules: None,
+        libraries: None,
     };
     let java = |file: &str| {
         artifact(

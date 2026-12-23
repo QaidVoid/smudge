@@ -129,8 +129,8 @@ fn anything_else_is_refused_by_name() {
         ("<v:queries xmlns:v=\"urn:v\"/>", "<queries> of urn:v"),
         ("<application android:debuggable=\"true\"/>", "debuggable"),
         (
-            "<application><meta-data android:name=\"x\"/></application>",
-            "<meta-data>",
+            "<application><activity-alias android:name=\"a.B\"/></application>",
+            "<activity-alias>",
         ),
         (
             "<application><activity android:name=\".Main\"/></application>",
@@ -163,9 +163,10 @@ fn a_listed_permission_and_the_same_one_in_a_manifest_are_one() {
         resources: None,
         manifest: None,
         rules: None,
+        libraries: None,
     };
     let mut entries =
-        Entries::collect("<manifest/>", "com.example.app", &[listed]).expect("a permission");
+        Entries::collect("<manifest/>", "com.example.app", None, &[listed]).expect("a permission");
     let text = format!(
         "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">{CAMERA}\
          </manifest>"
@@ -211,4 +212,218 @@ fn files_outside_the_package_are_refused() {
     }
     assert!(read("links/in").is_ok());
     std::fs::remove_dir_all(&root).expect("the directory could not be removed");
+}
+
+/// A manifest of a library that holds `body`.
+fn library(body: &str) -> String {
+    format!(
+        "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" \
+         xmlns:tools=\"http://schemas.android.com/tools\" package=\"org.lib\">{body}</manifest>"
+    )
+}
+
+/// Adds the libraries `one`, `two` and so on to the entries of an app, whose
+/// manifest holds `app`.
+fn add(app: &str, libraries: &[&str]) -> Result<Entries, String> {
+    let mut entries = merge(&[("app", app)])?;
+    for (name, body) in ["one", "two", "three"].iter().zip(libraries) {
+        let package = entries.add_library(name, &library(body), "com.example.app")?;
+        assert_eq!(package, "org.lib");
+    }
+    Ok(entries)
+}
+
+/// The permission to hear that the phone has started, with more attributes.
+fn boot(more: &str) -> String {
+    format!("<uses-permission android:name=\"android.permission.RECEIVE_BOOT_COMPLETED\" {more}/>")
+}
+
+#[test]
+fn two_libraries_can_each_say_a_part_of_a_component() {
+    let provider = |attributes: &str, children: &str| {
+        format!(
+            "<application><provider android:name=\"a.Start\" {attributes} tools:node=\"merge\">\
+             {children}</provider></application>"
+        )
+    };
+    let data = |name: &str| format!("<meta-data android:name=\"{name}\" android:value=\"start\"/>");
+    let (first, second) = (data("a.First"), data("a.Second"));
+    let one = provider("android:exported=\"false\"", &first);
+    let two = provider("android:authorities=\"${applicationId}.start\"", &second);
+    let entries = add("", &[&one, &two, &one]).expect("they add up");
+    let text = entries.text(Place::Application);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    for part in [
+        "a.First",
+        "a.Second",
+        "com.example.app.start",
+        "exported=\"false\"",
+    ] {
+        assert_eq!(text.matches(part).count(), 1, "{part} in {text}");
+    }
+    assert!(!text.contains("tools"), "{text}");
+
+    let other = provider("android:exported=\"true\"", "");
+    let reason = add("", &[&one, &other]).expect_err("a contradiction");
+    assert!(reason.contains("one and two disagree"), "{reason}");
+    let app = "<application><provider android:name=\"a.Start\"/></application>";
+    let reason = add(app, &[&one]).expect_err("a library changed what the app says");
+    assert!(reason.contains("app and one disagree"), "{reason}");
+}
+
+#[test]
+fn a_library_takes_a_permission_from_the_next_ones_and_never_from_the_app() {
+    let (asks, removes) = (boot(""), boot("tools:node=\"remove\""));
+    let entries = add("", &[&removes, &asks]).expect("a removal");
+    assert_eq!(entries.permissions().count(), 0);
+    let entries = add(&asks, &[&removes, &asks]).expect("a removal");
+    let owners: Vec<_> = entries.permissions().map(|(_, owners)| owners).collect();
+    assert_eq!(owners, ["app, two"]);
+    let reason = add("", &[&asks, &removes]).expect_err("a removal that comes too late");
+    assert!(
+        reason.contains("which one asks for earlier in the list"),
+        "{reason}"
+    );
+    assert!(reason.contains("Put two first"), "{reason}");
+}
+
+#[test]
+fn what_libraries_open_want_and_define_is_said_in_a_line_each() {
+    let app = "<application><service android:name=\"a.Own\" android:exported=\"true\"/>\
+               </application>";
+    let one = "<uses-feature android:name=\"a.camera\" android:required=\"false\"/>\
+               <uses-feature android:name=\"a.radio\"/>\
+               <permission android:name=\"${applicationId}.OWN\"/>\
+               <application><receiver android:name=\"a.Open\" android:exported=\"true\"/>\
+               <service android:name=\"a.Guarded\" android:exported=\"true\" \
+               android:permission=\"a.JOB\"/>\
+               <activity android:name=\"a.Closed\" android:exported=\"false\"/></application>";
+    let entries = add(app, &[one]).expect("a library");
+    let lines: Vec<_> = entries.additions().collect();
+    let wanted = [
+        "the app uses a.camera where a phone has it, needed by one",
+        "the app runs only on phones with a.radio, needed by one",
+        "the app defines the permission com.example.app.OWN, needed by one",
+        "other apps can use the receiver a.Open, needed by one",
+        "other apps that have a.JOB can use the service a.Guarded, needed by one",
+    ];
+    assert_eq!(lines, wanted);
+}
+
+#[test]
+fn a_value_that_android_would_misread_is_refused_from_anyone() {
+    let data = |more: &str| {
+        format!("<application><meta-data android:name=\"a.data\" {more}/></application>")
+    };
+    for (body, named) in [
+        (data("android:value=\"${key}\""), "${key}"),
+        (data("android:value=\"${adsAppId}\""), "${adsAppId}"),
+        (
+            data("android:value=\"a\" android:resource=\"@xml/a\""),
+            "a value and a resource",
+        ),
+        (
+            String::from(
+                "<application><activity android:name=\"a.B\" \
+                 android:parentActivityName=\".P\"/></application>",
+            ),
+            "\".P\"",
+        ),
+        (
+            String::from("<application><service android:name=\"a..B\"/></application>"),
+            "a..B",
+        ),
+        (
+            String::from(
+                "<application><service android:name=\"a.B\"><meta-data android:name=\"b\" \
+                 android:value=\"${inner}\"/></service></application>",
+            ),
+            "${inner}",
+        ),
+    ] {
+        for reason in [merge(&[("app", &body)]), add("", &[&body])] {
+            let reason = reason.expect_err(named);
+            assert!(reason.contains(named), "{named} is not in: {reason}");
+        }
+    }
+    let (value, resource) = (
+        data("android:value=\"a\""),
+        data("android:resource=\"@xml/a\""),
+    );
+    let reason = add("", &[&value, &resource]).expect_err("both together");
+    assert!(reason.contains("one and two disagree"), "{reason}");
+}
+
+#[test]
+fn a_note_about_the_ads_id_changes_nothing_in_an_app_without_ads() {
+    merge(&[("app", "<!-- ${adsAppId} -->")]).expect("a comment");
+}
+
+#[test]
+fn the_app_learns_what_a_library_says_about_all_of_it() {
+    let entries = add(
+        "",
+        &["<uses-sdk android:minSdkVersion=\"29\" tools:overrideLibrary=\"a.b\"/>\
+           <permission android:name=\"${applicationId}.OWN\" android:protectionLevel=\"signature\"/>\
+           <application android:appComponentFactory=\"a.Factory\">\
+           <activity android:name=\"a.B\" tools:ignore=\"MissingClass\"/>\
+           <meta-data android:name=\"a.version\" android:value=\"1\"/></application>"],
+    )
+    .expect("a library");
+    assert_eq!(entries.factory(), Some("a.Factory"));
+    assert!(
+        entries
+            .text(Place::Top)
+            .contains("<permission android:name=\"com.example.app.OWN\"")
+    );
+    let classes: Vec<_> = entries.classes().collect();
+    let asked = |class, owner| (class, String::from(owner));
+    assert_eq!(classes, [asked("a.B", "one"), asked("a.Factory", "one")]);
+}
+
+#[test]
+fn what_a_library_may_not_do_is_refused_by_name() {
+    let factory = |class: &str| format!("<application android:appComponentFactory=\"{class}\"/>");
+    for (bodies, named) in [
+        (
+            vec![String::from("<uses-sdk android:minSdkVersion=\"30\"/>")],
+            "level 30",
+        ),
+        (
+            vec![String::from("<uses-sdk android:minSdkVersion=\"S\"/>")],
+            "level S",
+        ),
+        (
+            vec![boot("tools:node=\"replace\"")],
+            "tools:node=\"replace\"",
+        ),
+        (vec![boot("tools:selector=\"a\"")], "tools:selector"),
+        (
+            vec![String::from(
+                "<application><service android:name=\"a.B\" tools:node=\"remove\"/></application>",
+            )],
+            "tools:node=\"remove\"",
+        ),
+        (
+            vec![String::from(
+                "<permission android:name=\"com.example.apple.OWN\"/>",
+            )],
+            "com.example.apple.OWN",
+        ),
+        (
+            vec![String::from("<application android:allowBackup=\"false\"/>")],
+            "allowBackup",
+        ),
+        (vec![factory("a.A"), factory("a.B")], "one sets another"),
+        (vec![factory(".A")], "\".A\" is no full name"),
+        (vec![factory("a.A&quot; b=&quot;")], "is no full name"),
+        (
+            vec![String::from("<instrumentation/>")],
+            "<instrumentation>",
+        ),
+    ] {
+        let bodies: Vec<&str> = bodies.iter().map(String::as_str).collect();
+        let reason = add("", &bodies).expect_err(named);
+        assert!(reason.contains(named), "{named} is not in: {reason}");
+    }
 }

@@ -1,5 +1,6 @@
 use std::io::Write;
 
+use super::libraries::Libraries;
 use super::parts::Part;
 use super::tools::Tools;
 use super::{ABIS, Format, Options, Task, build_dex, make_dir, parse, write};
@@ -123,8 +124,10 @@ fn a_web_page_still_finds_the_methods_that_a_handler_offers_it() {
         resources: None,
         manifest: None,
         rules: Some(rules),
+        libraries: None,
     };
-    let dex = build_dex(&[part], &tools, &work, &kept, true).expect("a dex file");
+    let dex =
+        build_dex(&[part], &Libraries::default(), &tools, &work, &kept, true).expect("a dex file");
     let dex = std::fs::read(dex.join("classes.dex")).expect("the dex file");
     let holds = |text: &str| dex.windows(text.len()).any(|part| part == text.as_bytes());
     assert!(holds("offeredToThePage"), "the shrinker removed the method");
