@@ -18,6 +18,7 @@ import android.os.ParcelFileDescriptor.AutoCloseInputStream;
 import android.os.SystemClock;
 import android.system.Os;
 import android.util.Log;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsetsController;
 import java.io.IOException;
@@ -115,26 +116,42 @@ public final class Looks extends Instrumentation {
     }
 
     /** Another window can have a display of its own, whose settings are not those of the app. */
-    @SuppressWarnings("deprecation")
     private void beside(ComponentName app) throws Exception {
         Activity[] two = Screen.openTwo(app, this::shell, () -> newest);
         activity = two[1];
-        expect(square(DARK) == Color.BLACK, "the window that opened last has the app");
-        Resources others = two[0].getResources();
-        Configuration dark = new Configuration(others.getConfiguration());
-        dark.uiMode &= ~Configuration.UI_MODE_NIGHT_MASK;
-        dark.uiMode |= Configuration.UI_MODE_NIGHT_YES;
+        View shows = activity.getWindow().getDecorView();
+        long now = SystemClock.uptimeMillis();
+        MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 200, 400, 0);
+        MotionEvent up = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 200, 400, 0);
         runOnMainSync(
                 () -> {
-                    others.updateConfiguration(dark, others.getDisplayMetrics());
-                    two[0].getWindow().getDecorView().dispatchConfigurationChanged(dark);
+                    shows.dispatchTouchEvent(down);
+                    shows.dispatchTouchEvent(up);
                 });
-        SystemClock.sleep(1500);
-        int now = others.getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        expect(now == Configuration.UI_MODE_NIGHT_YES, "the other window is dark");
+        darken(two[1], true);
+        expect(square(DARK) == Color.WHITE, "a dark window that has the app counts");
+        darken(two[1], false);
+        expect(square(DARK) == Color.BLACK, "it is light again");
+        darken(two[0], true);
         expect(square(DARK) == Color.BLACK, "a dark window without the app changes nothing");
         end(two[1]);
         end(two[0]);
+    }
+
+    /** Gives one window alone the dark theme or the light one, as its display can. */
+    @SuppressWarnings("deprecation")
+    private void darken(Activity one, boolean dark) {
+        Resources own = one.getResources();
+        Configuration changed = new Configuration(own.getConfiguration());
+        changed.uiMode &= ~Configuration.UI_MODE_NIGHT_MASK;
+        changed.uiMode |=
+                dark ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO;
+        runOnMainSync(
+                () -> {
+                    own.updateConfiguration(changed, own.getDisplayMetrics());
+                    one.getWindow().getDecorView().dispatchConfigurationChanged(changed);
+                });
+        SystemClock.sleep(1500);
     }
 
     private void end(Activity ended) {
