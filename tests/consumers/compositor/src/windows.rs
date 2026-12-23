@@ -12,7 +12,8 @@ use smithay::wayland::shell::xdg::{
     SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData, XdgToplevelSurfaceRoleAttributes,
 };
 use smudge::commands::{SurfaceId, WindowState};
-use smudge::core::geometry::Point as AppPoint;
+use smudge::core::geometry::{Point as AppPoint, Rect};
+use smudge::core::window::PopupPlace;
 
 use crate::Compositor;
 use crate::pointer::Hold;
@@ -74,6 +75,8 @@ struct Pulled {
 pub struct Menu {
     /// The surface that shows it.
     pub drawn: Drawn,
+    /// What it belongs to on that title bar.
+    anchor: PopupPlace,
     /// Its top left corner on the output, in logical pixels.
     pub place: Point<i32, Logical>,
     /// The title bar of the window.
@@ -218,28 +221,42 @@ impl Compositor {
         }
     }
 
-    /// Opens the menu of a window at a place on its title bar, or as near as
-    /// the output has room for it.
+    /// Opens the menu of a window at a place on its title bar.
     pub fn open_menu(&mut self, bar: SurfaceId, at: (i32, i32)) {
         self.close_menu();
-        let whole = self.output_size();
-        let scale = self.output.current_scale().fractional_scale();
-        let mut windows = self.windows.iter();
-        let Some(framed) = windows.find(|framed| framed.bar.id() == bar) else {
+        let Some(framed) = self.window(bar) else {
             return;
         };
         let size = framed.can_toggle().then_some(framed.state.maximized);
-        let drawn = self.bars.open_menu(framed.toplevel.clone(), size, scale);
-        let room = whole - drawn.size();
-        let place = framed.location + Point::from(at);
-        let place = (place.x.min(room.w).max(0), place.y.min(room.h).max(0));
+        let window = framed.toplevel.clone();
+        let (x, y) = (at.0 as f32, at.1 as f32);
         self.menu = Some(Menu {
-            drawn,
-            place: place.into(),
+            drawn: self.bars.open_menu(window, size),
+            anchor: PopupPlace::new(Rect::new(x, y, x, y)).grab(true),
+            place: Point::default(),
             owner: bar,
         });
-        self.screen.changed = true;
+        self.fit_menu();
         self.give_keys();
+    }
+
+    /// Gives the window menu the size of its items and a place on the output.
+    pub fn fit_menu(&mut self) {
+        let whole = self.output_size();
+        let scale = self.output.current_scale().fractional_scale();
+        let Some(menu) = &mut self.menu else {
+            return;
+        };
+        let mut windows = self.windows.iter();
+        let Some(framed) = windows.find(|framed| framed.bar.id() == menu.owner) else {
+            return;
+        };
+        let start = Point::default() - framed.location;
+        let end = start + whole;
+        let room = Rect::new(start.x as f32, start.y as f32, end.x as f32, end.y as f32);
+        let area = self.bars.fit(&mut menu.drawn, menu.anchor, room, scale);
+        menu.place = framed.location + Point::from((area.x0 as i32, area.y0 as i32));
+        self.screen.changed = true;
     }
 
     /// Closes the window menu, if one shows.

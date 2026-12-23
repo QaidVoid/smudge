@@ -12,15 +12,13 @@ use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Size as Extent, Transform};
 use smithay::wayland::shell::xdg::ToplevelSurface;
 use smudge::commands::{self, Capability, SurfaceId, WindowHandle};
+use smudge::core::window::PopupPlace;
 use smudge::embed::{EmbedError, Embedded, PixelFormat, PixelTarget, Presentation};
 use smudge::prelude::*;
 use smudge::widgets::title_bar;
 
 /// The height of a title bar in logical pixels.
 pub const HEIGHT: i32 = 30;
-
-/// The width of the window menu and the height of its items.
-const ITEM: (i32, i32) = (120, 30);
 
 /// The app that draws every title bar and the window menu. Its first surface
 /// stays without a size, so only what shows costs anything.
@@ -62,25 +60,27 @@ impl TitleBars {
     /// Opens the menu of `window`, which offers another size if `maximized`
     /// says which one the window has. What the menu asks for arrives as a
     /// request of its own surface, which closes after each choice.
-    pub fn open_menu(
-        &mut self,
-        window: ToplevelSurface,
-        maximized: Option<bool>,
-        scale: f64,
-    ) -> Drawn {
+    pub fn open_menu(&mut self, window: ToplevelSurface, maximized: Option<bool>) -> Drawn {
         let other_size = maximized.map(|maximized| match maximized {
             true => item("Restore", commands::toggle_maximize),
             false => item("Maximize", commands::toggle_maximize),
         });
-        let items = 1 + i32::from(maximized.is_some());
-        let mut menu = self.open(move || {
+        self.open(move || {
             column()
                 .background(ColorToken::SURFACE)
                 .children(other_size)
                 .child(item("Close", move || window.send_close()))
-        });
-        self.resize(&mut menu, (ITEM.0, ITEM.1 * items), scale);
-        menu
+        })
+    }
+
+    /// Gives a surface the size that its content wants, and returns its area
+    /// at `place` inside `room`, both in the coordinates of its parent.
+    pub fn fit(&mut self, drawn: &mut Drawn, place: PopupPlace, room: Rect, scale: f64) -> Rect {
+        let most = Size::new(room.width(), room.height());
+        let wanted = self.app.wanted_size(drawn.id(), most);
+        let area = place.place(wanted.unwrap_or_default(), room);
+        self.resize(drawn, (area.width() as i32, area.height() as i32), scale);
+        area
     }
 
     fn open<E: IntoElement + 'static>(&mut self, build: impl FnOnce() -> E + 'static) -> Drawn {
@@ -180,7 +180,7 @@ impl Drawn {
 
 /// An item of the window menu.
 fn item(text: &'static str, choose: impl Fn() + 'static) -> Element<Panel> {
-    button(text).height(px(ITEM.1 as f32)).on_press(move || {
+    button(text).on_press(move || {
         choose();
         commands::close();
     })

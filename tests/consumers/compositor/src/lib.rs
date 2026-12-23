@@ -217,8 +217,13 @@ impl Compositor {
     /// event they get, so a request always meets the press it came from.
     fn answer_requests(&mut self) {
         for request in self.bars.app.take_requests() {
-            let HostRequest::Window(from, command) = request else {
-                continue;
+            let (from, command) = match request {
+                HostRequest::Window(from, command) => (from, command),
+                HostRequest::WantedSize(_) => {
+                    self.fit_menu();
+                    continue;
+                }
+                _ => continue,
             };
             let menu = self.menu.as_ref().filter(|menu| menu.drawn.id() == from);
             match (command, menu.map(|menu| menu.owner)) {

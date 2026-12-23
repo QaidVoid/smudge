@@ -319,6 +319,29 @@ impl Desk {
         found
     }
 
+    /// Opens the menu of a window with a press on its title bar, which starts
+    /// at `bar`, and returns the area of the menu above and below that bar.
+    fn window_menu(&mut self, at: (i32, i32), bar: i32) -> (i32, i32, i32, i32) {
+        self.point(at.0, at.1);
+        self.rest();
+        let before = self.area((0, 0), OUTPUT);
+        self.click(at, RIGHT_BUTTON);
+        let after = self.area((0, 0), OUTPUT);
+        let logical = |at: usize| (at as f64 / self.scale) as i32;
+        let width = (f64::from(OUTPUT.0) * self.scale) as usize;
+        let changed = (0..after.len()).filter(|&at| before[at] != after[at]);
+        let places = changed.map(|at| (logical(at % width), logical(at / width)));
+        let outside = places.filter(|(_, y)| !(bar..bar + 30).contains(y));
+        outside.fold((OUTPUT.0, OUTPUT.1, 0, 0), |found, (x, y)| {
+            (
+                found.0.min(x),
+                found.1.min(y),
+                found.2.max(x + 1),
+                found.3.max(y + 1),
+            )
+        })
+    }
+
     fn key(&mut self, code: u32) {
         self.key_goes(code, KeyState::Pressed);
         self.key_goes(code, KeyState::Released);
@@ -1479,15 +1502,34 @@ fn a_menu_closes_when_its_window_changes() {
 }
 
 #[test]
-fn the_menu_stays_on_the_output() {
+fn the_menu_opens_away_from_the_edges_of_the_output() {
     let mut desk = Desk::new(1.0);
     desk.open("Terminal");
+    let (left, _, right, bottom) = desk.window_menu((60, 40), 20);
+    assert_eq!(left, 60);
+    desk.key(ESCAPE);
     desk.drag((40, 34), (330, 274));
-    let above = ((285, 245), (110, 10));
-    let plain = desk.area(above.0, above.1)[0];
-    desk.click((390, 280), RIGHT_BUTTON);
-    let menu = desk.area(above.0, above.1);
-    assert!(!menu.contains(&plain), "the menu reaches up here");
+    let flipped = desk.window_menu((390, 280), 260);
+    let above = 280 - (bottom - 40);
+    assert_eq!(flipped, (390 - (right - left), above, 390, 260));
+}
+
+#[test]
+fn the_menu_is_as_large_as_its_items() {
+    let sizes = [1.0, 2.0].map(|scale| {
+        let mut desk = Desk::new(scale);
+        desk.open("Terminal");
+        let (left, _, right, bottom) = desk.window_menu((60, 40), 20);
+        desk.key(ESCAPE);
+        desk.clients[0].fix_size();
+        desk.rest();
+        let only_close = desk.window_menu((60, 40), 20);
+        assert_eq!(only_close.3 - 40, (bottom - 40 + 1) / 2);
+        assert!(only_close.2 < right, "the longer item is gone");
+        (right - left, bottom - 40)
+    });
+    assert_eq!(sizes[0].1, sizes[1].1);
+    assert!((sizes[0].0 - sizes[1].0).abs() <= 1, "{sizes:?}");
 }
 
 #[test]

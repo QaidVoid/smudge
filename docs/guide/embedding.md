@@ -247,7 +247,7 @@ The build closure returns what the host keeps beside the view, here the signal b
 
 The first surface of such an app needs no size, and then it costs nothing.
 
-The repository has a small Wayland compositor that does this, in `tests/consumers/compositor`. Its title bars are the `title_bar` widget, it opens the window menu as a surface of its own, and it resizes windows at the edges it finds around them. It also shows how a waker, a timer and a keyboard of the host's own reach the app. `cargo run` there opens it in a window on your desktop, and prints how to start a program inside of it.
+The repository has a small Wayland compositor that does this, in `tests/consumers/compositor`. Its title bars are the `title_bar` widget, it opens the window menu as a surface that fits its items, and it resizes windows at the edges it finds around them. It also shows how a waker, a timer and a keyboard of the host's own reach the app. `cargo run` there opens it in a window on your desktop, and prints how to start a program inside of it.
 
 The menus that the programs open themselves are popups of the window system, and a compositor has rules to keep for them. The example has each of these in one place, and a window manager needs them too:
 
