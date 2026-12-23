@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use wayland_client::globals::{BindError, GlobalList, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_keyboard::KeymapFormat;
+use wayland_client::protocol::wl_pointer::ButtonState;
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
 use wayland_client::{
@@ -164,7 +165,7 @@ pub(crate) struct Wayland {
     connection: Connection,
     globals: GlobalList,
     keyboard: ZwpVirtualKeyboardV1,
-    _pointer: ZwlrVirtualPointerV1,
+    pointer: ZwlrVirtualPointerV1,
     dir: PathBuf,
     socket: String,
 }
@@ -223,7 +224,7 @@ impl Wayland {
             connection,
             globals,
             keyboard,
-            _pointer: pointer,
+            pointer,
             dir,
             socket,
         };
@@ -264,6 +265,20 @@ impl Wayland {
     /// Presses or releases the key that Linux numbers `code`.
     pub(crate) fn key(&self, code: u32, pressed: bool) {
         self.keyboard.key(0, code, u32::from(pressed));
+        self.connection.flush().expect("the compositor listens");
+    }
+
+    /// Clicks at `x` and `y` of the output on the left.
+    ///
+    /// The outputs are beside each other, and each is 1280 by 720.
+    pub(crate) fn click(&self, x: u32, y: u32) {
+        const LEFT: u32 = 0x110;
+        self.pointer.motion_absolute(0, x, y, 2560, 720);
+        self.pointer.frame();
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            self.pointer.button(0, LEFT, state);
+            self.pointer.frame();
+        }
         self.connection.flush().expect("the compositor listens");
     }
 

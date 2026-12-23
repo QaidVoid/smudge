@@ -1,0 +1,378 @@
+//! The mouse and the touchpad of each seat.
+
+use smudge_core::geometry::Point;
+use smudge_core::input::{InputEvent, Pointer, PointerButton};
+use smudge_core::window::{Cursor, ResizeEdge};
+use wayland_client::protocol::wl_pointer::{self, Axis, ButtonState, WlPointer};
+use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
+use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
+    self, Shape, WpCursorShapeDeviceV1,
+};
+
+use super::{Shell, State};
+
+/// The newest version of a seat that this module knows.
+const SEAT_VERSION: u32 = 9;
+
+/// How many logical pixels a notch of the wheel scrolls.
+const NOTCH: f32 = 40.0;
+
+/// How many steps of the finest wheel make up a notch.
+const NOTCH_STEPS: f32 = 120.0;
+
+/// Somebody's devices.
+struct Seat {
+    /// The number of the seat's global.
+    global: u32,
+    handle: WlSeat,
+    mouse: Option<Mouse>,
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        self.mouse = None;
+        if self.handle.version() >= wl_seat::REQ_RELEASE_SINCE {
+            self.handle.release();
+        }
+    }
+}
+
+/// The pointer of a seat.
+struct Mouse {
+    pointer: WlPointer,
+    /// What shows a cursor by its name, from a compositor that can.
+    shapes: Option<WpCursorShapeDeviceV1>,
+    /// The window under it.
+    over: Option<u64>,
+    /// The serial of the event that put it there.
+    entered: u32,
+    position: Point,
+    /// How many buttons are down.
+    held: u32,
+    scrolled: Scrolled,
+}
+
+impl Drop for Mouse {
+    fn drop(&mut self) {
+        if let Some(shapes) = &self.shapes {
+            shapes.destroy();
+        }
+        if self.pointer.version() >= wl_pointer::REQ_RELEASE_SINCE {
+            self.pointer.release();
+        }
+    }
+}
+
+/// How far a wheel or a touchpad scrolled in one frame, to the right and down.
+///
+/// A wheel tells its way in notches and in pixels, which the compositor
+/// chooses, so the notches count where there are any.
+#[derive(Clone, Copy, Default)]
+struct Scrolled {
+    pixels: Point,
+    notches: Point,
+}
+
+impl Scrolled {
+    /// Returns how far the content scrolls in logical pixels, if it does.
+    fn delta(self) -> Option<Point> {
+        let way = |pixels: f32, notches: f32| {
+            if notches == 0.0 {
+                pixels
+            } else {
+                notches * NOTCH
+            }
+        };
+        let delta = Point {
+            x: way(self.pixels.x, self.notches.x),
+            y: way(self.pixels.y, self.notches.y),
+        };
+        (delta != Point::default()).then_some(delta)
+    }
+}
+
+/// The seats that are connected, and what their pointers did.
+#[derive(Default)]
+pub(super) struct Seats {
+    seats: Vec<Seat>,
+    /// The input since the run loop last looked, in order, each with the name
+    /// of the window it is for.
+    inputs: Vec<(u64, InputEvent)>,
+}
+
+impl Seats {
+    /// Swaps the input that waits for the empty `other`.
+    pub(super) fn take_inputs(&mut self, other: &mut Vec<(u64, InputEvent)>) {
+        std::mem::swap(&mut self.inputs, other);
+    }
+
+    /// Drops the seat of the global numbered `global`, if it is one.
+    pub(super) fn remove(&mut self, global: u32) {
+        if let Some(at) = self.seats.iter().position(|seat| seat.global == global) {
+            self.leave(global);
+            self.seats.remove(at);
+        }
+    }
+
+    /// Shows `cursor` for every pointer over the window called `key`, or none.
+    pub(super) fn show_cursor(&self, key: u64, cursor: Option<Cursor>) {
+        let mice = self.seats.iter().filter_map(|seat| seat.mouse.as_ref());
+        for mouse in mice.filter(|mouse| mouse.over == Some(key)) {
+            mouse.show(cursor);
+        }
+    }
+
+    fn mouse(&mut self, global: u32) -> Option<&mut Mouse> {
+        let mut each = self.seats.iter_mut();
+        let seat = each.find(|seat| seat.global == global)?;
+        seat.mouse.as_mut()
+    }
+
+    /// Notes that the pointer of the seat `global` is over no window anymore.
+    /// The window hears of no release then, so what is held ends.
+    fn leave(&mut self, global: u32) {
+        let Some(mouse) = self.mouse(global) else {
+            return;
+        };
+        let held = std::mem::take(&mut mouse.held) > 0;
+        mouse.scrolled = Scrolled::default();
+        let Some(key) = mouse.over.take() else {
+            return;
+        };
+        if held {
+            let pointer = Pointer::MOUSE;
+            self.inputs
+                .push((key, InputEvent::PointerCancelled { pointer }));
+        }
+        self.inputs.push((key, InputEvent::pointer_left()));
+    }
+
+    /// Reports what the pointer of the seat `global` scrolled in this frame.
+    fn end_frame(&mut self, global: u32) {
+        let Some(mouse) = self.mouse(global) else {
+            return;
+        };
+        let delta = std::mem::take(&mut mouse.scrolled).delta();
+        if let (Some(key), Some(delta)) = (mouse.over, delta) {
+            self.inputs.push((key, InputEvent::Wheel { delta }));
+        }
+    }
+}
+
+impl Mouse {
+    /// Shows `cursor`, or none. A compositor that knows no names keeps showing
+    /// its own.
+    fn show(&self, cursor: Option<Cursor>) {
+        let Some(shapes) = &self.shapes else {
+            return;
+        };
+        match cursor {
+            Some(cursor) => shapes.set_shape(self.entered, shape(cursor)),
+            None => self.pointer.set_cursor(self.entered, None, 0, 0),
+        }
+    }
+}
+
+impl Shell {
+    /// Starts to follow the seat of the global numbered `global`.
+    pub(super) fn add_seat(&self, global: u32, version: u32) {
+        let version = version.min(SEAT_VERSION);
+        let handle = self.registry.bind(global, version, &self.queue, global);
+        self.seats.borrow_mut().seats.push(Seat {
+            global,
+            handle,
+            mouse: None,
+        });
+    }
+}
+
+/// Returns the button that Linux numbers `code`.
+fn button(code: u32) -> PointerButton {
+    match code {
+        0x110 => PointerButton::Primary,
+        0x111 => PointerButton::Secondary,
+        0x112 => PointerButton::Middle,
+        0x113 | 0x116 => PointerButton::Back,
+        0x114 | 0x115 => PointerButton::Forward,
+        other => PointerButton::Other(other as u16),
+    }
+}
+
+/// Returns the name of `cursor`.
+fn shape(cursor: Cursor) -> Shape {
+    match cursor {
+        Cursor::Pointer => Shape::Pointer,
+        Cursor::Text => Shape::Text,
+        Cursor::ColumnResize => Shape::ColResize,
+        Cursor::RowResize => Shape::RowResize,
+        Cursor::Resize(edge) => match edge {
+            ResizeEdge::North => Shape::NResize,
+            ResizeEdge::South => Shape::SResize,
+            ResizeEdge::East => Shape::EResize,
+            ResizeEdge::West => Shape::WResize,
+            ResizeEdge::NorthEast => Shape::NeResize,
+            ResizeEdge::NorthWest => Shape::NwResize,
+            ResizeEdge::SouthEast => Shape::SeResize,
+            ResizeEdge::SouthWest => Shape::SwResize,
+        },
+        _ => Shape::Default,
+    }
+}
+
+fn point(x: f64, y: f64) -> Point {
+    Point {
+        x: x as f32,
+        y: y as f32,
+    }
+}
+
+impl Dispatch<WlSeat, u32> for State {
+    fn event(
+        state: &mut Self,
+        handle: &WlSeat,
+        event: wl_seat::Event,
+        global: &u32,
+        _: &Connection,
+        queue: &QueueHandle<Self>,
+    ) {
+        let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(has),
+        } = event
+        else {
+            return;
+        };
+        let has = has.contains(Capability::Pointer);
+        let mut seats = state.0.seats.borrow_mut();
+        if !has {
+            seats.leave(*global);
+        }
+        let mut each = seats.seats.iter_mut();
+        let Some(seat) = each.find(|seat| seat.global == *global) else {
+            return;
+        };
+        if !has {
+            seat.mouse = None;
+        } else if seat.mouse.is_none() {
+            let pointer = handle.get_pointer(queue, *global);
+            let shapes = state.0.shapes.as_ref();
+            seat.mouse = Some(Mouse {
+                shapes: shapes.map(|all| all.get_pointer(&pointer, queue, ())),
+                pointer,
+                over: None,
+                entered: 0,
+                position: Point::default(),
+                held: 0,
+                scrolled: Scrolled::default(),
+            });
+        }
+    }
+}
+
+impl Dispatch<WlPointer, u32> for State {
+    fn event(
+        state: &mut Self,
+        pointer: &WlPointer,
+        event: wl_pointer::Event,
+        global: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let shell = &state.0;
+        let mut seats = shell.seats.borrow_mut();
+        let seats = &mut *seats;
+        let Some(mouse) = seats.mouse(*global) else {
+            return;
+        };
+        let framed = pointer.version() >= wl_pointer::EVT_FRAME_SINCE;
+        let input = match event {
+            wl_pointer::Event::Enter {
+                serial,
+                surface,
+                surface_x,
+                surface_y,
+            } => {
+                mouse.over = surface.data::<u64>().copied();
+                mouse.entered = serial;
+                mouse.position = point(surface_x, surface_y);
+                if let Some(window) = mouse.over.and_then(|key| shell.window(key)) {
+                    mouse.show(window.cursor());
+                }
+                InputEvent::pointer_moved(mouse.position)
+            }
+            wl_pointer::Event::Leave { .. } => return seats.leave(*global),
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                mouse.position = point(surface_x, surface_y);
+                InputEvent::pointer_moved(mouse.position)
+            }
+            wl_pointer::Event::Button {
+                button: code,
+                state: WEnum::Value(state),
+                ..
+            } => {
+                if state == ButtonState::Pressed {
+                    mouse.held += 1;
+                    InputEvent::pointer_down(mouse.position, button(code))
+                } else {
+                    mouse.held = mouse.held.saturating_sub(1);
+                    InputEvent::pointer_up(mouse.position, button(code))
+                }
+            }
+            wl_pointer::Event::Axis {
+                axis: WEnum::Value(axis),
+                value,
+                ..
+            } => {
+                *along(&mut mouse.scrolled.pixels, axis) += value as f32;
+                if !framed {
+                    seats.end_frame(*global);
+                }
+                return;
+            }
+            wl_pointer::Event::AxisDiscrete {
+                axis: WEnum::Value(axis),
+                discrete,
+            } => {
+                *along(&mut mouse.scrolled.notches, axis) += discrete as f32;
+                return;
+            }
+            wl_pointer::Event::AxisValue120 {
+                axis: WEnum::Value(axis),
+                value120,
+            } => {
+                *along(&mut mouse.scrolled.notches, axis) += value120 as f32 / NOTCH_STEPS;
+                return;
+            }
+            wl_pointer::Event::Frame => return seats.end_frame(*global),
+            _ => return,
+        };
+        if let Some(key) = mouse.over {
+            seats.inputs.push((key, input));
+        }
+    }
+}
+
+/// Returns the part of `way` along `axis`.
+fn along(way: &mut Point, axis: Axis) -> &mut f32 {
+    if axis == Axis::HorizontalScroll {
+        &mut way.x
+    } else {
+        &mut way.y
+    }
+}
+
+impl Dispatch<WpCursorShapeDeviceV1, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &WpCursorShapeDeviceV1,
+        _: wp_cursor_shape_device_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}

@@ -10,16 +10,19 @@ use std::time::Duration;
 
 use smudge_core::channel::channel;
 use smudge_core::element::Element;
-use smudge_core::geometry::{Color, Size};
+use smudge_core::geometry::{Color, Point, Size};
+use smudge_core::input::Handled;
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::style::{Direction, Edges, pct, px};
 use smudge_core::timer;
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window::{
-    self, ExclusiveZone, LayerAttributes, Output, OutputId, ShellLayer, WindowAttributes,
+    self, Cursor, ExclusiveZone, LayerAttributes, Output, OutputId, ShellLayer, WindowAttributes,
     WindowHandle,
 };
 use smudge_platform::{PlatformError, RendererChoice, RunUntil, WindowOptions, run_with};
+use wayland_server::protocol::wl_pointer::{Axis, ButtonState, WlPointer};
+use wayland_server::protocol::wl_surface::WlSurface;
 
 use crate::linux::{Check, busy_ticks, this};
 use crate::scripted::{Desk, Offer, Screen, Scripted};
@@ -120,6 +123,22 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         a_strip_that_the_compositor_closes_is_closed_for_the_app,
     ),
     (
+        "a_mouse_reaches_the_strip_it_is_over",
+        a_mouse_reaches_the_strip_it_is_over,
+    ),
+    (
+        "a_press_ends_when_the_mouse_is_taken_away",
+        a_press_ends_when_the_mouse_is_taken_away,
+    ),
+    (
+        "a_wheel_scrolls_by_notches_and_a_touchpad_by_pixels",
+        a_wheel_scrolls_by_notches_and_a_touchpad_by_pixels,
+    ),
+    (
+        "the_cursor_is_the_one_of_the_widget_below_it",
+        the_cursor_is_the_one_of_the_widget_below_it,
+    ),
+    (
         "an_ordinary_window_beside_a_strip_is_refused",
         an_ordinary_window_beside_a_strip_is_refused,
     ),
@@ -128,8 +147,8 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         a_shell_ends_with_its_compositor,
     ),
     (
-        "a_strip_keeps_its_space_free_and_sleeps",
-        a_strip_keeps_its_space_free_and_sleeps,
+        "a_strip_docks_sleeps_and_takes_clicks",
+        a_strip_docks_sleeps_and_takes_clicks,
     ),
 ];
 
@@ -139,6 +158,7 @@ fn offer(screens: &[Screen]) -> Offer {
         layers: true,
         fractions: true,
         surfaces: 5,
+        seat: 9,
     }
 }
 
@@ -533,6 +553,185 @@ fn a_strip_that_the_compositor_closes_is_closed_for_the_app() -> Result<(), Stri
     Ok(())
 }
 
+/// Starts the client whose strips tell their input, and waits for the first.
+fn start_listening(compositor: &Scripted) -> Client {
+    let client = start(compositor, "listens");
+    shown(compositor, 0);
+    client
+}
+
+fn enter(serial: u32, x: f64, y: f64) -> impl Fn(&WlPointer, &WlSurface) {
+    move |pointer, surface| pointer.enter(serial, surface, x, y)
+}
+
+fn press(code: u32, state: ButtonState) -> impl Fn(&WlPointer, &WlSurface) {
+    move |pointer, _| pointer.button(9, 0, code, state)
+}
+
+fn leave(pointer: &WlPointer, surface: &WlSurface) {
+    pointer.leave(9, surface);
+}
+
+/// Checks that the next lines of `client` are `lines`.
+fn assert_says(client: &Client, lines: &[&str]) {
+    for line in lines {
+        assert_eq!(client.line().as_deref(), Some(*line));
+    }
+}
+
+fn a_mouse_reaches_the_strip_it_is_over() -> Result<(), String> {
+    let compositor = Scripted::start("mouse", offer(&[PLAIN, WIDE]));
+    let client = start(&compositor, "listens");
+    assert_eq!(strips(&compositor, 2), ["PLAIN-1", "WIDE-1"]);
+    compositor.with(|desk| {
+        desk.point(0, enter(1, 5.5, 20.0));
+        desk.point(0, press(0x110, ButtonState::Pressed));
+        desk.point(0, |pointer, _| pointer.motion(0, 6.5, 21.0));
+        desk.point(0, press(0x110, ButtonState::Released));
+        desk.point(0, press(0x111, ButtonState::Pressed));
+        desk.point(0, press(0x111, ButtonState::Released));
+        desk.point(0, leave);
+        desk.point(1, enter(2, 7.0, 8.0));
+        desk.point(1, leave);
+    });
+    assert_says(
+        &client,
+        &[
+            "PLAIN-1 over true",
+            "PLAIN-1 down 5.5 20",
+            "PLAIN-1 up 6.5 21",
+            "PLAIN-1 menu",
+            "PLAIN-1 over false",
+            "WIDE-1 over true",
+            "WIDE-1 over false",
+        ],
+    );
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_press_ends_when_the_mouse_is_taken_away() -> Result<(), String> {
+    let compositor = Scripted::start("taken", offer(&[PLAIN]));
+    let client = start_listening(&compositor);
+    compositor.with(|desk| {
+        desk.point(0, enter(1, 5.0, 5.0));
+        desk.point(0, press(0x110, ButtonState::Pressed));
+        desk.point(0, leave);
+        desk.point(0, enter(2, 6.0, 5.0));
+        desk.point(0, press(0x110, ButtonState::Pressed));
+        desk.plug_mouse(false);
+    });
+    let taken = [
+        "PLAIN-1 over true",
+        "PLAIN-1 down 5 5",
+        "PLAIN-1 cancelled",
+        "PLAIN-1 over false",
+    ];
+    assert_says(&client, &taken);
+    assert_says(
+        &client,
+        &[
+            "PLAIN-1 over true",
+            "PLAIN-1 down 6 5",
+            "PLAIN-1 cancelled",
+            "PLAIN-1 over false",
+        ],
+    );
+    compositor.with(|desk| desk.plug_mouse(true));
+    let back = |desk: &Desk| (desk.pointers() == 2).then_some(());
+    compositor.wait("no mouse again", back);
+    compositor.with(|desk| {
+        desk.point(0, enter(3, 5.0, 5.0));
+        desk.point(0, press(0x110, ButtonState::Pressed));
+    });
+    assert_says(&client, &taken[..2]);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_wheel_scrolls_by_notches_and_a_touchpad_by_pixels() -> Result<(), String> {
+    const DOWN: Axis = Axis::VerticalScroll;
+    const RIGHT: Axis = Axis::HorizontalScroll;
+    let compositor = Scripted::start("wheel", offer(&[PLAIN]));
+    let client = start_listening(&compositor);
+    compositor.with(|desk| {
+        desk.point(0, enter(1, 5.0, 5.0));
+        desk.point(0, |pointer, _| {
+            pointer.axis_value120(DOWN, 120);
+            pointer.axis(0, DOWN, 15.0);
+        });
+        desk.point(0, |pointer, _| {
+            pointer.axis_value120(DOWN, -30);
+            pointer.axis(0, DOWN, -4.0);
+        });
+        desk.point(0, |pointer, _| {
+            pointer.axis(0, DOWN, 2.5);
+            pointer.axis(0, RIGHT, -1.0);
+        });
+        desk.point(0, |pointer, _| pointer.axis_stop(0, DOWN));
+        desk.point(0, press(0x110, ButtonState::Pressed));
+    });
+    assert_says(
+        &client,
+        &[
+            "PLAIN-1 over true",
+            "PLAIN-1 wheel 0 40",
+            "PLAIN-1 wheel 0 -10",
+            "PLAIN-1 wheel -1 2.5",
+            "PLAIN-1 down 5 5",
+        ],
+    );
+    assert!(client.finish());
+
+    for (seat, notches, way) in [(5, true, 80), (4, false, 30)] {
+        let compositor = Scripted::start(
+            "old-wheel",
+            Offer {
+                seat,
+                ..offer(&[PLAIN])
+            },
+        );
+        let client = start_listening(&compositor);
+        compositor.with(move |desk| {
+            desk.point(0, enter(1, 5.0, 5.0));
+            desk.point(0, move |pointer, _| {
+                if notches {
+                    pointer.axis_discrete(DOWN, 2);
+                }
+                pointer.axis(0, DOWN, 30.0);
+            });
+        });
+        let scrolled = format!("PLAIN-1 wheel 0 {way}");
+        assert_says(&client, &["PLAIN-1 over true", &scrolled]);
+        assert!(client.finish());
+    }
+    Ok(())
+}
+
+fn the_cursor_is_the_one_of_the_widget_below_it() -> Result<(), String> {
+    let compositor = Scripted::start("cursor", offer(&[PLAIN]));
+    let client = start_listening(&compositor);
+    let becomes = |wanted: &'static [&str]| {
+        compositor.wait("another cursor", move |desk| {
+            let last = desk.cursors.last()?;
+            wanted.contains(&last.as_str()).then_some(())
+        });
+    };
+    compositor.with(|desk| desk.point(0, enter(1, 400.0, 20.0)));
+    becomes(&["Default 1"]);
+    compositor.with(|desk| desk.point(0, |pointer, _| pointer.motion(0, 5.0, 20.0)));
+    becomes(&["Pointer 1"]);
+    compositor.with(|desk| desk.point(0, |pointer, _| pointer.motion(0, 105.0, 20.0)));
+    becomes(&["nothing 1"]);
+    compositor.with(|desk| {
+        desk.point(0, leave);
+        desk.point(0, enter(7, 5.0, 20.0));
+    });
+    becomes(&["Pointer 7"]);
+    assert!(client.finish());
+    Ok(())
+}
+
 /// Waits until the surface numbered `at` was asked for, and tells it `scale`
 /// before its size.
 fn scale_first(compositor: &Scripted, client: &mut Client, at: usize, scale: u32) {
@@ -757,7 +956,7 @@ fn a_shell_ends_with_its_compositor() -> Result<(), String> {
     Ok(())
 }
 
-fn a_strip_keeps_its_space_free_and_sleeps() -> Result<(), String> {
+fn a_strip_docks_sleeps_and_takes_clicks() -> Result<(), String> {
     let session = Wayland::start("strip", &[("zwlr_layer_shell_v1", 4)])?;
     let window = Client::start(session.client(&this("maximized")));
     let height = |line: Option<String>| -> u32 {
@@ -790,6 +989,17 @@ fn a_strip_keeps_its_space_free_and_sleeps() -> Result<(), String> {
 
     assert!(strip.finish());
     assert_eq!(other(whole - 34), Some(whole), "it leaves nothing behind");
+
+    let strip = Client::start(session.client(&this("listens")));
+    assert_eq!(other(whole), Some(whole - 34));
+    session.click(20, 12);
+    let mut said = std::iter::from_fn(|| strip.line());
+    // The compositor chooses which of its outputs is on the left.
+    for wanted in [" down 16 10", " up 16 10"] {
+        assert!(said.any(|line| line.ends_with(wanted)), "{wanted}");
+    }
+    drop(strip);
+    assert_eq!(other(whole - 34), Some(whole), "a killed one neither");
     assert!(window.finish());
     Ok(())
 }
@@ -832,19 +1042,47 @@ fn view(left: &RwSignal<f32>) -> Element<Panel> {
         )
 }
 
-/// Opens a strip on every monitor, also on those that come later, and says
-/// what becomes of each.
-fn strips_on_each_monitor() -> Element<Panel> {
+/// A strip on the monitor `name` that tells its input. A button is at its left
+/// end, and a part without a cursor is beside it.
+fn listener(name: String) -> Element<Panel> {
+    let tell = |what: &'static str| {
+        let name = name.clone();
+        move |at: Point| println!("{name} {what} {} {}", at.x, at.y)
+    };
+    let (over, menu, cancelled) = (name.clone(), name.clone(), name.clone());
+    let wheel = tell("wheel");
+    panel()
+        .width(pct(100.0))
+        .height(pct(100.0))
+        .direction(Direction::Row)
+        .on_hover(move |inside| println!("{over} over {inside}"))
+        .on_pointer_down(tell("down"))
+        .on_pointer_up(tell("up"))
+        .on_pointer_cancel(move || println!("{cancelled} cancelled"))
+        .on_context_menu(move |_| println!("{menu} menu"))
+        .on_wheel(move |delta| {
+            wheel(delta);
+            Handled::Yes
+        })
+        .child(panel().width(px(100.0)).cursor(Cursor::Pointer))
+        .child(panel().width(px(100.0)).cursor(Cursor::Hidden))
+}
+
+/// Opens a strip with the `content` for its monitor on every one, also on those
+/// that come later, and says what becomes of each.
+fn strips_on_each_monitor(content: fn(String) -> Element<Panel>) -> Element<Panel> {
     let mut strips = HashMap::new();
     RenderEffect::new(move || {
         let mut before = std::mem::take(&mut strips);
         for output in window::outputs() {
             let shown = before.remove(&output.id).unwrap_or_else(|| {
-                let strip = window::open(strip().output(output.id), || {
+                let name = output.name.unwrap_or_default();
+                let shows = name.clone();
+                let strip = window::open(strip().output(output.id), move || {
                     Owner::on_cleanup(|| println!("cleaned up"));
-                    view(&RwSignal::new(0.0))
+                    content(shows)
                 });
-                let (state, name) = (strip.clone(), output.name.unwrap_or_default());
+                let state = strip.clone();
                 RenderEffect::new(move || {
                     if state.state().is_over() {
                         println!("{name} is {:?}", state.state());
@@ -1019,9 +1257,13 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
             panel,
             |_| listen(RwSignal::new(0.0)),
         ),
-        "strips" => run_with(
+        "strips" | "listens" => run_with(
             hidden(RendererChoice::default()),
-            strips_on_each_monitor,
+            if name == "strips" {
+                || strips_on_each_monitor(|_| view(&RwSignal::new(0.0)))
+            } else {
+                || strips_on_each_monitor(listener)
+            },
             |_| listen(RwSignal::new(0.0)),
         ),
         _ => return None,

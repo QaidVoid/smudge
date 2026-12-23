@@ -7,8 +7,8 @@ use smudge_core::clipboard::{Clipboard, MemoryClipboard};
 use smudge_core::geometry::{PixelRect, Size};
 use smudge_core::style::Edges;
 use smudge_core::window::{
-    Capability, ExclusiveZone, KeyboardInteractivity as Keyboard, LayerAttributes, OutputId,
-    ShellLayer, SurfaceRole, WindowAttributes, WindowCommand,
+    Capability, Cursor, ExclusiveZone, KeyboardInteractivity as Keyboard, LayerAttributes,
+    OutputId, ShellLayer, SurfaceRole, WindowAttributes, WindowCommand,
 };
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_callback::{self, WlCallback};
@@ -93,6 +93,9 @@ pub(crate) struct Shown {
     moves_to: Cell<Option<OutputId>>,
     /// The space that it reserves by the last request.
     reserved: Cell<i32>,
+    /// The cursor over the window, which can be hidden.
+    cursor: Cell<Cursor>,
+    cursor_visible: Cell<bool>,
     /// Whether a frame is asked for.
     redraw: Cell<bool>,
     /// Whether the compositor will tell when to draw the next frame.
@@ -161,6 +164,8 @@ impl Shown {
         for flag in [&self.rescaled, &self.closed, &self.redraw, &self.waits] {
             flag.set(false);
         }
+        self.cursor.set(Cursor::Default);
+        self.cursor_visible.set(true);
     }
 
     /// Returns whether the window has to open again to change what is fixed
@@ -388,6 +393,19 @@ impl Shown {
         }
     }
 
+    /// Returns the cursor to show over the window, if any.
+    pub(super) fn cursor(&self) -> Option<Cursor> {
+        self.cursor_visible.get().then(|| self.cursor.get())
+    }
+
+    /// Shows another cursor to every pointer that is over the window.
+    fn change_cursor(&self) {
+        if let Some(objects) = self.objects.borrow().as_ref() {
+            let seats = self.shell.seats.borrow();
+            seats.show_cursor(objects.key, self.cursor());
+        }
+    }
+
     /// Returns whether the protocol objects are those called `key`.
     pub(super) fn is(&self, key: u64) -> bool {
         let objects = self.objects.borrow();
@@ -425,6 +443,8 @@ impl LayerWindow {
             closed: Cell::default(),
             moves_to: Cell::default(),
             reserved: Cell::default(),
+            cursor: Cell::default(),
+            cursor_visible: Cell::new(true),
             redraw: Cell::default(),
             waits: Cell::default(),
         }))
@@ -447,6 +467,14 @@ impl LayerWindow {
         match request {
             SurfaceRequest::Command(WindowCommand::SetLayer(layer)) => shown.sit(layer),
             SurfaceRequest::Command(WindowCommand::MoveTo(output)) => return shown.go_to(output),
+            SurfaceRequest::Cursor(cursor) => {
+                shown.cursor.set(cursor);
+                shown.change_cursor();
+            }
+            SurfaceRequest::CursorVisible(visible) => {
+                shown.cursor_visible.set(visible);
+                shown.change_cursor();
+            }
             _ => return false,
         }
         true

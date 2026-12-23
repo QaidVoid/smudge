@@ -15,6 +15,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use wayland_protocols::wp::cursor_shape::v1::server::{
+    wp_cursor_shape_device_v1::{self, WpCursorShapeDeviceV1},
+    wp_cursor_shape_manager_v1::{self, WpCursorShapeManagerV1},
+};
 use wayland_protocols::wp::fractional_scale::v1::server::{
     wp_fractional_scale_manager_v1::{self, WpFractionalScaleManagerV1},
     wp_fractional_scale_v1::{self, WpFractionalScaleV1},
@@ -37,7 +41,9 @@ use wayland_server::protocol::{
     wl_callback::{self, WlCallback},
     wl_compositor::{self, WlCompositor},
     wl_output::{self, WlOutput},
+    wl_pointer::{self, WlPointer},
     wl_region::{self, WlRegion},
+    wl_seat::{self, WlSeat},
     wl_shm::{self, WlShm},
     wl_shm_pool::{self, WlShmPool},
     wl_surface::{self, WlSurface},
@@ -74,6 +80,8 @@ pub(crate) struct Offer {
     pub(crate) fractions: bool,
     /// The version of the surfaces. From 6 on they have whole scales of their own.
     pub(crate) surfaces: u32,
+    /// The version of the seat, whose mouse is there from the start.
+    pub(crate) seat: u32,
 }
 
 /// The running compositor. It ends with the check.
@@ -208,6 +216,10 @@ pub(crate) struct Desk {
     pub(crate) silent: bool,
     /// The monitor for a surface that names none, instead of the first one.
     pub(crate) chooses: Option<&'static str>,
+    /// What the clients asked of the cursor.
+    pub(crate) cursors: Vec<String>,
+    seats: Vec<WlSeat>,
+    pointers: Vec<WlPointer>,
     callbacks: Vec<WlCallback>,
     /// The buffers that the compositor keeps, with their pixels.
     kept: Vec<(WlBuffer, Vec<u8>)>,
@@ -284,6 +296,8 @@ impl Desk {
         display.create_global::<Desk, WlCompositor, ()>(offer.surfaces, ());
         display.create_global::<Desk, WlShm, ()>(1, ());
         display.create_global::<Desk, ZxdgOutputManagerV1, ()>(3, ());
+        display.create_global::<Desk, WlSeat, ()>(offer.seat, ());
+        display.create_global::<Desk, WpCursorShapeManagerV1, ()>(1, ());
         if offer.layers {
             display.create_global::<Desk, ZwlrLayerShellV1, ()>(4, ());
         }
@@ -299,6 +313,9 @@ impl Desk {
             keeps_buffers: false,
             silent: false,
             chooses: None,
+            cursors: Vec::new(),
+            seats: Vec::new(),
+            pointers: Vec::new(),
             callbacks: Vec::new(),
             kept: Vec::new(),
             serial: 0,
@@ -385,6 +402,35 @@ impl Desk {
     pub(crate) fn close(&mut self, at: usize) {
         let role = self.surfaces[at].role.as_ref().expect("a layer surface");
         role.object.closed();
+    }
+
+    /// Runs `event` with the pointer of the client whose surface is numbered
+    /// `at`, and that surface.
+    pub(crate) fn point(&mut self, at: usize, event: impl Fn(&WlPointer, &WlSurface)) {
+        let surface = &self.surfaces[at].object;
+        let theirs = |one: &&WlPointer| one.client() == surface.client();
+        for pointer in self.pointers.iter().filter(theirs) {
+            event(pointer, surface);
+            if pointer.version() >= wl_pointer::EVT_FRAME_SINCE {
+                pointer.frame();
+            }
+        }
+    }
+
+    /// Returns how many pointers clients ever asked for.
+    pub(crate) fn pointers(&self) -> usize {
+        self.pointers.len()
+    }
+
+    /// Plugs the mouse in, or takes it away.
+    pub(crate) fn plug_mouse(&mut self, there: bool) {
+        for seat in &self.seats {
+            seat.capabilities(if there {
+                wl_seat::Capability::Pointer
+            } else {
+                wl_seat::Capability::empty()
+            });
+        }
     }
 
     fn surface(&mut self, object: &WlSurface) -> &mut Surface {
@@ -538,6 +584,7 @@ offer!(
     ZwlrLayerShellV1,
     WpViewporter,
     WpFractionalScaleManagerV1,
+    WpCursorShapeManagerV1,
 );
 
 /// Answers the requests of an object, for which `$desk`, `$object`, `$request`,
@@ -572,6 +619,21 @@ impl GlobalDispatch<WlShm, ()> for Desk {
     ) {
         let shm = init.init(new, ());
         shm.format(wl_shm::Format::Xrgb8888);
+    }
+}
+
+impl GlobalDispatch<WlSeat, ()> for Desk {
+    fn bind(
+        desk: &mut Desk,
+        _: &DisplayHandle,
+        _: &Client,
+        new: New<WlSeat>,
+        (): &(),
+        init: &mut DataInit<'_, Desk>,
+    ) {
+        let seat = init.init(new, ());
+        seat.capabilities(wl_seat::Capability::Pointer);
+        desk.seats.push(seat);
     }
 }
 
@@ -630,6 +692,43 @@ requests!(
     wp_fractional_scale_v1,
     |_, _, request, _, _| {
         let _ = request;
+    }
+);
+
+requests!(WlSeat, (), wl_seat, |desk, _, request, _, init| {
+    if let wl_seat::Request::GetPointer { id } = request {
+        desk.pointers.push(init.init(id, ()));
+    }
+});
+requests!(WlPointer, (), wl_pointer, |desk, _, request, _, _| {
+    if let wl_pointer::Request::SetCursor { serial, .. } = request {
+        desk.cursors.push(format!("nothing {serial}"));
+    }
+});
+requests!(
+    WpCursorShapeManagerV1,
+    (),
+    wp_cursor_shape_manager_v1,
+    |_, _, request, _, init| {
+        use wp_cursor_shape_manager_v1::Request;
+        if let Request::GetPointer {
+            cursor_shape_device,
+            ..
+        } = request
+        {
+            init.init(cursor_shape_device, ());
+        }
+    }
+);
+requests!(
+    WpCursorShapeDeviceV1,
+    (),
+    wp_cursor_shape_device_v1,
+    |desk, _, request, _, _| {
+        if let wp_cursor_shape_device_v1::Request::SetShape { serial, shape } = request {
+            let shape = shape.into_result().expect("a known shape");
+            desk.cursors.push(format!("{shape:?} {serial}"));
+        }
     }
 );
 

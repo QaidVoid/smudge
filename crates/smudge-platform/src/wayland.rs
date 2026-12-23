@@ -21,14 +21,19 @@ use std::time::Duration;
 
 use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 use rustix::io::Errno;
+use smudge_core::input::InputEvent;
 use smudge_core::window::{Capability, SurfaceError, SurfaceId};
 use wayland_client::backend::WaylandError;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_compositor::{self, WlCompositor};
 use wayland_client::protocol::wl_output::WlOutput;
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
+use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_shm::{self, WlShm};
 use wayland_client::{Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle};
+use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::{
+    self, WpCursorShapeManagerV1,
+};
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::{
     self, WpFractionalScaleManagerV1,
 };
@@ -40,6 +45,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::{self, 
 use web_time::Instant;
 
 use self::outputs::Outputs;
+use self::pointer::Seats;
 use self::window::{News, Shown};
 use crate::backend::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, Waker};
 use crate::color_scheme::Watch;
@@ -48,6 +54,7 @@ use crate::error::{BackendError, PlatformError};
 use crate::renderer::RendererChoice;
 
 mod outputs;
+mod pointer;
 mod present;
 mod window;
 
@@ -76,7 +83,10 @@ pub(crate) struct Shell {
     /// Missing without the viewporter, which a fraction needs too.
     fractional: Option<WpFractionalScaleManagerV1>,
     output_details: Option<ZxdgOutputManagerV1>,
+    /// Missing where cursors have no names.
+    shapes: Option<WpCursorShapeManagerV1>,
     outputs: RefCell<Outputs>,
+    seats: RefCell<Seats>,
     /// The windows that are open, by the name in their events.
     windows: RefCell<Vec<(u64, Weak<Shown>)>>,
     named: Cell<u64>,
@@ -110,6 +120,16 @@ impl Shell {
         let windows = self.windows.borrow();
         let (_, window) = windows.iter().find(|(known, _)| *known == key)?;
         window.upgrade().filter(|window| window.is(key))
+    }
+
+    /// Starts to follow the global numbered `name`, if it is one that comes and
+    /// goes.
+    fn add_global(&self, name: u32, interface: &str, version: u32) {
+        if interface == WlOutput::interface().name {
+            self.add_output(name, version);
+        } else if interface == WlSeat::interface().name {
+            self.add_seat(name, version);
+        }
     }
 
     /// Starts to follow the monitor of the global numbered `global`.
@@ -182,7 +202,9 @@ impl Prepared {
             },
             viewporter,
             output_details: globals.bind(&queue, 1..=3, ()).ok(),
+            shapes: globals.bind(&queue, 1..=1, ()).ok(),
             outputs: RefCell::default(),
+            seats: RefCell::default(),
             windows: RefCell::default(),
             named: Cell::default(),
             moved: Cell::default(),
@@ -190,9 +212,8 @@ impl Prepared {
             queue,
         });
         globals.contents().with_list(|all| {
-            let monitors = all.iter().filter(|one| is_output(&one.interface));
-            for global in monitors {
-                shell.add_output(global.name, global.version);
+            for global in all {
+                shell.add_global(global.name, &global.interface, global.version);
             }
         });
         events
@@ -260,6 +281,7 @@ impl Prepared {
             hold: Some(hold),
             opening: Vec::new(),
             round: Vec::new(),
+            inputs: Vec::new(),
         };
         if let Err(error) = run.drive(&mut driver) {
             let root = driver.root();
@@ -334,6 +356,8 @@ struct Run {
     opening: Vec<(SurfaceId, LayerWindow)>,
     /// The windows to look at in this round, whose memory is used again.
     round: Vec<(SurfaceId, Rc<Shown>)>,
+    /// The input to hand over in this round, whose memory is used again.
+    inputs: Vec<(u64, InputEvent)>,
 }
 
 impl Run {
@@ -348,6 +372,7 @@ impl Run {
                 return Err(broken(error));
             }
             self.tell_news(driver);
+            self.hand_over_input(driver);
             while !driver.closing()
                 && let Ok(event) = self.posted.try_recv()
             {
@@ -424,6 +449,35 @@ impl Run {
             }
             None => {}
         });
+    }
+
+    /// Hands to `driver` what people did, in order.
+    fn hand_over_input(&mut self, driver: &mut Driver) {
+        let mut inputs = std::mem::take(&mut self.inputs);
+        self.state.0.seats.borrow_mut().take_inputs(&mut inputs);
+        let mut each = inputs.drain(..).peekable();
+        while let Some((key, first)) = each.next() {
+            let mut panes = driver.panes.iter_mut();
+            let pane = panes.find(|pane| match &pane.backend {
+                Backend::Layer(window) => window.0.is(key),
+                _ => false,
+            });
+            let Some(pane) = pane.filter(|pane| pane.is_shown()) else {
+                continue;
+            };
+            let surface = pane.id;
+            let mut together = std::mem::take(&mut pane.spare_inputs);
+            together.push(first);
+            while let Some((_, next)) = each.next_if(|(next, _)| *next == key) {
+                together.push(next);
+            }
+            driver.event(surface, BackendEvent::Input(together));
+            if driver.closing() {
+                break;
+            }
+        }
+        drop(each);
+        self.inputs = inputs;
     }
 
     /// Opens the windows the app asked for, and hands over those that the
@@ -545,10 +599,6 @@ fn broken(error: DispatchError) -> PlatformError {
     }
 }
 
-fn is_output(interface: &str) -> bool {
-    interface == WlOutput::interface().name
-}
-
 impl Dispatch<WlRegistry, GlobalListContents> for State {
     fn event(
         state: &mut Self,
@@ -563,9 +613,10 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
                 name,
                 interface,
                 version,
-            } if is_output(&interface) => state.0.add_output(name, version),
+            } => state.0.add_global(name, &interface, version),
             wl_registry::Event::GlobalRemove { name } => {
                 state.0.outputs.borrow_mut().remove(name);
+                state.0.seats.borrow_mut().remove(name);
             }
             _ => {}
         }
@@ -593,6 +644,7 @@ ignore!(
     WlCompositor in wl_compositor,
     WlShm in wl_shm,
     ZwlrLayerShellV1 in zwlr_layer_shell_v1,
+    WpCursorShapeManagerV1 in wp_cursor_shape_manager_v1,
     WpViewporter in wp_viewporter,
     WpFractionalScaleManagerV1 in wp_fractional_scale_manager_v1,
     ZxdgOutputManagerV1 in zxdg_output_manager_v1,
