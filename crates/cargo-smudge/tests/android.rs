@@ -387,6 +387,10 @@ fn runs_every_step_in_order_and_reuses_the_dex_file() {
             "aarch64-linux-android29-clang",
             "-Wl,-z,max-page-size=16384",
         ),
+        (
+            "aarch64-linux-android29-clang",
+            "-Wl,--pack-dyn-relocs=relr,--use-android-relr-tags",
+        ),
         ("javac", "17"),
         ("r8", "29"),
         ("jar", "--no-compress"),

@@ -37,6 +37,12 @@ const MIN_API: u32 = 29;
 /// names the SDK platform the build needs.
 const TARGET_API: &str = "36";
 
+/// Tells the linker to pack the addresses that Android's loader fills in.
+///
+/// Android reads this form since API 28, but only under tags of its own before
+/// API 30.
+const PACKED: &str = "link-arg=-Wl,--pack-dyn-relocs=relr,--use-android-relr-tags";
+
 /// The rules that keep what only native code sees: the native methods, the
 /// classes that declare them and the types they take.
 const RULES: &str =
@@ -463,6 +469,7 @@ fn build_library(app: &App, tools: &Tools, abi: Abi, release: bool) -> Result<Bu
         .args(release.then_some("--release"))
         .args(["--", "-C", "link-arg=-Wl,-z,max-page-size=16384"])
         .args(["-C", "link-arg=-Wl,--no-undefined"])
+        .args(["-C", PACKED])
         .env(
             format!("CARGO_TARGET_{}_LINKER", name.to_uppercase()),
             &clang,
