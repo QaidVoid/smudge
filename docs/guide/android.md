@@ -160,7 +160,7 @@ An app without `smudge-ads` downloads nothing and holds nothing of this. For an 
 
 One of the permissions is `com.google.android.gms.permission.AD_ID`, which lets the app read the advertising id of the phone. The Play Console asks whether the app or an SDK in it uses one, and why. Answer yes, for advertising or marketing. It also asks whether the app contains ads. The Play Console may word these questions differently.
 
-`cargo smudge android release` refuses an app with Google's id for trying ads out, because its ads earn nothing.
+Only `cargo smudge android release` makes an app that shows real ads. Every other build shows Google's test ads, whichever ads the app names, so nobody taps a real one by mistake while trying the app. The build says which of the two it makes. `release` refuses an app with Google's id for trying ads out, because its ads earn nothing.
 
 ### Fonts
 

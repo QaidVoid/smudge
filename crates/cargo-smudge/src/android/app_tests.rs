@@ -36,7 +36,10 @@ fn table(metadata: &mut Value) -> &mut Value {
 
 /// The manifest of `app` without any package's entries.
 fn manifest(app: &App, release: bool) -> String {
-    app.manifest(release, &app.entries(&[]).expect("Smudge's own entries"))
+    app.manifest(
+        release,
+        &app.entries(&[], false).expect("Smudge's own entries"),
+    )
 }
 
 /// Why the app in `metadata` cannot be packed.
@@ -439,7 +442,7 @@ fn a_permission_that_the_app_names_too_is_there_once() {
     table(&mut metadata)["notifications"] = json!({});
     let app = App::from_metadata(&metadata, None).expect("an app");
     let entries = app
-        .entries(std::slice::from_ref(&app.own))
+        .entries(std::slice::from_ref(&app.own), true)
         .expect("nobody disagrees");
     assert_eq!(app.manifest(true, &entries).matches(posts).count(), 1);
 }

@@ -118,6 +118,10 @@ const DOMAINS: [&str; 9] = [
 /// The name of the theme of the app's window.
 const THEME: &str = "SmudgeWindow";
 
+/// The entry whose value tells the crate for ads that it may show real ones.
+/// Without it, or with another value than `true`, there are only test ads.
+const REAL_ADS: &str = "dev.smudge.ads.REAL";
+
 /// The color `--window` of the default palette, light and dark.
 const WINDOW: [[u8; 3]; 2] = [[0xff; 3], [0x1e; 3]];
 
@@ -356,13 +360,20 @@ impl App {
     }
 
     /// The entries of the manifest that `parts` ask for, after Smudge's own
-    /// activity and what the app's notifications need. The activity takes the name of the library to load from the
-    /// entry `android.app.lib_name`.
+    /// activity and what the app's notifications need. The activity takes the
+    /// name of the library to load from the entry `android.app.lib_name`. An app
+    /// with ads has an entry that tells whether they are `real_ads`, which no
+    /// package can change.
     ///
     /// # Errors
     ///
     /// Returns what a package may not ask for, or which two disagree.
-    pub(super) fn entries(&self, parts: &[Part]) -> Result<Entries, String> {
+    pub(super) fn entries(&self, parts: &[Part], real_ads: bool) -> Result<Entries, String> {
+        let ads = if self.ads_app_id.is_some() {
+            format!("<meta-data android:name=\"{REAL_ADS}\" android:value=\"{real_ads}\" />\n")
+        } else {
+            String::new()
+        };
         let (permissions, receiver) = match &self.notifications {
             None => ("", ""),
             Some(Notifications { scheduled, .. }) if !scheduled => (MAY_NOTIFY, ""),
@@ -383,7 +394,7 @@ impl App {
             <category android:name="android.intent.category.LAUNCHER" />
         </intent-filter>
     </activity>
-{receiver}</application>
+{receiver}{ads}</application>
 </manifest>"#,
             escape(&self.library)
         );

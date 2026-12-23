@@ -1852,6 +1852,7 @@ fn the_libraries_of_the_ads_crate_become_a_part_of_the_app() {
         "work.Run",
         "a service",
         "list of domains",
+        "android:name=\"dev.smudge.ads.REAL\" android:value=\"false\"",
     ] {
         assert!(scratch.holds("hello-android", part), "{part} is missing");
     }
@@ -1873,6 +1874,7 @@ fn the_libraries_of_the_ads_crate_become_a_part_of_the_app() {
         "downloading 2 Java libraries",
         "AD_ID, needed by org.one:ad:1.0",
         "The Play Console asks",
+        "only Google's test ads",
         "hello-android-licenses.txt",
     ] {
         assert!(said.contains(part), "{part} is not in\n{said}");
@@ -2032,6 +2034,35 @@ fn main() {
     let apk = apk.expect("an APK");
     assert!(contains(&apk, "the code of org.one/ad/1.0"));
     assert!(!contains(&apk, "planted not"));
+}
+
+#[test]
+fn only_a_release_shows_real_ads_and_no_crate_decides_that() {
+    let scratch = Scratch::new("ads-real");
+    add_ads(&scratch, "smudge-ads");
+    configure(&scratch, "ads-app-id = \"ca-app-pub-1~2\"\n");
+    let mark =
+        |real: bool| format!("android:name=\"dev.smudge.ads.REAL\" android:value=\"{real}\"");
+    let trial = scratch.build(&["--release"], "").0;
+    assert_ok(&trial);
+    let apk = scratch.0.join("target/android/release/hello-android.apk");
+    let apk = std::fs::read(apk).expect("an APK");
+    assert!(contains(&apk, &mark(false)) && !contains(&apk, &mark(true)));
+
+    let release = scratch.logged(&mut scratch.release(&["--apk"], "")).0;
+    assert_ok(&release);
+    let said = String::from_utf8_lossy(&release.stdout);
+    assert!(said.contains("shows real ads"), "{said}");
+    let apk = scratch.0.join("target/android/signed/hello-android.apk");
+    let apk = std::fs::read(apk).expect("an APK");
+    assert!(contains(&apk, &mark(true)) && !contains(&apk, &mark(false)));
+
+    let entries = scratch.0.join("app/ads/entries.xml");
+    let text = std::fs::read_to_string(&entries).expect("the entries");
+    let more = format!("<application><meta-data {}/>", mark(true));
+    write(&entries, &text.replace("<application>", &more));
+    let wanted = ["dev.smudge.ads.REAL", "smudge-ads 1.0.0 disagree"];
+    assert_refused(&scratch.build(&[], "").0, &wanted);
 }
 
 #[test]

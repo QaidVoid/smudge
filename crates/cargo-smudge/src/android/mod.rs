@@ -345,7 +345,7 @@ fn build(
         key.try_out(tools, &work)?;
     }
     make_dir(&work)?;
-    app.entries(std::slice::from_ref(&app.own))?;
+    app.entries(std::slice::from_ref(&app.own), format.is_some())?;
     if app.own.resources.is_some() {
         compile_resources(tools, &work, &app, std::slice::from_ref(&app.own))?;
     }
@@ -386,10 +386,22 @@ fn build(
             app.name
         ));
     }
-    let mut wanted = app.entries(&parts)?;
+    let mut wanted = app.entries(&parts, format.is_some())?;
     let libraries = Libraries::find(tools, &parts, &work)?;
     let packages = libraries.ask(&mut wanted, &app.id)?;
     report(&wanted);
+    if app.ads_app_id.is_some() {
+        println!(
+            "{}",
+            if format.is_some() {
+                "this app shows real ads. Never tap one yourself, because Google can close the \
+                 account for that"
+            } else {
+                "this app shows only Google's test ads. `cargo smudge android release` makes one \
+                 with real ads"
+            }
+        );
+    }
 
     let manifest = work.join("AndroidManifest.xml");
     write(&manifest, app.manifest(options.release, &wanted))?;
