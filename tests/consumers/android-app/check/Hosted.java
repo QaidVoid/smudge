@@ -1,7 +1,9 @@
 package dev.smudge.consumer.check;
 
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.app.UiAutomation;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -23,6 +25,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import java.io.File;
@@ -536,10 +539,26 @@ public final class Hosted extends Instrumentation {
         check("the keyboard stays for the handler's field", low - foot() > 200);
         tell("written");
         Screen.await("the app's field to come back", () -> near(at(260, 60), ABOVE));
+        check("the keyboard has a window", hasKeyboard());
         sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        Screen.await("the window of the keyboard to go", () -> !hasKeyboard());
         tap(200, 540);
         Screen.await("the app to have the focus", app::isFocused);
         touched();
+    }
+
+    /** Whether the keyboard has a window, which takes the taps on it until it is gone. */
+    private boolean hasKeyboard() {
+        UiAutomation shell = getUiAutomation();
+        AccessibilityServiceInfo wanted = shell.getServiceInfo();
+        wanted.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+        shell.setServiceInfo(wanted);
+        for (AccessibilityWindowInfo window : shell.getWindows()) {
+            if (window.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The first row of the view that stands on the keyboard. */

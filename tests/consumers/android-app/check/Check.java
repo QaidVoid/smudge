@@ -705,21 +705,24 @@ public final class Check extends Instrumentation {
 
     /** Returns whether a view draws nothing in its middle. */
     private static boolean blank(View view) {
-        Bitmap drawn =
-                Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
-        view.draw(new Canvas(drawn));
+        Bitmap drawn = drawn(view);
         return drawn.getPixel(view.getWidth() / 2, view.getHeight() / 2) == 0;
     }
 
     /** Draws a view twice, without a frame between the two. */
     private void draw(String step, View view) {
         for (String time : new String[] {step, step + ", again"}) {
-            Bitmap drawn =
-                    Bitmap.createBitmap(
-                            view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
-            view.draw(new Canvas(drawn));
-            colors(time, drawn);
+            colors(time, drawn(view));
         }
+    }
+
+    /** Draws a view as Android does, which tells it before each time that it is about to draw. */
+    private static Bitmap drawn(View view) {
+        view.getViewTreeObserver().dispatchOnPreDraw();
+        Bitmap drawn =
+                Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
+        view.draw(new Canvas(drawn));
+        return drawn;
     }
 
     /** Draws right after the view got another size, before any frame could run. */

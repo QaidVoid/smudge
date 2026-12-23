@@ -44,6 +44,9 @@
 # screens. With --hosted views of Android stand in a list of the app, which
 # takes a debug build too. Otherwise it checks the life of the app and turns the
 # screen, which suits an emulator.
+# Nothing else runs these checks, also not tests/gates.sh. After a change to how
+# or when SmudgeView draws, run the script without an option too, besides the
+# option that belongs to the change.
 set -eu
 serial="$1"
 shift
