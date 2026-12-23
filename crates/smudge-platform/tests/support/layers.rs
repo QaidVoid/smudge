@@ -160,6 +160,14 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         events_that_the_code_of_the_app_reads_are_not_lost,
     ),
     (
+        "a_strip_without_news_does_not_wake",
+        a_strip_without_news_does_not_wake,
+    ),
+    (
+        "a_strip_that_closes_after_its_first_size_is_closed_for_the_app",
+        a_strip_that_closes_after_its_first_size_is_closed_for_the_app,
+    ),
+    (
         "an_ordinary_window_beside_a_strip_is_refused",
         an_ordinary_window_beside_a_strip_is_refused,
     ),
@@ -235,7 +243,7 @@ fn a_layer_surface_opens_in_the_order_the_protocol_asks_for() -> Result<(), Stri
     let mut client = start(&compositor, "strip");
     let trace = shown(&compositor, 0);
     assert_eq!(
-        trace[..11],
+        trace[..12],
         [
             "get_layer_surface Top strip",
             "set_layer Top",
@@ -246,6 +254,7 @@ fn a_layer_surface_opens_in_the_order_the_protocol_asks_for() -> Result<(), Stri
             "set_keyboard_interactivity None",
             "commit",
             "ack_configure",
+            "frame",
             "attach 800 32",
             "commit",
         ]
@@ -465,6 +474,21 @@ fn assert_moved(damage: &[[i32; 4]], left: i32, scale: f32) {
     assert!(area as f32 <= most, "only the box moved: {damage:?}");
 }
 
+/// Checks that the picture of the first surface stays the same when all of it is
+/// drawn again at `scale`, for which it goes to another one and back.
+fn assert_drawn_anew(compositor: &Scripted, scale: u32) {
+    let picture = |scale: u32| {
+        compositor.with(move |desk| desk.rescale(0, scale));
+        compositor.wait("another scale", move |desk| {
+            let picture = desk.surfaces[0].picture.as_ref()?;
+            (picture.size.1 == 32 * scale as i32 / 120).then(|| picture.clone())
+        })
+    };
+    let before = compositor.with(|desk| desk.surfaces[0].picture.clone());
+    picture(360);
+    assert!(before == Some(picture(scale)), "it differs at {scale}/120");
+}
+
 fn a_frame_names_what_changed_at_every_scale() -> Result<(), String> {
     let compositor = Scripted::start("damage", offer(&[PLAIN]));
     let mut client = start(&compositor, "strip");
@@ -483,6 +507,7 @@ fn a_frame_names_what_changed_at_every_scale() -> Result<(), String> {
             assert_moved(&damage, left, scale as f32 / 120.0);
             left += 10;
         }
+        assert_drawn_anew(&compositor, scale);
     }
     assert!(client.finish());
     Ok(())
@@ -1120,6 +1145,54 @@ fn events_that_the_code_of_the_app_reads_are_not_lost() -> Result<(), String> {
         });
         assert!(client.finish());
     }
+    Ok(())
+}
+
+fn a_strip_without_news_does_not_wake() -> Result<(), String> {
+    let compositor = Scripted::start("still", offer(&[PLAIN]));
+    let mut client = start(&compositor, "strip");
+    shown(&compositor, 0);
+    settle(&compositor, &mut client);
+    let status = format!("/proc/{}/status", client.id());
+    let wakes = || {
+        let status = std::fs::read_to_string(&status).expect("the client runs");
+        let mut lines = status.lines();
+        let line = lines.find(|line| line.starts_with("voluntary_ctxt_switches"));
+        line.expect("Linux counts them").to_owned()
+    };
+    let trace = |desk: &mut Desk| desk.surfaces[0].trace.clone();
+    thread::sleep(Duration::from_millis(300));
+    let before = (wakes(), compositor.with(trace));
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!((wakes(), compositor.with(trace)), before);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_strip_that_closes_after_its_first_size_is_closed_for_the_app() -> Result<(), String> {
+    let compositor = Scripted::start("closed-early", offer(&[PLAIN]));
+    compositor.with(|desk| desk.silent = true);
+    let client = start(&compositor, "strips");
+    compositor.wait("no surface", |desk| {
+        let trace = &desk.surfaces.first()?.trace;
+        trace.contains(&String::from("commit")).then_some(())
+    });
+    compositor.with(|desk| desk.resize(0, (800, 32)));
+    compositor.wait("no answer", |desk| {
+        let trace = &desk.surfaces[0].trace;
+        trace.contains(&String::from("ack_configure")).then_some(())
+    });
+    compositor.with(|desk| desk.close(0));
+    let mut last = None;
+    let lines: Vec<_> = std::iter::from_fn(|| client.line())
+        .take_while(|line| {
+            last = line.strip_prefix("PLAIN-1 is ").map(str::to_owned);
+            last.is_none()
+        })
+        .collect();
+    assert_eq!(lines, ["built", "cleaned up"]);
+    assert_eq!(last.as_deref(), Some("Closed"));
+    assert!(client.finish());
     Ok(())
 }
 

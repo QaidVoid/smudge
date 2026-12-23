@@ -918,6 +918,7 @@ requests!(
                 });
             }
             wl_surface::Request::Frame { callback } => {
+                surface.trace.push(String::from("frame"));
                 surface.frame = Some(init.init(callback, ()));
             }
             wl_surface::Request::Destroy => {

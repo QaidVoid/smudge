@@ -47,7 +47,7 @@ mod linux {
     use smudge_core::style::{Align, px};
     use smudge_core::timer;
     use smudge_core::widget::panel;
-    use smudge_core::window::{self, Capability, WindowAttributes};
+    use smudge_core::window::{self, Capability, LayerAttributes, WindowAttributes};
     use smudge_platform::{RunUntil, WindowOptions, run_with};
     use smudge_text::label;
     use smudge_widgets::{button, column};
@@ -108,6 +108,10 @@ mod linux {
         (
             "a_held_key_repeats_in_an_idle_wayland_window",
             a_held_key_repeats_in_an_idle_wayland_window,
+        ),
+        (
+            "a_strip_beside_an_ordinary_window_is_refused",
+            a_strip_beside_an_ordinary_window_is_refused,
         ),
         (
             "a_wayland_window_covers_the_monitor_it_asks_for",
@@ -230,6 +234,15 @@ mod linux {
         panel()
     }
 
+    /// Asks for a surface of a desktop shell with every press, and prints what
+    /// becomes of it.
+    fn shell_beside() -> impl IntoElement {
+        button("A strip").on_press(|| {
+            let strip = WindowAttributes::new().layer(LayerAttributes::new());
+            println!("{:?}", window::open(strip, panel).state());
+        })
+    }
+
     /// Runs as a client until the test closes the input.
     fn client(name: &str) -> ExitCode {
         if name == "wait" {
@@ -255,6 +268,7 @@ mod linux {
             "keys" => key_log().into_any(),
             "monitors" => covers().into_any(),
             "moves" => moves().into_any(),
+            "shell" => shell_beside().into_any(),
             _ => counter().into_any(),
         };
         let ended = run_with(options, build, |_| {
@@ -380,6 +394,26 @@ mod linux {
         session.key(A, false);
         let released = lines.find(|line| !line.ends_with("repeat true"));
         assert_eq!(released.as_deref(), Some("pressed false, repeat false"));
+        drop(lines);
+        assert!(client.finish(), "the client ended with an error");
+        Ok(())
+    }
+
+    fn a_strip_beside_an_ordinary_window_is_refused() -> Result<(), String> {
+        const SPACE: u32 = 57;
+        const TAB: u32 = 15;
+        let session = Wayland::start("shell", UNION)?;
+        let client = Client::start(session.client(&this("shell")));
+        let shown = wait_for(|| session.titles().first().cloned());
+        assert_eq!(shown.as_deref(), Some(TITLE));
+        let press = |key| [true, false].map(|down| session.key(key, down));
+        press(TAB);
+        let mut lines = std::iter::from_fn(|| client.line()).filter(|line| line != "presented");
+        for _ in 0..2 {
+            press(SPACE);
+            let said = lines.next();
+            assert_eq!(said.as_deref(), Some("Failed(Unsupported(LayerShell))"));
+        }
         drop(lines);
         assert!(client.finish(), "the client ended with an error");
         Ok(())
