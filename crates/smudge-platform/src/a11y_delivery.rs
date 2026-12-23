@@ -218,6 +218,7 @@ impl A11yDelivery {
                     smudge_core::tree::WidgetId::from_u64(id.0)
                 };
                 app.is_projected(owner)
+                    && projection.contains(id)
                     && !update
                         .nodes
                         .iter()

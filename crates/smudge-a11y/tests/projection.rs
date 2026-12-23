@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use smudge_a11y::Projection;
 use smudge_core::app::{App, AppConfig, RepaintMode};
-use smudge_core::element::{Element, IntoElement, for_each, show};
-use smudge_core::geometry::{Color, Size};
+use smudge_core::element::{Element, IntoElement, Placement, for_each, show};
+use smudge_core::geometry::{Color, Point, Size};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::RwSignal;
 use smudge_core::reactive::prelude::*;
@@ -13,7 +13,7 @@ use smudge_core::semantics::{
     Announcer, Checked, Politeness, Role, ScrollDirection, Semantics, SortDirection, TextAffinity,
     TextOffset, TextRun, TextSelection, ValueRange,
 };
-use smudge_core::style::px;
+use smudge_core::style::{Overflow, px};
 use smudge_core::theme::ColorValue;
 use smudge_core::widget::{PaintCx, Panel, Widget};
 
@@ -624,6 +624,10 @@ enum Edit {
     Focus(u8),
     /// Resizes the surface to this width.
     Resize(u16),
+    /// Scrolls the view that holds the list to this place.
+    Scroll(u8),
+    /// Makes that view this high.
+    Height(u8),
 }
 
 fn edit() -> impl Strategy<Value = Edit> {
@@ -635,6 +639,8 @@ fn edit() -> impl Strategy<Value = Edit> {
         (0u8..64).prop_map(Edit::Rows),
         any::<u8>().prop_map(Edit::Focus),
         (100u16..800).prop_map(Edit::Resize),
+        (0u8..70).prop_map(Edit::Scroll),
+        (0u8..70).prop_map(Edit::Height),
     ]
 }
 
@@ -656,7 +662,17 @@ proptest! {
     #[test]
     fn incremental_updates_keep_the_tree_equal_to_a_full_rebuild(
         edits in proptest::collection::vec(edit(), 1..12),
+        only_visible in any::<bool>(),
     ) {
+        let project = || {
+            let mut projection = Projection::new("Smudge");
+            if only_visible {
+                projection.leave_out_hidden();
+            }
+            projection
+        };
+        let offset = RwSignal::new(0u8);
+        let height = RwSignal::new(25u8);
         let shown = RwSignal::new(false);
         let hidden = RwSignal::new(false);
         let disabled = RwSignal::new(false);
@@ -665,6 +681,7 @@ proptest! {
         let mut app = {
             let (shown, hidden, disabled, name, rows) =
                 (shown.clone(), hidden.clone(), disabled.clone(), name.clone(), rows.clone());
+            let (offset, height) = (offset.clone(), height.clone());
             app_with(move || {
                 Element::new(Panel)
                     .child(
@@ -699,21 +716,29 @@ proptest! {
                             ),
                     )
                     .child(
-                        Element::new(Panel).role(Role::List).child(Element::new(Panel).child(
-                            for_each(
-                                move || rows.get(),
-                                |row| *row,
-                                |row| {
-                                    Element::new(Panel)
-                                        .role(Role::ListItem)
-                                        .child(Element::new(Text(ROW_TEXTS[usize::from(row)])))
-                                },
-                            ),
-                        )),
+                        Element::new(Panel)
+                            .height(move || px(f32::from(height.get())))
+                            .overflow(Overflow::Scroll)
+                            .scroll_offset(move || Point { x: 0.0, y: f32::from(offset.get()) })
+                            .child(Element::new(Panel).role(Role::List).shrink(0.0).child(
+                                Element::new(Panel).column().child(for_each(
+                                    move || rows.get(),
+                                    |row| *row,
+                                    |row| {
+                                        let text = Element::new(Text(ROW_TEXTS[usize::from(row)]));
+                                        Element::new(Panel)
+                                            .role(Role::ListItem)
+                                            .focusable()
+                                            .size(Size::new(40.0, 10.0))
+                                            .shrink(0.0)
+                                            .child(text)
+                                    },
+                                )),
+                            )),
                     )
             })
         };
-        let mut projection = Projection::new("Smudge");
+        let mut projection = project();
         let mut width = 400.0;
         app.frame();
         let mut tree = Tree::new(projection.update(&mut app, width, 200.0, 2.0, true), true);
@@ -736,12 +761,14 @@ proptest! {
                     }
                 }
                 Edit::Resize(next) => width = f64::from(next),
+                Edit::Scroll(next) => offset.set(next),
+                Edit::Height(next) => height.set(next),
             }
             app.frame();
             let update = projection.update(&mut app, width, 200.0, 2.0, false);
             tree.update_and_process_changes(update, &mut Ignore);
 
-            let fresh = Projection::new("Smudge").update(&mut app, width, 200.0, 2.0, true);
+            let fresh = project().update(&mut app, width, 200.0, 2.0, true);
             prop_assert_eq!(reachable(&tree), reachable(&Tree::new(fresh, true)));
         }
     }
@@ -1120,6 +1147,175 @@ fn a_widget_reports_its_own_state_and_the_element_overrides_it() {
     assert_eq!(overridden.toggled(), Some(Toggled::False));
     assert_eq!(overridden.numeric_value(), Some(1.0));
     assert_eq!(overridden.max_numeric_value(), Some(2.0));
+}
+
+/// Lists `count` buttons of 20 pixels in a scroll view as high as the window,
+/// with a menu that hangs on the first one.
+fn long_page(count: usize) -> (App, RwSignal<bool>) {
+    let open = RwSignal::new(false);
+    let opens = open.clone();
+    let app = app_with(move || {
+        let rows = (0..count).map(|row| {
+            let button = Element::new(Panel)
+                .role(Role::Button)
+                .accessible_label(format!("{row}"))
+                .size(Size::new(100.0, 20.0))
+                .shrink(0.0)
+                .focusable()
+                .on_press(|| {});
+            if row > 0 {
+                return button;
+            }
+            button.overlay(opens.clone(), Placement::Below, || {
+                Element::new(Panel)
+                    .role(Role::Menu)
+                    .size(Size::new(50.0, 30.0))
+            })
+        });
+        let list = Element::new(Panel).role(Role::Group).column().shrink(0.0);
+        smudge_widgets::scroll(rows.fold(list, |list, row| list.child(row))).height(px(100.0))
+    });
+    (app, open)
+}
+
+/// Returns a projection that leaves out what does not show, and the tree a
+/// reader has from its first update.
+fn cut_tree(app: &mut App) -> (Projection, Tree) {
+    let mut projection = Projection::new("Smudge");
+    projection.leave_out_hidden();
+    for _ in 0..3 {
+        app.frame();
+    }
+    let tree = Tree::new(projection.update(app, 400.0, 200.0, 2.0, true), true);
+    (projection, tree)
+}
+
+/// The labels of the buttons in `nodes`, in order.
+fn buttons<'a>(nodes: impl Iterator<Item = &'a accesskit::Node>) -> Vec<usize> {
+    let mut labels: Vec<usize> = nodes
+        .filter(|node| node.role() == AccessKitRole::Button)
+        .map(|node| node.label().expect("a button has a name"))
+        .map(|name| name.parse().expect("the name is a number"))
+        .collect();
+    labels.sort_unstable();
+    labels
+}
+
+const MIDDLE: Point = Point { x: 50.0, y: 50.0 };
+
+#[test]
+fn a_page_that_moves_past_its_view_sends_only_what_shows() {
+    let (mut app, _) = long_page(1000);
+    let (mut projection, mut tree) = cut_tree(&mut app);
+    assert_eq!(buttons(reachable(&tree).0.values()), [0, 1, 2, 3, 4]);
+    let mut top = 0;
+    for step in [30, 30, 40, 400, 4000] {
+        wheel_at(&mut app, MIDDLE, step as f32);
+        top += step;
+        let update = projection.update(&mut app, 400.0, 200.0, 2.0, false);
+        let shown: Vec<usize> = (top / 20..(top + 119) / 20).collect();
+        assert_eq!(buttons(update.nodes.iter().map(|(_, node)| node)), shown);
+        assert!(update.nodes.iter().all(|(_, node)| node.live().is_none()));
+        let page = node_with_role(&update, AccessKitRole::Group);
+        assert_eq!(page.children().len(), shown.len());
+        let view = node_with_role(&update, AccessKitRole::ScrollView);
+        assert_eq!(view.scroll_y(), Some(f64::from(top as u32 * 2)));
+        tree.update_and_process_changes(update, &mut Ignore);
+        let nodes = reachable(&tree).0;
+        assert_eq!(buttons(nodes.values()), shown);
+        let mut bounds = nodes.values().filter_map(accesskit::Node::bounds);
+        assert!(bounds.all(|bounds| bounds.y0 >= 0.0 && bounds.y1 <= 200.0));
+    }
+}
+
+#[test]
+fn a_page_beside_the_visible_one_is_sent_once_it_comes_into_view() {
+    let left = RwSignal::new(0.0);
+    let turned = left.clone();
+    let mut app = app_with(move || {
+        let page = |first: usize| {
+            let rows = (first..first + 2000).map(|row| {
+                Element::new(Panel)
+                    .role(Role::Button)
+                    .accessible_label(format!("{row}"))
+                    .size(Size::new(200.0, 20.0))
+                    .shrink(0.0)
+            });
+            let list = Element::new(Panel).column().shrink(0.0);
+            smudge_widgets::scroll(rows.fold(list, |list, row| list.child(row)))
+                .size(Size::new(200.0, 100.0))
+                .shrink(0.0)
+        };
+        let pager = Element::new(Panel)
+            .row()
+            .size(Size::new(200.0, 100.0))
+            .overflow(Overflow::Scroll)
+            .scroll_offset(move || Point {
+                x: turned.get(),
+                y: 0.0,
+            });
+        Element::new(Panel).child(pager.child(page(0)).child(page(2000)))
+    });
+    let (mut projection, mut tree) = cut_tree(&mut app);
+    wheel_at(&mut app, MIDDLE, 200.0);
+    let update = projection.update(&mut app, 400.0, 200.0, 2.0, false);
+    let shown = buttons(update.nodes.iter().map(|(_, node)| node));
+    assert_eq!(shown, [10, 11, 12, 13, 14], "nothing of the other page");
+    tree.update_and_process_changes(update, &mut Ignore);
+    for (at, shown) in [
+        (200.0, vec![2000, 2001, 2002, 2003, 2004]),
+        (0.0, vec![10, 11, 12, 13, 14]),
+    ] {
+        left.set(at);
+        let update = update_after_frame(&mut app, &mut projection, false);
+        tree.update_and_process_changes(update, &mut Ignore);
+        assert_eq!(buttons(reachable(&tree).0.values()), shown);
+    }
+}
+
+#[test]
+fn a_menu_stays_when_what_it_hangs_on_is_scrolled_away() {
+    let (mut app, open) = long_page(50);
+    let (mut projection, mut tree) = cut_tree(&mut app);
+    wheel_at(&mut app, MIDDLE, 400.0);
+    open.set(true);
+    for _ in 0..4 {
+        app.frame();
+    }
+    let menu = projected(&app, Role::Menu);
+    assert!(app.is_projected(menu) && app.visible_bounds(menu).is_none_or(|part| part.y1 <= 100.0));
+    tree.update_and_process_changes(
+        projection.update(&mut app, 400.0, 200.0, 2.0, false),
+        &mut Ignore,
+    );
+    let nodes = reachable(&tree).0;
+    assert!(!buttons(nodes.values()).contains(&0));
+    assert!(
+        nodes
+            .values()
+            .any(|node| node.role() == AccessKitRole::Menu)
+    );
+}
+
+#[test]
+fn a_focused_node_stays_without_bounds_when_it_is_scrolled_away() {
+    let (mut app, _) = long_page(50);
+    let (mut projection, mut tree) = cut_tree(&mut app);
+    let first = projected(&app, Role::Button);
+    app.request_focus(first);
+    app.frame();
+    wheel_at(&mut app, MIDDLE, 400.0);
+    let update = projection.update(&mut app, 400.0, 200.0, 2.0, false);
+    assert_eq!(update.focus, NodeId(first.as_u64()));
+    tree.update_and_process_changes(update, &mut Ignore);
+    let nodes = reachable(&tree).0;
+    let button = &nodes[&NodeId(first.as_u64())];
+    assert_eq!((button.label(), button.bounds()), (Some("0"), None));
+    app.clear_focus();
+    app.frame();
+    let update = projection.update(&mut app, 400.0, 200.0, 2.0, false);
+    tree.update_and_process_changes(update, &mut Ignore);
+    assert!(!reachable(&tree).0.contains_key(&NodeId(first.as_u64())));
 }
 
 /// Scrolls the view under `at` down by `down` logical pixels and runs the
@@ -3560,6 +3756,34 @@ fn focus_names_live_link_nodes_in_full_and_incremental_updates() {
 }
 
 #[test]
+fn a_link_that_is_cut_off_is_only_text_unless_it_has_the_focus() {
+    let mut app = app_with(|| {
+        let text = Element::new(KeyboardLinks(true))
+            .size(Size::new(100.0, 40.0))
+            .shrink(0.0);
+        let view = Element::new(Panel)
+            .column()
+            .height(px(15.0))
+            .overflow(Overflow::Clip);
+        Element::new(Panel).column().child(view.child(text))
+    });
+    let (mut projection, mut tree) = cut_tree(&mut app);
+    let links = |tree: &Tree| -> Vec<_> {
+        let nodes = reachable(tree).0.into_values();
+        nodes
+            .filter(|node| node.role() == AccessKitRole::Link)
+            .map(|node| (node.label().map(str::to_owned), node.bounds().is_some()))
+            .collect()
+    };
+    let first = (Some(String::from("first")), true);
+    assert_eq!(links(&tree), std::slice::from_ref(&first));
+    assert!(app.request_focus_stop(projected(&app, Role::Label), 1));
+    let update = update_after_frame(&mut app, &mut projection, false);
+    tree.update_and_process_changes(update, &mut Ignore);
+    assert_eq!(links(&tree), [first, (Some(String::from("second")), false)]);
+}
+
+#[test]
 fn revealing_a_root_restores_live_synthetic_link_focus() {
     let hidden = RwSignal::new(false);
     let read = hidden.clone();
@@ -4309,4 +4533,34 @@ fn a_hint_is_reported_beside_a_name_and_never_twice() {
         assert_eq!(field.label(), Some(label));
         assert_eq!(field.placeholder(), hint);
     }
+}
+
+#[test]
+fn a_hidden_text_of_any_length_is_one_empty_line_where_what_does_not_show_is_left_out() {
+    let runs = std::rc::Rc::new(std::cell::RefCell::new(vec![run("abc", 0.0)]));
+    let name = RwSignal::new(String::from("1"));
+    let (held, read) = (runs.clone(), name.clone());
+    let mut app = app_with(move || {
+        Element::new(Runs(held))
+            .size(Size::new(100.0, 40.0))
+            .role(Role::PasswordInput)
+            .accessible_label(move || read.get())
+    });
+    let mut projection = Projection::new("Smudge");
+    projection.leave_out_hidden();
+    let update = update_after_frame(&mut app, &mut projection, true);
+    let line = node_with_role(&update, AccessKitRole::TextRun);
+    assert_eq!(line.value(), Some(""));
+    assert!(line.character_lengths().is_empty());
+    let lines = node_with_role(&update, AccessKitRole::PasswordInput)
+        .children()
+        .to_vec();
+    assert_eq!(lines.len(), 1);
+
+    *runs.borrow_mut() = vec![run("abc", 0.0), run("de", 10.0)];
+    name.set(String::from("2"));
+    let update = update_after_frame(&mut app, &mut projection, false);
+    assert_eq!(update.nodes.len(), 1, "only the name is new");
+    let field = node_with_role(&update, AccessKitRole::PasswordInput);
+    assert_eq!(field.children(), lines);
 }

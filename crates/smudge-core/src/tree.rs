@@ -528,6 +528,11 @@ impl Node {
         self.resolved.layout.hidden || self.exit.is_some()
     }
 
+    /// The part of the node's rectangle that shows inside its clip.
+    fn visible_bounds(&self) -> Option<Rect> {
+        visible_part(self.rect, self.clip)
+    }
+
     /// Whether the node's rectangle or what it painted last shows inside
     /// its clip. Only a node that shows asks for the frames its motion
     /// needs, and the rectangle keeps a node in view asking while its
@@ -596,6 +601,18 @@ fn children_differ_in_order(before: &[WidgetId], after: &[WidgetId]) -> bool {
         .copied()
         .collect();
     survivors_of_before != survivors_of_after
+}
+
+/// Returns the part of `rect` that shows inside `clip`, or `None` when that is
+/// nothing but the error of adding a place to a scroll.
+fn visible_part(rect: Rect, clip: Rect) -> Option<Rect> {
+    if rect.is_empty() {
+        return clip.contains(rect.origin()).then_some(rect);
+    }
+    let part = rect.intersect(clip);
+    let least = |whole: f32| whole.min(0.01);
+    let shows = part.width() >= least(rect.width()) && part.height() >= least(rect.height());
+    (shows && !part.is_empty()).then_some(part)
 }
 
 /// How many pending accessibility changes the tree queues before the next
@@ -4070,6 +4087,27 @@ impl WidgetTree {
             scroll,
             masked,
         }
+    }
+
+    /// See [`App::visible_bounds`](crate::app::App::visible_bounds).
+    pub(crate) fn visible_bounds(&self, id: WidgetId) -> Option<Rect> {
+        self.nodes.get(id)?.visible_bounds()
+    }
+
+    /// See [`App::has_visible_part`](crate::app::App::has_visible_part).
+    pub(crate) fn has_visible_part(&self, id: WidgetId) -> bool {
+        let mut stack = vec![id];
+        while let Some(id) = stack.pop() {
+            let Some(node) = self.nodes.get(id).filter(|node| !node.withdrawn()) else {
+                continue;
+            };
+            let focused = self.focused.is_some_and(|focus| focus.id == id);
+            if focused || node.visible_bounds().is_some() {
+                return true;
+            }
+            stack.extend(&node.children);
+        }
+        false
     }
 
     /// Appends the ids of `id`'s projected descendants to `out`, walking

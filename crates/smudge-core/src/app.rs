@@ -2545,6 +2545,22 @@ impl App {
         self.surface.tree.semantics_roots()
     }
 
+    /// Returns the part of the bounds of `id` that shows, or [`None`] when the
+    /// views around it cut it off, when it is hidden and when it is gone.
+    ///
+    /// [`SemanticsNode::bounds`] are the whole bounds. Less than a hundredth of
+    /// a pixel does not count as showing, because the sum of a place and a
+    /// scroll is off by that much. What is without a size shows where it lies.
+    pub fn visible_bounds(&self, id: WidgetId) -> Option<Rect> {
+        self.surface.tree.visible_bounds(id)
+    }
+
+    /// Returns whether something in the subtree of `id` shows or has the
+    /// focus. An overlay that hangs on the subtree is no part of it.
+    pub fn has_visible_part(&self, id: WidgetId) -> bool {
+        self.surface.tree.has_visible_part(id)
+    }
+
     /// Projects one node with the children the projection gives it.
     ///
     /// Returns [`None`] when the id is stale, when the node or an ancestor

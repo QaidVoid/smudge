@@ -1207,6 +1207,57 @@ mod pointer_focus {
 
     #[cfg(feature = "a11y")]
     #[test]
+    fn a_focus_that_waits_is_not_on_a_row_that_was_scrolled_away() {
+        use smudge_core::reactive::{RwSignal, prelude::*};
+        use smudge_core::style::{Overflow, px};
+
+        let top = RwSignal::new(0.0);
+        let scrolled = top.clone();
+        let mut window = Harness::new(20.0, 20.0, 1.0, move || {
+            let row = || {
+                let row = panel().focusable().role(Role::Button);
+                row.height(px(20.0)).shrink(0.0)
+            };
+            let top = scrolled.clone();
+            panel()
+                .column()
+                .height(px(20.0))
+                .overflow(Overflow::Scroll)
+                .scroll_offset(move || Point {
+                    x: 0.0,
+                    y: top.get(),
+                })
+                .children([row(), row()])
+        });
+        window.settle();
+        let mut reader = Reader::new(&mut window);
+        reader.projection.leave_out_hidden();
+        let initial = reader.publish(&mut window).expect("the initial tree");
+        press(&mut window);
+        window.settle();
+        let first = focused(&mut window);
+        let update = reader.publish(&mut window).expect("the focus update");
+        assert_eq!(update.focus, first);
+        top.set(20.0);
+        window.settle();
+        let update = reader.publish(&mut window).expect("the scrolled view");
+        assert_eq!(update.focus, first, "it keeps the focus out of sight");
+
+        press(&mut window);
+        let second = focused(&mut window);
+        assert_ne!(second, first);
+        let size = window.app().surface_size();
+        let update = reader
+            .delivery
+            .update(&mut reader.projection, window.app(), size, 1.0, true)
+            .expect("the update without the row");
+        assert_eq!(update.focus, initial.focus, "the row has left the tree");
+        let update = reader.publish(&mut window).expect("the focus");
+        assert_eq!(update.focus, second);
+    }
+
+    #[cfg(feature = "a11y")]
+    #[test]
     fn a_window_drag_releases_the_press_before_publishing_focus() {
         for active in [false, true] {
             let mut window = Harness::new(20.0, 20.0, 1.0, || {

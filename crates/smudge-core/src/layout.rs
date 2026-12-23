@@ -1302,6 +1302,10 @@ impl WidgetTree {
         let repaint = node.paint_rect != paint_rect
             || node.paint_content != paint_content
             || node.clip.is_empty() != clip.is_empty();
+        let shows_other = changed
+            && !moved
+            && !repaint
+            && super::visible_part(rect, node.clip) != super::visible_part(rect, clip);
         if !repaint
             && changed
             && let Some(painted) = node.painted
@@ -1396,7 +1400,7 @@ impl WidgetTree {
         if repaint {
             self.mark_render(id, Dirty::Paint);
         }
-        if moved || repaint {
+        if moved || repaint || shows_other {
             self.mark_a11y(id, false);
         }
 

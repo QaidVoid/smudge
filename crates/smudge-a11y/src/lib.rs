@@ -97,7 +97,27 @@ pub struct Projection {
     link_targets: HashMap<NodeId, (WidgetId, usize)>,
     /// The serial of the next node the projection makes up.
     serial: u32,
+    /// Whether nodes that do not show are left out.
+    only_visible: bool,
 }
+
+/// What a field that hides its text has in the place of its lines.
+const EMPTY_LINE: TextRun = TextRun {
+    start: 0,
+    text: String::new(),
+    character_lengths: Vec::new(),
+    word_starts: Vec::new(),
+    character_positions: Vec::new(),
+    character_widths: Vec::new(),
+    bounds: Rect {
+        x0: 0.0,
+        y0: 0.0,
+        x1: 0.0,
+        y1: 0.0,
+    },
+    right_to_left: false,
+    continues_line: false,
+};
 
 struct RunSource {
     owner: WidgetId,
@@ -129,6 +149,25 @@ impl Projection {
         self.dialog = Some(modal);
     }
 
+    /// Leaves out what the views around it cut off, and cuts the bounds of
+    /// what shows in part. Call it before the first update.
+    ///
+    /// A reader on Android takes everything in the tree for something on the
+    /// screen, and scrolls a view to get to the rest. Desktop readers do not
+    /// use this: they read a whole page from its tree, and a node that does
+    /// not show has to be there for them to go to it.
+    ///
+    /// The focused node always stays, because an update names it, and has no
+    /// bounds while it does not show. A node around something that stays is
+    /// then a bare container.
+    ///
+    /// A field that hides its text then gives not even its bullets, because
+    /// they tell how long the text is. It is a password with one empty line,
+    /// whatever it holds.
+    pub fn leave_out_hidden(&mut self) {
+        self.only_visible = true;
+    }
+
     /// Creates a projection for a window with `title`.
     pub fn new(title: impl Into<String>) -> Projection {
         Projection {
@@ -146,6 +185,7 @@ impl Projection {
             links: HashMap::new(),
             link_targets: HashMap::new(),
             serial: 0,
+            only_visible: false,
         }
     }
 
@@ -256,16 +296,40 @@ impl Projection {
             self.build_full(app, surface, scale, projected)
         } else {
             let mut nodes: Vec<(NodeId, Node)> = Vec::new();
-            for node in changes
-                .changed
-                .iter()
-                .filter_map(|id| app.semantics_node(*id))
-            {
+            let mut queue = Queue::new(changes.changed, self.only_visible);
+            let mut roots_changed = changes.roots_changed;
+            while let Some(id) = queue.next() {
+                let held = self.sent.contains_key(&NodeId(id.as_u64()));
+                let shows = !self.only_visible || app.has_visible_part(id);
+                if !held && !shows {
+                    continue;
+                }
+                let Some(mut node) = app.semantics_node(id) else {
+                    continue;
+                };
+                if self.only_visible && held != shows {
+                    match node.parent {
+                        Some(parent) => queue.add(parent),
+                        None => roots_changed = true,
+                    }
+                }
+                if !shows {
+                    continue;
+                }
+                let view = self.cut(app, &mut node);
                 let id = NodeId(node.id.as_u64());
+                if self.only_visible {
+                    let unsent =
+                        |child: &&WidgetId| !self.sent.contains_key(&NodeId(child.as_u64()));
+                    node.children
+                        .iter()
+                        .filter(unsent)
+                        .for_each(|child| queue.add(*child));
+                }
                 let focus_stops = app.focus_stops(node.id);
                 let geometry = link_geometry(app, &node, focus_stops);
                 let editable = app.text_editable(node.id);
-                let digest = digest(&node, scale, focus_stops, &geometry, editable);
+                let digest = digest(&node, scale, focus_stops, &geometry, editable, view);
                 let runs = runs_digest(&node, scale);
                 let same = |sent: &Sent| (sent.digest, sent.runs);
                 let before = self.sent.get(&id).map(same);
@@ -285,11 +349,20 @@ impl Projection {
                     self.forget_dropped(app, &previous.children, &children);
                 }
                 let send_runs = before.is_none_or(|(_, sent)| sent != runs);
-                self.push_node(&node, scale, editable, &geometry, send_runs, &mut nodes);
+                self.push_node(
+                    (&node, view),
+                    scale,
+                    editable,
+                    &geometry,
+                    send_runs,
+                    &mut nodes,
+                );
             }
             let mut send_window = surface != self.surface;
-            if changes.roots_changed {
-                let roots = node_ids(&app.semantics_roots());
+            if roots_changed {
+                let mut roots = app.semantics_roots();
+                roots.retain(|id| self.holds(app, *id));
+                let roots = node_ids(&roots);
                 if roots != self.roots {
                     let previous = std::mem::take(&mut self.roots);
                     self.forget_dropped(app, &previous, &roots);
@@ -389,8 +462,24 @@ impl Projection {
         scale: f32,
         projected: &[SemanticsNode],
     ) -> TreeUpdate {
+        let cut: Vec<(SemanticsNode, View)>;
+        let projected: Vec<(&SemanticsNode, View)> = if self.only_visible {
+            cut = projected
+                .iter()
+                .filter(|node| self.holds(app, node.id))
+                .map(|node| {
+                    let mut node = node.clone();
+                    let view = self.cut(app, &mut node);
+                    (node, view)
+                })
+                .collect();
+            cut.iter().map(|(node, view)| (node, *view)).collect()
+        } else {
+            projected.iter().map(|node| (node, View::Whole)).collect()
+        };
         let roots: Vec<WidgetId> = projected
             .iter()
+            .map(|(node, _)| node)
             .filter(|node| node.parent.is_none())
             .map(|node| node.id)
             .collect();
@@ -401,7 +490,7 @@ impl Projection {
         self.sent.clear();
         let live: HashSet<NodeId> = projected
             .iter()
-            .map(|node| NodeId(node.id.as_u64()))
+            .map(|(node, _)| NodeId(node.id.as_u64()))
             .collect();
         self.runs.retain(|id, _| live.contains(id));
         self.run_sources.clear();
@@ -412,18 +501,18 @@ impl Projection {
                 .get(&NodeId(owner.as_u64()))
                 .is_some_and(|ids| ids.contains(link))
         });
-        for node in projected {
+        for (node, view) in projected {
             let id = NodeId(node.id.as_u64());
             let focus_stops = app.focus_stops(node.id);
             let geometry = link_geometry(app, node, focus_stops);
             let editable = app.text_editable(node.id);
             let sent = Sent {
-                digest: digest(node, scale, focus_stops, &geometry, editable),
+                digest: digest(node, scale, focus_stops, &geometry, editable, view),
                 runs: runs_digest(node, scale),
                 children: node_ids(&node.children),
             };
             self.sent.insert(id, sent);
-            self.push_node(node, scale, editable, &geometry, true, &mut nodes);
+            self.push_node((node, view), scale, editable, &geometry, true, &mut nodes);
         }
         let mut tree = TreeInfo::new(WINDOW_ROOT);
         tree.toolkit_name = Some("smudge".to_owned());
@@ -432,6 +521,50 @@ impl Projection {
             tree: Some(tree),
             tree_id: TreeId::ROOT,
             focus: WINDOW_ROOT,
+        }
+    }
+
+    /// Returns whether the last update left `id` in the tree, for a widget or
+    /// for a link.
+    pub fn contains(&self, id: NodeId) -> bool {
+        self.sent.contains_key(&id) || self.link_targets.contains_key(&id)
+    }
+
+    /// Returns whether the tree holds the projected node `id`.
+    fn holds(&self, app: &App, id: WidgetId) -> bool {
+        app.is_projected(id) && (!self.only_visible || app.has_visible_part(id))
+    }
+
+    /// Cuts `node` and its children to what shows, when the projection leaves
+    /// the rest out.
+    fn cut(&self, app: &App, node: &mut SemanticsNode) -> View {
+        if !self.only_visible {
+            return View::Whole;
+        }
+        node.children.retain(|child| app.has_visible_part(*child));
+        if node.masked {
+            node.value = None;
+            node.text_selection = None;
+            node.links.clear();
+            node.text_runs = vec![EMPTY_LINE];
+        }
+        let stop = app.focused_stop().filter(|(owner, _)| *owner == node.id);
+        let stop = stop.map(|(_, stop)| stop);
+        match app.visible_bounds(node.id) {
+            Some(bounds) => {
+                node.bounds = bounds;
+                View::Cut(stop)
+            }
+            None if app.focused() == Some(node.id) => {
+                node.bounds = Rect::default();
+                View::Cut(stop)
+            }
+            None => {
+                node.bounds = Rect::default();
+                node.text_runs.clear();
+                node.links.clear();
+                View::Bare
+            }
         }
     }
 
@@ -449,7 +582,7 @@ impl Projection {
             .copied()
             .collect();
         while let Some(id) = stack.pop() {
-            if app.is_projected(WidgetId::from_u64(id.0)) {
+            if self.holds(app, WidgetId::from_u64(id.0)) {
                 continue;
             }
             for run in self.runs.remove(&id).unwrap_or_default() {
@@ -501,7 +634,7 @@ impl Projection {
     /// when `send_runs` says the runs changed since they were last sent.
     fn push_node(
         &mut self,
-        node: &SemanticsNode,
+        (node, view): (&SemanticsNode, View),
         scale: f32,
         editable: bool,
         geometry: &[Option<Rect>],
@@ -571,7 +704,16 @@ impl Projection {
         }
         children.extend(boxes.map(|link| link_ids[link]));
         children.extend(node_ids(&node.children));
-        let mut out = build_node(node, scale, editable);
+        let mut out = match view {
+            View::Bare => Node::new(AccessKitRole::GenericContainer),
+            _ => build_node(node, scale, editable),
+        };
+        if view == View::Bare && !node.children.is_empty() {
+            out.set_children(node_ids(&node.children));
+        }
+        if view != View::Whole && node.bounds.is_empty() {
+            out.clear_bounds();
+        }
         if let Some(selection) = node.text_selection
             && !ids.is_empty()
         {
@@ -613,6 +755,13 @@ impl Projection {
                 out.set_disabled();
             } else if index < geometry.len() {
                 out.add_action(accesskit::Action::Focus);
+            }
+            if let View::Cut(stop) = view {
+                cut_link(
+                    &mut out,
+                    scaled_bounds(node.bounds, scale),
+                    stop == Some(index),
+                );
             }
             nodes.push((*link, out));
         }
@@ -667,6 +816,71 @@ impl Projection {
     }
 }
 
+/// How much of a node an update tells.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum View {
+    /// All of it, whether it shows or not.
+    Whole,
+    /// What shows of it, and the link with this index because it has the
+    /// focus.
+    Cut(Option<usize>),
+    /// Nothing but its children.
+    Bare,
+}
+
+/// The widgets an update still has to look at, each of them once.
+struct Queue {
+    ids: Vec<WidgetId>,
+    next: usize,
+    /// The widgets in `ids`, when more can come.
+    known: HashSet<WidgetId>,
+}
+
+impl Queue {
+    fn new(ids: Vec<WidgetId>, grows: bool) -> Self {
+        let known = if grows {
+            ids.iter().copied().collect()
+        } else {
+            HashSet::new()
+        };
+        Queue {
+            ids,
+            next: 0,
+            known,
+        }
+    }
+
+    fn next(&mut self) -> Option<WidgetId> {
+        let id = self.ids.get(self.next).copied();
+        self.next += 1;
+        id
+    }
+
+    fn add(&mut self, id: WidgetId) {
+        if self.known.insert(id) {
+            self.ids.push(id);
+        }
+    }
+}
+
+/// Cuts the bounds of a link to the ones of its widget. A link that does not
+/// show is nothing but its text, unless it has the focus.
+fn cut_link(link: &mut Node, within: AccessKitRect, focused: bool) {
+    let Some(bounds) = link.bounds() else {
+        return;
+    };
+    let shown = bounds.intersect(within);
+    if !shown.is_empty() {
+        link.set_bounds(shown);
+    } else if focused {
+        link.clear_bounds();
+    } else {
+        let mut bare = Node::new(AccessKitRole::GenericContainer);
+        bare.set_children(link.children().to_vec());
+        *link = bare;
+    }
+}
+
 /// A nonempty run belongs to its first overlapping logical link, if any.
 fn run_link(node: &SemanticsNode, start: usize, end: usize) -> Option<usize> {
     node.links
@@ -692,9 +906,10 @@ fn digest(
     focus_stops: usize,
     geometry: &[Option<Rect>],
     editable: bool,
+    view: View,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
-    (focus_stops, editable).hash(&mut hasher);
+    (focus_stops, editable, view).hash(&mut hasher);
     for (index, rect) in geometry.iter().enumerate() {
         if let Some(rect) = rect {
             index.hash(&mut hasher);
