@@ -45,6 +45,12 @@ impl Host {
         header(self, wire::REQUESTS)
     }
 
+    /// The integers that Java copies.
+    pub(crate) fn integers(&self) -> Vec<i32> {
+        let encoder = self.canvas.encoder.borrow();
+        encoder.ints().iter().map(|int| int.get()).collect()
+    }
+
     /// Whether the app asked for a call since the last one.
     pub(crate) fn is_woken(&self) -> bool {
         matches!((&self.woken).read(&mut [0]), Ok(read) if read > 0)

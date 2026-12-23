@@ -1,6 +1,7 @@
 package dev.smudge;
 
 import android.app.Activity;
+import android.view.View;
 
 /**
  * Java code that the app calls. The app names a public class that implements this and has a public
@@ -25,6 +26,21 @@ public interface SmudgeHandler {
      * The app calls a method. Answer once through {@code reply}, now or later and from any thread.
      */
     void onCall(Activity activity, String method, byte[] message, SmudgeReply reply);
+
+    /**
+     * Makes a view that the app places in its layout, once for each view that the app names and
+     * again with each new activity. It comes when the view is about to show. The view has no parent
+     * yet, and the app gives it its size.
+     */
+    default View onCreateView(Activity activity, String name) {
+        return null;
+    }
+
+    /**
+     * The app shows this view no more, or the activity goes. The view is off the window. Comes once
+     * for each view and before {@link #onDestroy}.
+     */
+    default void onDestroyView(Activity activity, String name, View view) {}
 
     /** The activity has the person's attention. Comes at once when it had that already. */
     default void onResume(Activity activity) {}

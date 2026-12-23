@@ -67,6 +67,8 @@ pub fn main() -> Result<(), PlatformError> {
         Some("typing") => typing::run_fields(options),
         #[cfg(target_os = "android")]
         Some("bridge") => run(options, consumer_android_bridge::scene),
+        #[cfg(target_os = "android")]
+        Some("hosted") => run(options, consumer_android_bridge::hosted::scene),
         Some("idle") => run(options, || shapes(false)),
         _ => run(options, || shapes(true)),
     }

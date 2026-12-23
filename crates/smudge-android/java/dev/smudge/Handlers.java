@@ -5,6 +5,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.util.SparseArray;
+import android.view.View;
 import java.lang.reflect.InvocationTargetException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -27,6 +28,8 @@ final class Handlers {
     static final int CALL = 2;
     static final int REFUSED = 3;
     static final int CLOSE = 4;
+    static final int VIEW = 5;
+    static final int END_VIEW = 6;
 
     static final int LARGEST = 1048576;
 
@@ -83,6 +86,7 @@ final class Handlers {
             return;
         }
         carryOut(Integer.MAX_VALUE);
+        Hosted.leave();
         for (int place = 0; place < HELD.size(); place++) {
             HELD.valueAt(place).end();
         }
@@ -151,7 +155,16 @@ final class Handlers {
             }
             return;
         }
+        if (kind == VIEW) {
+            Hosted.add(call, number, text);
+            return;
+        }
+        if (kind == END_VIEW) {
+            Hosted.end(call);
+            return;
+        }
         if (kind == CLOSE) {
+            Hosted.clear();
             for (int place = 0; activity != null && place < HELD.size(); place++) {
                 HELD.valueAt(place).end();
             }
@@ -185,6 +198,49 @@ final class Handlers {
             } catch (Exception | LinkageError error) {
                 reply.mistake(threw(error));
             }
+        }
+    }
+
+    /** Returns the view that a handler makes, or null when there is none for this activity. */
+    static View makeView(int number, String name) {
+        Held held = HELD.get(number);
+        if (held == null || activity == null) {
+            return null;
+        }
+        String asked = held.name + ", asked for the view " + name + ", ";
+        if (held.broken != null) {
+            say(asked + "cannot be called: " + held.broken);
+            return null;
+        }
+        try {
+            View view = held.handler.onCreateView(activity, name);
+            if (view != null && view.getParent() == null) {
+                return view;
+            }
+            say(asked + (view == null ? "made none" : "returned one that is in use"));
+        } catch (Exception | LinkageError error) {
+            say(asked + threw(error));
+        }
+        return null;
+    }
+
+    /** Says what a view of a handler threw, without its text, which could hold anything. */
+    static void failed(int number, String name, Exception error) {
+        Held held = HELD.get(number);
+        if (held != null) {
+            say(held.name + ", whose view " + name + " leaves the app, " + threw(error));
+        }
+    }
+
+    static void endView(int number, String name, View view) {
+        Held held = HELD.get(number);
+        if (held == null) {
+            return;
+        }
+        String mistake =
+                held.tell("onDestroyView", () -> held.handler.onDestroyView(activity, name, view));
+        if (mistake != null) {
+            say(mistake);
         }
     }
 

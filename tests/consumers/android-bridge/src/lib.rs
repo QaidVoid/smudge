@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 #![cfg(target_os = "android")]
 
+pub mod hosted;
+
 use std::cell::Cell;
 use std::rc::Rc;
 use std::thread;

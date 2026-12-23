@@ -52,6 +52,10 @@ pub(crate) struct Encoder {
     quads: Vec<Quad>,
     /// The pixels that the waiting glyphs can change.
     waiting: PixelRect,
+    /// The integers of [`wire::PLACE`] for each hosted view.
+    places: Vec<[i32; 6]>,
+    /// Whether a hosted view is left out because of what is around it.
+    hides: bool,
 }
 
 /// Numbers in memory that grows and never shrinks.
@@ -127,6 +131,9 @@ struct Soft {
     drawn: PixelRect,
     /// Whether it needs the layer.
     layer: bool,
+    /// Whether it clips to whole pixels, because it holds a hosted view. Such a
+    /// view can show through a hole in the window, which no layer can cut.
+    whole: bool,
 }
 
 impl Soft {
@@ -160,6 +167,22 @@ enum Kind {
     Group,
 }
 
+/// What the content of a [`PaintOp::External`] is that Java draws as a view.
+pub(crate) struct Source {
+    /// The number of the view, or zero for one that shows nothing any more.
+    pub(crate) number: Cell<i32>,
+}
+
+impl Source {
+    /// Creates the content of the view with this number, or of one that never
+    /// shows for zero.
+    pub(crate) fn new(number: i32) -> Source {
+        Source {
+            number: Cell::new(number),
+        }
+    }
+}
+
 impl Encoder {
     pub(crate) fn new() -> Encoder {
         let mut ints = Stream::new(1 << 10);
@@ -183,6 +206,8 @@ impl Encoder {
             paths: Paths::default(),
             quads: Vec::new(),
             waiting: PixelRect::default(),
+            places: Vec::new(),
+            hides: false,
         }
     }
 
@@ -215,6 +240,8 @@ impl Encoder {
         self.ints.len = wire::HEADER;
         self.floats.len = 0;
         self.skipped = 0;
+        self.places.clear();
+        self.hides = false;
         self.surface = PixelRect {
             x: 0,
             y: 0,
@@ -234,6 +261,10 @@ impl Encoder {
         self.pictures.end(&mut self.bitmaps);
         self.bitmaps.write(&mut self.ints);
         self.paths.write(&mut self.ints, &mut self.floats);
+        for place in &self.places {
+            self.ints.put([wire::PLACE]);
+            self.ints.put(*place);
+        }
         self.ints.set(wire::INTS, [self.ints.len as i32]);
         self.ints.set(wire::FLOATS, [self.floats.len as i32]);
         self.ints.set(wire::WIDTH, [size.0 as i32]);
@@ -265,6 +296,12 @@ impl Encoder {
     /// because this encoder does not know how to draw them.
     pub(crate) fn skipped(&self) -> u32 {
         self.skipped
+    }
+
+    /// Returns whether the last picture left a hosted view out, because it is
+    /// faded or cut by round corners.
+    pub(crate) fn hides(&self) -> bool {
+        self.hides
     }
 
     /// Lends the whole memory of the integer stream, used or not.
@@ -371,9 +408,13 @@ impl Encoder {
             self.floats
                 .set(scope.start.1, bounds.map(|edge| edge as f32));
         }
-        if scope.soft.is_some_and(|soft| soft.layer) {
-            self.ints.set(scope.start.0 + 1, [1]);
-            self.ints.put([wire::RESTORE]);
+        match scope.soft {
+            Some(Soft { whole: true, .. }) => self.ints.set(scope.start.0 + 1, [2]),
+            Some(Soft { layer: true, .. }) => {
+                self.ints.set(scope.start.0 + 1, [1]);
+                self.ints.put([wire::RESTORE]);
+            }
+            _ => {}
         }
         if scope.kind != Kind::Plain {
             self.ints.put([wire::RESTORE]);
@@ -494,6 +535,7 @@ impl Encoder {
                 radii,
                 drawn: PixelRect::default(),
                 layer: false,
+                whole: false,
             });
         }
         if radii == [0.0; 4] {
@@ -523,7 +565,66 @@ impl Encoder {
         }
     }
 
+    /// Places the hosted view `number` over `rect`, and draws it there unless
+    /// something around it cannot be applied to a view.
+    ///
+    /// Each edge goes to the nearest pixel, so views that touch in the layout do
+    /// so on the screen. At many scales an edge lies between two pixels, where
+    /// the sum of a place and a scroll falls to either side. A hundredth of a
+    /// pixel settles that, or a view that scrolls would change its size.
+    ///
+    /// Of several places, the first where the view can be drawn is its own.
+    fn host(&mut self, number: i32, rect: Rect, radius: Corners) {
+        let placed = self.places.iter().position(|place| place[0] == number);
+        if number == 0 || placed.is_some_and(|at| self.places[at][5] != 0) {
+            return;
+        }
+        let area = self.touched(rect);
+        let plain = |scope: &Scope| {
+            scope.kind != Kind::Group
+                && scope
+                    .soft
+                    .as_ref()
+                    .is_none_or(|soft| soft.radii == [0.0; 4])
+        };
+        let plain = radius == Corners::ZERO && self.scopes.iter().all(plain);
+        self.hides |= area.is_some() && !plain;
+        let shown = area.filter(|_| plain);
+        let edges = self.edges(rect).unwrap_or_default();
+        let [left, top, right, bottom] = edges.map(|edge| (edge + 0.01).round() as i32);
+        let draws = i32::from(shown.is_some());
+        let place = [number, left, top, right, bottom, draws];
+        match placed {
+            None => self.places.push(place),
+            Some(at) if shown.is_some() => self.places[at] = place,
+            Some(_) => {}
+        }
+        let Some(area) = shown else {
+            return;
+        };
+        if self.waiting.intersect(area).is_some() {
+            self.flush();
+        }
+        let clips = self.scopes.iter_mut();
+        clips
+            .filter_map(|scope| scope.soft.as_mut())
+            .for_each(|soft| soft.whole = true);
+        self.ints.put([wire::HOSTED, number]);
+        self.drew(area);
+    }
+
     fn op(&mut self, op: &PaintOp, externals: &ExternalTable) {
+        let external = match *op {
+            PaintOp::External { id, .. } => externals.get(id),
+            _ => None,
+        };
+        if let PaintOp::External { rect, radius, .. } = *op
+            && let Some(source) = external.and_then(|external| external.source.as_ref())
+            && let Some(source) = source.downcast_ref::<Source>()
+        {
+            self.host(source.number.get(), rect, radius);
+            return;
+        }
         let Some(area) = self.touched(op.bounds()) else {
             return;
         };
@@ -563,8 +664,8 @@ impl Encoder {
                 tint,
             } => self.image(rect, radius, image, tint),
             PaintOp::Path(ref paint) => self.path(paint, area),
-            PaintOp::External { rect, radius, id } => {
-                let fallback = externals.get(id).and_then(|found| found.fallback.as_ref());
+            PaintOp::External { rect, radius, .. } => {
+                let fallback = external.and_then(|external| external.fallback.as_ref());
                 fallback.is_some_and(|image| self.image(rect, radius, image, None))
             }
             _ => {

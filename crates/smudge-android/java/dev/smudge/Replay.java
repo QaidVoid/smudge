@@ -57,6 +57,7 @@ final class Replay {
     static final int IMAGE = 14;
     static final int FILL_PATH = 15;
     static final int STROKE_PATH = 16;
+    static final int HOSTED = 17;
 
     static final int GLYPHS_MOST = 4096;
 
@@ -65,6 +66,7 @@ final class Replay {
     static final int FREE = 3;
     static final int PATH = 4;
     static final int PATH_FREE = 5;
+    static final int PLACE = 6;
 
     static final int END = 0;
     static final int MOVE = 1;
@@ -272,6 +274,19 @@ final class Replay {
                     paths[number] = null;
                     dashes[number] = null;
                     break;
+                case PLACE:
+                    if (at + 5 > end) {
+                        return;
+                    }
+                    Hosted.place(
+                            number,
+                            ints[at],
+                            ints[at + 1],
+                            ints[at + 2],
+                            ints[at + 3],
+                            ints[at + 4] != 0);
+                    at += 5;
+                    break;
                 default:
                     throw new IllegalStateException("unknown change " + change);
             }
@@ -383,7 +398,7 @@ final class Replay {
         return ints[WIDTH] == width && ints[HEIGHT] == height;
     }
 
-    void run(Canvas canvas) {
+    void run(SmudgeView view, Canvas canvas) {
         final int[] ints = this.ints;
         final float[] floats = this.floats;
         final int end = ints[BITMAPS];
@@ -496,6 +511,9 @@ final class Replay {
                     at += 4;
                     f += 5;
                     break;
+                case HOSTED:
+                    Hosted.draw(view, canvas, ints[at++]);
+                    break;
                 default:
                     throw new IllegalStateException("unknown command " + command);
             }
@@ -503,10 +521,20 @@ final class Replay {
     }
 
     /**
-     * Clips to the path, which has the four edges at {@code from}. Opens a layer too if the number
-     * at {@code at} asks for one.
+     * Clips to the path, which has the four edges at {@code from}. The number at {@code at} asks for
+     * a layer too, or for the whole pixels next to these edges instead.
      */
     private void clip(Canvas canvas, int at, int from) {
+        if (ints[at] == 2) {
+            scope(-1, from);
+            canvas.save();
+            canvas.clipRect(
+                    Math.round(floats[from]),
+                    Math.round(floats[from + 1]),
+                    Math.round(floats[from + 2]),
+                    Math.round(floats[from + 3]));
+            return;
+        }
         boolean layer = ints[at] != 0;
         if (!HARD_CLIPS) {
             canvas.save();

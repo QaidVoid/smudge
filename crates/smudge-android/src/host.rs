@@ -72,6 +72,8 @@ pub(crate) struct Host {
     log: fn(&str),
     /// Whether the log has said that the app draws what this crate skips.
     told: bool,
+    /// Whether the log says that a hosted view does not show.
+    told_hidden: bool,
     /// The same moment on the clocks of Rust and of Java. Taking it once keeps
     /// the steps between the refreshes exact.
     clock: Option<(Instant, i64)>,
@@ -136,6 +138,7 @@ impl Host {
             main: Box::new(main),
             log,
             told: false,
+            told_hidden: false,
             clock: None,
             woken,
         })
@@ -724,8 +727,15 @@ impl Host {
         });
         encoder.ask(requests, wait, keyboard.numbers, menu);
         let (skipped, memory) = (encoder.skipped(), encoder.memory());
+        let hides = encoder.hides();
         drop(encoder);
         self.tell(skipped);
+        if cfg!(debug_assertions) && hides && !self.told_hidden {
+            self.told_hidden = true;
+            (self.log)(
+                "a hosted view does not show while it or something around it is faded or has rounded corners",
+            );
+        }
         memory
     }
 

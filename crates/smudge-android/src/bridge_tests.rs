@@ -456,6 +456,6 @@ pub(crate) fn numbers(source: &'static str, prefix: &str) -> BTreeMap<&'static s
 #[test]
 fn java_and_rust_agree_on_every_kind_and_the_longest_message() {
     let rust = numbers(RUST, "const ");
-    assert_eq!(rust.len(), 5, "a constant was added, or one is not read");
+    assert_eq!(rust.len(), 7, "a constant was added, or one is not read");
     assert_eq!(numbers(HANDLERS, "static final int "), rust);
 }

@@ -1,15 +1,17 @@
+use std::any::Any;
 use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, Point, Rect};
-use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
+use smudge_core::paint::{DisplayList, External, ExternalTable, PaintOp};
 use smudge_core::path::{Path, PathPaint, Stroke};
 use smudge_core::style::Edges;
 use smudge_test::places::{line_at, placed_rows, without_places};
 use smudge_text::{TextLayout, TextStyle, TextSystem};
 
-use super::Encoder;
+use super::{Encoder, Source};
 use crate::wire;
 
 const RED: Color = Color::rgb(255, 0, 0);
@@ -625,4 +627,186 @@ fn a_row_at_a_far_place_encodes_where_the_scroll_brings_it() {
     });
     assert!(!near.1.is_empty(), "the line shows");
     assert_eq!(far, near);
+}
+
+/// The integers of a list on a surface of 100 by 80 pixels, whose content of
+/// the app itself has `source`, and whether a hosted view was left out.
+fn with_external(
+    source: Rc<dyn Any>,
+    scale: f32,
+    build: impl FnOnce(&mut DisplayList, &dyn Fn(Rect, Corners) -> PaintOp),
+) -> (Vec<i32>, bool) {
+    let mut externals = ExternalTable::default();
+    let id = externals.insert(Rc::new(External::new(1, 0, None, Some(source))));
+    let external = |rect, radius| PaintOp::External { rect, radius, id };
+    let list = list(|list| build(list, &external));
+    let frame = FrameOutput {
+        list: &list,
+        externals: &externals,
+        damage: &[],
+        full: true,
+        clear_color: CLEAR,
+        scale,
+    };
+    let mut encoder = Encoder::new();
+    encoder.encode(&frame, None, (100, 80));
+    (streams(&encoder).0, encoder.hides())
+}
+
+fn seven() -> Rc<dyn Any> {
+    Rc::new(Source::new(7))
+}
+
+const SLOT: Rect = Rect::new(10.0, 20.0, 60.0, 50.0);
+
+#[test]
+fn a_hosted_view_is_drawn_between_what_comes_before_and_after_it() {
+    let (ints, hides) = with_external(seven(), 1.0, |list, view| {
+        list.push_op(fill(0.0, 0.0, 100.0, 80.0));
+        list.push_op(view(SLOT, Corners::ZERO));
+        list.push_op(fill(20.0, 20.0, 30.0, 30.0));
+        list.push_op(view(SLOT, Corners::ZERO));
+    });
+    let drawn = [wire::RECT, RED_ARGB, wire::HOSTED, 7, wire::RECT, RED_ARGB];
+    assert_eq!(ints[..6], drawn);
+    assert_eq!(ints[6..], [wire::PLACE, 7, 10, 20, 60, 50, 1]);
+    assert!(!hides);
+}
+
+#[test]
+fn content_that_only_another_renderer_knows_leaves_no_trace() {
+    let (ints, hides) = with_external(Rc::new("a texture"), 1.0, |list, external| {
+        list.push_group(0.5);
+        list.push_op(fill(0.0, 0.0, 50.0, 50.0));
+        list.push_op(external(SLOT, Corners::all(4.0)));
+        list.pop_group();
+    });
+    let (without, _) = drawn(1.0, |list| {
+        list.push_group(0.5);
+        list.push_op(fill(0.0, 0.0, 50.0, 50.0));
+        list.pop_group();
+    });
+    assert_eq!((ints, hides), (without, false));
+}
+
+#[test]
+fn a_hosted_view_outside_of_its_clip_keeps_its_place_and_is_not_drawn() {
+    let (ints, hides) = with_external(seven(), 1.0, |list, view| {
+        list.push_clip(Rect::new(0.0, 60.0, 100.0, 80.0));
+        list.push_op(view(SLOT, Corners::ZERO));
+        list.pop_clip();
+    });
+    assert_eq!(ints, [wire::PLACE, 7, 10, 20, 60, 50, 0]);
+    assert!(!hides);
+}
+
+#[test]
+fn a_view_in_two_places_takes_the_first_where_it_can_be_drawn() {
+    let placed = |hidden: usize| {
+        let (ints, _) = with_external(seven(), 1.0, |list, view| {
+            for place in 0..3 {
+                list.push_group(if place < hidden { 0.5 } else { 1.0 });
+                let left = 10.0 * place as f32;
+                list.push_op(view(Rect::new(left, 0.0, left + 5.0, 5.0), Corners::ZERO));
+                list.pop_group();
+            }
+        });
+        let drawn = ints.iter().filter(|int| **int == wire::HOSTED).count();
+        (drawn, ints[ints.len() - 7..].to_vec())
+    };
+    assert_eq!(placed(0), (1, vec![wire::PLACE, 7, 0, 0, 5, 5, 1]));
+    assert_eq!(placed(1), (1, vec![wire::PLACE, 7, 10, 0, 15, 5, 1]));
+    assert_eq!(placed(3), (0, vec![wire::PLACE, 7, 0, 0, 5, 5, 0]));
+}
+
+#[test]
+fn a_clip_around_a_hosted_view_opens_no_layer_and_cuts_whole_pixels() {
+    let clipped = |hosts: bool| {
+        with_external(seven(), 1.0, |list, view| {
+            list.push_clip(Rect::new(0.0, 0.5, 100.0, 40.5));
+            list.push_op(fill(0.0, 0.0, 100.0, 80.0));
+            if hosts {
+                list.push_op(view(SLOT, Corners::ZERO));
+            }
+            list.push_op(fill(0.0, 0.0, 100.0, 80.0));
+            list.pop_clip();
+        })
+        .0
+    };
+    assert_eq!(clipped(false)[..2], [wire::CLIP_PART, 1]);
+    let hosts = clipped(true);
+    assert_eq!(hosts[..2], [wire::CLIP_PART, 2]);
+    let list = &hosts[..hosts.len() - 7];
+    let ends = list.iter().filter(|int| **int == wire::RESTORE).count();
+    assert_eq!(ends, 1);
+}
+
+#[test]
+fn a_hosted_view_hides_only_while_it_is_faded_or_rounded() {
+    let hidden = |build: &dyn Fn(&mut DisplayList, PaintOp), radius: f32| {
+        let (ints, hides) = with_external(seven(), 1.0, |list, view| {
+            build(list, view(SLOT, Corners::all(radius)));
+        });
+        assert_eq!(ints.contains(&wire::HOSTED), !hides);
+        assert_eq!(ints.last(), Some(&i32::from(!hides)));
+        hides
+    };
+    let faded = |opacity: f32| {
+        hidden(
+            &|list, view| {
+                list.push_group(opacity);
+                list.push_op(view);
+                list.pop_group();
+            },
+            0.0,
+        )
+    };
+    assert_eq!([0.5, 0.99, 1.0].map(faded), [true, true, false]);
+    let round = |list: &mut DisplayList, view| {
+        list.push_rounded_clip(Rect::new(0.0, 0.0, 90.0, 70.0), Corners::all(8.0));
+        list.push_op(view);
+        list.pop_clip();
+    };
+    assert!(hidden(&round, 0.0));
+    let alone = |list: &mut DisplayList, view| list.push_op(view);
+    assert!(hidden(&alone, 4.0));
+    assert!(!hidden(&alone, 0.0));
+}
+
+/// The edges of the views in two rows that touch, 100 logical pixels high, on
+/// a phone that has scrolled `moved` physical pixels. The first row starts at
+/// `place`.
+fn views_in_rows(place: f32, moved: i32) -> [[i32; 2]; 2] {
+    let scale = 2.625;
+    [0.0, 100.0].map(|row| {
+        let (ints, _) = with_external(seven(), scale, |list, view| {
+            list.push_offset(Point {
+                x: 0.0,
+                y: -(moved as f32) / scale,
+            });
+            list.push_place(Point {
+                x: 0.0,
+                y: place + row,
+            });
+            list.push_op(view(Rect::new(0.0, 0.0, 20.0, 100.0), Corners::ZERO));
+            list.pop_place();
+            list.pop_offset();
+        });
+        let record = &ints[ints.len() - 7..];
+        [record[3], record[5]]
+    })
+}
+
+#[test]
+fn hosted_views_in_rows_that_touch_do_so_and_keep_their_size_as_they_scroll() {
+    for place in [0.0, 20.0, 101.0, 30_020.0] {
+        let far = (place * 2.625) as i32;
+        let at_rest = views_in_rows(place, far).map(|[top, bottom]| bottom - top);
+        for moved in far - 60..far + 60 {
+            let [first, second] = views_in_rows(place, moved);
+            assert_eq!(first[1], second[0], "place {place}, moved by {moved}");
+            let sizes = [first, second].map(|[top, bottom]| bottom - top);
+            assert_eq!(sizes, at_rest, "place {place}, moved by {moved}");
+        }
+    }
 }

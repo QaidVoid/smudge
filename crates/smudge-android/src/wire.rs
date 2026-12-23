@@ -124,6 +124,13 @@
 //! part of the selection that shows and its handles. While the start of the text
 //! moves, something scrolls the field, and Java hides the menu until it rests.
 //!
+//! # The hosted views
+//!
+//! A handler of the app can make views of Android's own. A picture has a
+//! [`PLACE`] for each one that is in the layout, and a [`HOSTED`] between its
+//! commands where it is drawn, so what follows lies above it. Without such a
+//! view the streams hold nothing about them.
+//!
 //! # The bitmaps and the paths
 //!
 //! Java keeps bitmaps and paths, each under numbers that start at zero, and
@@ -366,7 +373,8 @@ pub(crate) const RING: i32 = 5;
 pub(crate) const CLIP: i32 = 6;
 /// Clips to edges inside pixels, which show in part. Integers: one to draw
 /// what follows into a layer that is clipped once, which another [`RESTORE`]
-/// ends, or zero to clip every shape. Floats: four edges.
+/// ends, zero to clip every shape, or two to clip to the nearest whole pixels
+/// instead. Floats: four edges.
 pub(crate) const CLIP_PART: i32 = 7;
 /// Clips to a rounded rectangle. Integers: that of [`CLIP_PART`]. Floats: four
 /// edges and four radii.
@@ -405,6 +413,10 @@ pub(crate) const FILL_PATH: i32 = 15;
 /// path.
 pub(crate) const STROKE_PATH: i32 = 16;
 
+/// Draws a hosted view at the place that [`PLACE`] gave it. Integers: its
+/// number.
+pub(crate) const HOSTED: i32 = 17;
+
 /// The most glyphs of one [`GLYPHS`]. Java counts their corners in a short.
 pub(crate) const GLYPHS_MOST: usize = 4096;
 
@@ -424,6 +436,10 @@ pub(crate) const FREE: i32 = 3;
 pub(crate) const PATH: i32 = 4;
 /// Lets a path go. Integers: its number.
 pub(crate) const PATH_FREE: i32 = 5;
+/// Says where a hosted view is, once for each that the layout has. A view
+/// that a picture leaves out leaves the window. Integers: its number, its four
+/// edges in whole pixels, and one while the picture draws it or else zero.
+pub(crate) const PLACE: i32 = 6;
 
 /// Ends the segments of a path.
 pub(crate) const END: i32 = 0;

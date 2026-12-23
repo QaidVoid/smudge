@@ -4,7 +4,8 @@
 //! [`Bridge::call`] calls it with the activity at hand and brings the answer
 //! back to the scope that asked. The handler sends events to that scope with
 //! its `SmudgeSender`, and data that a thread of the app wants to
-//! [`Receiver`]s.
+//! [`Receiver`]s. A handler can also make views of Android's own, which
+//! [`hosted_view`] shows between the elements of the app.
 //!
 //! # Threads
 //!
@@ -71,9 +72,11 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use smudge_core::reactive::{Owner, WeakOwner};
 
+pub use hosted::{HostedSlot, HostedView, hosted_view};
 pub use receiver::Receiver;
 pub(crate) use receiver::publish;
 
+mod hosted;
 mod receiver;
 
 /// Hold the handler of the class that the text names.
@@ -84,6 +87,11 @@ const CALL: i32 = 2;
 const REFUSED: i32 = 3;
 /// Let every handler go, because the app has ended.
 const CLOSE: i32 = 4;
+/// Know the view that the text names, which has the number of the call. The
+/// handler makes it when it shows first.
+const VIEW: i32 = 5;
+/// Let the view go that has the number of the call.
+const END_VIEW: i32 = 6;
 
 /// The longest message in bytes, in either direction.
 const LARGEST: usize = 1048576;
@@ -296,6 +304,7 @@ pub(crate) struct Bridges {
     last: Cell<i32>,
     calls: RefCell<Vec<Call>>,
     listeners: RefCell<Vec<Listener>>,
+    views: RefCell<Vec<hosted::Held>>,
     /// What Java shall do. Each is a record of four integers, which are what to
     /// do, the number of the handler, the number of the call or zero and the
     /// length of the text, and then the text and the message.
@@ -412,6 +421,7 @@ impl Bridges {
     /// the end are still made, also those that the closures make as they go.
     pub(crate) fn close(&self) {
         drop((self.calls.take(), self.listeners.take()));
+        self.views.take();
         self.run.set(Run::Over);
         if !self.handlers.take().is_empty() {
             self.ask(CLOSE, 0, 0, "", &[]);

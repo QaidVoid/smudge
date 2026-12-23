@@ -4,6 +4,7 @@ import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Insets;
 import android.graphics.Rect;
+import android.graphics.Region;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -14,6 +15,7 @@ import android.view.Display;
 import android.view.DisplayCutout;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -396,7 +398,13 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
 
     private void answer(int requests) {
         if ((requests & Replay.PICTURE) != 0) {
+            Hosted.next();
             replay.fetch();
+            if (!drawing) {
+                Hosted.settle(this);
+            } else if (Hosted.any()) {
+                settleSoon();
+            }
             fresh = true;
             if (!drawing) {
                 invalidate();
@@ -479,7 +487,58 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
             follow(Native.frame(number, System.nanoTime()));
             drawing = false;
         }
-        replay.run(canvas);
+        replay.run(this, canvas);
+    }
+
+    /** Settles the hosted views once nothing else runs, because no view may come while one draws. */
+    static void settleSoon() {
+        HANDLER.post(
+                () -> {
+                    if (current != null) {
+                        Hosted.settle(current);
+                        current.invalidate();
+                    }
+                });
+    }
+
+    void drawHosted(Canvas canvas, View view) {
+        drawChild(canvas, view, getDrawingTime());
+    }
+
+    /** Draws nothing, because {@link #onDraw} draws every child in its place. */
+    @Override
+    protected void dispatchDraw(Canvas canvas) {}
+
+    /**
+     * A {@code SurfaceView} says here that the window shows nothing where it is, but the app can
+     * draw something above it. The hole for it is cut all the same, as long as nobody makes the
+     * window opaque, which {@link Hosted} forbids.
+     */
+    @Override
+    public boolean gatherTransparentRegion(Region region) {
+        boolean opaque = super.gatherTransparentRegion(region);
+        if (region != null) {
+            int[] at = new int[2];
+            getLocationInWindow(at);
+            region.op(
+                    at[0],
+                    at[1],
+                    at[0] + getWidth(),
+                    at[1] + getHeight(),
+                    Region.Op.DIFFERENCE);
+        }
+        return opaque;
+    }
+
+    /** Keeps touches from the hosted views. */
+    @Override
+    public boolean onInterceptTouchEvent(MotionEvent event) {
+        return Hosted.any();
+    }
+
+    @Override
+    public boolean onInterceptHoverEvent(MotionEvent event) {
+        return Hosted.any();
     }
 
     @Override
@@ -719,7 +778,9 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
     }
 
     @Override
-    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {}
+    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        Hosted.layout(this);
+    }
 
     private float density() {
         return getResources().getDisplayMetrics().density;

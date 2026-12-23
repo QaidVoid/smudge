@@ -4,7 +4,7 @@
 # Usage: run.sh SERIAL [--pixels | --scroll SECONDS | --cards SECONDS |
 # --idle SECONDS | --motion SECONDS | --chart SECONDS | --around | --hands |
 # --services | --menu | --typing COUNT | --edits | --quiet | --bridge |
-# --permissions | --files] [--release].
+# --permissions | --files | --hosted] [--release].
 # The tools come from ANDROID_HOME and JAVA_HOME, as for `cargo smudge android
 # build`. With --pixels it compares pages of cells with the CPU renderer. An
 # emulator has to keep its own density for that, because the one of Android 10
@@ -37,8 +37,9 @@
 # and clears the app's data. With --files it saves, opens and shares files, with
 # a provider of its own in the place of the system's, and ends the app at each
 # step of a save, which takes a debug build. killed.sh does so with the system's
-# screens. Otherwise it checks the life of
-# the app and turns the screen, which suits an emulator.
+# screens. With --hosted views of Android stand in a list of the app, which
+# takes a debug build too. Otherwise it checks the life of the app and turns the
+# screen, which suits an emulator.
 set -eu
 serial="$1"
 shift
@@ -104,6 +105,10 @@ case "${1:-}" in
         ;;
     --files)
         check=.Exports
+        shift
+        ;;
+    --hosted)
+        check=.Hosted
         shift
         ;;
 esac
