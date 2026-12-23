@@ -1,9 +1,14 @@
 //! Pixel-level behavior of blurred rounded rectangles on CPU surfaces.
 
+use std::sync::Arc;
+
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
-use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
+use smudge_core::paint::{
+    DisplayList, ExternalTable, FontBlob, GlyphRun, PaintOp, PositionedGlyph, Shift,
+};
 
+use super::GlyphPlacement;
 use crate::{CpuRenderer, XrgbRenderer};
 
 const WIDTH: u32 = 96;
@@ -365,4 +370,39 @@ fn a_frame_without_layers_frees_the_buffers_of_earlier_ones() {
 
     layers.settle();
     assert_eq!(spare(&layers), 0, "a frame without layers frees it");
+}
+
+#[test]
+fn a_glyph_keeps_its_row_on_both_sides_of_the_start_of_the_surface() {
+    let run = GlyphRun {
+        font: FontBlob {
+            id: 0,
+            data: Arc::new(Vec::new()),
+            index: 0,
+        },
+        size: 16.0,
+        color: Color::BLACK,
+        glyphs: vec![PositionedGlyph {
+            id: 1,
+            x: 0.0,
+            y: 0.5,
+        }],
+        embolden: 0.0,
+        skew: 0.0,
+        coords: Vec::new(),
+        ink_bounds: Rect::default(),
+    };
+    let row = |down: f32| {
+        let mut shift = Shift::default();
+        shift.push_offset(Point { x: 0.0, y: down });
+        let placement = GlyphPlacement::new(&run, 1.0, shift).expect("a run that draws");
+        let row = placement
+            .positions(0)
+            .map(|(_, _, y)| y as f32 - down)
+            .next();
+        row.expect("a glyph")
+    };
+    for down in [-9.0, -1.0, 0.0, 9.0] {
+        assert_eq!(row(down), 1.0, "{down} pixels down");
+    }
 }

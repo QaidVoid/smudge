@@ -601,20 +601,26 @@ impl Shift {
         Rect::new(start.x, start.y, end.x, end.y)
     }
 
-    /// Returns the window position of `point` in physical pixels, for what is
-    /// then rounded to one, such as the origin of a glyph.
+    /// Returns the window position of `point` in physical pixels, from the left
+    /// and from the top, for what is then rounded to one, such as the origin of a
+    /// glyph.
     ///
-    /// The scroll is scaled by itself, so content that scrolls by whole
-    /// physical pixels keeps the pixel it was rounded to.
-    pub fn pixels(self, point: Point, scale: f32) -> Point {
+    /// The scroll is scaled by itself, and one that is the nearest length to a
+    /// whole number of pixels counts as that number. So content that scrolls by
+    /// whole physical pixels keeps the fraction of a pixel that it lies at, which
+    /// the wide result holds exactly.
+    pub fn pixels(self, point: Point, scale: f32) -> [f64; 2] {
         let moved = |at: f32, place: f32, offset: f32| {
             let at = scaled(f64::from(at) + f64::from(place), scale);
-            (at + scaled(f64::from(offset), scale)) as f32
+            let pixels = scaled(f64::from(offset), scale);
+            let whole = pixels.round();
+            let meant = (whole / f64::from(scale)) as f32 == offset;
+            at + if meant { whole } else { pixels }
         };
-        Point {
-            x: moved(point.x, self.place.x, self.offset.x),
-            y: moved(point.y, self.place.y, self.offset.y),
-        }
+        [
+            moved(point.x, self.place.x, self.offset.x),
+            moved(point.y, self.place.y, self.offset.y),
+        ]
     }
 }
 

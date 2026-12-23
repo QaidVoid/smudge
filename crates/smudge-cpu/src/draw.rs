@@ -1494,11 +1494,10 @@ impl<'a> GlyphPlacement<'a> {
                 x: glyph.x,
                 y: glyph.y,
             };
-            let Point { x, y } = self.offset.pixels(at, self.scale);
-            let y = y.round();
-            if !(-PLACEMENT_LIMIT..=PLACEMENT_LIMIT).contains(&x)
-                || !(-PLACEMENT_LIMIT..=PLACEMENT_LIMIT).contains(&y)
-            {
+            let [x, y] = self.offset.pixels(at, self.scale);
+            let y = (y + 0.5).floor();
+            let limit = f64::from(PLACEMENT_LIMIT);
+            if !(-limit..=limit).contains(&x) || !(-limit..=limit).contains(&y) {
                 return None;
             }
             let origin_x = x.floor();

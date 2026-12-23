@@ -1,7 +1,7 @@
 #![cfg(debug_assertions)]
 
-use crate::geometry::{Color, Corners, Rect};
-use crate::paint::{DisplayList, PaintOp};
+use crate::geometry::{Color, Corners, Point, Rect};
+use crate::paint::{DisplayList, PaintOp, Shift};
 
 fn fill() -> PaintOp {
     PaintOp::FillRect {
@@ -84,4 +84,44 @@ fn a_hand_built_run_draws_within_the_synthesis_limits() {
         (MAX_EMBOLDEN, 0.0),
         "a huge size does not lift the cap"
     );
+}
+
+#[test]
+fn a_scroll_by_whole_physical_pixels_keeps_the_fraction_of_a_place() {
+    let places = [0.0, 0.249_999_99, 0.25, 0.5, 7.3, 190.75, 40_000.1];
+    for scale in [1.0, 1.1, 1.75, 2.625, 2.75, 3.5] {
+        for at in places {
+            let still = Shift::default().pixels(Point { x: at, y: at }, scale);
+            for pixels in 1..5000 {
+                let mut shift = Shift::default();
+                shift.push_offset(Point {
+                    x: pixels as f32 / scale,
+                    y: -(pixels as f32) / scale,
+                });
+                let moved = shift.pixels(Point { x: at, y: at }, scale);
+                let whole = f64::from(pixels);
+                assert_eq!(
+                    moved,
+                    [still[0] + whole, still[1] - whole],
+                    "{at} at {scale}"
+                );
+                let fractions = [still[0], moved[0]].map(|x| x - x.floor());
+                assert_eq!(fractions[0], fractions[1], "{at} at {scale}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_scroll_by_half_a_physical_pixel_is_no_whole_one() {
+    let mut shift = Shift::default();
+    shift.push_offset(Point {
+        x: -4_194_304.5,
+        y: -0.5,
+    });
+    let at = Point {
+        x: 4_194_314.5,
+        y: 3.0,
+    };
+    assert_eq!(shift.pixels(at, 1.0), [10.0, 2.5]);
 }
