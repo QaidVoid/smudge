@@ -31,6 +31,7 @@ pub mod paint;
 pub mod path;
 pub mod reactive;
 pub mod renderer;
+pub mod restore;
 pub mod semantics;
 pub mod style;
 pub mod stylesheet;

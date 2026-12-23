@@ -1041,6 +1041,7 @@ pub(crate) fn new_book(
             back_progress: RwSignal::new(None),
             back: Vec::new(),
             by_finger: RwSignal::new(false),
+            restore: crate::restore::RestoreBook::default(),
             reduced_motion: RwSignal::new(false),
             color_scheme: RwSignal::new(ColorScheme::Light),
             read_reduced_motion: Cell::new(false),
@@ -1140,6 +1141,8 @@ pub(crate) struct WindowBook {
     pub(crate) back: Vec<crate::back::Handler>,
     /// Whether a finger was the last to press, move or scroll here.
     pub(crate) by_finger: RwSignal<bool>,
+    /// What the app keeps for the time after the system has ended it.
+    pub(crate) restore: crate::restore::RestoreBook,
     /// Whether animations of the application stand still, as
     /// [`App::set_reduced_motion`](crate::app::App::set_reduced_motion)
     /// last set it. A binding that reads it runs again when it flips.

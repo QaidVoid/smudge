@@ -35,6 +35,7 @@ mod editor;
 mod open;
 mod surfaces;
 
+pub use crate::restore::{on_save_state, restored_state};
 pub use surfaces::SurfaceMut;
 use surfaces::{Held, Others, Surface, SurfaceOwner};
 
@@ -1293,6 +1294,11 @@ impl App {
             }
             self.each_surface(|surface| surface.tree.set_text_scale(scale));
         });
+    }
+
+    /// The state that the code of this surface shares with the windowing layer.
+    pub(crate) fn window_book(&self) -> &Rc<RefCell<crate::window::WindowBook>> {
+        &self.surface.window
     }
 
     /// Returns whether [`App::go_back`] would reach anything: an open popup or
