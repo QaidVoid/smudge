@@ -92,6 +92,9 @@ pub fn send(notification: Notification, on_result: impl FnOnce(Result<(), Notify
 ///   in autumn counts the first time.
 /// - A forced stop in the system's settings ends everything until the app starts
 ///   again.
+/// - A phone without room to store the schedule answers with
+///   [`NotifyError::Unavailable`]. While there is none, no schedule posts anything,
+///   because the day could not be noted as done.
 ///
 /// While no app runs, `on_result` gets [`NotifyError::Unavailable`] at once.
 pub fn schedule(
@@ -108,6 +111,10 @@ pub fn schedule(
 
 /// Ends the schedule of the notification with this id, and takes it away where
 /// it shows.
+///
+/// When the phone has no room to store that, the schedule ends only until the
+/// app's process does, and can be back at the next start. An app that calls this
+/// at every start while the reminder is off ends it then.
 ///
 /// While no app runs, this does nothing.
 pub fn cancel(id: &str) {
