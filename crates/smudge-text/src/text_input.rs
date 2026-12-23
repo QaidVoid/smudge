@@ -546,6 +546,28 @@ pub trait TextInputExt: Sized {
     /// ```
     fn purpose(self, purpose: ImePurpose) -> Self;
 
+    /// Keeps the text, the selection and the scrolling of the field under `key`
+    /// when the system ends the app in the background, as Android does to
+    /// apps that nobody sees. They are there again when the person comes
+    /// back, before the first frame, and the text is in the bound signal.
+    ///
+    /// A key names the thing that is edited and not the field, so use
+    /// `format!("note-{id}")` for a note, or the text of one note opens in
+    /// another. Of two elements in a window with the same key, only the first
+    /// is kept. A field that keeps its text secret keeps nothing, also while a
+    /// password shows.
+    ///
+    /// Elsewhere than on Android this does nothing.
+    ///
+    /// ```
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_text::{TextInputExt, text_input};
+    ///
+    /// let id = 7;
+    /// let name = text_input(RwSignal::new(String::new())).restore_key(format!("name-{id}"));
+    /// ```
+    fn restore_key(self, key: impl Into<String>) -> Self;
+
     /// Hands the input's presses to `hold` while it is claimed.
     ///
     /// A claimed press neither moves the caret nor starts a selection, and
@@ -620,7 +642,16 @@ impl TextInputExt for Element<TextInput> {
     fn purpose(self, purpose: ImePurpose) -> Self {
         self.bind(PurposeKey, Value::Static(purpose), |input, purpose| {
             input.purpose = purpose;
+            let is_password = purpose == ImePurpose::Password;
+            input.chrome.kept.is_password.set(is_password);
             input.follow_purpose();
+            Dirty::Clean
+        })
+    }
+
+    fn restore_key(self, key: impl Into<String>) -> Self {
+        self.bind(RestoreKey, Value::Static(key.into()), |input, key| {
+            crate::restore::keep(&input.chrome, key);
             Dirty::Clean
         })
     }
@@ -643,6 +674,9 @@ pub fn select_all_by_touch(input: Element<TextInput>) -> Element<TextInput> {
 
 /// The key of [`select_all_by_touch`].
 struct WholeKey;
+
+/// The key under which the input is kept.
+struct RestoreKey;
 
 /// The key of the input's mask binding.
 struct PasswordKey;

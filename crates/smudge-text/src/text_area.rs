@@ -67,6 +67,11 @@ pub struct TextArea {
     chrome: Rc<InputChrome>,
     /// The optional application selection, shared with the synchronization source.
     selection: Rc<RefCell<Option<SelectionBinding>>>,
+    /// The selection from before the system ended the app, until there is an
+    /// application selection that takes it over.
+    restored: Option<CaretRange>,
+    /// What the application selection was before that.
+    replaced: Option<CaretRange>,
     /// The callback and its last text, so caret moves do not recompute colors.
     highlights: Option<Highlights>,
     highlighted_text: Option<String>,
@@ -90,6 +95,18 @@ pub struct TextArea {
 }
 
 impl TextArea {
+    /// Writes the selection from before the system ended the app into that of
+    /// the application, whichever of the two comes last. The application can
+    /// change it from then on.
+    fn publish_restored(&mut self) {
+        if let Some(binding) = self.selection.borrow().as_ref()
+            && let Some(restored) = self.restored.take()
+        {
+            self.replaced = Some(binding.signal.get());
+            binding.signal.set(restored);
+        }
+    }
+
     fn invalidate_layout(&mut self) {
         self.chrome.set_style(&self.style);
         self.placeholder.get_mut().invalidate_style();
@@ -109,6 +126,8 @@ impl TextArea {
         TextArea {
             chrome,
             selection,
+            restored: None,
+            replaced: None,
             highlights: None,
             highlighted_text: None,
             spans: Vec::new(),
@@ -680,6 +699,27 @@ pub trait TextAreaExt: Sized {
     /// ```
     fn sensitive(self, sensitive: bool) -> Self;
 
+    /// Keeps the text, the selection and the scrolling of the area under `key`
+    /// when the system ends the app in the background, as Android does to
+    /// apps that nobody sees. They are there again when the person comes
+    /// back, before the first frame, and the text is in the bound signal.
+    ///
+    /// A key names the thing that is edited and not the area, so use
+    /// `format!("note-{id}")` for a note, or the text of one note opens in
+    /// another. Of two elements in a window with the same key, only the first
+    /// is kept. An area that keeps its text secret keeps nothing.
+    ///
+    /// Elsewhere than on Android this does nothing.
+    ///
+    /// ```
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_text::{TextAreaExt, text_area};
+    ///
+    /// let id = 7;
+    /// let note = text_area(RwSignal::new(String::new())).restore_key(format!("note-{id}"));
+    /// ```
+    fn restore_key(self, key: impl Into<String>) -> Self;
+
     /// Sets the height floor of the area, in lines, which is one line until
     /// this sets it.
     ///
@@ -691,6 +731,9 @@ pub trait TextAreaExt: Sized {
 
 /// The key of the field's first key handler.
 struct KeyFirstKey;
+
+/// The key under which the area is kept.
+struct RestoreKey;
 
 /// The key of the area's sensitivity binding.
 struct SensitiveKey;
@@ -724,6 +767,7 @@ impl TextAreaExt for Element<TextArea> {
                 synchronized: None,
                 revision: None,
             });
+            area.publish_restored();
             Dirty::Clean
         })
     }
@@ -756,6 +800,19 @@ impl TextAreaExt for Element<TextArea> {
         self.bind(PlaceholderKey, text, set_placeholder)
     }
 
+    fn restore_key(self, key: impl Into<String>) -> Self {
+        self.bind(RestoreKey, Value::Static(key.into()), |area, key| {
+            if let Some(binding) = area.selection.borrow().as_ref()
+                && let Some(replaced) = area.replaced.take()
+            {
+                binding.signal.set(replaced);
+            }
+            area.restored = crate::restore::keep(&area.chrome, key);
+            area.publish_restored();
+            Dirty::Clean
+        })
+    }
+
     fn min_lines(self, lines: impl Into<Value<u32>>) -> Self {
         match lines.into() {
             Value::Static(count) => self.min_height(lh(count as f32)),
@@ -786,6 +843,9 @@ fn synchronize(area: &mut TextArea, (): ()) -> Dirty {
         let repeated =
             revision.is_some() && revision != binding.revision && area.chrome.editor.is_composing();
         if replaced || binding.synchronized != Some(requested) || repeated {
+            if area.chrome.editor.caret_range() != requested {
+                area.chrome.kept.scroll.set(None);
+            }
             area.chrome.editor.set_caret_range(requested);
             area.chrome.follow_caret.set(true);
         }

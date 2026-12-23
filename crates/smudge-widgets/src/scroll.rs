@@ -38,6 +38,11 @@ use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 
 use crate::virtual_list_keyed::view_effect;
 
+mod restored;
+
+use restored::Held;
+pub(crate) use restored::{Row, Rows};
+
 /// The width of the scrollbar thumb, in logical pixels.
 const THUMB_WIDTH: f32 = 4.0;
 
@@ -169,6 +174,8 @@ struct BoundOffset {
     revision: Cell<Option<u32>>,
     /// A reveal can reach beyond the painted range until the next publication.
     revealed: Cell<bool>,
+    /// What came back after the system had ended the app.
+    held: Cell<Option<Held>>,
 }
 
 impl BoundOffset {
@@ -178,6 +185,7 @@ impl BoundOffset {
             bound: Cell::default(),
             revision: Cell::default(),
             revealed: Cell::default(),
+            held: Cell::default(),
         }
     }
 
@@ -201,6 +209,7 @@ impl BoundOffset {
                 signal.set(end);
                 self.bound.set(end);
                 self.revision.set(signal.write_revision());
+                self.go_on_holding();
             }
         }
     }
@@ -242,6 +251,10 @@ struct ScrollChrome {
     /// it. It stands in for the offset signal until a write to that signal or
     /// a reveal moves the view. Paint lowers it to the clamped position.
     pinned: Cell<Option<f32>>,
+    /// What a restore key keeps of the view.
+    kept: restored::Kept,
+    /// The list that the view shows, if its place is a row.
+    rows: RefCell<Option<Rc<dyn Rows>>>,
     /// The visible height of the view, once the view has painted, reported to
     /// a virtual list that computes its rows from it.
     visible_height: RwSignal<Option<f32>>,
@@ -399,7 +412,11 @@ impl ScrollChrome {
         if along == Along::Y && !following && (written || self.following.read(Option::is_some)) {
             self.pinned.set(None);
         }
-        let requested = finite(desired).max(0.0);
+        if following {
+            state.held.set(None);
+        }
+        let held = state.held();
+        let requested = finite(held.unwrap_or(desired)).max(0.0);
         if along == Along::Y && !self.axis.get().vertical() {
             if desired != 0.0 {
                 signal.set(0.0);
@@ -425,9 +442,13 @@ impl ScrollChrome {
             } else {
                 requested.min(end)
             };
+            if held.is_some_and(|held| held <= end) {
+                state.held.set(None);
+            }
             if offset != desired {
                 signal.set(offset);
                 state.revision.set(signal.write_revision());
+                state.go_on_holding();
             }
             offset
         } else {
@@ -779,6 +800,8 @@ fn build_scroll(
         layout_range: layout_range.clone(),
         position: Cell::default(),
         pinned: Cell::default(),
+        kept: restored::Kept::default(),
+        rows: RefCell::default(),
         offset: BoundOffset::new(crate::signal(0.0)),
         horizontal: BoundOffset::new(crate::signal(0.0)),
         following,
@@ -1364,6 +1387,31 @@ pub trait ScrollExt: Sized {
     /// It has an effect on a view whose [`ScrollExt::axis`] scrolls
     /// sideways, and none on a virtual list, which scrolls up and down only.
     fn horizontal_offset(self, signal: RwSignal<f32>) -> Self;
+
+    /// Keeps the place of the view under `key` when the system ends the app
+    /// in the background, as Android does to apps that nobody sees. The view
+    /// is there again when the person comes back, and so is the value of
+    /// [`ScrollExt::follow_end`].
+    ///
+    /// A key names what the view shows, so use a different one for each page
+    /// or list. Of two elements in a window with the same key, only the first
+    /// is kept.
+    ///
+    /// Content can come later than the view. The view then holds its place and
+    /// goes there once the content is long enough, unless the person or the
+    /// app scrolls before that. A virtual list finds the row again that was at
+    /// its top, by its key where the list has keys, also when its rows have
+    /// other heights than before.
+    ///
+    /// Elsewhere than on Android this does nothing.
+    ///
+    /// ```
+    /// use smudge_core::widget::panel;
+    /// use smudge_widgets::{ScrollExt, column, scroll};
+    ///
+    /// let view = scroll(column().child(panel())).restore_key("notes");
+    /// ```
+    fn restore_key(self, key: impl Into<String>) -> Self;
 }
 
 /// Invalidates viewport paint when layout changes the scroll range.
@@ -1394,6 +1442,20 @@ struct AxisKey;
 /// The key of a view's horizontal offset signal binding.
 struct HorizontalKey;
 
+/// The key under which a view is kept.
+struct RestoreKey;
+
+/// The key of the rows of a list.
+struct RowsKey;
+
+/// Lets `view` find its place by the `rows` that it shows.
+pub(crate) fn with_rows(view: Element<ScrollView>, rows: Rc<dyn Rows>) -> Element<ScrollView> {
+    view.bind(RowsKey, Value::Static(rows), |view, rows| {
+        view.chrome.rows.replace(Some(rows));
+        Dirty::Clean
+    })
+}
+
 impl ScrollExt for Element<ScrollView> {
     fn offset(self, signal: RwSignal<f32>) -> Self {
         self.bind(OffsetKey, Value::Static(signal), use_offset_signal)
@@ -1423,7 +1485,14 @@ impl ScrollExt for Element<ScrollView> {
 
     fn horizontal_offset(self, signal: RwSignal<f32>) -> Self {
         self.bind(HorizontalKey, Value::Static(signal), |view, signal| {
-            *view.chrome.horizontal.signal.borrow_mut() = signal;
+            view.chrome.horizontal.attach(signal);
+            Dirty::Clean
+        })
+    }
+
+    fn restore_key(self, key: impl Into<String>) -> Self {
+        self.bind(RestoreKey, Value::Static(key.into()), |view, key| {
+            restored::keep(&view.chrome, key);
             Dirty::Clean
         })
     }
@@ -1434,7 +1503,7 @@ impl ScrollExt for Element<ScrollView> {
 /// This runs while the view is built, before any of its bindings has read the
 /// signal it replaces.
 fn use_offset_signal(view: &mut ScrollView, signal: RwSignal<f32>) -> Dirty {
-    *view.chrome.offset.signal.borrow_mut() = signal;
+    view.chrome.offset.attach(signal);
     Dirty::Clean
 }
 
@@ -1444,6 +1513,7 @@ fn use_offset_signal(view: &mut ScrollView, signal: RwSignal<f32>) -> Dirty {
 /// This runs while the view is built, before any wheel event can arrive.
 fn use_follow_signal(view: &mut ScrollView, signal: RwSignal<bool>) -> Dirty {
     view.chrome.following.set(Some(signal));
+    restored::give_following(&view.chrome);
     Dirty::Clean
 }
 
@@ -1804,3 +1874,7 @@ fn thumb_length(chrome: &ScrollChrome, along: Along) -> f32 {
 fn thumb_top(chrome: &ScrollChrome, along: Along) -> f32 {
     exact_top(chrome, along).unwrap_or(0.0).round()
 }
+
+#[cfg(test)]
+#[path = "scroll_tests.rs"]
+mod tests;

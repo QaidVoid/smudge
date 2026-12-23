@@ -703,6 +703,11 @@ impl Editor {
         self.sensitive.set(sensitive);
     }
 
+    /// Whether the text is a secret, also while a password field shows it.
+    pub(crate) fn is_sensitive(&self) -> bool {
+        self.sensitive.get()
+    }
+
     /// Masks the text, showing one bullet per grapheme in its place, or
     /// shows it again, keeping the caret and the selection on the same
     /// graphemes.
@@ -2446,7 +2451,7 @@ impl Editor {
 
     /// Returns the byte of the text that stands at `shown` in the buffer. A
     /// place inside a preedit is the byte the preedit starts at.
-    fn text_offset(&self, shown: usize) -> usize {
+    pub(crate) fn text_offset(&self, shown: usize) -> usize {
         let at = match self.compose.borrow().as_ref() {
             Some(compose) if shown >= compose.range.end => shown - compose.range.len(),
             Some(compose) => shown.min(compose.range.start),

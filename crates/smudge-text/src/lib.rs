@@ -82,6 +82,7 @@ mod input_index;
 mod label;
 mod layout;
 mod line_breaks;
+mod restore;
 mod rich_text;
 mod selection;
 mod style;

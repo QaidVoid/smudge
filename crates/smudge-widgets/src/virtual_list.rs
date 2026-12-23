@@ -20,7 +20,9 @@ use smudge_core::semantics::Role;
 use smudge_core::style::{Edges, Length, px};
 use smudge_core::widget::panel;
 
-use crate::scroll::{ScrollAxis, ScrollExt, ScrollView, scroll_with_visible_height};
+use crate::scroll::{
+    Row, Rows, ScrollAxis, ScrollExt, ScrollView, scroll_with_visible_height, with_rows,
+};
 
 /// The rows mounted above and below the viewport, so a small scroll shows
 /// content in the frame before the mount follows it.
@@ -273,6 +275,43 @@ pub fn virtual_lines<E: IntoElement, H: Into<LineHeights> + 'static>(
     }
 }
 
+/// Finds the place of a list whose rows all have known heights.
+struct Lines(Value<LineHeights>);
+
+impl Lines {
+    fn heights(&self) -> LineHeights {
+        match &self.0 {
+            Value::Static(heights) => heights.clone(),
+            Value::Dynamic(read) => read(),
+        }
+    }
+}
+
+impl Rows for Lines {
+    fn row(&self, offset: f32) -> Option<Row> {
+        let heights = self.heights();
+        if heights.stride <= 0.0 {
+            return None;
+        }
+        let index = heights.position(offset).floor() as usize;
+        let top = heights.top(index);
+        Some(Row {
+            index: index as u64,
+            key: None,
+            above: offset - top,
+            height: heights.top(index + 1) - top,
+        })
+    }
+
+    fn show(&self, row: Option<Row>) -> Option<f32> {
+        let row = row?;
+        let heights = self.heights();
+        let index = usize::try_from(row.index).ok()?;
+        let top = heights.top(index);
+        Some(top + row.above_at(heights.top(index.saturating_add(1)) - top))
+    }
+}
+
 /// Invalid strides show an empty list instead of overflowing its window.
 pub(crate) fn valid_height(height: f32) -> f32 {
     if height.is_finite() && height > 0.0 {
@@ -349,6 +388,7 @@ fn build_list<E: IntoElement>(
         }
     };
 
+    let place_height = row_height.clone();
     let range_height = row_height.clone();
     let range_count = Rc::clone(&count);
     let range_offset = offset.clone();
@@ -414,6 +454,7 @@ fn build_list<E: IntoElement>(
     let view =
         scroll_with_visible_height(content, visible, extent, crate::signal(None), vertical_only)
             .offset(offset);
+    let view = with_rows(view, Rc::new(Lines(place_height)));
     if vertical_only {
         view
     } else {

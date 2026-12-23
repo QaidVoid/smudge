@@ -79,6 +79,8 @@ pub(crate) struct InputChrome {
     /// How far the text is scrolled up, in logical pixels, which stays at
     /// zero in a one-line input.
     pub(crate) scroll_y: Cell<f32>,
+    /// What a restore key keeps of the field.
+    pub(crate) kept: crate::restore::Kept,
     /// The alignment the field draws its line with along its box, which
     /// [`InputChrome::place`] turns into the offsets in [`Self::align_x`]
     /// and [`Self::align_y`].
@@ -196,6 +198,7 @@ impl InputChrome {
             laid_out: Cell::new(None),
             scroll_x: Cell::new(0.0),
             scroll_y: Cell::new(0.0),
+            kept: crate::restore::Kept::default(),
             align: Cell::new(TextAlign::Start),
             align_x: Cell::new(0.0),
             align_y: Cell::new(0.0),
@@ -375,6 +378,11 @@ impl InputChrome {
         )));
         self.editor
             .set_view_width(content.width(), self.scrolls_vertically);
+        if let Some(scroll) = self.kept.begin() {
+            self.scroll_x.set(scroll.x);
+            self.scroll_y.set(scroll.y);
+            self.follow_caret.set(false);
+        }
         self.place(content);
     }
 

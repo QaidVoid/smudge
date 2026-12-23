@@ -359,16 +359,42 @@ impl Harness {
         clear: impl Into<ColorValue>,
         build: impl FnOnce() -> E,
     ) -> Harness {
-        let clear = clear.into();
+        Harness::start(Size { width, height }, scale, clear.into(), |_| {}, build)
+    }
+
+    /// Creates a harness like [`Harness::new`], and runs `prepare` with the
+    /// app before `build`, as [`App::prepared`] does.
+    ///
+    /// A test ends an app and starts it again with this, by handing what
+    /// [`App::save_state`] returned to [`App::restore_state`].
+    pub fn prepared<E: IntoElement>(
+        width: f32,
+        height: f32,
+        scale: f32,
+        prepare: impl FnOnce(&mut App),
+        build: impl FnOnce() -> E,
+    ) -> Harness {
+        let clear = CLEAR_COLOR.into();
+        Harness::start(Size { width, height }, scale, clear, prepare, build)
+    }
+
+    fn start<E: IntoElement>(
+        viewport: Size,
+        scale: f32,
+        clear: ColorValue,
+        prepare: impl FnOnce(&mut App),
+        build: impl FnOnce() -> E,
+    ) -> Harness {
         let clock = VirtualClock::new(Instant::now());
-        let app = App::with_clock(
+        let app = App::prepared(
             AppConfig {
-                viewport: Size { width, height },
+                viewport,
                 scale,
                 clear_color: clear,
                 repaint: RepaintMode::Damage,
             },
             clock.clone().into(),
+            prepare,
             build,
         );
         let mut screen = Screen::new(&app);

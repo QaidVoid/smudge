@@ -17,7 +17,7 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::hash::Hash;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Deref;
 use std::rc::Rc;
 
@@ -30,7 +30,7 @@ use smudge_core::style::{Edges, Length, px};
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 
 use crate::height_index::HeightIndex;
-use crate::scroll::{ScrollExt, ScrollView, scroll_with_visible_height};
+use crate::scroll::{Row, Rows, ScrollExt, ScrollView, scroll_with_visible_height, with_rows};
 use crate::virtual_list::valid_height;
 
 /// The rows mounted above and below the viewport, so a small scroll shows
@@ -75,6 +75,85 @@ struct KeyedList<T: 'static, K: Eq + Hash + Clone> {
     /// The smallest positive height a row has measured. It never grows, so
     /// it stays a bound after the row that set it goes.
     smallest: f32,
+    /// The row that came back after the system had ended the app.
+    held: Option<HeldRow<K>>,
+}
+
+/// A row that the list brings to its top, for as long as the row is not there
+/// or not measured and nobody else scrolls.
+struct HeldRow<K> {
+    row: Row,
+    /// Its key, once an item has it.
+    key: Option<K>,
+    /// The offset that the list chose for it last.
+    aimed: Option<f32>,
+}
+
+impl<K: Eq + Hash + Clone> HeldRow<K> {
+    /// Returns the place of the row. An item that has its key is that row, and
+    /// otherwise it is the item at the place that it had. `is_new` says that
+    /// the items are others than before.
+    fn position(&mut self, index: &HeightIndex<K>, is_new: bool) -> Option<usize> {
+        if (is_new || self.aimed.is_none())
+            && let Some(wanted) = self.row.key
+        {
+            let found = index.keys().iter().find(|key| hash_of(key) == wanted);
+            self.key = found.cloned();
+        }
+        let at = self.key.as_ref().and_then(|key| index.position(key));
+        at.or_else(|| usize::try_from(self.row.index).ok())
+            .filter(|at| *at < index.len())
+    }
+}
+
+/// Returns a hash of `key` that is the same in each process of the app.
+///
+/// An update of the app that is built with another release of Rust can hash
+/// otherwise. The list then finds its row by the place that it had.
+fn hash_of<K: Hash>(key: &K) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    key.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Finds the place of a keyed list.
+struct KeyedRows<T: 'static, K: Eq + Hash + Clone> {
+    state: Rc<RefCell<KeyedList<T, K>>>,
+    /// Wakes the list.
+    reported: RwSignal<u64>,
+    offset: RwSignal<f32>,
+    visible: RwSignal<Option<f32>>,
+}
+
+impl<T, K: Eq + Hash + Clone> Rows for KeyedRows<T, K> {
+    fn row(&self, offset: f32) -> Option<Row> {
+        let state = self.state.borrow();
+        let held = state.held.as_ref();
+        let is_there = |aimed: f32| aimed == self.offset.get();
+        if let Some(held) = held.filter(|held| held.aimed.is_none_or(is_there)) {
+            return Some(held.row);
+        }
+        if state.index.is_empty() {
+            return None;
+        }
+        let at = anchor_row(&state.index, offset, self.visible.get());
+        Some(Row {
+            index: at as u64,
+            key: Some(hash_of(state.index.key(at))),
+            above: offset - state.index.offset_of(at),
+            height: state.index.height(at),
+        })
+    }
+
+    fn show(&self, row: Option<Row>) -> Option<f32> {
+        self.state.borrow_mut().held = row.map(|row| HeldRow {
+            row,
+            key: None,
+            aimed: None,
+        });
+        self.reported.update(|count| *count += 1);
+        None
+    }
 }
 
 /// Reactive scroll measurements and seek requests for one keyed virtual list.
@@ -692,6 +771,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
         anchor: None,
         estimate: 0.0,
         smallest: f32::INFINITY,
+        held: None,
     })));
     let state: Rc<RefCell<KeyedList<T, K>>> = carried.read(Rc::clone);
     Owner::on_cleanup(move || drop(carried));
@@ -716,6 +796,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
     let lead: RwSignal<Option<f32>> = crate::signal(None);
     let following: RwSignal<Option<RwSignal<bool>>> = crate::signal(None);
     let reported = crate::signal(0u64);
+    let reported_rows = reported.clone();
     // Counts the edits that moved keys already in the list, which change the
     // places the mounted rows report. Appends, measurements and scrolls move
     // none.
@@ -772,6 +853,10 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
             let mut reordered = false;
             {
                 let mut state = state.borrow_mut();
+                state.held = state
+                    .held
+                    .take()
+                    .filter(|held| !follows && held.aimed.is_none_or(|aimed| aimed == wanted));
                 // Flowing rows put the screen at the laid-out end, which an
                 // index still waiting on measurements places too high or
                 // too low. The distance from the bottom of the last row,
@@ -934,6 +1019,20 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                         wanted = (flowed_end - viewport).max(0.0) - from_end;
                     }
                 }
+                if let Some(mut held) = state.held.take() {
+                    relative = None;
+                    let is_measured = |at| state.measured.contains_key(state.index.key(at));
+                    let place = held.position(&state.index, !same_items);
+                    wanted = place.map_or(state.index.total(), |at| {
+                        let above = held.row.above_at(state.index.height(at));
+                        state.index.offset_of(at) + above
+                    });
+                    let fits = viewport
+                        .is_some_and(|viewport| wanted <= state.index.total() - viewport + 0.5);
+                    if !(fits && place.is_some_and(is_measured)) {
+                        state.held = Some(held);
+                    }
+                }
                 let request = scroll.request.get();
                 if let (Some(request), Some(viewport)) =
                     (request.filter(|_| !state.index.is_empty()), viewport)
@@ -957,6 +1056,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                         }
                     };
                     scroll.request.set(None);
+                    state.held = None;
                     if wanted < max
                         && follows
                         && let Some(signal) = following.read(Clone::clone)
@@ -973,6 +1073,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                         relative = None;
                         reveal.set(None);
                         if let Some(at) = state.index.position(&reveal_key) {
+                            state.held = None;
                             let top = state.index.offset_of(at);
                             let bottom = state.index.offset_of(at + 1);
                             wanted = if top <= wanted {
@@ -998,6 +1099,9 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
             if let Some(viewport) = viewport {
                 let max = (state.borrow().index.total() - viewport).max(0.0);
                 wanted = wanted.clamp(0.0, max);
+            }
+            if let Some(held) = &mut state.borrow_mut().held {
+                held.aimed = viewport.map(|_| wanted);
             }
             resizing.set(relative.map(|(key, fraction, _)| (key, fraction, wanted)));
             if wanted != offset.read(|value| *value) {
@@ -1178,7 +1282,14 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
     // The view clamps the offset with the total the content panel takes in
     // this frame's layout. The painted content height lags a frame, and a
     // re-aim that grows the list at its end would be clamped back by it.
-    scroll_with_visible_height(content, visible, Some(total), following, true).offset(offset)
+    let rows = KeyedRows {
+        state,
+        reported: reported_rows,
+        offset: offset.clone(),
+        visible: visible.clone(),
+    };
+    let view = scroll_with_visible_height(content, visible, Some(total), following, true);
+    with_rows(view.offset(offset), Rc::new(rows))
 }
 
 /// Returns the most rows the window mounts for a viewport `viewport`
