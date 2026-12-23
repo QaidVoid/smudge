@@ -239,6 +239,60 @@ fn icon_from_svg(bytes: &'static [u8]) {
 
 The icon arrives a frame or more after the window opens, because the SVG renders on a worker. Wayland and macOS show no icon from the window. To have it at the first frame, decode the pixels ahead of time and give them to `WindowAttributes::icon`.
 
+## Monitors
+
+`commands::outputs()` lists the monitors, each an `Output` with its `name`, its `position` and `size` in logical pixels, its `scale` and its `refresh_rate`. A binding that reads it reruns when a monitor comes, goes or changes. `commands::output()` is the monitor the window is on. A binding that reads it reruns when the window moves to another one or when that one changes, and not for the others.
+
+An `OutputId` names a monitor. `WindowAttributes::output` opens a window on it, and `commands::set_output` moves a window there. Both put the window in the middle, and one that covers its screen covers that monitor instead. A `position` given with a monitor counts if it is on that monitor:
+
+```rust
+use smudge::commands;
+
+fn present() {
+    let here = commands::output().map(|output| output.id);
+    let other = commands::outputs()
+        .into_iter()
+        .find(|output| Some(output.id) != here);
+    if let Some(other) = other {
+        let attributes = WindowAttributes::new()
+            .title("Slides")
+            .output(other.id)
+            .fullscreen(true);
+        commands::open(attributes, || label("The first slide"));
+    }
+}
+```
+
+To show a window on every monitor, also on one that is plugged in later, keep the windows in a map. The effect reruns with each change, opens what is missing and closes the window of a monitor that is gone:
+
+```rust
+use std::collections::HashMap;
+
+use smudge::commands;
+use smudge::core::reactive::RenderEffect;
+
+fn a_window_on_each_monitor() {
+    let mut windows = HashMap::new();
+    RenderEffect::new(move || {
+        let mut before = std::mem::take(&mut windows);
+        for output in commands::outputs() {
+            let window = before.remove(&output.id).unwrap_or_else(|| {
+                let attributes = WindowAttributes::new().output(output.id);
+                commands::open(attributes, || label("Hello"))
+            });
+            windows.insert(output.id, window);
+        }
+        for (_, gone) in before {
+            gone.close();
+        }
+    });
+}
+```
+
+An id is good as long as the monitor is connected. To find the monitor again in the next run, save its `name`. On macOS the name is a model number, which two monitors of one kind share.
+
+On Wayland only a window that covers its screen can choose its monitor, and `commands::supports(Capability::OutputPlacement)` is `false` there. Some desktops take the wish only when the window opens. The web and Android list no monitors. [Known limits](/reference/limits) has what the window system does not tell.
+
 ## The two renderers
 
 | | CPU renderer | GPU renderer |

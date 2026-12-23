@@ -198,6 +198,8 @@ pub(crate) struct SharedBook {
     pub(crate) capabilities: Option<RwSignal<Vec<Capability>>>,
     /// Where the windowing layer last said the app stands.
     pub(crate) activity: Option<RwSignal<Activity>>,
+    /// The monitors.
+    pub(crate) outputs: Option<RwSignal<Vec<Output>>>,
     /// How large the person wants text to be.
     pub(crate) text_scale: Option<RwSignal<TextScale>>,
     /// The commands queued since the windowing layer last took them.
@@ -227,6 +229,7 @@ impl SharedBook {
         SharedBook {
             #[cfg(not(target_arch = "wasm32"))]
             capabilities: Some(root.with(|| RwSignal::new(vec![Capability::SeveralWindows]))),
+            outputs: Some(root.with(|| RwSignal::new(Vec::new()))),
             activity: Some(root.with(|| RwSignal::new(Activity::Active))),
             text_scale: Some(root.with(|| RwSignal::new(TextScale::default()))),
             ..SharedBook::default()

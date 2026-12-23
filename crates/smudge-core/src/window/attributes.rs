@@ -37,6 +37,13 @@ pub struct WindowAttributes {
     /// An off-screen or ambiguous position is ignored, as is any position on
     /// Wayland or the web.
     pub position: Option<Point>,
+    /// The monitor the window opens on, in its middle unless
+    /// [`position`](Self::position) puts it elsewhere.
+    ///
+    /// Without [`Capability::OutputPlacement`] only a window that starts
+    /// [`fullscreen`](Self::fullscreen) follows it. One that is gone counts as
+    /// left out.
+    pub output: Option<OutputId>,
     /// Whether the window starts maximized. The web ignores it.
     pub maximized: bool,
     /// Whether the window starts covering the whole screen it opens on. The
@@ -108,6 +115,13 @@ impl WindowAttributes {
         self
     }
 
+    /// Returns these attributes with the window opening on the monitor
+    /// `output`.
+    pub fn output(mut self, output: OutputId) -> Self {
+        self.output = Some(output);
+        self
+    }
+
     /// Returns these attributes with the window maximized at the start, or
     /// not.
     pub fn maximized(mut self, maximized: bool) -> Self {
@@ -168,6 +182,7 @@ impl Default for WindowAttributes {
             min_size: None,
             max_size: None,
             position: None,
+            output: None,
             maximized: false,
             fullscreen: false,
             decorations: true,
@@ -188,6 +203,7 @@ impl std::fmt::Debug for WindowAttributes {
             .field("min_size", &self.min_size)
             .field("max_size", &self.max_size)
             .field("position", &self.position)
+            .field("output", &self.output)
             .field("maximized", &self.maximized)
             .field("fullscreen", &self.fullscreen)
             .field("decorations", &self.decorations)
@@ -249,6 +265,8 @@ pub enum Capability {
     Minimize,
     /// Showing the window system's own menu for a window.
     WindowMenu,
+    /// Choosing the monitor of a window that does not cover its screen.
+    OutputPlacement,
     /// Showing a popup that extends past its window.
     Popup,
     /// Composing text with an input method, as many languages need it. Without
@@ -265,6 +283,7 @@ impl std::fmt::Display for Capability {
             Capability::Maximize => "maximizing a window",
             Capability::Minimize => "minimizing a window",
             Capability::WindowMenu => "showing the menu of a window",
+            Capability::OutputPlacement => "placing a window on a monitor",
             Capability::Popup => "showing a popup outside of its window",
             Capability::InputMethod => "composing text with an input method",
         })

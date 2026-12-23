@@ -58,7 +58,9 @@ use smudge_core::text::TextScale;
 use smudge_core::window::SurfaceId;
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::window::{BackProgress, Capability};
-use smudge_core::window::{Cursor, UrlRequest, WindowCommand, WindowState as Geometry};
+use smudge_core::window::{
+    Cursor, Output, OutputId, UrlRequest, WindowCommand, WindowState as Geometry,
+};
 use web_time::Instant;
 
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
@@ -85,6 +87,11 @@ pub(crate) mod embedded;
 mod external;
 #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
 pub(crate) mod fake;
+#[cfg(all(
+    feature = "window",
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+mod monitors;
 #[cfg(all(feature = "window", not(target_os = "android")))]
 pub(crate) mod winit;
 
@@ -212,6 +219,10 @@ pub(crate) struct SurfaceInfo {
     pub(crate) scale: f32,
     /// The window's geometry on the desktop.
     pub(crate) geometry: Geometry,
+    /// The monitors, which the app learns with its first surface.
+    pub(crate) outputs: Vec<Output>,
+    /// The monitor the window is on.
+    pub(crate) output: Option<OutputId>,
     /// Whether the window system ignores the purpose of a text field, so a
     /// password field has to keep the input method off instead.
     pub(crate) ime_off_for_passwords: bool,
@@ -240,6 +251,8 @@ impl SurfaceInfo {
             size,
             scale,
             geometry: Geometry::default().with_size(logical_size(size, scale)),
+            outputs: Vec::new(),
+            output: None,
             ime_off_for_passwords: false,
             #[cfg(all(
                 feature = "window",

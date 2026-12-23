@@ -1023,7 +1023,10 @@ impl Pane {
                 self.geometry.maximized = self.backend.maximized();
                 app.set_window_state(self.geometry);
             }
-            WindowCommand::Focus | WindowCommand::Minimize | WindowCommand::ShowMenu(_) => {
+            WindowCommand::Focus
+            | WindowCommand::Minimize
+            | WindowCommand::MoveTo(_)
+            | WindowCommand::ShowMenu(_) => {
                 self.backend.request(SurfaceRequest::Command(command));
             }
             // A command added after this layer is not applied.

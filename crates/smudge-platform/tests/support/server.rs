@@ -274,6 +274,19 @@ impl Wayland {
         command
     }
 
+    /// Prepares `program` as a client of the X server beside the compositor,
+    /// or returns that there is none.
+    pub(crate) fn x11_client(&self, program: &Command) -> Result<Command, String> {
+        let missing = |error| format!("the compositor has no X server: {error}");
+        let mut sockets = fs::read_dir(self.temporary().join(".X11-unix")).map_err(missing)?;
+        let socket = sockets
+            .find_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .ok_or("the X server has no socket")?;
+        let mut command = sandboxed(program, &self.dir);
+        command.env("DISPLAY", socket.replacen('X', ":", 1));
+        Ok(command)
+    }
+
     /// Returns the directory that is `/tmp` for the compositor.
     pub(crate) fn temporary(&self) -> PathBuf {
         self.dir.join("tmp")

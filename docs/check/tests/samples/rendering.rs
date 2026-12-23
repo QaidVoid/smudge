@@ -139,6 +139,49 @@ fn an_icon_from_svg() {
         });
     }
 }
+fn a_window_on_another_monitor() {
+    use smudge::commands;
+
+    fn present() {
+        let here = commands::output().map(|output| output.id);
+        let other = commands::outputs()
+            .into_iter()
+            .find(|output| Some(output.id) != here);
+        if let Some(other) = other {
+            let attributes = WindowAttributes::new()
+                .title("Slides")
+                .output(other.id)
+                .fullscreen(true);
+            commands::open(attributes, || label("The first slide"));
+        }
+    }
+}
+
+#[test]
+fn a_window_on_every_monitor() {
+    use std::collections::HashMap;
+
+    use smudge::commands;
+    use smudge::core::reactive::RenderEffect;
+
+    fn a_window_on_each_monitor() {
+        let mut windows = HashMap::new();
+        RenderEffect::new(move || {
+            let mut before = std::mem::take(&mut windows);
+            for output in commands::outputs() {
+                let window = before.remove(&output.id).unwrap_or_else(|| {
+                    let attributes = WindowAttributes::new().output(output.id);
+                    commands::open(attributes, || label("Hello"))
+                });
+                windows.insert(output.id, window);
+            }
+            for (_, gone) in before {
+                gone.close();
+            }
+        });
+    }
+}
+
 #[test]
 fn pointer_cursor() {
     let link = label("Open the docs")

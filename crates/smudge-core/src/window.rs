@@ -31,6 +31,9 @@
 //! a reactive read of the physical pixels per logical pixel. [`activity`]
 //! tells whether the app is in front, paused or off the screen.
 //!
+//! [`outputs`] lists the monitors, [`output`] is the one the window is on, and
+//! [`set_output`] and [`WindowAttributes::output`] choose one.
+//!
 //! On a phone the app draws under the system's bars and the on-screen
 //! keyboard. [`safe_area`] and [`keyboard_inset`] tell how much they cover, and
 //! [`Element::safe_area_padding`](crate::element::Element::safe_area_padding)
@@ -91,12 +94,15 @@ use crate::theme::{ColorScheme, ColorToken, ColorValue};
 use crate::tree::WidgetTree;
 
 mod attributes;
+mod outputs;
 mod popup;
 mod shared;
 
 pub use attributes::{
     Capability, SurfaceError, SurfaceRole, SurfaceState, ToplevelKind, WindowAttributes,
 };
+pub use outputs::{Output, OutputId, output, outputs, set_output};
+pub(crate) use outputs::{report_output, report_outputs};
 pub use popup::{PopupAlign, PopupPlace, PopupSide};
 pub(crate) use shared::SharedBook;
 pub use shared::{WindowChange, WindowHandle, open};
@@ -173,6 +179,9 @@ pub enum WindowCommand {
     Close,
     /// Give the window the input focus.
     Focus,
+    /// Move the window to the middle of a monitor, or let it cover that one if
+    /// it covers its screen.
+    MoveTo(OutputId),
     /// End the run, whichever windows are open.
     Quit,
 }
@@ -1012,6 +1021,7 @@ pub(crate) fn new_book(
             fullscreen: Shown::new(false),
             tiled: Shown::new(TiledEdges::default()),
             resizable: Shown::new(true),
+            output: Shown::new(None),
             focused: RwSignal::new(true),
             safe_area: RwSignal::new(Edges::all(0.0)),
             keyboard: RwSignal::new(0.0),
@@ -1099,6 +1109,8 @@ pub(crate) struct WindowBook {
     tiled: Shown<TiledEdges>,
     /// Whether the user can resize the window, as last reported.
     resizable: Shown<bool>,
+    /// The monitor the window is on, as last reported.
+    output: Shown<Option<Output>>,
     /// Whether the window held the input focus when the windowing layer
     /// last reported it.
     pub(crate) focused: RwSignal<bool>,

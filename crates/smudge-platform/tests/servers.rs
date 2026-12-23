@@ -36,11 +36,11 @@ mod linux {
     use smudge_core::element::IntoElement;
     use smudge_core::geometry::Size;
     use smudge_core::input::Handled;
-    use smudge_core::reactive::{RwSignal, prelude::*};
+    use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
     use smudge_core::style::{Align, px};
     use smudge_core::timer;
     use smudge_core::widget::panel;
-    use smudge_core::window::{self, WindowAttributes};
+    use smudge_core::window::{self, Capability, WindowAttributes};
     use smudge_platform::{RunUntil, WindowOptions, run_with};
     use smudge_text::label;
     use smudge_widgets::{button, column};
@@ -101,6 +101,14 @@ mod linux {
         (
             "a_held_key_repeats_in_an_idle_wayland_window",
             a_held_key_repeats_in_an_idle_wayland_window,
+        ),
+        (
+            "a_wayland_window_covers_the_monitor_it_asks_for",
+            a_wayland_window_covers_the_monitor_it_asks_for,
+        ),
+        (
+            "an_x11_window_opens_on_a_monitor_and_moves_to_another_one",
+            an_x11_window_opens_on_a_monitor_and_moves_to_another_one,
         ),
     ];
 
@@ -163,6 +171,53 @@ mod linux {
             .autofocus()
     }
 
+    /// Covers each monitor with a window, which prints where it is. The timer
+    /// lets the run look, since a window can reach a monitor with no event.
+    fn covers() -> impl IntoElement {
+        let look = timer::every(Duration::from_millis(100), || {});
+        Owner::on_cleanup(move || drop(look));
+        assert!(!window::supports(Capability::OutputPlacement));
+        for monitor in window::outputs() {
+            let attributes = WindowAttributes::new().output(monitor.id).fullscreen(true);
+            let _ = window::open(attributes, move || {
+                RenderEffect::new(move || {
+                    if let Some(on) = window::output() {
+                        println!("{:?} on {:?}", monitor.name, on.name);
+                    }
+                });
+                panel()
+            });
+        }
+        panel()
+    }
+
+    /// Opens a window on the second monitor that moves to the first one, and
+    /// prints the number of the monitor whose middle it is in.
+    fn moves() -> impl IntoElement {
+        assert!(window::supports(Capability::OutputPlacement));
+        let monitors = window::outputs();
+        let first = monitors[0].id;
+        let attributes = WindowAttributes::new()
+            .size(Size::new(200.0, 100.0))
+            .output(monitors[1].id);
+        let _ = window::open(attributes, move || {
+            RenderEffect::new(move || {
+                let (Some(on), Some(at)) = (window::output(), window::position()) else {
+                    return;
+                };
+                let left = on.position.x + (on.size.width - 200.0) / 2.0;
+                let top = on.position.y + (on.size.height - 100.0) / 2.0;
+                if (at.x - left).abs() < 2.0 && (at.y - top).abs() < 40.0 {
+                    let number = monitors.iter().position(|one| one.id == on.id);
+                    println!("in the middle of {number:?}");
+                }
+            });
+            timer::after(Duration::from_secs(1), move || window::set_output(first));
+            panel()
+        });
+        panel()
+    }
+
     /// Runs as a client until the test closes the input.
     fn client(name: &str) -> ExitCode {
         if name == "wait" {
@@ -180,10 +235,12 @@ mod linux {
         if name == "windows" {
             return two_windows(options);
         }
-        let keys = name == "keys";
-        let build = move || match keys {
-            true => key_log().into_any(),
-            false => counter().into_any(),
+        let name = name.to_owned();
+        let build = move || match name.as_str() {
+            "keys" => key_log().into_any(),
+            "monitors" => covers().into_any(),
+            "moves" => moves().into_any(),
+            _ => counter().into_any(),
         };
         let ended = run_with(options, build, |_| {
             let close = channel(|()| window::close());
@@ -309,6 +366,42 @@ mod linux {
         let released = lines.find(|line| !line.ends_with("repeat true"));
         assert_eq!(released.as_deref(), Some("pressed false, repeat false"));
         drop(lines);
+        assert!(client.finish(), "the client ended with an error");
+        Ok(())
+    }
+
+    fn a_wayland_window_covers_the_monitor_it_asks_for() -> Result<(), String> {
+        let session = Wayland::start("monitors", UNION)?;
+        let client = Client::start(session.client(&this("monitors")));
+        let lines = std::iter::from_fn(|| client.line());
+        let told = lines.filter_map(|line| {
+            let (wanted, on) = line.split_once(" on ")?;
+            Some((wanted.to_owned(), on.to_owned()))
+        });
+        let mut told: Vec<_> = told.take(2).collect();
+        told.sort();
+        let covered = ["HEADLESS-1", "HEADLESS-2"].map(|name| {
+            let name = format!("{:?}", Some(name));
+            (name.clone(), name)
+        });
+        assert_eq!(told, covered);
+        assert!(client.finish(), "the client ended with an error");
+        Ok(())
+    }
+
+    fn an_x11_window_opens_on_a_monitor_and_moves_to_another_one() -> Result<(), String> {
+        let session = Wayland::start("moves", UNION)?;
+        let client = Client::start(session.x11_client(&this("moves"))?);
+        let lines = std::iter::from_fn(|| client.line());
+        let mut told: Vec<_> = lines
+            .filter(|line| line.starts_with("in the middle"))
+            .take(2)
+            .collect();
+        told.dedup();
+        assert_eq!(
+            told,
+            ["in the middle of Some(1)", "in the middle of Some(0)"]
+        );
         assert!(client.finish(), "the client ended with an error");
         Ok(())
     }

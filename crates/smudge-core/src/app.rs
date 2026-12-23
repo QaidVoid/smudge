@@ -1176,6 +1176,31 @@ impl App {
         crate::window::set_state(&self.surface.window, state);
     }
 
+    /// Reports the monitor the window is on, one of those that
+    /// [`Self::set_outputs`] listed. Call it again after each new list, because
+    /// [`window::output`](crate::window::output) describes the monitor as it was
+    /// then.
+    ///
+    /// # Panics
+    ///
+    /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
+    pub fn set_output(&mut self, output: Option<crate::window::OutputId>) {
+        crate::window::report_output(&self.surface.window, output);
+    }
+
+    /// Reports the monitors, which [`window::outputs`](crate::window::outputs)
+    /// returns on every surface.
+    ///
+    /// The windowing layer calls this in the setup it gives [`App::prepared`],
+    /// so the first build knows them already.
+    ///
+    /// # Panics
+    ///
+    /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
+    pub fn set_outputs(&mut self, outputs: Vec<crate::window::Output>) {
+        crate::window::report_outputs(&self.shared, outputs);
+    }
+
     /// Reports where the app stands in front of the person, which
     /// [`window::activity`](crate::window::activity) returns on every surface.
     ///

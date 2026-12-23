@@ -1,5 +1,7 @@
 //! The window system of desktop and web targets.
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::cell::{Cell, RefCell};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -11,7 +13,7 @@ use smudge_core::app::{App, FrameOutput};
 use smudge_core::clipboard::Clipboard;
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::clipboard::MemoryClipboard;
-use smudge_core::geometry::Point;
+use smudge_core::geometry::{Point, Size};
 use smudge_core::input::{ImePurpose, InputEvent};
 #[cfg(all(
     unix,
@@ -25,16 +27,18 @@ use smudge_core::input::{ImePurpose, InputEvent};
 ))]
 use smudge_core::window::SurfaceId;
 #[cfg(not(target_arch = "wasm32"))]
-use smudge_core::window::{Capability, SurfaceError};
+use smudge_core::window::{Capability, OutputId, SurfaceError};
 use smudge_core::window::{Cursor, WindowAttributes, WindowCommand, WindowState as Geometry};
 use softbuffer::{Context, SoftBufferError, Surface};
 use web_time::Instant;
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::dpi::{LogicalSize, PhysicalPosition};
 #[cfg(not(target_arch = "wasm32"))]
 use winit::error::EventLoopError;
 use winit::event::{DeviceEvent, DeviceId, Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+#[cfg(not(target_arch = "wasm32"))]
+use winit::monitor::MonitorHandle;
 use winit::raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle, WindowHandle,
 };
@@ -48,6 +52,8 @@ use winit::raw_window_handle::{
 use winit::window::WindowAttributes as WinitAttributes;
 use winit::window::{CursorGrabMode, CursorIcon, Fullscreen, ResizeDirection, Window, WindowId};
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::monitors::{Monitor, Monitors};
 use super::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker};
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 use crate::a11y_delivery::ReaderEvent;
@@ -184,6 +190,10 @@ impl Prepared {
         let mut platform = Platform {
             setup: Some(self.setup),
             driver: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            monitors: Rc::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            monitors_may_change: false,
             error: None,
             waker: self.waker,
             #[cfg(all(
@@ -255,6 +265,13 @@ struct Platform {
     setup: Option<Setup>,
     /// The app's run loop, once the window exists.
     driver: Option<Driver>,
+    /// The monitors that the windows can be on.
+    #[cfg(not(target_arch = "wasm32"))]
+    monitors: SharedMonitors,
+    /// Whether an event since the loop last slept can have changed the
+    /// monitors or the one a window is on.
+    #[cfg(not(target_arch = "wasm32"))]
+    monitors_may_change: bool,
     /// Why the window could not be opened.
     error: Option<PlatformError>,
     /// Posts to the event loop.
@@ -310,6 +327,8 @@ impl Platform {
         let (mut window, surface) = open_window(
             event_loop,
             &setup.options.window,
+            #[cfg(not(target_arch = "wasm32"))]
+            &self.monitors,
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             &self.waker,
             #[cfg(all(
@@ -365,6 +384,7 @@ impl Platform {
             let opened = open_window(
                 event_loop,
                 &wanted.attributes,
+                &self.monitors,
                 #[cfg(feature = "a11y")]
                 &self.waker,
                 #[cfg(all(
@@ -385,6 +405,7 @@ impl Platform {
             );
             match opened {
                 Ok((window, surface)) => {
+                    report_monitors(driver, &self.monitors);
                     driver.opened(wanted, Backend::Winit(window), surface);
                 }
                 Err(error) => driver.refused(wanted.surface, SurfaceError::Refused, &error),
@@ -404,6 +425,7 @@ impl Platform {
 fn open_window(
     event_loop: &ActiveEventLoop,
     options: &WindowAttributes,
+    #[cfg(not(target_arch = "wasm32"))] monitors: &SharedMonitors,
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))] waker: &Waker,
     #[cfg(all(
         unix,
@@ -428,17 +450,33 @@ fn open_window(
         display,
         Some(RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_))
     );
-    let position = if wayland || cfg!(target_arch = "wasm32") {
+    #[cfg(not(target_arch = "wasm32"))]
+    if options.output.is_some() || options.position.is_some() {
+        follow_monitors(monitors, event_loop.available_monitors());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let monitor = options.output.and_then(|output| {
+        let monitors = monitors.borrow();
+        monitors.find(output).map(|(handle, _)| handle.clone())
+    });
+    #[cfg(target_arch = "wasm32")]
+    let monitor = None;
+    let restore_size = opening_size(options);
+    #[cfg(not(target_arch = "wasm32"))]
+    let placed = |size: LogicalSize<f64>| {
+        let place = monitors
+            .borrow()
+            .place(options.position, options.output, size)?;
+        Some(place.position())
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let position = if wayland {
         None
     } else {
-        options.position.and_then(|position| {
-            restore_position(
-                position,
-                event_loop
-                    .available_monitors()
-                    .map(|monitor| (monitor.position(), monitor.size(), monitor.scale_factor())),
-            )
-        })
+        placed(LogicalSize::new(
+            restore_size.width.into(),
+            restore_size.height.into(),
+        ))
     };
     let attributes = Window::default_attributes().with_title(options.title.clone());
     #[cfg(target_arch = "wasm32")]
@@ -458,7 +496,7 @@ fn open_window(
         .with_resizable(options.resizable)
         .with_fullscreen(
             (options.fullscreen && !cfg!(target_arch = "wasm32"))
-                .then_some(Fullscreen::Borderless(None)),
+                .then_some(Fullscreen::Borderless(monitor)),
         )
         .with_maximized(wayland && options.maximized)
         .with_window_icon(options.icon.as_ref().and_then(window_icon))
@@ -467,7 +505,7 @@ fn open_window(
         // adapter is attached, or on X11 once the hold on its first
         // frame ends.
         .with_visible(false);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
     let attributes = match position {
         Some(position) => attributes.with_position(position),
         None => attributes,
@@ -559,22 +597,13 @@ fn open_window(
         );
         (adapter, generation)
     };
-    // On macOS the creation attribute positions the content, not the frame.
-    #[cfg(target_os = "macos")]
-    if let Some(point) = options.position.filter(|_| position.is_some()) {
-        window.set_outer_position(winit::dpi::LogicalPosition::new(
-            f64::from(point.x),
-            f64::from(point.y),
-        ));
-    }
-    let mut restore_size = options.size;
-    if let Some(min) = options.min_size {
-        restore_size.width = restore_size.width.max(min.width);
-        restore_size.height = restore_size.height.max(min.height);
-    }
-    if let Some(max) = options.max_size {
-        restore_size.width = restore_size.width.min(max.width);
-        restore_size.height = restore_size.height.min(max.height);
+    // The frame is known only now, and on macOS the creation attribute
+    // positions the content instead of it.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if position.is_some()
+        && let Some(position) = placed(window.outer_size().to_logical(window.scale_factor()))
+    {
+        window.set_outer_position(position);
     }
     let mut geometry = observe_size(
         Geometry::default().with_size(restore_size),
@@ -623,7 +652,13 @@ fn open_window(
     let scale = window.scale_factor() as f32;
     let physical = window.inner_size();
     geometry.position = window_position(&window, scale);
+    #[cfg(not(target_arch = "wasm32"))]
+    follow_monitors(monitors, window.available_monitors());
     let window = WinitWindow {
+        #[cfg(not(target_arch = "wasm32"))]
+        monitors: Rc::clone(monitors),
+        #[cfg(not(target_arch = "wasm32"))]
+        on: Cell::new(None),
         #[cfg(all(
             unix,
             not(any(
@@ -661,6 +696,14 @@ fn open_window(
         size: physical.into(),
         scale,
         geometry,
+        #[cfg(not(target_arch = "wasm32"))]
+        outputs: monitors.borrow().outputs(),
+        #[cfg(not(target_arch = "wasm32"))]
+        output: window.output(),
+        #[cfg(target_arch = "wasm32")]
+        outputs: Vec::new(),
+        #[cfg(target_arch = "wasm32")]
+        output: None,
         ime_off_for_passwords: ime_off_for_passwords(event_loop),
         #[cfg(all(
             unix,
@@ -679,6 +722,11 @@ fn open_window(
 
 /// A window of the windowing library and what belongs to it alone.
 pub(crate) struct WinitWindow {
+    #[cfg(not(target_arch = "wasm32"))]
+    monitors: SharedMonitors,
+    /// The monitor the window was on when [`WinitWindow::output`] last looked.
+    #[cfg(not(target_arch = "wasm32"))]
+    on: Cell<Option<OutputId>>,
     /// The core Wayland data device the app's clipboard uses, which the first
     /// window hands over.
     #[cfg(all(
@@ -728,6 +776,20 @@ pub(crate) struct WinitWindow {
     pub(super) window: Arc<Window>,
 }
 
+/// The monitors, which the windows of a run share.
+#[cfg(not(target_arch = "wasm32"))]
+type SharedMonitors = Rc<RefCell<Monitors<MonitorHandle>>>;
+
+/// Takes the monitors the windowing library lists `now`.
+#[cfg(not(target_arch = "wasm32"))]
+fn follow_monitors(monitors: &SharedMonitors, now: impl Iterator<Item = MonitorHandle>) {
+    let now = now.map(|handle| {
+        let monitor = Monitor::read(&handle);
+        (handle, monitor)
+    });
+    monitors.borrow_mut().follow(now);
+}
+
 impl WinitWindow {
     /// Returns what is not known to be missing on this window system.
     ///
@@ -745,6 +807,7 @@ impl WinitWindow {
                 Capability::Maximize,
                 Capability::Minimize,
                 Capability::WindowMenu,
+                Capability::OutputPlacement,
                 Capability::InputMethod,
             ]
         } else if matches!(handle, Ok(RawWindowHandle::Wayland(_))) {
@@ -760,9 +823,38 @@ impl WinitWindow {
                 Capability::SeveralWindows,
                 Capability::Maximize,
                 Capability::Minimize,
+                Capability::OutputPlacement,
                 Capability::InputMethod,
             ]
         }
+    }
+
+    /// Returns the monitor the window is on, if that is known.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn output(&self) -> Option<OutputId> {
+        let on = self.window.current_monitor();
+        self.on
+            .set(on.and_then(|on| self.monitors.borrow().id(&on)));
+        self.on.get()
+    }
+
+    /// Moves the window to a monitor, and returns whether that is there.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn move_to(&self, output: OutputId) -> bool {
+        follow_monitors(&self.monitors, self.window.available_monitors());
+        let monitors = self.monitors.borrow();
+        let Some((handle, monitor)) = monitors.find(output) else {
+            return false;
+        };
+        if self.window.fullscreen().is_some() {
+            let covers = Fullscreen::Borderless(Some(handle.clone()));
+            self.window.set_fullscreen(Some(covers));
+        } else {
+            let size = self.window.outer_size();
+            let place = monitor.middle(size.to_logical(self.window.scale_factor()));
+            self.window.set_outer_position(place.position());
+        }
+        true
     }
 
     /// Carries out `request`, and returns whether the window system took it.
@@ -798,6 +890,8 @@ impl WinitWindow {
             SurfaceRequest::Command(WindowCommand::ShowMenu(at)) => {
                 window.show_window_menu(winit::dpi::LogicalPosition::new(at.x, at.y));
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            SurfaceRequest::Command(WindowCommand::MoveTo(output)) => return self.move_to(output),
             SurfaceRequest::Command(_) => return false,
             SurfaceRequest::Cursor(cursor) => window.set_cursor(cursor_icon(cursor)),
             SurfaceRequest::CursorVisible(visible) => window.set_cursor_visible(visible),
@@ -962,6 +1056,16 @@ impl ApplicationHandler<PlatformEvent> for Platform {
         };
         let surface = pane.id;
         let scale = pane.scale;
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(
+            event,
+            WindowEvent::Moved(_)
+                | WindowEvent::Resized(_)
+                | WindowEvent::ScaleFactorChanged { .. }
+                | WindowEvent::Focused(_)
+        ) {
+            self.monitors_may_change = true;
+        }
         let drops_composition = pane.drops_composition();
         let spare = std::mem::take(&mut pane.spare_inputs);
         let backend = pane.backend.winit();
@@ -1066,12 +1170,33 @@ impl ApplicationHandler<PlatformEvent> for Platform {
                 driver.on(surface, |pane, app| pane.input(app, input));
             }
         }
+        // On Wayland no event tells that a window reached its first monitor.
+        #[cfg(not(target_arch = "wasm32"))]
+        if std::mem::take(&mut self.monitors_may_change)
+            || driver
+                .panes
+                .iter_mut()
+                .any(|pane| pane.backend.winit().on.get().is_none())
+        {
+            follow_monitors(&self.monitors, event_loop.available_monitors());
+            report_monitors(driver, &self.monitors);
+        }
         event_loop.set_control_flow(match driver.turn() {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
         });
         self.follow(event_loop);
     }
+}
+
+/// Tells the app the monitors, and each window the one it is on.
+#[cfg(not(target_arch = "wasm32"))]
+fn report_monitors(driver: &mut Driver, monitors: &SharedMonitors) {
+    let outputs = monitors.borrow().outputs();
+    driver.follow_outputs(outputs, |pane| match &pane.backend {
+        Backend::Winit(window) => window.output(),
+        _ => None,
+    });
 }
 
 /// Returns the surface whose window is at `address` on the Wayland
@@ -1409,34 +1534,18 @@ fn window_position(window: &Window, scale: f32) -> Option<Point> {
     desktop_position(window.outer_position().ok()?, scale)
 }
 
-/// Uses the destination monitor's scale, not the scale the window starts on.
-pub(crate) fn restore_position(
-    point: Point,
-    monitors: impl IntoIterator<Item = (PhysicalPosition<i32>, PhysicalSize<u32>, f64)>,
-) -> Option<PhysicalPosition<i32>> {
-    let mut found = None;
-    for (origin, size, scale) in monitors {
-        let x = (f64::from(point.x) * scale).round();
-        let y = (f64::from(point.y) * scale).round();
-        let left = f64::from(origin.x);
-        let top = f64::from(origin.y);
-        if scale.is_finite()
-            && scale > 0.0
-            && x >= left
-            && x < left + f64::from(size.width)
-            && y >= top
-            && y < top + f64::from(size.height)
-            && x <= f64::from(i32::MAX)
-            && y <= f64::from(i32::MAX)
-        {
-            let position = PhysicalPosition::new(x as i32, y as i32);
-            if found.is_some_and(|other| other != position) {
-                return None;
-            }
-            found = Some(position);
-        }
+/// Returns the logical size a window with these attributes opens with.
+pub(crate) fn opening_size(options: &WindowAttributes) -> Size {
+    let mut size = options.size;
+    if let Some(min) = options.min_size {
+        size.width = size.width.max(min.width);
+        size.height = size.height.max(min.height);
     }
-    found
+    if let Some(max) = options.max_size {
+        size.width = size.width.min(max.width);
+        size.height = size.height.min(max.height);
+    }
+    size
 }
 
 /// Converts an image into a window icon, whose pixels the window system

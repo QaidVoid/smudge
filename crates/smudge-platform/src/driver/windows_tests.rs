@@ -1,6 +1,7 @@
 //! Tests for several windows in one run, on a window system in memory.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -17,8 +18,8 @@ use smudge_core::theme::{ColorScheme, ColorToken};
 use smudge_core::timer;
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window::{
-    self, Activity, Capability, SurfaceError, SurfaceId, SurfaceRole, SurfaceState, ToplevelKind,
-    WindowAttributes, WindowHandle,
+    self, Activity, Capability, Output, OutputId, SurfaceError, SurfaceId, SurfaceRole,
+    SurfaceState, ToplevelKind, WindowAttributes, WindowHandle,
 };
 
 use crate::backend::fake::{FakeLoop, Screen};
@@ -560,10 +561,14 @@ fn commands_and_titles_reach_the_window_they_are_for() {
     let (mut system, mut driver) = start(RunUntil::default(), pad);
     let title = RwSignal::new("One");
     let shown = title.clone();
+    let monitor = OutputId::unique();
     let other = open(&mut system, &mut driver, small("Other"), move || {
         let effect = RenderEffect::new(move || window::set_title(shown.get()));
         Owner::on_cleanup(move || drop(effect));
-        pad().on_press(window::toggle_maximize)
+        pad().on_press(move || {
+            window::toggle_maximize();
+            window::set_output(monitor);
+        })
     });
     let screen = system.screen_of(other.id());
     let root = driver.root();
@@ -579,6 +584,7 @@ fn commands_and_titles_reach_the_window_they_are_for() {
         "Command(ToggleMaximize)",
         "Title(\"Two\")",
         "Command(Focus)",
+        &format!("Command(MoveTo({monitor:?}))"),
     ] {
         assert!(asked.iter().any(|asked| asked == request), "{asked:?}");
     }
@@ -1134,4 +1140,113 @@ fn the_devtools_of_a_blocked_window_take_no_input() {
     system.send_to(&mut driver, ask.id(), BackendEvent::Closed);
     system.send_to(&mut driver, root, devtools_key());
     assert!(driver.panes[0].devtools.is_open());
+}
+
+fn monitor(name: &str) -> Output {
+    let mut output = Output::new(OutputId::unique());
+    output.name = Some(name.to_owned());
+    output
+}
+
+#[test]
+fn each_window_follows_the_monitor_it_is_on() {
+    type Seen = Rc<RefCell<Vec<Option<String>>>>;
+    fn watch(seen: &Seen) -> Element<Panel> {
+        let seen = Rc::clone(seen);
+        RenderEffect::new(move || {
+            let name = window::output().and_then(|output| output.name);
+            seen.borrow_mut().push(name);
+        });
+        pad()
+    }
+
+    let mut fake = FakeLoop::new();
+    let (first, second) = (Seen::default(), Seen::default());
+    let (seen, other) = (Rc::clone(&first), Rc::clone(&second));
+    let options = WindowOptions::default();
+    let build = move || {
+        let _ = window::open(small("other"), move || watch(&other));
+        watch(&seen)
+    };
+    let opened = fake.start_open(options, (80, 60), build, |_| {});
+    let mut driver = opened.expect("the window opens");
+    fake.settle(&mut driver);
+    first.take();
+    second.take();
+
+    let (left, right) = (monitor("left"), monitor("right"));
+    let root = driver.root();
+    let on = [left.id, right.id];
+    driver.follow_outputs(vec![left.clone(), right.clone()], |pane| {
+        Some(on[usize::from(pane.id != root)])
+    });
+    fake.settle(&mut driver);
+    assert_eq!(first.take(), [Some("left".to_owned())]);
+    assert_eq!(second.take(), [Some("right".to_owned())]);
+
+    driver.follow_outputs(vec![left.clone()], |_| Some(left.id));
+    fake.settle(&mut driver);
+    assert_eq!(first.take(), [], "nothing changed for the first window");
+    assert_eq!(second.take(), [Some("left".to_owned())]);
+}
+
+#[test]
+fn a_map_keeps_one_window_on_each_monitor() {
+    type Windows = Rc<RefCell<HashMap<OutputId, WindowHandle>>>;
+    let (left, right) = (monitor("left"), monitor("right"));
+    let windows = Windows::default();
+    let kept = Rc::clone(&windows);
+    let (mut system, mut driver) = start(RunUntil::default(), move || {
+        RenderEffect::new(move || {
+            let mut before = kept.take();
+            for output in window::outputs() {
+                let shown = before
+                    .remove(&output.id)
+                    .unwrap_or_else(|| window::open(small("panel").output(output.id), pad));
+                kept.borrow_mut().insert(output.id, shown);
+            }
+            for (_, gone) in before {
+                gone.close();
+            }
+        });
+        pad()
+    });
+    let mut plug = |driver: &mut Driver, monitors: &[&Output]| {
+        let monitors = monitors.iter().map(|one| (*one).clone()).collect();
+        driver.follow_outputs(monitors, |_| None);
+        system.settle(driver);
+    };
+    plug(&mut driver, &[&left]);
+    let first = windows.borrow()[&left.id].clone();
+    assert_eq!(first.state(), SurfaceState::Open);
+    plug(&mut driver, &[&left, &right]);
+    let second = windows.borrow()[&right.id].clone();
+    assert_eq!(windows.borrow()[&left.id].id(), first.id());
+    assert_eq!(first.state(), SurfaceState::Open);
+    assert_eq!(second.state(), SurfaceState::Open);
+    plug(&mut driver, &[&right]);
+    assert_eq!(first.state(), SurfaceState::Closed);
+    assert_eq!(second.state(), SurfaceState::Open);
+}
+
+#[test]
+fn a_closed_first_window_is_on_no_monitor() {
+    let on = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&on);
+    let (mut system, mut driver) = start(RunUntil::LastWindowCloses, move || {
+        RenderEffect::new(move || {
+            let name = window::output().and_then(|output| output.name);
+            seen.borrow_mut().push(name);
+        });
+        pad()
+    });
+    open(&mut system, &mut driver, small("other"), pad);
+    let only = monitor("only");
+    driver.follow_outputs(vec![only.clone()], |_| Some(only.id));
+    system.settle(&mut driver);
+    assert_eq!(on.take().last(), Some(&Some("only".to_owned())));
+    let root = driver.root();
+    system.send_to(&mut driver, root, BackendEvent::Closed);
+    system.settle(&mut driver);
+    assert_eq!(on.take(), [None]);
 }

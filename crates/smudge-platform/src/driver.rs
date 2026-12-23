@@ -33,6 +33,11 @@ use smudge_core::widget::panel;
 use smudge_core::window::{
     Activity, SurfaceId, WindowAttributes, WindowCommand, WindowState as Geometry,
 };
+#[cfg(all(
+    feature = "window",
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+use smudge_core::window::{Output, OutputId};
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::window::{SurfaceError, SurfaceState, WindowChange};
 use web_time::Instant;
@@ -626,6 +631,10 @@ impl Driver {
             #[cfg(not(target_arch = "wasm32"))]
             app.set_capabilities(backend.capabilities().iter().copied());
             app.set_window_title(options.window.title.clone());
+            if let Some(surface) = &surface {
+                app.set_outputs(surface.outputs.clone());
+                app.set_output(surface.output);
+            }
         });
         #[cfg(all(
             feature = "embed",
@@ -1143,6 +1152,7 @@ impl Driver {
             self.on(surface, |pane, app| {
                 pane.apply_requests(app);
                 pane.detach(app);
+                app.set_output(None);
             });
             self.end(surface, SurfaceState::Closed);
         }
@@ -1273,6 +1283,20 @@ impl Driver {
         false
     }
 
+    /// Tells the app the monitors, and each window the one it is on.
+    #[cfg(all(
+        feature = "window",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) fn follow_outputs(
+        &mut self,
+        outputs: Vec<Output>,
+        shown_on: impl Fn(&Pane) -> Option<OutputId>,
+    ) {
+        self.app.set_outputs(outputs);
+        self.each(|pane, app| app.set_output(shown_on(pane)));
+    }
+
     /// Takes the window the backend opened for `wanted`, and shows its
     /// surface in it.
     #[cfg(all(
@@ -1294,6 +1318,9 @@ impl Driver {
             #[cfg(feature = "window")]
             backend.lend_handles(surface);
             app.set_window_state(info.geometry);
+            if info.output.is_some() {
+                app.set_output(info.output);
+            }
             let mut pane = Pane::new(
                 surface,
                 &mut app,

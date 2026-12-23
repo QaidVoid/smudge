@@ -19,9 +19,9 @@ use smudge_core::stylesheet::Stylesheet;
 use smudge_core::timer;
 use smudge_core::widget::{MeasureInput, PaintCx, Panel, Widget, panel};
 use smudge_core::window::{
-    self, Capability, Cursor, OpenUrlError, PopupPlace, PopupSide, ResizeEdge, SurfaceError,
-    SurfaceId, SurfaceRole, SurfaceState, TiledEdges, WindowAttributes, WindowCommand,
-    WindowHandle, WindowState,
+    self, Capability, Cursor, OpenUrlError, Output, OutputId, PopupPlace, PopupSide, ResizeEdge,
+    SurfaceError, SurfaceId, SurfaceRole, SurfaceState, TiledEdges, WindowAttributes,
+    WindowCommand, WindowHandle, WindowState,
 };
 
 use super::{
@@ -1772,4 +1772,24 @@ fn a_closed_first_surface_has_no_size_and_says_nothing_of_it() {
     app.advance();
     assert!(app.take_requests().is_empty());
     assert_eq!(app.wanted_size(root, ROOM), None);
+}
+
+#[test]
+fn a_surface_keeps_the_monitor_its_host_reported_before_it_shows() {
+    let on = Rc::new(RefCell::new(None));
+    let seen = Rc::clone(&on);
+    let mut app = embed(panel);
+    let window = open(&mut app, move || {
+        RenderEffect::new(move || *seen.borrow_mut() = window::output());
+        panel()
+    });
+    let monitor = Output::new(OutputId::unique());
+    app.with_app(|app| {
+        app.set_outputs(vec![monitor.clone()]);
+        let mut surface = app.surface_mut(window.id()).expect("it is built");
+        surface.set_output(Some(monitor.id));
+    });
+    app.configure(window.id(), SIZE, 1.0);
+    show(&mut app, window.id());
+    assert_eq!(on.take(), Some(monitor));
 }

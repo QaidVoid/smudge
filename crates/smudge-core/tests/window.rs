@@ -13,7 +13,8 @@ use smudge_core::semantics::Role;
 use smudge_core::style::{Edges, Length, WritingDirection, px};
 use smudge_core::widget::panel;
 use smudge_core::window::{
-    self, Capability, Cursor, ResizeEdge, TiledEdges, WindowAttributes, WindowCommand, WindowState,
+    self, Capability, Cursor, Output, OutputId, ResizeEdge, TiledEdges, WindowAttributes,
+    WindowCommand, WindowState,
 };
 use smudge_test::Harness;
 
@@ -1387,4 +1388,67 @@ fn a_link_that_nobody_answers_is_unavailable() {
         answers.take(),
         [("kept", Err(window::OpenUrlError::Unavailable))]
     );
+}
+
+fn monitor(name: &str, x: f32) -> Output {
+    let mut output = Output::new(OutputId::unique());
+    output.name = Some(name.to_owned());
+    output.position = Point { x, y: 0.0 };
+    output.size = Size::new(1920.0, 1080.0);
+    output
+}
+
+#[test]
+fn a_reader_of_the_monitors_reruns_once_for_each_change() {
+    let seen: Rc<RefCell<Vec<Vec<Option<String>>>>> = Rc::default();
+    let log = Rc::clone(&seen);
+    let mut app = App::new(config(), move || {
+        RenderEffect::new(move || {
+            let names = window::outputs().into_iter().map(|output| output.name);
+            log.borrow_mut().push(names.collect());
+        });
+        panel()
+    });
+    app.frame();
+    assert_eq!(seen.take(), [vec![]], "nothing told the app of a monitor");
+
+    let (left, right) = (monitor("left", 0.0), monitor("right", 1920.0));
+    app.set_outputs(vec![left.clone(), right.clone()]);
+    app.frame();
+    let both = vec![Some("left".to_owned()), Some("right".to_owned())];
+    assert_eq!(seen.take(), [both]);
+    app.set_outputs(vec![left.clone(), right]);
+    app.frame();
+    assert_eq!(seen.take(), Vec::<Vec<_>>::new());
+    app.set_outputs(vec![left]);
+    app.frame();
+    assert_eq!(seen.take(), [vec![Some("left".to_owned())]]);
+}
+
+#[test]
+fn a_window_reports_its_monitor_once_when_another_one_goes_away() {
+    let seen: Rc<RefCell<Vec<Option<Output>>>> = Rc::default();
+    let log = Rc::clone(&seen);
+    let mut app = App::new(config(), move || {
+        RenderEffect::new(move || log.borrow_mut().push(window::output()));
+        panel()
+    });
+    let (left, right) = (monitor("left", 0.0), monitor("right", 1920.0));
+    app.set_outputs(vec![left.clone(), right.clone()]);
+    app.set_output(Some(right.id));
+    app.frame();
+    assert_eq!(seen.take().last(), Some(&Some(right)));
+
+    app.set_outputs(vec![left.clone()]);
+    app.set_output(Some(left.id));
+    app.frame();
+    assert_eq!(seen.take(), [Some(left)]);
+}
+
+#[test]
+fn a_window_asks_for_a_monitor_by_its_name() {
+    let goal = OutputId::unique();
+    let mut app = App::new(config(), panel);
+    app.configure(|_| window::set_output(goal));
+    assert_eq!(commands(&mut app), [WindowCommand::MoveTo(goal)]);
 }
