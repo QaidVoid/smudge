@@ -79,6 +79,9 @@ public final class Menus extends Instrumentation {
 
         /** The text with its selection. */
         abstract String state();
+
+        /** Where the selection starts. Unlike the state it can be asked for again and again. */
+        abstract int start();
     }
 
     private final class Reference extends Side {
@@ -108,6 +111,11 @@ public final class Menus extends Instrumentation {
         @Override
         String state() {
             return edit.getText() + " " + edit.getSelectionStart() + " " + edit.getSelectionEnd();
+        }
+
+        @Override
+        int start() {
+            return edit.getSelectionStart();
         }
     }
 
@@ -166,6 +174,13 @@ public final class Menus extends Instrumentation {
                         connection.setSelection(info.initialSelStart, info.initialSelEnd);
                     });
             return text[0] + " " + info.initialSelStart + " " + info.initialSelEnd;
+        }
+
+        @Override
+        int start() {
+            EditorInfo info = new EditorInfo();
+            main(() -> connect(info));
+            return info.initialSelStart;
         }
     }
 
@@ -419,8 +434,10 @@ public final class Menus extends Instrumentation {
             press(sides[at].left + 30 * density, sides[at].middle);
             found[at] = known(menu());
             choose(activity.getString(android.R.string.paste));
-            SystemClock.sleep(400);
-            found[at] += " and then " + sides[at].state();
+            Side side = sides[at];
+            String field = at == 0 ? "the EditText" : "the app";
+            Screen.await("the paste in " + field, () -> side.start() == HELD.length());
+            found[at] += " and then " + side.state();
         }
         same("a hidden password", found);
         Side revealed = new Own(390, 340);
@@ -723,10 +740,16 @@ public final class Menus extends Instrumentation {
         touch(down, MotionEvent.ACTION_UP, x, y);
     }
 
+    /** Taps twice, and again when a busy machine took so long that these are two single taps. */
     private void twice(float x, float y) {
-        tap(x, y);
-        SystemClock.sleep(60);
-        tap(x, y);
+        long first;
+        do {
+            SystemClock.sleep(ViewConfiguration.getDoubleTapTimeout());
+            tap(x, y);
+            first = SystemClock.uptimeMillis();
+            SystemClock.sleep(60);
+            tap(x, y);
+        } while (SystemClock.uptimeMillis() - first > ViewConfiguration.getDoubleTapTimeout());
     }
 
     private void press(float x, float y) {
