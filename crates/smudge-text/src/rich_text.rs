@@ -950,11 +950,15 @@ impl Widget for RichText {
         }
     }
 
-    fn laid_out(&mut self, _rect: Rect, content: Rect) {
+    fn laid_out(&mut self, rect: Rect, content: Rect) {
         self.update_content_width(content.width().max(0.0));
         if !content.is_empty()
             && let Some(reveal) = &self.reveal
         {
+            reveal.set_inset(Point {
+                x: content.x0 - rect.x0,
+                y: content.y0 - rect.y0,
+            });
             reveal.measured(content.width());
         }
     }

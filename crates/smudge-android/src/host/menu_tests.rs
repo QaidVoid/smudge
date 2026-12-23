@@ -9,6 +9,7 @@ use smudge_core::semantics::TextOffset;
 use smudge_core::style::{Edges, Length, WritingDirection};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Widget};
+use smudge_text::{SelectableExt, label, selection_scope};
 use std::ops::Range;
 
 use super::*;
@@ -512,4 +513,193 @@ fn the_phone_answers_a_finger_that_moves_an_end() {
     assert!(!phone.asks(wire::TICK));
     phone.finger(wire::UP, x + 61.0, y);
     assert_eq!(phone.menu(), CUT | COPY | PASTE | ALL);
+}
+
+/// A phone with a selection over two lines of text above a field.
+fn page() -> (Phone, RwSignal<String>) {
+    let (phone, value, _) = changing_page();
+    (phone, value)
+}
+
+/// The same with the keys that its selection goes over.
+fn changing_page() -> (Phone, RwSignal<String>, RwSignal<Rc<[usize]>>) {
+    let [value] = values(["six"]);
+    let bound = value.clone();
+    let keys = RwSignal::new(Rc::<[usize]>::from([0, 1]));
+    let order = keys.clone();
+    let phone = Phone::new(move || {
+        let order = order.clone();
+        let lines = ["one two", "three", "four", "five"];
+        let line = move |key: usize| label(lines[key]).selectable(key).height(px(ROW / SCALE));
+        let page = selection_scope(
+            move || order.get(),
+            move |key| lines[*key].to_owned(),
+            move || panel().column().child(line(0)).child(line(1)),
+        );
+        vec![page.into_any(), field(&bound).into_any()]
+    });
+    phone.host.clip(true);
+    (phone, value, keys)
+}
+
+#[test]
+fn text_outside_of_a_field_is_only_copied_from_the_menu() {
+    let (mut phone, value) = page();
+    for open in [Phone::double_tap, Phone::long_press] {
+        assert_eq!(open(&mut phone, 10.0, 10.0), COPY | ALL);
+        for action in [services::WANTS_CUT, services::WANTS_PASTE] {
+            assert_eq!(phone.choose(action, "held"), []);
+        }
+        assert_eq!(phone.menu(), COPY | ALL);
+        assert_eq!(phone.choose(services::WANTS_COPY, ""), took("one").1);
+        assert_eq!(phone.menu(), 0, "the copy ends it");
+        assert_eq!(phone.choose(services::WANTS_COPY, ""), []);
+    }
+    phone.long_press(10.0, 10.0);
+    phone.choose(services::WANTS_ALL, "");
+    phone.refresh();
+    assert_eq!(phone.menu(), COPY, "all of it is selected");
+    assert_eq!(
+        phone.choose(services::WANTS_COPY, ""),
+        took("one two\nthree").1
+    );
+    assert_eq!(value.get(), "six");
+    phone.tap(390.0, ROW * 2.0 + 20.0);
+    phone.refresh();
+    assert_eq!(phone.double_tap(10.0, ROW * 2.0 + 20.0), CUT | COPY | PASTE);
+}
+
+#[test]
+fn closing_the_menu_over_text_outside_of_a_field_selects_nothing() {
+    let (mut phone, _) = page();
+    phone.long_press(10.0, 10.0);
+    phone.choose(services::CLOSED, "");
+    phone.refresh();
+    assert_eq!(phone.menu(), 0);
+    assert_eq!(phone.clip(wire::FROM_KEYS, services::WANTS_COPY, "").1, []);
+    assert_eq!(phone.long_press(10.0, 10.0), COPY | ALL, "a new one opens");
+}
+
+#[test]
+fn a_copy_leaves_another_selection_outside_of_a_field() {
+    let (mut phone, _) = page();
+    phone.long_press(10.0, 10.0);
+    phone.begin(services::WANTS_COPY);
+    phone.begin(services::WANTS_ALL);
+    assert_eq!(phone.follow(""), took("one").1);
+    assert_eq!(phone.menu(), COPY);
+    let all = took("one two\nthree").1;
+    assert_eq!(phone.choose(services::WANTS_COPY, ""), all);
+}
+
+#[test]
+fn a_late_copy_leaves_what_is_selected_after_text_went_away() {
+    let (mut phone, _, keys) = changing_page();
+    phone.long_press(10.0, 10.0);
+    phone.choose(services::WANTS_ALL, "");
+    phone.begin(services::WANTS_COPY);
+    keys.set(Rc::from([0]));
+    phone.refresh();
+    assert_eq!(phone.follow(""), took("one two\nthree").1);
+    assert_eq!(phone.menu(), COPY);
+    let left = took("one two").1;
+    assert_eq!(phone.choose(services::WANTS_COPY, ""), left);
+}
+
+#[test]
+fn a_late_copy_leaves_a_selection_whose_middle_changed() {
+    let cases: [(&[usize], &[usize], &str); 4] = [
+        (&[0, 2, 1], &[0, 1], "one two\nthree"),
+        (&[0, 1], &[0, 2, 1], "one two\nfour\nthree"),
+        (&[0, 2, 3, 1], &[0, 3, 2, 1], "one two\nfive\nfour\nthree"),
+        (&[0, 2, 1], &[0, 3, 1], "one two\nfive\nthree"),
+    ];
+    for (before, after, left) in cases {
+        let (mut phone, _, keys) = changing_page();
+        keys.set(Rc::from(before));
+        phone.refresh();
+        phone.long_press(10.0, 10.0);
+        phone.choose(services::WANTS_ALL, "");
+        phone.begin(services::WANTS_COPY);
+        keys.set(Rc::from(after));
+        phone.refresh();
+        phone.follow("");
+        assert_eq!(phone.menu(), COPY, "{after:?}");
+        assert_eq!(phone.choose(services::WANTS_COPY, ""), took(left).1);
+    }
+}
+
+#[test]
+fn the_menu_moves_with_text_that_scrolls_by_exactly_one_row() {
+    let offset = RwSignal::new(0.0);
+    let gone = offset.clone();
+    let mut phone = Phone::new(move || {
+        let offset = offset.clone();
+        let page = selection_scope(
+            || Rc::from([0usize, 1, 2, 3]),
+            |_| "one two".to_owned(),
+            move || {
+                let offset = offset.clone();
+                let rows = (0..4usize).fold(panel().column(), |rows, key| {
+                    rows.child(label("one two").selectable(key).height(px(ROW / SCALE)))
+                });
+                rows.absolute().inset(move || Edges {
+                    left: px(0.0),
+                    top: px(-offset.get()),
+                    ..Edges::all(Length::auto())
+                })
+            },
+        );
+        let height = px(2.0 * ROW / SCALE);
+        vec![page.width(px(200.0)).height(height).clip(true).into_any()]
+    });
+    phone.host.clip(true);
+    phone.long_press(10.0, 10.0);
+    phone.choose(services::WANTS_ALL, "");
+    phone.refresh();
+    let start = |phone: &Phone| [wire::MENU_TEXT_X, wire::MENU_TEXT_Y].map(|at| phone.header(at));
+    let (before, beside) = (start(&phone), phone.beside());
+    phone.refresh();
+    assert_eq!(start(&phone), before, "nothing scrolls");
+    gone.set(ROW / SCALE);
+    phone.refresh();
+    assert_eq!(phone.beside(), beside);
+    assert_ne!(start(&phone), before);
+}
+
+#[test]
+fn a_finger_that_moves_an_end_outside_of_a_field_ticks_and_moves_the_menu() {
+    let (mut phone, _) = page();
+    phone.long_press(10.0, 10.0);
+    assert!(!phone.asks(wire::TICK));
+    let [_, top, end, bottom] = phone.beside();
+    let (x, y) = (end as f32 + 10.0, bottom as f32 - 15.0);
+    phone.time += 1_000_000_000;
+    phone.finger(wire::DOWN, x, y);
+    assert_eq!(phone.menu(), 0, "it waits for the finger");
+    phone.finger(wire::MOVED, x + 40.0, y);
+    assert!(phone.asks(wire::TICK));
+    phone.finger(wire::MOVED, x + 41.0, y);
+    assert!(!phone.asks(wire::TICK));
+    phone.finger(wire::UP, x + 41.0, y);
+    phone.refresh();
+    assert!(!phone.asks(wire::TICK));
+    assert_eq!(phone.menu(), COPY | ALL);
+    let now = phone.beside();
+    assert_eq!((now[1], now[3]), (top, bottom));
+    assert!(now[2] > end, "{now:?} {end}");
+    phone.host.focus(1, false);
+    assert_eq!(phone.menu(), 0, "another window has the focus");
+    phone.host.focus(1, true);
+    phone.refresh();
+    assert_eq!(phone.menu(), COPY | ALL);
+    let bars = Edges {
+        top: 180,
+        right: 0,
+        bottom: 0,
+        left: 0,
+    };
+    phone.host.insets(1, bars, 0, false);
+    phone.refresh();
+    assert_eq!(phone.menu(), 0, "a bar covers the text");
 }

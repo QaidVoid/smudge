@@ -27,8 +27,8 @@
 # clipboard, links and a screen that stays on, which runs only on an emulator,
 # and one without a mail app. With --menu it opens the menu over the fields of
 # the app and over an EditText with a finger, and compares when it opens, what
-# it holds and what each item does, which runs only on an emulator too. With
-# --typing it sends as many random sequences
+# it holds and what each item does. It also selects text outside of a field, and
+# runs only on an emulator too. With --typing it sends as many random sequences
 # of calls to the fields of the app and to an EditText, and compares them,
 # which takes a debug build, because a release build renames the classes. On an
 # emulator it also copies, cuts and pastes as the panel of a keyboard does.

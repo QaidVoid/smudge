@@ -43,8 +43,8 @@ import java.util.TreeSet;
 /**
  * Opens the menu over the fields of {@code src/typing.rs} and over an {@link EditText} at the same
  * place, with a finger, and compares when it opens, what it holds and what each item does. Then it
- * opens it while the app calls Java code of its own. It writes to the clipboard, so it refuses to
- * run on a phone.
+ * opens it while the app calls Java code of its own, and over the text of {@code src/reading.rs}. It
+ * writes to the clipboard, so it refuses to run on a phone.
  */
 public final class Menus extends Instrumentation {
     private static final String TAG = "smudge-check";
@@ -195,6 +195,7 @@ public final class Menus extends Instrumentation {
             scrolls();
             lives();
             calls();
+            reads();
         } catch (Exception error) {
             Log.i(TAG, "stopped", error);
             failure = "stopped by " + error;
@@ -490,6 +491,125 @@ public final class Menus extends Instrumentation {
         holds(held().equals("wonderful"), "a cut that makes a call copies the word");
         holds(menu().isEmpty(), "and closes the menu");
         holds(own.state().equals(" day 0 0"), "and removes the word");
+    }
+
+    /** Selects text outside of a field, in the rows of a list. */
+    private void reads() throws Exception {
+        main(activity::finish);
+        Screen.await("the end", activity::isDestroyed);
+        launch("reading");
+        String copy = labels.get(1);
+        String all = labels.get(3);
+        int[] at = new int[2];
+        view.getLocationOnScreen(at);
+        float x = at[0] + 30 * density;
+
+        hold(HELD);
+        press(x, row(at, 3));
+        TreeSet<String> items = new TreeSet<>(menu().keySet());
+        holds(
+                items.equals(new TreeSet<>(Arrays.asList(copy, all))),
+                "text to read offers a copy and everything, and it was " + items);
+        choose(copy);
+        copied("line3", "the word of a long press");
+        holds(menu().isEmpty(), "and the menu closes");
+
+        press(x, row(at, 3));
+        grip(at, row(at, 3), row(at, 2) + 22 * density, 0);
+        choose(copy);
+        copied("line2 of the page\nline3", "what a handle selects over two rows");
+
+        press(x, row(at, 3));
+        choose(all);
+        SystemClock.sleep(500);
+        choose(copy);
+        SystemClock.sleep(600);
+        String[] lines = held().split("\n");
+        holds(
+                lines.length == 200
+                        && lines[0].equals("opened 0")
+                        && lines[199].equals("line199 of the page"),
+                "everything has the rows that no list shows, and it has " + lines.length);
+
+        press(x, row(at, 3));
+        holds(!menu().isEmpty(), "the menu is open");
+        system.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
+        SystemClock.sleep(500);
+        holds(menu().isEmpty(), "the back action closes it");
+        holds(!activity.isFinishing() && activity.hasWindowFocus(), "and leaves the app");
+
+        tap(x, row(at, 1));
+        SystemClock.sleep(500);
+        press(x, row(at, 1));
+        choose(copy);
+        copied("guide", "the word of a link");
+
+        hold(HELD);
+        for (int times = 0; times < 2; times++) {
+            swipe(x, row(at, 6), row(at, 1));
+        }
+        holds(menu().isEmpty(), "a swipe over text opens no menu");
+        float line = row(at, 5);
+        press(x, line);
+        for (int look = 0; look < 5 && menu().isEmpty(); look++) {
+            line += 10 * density;
+            press(x, line);
+        }
+        choose(copy);
+        SystemClock.sleep(600);
+        String below = held();
+        holds(below.matches("line1[0-9]"), "it scrolls the list, here to " + below);
+
+        press(x, line);
+        grip(at, line, at[1] + 104 * density, 4000);
+        choose(copy);
+        SystemClock.sleep(600);
+        holds(
+                held().startsWith("opened 1\nguide to read\nline2 of the page\n")
+                        && held().endsWith("\n" + below),
+                "a handle at the edge scrolls and selects, and the link opened once");
+    }
+
+    /** The middle of a row of the list, on the screen. */
+    private float row(int[] at, int row) {
+        return at[1] + (130 + 60 * row) * density;
+    }
+
+    /** Drags the handle at the start of a line to a height, and holds it there. */
+    private void grip(int[] at, float line, float to, long rest) {
+        SystemClock.sleep(500);
+        float x = at[0] + 10 * density;
+        float from = line + 22 * density;
+        long down = touch(0, MotionEvent.ACTION_DOWN, x, from);
+        for (int step = 1; step <= 10; step++) {
+            SystemClock.sleep(20);
+            touch(down, MotionEvent.ACTION_MOVE, x, from + (to - from) * step / 10);
+        }
+        SystemClock.sleep(300 + rest);
+        holds(empty(), "no menu while a finger holds a handle");
+        touch(down, MotionEvent.ACTION_UP, x, to);
+    }
+
+    private boolean empty() {
+        Map<String, Rect> now = new LinkedHashMap<>();
+        read(now);
+        return now.isEmpty();
+    }
+
+    private void swipe(float x, float from, float to) {
+        long down = touch(0, MotionEvent.ACTION_DOWN, x, from);
+        for (int step = 1; step <= 12; step++) {
+            SystemClock.sleep(20);
+            touch(down, MotionEvent.ACTION_MOVE, x, from + (to - from) * step / 12);
+        }
+        SystemClock.sleep(300);
+        touch(down, MotionEvent.ACTION_UP, x, to);
+        SystemClock.sleep(500);
+    }
+
+    private void copied(String text, String what) {
+        SystemClock.sleep(600);
+        holds(held().equals(text), what + " is copied, and it was " + held());
     }
 
     private boolean keyboard() {

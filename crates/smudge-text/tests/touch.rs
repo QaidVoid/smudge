@@ -463,9 +463,13 @@ fn a_handle_takes_whole_words_out_and_single_characters_back() {
     }
 }
 
+/// Only `complex-scripts` finds the words of a text without spaces.
 #[test]
 fn a_handle_grows_by_words_and_shrinks_by_characters_in_every_script() {
     everywhere(|mut field, text| {
+        if !cfg!(feature = "complex-scripts") && !text.contains(' ') {
+            return;
+        }
         let point = moved(field.at(inside_word(text, 1)), 1.0, 0.0);
         let (first, last) = field.word(point);
         let next = last + usize::from(text[last..].starts_with(' '));
@@ -1849,5 +1853,30 @@ fn the_keyboard_takes_an_open_menu_to_what_it_selects() {
         assert_eq!(field.handles().len(), 2, "they stay");
         field.keyboard(|edit| edit.selection = (11, 11));
         assert_eq!(field.touch(), TextTouch::Idle);
+    }
+}
+
+#[test]
+fn a_lift_after_a_scroll_at_the_edge_keeps_what_it_selected() {
+    let text = (0..60)
+        .map(|line| format!("row{line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for ticks in 10..60 {
+        let mut field = Field::long(true, &text);
+        let point = field.at(6);
+        field.long_press(point);
+        let edge = Point {
+            y: FIELD.y1 + 14.0,
+            ..point
+        };
+        field.go(edge);
+        for _ in 0..ticks {
+            field.harness.advance(TICK);
+        }
+        field.harness.settle();
+        let selected = field.selection();
+        field.up(edge);
+        assert_eq!(field.selection(), selected, "after {ticks} frames");
     }
 }

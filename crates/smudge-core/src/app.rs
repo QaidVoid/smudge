@@ -1952,6 +1952,19 @@ impl App {
         self.surface.tree.text_touch()
     }
 
+    /// Returns the selection over many texts that has the focus.
+    #[doc(hidden)]
+    pub fn touch_selection(&self) -> Option<Rc<dyn crate::input::TouchSelection>> {
+        self.surface.tree.touch_selection().cloned()
+    }
+
+    /// Returns the part of [`App::touch_selection`] that shows, its first text
+    /// that does, and the origin of that one, both on the surface.
+    #[doc(hidden)]
+    pub fn touch_selection_place(&self) -> Option<(Rect, WidgetId, Point)> {
+        self.surface.tree.touch_selection_place()
+    }
+
     /// Tells the focused widget that the platform closed the menu over its
     /// text. The selection stays.
     pub fn close_text_menu(&mut self) {

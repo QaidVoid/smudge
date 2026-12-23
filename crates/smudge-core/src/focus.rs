@@ -13,7 +13,7 @@ use std::rc::{Rc, Weak};
 
 use crate::element::{FocusTarget, GestureOrder, PreparationFlag, RevealOrder};
 use crate::geometry::{Point, Rect};
-use crate::input::{ClipboardAction, Handled, Key, KeyEvent, TextTouch};
+use crate::input::{ClipboardAction, Handled, Key, KeyEvent, TextTouch, TouchSelection};
 use crate::reactive::prelude::{Get, Set};
 use crate::reactive::runtime::{ContextGuard, OwnerData};
 use crate::style::{Position, WritingDirection};
@@ -717,6 +717,16 @@ impl WidgetTree {
                 }
             }
         }
+        let keeps = new.and_then(|new| self.selection_around(new));
+        for &id in &before {
+            if let Some(node) = self.nodes.get(id)
+                && let Some(selection) = super::touch::touch_selection(&node.handlers)
+                && Some(id) != keeps
+                && !removed.contains(&id)
+            {
+                node.owner.with(|| selection.end(false));
+            }
+        }
         let left = before
             .iter()
             .filter(|id| !after.contains(id) && !removed.contains(id))
@@ -1013,14 +1023,76 @@ impl WidgetTree {
     /// Returns what a finger does to the text of the focused widget, gated
     /// like [`WidgetTree::ime_area`].
     pub(crate) fn text_touch(&self) -> TextTouch {
+        if let Some(selection) = self.touch_selection() {
+            return selection.touch();
+        }
         self.focused()
             .filter(|&id| self.can_hold_focus(id) && !self.behind_trap(id))
             .and_then(|id| self.nodes.get(id))
             .map_or(TextTouch::Idle, |node| node.with_widget(Widget::text_touch))
     }
 
+    /// Returns the selection over many texts that has the focus.
+    pub(crate) fn touch_selection(&self) -> Option<&Rc<dyn TouchSelection>> {
+        let focused = self
+            .focused()
+            .filter(|&id| self.can_hold_focus(id) && !self.behind_trap(id))?;
+        let owner = self.nodes.get(self.selection_around(focused)?)?;
+        super::touch::touch_selection(&owner.handlers)
+    }
+
+    /// Returns the nearest node around `focused` that has a selection over many
+    /// texts, or `None` when `focused` is an editor.
+    fn selection_around(&self, focused: WidgetId) -> Option<WidgetId> {
+        let edits = self
+            .nodes
+            .get(focused)?
+            .with_widget(|widget| widget.text_editable() || widget.editor_state().is_some());
+        if edits {
+            return None;
+        }
+        std::iter::successors(Some(focused), |&id| self.pointer_parent(id)).find(|&id| {
+            self.nodes
+                .get(id)
+                .is_some_and(|node| super::touch::touch_selection(&node.handlers).is_some())
+        })
+    }
+
+    /// Returns the part of the selection over many texts that shows, its first
+    /// text that does, and the origin of that one, both on the surface.
+    pub(crate) fn touch_selection_place(&self) -> Option<(Rect, WidgetId, Point)> {
+        let rows = |id: WidgetId| {
+            let node = self.nodes.get(id)?;
+            let top = node.content.y0;
+            let shows = !node.content.intersect(node.clip).is_empty();
+            shows.then_some((node.clip.y0 - top, node.clip.y1 - top))
+        };
+        let mut place: Option<(Rect, WidgetId, Point)> = None;
+        for (id, part) in self.touch_selection()?.selected(&rows) {
+            let Some(node) = self.nodes.get(id) else {
+                continue;
+            };
+            let origin = node.content.origin();
+            let part = part.translated(origin).intersect(node.clip);
+            if part.is_empty() {
+                continue;
+            }
+            place = Some(match place {
+                Some((all, first, at)) if (at.y, at.x) <= (origin.y, origin.x) => {
+                    (all.union(part), first, at)
+                }
+                Some((all, ..)) => (all.union(part), id, origin),
+                None => (part, id, origin),
+            });
+        }
+        place
+    }
+
     /// Tells the focused widget that the menu over its text is closed.
     pub(crate) fn close_text_menu(&mut self) {
+        if let Some(selection) = self.touch_selection() {
+            return selection.close_menu();
+        }
         if let Some(node) = self.focused().and_then(|id| self.nodes.get_mut(id)) {
             let owner = node.owner.clone();
             owner.with(|| node.widget.close_text_menu());

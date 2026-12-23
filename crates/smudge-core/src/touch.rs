@@ -9,13 +9,16 @@
 //! the path depends on the time alone and not on how many frames show it.
 
 use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use web_time::Instant;
 
 use crate::editor::EditorOrigin;
 use crate::geometry::{Point, Rect};
-use crate::input::{GestureEvent, GesturePhase, Pointer, PointerButton, PointerId, PointerKind};
+use crate::input::{
+    GestureEvent, GesturePhase, Pointer, PointerButton, PointerId, PointerKind, TouchSelection,
+};
 
 use super::interaction::{Handlers, Interaction, past_slop};
 use super::{PointerPresence, WidgetId, WidgetTree};
@@ -389,6 +392,27 @@ pub(super) fn drags_after_long_press(handlers: &Handlers) -> bool {
         .is_some_and(|watchers| watchers.keep_pointer_drag && watchers.long_press.is_some())
 }
 
+/// Returns the selection over the texts in the node.
+pub(super) fn touch_selection(handlers: &Handlers) -> Option<&Rc<dyn TouchSelection>> {
+    handlers.watchers.as_ref()?.touch_selection.as_ref()
+}
+
+/// Returns whether the node is a text of a selection.
+fn is_selectable(handlers: &Handlers) -> bool {
+    handlers
+        .drag_over
+        .as_ref()
+        .is_some_and(|over| over.origin.is_some())
+}
+
+/// Returns whether the node itself hears a long press.
+fn hears_long_press(handlers: &Handlers) -> bool {
+    handlers
+        .watchers
+        .as_ref()
+        .is_some_and(|watchers| watchers.long_press.is_some())
+}
+
 /// Returns whether the node follows a drag from its first move.
 fn observes_drag(handlers: &Handlers) -> bool {
     handlers.on_drag.is_some()
@@ -399,8 +423,16 @@ fn observes_drag(handlers: &Handlers) -> bool {
             .is_none_or(|watchers| watchers.drag_claim.is_none())
 }
 
+/// Returns whether a finger that rested may drag on the node.
+fn lifts(handlers: &Handlers) -> bool {
+    handlers.on_drag.is_some()
+        || handlers.on_button_down.is_some()
+        || keeps_drag(handlers)
+        || is_source(handlers)
+}
+
 /// Returns whether the node can be picked up and dropped elsewhere.
-fn is_source(handlers: &Handlers) -> bool {
+pub(super) fn is_source(handlers: &Handlers) -> bool {
     handlers
         .dnd
         .as_ref()
@@ -446,7 +478,7 @@ impl WidgetTree {
         now: Option<Instant>,
     ) {
         if let Some(now) = now {
-            self.contact_down(pointer, position, now, true);
+            self.contact_down(pointer, position, now, !pointer.on_touchpad);
             return;
         }
         for at in 0..self.touch.contacts.len() {
@@ -525,14 +557,30 @@ impl WidgetTree {
             self.target(position),
             nearest(|handlers| handlers.on_button_down.is_some()),
             nearest(|handlers| handlers.on_drag.is_some()),
-            nearest(|handlers| {
-                handlers.on_context_menu.is_some()
-                    || handlers
-                        .watchers
-                        .as_ref()
-                        .is_some_and(|watchers| watchers.long_press.is_some())
+            chain.iter().copied().find(|&id| {
+                let handlers = &self.nodes[id].handlers;
+                self.enabled_hit(id)
+                    && (handlers.on_context_menu.is_some()
+                        || hears_long_press(handlers)
+                        || self.selects(chain, id))
             }),
         ]
+    }
+
+    /// Returns whether a long press on `chain` selects for the node `id`, as
+    /// it does on a text of its selection, unless that node or one between the
+    /// two can be dragged and waits for it.
+    fn selects(&self, chain: &[WidgetId], id: WidgetId) -> bool {
+        let has = |id: WidgetId, what: fn(&Handlers) -> bool| {
+            self.nodes.get(id).is_some_and(|node| what(&node.handlers))
+        };
+        let source = |id: WidgetId| self.enabled_hit(id) && has(id, is_source);
+        let mut below = chain.iter().copied().take_while(|&below| below != id);
+        has(id, |handlers| touch_selection(handlers).is_some())
+            && !has(id, hears_long_press)
+            && !source(id)
+            && below.clone().any(|below| has(below, is_selectable))
+            && !below.any(source)
     }
 
     /// Returns whether a press of the finger at `at` still reaches what the
@@ -630,7 +678,10 @@ impl WidgetTree {
             contact.rests = !again;
             if again {
                 self.long_press(new);
-            } else if self.pan_target(new, &scrolls).is_none() {
+            }
+            if self.touch.contacts[new].hold == Hold::Waiting
+                && self.pan_target(new, &scrolls).is_none()
+            {
                 self.press_contact(new);
             }
         }
@@ -701,11 +752,30 @@ impl WidgetTree {
             contact.reach[4].filter(|_| taps && !(hold == Hold::Pressing && self.touch.spent));
         self.touch.tap = tapped
             .filter(|&id| {
-                self.nodes
-                    .get(id)
-                    .is_some_and(|node| drags_after_long_press(&node.handlers))
+                self.nodes.get(id).is_some_and(|node| {
+                    let contact = &self.touch.contacts[at];
+                    let presses = contact.reach[1].is_some_and(|target| target != id);
+                    drags_after_long_press(&node.handlers)
+                        || (!presses && self.selects(&contact.chain, id))
+                })
             })
             .map(|id| (id, start, time));
+        let selection = self.touch.contacts[at]
+            .chain
+            .iter()
+            .copied()
+            .find(|&id| {
+                self.nodes
+                    .get(id)
+                    .is_some_and(|node| touch_selection(&node.handlers).is_some())
+            })
+            .filter(|_| {
+                taps && match hold {
+                    Hold::Waiting => self.lands(at),
+                    Hold::Pressing => !self.touch.spent,
+                    _ => false,
+                }
+            });
         match hold {
             Hold::Waiting if taps && self.lands(at) => {
                 let unseen = self.touch.contacts[at].shown.flatten().is_none();
@@ -738,6 +808,11 @@ impl WidgetTree {
             _ => self.quit(at, GesturePhase::Ended),
         }
         self.touch.contacts.remove(at);
+        if let Some(node) = selection.and_then(|id| self.nodes.get(id))
+            && let Some(selection) = touch_selection(&node.handlers)
+        {
+            node.owner.with(|| selection.end(true));
+        }
     }
 
     /// Ends what the finger at `at` does without pressing or flinging
@@ -904,35 +979,33 @@ impl WidgetTree {
         let waiting = contact.hold == Hold::Waiting;
         let [.., held] = contact.reach;
         let Some(id) = held else {
-            let lifts = |handlers: &Handlers| {
-                handlers.on_drag.is_some()
-                    || handlers.on_button_down.is_some()
-                    || keeps_drag(handlers)
-                    || is_source(handlers)
-            };
             if waiting && self.drags(at, lifts) {
                 self.press_contact(at);
             }
+            self.press_source_of_text(at);
             return;
         };
-        let heard = self.nodes[id]
-            .handlers
-            .watchers
-            .as_ref()
-            .is_some_and(|watchers| watchers.long_press.is_some());
-        let menu = !heard
+        let heard = hears_long_press(&self.nodes[id].handlers);
+        let selects = self.selects(&contact.chain, id);
+        let menu = !(heard || selects)
             && contact
                 .chain
                 .iter()
                 .take_while(|&&below| self.is_within(below, id))
                 .any(|&below| self.enabled_hit(below) && is_source(&self.nodes[below].handlers));
-        if !heard && !menu {
+        if !heard && !selects && !menu {
             self.quit(at, GesturePhase::Ended);
             self.open_menu(at, position);
             return;
         }
+        if selects && !self.select_word(at, id) {
+            return;
+        }
         if waiting {
             self.press_contact(at);
+        }
+        if menu {
+            self.press_source_of_text(at);
         }
         self.touch.spent = true;
         self.touch.contacts[at].menu = menu;
@@ -940,6 +1013,9 @@ impl WidgetTree {
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
+        if selects {
+            self.claim_press(id, position);
+        }
         if let Some(handler) = self
             .nodes
             .get_mut(id)
@@ -949,6 +1025,52 @@ impl WidgetTree {
         {
             owner.with(|| handler(local));
         }
+    }
+
+    /// Hands the press on a text of a selection to what can be dragged around
+    /// it, so a link there does not open when the finger lifts.
+    fn press_source_of_text(&mut self, at: usize) {
+        let Some(text) = self.pressed.filter(|&id| {
+            self.touch.contacts[at].hold == Hold::Pressing
+                && self
+                    .nodes
+                    .get(id)
+                    .is_some_and(|node| is_selectable(&node.handlers) && !lifts(&node.handlers))
+        }) else {
+            return;
+        };
+        let contact = &self.touch.contacts[at];
+        let around = contact.chain.iter().copied().skip_while(|&id| id != text);
+        let source = around
+            .filter(|&id| self.enabled_hit(id))
+            .find(|&id| lifts(&self.nodes[id].handlers))
+            .filter(|&id| is_source(&self.nodes[id].handlers));
+        if let Some(source) = source {
+            self.press_source(source, contact.start);
+        }
+    }
+
+    /// Selects the word under the finger at `at` in the selection of `scope`,
+    /// and returns whether there is one.
+    fn select_word(&mut self, at: usize, scope: WidgetId) -> bool {
+        let contact = &self.touch.contacts[at];
+        let position = if contact.hold == Hold::Pressing {
+            contact.at
+        } else {
+            contact.start
+        };
+        let text = self
+            .chain(self.hit_any(position, false))
+            .into_iter()
+            .find(|&id| is_selectable(&self.nodes[id].handlers));
+        let Some(text) = text else {
+            return false;
+        };
+        self.run_drag_over(text, self.content_position(text, position));
+        self.nodes.get(scope).is_some_and(|node| {
+            touch_selection(&node.handlers)
+                .is_some_and(|selection| node.owner.with(|| selection.long_press()))
+        })
     }
 
     /// Asks for the context menu of what the finger at `at` came down on.

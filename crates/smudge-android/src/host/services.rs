@@ -77,12 +77,13 @@ struct Paste {
 }
 
 /// What a person acts on: what has the focus, and the state of its text and
-/// selection when it is an editor. What they chose for one place does nothing
-/// in another.
+/// selection when it is an editor or selects outside of one. What they chose
+/// for one place does nothing in another.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Place {
     focus: u64,
     editor: Option<EditorKey>,
+    selection: Option<u64>,
 }
 
 impl Place {
@@ -90,6 +91,7 @@ impl Place {
         Place {
             focus: app.focus_revision(),
             editor: app.editor_key(app.root_surface()),
+            selection: app.touch_selection().map(|selection| selection.revision()),
         }
     }
 }
@@ -379,6 +381,9 @@ fn may(
     if !shown || (source == Source::Menu && !services.menu_counts(app)) {
         keyboard.refuse();
         return false;
+    }
+    if source == Source::Menu && app.touch_selection().is_some() {
+        return action == ClipboardAction::Copy;
     }
     keyboard.lets(app, source, action)
 }

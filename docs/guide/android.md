@@ -789,6 +789,8 @@ A password field, one with `purpose(ImePurpose::Password)` and a `sensitive` one
 
 The menu goes away while a finger drags and while the text scrolls, and comes back afterwards. It also goes when another window or another app takes over. When the person returns, the menu of a selection comes back. The one over a caret does not, as in Android's own fields. Typing, a text that your code writes, a turn of the phone and the loss of the focus close it. So does the back action, which ends the selection and does nothing else at that press. After a cut or a copy the caret stands at the end of what was selected.
 
+Over text in a [`selection_scope`](/guide/text-and-input#in-a-selection-scope) the same menu opens after a finger selected something. It has two items, Copy and Select all, which selects every block of the scope. A copy, the back action and a tap end that selection.
+
 The items that other apps add in Android's own text fields, such as a translation, are missing on purpose, because each of them would hand the selected text to another app. An app cannot add items of its own yet.
 
 ## Insets and the back action

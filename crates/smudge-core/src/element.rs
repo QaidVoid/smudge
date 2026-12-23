@@ -3626,6 +3626,33 @@ impl<W: Widget> Element<W> {
         self
     }
 
+    /// Lets a finger change `selection`, which goes over the texts below the
+    /// node that set [`on_drag_origin`](Self::on_drag_origin).
+    ///
+    /// A long press on one of them starts it, as the second tap of a double
+    /// tap does. The end that the finger drags then reaches the
+    /// [`on_drag_over`](Self::on_drag_over) of the text that lies the nearest
+    /// to it. A tap ends the selection and still presses what it is on.
+    #[doc(hidden)]
+    pub fn touch_selection(mut self, selection: Rc<dyn crate::input::TouchSelection>) -> Self {
+        let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
+        watchers.touch_selection = Some(selection);
+        self
+    }
+
+    /// Puts the id of the node into `id` once it is there.
+    #[doc(hidden)]
+    pub fn keeps_id(mut self, id: Rc<Cell<Option<WidgetId>>>) -> Self {
+        self.bindings.push(Binding {
+            key: None,
+            install: Box::new(move |node, _| {
+                id.set(Some(node));
+                RenderEffect::new_unwrapped(|| ())
+            }),
+        });
+        self
+    }
+
     /// Runs `handler` through a pinch or a pan of two fingers on the node or
     /// its descendants, for content that zooms.
     ///

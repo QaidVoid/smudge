@@ -153,9 +153,8 @@ impl WidgetTree {
                 // pointer, once the pins and the follow pin put it where it
                 // shows. A pointer outside the window hears nothing, so a
                 // drag that waits out there stays dormant until it returns.
-                if rects_changed && self.pointer_inside() {
-                    self.deliver_drag_over();
-                    self.redeliver_dnd();
+                if rects_changed {
+                    self.redeliver_drag_over();
                 }
                 true
             }
@@ -543,10 +542,7 @@ impl WidgetTree {
             if self.pointer_inside() && !self.holds_pointer() {
                 self.refresh_hover();
             }
-            if self.pointer_inside() {
-                self.deliver_drag_over();
-                self.redeliver_dnd();
-            }
+            self.redeliver_drag_over();
             self.redeliver_drag(id);
         }
     }

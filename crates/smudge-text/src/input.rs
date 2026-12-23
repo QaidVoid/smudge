@@ -49,7 +49,7 @@ use icu_segmenter::GraphemeClusterSegmenter;
 #[path = "input_touch.rs"]
 mod touch;
 
-pub(crate) use touch::Lead;
+pub(crate) use touch::{Beside, Held, Laid, Lead, beside_in, find_word, word_end_in};
 
 /// How many bytes the undo and redo steps of one editor may hold together.
 /// Older undo steps are forgotten past this, but the newest one is always

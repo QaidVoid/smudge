@@ -15,7 +15,7 @@ use smudge_core::style::{Edges, Length, px};
 use smudge_core::theme::{ColorToken, ColorValue};
 use smudge_core::timer::{self, TimerHandle};
 use smudge_core::tree::Dirty;
-use smudge_core::widget::{PaintCx, Widget, panel};
+use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use web_time::Instant;
 
 use crate::CaretRange;
@@ -25,7 +25,7 @@ use crate::chrome::{
 use crate::input::Lead;
 
 /// The side of the square that a finger grabs a handle in, in logical pixels.
-const GRAB: f32 = 48.0;
+pub(crate) const GRAB: f32 = 48.0;
 
 /// The radius of the round part of a handle, in logical pixels.
 const RADIUS: f32 = 10.0;
@@ -92,9 +92,12 @@ enum Shown {
 
 /// Which way a handle hangs from the text.
 #[derive(Clone, Copy, PartialEq)]
-enum Look {
+pub(crate) enum Look {
+    /// Below it, as under the caret.
     Middle,
+    /// To the left, away from text that begins at its right.
     Left,
+    /// To the right, away from text that ends at its left.
     Right,
 }
 
@@ -121,11 +124,7 @@ pub(crate) struct Handles {
     /// From the finger to the text it drags, which stays in sight above it.
     lift: Cell<Point>,
     lead: Cell<Lead>,
-    /// When the drag last changed the selection.
-    changed: Cell<Option<Instant>>,
-    /// The selection that rested last in this drag, with where the finger was
-    /// and when it left.
-    rested: Cell<Option<(CaretRange, Point, Instant)>>,
+    rests: Rests<CaretRange>,
     /// The part of the widget that shows, and the window, both relative to
     /// the widget.
     view: Cell<(Rect, Rect)>,
@@ -146,11 +145,180 @@ pub(crate) struct Handles {
 }
 
 /// One handle.
-struct Hung {
-    open: RwSignal<bool>,
+pub(crate) struct Hung {
+    /// Whether it shows.
+    pub(crate) open: RwSignal<bool>,
     /// Where the text ends that it hangs under, relative to the widget, and
     /// which way it hangs.
-    place: RwSignal<(Rect, Look)>,
+    pub(crate) place: RwSignal<(Rect, Look)>,
+}
+
+impl Hung {
+    /// Creates the handles of the first and the last end.
+    pub(crate) fn pair() -> [Hung; 2] {
+        [(); 2].map(|()| Hung {
+            open: RwSignal::new(false),
+            place: RwSignal::new((Rect::default(), Look::Middle)),
+        })
+    }
+
+    /// Hangs the handle under a selection that ends in `end`, or hides it. It
+    /// is the `last` end or the first one, of text that reads to the left when
+    /// `rtl` is set.
+    pub(crate) fn put(&self, last: bool, end: Option<(Rect, bool)>) {
+        if let Some((rect, rtl)) = end {
+            let look = if last == rtl { Look::Left } else { Look::Right };
+            set(&self.place, (rect, look));
+        }
+        set(&self.open, end.is_some());
+    }
+
+    /// Returns how far the finger is from the round part of the handle.
+    fn away(&self, finger: Point) -> f32 {
+        let (rect, look) = self.place.read(|place| *place);
+        let side = if look == Look::Left { -RADIUS } else { RADIUS };
+        let middle = Point {
+            x: rect.x0 + side,
+            y: rect.y1 + RADIUS,
+        };
+        distance_squared(finger, middle)
+    }
+}
+
+/// Returns which of two handles over each other the finger is nearer to that
+/// pressed the box of the handle `at` at `position`.
+pub(crate) fn nearer(hung: &[Hung; 2], at: usize, position: Point) -> usize {
+    let finger = pressed_at(&hung[at], position);
+    let other = &hung[1 - at];
+    if other.open.read(|open| *open) && other.away(finger) < hung[at].away(finger) {
+        1 - at
+    } else {
+        at
+    }
+}
+
+/// Returns where a finger is that pressed the box of a handle at `position`,
+/// relative to the widget.
+fn pressed_at(hung: &Hung, position: Point) -> Point {
+    let root = hung.place.read(|place| place.0);
+    Point {
+        x: root.x0 + position.x - GRAB * 0.5,
+        y: root.y1 + position.y,
+    }
+}
+
+/// Where a drag rests, so that a finger that rolls as it lifts does not change
+/// what it dragged. All places are relative to where the finger went down.
+pub(crate) struct Rests<R> {
+    /// Where the finger is.
+    at: Cell<Point>,
+    /// Where it was before its last move, unless something scrolled since.
+    left: Cell<Option<Point>>,
+    /// When the drag last changed the selection.
+    changed: Cell<Option<Instant>>,
+    /// The selection that rested last in this drag, with where the finger was
+    /// and when it left.
+    rested: Cell<Option<(R, Point, Instant)>>,
+}
+
+impl<R> Rests<R> {
+    /// Creates the state without a drag.
+    pub(crate) fn new() -> Rests<R> {
+        Rests {
+            at: Cell::new(Point::default()),
+            left: Cell::new(None),
+            changed: Cell::new(None),
+            rested: Cell::new(None),
+        }
+    }
+
+    /// Begins a drag, which rests from now on.
+    pub(crate) fn start(&self) {
+        self.at.set(Point::default());
+        self.left.set(None);
+        self.changed.set(Some(timer::now()));
+        self.rested.set(None);
+    }
+
+    /// Notes that the finger is at `at`. At the same place as before, the drag
+    /// goes on because something scrolled.
+    pub(crate) fn moved(&self, at: Point) {
+        let before = self.at.replace(at);
+        self.left.set((before != at).then_some(before));
+    }
+
+    /// Notes that the drag changed the selection from `before`. A scroll that
+    /// did it leaves no rest to go back to.
+    pub(crate) fn change(&self, before: R) {
+        let now = timer::now();
+        let since = self.changed.replace(Some(now));
+        match self.left.get() {
+            None => self.rested.set(None),
+            Some(left)
+                if since.is_some_and(|since| now.saturating_duration_since(since) >= RESTS) =>
+            {
+                self.rested.set(Some((before, left, now)));
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// Returns the selection to go back to when the finger only rolled a
+    /// little from there as it lifted.
+    pub(crate) fn back(&self) -> Option<R> {
+        let (before, from, left) = self.rested.take()?;
+        (timer::now().saturating_duration_since(left) < ROLLS
+            && distance_squared(from, self.at.get()) <= SLOP * SLOP)
+            .then_some(before)
+    }
+}
+
+/// A finger that drags text.
+pub(crate) struct Pull {
+    /// Where the finger is.
+    pub(crate) at: Point,
+    /// How far down it went since the drag began.
+    pub(crate) down: f32,
+    /// The top and the bottom of the line that has what it drags.
+    pub(crate) line: (f32, f32),
+    /// Whether the text has more than one line.
+    pub(crate) rows: bool,
+    /// Whether it holds a handle.
+    pub(crate) handle: bool,
+}
+
+impl Pull {
+    /// Returns how far from the finger the text is that it drags, which was
+    /// `lift` until now.
+    ///
+    /// The end of a handle stays above the finger. When the finger was so high
+    /// on the handle that it covers the text, the text waits for it to move
+    /// down. A selection that a long press made lies under the finger until it
+    /// leaves the line, and from there on above it.
+    pub(crate) fn lift(&self, mut lift: Point) -> Point {
+        let (middle, height) = self.row();
+        let farthest = -(height * 0.5 + CLEAR);
+        let waits = lift != Point::default() || (self.rows && self.at.y - middle > height * LEAVES);
+        if waits && self.at.y + lift.y > middle && lift.y > farthest {
+            lift.y = (middle - self.at.y).max(farthest);
+        } else if self.rows && !self.handle {
+            let up = self.down + height * LEAVES;
+            lift.y = lift.y.min(up.max(farthest));
+        }
+        lift
+    }
+
+    /// Returns whether what the finger drags stays on its line when it would
+    /// go to `y`. It leaves the line only once it is a quarter into another
+    /// one.
+    pub(crate) fn stays(&self, y: f32) -> bool {
+        let (middle, height) = self.row();
+        (y - middle).abs() <= height * LEAVES
+    }
+
+    fn row(&self) -> (f32, f32) {
+        ((self.line.0 + self.line.1) * 0.5, self.line.1 - self.line.0)
+    }
 }
 
 impl Handles {
@@ -167,8 +335,7 @@ impl Handles {
             guessed: Cell::new(false),
             lift: Cell::new(Point::default()),
             lead: Cell::new(Lead::default()),
-            changed: Cell::new(None),
-            rested: Cell::new(None),
+            rests: Rests::new(),
             view: Cell::new((Rect::default(), Rect::default())),
             shown: Cell::new(Shown::None),
             range: Cell::new(CaretRange::default()),
@@ -247,12 +414,6 @@ impl Handles {
         self.close();
     }
 
-    /// Starts to watch where a drag rests.
-    fn start(&self) {
-        self.changed.set(Some(timer::now()));
-        self.rested.set(None);
-    }
-
     fn close(&self) {
         for hung in self.hung.get().into_iter().flatten() {
             set(&hung.open, false);
@@ -260,12 +421,7 @@ impl Handles {
     }
 
     fn hung(&self) -> &[Hung; 2] {
-        self.hung.get_or_init(|| {
-            [(); 2].map(|()| Hung {
-                open: RwSignal::new(false),
-                place: RwSignal::new((Rect::default(), Look::Middle)),
-            })
-        })
+        self.hung.get_or_init(Hung::pair)
     }
 
     /// Hangs the handles under the text as it lies in `content` now.
@@ -325,7 +481,7 @@ pub(crate) fn copied(waits: bool) {
 }
 
 /// Writes `value` when it is another one, so nothing wakes up for the same.
-fn set<T: Copy + PartialEq + 'static>(signal: &RwSignal<T>, value: T) {
+pub(crate) fn set<T: Copy + PartialEq + 'static>(signal: &RwSignal<T>, value: T) {
     if signal.read(|old| *old != value) {
         signal.set(value);
     }
@@ -373,13 +529,25 @@ pub(crate) fn by_touch<W: Widget>(field: Element<W>, chrome: &Rc<InputChrome>) -
         )
 }
 
-/// Builds a handle. Its box hangs from a node without a size, so an edge at
-/// the side of the window cuts the handle and does not push it away from the
-/// text. At the bottom it moves up as far as a finger needs to reach it.
-fn handle(chrome: &Rc<InputChrome>, at: usize) -> Element<smudge_core::widget::Panel> {
-    let look = chrome.handles.hung()[at].place.clone();
+fn handle(chrome: &Rc<InputChrome>, at: usize) -> Element<Panel> {
+    let place = chrome.handles.hung()[at].place.clone();
     let (chrome, lifted, lost) = (Rc::clone(chrome), Rc::clone(chrome), Rc::clone(chrome));
-    panel().width(px(0.0)).height(px(0.0)).child(
+    knob(place, |knob| {
+        knob.on_pointer_down(move |position| grab(&chrome, at, position))
+            .on_pointer_up(move |_| toggle_menu(&lifted))
+            .on_pointer_cancel(move || handle_cancel(&lost))
+    })
+}
+
+/// Builds a handle that `hears` a finger. Its box hangs from a node without a
+/// size, so an edge at the side of the window cuts the handle and does not push
+/// it away from the text. At the bottom it moves up as far as a finger needs to
+/// reach it.
+pub(crate) fn knob(
+    place: RwSignal<(Rect, Look)>,
+    hears: impl FnOnce(Element<Knob>) -> Element<Knob>,
+) -> Element<Panel> {
+    panel().width(px(0.0)).height(px(0.0)).child(hears(
         Element::new(Knob { look: Look::Middle })
             .absolute()
             .inset(Edges {
@@ -391,24 +559,21 @@ fn handle(chrome: &Rc<InputChrome>, at: usize) -> Element<smudge_core::widget::P
             .height(px(GRAB))
             .bind(
                 LookKey,
-                move || look.get().1,
+                move || place.get().1,
                 |knob, look| {
                     knob.look = look;
                     Dirty::Paint
                 },
             )
-            .on_pointer_down(move |position| grab(&chrome, at, position))
-            .on_pointer_up(move |_| toggle_menu(&lifted))
-            .on_pointer_cancel(move || handle_cancel(&lost))
             .keep_pointer_drag()
             .keeps_focus(),
-    )
+    ))
 }
 
 struct LookKey;
 
 /// The handle itself.
-struct Knob {
+pub(crate) struct Knob {
     look: Look,
 }
 
@@ -499,7 +664,7 @@ fn long_press(chrome: &Rc<InputChrome>, position: Point) {
     show_caret(chrome);
     handles.rest.take();
     handles.guessed.set(false);
-    handles.start();
+    handles.rests.start();
     handles.at.set(position);
     handles.from.set(position);
     handles.lift.set(Point::default());
@@ -542,13 +707,8 @@ fn hide_later(chrome: &Rc<InputChrome>) {
 fn grab(chrome: &Rc<InputChrome>, at: usize, position: Point) {
     let handles = &chrome.handles;
     let hung = handles.hung();
-    let places = [0, 1].map(|at| hung[at].place.read(|place| *place));
-    let root = places[at].0;
     handles.guessed.set(true);
-    let finger = Point {
-        x: root.x0 + position.x - GRAB * 0.5,
-        y: root.y1 + position.y,
-    };
+    let finger = pressed_at(&hung[at], position);
     if let Some((tap, lifted)) = handles.tapped.get()
         && handles.shown.get() == Shown::Caret
         && event_time().saturating_duration_since(lifted) <= DOUBLE_TAP
@@ -566,18 +726,7 @@ fn grab(chrome: &Rc<InputChrome>, at: usize, position: Point) {
     handles.tapped.take();
     let mut held = at;
     if handles.shown.get() == Shown::Selection {
-        let away = |at: usize| {
-            let (rect, look) = places[at];
-            let side = if look == Look::Left { -RADIUS } else { RADIUS };
-            let middle = Point {
-                x: rect.x0 + side,
-                y: rect.y1 + RADIUS,
-            };
-            distance_squared(finger, middle)
-        };
-        if hung[1 - at].open.read(|open| *open) && away(1 - at) < away(at) {
-            held = 1 - at;
-        }
+        held = nearer(hung, at, position);
         chrome.editor.hold_end(held == 1);
         handles.range.set(chrome.editor.caret_range());
         handles.dragged.set(Some(Dragged::End(held == 1)));
@@ -586,8 +735,8 @@ fn grab(chrome: &Rc<InputChrome>, at: usize, position: Point) {
         handles.still.set(true);
         handles.dragged.set(Some(Dragged::Caret));
     }
-    let rect = places[held].0;
-    handles.start();
+    let rect = hung[held].place.read(|place| place.0);
+    handles.rests.start();
     handles.at.set(finger);
     handles.from.set(finger);
     handles.lead.set(Lead::default());
@@ -610,9 +759,9 @@ fn drag(chrome: &Rc<InputChrome>, step: Drag) {
                 handles.press.set(None);
             }
             if handles.dragged.get().is_some() {
-                let (before, since) = (chrome.editor.caret_range(), handles.changed.get());
-                let left = handles.at.replace(at);
+                handles.at.set(at);
                 if let Some(finger) = finger_drag() {
+                    handles.rests.moved(finger.went);
                     if handles.guessed.take() {
                         let from = handles.from.get();
                         let up = from.y - (at.y - finger.went.y);
@@ -632,12 +781,6 @@ fn drag(chrome: &Rc<InputChrome>, step: Drag) {
                     }
                 }
                 extend(chrome);
-                let now = timer::now();
-                if chrome.editor.caret_range() != before
-                    && since.is_some_and(|since| now.saturating_duration_since(since) >= RESTS)
-                {
-                    handles.rested.set(Some((before, left, now)));
-                }
                 scroll_at_edge(chrome);
             }
         }
@@ -662,9 +805,7 @@ fn drag(chrome: &Rc<InputChrome>, step: Drag) {
 fn settle(chrome: &InputChrome) {
     let handles = &chrome.handles;
     if handles.dragged.get().is_some()
-        && let Some((range, from, left)) = handles.rested.take()
-        && timer::now().saturating_duration_since(left) < ROLLS
-        && distance_squared(from, handles.at.get()) <= SLOP * SLOP
+        && let Some(range) = handles.rests.back()
         && chrome.editor.caret_range() != range
     {
         chrome.editor.set_caret_range(range);
@@ -673,13 +814,8 @@ fn settle(chrome: &InputChrome) {
     }
 }
 
-/// Moves what the finger drags to where the finger is.
-///
-/// The end of a handle stays above the finger. When the finger was so high on
-/// the handle that it covers the text, the text waits for it to move down.
-/// The end leaves its line only once it is a quarter into another one, or
-/// once its line is out of sight. A selection that a long press made lies
-/// under the finger until then, and from there on above it.
+/// Moves what the finger drags to where the finger is, as [`Pull`] says. It
+/// leaves its line at once when that is out of sight.
 fn extend(chrome: &InputChrome) {
     let handles = &chrome.handles;
     let Some(dragged) = handles.dragged.get() else {
@@ -688,16 +824,15 @@ fn extend(chrome: &InputChrome) {
     let line = chrome.editor.focus_box();
     let (_, top) = layout_position(chrome, Point::default());
     let (middle, height) = ((line.y0 + line.y1) * 0.5 - top, line.y1 - line.y0);
-    let (at, mut lift) = (handles.at.get(), handles.lift.get());
-    let farthest = -(height * 0.5 + CLEAR);
-    let waits =
-        lift != Point::default() || (chrome.scrolls_vertically && at.y - middle > height * LEAVES);
-    if waits && at.y + lift.y > middle && lift.y > farthest {
-        lift.y = (middle - at.y).max(farthest);
-    } else if chrome.scrolls_vertically && !matches!(dragged, Dragged::End(_)) {
-        let up = at.y - handles.from.get().y + height * LEAVES;
-        lift.y = lift.y.min(up.max(farthest));
-    }
+    let at = handles.at.get();
+    let pull = Pull {
+        at,
+        down: at.y - handles.from.get().y,
+        line: (line.y0 - top, line.y1 - top),
+        rows: chrome.scrolls_vertically,
+        handle: matches!(dragged, Dragged::End(_)),
+    };
+    let lift = pull.lift(handles.lift.get());
     handles.lift.set(lift);
     let (area, view) = (chrome.inside(), handles.view.get().0);
     let across = (area.x0.max(view.x0), area.x1.min(view.x1));
@@ -709,8 +844,7 @@ fn extend(chrome: &InputChrome) {
         x: held_to(at.x + lift.x, across),
         y: held_to(at.y + lift.y, down),
     };
-    if (target.y - middle).abs() <= height * LEAVES && (held_to(middle, down) - middle).abs() < 1.0
-    {
+    if pull.stays(target.y) && (held_to(middle, down) - middle).abs() < 1.0 {
         target.y = middle;
     }
     let (x, y) = text_point(chrome, target);
@@ -725,7 +859,7 @@ fn extend(chrome: &InputChrome) {
     }
     if chrome.editor.caret_range() != before {
         handles.still.set(false);
-        handles.changed.set(Some(timer::now()));
+        handles.rests.change(before);
         chrome.moved();
         handles.show(chrome, handles.shown.get());
     }
@@ -770,6 +904,8 @@ fn scroll_at_edge(chrome: &Rc<InputChrome>) {
             y: speed.y * elapsed,
         };
         if handle_wheel(&chrome, step) == Handled::Yes {
+            let rests = &chrome.handles.rests;
+            rests.moved(rests.at.get());
             extend(&chrome);
         }
     }));

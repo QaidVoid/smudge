@@ -80,6 +80,8 @@ pub(crate) struct Host {
     told: bool,
     /// Whether the log says that a hosted view does not show.
     told_hidden: bool,
+    /// The state of the selection outside of a field that Java last ticked for.
+    selection: Option<u64>,
     /// The same moment on the clocks of Rust and of Java. Taking it once keeps
     /// the steps between the refreshes exact.
     clock: Option<(Instant, i64)>,
@@ -150,6 +152,7 @@ impl Host {
             log,
             told: false,
             told_hidden: false,
+            selection: None,
             clock: None,
             woken,
         })
@@ -762,9 +765,13 @@ impl Host {
         let app = self.app.as_mut().map(DriverHandle::app);
         let keyboard = app.map_or_else(Report::default, |app| self.keyboard.report(app, scale));
         let menu = self.menu(scale);
+        let ticks = self.end_moved();
         let encoder = self.canvas.encoder.borrow();
         let redraw = self.canvas.redraw.get();
         let mut requests = keyboard.requests;
+        if ticks {
+            requests |= wire::TICK;
+        }
         if redraw {
             requests |= wire::FRAME;
         }
@@ -825,7 +832,20 @@ impl Host {
         memory
     }
 
-    /// Returns what the menu over the focused field holds and where it stands,
+    /// Returns whether a finger moved an end of a selection outside of a field
+    /// since the last answer.
+    fn end_moved(&mut self) -> bool {
+        let app = self.app.as_mut().map(DriverHandle::app);
+        let dragged = app
+            .filter(|app| app.text_touch() == TextTouch::Drags)
+            .and_then(|app| app.touch_selection());
+        dragged.is_some_and(|selection| {
+            let now = Some(selection.revision());
+            std::mem::replace(&mut self.selection, now) != now
+        })
+    }
+
+    /// Returns what the menu over the focused text holds and where it stands,
     /// clear of the bars and the keyboard.
     fn menu(&mut self, scale: f32) -> menu::Report {
         let services = &self.canvas.services;

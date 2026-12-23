@@ -243,10 +243,14 @@ impl Widget for Label {
         }
     }
 
-    fn laid_out(&mut self, _rect: Rect, content: Rect) {
+    fn laid_out(&mut self, rect: Rect, content: Rect) {
         if !content.is_empty()
             && let Some(reveal) = &self.reveal
         {
+            reveal.set_inset(Point {
+                x: content.x0 - rect.x0,
+                y: content.y0 - rect.y0,
+            });
             reveal.measured(content.width());
         }
     }

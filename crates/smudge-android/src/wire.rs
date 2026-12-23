@@ -258,7 +258,8 @@ pub(crate) const MENU_RIGHT: usize = 18;
 /// Where its bottom edge is.
 pub(crate) const MENU_BOTTOM: usize = 19;
 /// Where the text of the field starts, from the left, which can lie outside of
-/// the view.
+/// the view. For a selection over many texts it is the first one that shows,
+/// and its number is added, so another text in the same place differs too.
 pub(crate) const MENU_TEXT_X: usize = 20;
 /// Where it starts from the top.
 pub(crate) const MENU_TEXT_Y: usize = 21;

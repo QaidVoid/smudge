@@ -20,7 +20,7 @@ use crate::element::GestureOrder;
 use crate::geometry::{Corners, Point, Rect};
 use crate::input::{
     ButtonEvent, ClipboardAction, Drag, FingerDrag, GestureEvent, Handled, Key, KeyEvent, Pointer,
-    PointerButton, PointerId, set_finger_drag,
+    PointerButton, PointerId, TextTouch, TouchSelection, set_finger_drag,
 };
 use crate::reactive::{RwSignal, prelude::*};
 use crate::semantics::{Role, ScrollDirection};
@@ -386,6 +386,8 @@ pub(crate) struct Watchers {
     pub(crate) pan: Option<PanHandlers>,
     /// Runs when a finger rests on the node or a descendant.
     pub(crate) long_press: Option<Box<dyn FnMut(Point)>>,
+    /// The selection over the texts in the node, for a finger.
+    pub(crate) touch_selection: Option<Rc<dyn TouchSelection>>,
     /// Runs through a pinch or a two-finger pan over the node.
     pub(crate) gesture: Option<Box<dyn FnMut(GestureEvent)>>,
     /// Whether a descendant press can focus this node as a fallback.
@@ -443,6 +445,10 @@ pub(crate) struct DragState {
 /// How far the pointer must move from its press before it can be claimed
 /// as a drag, in logical pixels.
 const DRAG_SLOP: f32 = 4.0;
+
+/// How much a distance to the side counts when a finger looks for the nearest
+/// text. Past the end of a short line it stays on that line.
+const ACROSS: f32 = 0.25;
 
 pub(super) fn past_slop(start: Point, end: Point, slop: f32) -> bool {
     let dx = end.x - start.x;
@@ -748,7 +754,7 @@ impl WidgetTree {
             self.run_pointer_focus_gesture(previous);
         }
         self.drag_left();
-        self.end_drag();
+        self.end_drag(false);
         // A primary press ends a drag that is still in the air: the
         // button it waited for is gone. One that never left its source dies
         // with the press it armed, so the new press cannot re-arm it from a
@@ -781,12 +787,28 @@ impl WidgetTree {
         }
         self.pressed = Some(target);
         self.pending_press_hover = pending_hover;
-        let holds_source = self.nodes.get(target).is_some_and(|node| {
-            node.handlers
-                .dnd
-                .as_ref()
-                .is_some_and(|dnd| dnd.source.is_some())
-        });
+        self.arm_source(target, position);
+    }
+
+    /// Hands the held press on to the drag source `id`, around the node that
+    /// has it, as if it had begun there at `position`.
+    pub(super) fn press_source(&mut self, id: WidgetId, position: Point) {
+        self.cancel_capture(position);
+        if !self.is_present(id) {
+            return;
+        }
+        self.run_pointer_down(id, position);
+        self.set_bit(id, Interaction::PRESSED, true);
+        self.pressed = Some(id);
+        self.arm_source(id, position);
+    }
+
+    /// Lets a move of the held press pick `target` up, when it can be dragged.
+    fn arm_source(&mut self, target: WidgetId, position: Point) {
+        let holds_source = self
+            .nodes
+            .get(target)
+            .is_some_and(|node| super::touch::is_source(&node.handlers));
         if holds_source {
             self.dnd = Some(ActiveDrag {
                 source: target,
@@ -828,7 +850,7 @@ impl WidgetTree {
         self.drag_left();
         // The drag outlives the capture: the node that took the press may be
         // gone, and the observers still hear the release.
-        self.end_drag();
+        self.end_drag(true);
         // A drag that left its source ends with the release: it is heard as
         // a drop or as a cancellation, and never as a press.
         if let Some(mut drag) = self.dnd.take()
@@ -1011,7 +1033,7 @@ impl WidgetTree {
                 self.early_release = EarlyRelease::Cancelled;
             }
             self.drag_left();
-            self.end_drag();
+            self.end_drag(false);
             // A drag in the air ends with the press that held it, and its
             // source hears that nothing took the payload.
             if let Some(drag) = self.dnd.take()
@@ -3029,7 +3051,7 @@ impl WidgetTree {
     /// Returns `position` relative to the top left of the content box of
     /// `id`, inside its border and padding, which is where its drag-over
     /// handler measures from. A stale id leaves it as it is.
-    fn content_position(&self, id: WidgetId, position: Point) -> Point {
+    pub(super) fn content_position(&self, id: WidgetId, position: Point) -> Point {
         let origin = self
             .nodes
             .get(id)
@@ -3058,7 +3080,9 @@ impl WidgetTree {
                 self.nodes.get(id).is_some_and(|node| {
                     (node.handlers.on_drag.is_some()
                         || (self.enabled_hit(id) && self.observes_drag_claim(id)))
-                        && (at >= inside || node.rect.contains(position))
+                        && (at >= inside
+                            || node.rect.contains(position)
+                            || self.selects_by_touch(id))
                 })
             })
             .map(|(_, id)| id)
@@ -3085,8 +3109,13 @@ impl WidgetTree {
     }
 
     /// Tells every observer that still exists that the drag ended, and
-    /// forgets the drag.
-    fn end_drag(&mut self) {
+    /// forgets the drag. `lifted` tells whether the button was released.
+    fn end_drag(&mut self, lifted: bool) {
+        if let Some((id, selection)) = self.dragged_selection()
+            && let Some(owner) = self.owner(id)
+        {
+            owner.with(|| selection.let_go(lifted));
+        }
         let Some(drag) = self.drag.take() else {
             return;
         };
@@ -3111,12 +3140,18 @@ impl WidgetTree {
     }
 
     pub(super) fn finish_drag_move(&mut self) {
+        let selection = self.dragged_selection();
         let Some(mut drag) = self.drag.take() else {
             return;
         };
         let (mut chain, _) = self.drag_chain(drag.observer_origin);
         for &id in &drag.observers {
             if !chain.contains(&id) {
+                if let Some((_, selection)) = selection.as_ref().filter(|(scope, _)| *scope == id)
+                    && let Some(owner) = self.owner(id)
+                {
+                    owner.with(|| selection.let_go(false));
+                }
                 self.run_drag(id, Drag::Ended);
             }
         }
@@ -3159,7 +3194,9 @@ impl WidgetTree {
         let Some(drag) = self.drag.as_ref() else {
             return;
         };
+        let selects = self.dragged_selection().is_some();
         let mut may_claim = drag.claim_pending
+            && !selects
             && self.past_drag_slop(drag.began_at, position)
             && !self.pressed.is_some_and(|id| {
                 self.nodes
@@ -3173,10 +3210,11 @@ impl WidgetTree {
                     && Some(holder.pointer.id) == self.touch.presser()
             });
         let began_at = drag.began_at;
-        let finger = self.touch.pressing()
-            && observers
-                .iter()
-                .any(|&id| super::touch::drags_after_long_press(&self.nodes[id].handlers));
+        let finger = selects
+            || self.touch.pressing()
+                && observers
+                    .iter()
+                    .any(|&id| super::touch::drags_after_long_press(&self.nodes[id].handlers));
         let mut taken = false;
         for &id in observers {
             set_finger_drag(finger.then(|| self.finger_drag(id, position, began_at)));
@@ -3198,8 +3236,14 @@ impl WidgetTree {
                 && self
                     .pressed
                     .is_none_or(|pressed| self.is_within(pressed, id))
-                && self.run_drag_claim(id)
             {
+                if self.selects_by_touch(id) {
+                    self.claim_press(id, position);
+                    continue;
+                }
+                if !self.run_drag_claim(id) {
+                    continue;
+                }
                 let pending_origin = if self.pressed != Some(id) {
                     let origin = self.pending_press_hover.take();
                     self.cancel_capture(position);
@@ -3277,6 +3321,10 @@ impl WidgetTree {
     /// drag off, and one the pointer leaves for none that listens, hears
     /// its `on_drag_leave` first.
     pub(super) fn deliver_drag_over(&mut self) {
+        if let Some((scope, selection)) = self.dragged_selection() {
+            self.extend_selection(scope, &*selection);
+            return;
+        }
         let Some(area) = self.drag.as_ref().map(|drag| self.drag_fallback_area(drag)) else {
             return;
         };
@@ -3301,6 +3349,64 @@ impl WidgetTree {
                 }
             }
         }
+        self.run_drag_over(id, local);
+    }
+
+    /// Returns the selection that the pressing finger extends.
+    fn dragged_selection(&self) -> Option<(WidgetId, Rc<dyn TouchSelection>)> {
+        let drag = self.drag.as_ref().filter(|_| self.touch.pressing())?;
+        drag.observers.iter().find_map(|&id| {
+            let selection = super::touch::touch_selection(&self.nodes.get(id)?.handlers)?;
+            (selection.touch() == TextTouch::Drags).then(|| (id, Rc::clone(selection)))
+        })
+    }
+
+    /// Lets the content that moved under a pointer that rests inside the window
+    /// hear the drag again. A finger only moves a selection so.
+    pub(super) fn redeliver_drag_over(&mut self) {
+        if self.pointer_inside() {
+            self.deliver_drag_over();
+            self.redeliver_dnd();
+        } else if let Some((scope, selection)) = self.dragged_selection() {
+            self.extend_selection(scope, &*selection);
+        }
+    }
+
+    /// Runs `on_drag_over` of the text in `scope` that lies the nearest to
+    /// where `selection` puts the end that the finger drags.
+    fn extend_selection(&mut self, scope: WidgetId, selection: &dyn TouchSelection) {
+        let Some(began_at) = self.drag.as_ref().map(|drag| drag.began_at) else {
+            return;
+        };
+        let finger = self.pointer;
+        let went = Point {
+            x: finger.x - began_at.x,
+            y: finger.y - began_at.y,
+        };
+        let held = selection
+            .held()
+            .and_then(|(id, line)| Some((id, line.translated(self.content_origin(id)?))));
+        let (target, stays) = selection.aim(finger, went, held.map(|(_, line)| line));
+        let mut nearest = None;
+        for &child in self.nodes.get(scope).map_or(&[][..], |node| &node.children) {
+            self.nearest_drag_origin(child, target, ACROSS, &mut nearest);
+        }
+        if let Some((held, _)) = held.filter(|_| stays)
+            && nearest.is_some_and(|(_, _, distance)| distance > 0.0)
+            && let Some(rect) = self.drag_origin_rect(held)
+        {
+            nearest = Some((held, clamp_into(target, rect), 0.0));
+        }
+        if let Some((id, point, _)) = nearest {
+            self.run_drag_over(id, self.content_position(id, point));
+        }
+    }
+
+    fn content_origin(&self, id: WidgetId) -> Option<Point> {
+        Some(self.nodes.get(id)?.content.origin())
+    }
+
+    pub(super) fn run_drag_over(&mut self, id: WidgetId, local: Point) {
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
@@ -3618,7 +3724,7 @@ impl WidgetTree {
         self.close_preview(drag.source);
         self.drag_left();
         self.run_drag_end(drag.source, false);
-        self.end_drag();
+        self.end_drag(false);
         self.early_release = EarlyRelease::Cancelled;
         self.cancel_capture(self.pointer);
         let pick = if self.pointer_inside() {
@@ -3857,7 +3963,7 @@ impl WidgetTree {
         let found = found.or_else(|| {
             let mut nearest = None;
             for &child in &self.nodes.get(scope)?.children {
-                self.nearest_drag_origin(child, position, &mut nearest);
+                self.nearest_drag_origin(child, position, 1.0, &mut nearest);
             }
             nearest.map(|(id, point, _)| (id, point))
         });
@@ -3893,10 +3999,13 @@ impl WidgetTree {
         (!rect.is_empty()).then_some(rect)
     }
 
+    /// Finds the text in `id` that lies the nearest to `position`. A distance
+    /// to the side counts `across` times.
     fn nearest_drag_origin(
         &self,
         id: WidgetId,
         position: Point,
+        across: f32,
         nearest: &mut Option<(WidgetId, Point, f32)>,
     ) {
         let Some(node) = self.nodes.get(id) else {
@@ -3906,16 +4015,25 @@ impl WidgetTree {
             return;
         }
         for &child in node.children.iter().rev() {
-            self.nearest_drag_origin(child, position, nearest);
+            self.nearest_drag_origin(child, position, across, nearest);
         }
         if let Some(rect) = self.drag_origin_rect(id) {
             let point = clamp_into(position, rect);
             let dx = (rect.x0 - position.x).max(position.x - rect.x1).max(0.0);
             let dy = (rect.y0 - position.y).max(position.y - rect.y1).max(0.0);
-            let distance = dx * dx + dy * dy;
+            let distance = dx * dx * across * across + dy * dy;
             if nearest.is_none_or(|(_, _, best)| distance < best) {
                 *nearest = Some((id, point, distance));
             }
+        }
+    }
+
+    /// Takes the held press from the node that has it, unless that is `id`,
+    /// because the finger drags from here on.
+    pub(super) fn claim_press(&mut self, id: WidgetId, position: Point) {
+        if self.pressed.is_some_and(|pressed| pressed != id) {
+            self.cancel_capture(position);
+            self.early_release = EarlyRelease::Claimed;
         }
     }
 
@@ -4115,8 +4233,22 @@ impl WidgetTree {
         true
     }
 
+    /// Returns whether the pressing finger leaves the press and the drag of the
+    /// node alone, because they are how a mouse selects there.
+    fn selects_by_touch(&self, id: WidgetId) -> bool {
+        self.touch.pressing()
+            && self
+                .nodes
+                .get(id)
+                .is_some_and(|node| super::touch::touch_selection(&node.handlers).is_some())
+    }
+
     fn run_pointer_down(&mut self, id: WidgetId, position: Point) {
-        let Some(owner) = self.owner(id).cloned() else {
+        let Some(owner) = self
+            .owner(id)
+            .filter(|_| !self.selects_by_touch(id))
+            .cloned()
+        else {
             return;
         };
         let local = self.local_position(id, position);

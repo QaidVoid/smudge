@@ -222,6 +222,8 @@ A press on a block starts a selection, and a double click selects a word. Hover 
 
 Ctrl+C, or Cmd+C on macOS, copies the selected text of every block in order, with a newline between blocks. Copy works when the scope or a descendant has focus. A focused text field copies its own selection first, if it has one. A press on a nonfocusable row or link gives focus to the scope. Shift with the arrow keys extends the selection by a character or a line, and with Ctrl or Alt by a word, crossing into the next block at a block's edge. Shift with Home or End extends it to the start or end of the line, and with Ctrl or Cmd to the start or end of the whole scope. The scroll views around the block that holds the end the keyboard moves follow it. Ctrl+A, or Cmd+A, selects every block, and Escape clears the selection. With nothing selected, the arrow keys pass to the view around the scope. The selection is kept by key and offset, so it survives a virtual list unmounting the rows it covers: copy reads their text through the scope, and a row that mounts again shows its part. When the keys change, the selection keeps the blocks that remain, so trimming the oldest lines of a log keeps the rest of it. `text_of` must return the text a block shows: a label's text, or a paragraph's span texts joined with nothing between them.
 
+A finger does not select by dragging, because that scrolls. It selects with a long press or a double tap, as [Selecting by touch](#in-a-selection-scope) describes.
+
 ### Selecting across a virtual list
 
 Markdown views reveal the row and then the exact caret when a keyboard selection moves into text outside the mounted window. A custom virtual list can do the same with `selection_scope_revealing`. The callback scrolls the list to the key so it mounts, and the mounted widget brings the caret itself into view. If the list follows its end, pass its follow signal in place of `None` so keyboard selection pauses following. Ctrl or Cmd with Home or End moves to the scope's start or end. Hold Shift to extend the selection.
@@ -826,7 +828,7 @@ A finger presses through the same handlers as the primary mouse button, so `on_p
 - A finger that moves more than eight logical pixels is no tap any more, so lifting it runs no `on_press`, even when it comes back. A press that waits also ends when a list moves another row under the finger, when the node is disabled or when a dialog opens.
 - A finger that moves more than eight logical pixels along an axis scrolls the innermost view that can move that way, and presses nothing. When it is lifted in motion, the content keeps moving and slows to a stop. A finger that lands on moving content stops it and presses nothing. The content also stops when the app writes the offset itself.
 - A finger that drags along an axis nothing scrolls on drags the node under it, such as a slider in a list that scrolls down.
-- A finger that rests for half a second is a long press. It [selects a word in a text field](#selecting-by-touch), opens the menu of `on_context_menu`, or runs your own `on_long_press(f)`. It also picks up a drag source inside a view that scrolls. When that source has a context menu too, as a dock tab does, moving on drags it and lifting the finger where it is opens the menu.
+- A finger that rests for half a second is a long press. It [selects a word in a text field and in a selection scope](#selecting-by-touch), opens the menu of `on_context_menu`, or runs your own `on_long_press(f)`. It also picks up a drag source inside a view that scrolls. When that source has a context menu too, as a dock tab does, moving on drags it and lifting the finger where it is opens the menu.
 - When the system takes a finger away, for example for a gesture of its own, `on_pointer_cancel` runs and nothing is pressed. Neither `on_pointer_up` nor `on_button_up` runs then, so clear what a press or a held button started in `on_pointer_cancel` as well.
 - Each press belongs to the pointer that made it. A press of the mouse ends the one a finger holds, and a pen leaves the press of the mouse alone.
 
@@ -907,6 +909,25 @@ The handles are floating panels of the field, so these limits apply:
 
 - An edge of the window cuts off the part of a handle that hangs past it.
 - `on_drag`, `on_pan`, `on_long_press` and `on_button_down` of your own on a field replace the ones that select by touch. Put yours on a node around the field.
+
+#### In a selection scope
+
+A [`selection_scope`](#selecting-text) has the same handles for its labels and paragraphs, and its app has nothing to turn on either. Text outside a scope is not selectable.
+
+| Gesture | Result |
+|---|---|
+| Long press on text | The word under the finger is selected. On a link or a button too, and that is not pressed then. |
+| Double tap on text | The word is selected as well. On a link or a button each of the taps presses it instead. |
+| Drag after that | The selection grows and shrinks by whole words, across the blocks of the scope, and always keeps the first word. |
+| Drag a handle | That end moves as in a field, also into other blocks. At least one character stays selected. |
+| Tap | The selection ends. A tap on a link or a button also presses it. |
+| Drag without a long press | The view around the text scrolls. Nothing is selected. |
+
+Held near the edge of a scroll view, a drag scrolls it and goes on selecting. Rows that a virtual list drops meanwhile stay selected, and a handle shows only while its row is mounted. When a block with an end of the selection leaves the keys of the scope, the drag ends. A long press on text inside a drag source picks the source up and selects nothing.
+
+A selection made with the mouse has no handles. A finger leaves it alone until it taps or presses long.
+
+On Android the [system's menu](/guide/android#text-input-and-the-keyboard) copies the selection and selects everything. On other systems nothing opens after a finger has selected text, and only the keyboard's shortcut copies it.
 
 ### Locking the pointer
 

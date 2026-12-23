@@ -1,0 +1,13 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f57bd419582c3fb7054a8116dc3342936a58ea6a892ff987ba85e51954efefe0 # shrinks to word = (0, 86.4337), last = false, path = [(0.0, 0.0)]
+cc f0628cc41268ab6ccad14e71fe93393925b5840162ada26e3e523f07722b23e8 # shrinks to word = (0, 23.877684), path = [(0.0, 0.0)]
+cc 972f5789a1bc4c2e806ff8fbf407bf7d23f741f844c2d02bf0fcf878b8d4b7fd # shrinks to word = (0, 77.35111), last = false, path = [(205.53209, 27.861515)]
+cc 0d71dccc69014b2ad617e63cf1a1e3d4e5d4aec7acd162bd8b72d5088a02eefb # shrinks to word = (0, 0.0), path = [(169.15005, 129.7196)]
+cc 6c541fe5c9c78decc57f83495c7dead83a421af6e9d8a8bc8bc3f2cfa23c58af # shrinks to word = (0, 25.053068), path = [(150.77339, 0.0)]
+cc 5a85bbe9dbbd454c478c99bdedc54df94310659255b88abf92db15526e9d1412 # shrinks to word = (2, 0.0), last = false, path = [(201.38142, 126.68729)]
+cc 6dd65f0a8131944f47cd8f7a7dd46697228667ce2160a64b07d70162940af08a # shrinks to word = (0, 0.0), last = true, path = [(251.98083, 72.40217), (277.376, 63.363346), (144.78494, 79.96064)]

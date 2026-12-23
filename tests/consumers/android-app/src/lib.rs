@@ -13,9 +13,9 @@
 //! `check/Step.java` flings the lists of `step`, `tenth` and `surfaces`, whose
 //! rows hold views of Android. With `restores` a page comes back after Android
 //! ended the process. With `form` the form is there for typing, and with
-//! `typing` it has a field for each kind of text. The variable names the scene
-//! for a person too, who opens the app from the launcher, when it is set while
-//! the app is built.
+//! `typing` it has a field for each kind of text. With `reading` a list has
+//! text to select. The variable names the scene for a person too, who opens the
+//! app from the launcher, when it is set while the app is built.
 #![forbid(unsafe_code)]
 
 use std::time::Duration;
@@ -26,6 +26,7 @@ mod files;
 mod form;
 mod motion;
 mod notes;
+mod reading;
 mod restores;
 mod services;
 mod typing;
@@ -68,6 +69,7 @@ pub fn main() -> Result<(), PlatformError> {
         Some("files") => run(options, files::view),
         Some("notes") => run(options, notes::view),
         Some("restores") => run(options, restores::view),
+        Some("reading") => run(options, reading::view),
         Some("around") => around::run_bars(options),
         Some("looks") => run(WindowOptions::default(), looks),
         Some("dialog") => around::run_dialog(options),

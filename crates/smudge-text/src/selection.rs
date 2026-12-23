@@ -15,7 +15,7 @@
 //! view inside the scope scrolls it, and the rows that pass the edge extend
 //! the selection.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::ops::Range;
@@ -38,6 +38,7 @@ use smudge_core::widget::{PaintCx, Panel, panel};
 use web_time::Instant;
 
 use crate::chrome::{DOUBLE_CLICK_DISTANCE, DOUBLE_CLICK_TIME};
+use crate::input::Laid;
 use crate::label::{Label, LabelLayout};
 use crate::layout::{
     CutPlacement, LinePlacement, RichLayout, TextLayout, aligned_rtl, caret_rect, cursor_at_point,
@@ -235,15 +236,17 @@ fn drag_hit<K: Clone>(sink: LayoutSink, key: K) -> impl Fn(Point) -> Option<Hit<
     move |at| {
         let shared = sink.borrow();
         let layout = shared.as_ref()?.borrow();
-        let layout = layout.as_ref()?;
-        Some(box_hit(key.clone(), layout, at).unwrap_or_else(|| {
-            let mut found = hit(key.clone(), &layout.layout, at);
-            found.at.offset = layout.source_offset(found.at.offset);
-            found.word =
-                layout.source_offset(found.word.start)..layout.source_offset(found.word.end);
-            found
-        }))
+        Some(rich_hit(key.clone(), layout.as_ref()?, at))
     }
+}
+
+fn rich_hit<K: Clone>(key: K, layout: &RichLayout, at: Point) -> Hit<K> {
+    box_hit(key.clone(), layout, at).unwrap_or_else(|| {
+        let mut found = hit(key, &layout.layout, at);
+        found.at.offset = layout.source_offset(found.at.offset);
+        found.word = layout.source_offset(found.word.start)..layout.source_offset(found.word.end);
+        found
+    })
 }
 
 #[cfg(test)]
@@ -269,6 +272,8 @@ struct Hit<K> {
     at: Endpoint<K>,
     /// The byte range of the word under the pointer.
     word: Range<usize>,
+    /// Where the pointer is, relative to the block's content box.
+    point: Point,
     /// The visual caret at the hit in aligned RTL text.
     cursor: Option<Cursor>,
 }
@@ -324,6 +329,23 @@ impl<K: Clone + Eq + Hash> Order<K> {
     fn key(&self, at: usize) -> Option<K> {
         self.keys
             .with(|keys, tail| keys.get(at).or_else(|| tail.get(at - keys.len())).cloned())
+    }
+
+    /// Returns whether `other` lists the same keys from `first` to `last`.
+    fn same_between(&self, other: &Order<K>, first: &K, last: &K) -> bool {
+        let range = |order: &Order<K>| Some(order.position(first)?..=order.position(last)?);
+        let (Some(here), Some(there)) = (range(self), range(other)) else {
+            return false;
+        };
+        self.keys.with(|keys, tail| {
+            other.keys.with(|others, others_tail| {
+                let keys = keys.iter().chain(tail);
+                let others = others.iter().chain(others_tail);
+                keys.take(here.end() + 1)
+                    .skip(*here.start())
+                    .eq(others.take(there.end() + 1).skip(*there.start()))
+            })
+        })
     }
 
     /// Returns the last key.
@@ -508,6 +530,10 @@ struct RevealRetry {
     align: Cell<TextAlign>,
     waiting: Cell<bool>,
     current: Cell<Option<RevealAt>>,
+    /// Where the content box begins, relative to the block's rectangle.
+    inset: Cell<Point>,
+    /// The scope, whose handles hang under the text, and the id of the block.
+    host: OnceCell<(Weak<dyn HandlesHost>, u64)>,
 }
 
 impl BlockReveal {
@@ -521,6 +547,8 @@ impl BlockReveal {
                 align: Cell::default(),
                 waiting: Cell::new(false),
                 current: Cell::new(initial),
+                inset: Cell::default(),
+                host: OnceCell::new(),
             }),
         }
     }
@@ -547,17 +575,7 @@ impl BlockReveal {
                 if Some(gesture) != order {
                     return None;
                 }
-                let width = retry.width.get();
-                let placement = LinePlacement::new(
-                    width.unwrap_or_default(),
-                    retry.align.get(),
-                    retry.direction.get(),
-                );
-                let rect = if !placement.is_left() && width.is_none() {
-                    None
-                } else {
-                    nav.caret(offset, upstream, placement)
-                };
+                let rect = retry.caret(&*nav, offset, upstream);
                 retry.waiting.set(rect.is_none());
                 rect
             })
@@ -587,10 +605,32 @@ impl BlockReveal {
         self.retry.align.set(align);
     }
 
+    /// Tells where the content box begins, relative to the block's rectangle.
+    pub(crate) fn set_inset(&self, inset: Point) {
+        self.retry.inset.set(inset);
+    }
+
+    /// Returns the end of a selection at `offset`, relative to the block's
+    /// rectangle, on the line of the text before it when it is the `last` one.
+    fn place(&self, nav: &Rc<dyn Nav>, offset: usize, last: bool) -> Option<Rect> {
+        let caret = self.retry.caret(&**nav, offset, last)?;
+        let caret = caret.translated(self.retry.inset.get());
+        Some(Rect::new(caret.x0, caret.y0, caret.x0, caret.y1))
+    }
+
+    fn place_handles(&self) {
+        if let Some((host, id)) = self.retry.host.get()
+            && let Some(host) = host.upgrade()
+        {
+            host.block_placed(*id);
+        }
+    }
+
     /// Remembers settled geometry even while the block is clipped before paint.
     pub(crate) fn measured(&self, width: f32) {
         self.retry.width.set(Some(width));
         self.retry();
+        self.place_handles();
     }
 
     /// Resubmits a caret whose query ran before the block had a usable layout.
@@ -604,7 +644,26 @@ impl BlockReveal {
     pub(crate) fn painted(&self, width: f32) {
         if self.retry.waiting.get() {
             self.measured(width);
+        } else {
+            self.place_handles();
         }
+    }
+}
+
+impl RevealRetry {
+    /// Returns the caret as paint will place it, or `None` before the block has
+    /// a usable layout.
+    fn caret(&self, nav: &dyn Nav, offset: usize, upstream: bool) -> Option<Rect> {
+        let width = self.width.get();
+        let placement = LinePlacement::new(
+            width.unwrap_or_default(),
+            self.align.get(),
+            self.direction.get(),
+        );
+        if !placement.is_left() && width.is_none() {
+            return None;
+        }
+        nav.caret(offset, upstream, placement)
     }
 }
 
@@ -692,6 +751,9 @@ pub(crate) trait Nav {
     /// Returns the start of the cluster that holds `offset`, or `offset`
     /// when no cluster does, or `None` before the block has a layout.
     fn snap(&self, offset: usize) -> Option<usize>;
+
+    /// Runs `f` with the block's text, once it has a layout.
+    fn laid(&self, f: &mut dyn FnMut(&mut dyn Laid));
 }
 
 /// Steps from `offset` in `layout`, as [`Nav::step`] describes.
@@ -914,6 +976,7 @@ struct Block {
     reveal: BlockReveal,
     /// The block's own answers about its text.
     nav: Rc<dyn Nav>,
+    handles: BlockHandles,
 }
 
 /// A caret awaiting its block. Releasing the flag withdraws the mount.
@@ -961,6 +1024,7 @@ pub(crate) struct Scope<K> {
     pressing: Cell<bool>,
     /// When and where the last press began, for a double click.
     last_press: Cell<Option<(Instant, Point)>>,
+    fingers: Fingers<K>,
 }
 
 impl<K: Clone + Eq + Hash + 'static> Scope<K> {
@@ -998,12 +1062,16 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
             let new = Rc::new(Order::new(keys));
             // The ends are carried in order and handed back to the anchor and
             // the focus they came from, so a drag keeps moving its own end.
-            let anchor_first = self
-                .ends_in(&old)
-                .is_none_or(|(start, _)| self.anchor.borrow().as_ref() == Some(&start));
-            let ends = self
-                .ends_in(&old)
-                .and_then(|(start, end)| carried(&old, &new, &start, &end));
+            let left = self.ends_in(&old);
+            let anchor_first = left
+                .as_ref()
+                .is_none_or(|(start, _)| self.anchor.borrow().as_ref() == Some(start));
+            let ends = left
+                .as_ref()
+                .and_then(|(start, end)| carried(&old, &new, start, end));
+            let same = left.zip(ends.as_ref()).is_none_or(|(left, ends)| {
+                left == *ends && old.same_between(&new, &ends.0.key, &ends.1.key)
+            });
             // A caret, both ends in one place, selects nothing, and stays
             // while its block does, so the keyboard can still extend it.
             let caret_stays =
@@ -1012,6 +1080,8 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
                         focus.key == anchor.key && focus.offset == anchor.offset
                     }) && new.position(&anchor.key).is_some()
                 });
+            self.end_lost_drag(&new);
+            self.fingers.rests.start();
             let (anchor, focus) = match ends {
                 Some((start, end)) if anchor_first => (Some(start), Some(end)),
                 Some((start, end)) => (Some(end), Some(start)),
@@ -1020,8 +1090,10 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
                 }
                 None => (None, None),
             };
-            *self.anchor.borrow_mut() = anchor;
-            *self.focus.borrow_mut() = focus;
+            let before = (self.anchor.replace(anchor), self.focus.replace(focus));
+            if !same || before.0 != *self.anchor.borrow() || before.1 != *self.focus.borrow() {
+                self.fingers.turn();
+            }
             *self.order.borrow_mut() = new;
             self.reconcile_pending_reveal();
         }
@@ -1059,6 +1131,9 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
     fn update(&self) {
         let order = Rc::clone(&self.order.borrow());
         let ends = self.ends_in(&order);
+        if ends.is_none() {
+            self.fingers.leave();
+        }
         let mut changes: Vec<(SelectionSignal, Option<TextSelection>)> = Vec::new();
         for (key, blocks) in self.blocks.borrow().iter() {
             let range = ends
@@ -1073,11 +1148,16 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
         for (signal, range) in changes {
             signal.set(range);
         }
+        self.place_handles();
     }
 
     /// Registers a mounted block of `key`, and returns its id and the signal
     /// of its selected range, starting from the selection as it is.
-    fn register(&self, key: &K, nav: Rc<dyn Nav>) -> (u64, SelectionSignal, BlockReveal) {
+    fn register(
+        self: &Rc<Self>,
+        key: &K,
+        nav: Rc<dyn Nav>,
+    ) -> (u64, SelectionSignal, BlockReveal, BlockHandles) {
         let order = Rc::clone(&self.order.borrow());
         let range = self
             .ends_in(&order)
@@ -1095,9 +1175,12 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
                     pending.order,
                 )
             });
+        let host: Weak<dyn HandlesHost> = Rc::<Self>::downgrade(self);
         let reveal = BlockReveal::new(RwSignal::new(request));
+        let handles = BlockHandles::new();
         let id = self.next_block.get();
         self.next_block.set(id + 1);
+        let _ = reveal.retry.host.set((host, id));
         self.blocks
             .borrow_mut()
             .entry(key.clone())
@@ -1107,8 +1190,10 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
                 range: range.clone(),
                 reveal: reveal.clone(),
                 nav,
+                handles: handles.clone(),
             });
-        (id, range, reveal)
+        self.place_handles();
+        (id, range, reveal, handles)
     }
 
     /// Forgets the block of `key` that registered as `id`, leaving any other
@@ -1231,16 +1316,11 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
             return Handled::Yes;
         }
         if event.key == Key::Escape {
-            let order = Rc::clone(&self.order.borrow());
-            let selected = self.ends_in(&order).is_some();
-            if selected {
-                self.selection_changed();
-            }
-            *self.anchor.borrow_mut() = None;
-            *self.focus.borrow_mut() = None;
-            *self.stepped.borrow_mut() = None;
-            self.update();
-            return if selected { Handled::Yes } else { Handled::No };
+            return if self.clear() {
+                Handled::Yes
+            } else {
+                Handled::No
+            };
         }
         let whole = modifiers.control || modifiers.meta;
         if self.mount.is_some()
@@ -1273,6 +1353,19 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
         };
         self.move_focus(step);
         Handled::Yes
+    }
+
+    /// Clears the selection, and returns whether there was one.
+    fn clear(&self) -> bool {
+        let selected = self.ends_in(&self.order.borrow()).is_some();
+        if selected {
+            self.selection_changed();
+        }
+        *self.anchor.borrow_mut() = None;
+        *self.focus.borrow_mut() = None;
+        *self.stepped.borrow_mut() = None;
+        self.update();
+        selected
     }
 
     /// Selects every block of the scope.
@@ -1529,6 +1622,13 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
     }
 
     fn selection_changed(&self) -> GestureOrder {
+        self.fingers.leave();
+        self.moved()
+    }
+
+    /// Notes that the selection is about to change.
+    fn moved(&self) -> GestureOrder {
+        self.fingers.turn();
         let order = GestureOrder::selection_changed();
         self.clear_reveal();
         order
@@ -1616,9 +1716,33 @@ pub(crate) fn paint_selected<B: Brush>(
 ) {
     let color = selection_color(cx);
     let origin = cx.content.origin();
-    let bottom = shown.map_or(f32::INFINITY, |shown| origin.y + shown);
+    let explicit_rtl =
+        direction == WritingDirection::RightToLeft || (layout.is_rtl() && cut.is_some());
+    shown_rects(layout, range, shown, explicit_rtl, cut, |area| {
+        let rect = area.translated(origin);
+        if rect.width() > 0.0 && rect.height() > 0.0 {
+            out.push(PaintOp::FillRect {
+                rect,
+                radius: Corners::ZERO,
+                color,
+            });
+        }
+    });
+}
+
+/// Visits the rectangles of `range` in the lines that show, which end at
+/// `shown` and at a `cut`, as [`paint_selected`] describes.
+fn shown_rects<B: Brush>(
+    layout: &parley::Layout<B>,
+    range: Range<usize>,
+    shown: Option<f32>,
+    explicit_rtl: bool,
+    cut: Option<(usize, CutPlacement)>,
+    mut emit: impl FnMut(Rect),
+) {
+    let bottom = shown.unwrap_or(f32::INFINITY);
     let rtl = layout.is_rtl();
-    let mut emit = |mut area: Rect, index| {
+    selection_rects(layout, range, explicit_rtl, |mut area, index| {
         if let Some((line, cut)) = cut {
             if index > line {
                 return;
@@ -1632,26 +1756,11 @@ pub(crate) fn paint_selected<B: Brush>(
                 }
             }
         }
-        let rect = Rect::new(
-            origin.x + area.x0,
-            origin.y + area.y0,
-            origin.x + area.x1,
-            (origin.y + area.y1).min(bottom),
-        );
-        if rect.width() > 0.0 && rect.height() > 0.0 {
-            out.push(PaintOp::FillRect {
-                rect,
-                radius: Corners::ZERO,
-                color,
-            });
+        area.y1 = area.y1.min(bottom);
+        if area.x0 <= area.x1 && area.y0 <= area.y1 {
+            emit(area);
         }
-    };
-    selection_rects(
-        layout,
-        range,
-        direction == WritingDirection::RightToLeft || (rtl && cut.is_some()),
-        &mut emit,
-    );
+    });
 }
 
 /// Paints a rich selection once per line, with image boxes kept out of its text tint.
@@ -1756,6 +1865,7 @@ fn hit<K, B: Brush>(key: K, layout: &parley::Layout<B>, at: Point) -> Hit<K> {
             affinity: scope_affinity(cursor),
         },
         word,
+        point: at,
         cursor: aligned_rtl(layout).then_some(cursor),
     }
 }
@@ -1776,13 +1886,15 @@ fn box_hit<K>(key: K, layout: &RichLayout, at: Point) -> Option<Hit<K>> {
             affinity: TextAffinity::Downstream,
         },
         word: range,
+        point: at,
         cursor: None,
     })
 }
 
 /// Maps pointer hits in a cut line back to the uncut text. The marker has no
 /// source bytes, so it resolves to the nearby visible cluster edge.
-fn label_hit<K>(key: K, layout: &TextLayout, mut at: Point) -> Hit<K> {
+fn label_hit<K>(key: K, layout: &TextLayout, point: Point) -> Hit<K> {
+    let mut at = point;
     let source = &layout.layout;
     let rtl = source.is_rtl();
     if let Some((index, cut)) = layout.last_cut()
@@ -1824,11 +1936,15 @@ fn label_hit<K>(key: K, layout: &TextLayout, mut at: Point) -> Hit<K> {
                     affinity: scope_affinity(cursor),
                 },
                 word: offset..offset,
+                point,
                 cursor: aligned_rtl(source).then_some(cursor),
             };
         }
     }
-    hit(key, source, at)
+    Hit {
+        point,
+        ..hit(key, source, at)
+    }
 }
 
 /// Creates a scope whose labels and rich text paragraphs share one
@@ -1838,7 +1954,8 @@ fn label_hit<K>(key: K, layout: &TextLayout, mut at: Point) -> Hit<K> {
 /// virtual list has not mounted, and `text_of` returns any block's plain
 /// text, which copy reads. A block takes part with
 /// [`SelectableExt::selectable`] and the key it has in `keys`. `content`
-/// builds what the scope shows, inside the scope, so its blocks find it.
+/// builds what the scope shows, inside the scope, so its blocks find it. No
+/// two blocks of a scope have the same key at a time.
 ///
 /// A press on a block starts a selection there, and a drag extends it,
 /// across blocks and through a scroll view that scrolls while the drag is
@@ -1880,7 +1997,12 @@ fn label_hit<K>(key: K, layout: &TextLayout, mut at: Point) -> Hit<K> {
 ///
 /// Copy also works with focus on a descendant. A focused editor with its
 /// own selection copies that text first. A press on a nonfocusable link
-/// or row gives focus to the scope.///
+/// or row gives focus to the scope.
+///
+/// A finger selects a word with a long press or a double tap and drags on by
+/// words. Handles then move the ends, and a tap ends the selection. Without a
+/// long press its drag scrolls and selects nothing.
+///
 /// The pointer shows the text cursor over the scope, since a drag anywhere
 /// in it selects. A descendant that sets a cursor of its own, such as a
 /// link or a button, shows its own instead.
@@ -2037,6 +2159,7 @@ fn selection_scope_with<K: Clone + Eq + Hash + 'static, E: IntoElement>(
         stepped: RefCell::new(None),
         pressing: Cell::new(false),
         last_press: Cell::new(None),
+        fingers: Fingers::new(),
     });
     {
         let scope = Rc::clone(&scope);
@@ -2057,6 +2180,7 @@ fn selection_scope_with<K: Clone + Eq + Hash + 'static, E: IntoElement>(
     panel
         .column()
         .cursor(smudge_core::window::Cursor::Text)
+        .touch_selection(Rc::new(ByTouch(Rc::clone(&scope))))
         .on_pointer_down(move |at| down.press(at))
         .focus_on_descendant_press()
         .on_drag_claim(move || claim.claim_drag())
@@ -2121,12 +2245,12 @@ fn join_scope<K: Clone + Eq + Hash + 'static>(
     scope: &Rc<Scope<K>>,
     key: &K,
     nav: Rc<dyn Nav>,
-) -> (SelectionSignal, BlockReveal) {
-    let (id, range, reveal) = scope.register(key, nav);
+) -> (SelectionSignal, BlockReveal, BlockHandles) {
+    let (id, range, reveal, handles) = scope.register(key, nav);
     let scope = Rc::clone(scope);
     let key = key.clone();
     Owner::on_cleanup(move || scope.unregister(&key, id));
-    (range, reveal)
+    (range, reveal, handles)
 }
 
 /// The keyboard's view of a selectable label, through the layout it shares.
@@ -2162,6 +2286,12 @@ impl Nav for LabelNav {
 
     fn snap(&self, offset: usize) -> Option<usize> {
         Some(snap_in(&self.0.borrow().as_ref()?.layout, offset))
+    }
+
+    fn laid(&self, f: &mut dyn FnMut(&mut dyn Laid)) {
+        if let Some(layout) = self.0.borrow().as_ref() {
+            f(&mut &*layout);
+        }
     }
 }
 
@@ -2229,6 +2359,10 @@ impl Nav for RichNav {
             layout.source_offset(snap_in(&layout.layout, layout.shaped_offset(offset)))
         })
     }
+
+    fn laid(&self, f: &mut dyn FnMut(&mut dyn Laid)) {
+        self.with(|mut layout| f(&mut layout));
+    }
 }
 
 impl SelectableExt for Element<Label> {
@@ -2238,12 +2372,13 @@ impl SelectableExt for Element<Label> {
         };
         let shared = Rc::new(RefCell::default());
         let nav: Rc<dyn Nav> = Rc::new(LabelNav(Rc::clone(&shared)));
-        let (range, reveal) = join_scope(&scope, &key, Rc::clone(&nav));
+        let (range, reveal, handles) = join_scope(&scope, &key, Rc::clone(&nav));
+        let text = hang(self, &scope, handles);
         let layout = Rc::clone(&shared);
         let origin_layout = Rc::clone(&shared);
         let origin_scope = Rc::clone(&scope);
         let origin_key = key.clone();
-        self.bind(
+        text.bind(
             ShareKey,
             Value::Static((shared, reveal.clone())),
             crate::label::share_layout,
@@ -2257,6 +2392,9 @@ impl SelectableExt for Element<Label> {
             }
         })
         .on_drag_over(move |at| {
+            if scope.follow_finger(&key, at) {
+                return;
+            }
             if let Some(layout) = layout.borrow().as_ref() {
                 scope.drag_over(label_hit(key.clone(), layout, at));
             }
@@ -2329,9 +2467,10 @@ fn selectable_paragraph<K: Clone + Eq + Hash + 'static>(
     };
     let sink: LayoutSink = Rc::new(RefCell::new(None));
     let nav: Rc<dyn Nav> = Rc::new(RichNav(Rc::clone(&sink)));
-    let (range, reveal) = join_scope(&scope, &key, Rc::clone(&nav));
+    let (range, reveal, handles) = join_scope(&scope, &key, Rc::clone(&nav));
+    let text = hang(text, &scope, handles);
     let origin = drag_hit(Rc::clone(&sink), key.clone());
-    let drag = drag_hit(Rc::clone(&sink), key);
+    let drag = drag_hit(Rc::clone(&sink), key.clone());
     let origin_scope = Rc::clone(&scope);
     text.bind(
         ShareKey,
@@ -2348,11 +2487,19 @@ fn selectable_paragraph<K: Clone + Eq + Hash + 'static>(
         *origin_scope.origin.borrow_mut() = origin(at).map(|hit| hit.at);
     })
     .on_drag_over(move |at| {
+        if scope.follow_finger(&key, at) {
+            return;
+        }
         if let Some(hit) = drag(at) {
             scope.drag_over(hit);
         }
     })
 }
+
+#[path = "selection_touch.rs"]
+mod touch;
+
+use touch::{BlockHandles, ByTouch, Fingers, HandlesHost, hang};
 
 #[cfg(test)]
 #[path = "selection_tests.rs"]

@@ -13,6 +13,7 @@ use web_time::Instant;
 use crate::dropped_file::DroppedFile;
 use crate::editor::{EditorEdit, EditorKey};
 use crate::geometry::{Point, Rect};
+use crate::tree::WidgetId;
 
 thread_local! {
     static FINGER_DRAG: Cell<Option<FingerDrag>> = const { Cell::new(None) };
@@ -661,6 +662,55 @@ pub enum TextTouch {
     /// The person asked for the menu that cuts, copies, pastes and selects
     /// everything. It stays open until this changes.
     Menu,
+}
+
+/// One selection over many texts, which a finger makes and changes. The node
+/// around the texts has it through
+/// [`Element::touch_selection`](crate::element::Element::touch_selection).
+#[doc(hidden)]
+pub trait TouchSelection {
+    /// Returns what a platform follows.
+    fn touch(&self) -> TextTouch;
+
+    /// Selects the word under a finger that rests or taps for the second time,
+    /// in the text whose [`on_drag_over`](crate::element::Element::on_drag_over)
+    /// ran right before, and returns whether there is one.
+    fn long_press(&self) -> bool;
+
+    /// Ends the drag of a finger, which the person `lifted` or something else
+    /// took away.
+    fn let_go(&self, lifted: bool);
+
+    /// Returns the text with the end that a finger drags and the line of that
+    /// end, relative to the content box of the text.
+    fn held(&self) -> Option<(WidgetId, Rect)>;
+
+    /// Returns where that end goes for a `finger` that moved by `went` since
+    /// it came down, and whether it stays on its line. The end lies in `line`
+    /// now, unless its text is gone. All of them are in the coordinates of the
+    /// window.
+    fn aim(&self, finger: Point, went: Point, line: Option<Rect>) -> (Point, bool);
+
+    /// Ends what a finger selected, or every selection when `all` is set.
+    fn end(&self, all: bool);
+
+    /// Selects everything.
+    fn select_all(&self);
+
+    /// Returns whether everything is selected.
+    fn is_whole(&self) -> bool;
+
+    /// Hears that the platform closed the menu.
+    fn close_menu(&self);
+
+    /// Returns a number that changes with the selection.
+    fn revision(&self) -> u64;
+
+    /// Returns the texts that show a part of the selection, each with the
+    /// rectangle of that part. `rows` gives the top and the bottom of what
+    /// shows of a text, or `None` when nothing does. Everything is relative to
+    /// the content box of the text.
+    fn selected(&self, rows: &dyn Fn(WidgetId) -> Option<(f32, f32)>) -> Vec<(WidgetId, Rect)>;
 }
 
 /// A key on the keyboard, by meaning rather than by position.
