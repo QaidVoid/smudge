@@ -384,6 +384,16 @@ impl Priority {
             text.line_height.unwrap_or_default().to_string()
         );
         field!(
+            TextAlign,
+            TextAlign,
+            match text.align.unwrap_or_default() {
+                crate::style::TextAlign::Start => "start",
+                crate::style::TextAlign::Center => "center",
+                crate::style::TextAlign::End => "end",
+            }
+            .to_owned()
+        );
+        field!(
             CornerRadius,
             BorderRadius,
             format!("{:?}", paint.corner_radius)

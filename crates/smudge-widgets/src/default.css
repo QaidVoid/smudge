@@ -2,6 +2,11 @@ collapsible, collapsible-content, dialog {
     color: inherit;
 }
 
+button, checkbox, switch, radio, tab, toast, collapsible-header, dropdown, menu-title,
+menu, table, tree, field > label.name, field label.message {
+    text-align: start;
+}
+
 button {
     padding: 6px var(--space-large);
     border-width: 2px;

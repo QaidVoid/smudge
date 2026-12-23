@@ -92,6 +92,29 @@ fn the_calc_parser_keeps_units_and_operator_precedence() {
 }
 
 #[test]
+fn text_align_takes_the_sides_that_follow_the_writing_direction() {
+    use crate::style::TextAlign;
+
+    for (value, align) in [
+        ("start", TextAlign::Start),
+        ("CENTER", TextAlign::Center),
+        ("end", TextAlign::End),
+    ] {
+        assert_eq!(
+            parse_property("text-align", value).unwrap(),
+            [(Property::TextAlign, CssValue::TextAlign(align))]
+        );
+    }
+    for value in ["left", "justify"] {
+        assert!(
+            parse_property("text-align", value)
+                .unwrap_err()
+                .contains("expected start, center or end")
+        );
+    }
+}
+
+#[test]
 fn arbitrary_css_spellings_get_diagnostics_instead_of_silent_fallbacks() {
     assert!(
         parse_property("display", "none")

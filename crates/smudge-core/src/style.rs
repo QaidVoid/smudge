@@ -309,6 +309,23 @@ pub enum WritingDirection {
     RightToLeft,
 }
 
+/// Where the lines of a text sit when the box has width to spare.
+///
+/// Start and end follow the writing direction of the element, whatever the
+/// script of the text. A line wider than the box begins at the start edge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextAlign {
+    /// Lines sit at the left edge in a left-to-right element and at the right
+    /// edge in a right-to-left one.
+    #[default]
+    Start,
+    /// Lines sit in the middle of the box.
+    Center,
+    /// Lines sit at the right edge in a left-to-right element and at the left
+    /// edge in a right-to-left one.
+    End,
+}
+
 /// Cross axis alignment of a node's children.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum Align {
@@ -476,6 +493,7 @@ pub(crate) enum StyleField {
     FontWeight,
     Italic,
     LineHeight,
+    TextAlign,
     CornerRadius,
     Underline,
     Opacity,
@@ -554,6 +572,7 @@ impl PropSet {
         copy!(FontWeight, text.weight);
         copy!(Italic, text.italic);
         copy!(LineHeight, text.line_height);
+        copy!(TextAlign, text.align);
         copy!(CornerRadius, paint.corner_radius);
         copy!(Underline, paint.underline);
         copy!(Opacity, paint.opacity);
@@ -1042,6 +1061,8 @@ pub struct TextProps {
     pub italic: Option<bool>,
     /// The line height as a multiple of the font size.
     pub line_height: Option<f32>,
+    /// Where lines sit in a box wider than they are.
+    pub align: Option<TextAlign>,
 }
 
 impl Style {
@@ -1091,6 +1112,7 @@ impl Style {
                 parent.line_height,
             )
             .max(0.0),
+            align: self.text.align.unwrap_or(parent.align),
         }
     }
 }
@@ -1140,6 +1162,8 @@ pub struct ComputedText {
     pub italic: bool,
     /// The line height as a multiple of the font size.
     pub line_height: f32,
+    /// Where lines sit in a box wider than they are.
+    pub align: TextAlign,
 }
 
 impl ComputedText {
@@ -1151,6 +1175,7 @@ impl ComputedText {
             weight: 400,
             italic: false,
             line_height: 1.3,
+            align: TextAlign::Start,
         }
     }
 

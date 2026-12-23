@@ -21,10 +21,11 @@ let hint = label("Changes save automatically").text_color(ColorToken::TEXT_MUTED
 | `font_weight(700)` | Numeric weight. Regular is 400 and bold is 700. |
 | `italic(true)` | Request an italic face. |
 | `line_height(1.4)` | Line height as a multiple of the font size. |
+| `text_align(TextAlign::Center)` | Where the lines sit in [width to spare](#alignment). |
 | `max_lines(Option<u32>)` | The most lines shown, `Some(n)` or `None`. |
 
 Each method also accepts a closure. Only `max_lines` is specific to labels.
-The other six work on any element and [inherit](./styling#text-style).
+The other seven work on any element and [inherit](./styling#text-style).
 For a color closure, return a color or token converted with `.into()`.
 
 A label wraps at the width its parent gives it, and its height follows the number of lines. A label with `max_lines` keeps its first lines and reports their height. When a label is truncated, its last visible line is cut back to fit an ellipsis at the reading end. The ellipsis goes on the left in a right-to-left paragraph, even if its last visible line contains only Latin text. The marker uses the cut run’s font if it has an ellipsis or a full stop. Otherwise the font fallback chain is searched for an ellipsis and then for a full stop; a full-stop marker uses three dots. The accessible value keeps the full text, so a screen reader reads what was cut. A width below the ellipsis's own advance leaves it standing alone and past the width.
@@ -35,6 +36,27 @@ use smudge::prelude::*;
 let name = label("Long department name").max_lines(Some(2));
 let open = label("Open-ended").max_lines(None);
 ```
+
+### Alignment
+
+`text_align` places the lines of a label or a rich text in a box wider than they are. Set it on a container, and every text below it follows:
+
+```rust
+use smudge::prelude::*;
+
+let card = column()
+    .text_align(TextAlign::Center)
+    .child(label("12:40").font_size(40.0))
+    .child(label("Round 3 of 8, then a rest of two minutes").max_lines(Some(2)));
+```
+
+In a stylesheet, write `.card { text-align: center; }` with `start`, `center` or `end`. Start and end follow the element's writing direction and not the script of the text: in a right-to-left element, `Start` is the right edge and `End` the left one. Each line is placed by itself, a cut line together with its ellipsis, and a line wider than its box begins at the start edge.
+
+A label in a row is only as wide as its text and has no width to spare. Give it some with `grow(1.0)`, or move it with `justify_content` on the row. In a column, a label takes the whole width unless `align_items` or `align_self` says otherwise.
+
+A new alignment repaints the text and lays nothing out.
+
+Controls keep their text at the start edge, so a centered page does not center what is in them: buttons, checkboxes, switches, radio buttons, tabs, menus, dropdowns, tables, trees, toasts, the names and messages of fields, text fields, code views and diff views. Give a control an alignment of its own with a builder or a rule, such as `button { text-align: center; }`, which centers the lines of a caption that wraps. A caption on one line is only as wide as its text, so `justify_content(Justify::Center)` on the button centers it. A text field takes its alignment [the same way](#text-input), and a text area always starts its lines at the start edge.
 
 ### Default style
 
@@ -337,7 +359,7 @@ let form = column()
 `text_align` places the line when the field has width to spare:
 
 ```rust
-use smudge::text::TextAlign;
+use smudge::prelude::*;
 
 let amount = text_input(RwSignal::new(String::new()))
     .width(px(120.0))

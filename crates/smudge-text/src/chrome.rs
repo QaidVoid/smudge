@@ -21,7 +21,7 @@ use smudge_core::input::{ClipboardAction, Handled, KeyEvent, Modifiers, TextTouc
 use smudge_core::paint::GlyphRun;
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::style::{Edges, Length, Part, WritingDirection, px};
+use smudge_core::style::{Edges, Length, Part, TextAlign, WritingDirection, px};
 use smudge_core::timer::{self, TimerHandle};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Widget};
@@ -32,7 +32,6 @@ use crate::handles::{Handles, copied};
 use crate::input::{Editor, READ_BY_INPUT_METHODS, caret_left};
 use crate::layout::{TextLayout, break_rtl};
 use crate::style::TextStyle;
-use crate::text_input::TextAlign;
 
 /// How long the caret stays visible or hidden in one blink.
 pub(crate) const BLINK_PERIOD: Duration = Duration::from_millis(530);

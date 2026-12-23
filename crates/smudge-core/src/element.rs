@@ -57,7 +57,7 @@ use crate::semantics::{
 };
 use crate::style::{
     Align, Direction, Display, EdgeValues, Edges, FontFamilies, FontFamily, Justify, LayoutProps,
-    Length, Overflow, PaintProps, Position, PropSet, Shadow, Style, StyleField, Track,
+    Length, Overflow, PaintProps, Position, PropSet, Shadow, Style, StyleField, TextAlign, Track,
     WritingDirection,
 };
 use crate::theme::{
@@ -596,6 +596,7 @@ static_values!(
     Align,
     Justify,
     Overflow,
+    TextAlign,
     Vec<Track>,
     Point,
     Placement,
@@ -858,6 +859,7 @@ pub(crate) enum Prop {
     FontWeight,
     Italic,
     LineHeight,
+    TextAlign,
     Radius,
     Underline,
     Opacity,
@@ -909,6 +911,7 @@ impl Prop {
             Self::FontWeight => StyleField::FontWeight,
             Self::Italic => StyleField::Italic,
             Self::LineHeight => StyleField::LineHeight,
+            Self::TextAlign => StyleField::TextAlign,
             Self::Underline => StyleField::Underline,
             Self::Opacity => StyleField::Opacity,
             Self::Radius => StyleField::CornerRadius,
@@ -2682,6 +2685,28 @@ impl<W: Widget> Element<W> {
     pub fn line_height(self, height: impl Into<Value<f32>>) -> Self {
         self.text_value(Prop::LineHeight, height, |style, height| {
             style.text.line_height = Some(height)
+        })
+    }
+
+    /// Sets where the lines of the text sit in a box wider than they are.
+    ///
+    /// Descendants inherit it, except controls such as buttons, menus,
+    /// dropdowns, tables, text fields, code views and diff views, which take it
+    /// only from a builder or a stylesheet rule of their own. A label is as
+    /// wide as its text in a row, so give it the width to spare with
+    /// [`Element::grow`], or place it with [`Element::justify_content`] on the
+    /// row, which is also how a button centers its caption. A change repaints
+    /// the text without measuring it again.
+    ///
+    /// ```
+    /// use smudge_core::style::TextAlign;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let card = panel().text_align(TextAlign::Center);
+    /// ```
+    pub fn text_align(self, align: impl Into<Value<TextAlign>>) -> Self {
+        self.text_value(Prop::TextAlign, align, |style, align| {
+            style.text.align = Some(align)
         })
     }
 

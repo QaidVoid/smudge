@@ -33,7 +33,7 @@ use crate::layout::Ellipsis;
 use crate::layout::RichLayout;
 use crate::layout::TextLayout;
 use crate::layout::Truncation;
-use crate::layout::{aligned_rtl, trim_hanging_whitespace};
+use crate::layout::{placed, trim_hanging_whitespace};
 
 thread_local! {
     /// The font blobs already mapped out of parley's font data, keyed by the
@@ -237,7 +237,7 @@ pub(crate) fn glyph_runs_with<B: parley::Brush>(
     let kept_lines = truncation.map_or(usize::MAX, |truncation| truncation.kept_lines);
     let mut runs = Vec::new();
     let rtl = layout.is_rtl();
-    let aligned = aligned_rtl(layout);
+    let aligned = placed(layout);
     for (line_index, line) in layout.lines().enumerate().take(kept_lines) {
         let cut = match truncation {
             Some(truncation) if line_index + 1 == truncation.kept_lines => truncation.cut.as_ref(),

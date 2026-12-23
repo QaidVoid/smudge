@@ -9,7 +9,7 @@ use smudge_core::element::{Element, IntoElement, RevealOrder};
 use smudge_core::geometry::{Color, Point};
 use smudge_core::input::{InputEvent, Key, Modifiers, Pointer, PointerButton};
 use smudge_core::reactive::RwSignal;
-use smudge_core::style::px;
+use smudge_core::style::{WritingDirection, px};
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window::Cursor;
 use smudge_test::Harness;
@@ -978,12 +978,18 @@ fn mounted_carets_use_the_rewrapped_line_before_paint() {
     }
 }
 
-fn check_rtl_caret_reveal(rich: bool, remeasure: bool) {
+/// Reveals a caret in a row whose text sits at the far right edge, because it
+/// starts there or because it is aligned to the end.
+fn check_caret_reveal(rich: bool, remeasure: bool, direction: WritingDirection) {
     use smudge_core::element::show;
     use smudge_core::reactive::prelude::*;
-    use smudge_core::style::{Edges, Overflow, WritingDirection};
+    use smudge_core::style::{Edges, Overflow, TextAlign};
     use smudge_text::{Span, rich_text, selection_scope_revealing};
 
+    let align = match direction {
+        WritingDirection::LeftToRight => TextAlign::End,
+        WritingDirection::RightToLeft => TextAlign::Start,
+    };
     const VIEWPORT: f32 = 160.0;
     let mounted = RwSignal::new(remeasure);
     let visible = mounted.clone();
@@ -1030,7 +1036,8 @@ fn check_rtl_caret_reveal(rich: bool, remeasure: bool) {
                             ..Edges::all(8.0)
                         })
                         .font_weight(move || font.get())
-                        .writing_direction(WritingDirection::RightToLeft),
+                        .text_align(align)
+                        .writing_direction(direction),
                     )
             },
         )
@@ -1093,18 +1100,27 @@ fn check_rtl_caret_reveal(rich: bool, remeasure: bool) {
 
 #[test]
 fn keyboard_reveals_the_unmounted_rtl_label_caret() {
-    check_rtl_caret_reveal(false, false);
+    check_caret_reveal(false, false, WritingDirection::RightToLeft);
 }
 
 #[test]
 fn keyboard_reveals_the_unmounted_rtl_rich_text_caret() {
-    check_rtl_caret_reveal(true, false);
+    check_caret_reveal(true, false, WritingDirection::RightToLeft);
 }
 
 #[test]
 fn keyboard_reveals_the_remeasured_rtl_caret() {
     for rich in [true, false] {
-        check_rtl_caret_reveal(rich, true);
+        check_caret_reveal(rich, true, WritingDirection::RightToLeft);
+    }
+}
+
+#[test]
+fn keyboard_reveals_the_caret_of_text_aligned_to_the_end() {
+    for rich in [true, false] {
+        for remeasure in [true, false] {
+            check_caret_reveal(rich, remeasure, WritingDirection::LeftToRight);
+        }
     }
 }
 

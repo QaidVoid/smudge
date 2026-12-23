@@ -1,20 +1,24 @@
 //! Mounted controls and their parts, as a theme sees them.
 
-use smudge_core::element::IntoElement;
+use std::rc::Rc;
+
+use smudge_core::element::{AnyElement, IntoElement};
 use smudge_core::geometry::Point;
-use smudge_core::input::Key;
+use smudge_core::input::{InputEvent, Key, PointerButton};
+use smudge_core::paint::{DisplayItem, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::style::{Align, px};
+use smudge_core::style::{Align, TextAlign, px};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::{ColorScheme, ColorToken, Theme};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{TextSystem, label, text_input};
 use smudge_widgets::{
-    ButtonExt, FieldExt, Toast, ToastKind, Toasts, button, checkbox, collapsible, column,
-    default_stylesheet, dropdown, field, hyperlink, menu, menu_bar, menu_check_item, menu_item,
-    menu_separator, modal, number_field, progress, radio_group, range_slider, scroll, separator,
-    slider, spinner, submenu, switch, tabs, toast_host,
+    ButtonExt, Column, ContextMenuExt, FieldExt, Toast, ToastKind, Toasts, button, checkbox,
+    collapsible, column, default_stylesheet, dropdown, field, hyperlink, menu, menu_bar,
+    menu_check_item, menu_item, menu_separator, modal, number_field, progress, radio_group,
+    range_slider, scroll, separator, slider, spinner, submenu, switch, table, tabs, title_area,
+    toast_host, tree_view,
 };
 
 const NAMES: &str = "
@@ -524,4 +528,171 @@ fn toast_rules_reach_the_host_error_card_message_and_action() {
     plain.background("toast", 159, 137);
     plain.apply("toast.error { background: #ff00ff; }".into());
     assert!(!plain.marked(159, 137));
+}
+
+/// Text that wraps in the narrow window, which leaves room beside its lines.
+const LONG: &str = "Keep the older one and ask again a little later";
+
+/// Presses near the start of the control, which opens what it has.
+fn press(window: &mut Harness) {
+    window.click(Point { x: 20.0, y: 12.0 });
+}
+
+/// Presses there with the second button.
+fn press_second(window: &mut Harness) {
+    let at = Point { x: 20.0, y: 12.0 };
+    window.event(InputEvent::pointer_down(at, PointerButton::Secondary));
+    window.event(InputEvent::pointer_up(at, PointerButton::Secondary));
+}
+
+/// A control, and what shows all of it.
+type Control = (&'static str, fn(&mut Harness), fn() -> AnyElement);
+
+/// Where the first glyph of each run stands when the page around `control` has
+/// this alignment.
+fn text_places((_, open, build): Control, align: TextAlign) -> Vec<f32> {
+    TextSystem::bundled_only().install();
+    let mut window = Harness::new(130.0, 400.0, 1.0, move || {
+        panel().column().text_align(align).child(build())
+    });
+    window.app().set_reduced_motion(true);
+    window.settle();
+    open(&mut window);
+    window.settle();
+    let list = &window.app().frame().list;
+    list.items()
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Op(PaintOp::Glyphs(run)) => run.glyphs.first().map(|glyph| glyph.x),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn controls_keep_their_text_at_the_start_in_a_centered_page() {
+    let controls: [Control; 15] = [
+        ("button", |_| {}, || button(LONG).into_any()),
+        (
+            "checkbox",
+            |_| {},
+            || checkbox(LONG, RwSignal::new(true)).into_any(),
+        ),
+        (
+            "switch",
+            |_| {},
+            || switch(LONG, RwSignal::new(true)).into_any(),
+        ),
+        (
+            "radio",
+            |_| {},
+            || radio_group(RwSignal::new(1)).option(1, LONG).into_any(),
+        ),
+        (
+            "tab",
+            |_| {},
+            || tabs(RwSignal::new(0)).tab(LONG, panel).into_any(),
+        ),
+        (
+            "toast",
+            |_| {},
+            || {
+                let toasts = Toasts::new();
+                toasts.show(format!("{LONG} and {LONG}"));
+                toast_host(&toasts).into_any()
+            },
+        ),
+        (
+            "collapsible",
+            |_| {},
+            || collapsible(RwSignal::new(false), label(LONG).shrink(1.0), panel).into_any(),
+        ),
+        ("dropdown", press, || {
+            let choices = || vec![String::from("Red"), String::from("A much longer one")];
+            dropdown(choices, RwSignal::new(0)).into_any()
+        }),
+        ("menu", press, || {
+            menu("Edit", || vec![menu_item("Cut", || {}).shortcut("Ctrl+X")]).into_any()
+        }),
+        (
+            "menu bar",
+            |_| {},
+            || menu_bar().menu(LONG, Vec::new).into_any(),
+        ),
+        ("context menu", press_second, || {
+            let items = || vec![menu_item("Cut", || {}).shortcut("Ctrl+X")];
+            let page = panel().width(px(90.0)).height(px(30.0));
+            page.context_menu(items).into_any()
+        }),
+        (
+            "table",
+            |_| {},
+            || {
+                let columns = [Column::new("Name", 120.0, 40.0, Align::Start, false)];
+                table(columns, || Rc::from([1]), |row| *row, |_, _| label(LONG))
+                    .height(px(200.0))
+                    .into_any()
+            },
+        ),
+        (
+            "tree",
+            |_| {},
+            || {
+                let none = |_: &i32| Rc::from([]);
+                tree_view(|| Rc::from([1]), none, |row| *row, 60.0, |_, _| label(LONG))
+                    .height(px(200.0))
+                    .into_any()
+            },
+        ),
+        (
+            "field",
+            |_| {},
+            || {
+                field(LONG, text_input(RwSignal::new(String::new())))
+                    .hint("Short")
+                    .into_any()
+            },
+        ),
+        (
+            "title bar",
+            |_| {},
+            || title_area().child(label("Notes")).into_any(),
+        ),
+    ];
+    for control in controls {
+        let places = text_places(control, TextAlign::Start);
+        assert!(!places.is_empty(), "{} shows text", control.0);
+        for align in [TextAlign::Center, TextAlign::End] {
+            assert_eq!(text_places(control, align), places, "{}", control.0);
+        }
+    }
+}
+
+#[test]
+fn what_a_container_shows_follows_the_page_around_it() {
+    let containers: [Control; 3] = [
+        (
+            "tab panel",
+            |_| {},
+            || {
+                tabs(RwSignal::new(0))
+                    .tab("One", || label("Two"))
+                    .into_any()
+            },
+        ),
+        (
+            "collapsible",
+            |_| {},
+            || collapsible(RwSignal::new(true), panel(), || label("Two")).into_any(),
+        ),
+        ("scroll view", |_| {}, || scroll(label("Two")).into_any()),
+    ];
+    for container in containers {
+        let places = |align| text_places(container, align).last().copied();
+        assert!(
+            places(TextAlign::Center) > places(TextAlign::Start),
+            "{}",
+            container.0
+        );
+    }
 }

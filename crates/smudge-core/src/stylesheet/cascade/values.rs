@@ -195,6 +195,12 @@ pub(super) fn apply(
             CssValue::Inherit => style.text.line_height = None,
             _ => {}
         },
+        TextAlign => match value {
+            CssValue::TextAlign(align) => style.text.align = Some(*align),
+            CssValue::Initial => style.text.align = Some(crate::style::TextAlign::Start),
+            CssValue::Inherit => style.text.align = None,
+            _ => {}
+        },
         Opacity => scalar!(paint.opacity, Number, Some),
         TextDecorationLine => scalar!(paint.underline, Bool, Some),
         Transition => scalar!(paint.transition, Spring, Some),

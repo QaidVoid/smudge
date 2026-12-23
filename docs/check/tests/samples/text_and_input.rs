@@ -80,6 +80,16 @@ fn max_lines() {
 }
 
 #[test]
+fn alignment() {
+    use smudge::prelude::*;
+    
+    let card = column()
+        .text_align(TextAlign::Center)
+        .child(label("12:40").font_size(40.0))
+        .child(label("Round 3 of 8, then a rest of two minutes").max_lines(Some(2)));
+}
+
+#[test]
 fn default_style() {
     let size = RwSignal::new(15.0_f32);
     let shown = size.clone();
@@ -242,7 +252,7 @@ fn form() {
 
 #[test]
 fn aligned_input() {
-    use smudge::text::TextAlign;
+    use smudge::prelude::*;
 
     let amount = text_input(RwSignal::new(String::new()))
         .width(px(120.0))

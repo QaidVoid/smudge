@@ -2927,7 +2927,7 @@ impl WidgetTree {
         let paint_changed = scope_paint
             || links_changed
             || resolved.paint != node.resolved.paint
-            || (color_changed && node.uses_text)
+            || ((color_changed || text.align != node.text.align) && node.uses_text)
             || resolved.text != node.resolved.text
             || resolved.font_size_in_em != node.resolved.font_size_in_em
             || (node.transition.is_some() && scope_changed && resolved.text.color.is_some());

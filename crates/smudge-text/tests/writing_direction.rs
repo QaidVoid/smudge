@@ -2089,3 +2089,634 @@ fn the_ime_anchor_of_an_overflowing_selection_stays_inside_the_field() {
         near(ime.x1, field.x1);
     }
 }
+
+const ALIGNMENTS: [(WritingDirection, TextAlign); 6] = [
+    (Ltr, TextAlign::Start),
+    (Ltr, TextAlign::Center),
+    (Ltr, TextAlign::End),
+    (Rtl, TextAlign::Start),
+    (Rtl, TextAlign::Center),
+    (Rtl, TextAlign::End),
+];
+
+/// Checks that what a line shows from `left` to `right` sits where the
+/// alignment puts it in a box from `x0` to `x1`.
+fn assert_aligned(
+    (direction, align): (WritingDirection, TextAlign),
+    (left, right): (f32, f32),
+    (x0, x1): (f32, f32),
+) {
+    match (direction, align) {
+        (_, TextAlign::Center) => near(left - x0, x1 - right),
+        (Ltr, TextAlign::Start) | (Rtl, TextAlign::End) => near(left, x0),
+        (Ltr, TextAlign::End) | (Rtl, TextAlign::Start) => near(right, x1),
+    }
+}
+
+/// Checks that both paint the same glyphs at the same places.
+fn assert_same_glyphs(harness: &mut Harness, expected: &mut Harness) {
+    let (painted, expected) = (glyphs(harness), glyphs(expected));
+    assert_eq!(painted.len(), expected.len());
+    for (painted, expected) in painted.iter().zip(&expected) {
+        near(painted.x, expected.x);
+        near(painted.y, expected.y);
+    }
+}
+
+/// The left and right edge of the text each line of the node shows, without
+/// the space it ends with.
+fn shown_lines(node: &SemanticsNode) -> Vec<(f32, f32)> {
+    let mut lines: Vec<(f32, f32, f32)> = Vec::new();
+    for run in &node.text_runs {
+        let mut left = f32::INFINITY;
+        let mut right = f32::NEG_INFINITY;
+        let mut byte = 0;
+        for (index, length) in run.character_lengths.iter().enumerate() {
+            let end = byte + usize::from(*length);
+            if !run.text[byte..end].trim().is_empty() {
+                let from = run.character_positions[index];
+                let to = from + run.character_widths[index];
+                let (x0, x1) = if run.right_to_left {
+                    (run.bounds.x1 - to, run.bounds.x1 - from)
+                } else {
+                    (run.bounds.x0 + from, run.bounds.x0 + to)
+                };
+                left = left.min(x0);
+                right = right.max(x1);
+            }
+            byte = end;
+        }
+        if left > right {
+            continue;
+        }
+        match lines.last_mut() {
+            Some(line) if line.0 == run.bounds.y0 => {
+                line.1 = line.1.min(left);
+                line.2 = line.2.max(right);
+            }
+            _ => lines.push((run.bounds.y0, left, right)),
+        }
+    }
+    lines
+        .into_iter()
+        .map(|(_, left, right)| (left, right))
+        .collect()
+}
+
+const LATIN: &str = "one two three four five";
+const HEBREW: &str = "שלום עולם עוד שלום עולם";
+
+#[test]
+fn every_wrapped_line_sits_where_the_element_aligns_it_whatever_its_script() {
+    for place in ALIGNMENTS {
+        for text in [
+            LATIN,
+            HEBREW,
+            "one שלום two עולם three",
+            "one שלום עולם עוד",
+            "one שלום עולם עוד שלום עולם עוד שלום",
+        ] {
+            for rich in [false, true] {
+                let build = move |align: Option<TextAlign>| {
+                    let mut harness = surface(100.0, 120.0, move || {
+                        let host = panel().column().width(px(100.0));
+                        let host = match align {
+                            Some(align) => host.text_align(align),
+                            None => host,
+                        };
+                        if rich {
+                            host.child(rich_text(Rc::from([
+                                Span::new(&text[..4], SpanStyle::default()),
+                                Span::new(&text[4..], SpanStyle::default()),
+                            ])))
+                        } else {
+                            host.child(label(text))
+                        }
+                    });
+                    harness.app().set_writing_direction(place.0);
+                    harness.settle();
+                    harness
+                };
+                let mut aligned = build(Some(place.1));
+                let text = node(&mut aligned, Role::Label);
+                let lines = shown_lines(&text);
+                assert!(lines.len() > 1, "the text wraps");
+                for line in lines {
+                    let gap = match place {
+                        (Ltr, TextAlign::Start) if text.value.as_deref() != Some(LATIN) => line.0,
+                        (Rtl, TextAlign::Start) if text.value.as_deref() != Some(HEBREW) => {
+                            100.0 - line.1
+                        }
+                        _ => {
+                            assert_aligned(place, line, (0.0, 100.0));
+                            continue;
+                        }
+                    };
+                    assert!(
+                        (-0.02..3.7).contains(&gap),
+                        "a line that ends in the other direction can have its last space first, \
+                         and {gap} is more than a space"
+                    );
+                }
+                let plain = node(&mut build(None), Role::Label);
+                assert_eq!(text.bounds, plain.bounds);
+                let words = |node: &SemanticsNode| {
+                    node.text_runs
+                        .iter()
+                        .map(|run| run.text.clone())
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(words(&text), words(&plain));
+                aligned.assert_matches_full_repaint();
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cut_line_is_aligned_with_its_ellipsis() {
+    for place in ALIGNMENTS {
+        for text in [
+            "one\ntwo",
+            "שלום\nעוד",
+            LATIN,
+            HEBREW,
+            "one\nunbreakableword\n",
+        ] {
+            for lines in [1, 2] {
+                let mut harness = surface(60.0, 80.0, move || {
+                    panel().column().width(px(60.0)).child(
+                        label(text)
+                            .underline(true)
+                            .text_align(place.1)
+                            .max_lines(Some(lines)),
+                    )
+                });
+                harness.app().set_writing_direction(place.0);
+                harness.settle();
+                let last = harness
+                    .app()
+                    .frame()
+                    .list
+                    .items()
+                    .iter()
+                    .filter_map(|item| match item {
+                        DisplayItem::Op(PaintOp::Glyphs(run)) => run.glyphs.last().map(|g| g.y),
+                        _ => None,
+                    })
+                    .fold(0.0, f32::max);
+                let ink = ink_of_line(&mut harness, last);
+                let underline = underline_of_line(&mut harness, last);
+                assert!(
+                    underline.0 > ink.0 - 2.0 && underline.1 < ink.1 + 5.0,
+                    "{place:?} {text}: {underline:?} under {ink:?}"
+                );
+                assert!(
+                    underline.0 < ink.0 + 2.0 || underline.1 > ink.1 - 2.0,
+                    "{place:?} {text}: {underline:?} begins with {ink:?}"
+                );
+                let slack = 60.0 - (ink.1 - ink.0);
+                assert!(slack > 0.0, "the line fits");
+                let side = if place == (Rtl, TextAlign::Start) {
+                    5.0
+                } else {
+                    3.0
+                };
+                match place {
+                    (_, TextAlign::Center) => {
+                        assert!(
+                            (ink.0 - (60.0 - ink.1)).abs() < side,
+                            "{place:?} {text}: {ink:?}"
+                        );
+                    }
+                    (Ltr, TextAlign::Start) | (Rtl, TextAlign::End) => {
+                        assert!(ink.0 < side, "{place:?} {text}: {ink:?}");
+                    }
+                    (Ltr, TextAlign::End) | (Rtl, TextAlign::Start) => {
+                        assert!(60.0 - ink.1 < side, "{place:?} {text}: {ink:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The left and right edge of the rectangles just below the baseline `y`.
+fn underline_of_line(harness: &mut Harness, y: f32) -> (f32, f32) {
+    harness
+        .app()
+        .frame()
+        .list
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Op(PaintOp::FillRect { rect, .. }) => Some(rect),
+            _ => None,
+        })
+        .filter(|rect| (y..y + 6.0).contains(&rect.y0))
+        .map(|rect| (rect.x0, rect.x1))
+        .reduce(|one, other| (one.0.min(other.0), one.1.max(other.1)))
+        .expect("the line is underlined")
+}
+
+/// The left and right edge of the dark pixels just above the baseline `y`.
+fn ink_of_line(harness: &mut Harness, y: f32) -> (f32, f32) {
+    let rows = (y - 9.0).max(0.0) as u32..y as u32 + 1;
+    let inked: Vec<u32> = (0..60)
+        .filter(|&x| {
+            rows.clone()
+                .any(|y| harness.pixel(x, y).is_some_and(|pixel| pixel[0] < 160))
+        })
+        .collect();
+    (
+        *inked.first().expect("the line shows ink") as f32,
+        *inked.last().expect("the line shows ink") as f32 + 1.0,
+    )
+}
+
+#[test]
+fn a_line_wider_than_its_box_keeps_its_start_in_sight() {
+    for (direction, align) in ALIGNMENTS {
+        let mut harness = surface(40.0, 60.0, move || {
+            panel()
+                .column()
+                .width(px(40.0))
+                .text_align(align)
+                .child(label("unbreakableword"))
+        });
+        harness.app().set_writing_direction(direction);
+        harness.settle();
+        let (left, right) = shown_lines(&node(&mut harness, Role::Label))[0];
+        assert!(right - left > 40.0, "the word does not fit");
+        match direction {
+            Ltr => near(left, 0.0),
+            Rtl => near(right, 40.0),
+        }
+    }
+}
+
+#[test]
+fn a_new_alignment_moves_the_lines_without_a_layout() {
+    for direction in [Ltr, Rtl] {
+        let pressed = Rc::new(std::cell::Cell::new(0));
+        let build = |align: RwSignal<TextAlign>| {
+            let pressed = Rc::clone(&pressed);
+            let mut harness = surface(200.0, 160.0, move || {
+                panel().column().text_align(move || align.get()).children([
+                    label(LATIN).width(px(90.0)).into_any(),
+                    label("one\ntwo").max_lines(Some(1)).into_any(),
+                    rich_text(Rc::from([
+                        Span::new("one ", SpanStyle::default()),
+                        Span::link("two", move || pressed.set(pressed.get() + 1)),
+                    ]))
+                    .into_any(),
+                ])
+            });
+            harness.app().set_writing_direction(direction);
+            harness.settle();
+            harness
+        };
+        let align = RwSignal::new(TextAlign::Start);
+        let mut harness = build(align.clone());
+        for wanted in [TextAlign::Center, TextAlign::End] {
+            align.set(wanted);
+            assert!(!harness.frame().layout_ran);
+            let nodes = harness.app().semantics_nodes();
+            let labels = nodes.iter().filter(|node| node.role == Role::Label);
+            for label in labels.filter(|node| node.value.as_deref() != Some("one\ntwo")) {
+                for line in shown_lines(label) {
+                    let edges = (label.bounds.x0, label.bounds.x1);
+                    assert_aligned((direction, wanted), line, edges);
+                }
+            }
+            harness.assert_matches_full_repaint();
+            assert_same_glyphs(&mut harness, &mut build(RwSignal::new(wanted)));
+            let text = nodes
+                .iter()
+                .find(|node| node.value.as_deref() == Some("one two"))
+                .expect("the link is shown");
+            let before = pressed.get();
+            harness.click(center(run(text, "two").bounds));
+            assert_eq!(pressed.get(), before + 1, "{direction:?} {wanted:?}");
+        }
+        align.set(TextAlign::Start);
+        assert!(!harness.frame().layout_ran);
+        assert_same_glyphs(&mut harness, &mut build(RwSignal::new(TextAlign::Start)));
+    }
+}
+
+#[test]
+fn a_press_on_aligned_text_finds_the_link_and_the_character_under_it() {
+    use smudge_text::{SelectableExt, selection_scope};
+    use std::cell::Cell;
+
+    for place in ALIGNMENTS {
+        let pressed = Rc::new(Cell::new(false));
+        let press = Rc::clone(&pressed);
+        let mut harness = surface(200.0, 60.0, move || {
+            panel()
+                .column()
+                .text_align(place.1)
+                .child(rich_text(Rc::from([
+                    Span::new("one ", SpanStyle::default()),
+                    Span::link("two", move || press.set(true)),
+                ])))
+        });
+        harness.app().set_writing_direction(place.0);
+        harness.settle();
+        let text = node(&mut harness, Role::Label);
+        harness.click(center(run(&text, "two").bounds));
+        assert!(pressed.get(), "{place:?}");
+
+        let mut harness = surface(200.0, 60.0, move || {
+            panel().column().child(selection_scope(
+                || Rc::from([0u8]),
+                |_: &u8| String::from("abcd"),
+                move || label("abcd").text_align(place.1).selectable(0u8),
+            ))
+        });
+        harness.app().set_writing_direction(place.0);
+        harness.settle();
+        let text = node(&mut harness, Role::Label);
+        let shown = &text.text_runs[0];
+        let at = |index: usize| Point {
+            x: shown.bounds.x0 + shown.character_positions[index] + 1.0,
+            y: center(shown.bounds).y,
+        };
+        harness.button_down(at(1));
+        harness.move_to(at(3));
+        harness.button_up(at(3));
+        harness.settle();
+        let selection = node(&mut harness, Role::Label)
+            .text_selection
+            .expect("the drag selects");
+        let (from, to) = (selection.anchor.byte, selection.focus.byte);
+        assert_eq!((from.min(to), from.max(to)), (1, 3), "{place:?}");
+        harness.assert_matches_full_repaint();
+    }
+}
+
+#[test]
+fn the_ring_of_a_focused_link_follows_a_new_alignment() {
+    for direction in [Ltr, Rtl] {
+        let build = |align: RwSignal<TextAlign>| {
+            let mut harness = surface(200.0, 60.0, move || {
+                panel()
+                    .column()
+                    .text_align(move || align.get())
+                    .child(rich_text(Rc::from([
+                        Span::new("one ", SpanStyle::default()),
+                        Span::link("two", || {}),
+                    ])))
+            });
+            harness.app().set_writing_direction(direction);
+            harness.settle();
+            harness.press_key(Key::Tab);
+            harness.settle();
+            harness
+        };
+        let ring = |harness: &mut Harness| {
+            let app = harness.app();
+            let (id, stop) = app.focused_stop().expect("the link has the focus");
+            app.focus_stop_rect(id, stop).expect("the link is shown")
+        };
+        let align = RwSignal::new(TextAlign::Start);
+        let mut harness = build(align.clone());
+        let mut before = ring(&mut harness);
+        for wanted in [TextAlign::Center, TextAlign::End, TextAlign::Start] {
+            align.set(wanted);
+            harness.frame();
+            let after = ring(&mut harness);
+            assert_ne!(after, before, "{direction:?} {wanted:?}");
+            let expected = ring(&mut build(RwSignal::new(wanted)));
+            near(after.x0, expected.x0);
+            near(after.x1, expected.x1);
+            before = after;
+        }
+    }
+}
+
+#[test]
+fn a_reveal_in_the_frame_of_a_new_alignment_finds_the_new_place() {
+    use smudge_core::element::RevealOrder;
+    use smudge_text::RichText;
+    use std::cell::Cell;
+
+    let build = |direction, align: RwSignal<TextAlign>, text: &'static str| {
+        let found = Rc::new(Cell::new(None));
+        let seen = Rc::clone(&found);
+        let asked = align.clone();
+        let mut harness = surface(200.0, 60.0, move || {
+            panel().column().text_align(move || align.get()).child(
+                rich_text(Rc::from([Span::new(text, SpanStyle::default())]))
+                    .width(px(60.0))
+                    .reveal_measured(move || {
+                        asked.get();
+                        let query = RichText::text_run_bounds(|| Some(0));
+                        let seen = Rc::clone(&seen);
+                        Some((RevealOrder::now(), move |text: &RichText, height| {
+                            seen.set(query(text, height));
+                            seen.get()
+                        }))
+                    }),
+            )
+        });
+        harness.app().set_writing_direction(direction);
+        harness.settle();
+        (harness, found)
+    };
+    let ends = [TextAlign::Start, TextAlign::Center, TextAlign::End];
+    let ways = ALIGNMENTS
+        .into_iter()
+        .flat_map(|(direction, from)| ends.map(move |to| (direction, from, to)));
+    for (direction, from, to) in ways {
+        for text in ["one two", "אב גד הו זח"] {
+            let align = RwSignal::new(from);
+            let (mut harness, found) = build(direction, align.clone(), text);
+            align.set(to);
+            harness.frame();
+            let bounds: Rect = found.get().expect("the reveal asks");
+            let painted = glyphs(&mut harness);
+            let row = painted.iter().filter(|glyph| glyph.y == painted[0].y);
+            let left = row.map(|glyph| glyph.x).fold(f32::INFINITY, f32::min)
+                - node(&mut harness, Role::Label).bounds.x0;
+            assert!(
+                (bounds.x0 - left).abs() < 1.0,
+                "{direction:?} {from:?} {to:?} {text}: {bounds:?} and not {left}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_drag_beside_an_aligned_line_leaves_its_separator_out() {
+    use smudge_text::{SelectableExt, selection_scope};
+
+    const TEXT: &str = "אב\u{2028}גד";
+    for (direction, align) in ALIGNMENTS {
+        if (direction, align) == (Ltr, TextAlign::Start) {
+            continue;
+        }
+        for rich in [false, true] {
+            let mut harness = surface(200.0, 60.0, move || {
+                panel().column().child(selection_scope(
+                    || Rc::from([0u8]),
+                    |_: &u8| String::from(TEXT),
+                    move || {
+                        if rich {
+                            rich_text(Rc::from([Span::new(TEXT, SpanStyle::default())]))
+                                .text_align(align)
+                                .padding(px(PAD))
+                                .selectable(0u8)
+                                .into_any()
+                        } else {
+                            label(TEXT)
+                                .text_align(align)
+                                .padding(px(PAD))
+                                .selectable(0u8)
+                                .into_any()
+                        }
+                    },
+                ))
+            });
+            harness.app().set_writing_direction(direction);
+            harness.settle();
+            let text = node(&mut harness, Role::Label);
+            let first = text.text_runs[0].bounds;
+            let y = center(first).y;
+            let from = Point {
+                x: first.x1 - 1.0,
+                y,
+            };
+            let beside = Point {
+                x: first.x0 - 3.0,
+                y,
+            };
+            harness.button_down(from);
+            harness.move_to(beside);
+            harness.button_up(beside);
+            harness.settle();
+            let selection = node(&mut harness, Role::Label)
+                .text_selection
+                .expect("the drag selects");
+            let bytes = (selection.anchor.byte, selection.focus.byte);
+            assert_eq!(
+                (bytes.0.min(bytes.1), bytes.0.max(bytes.1)),
+                (0, "אב".len()),
+                "{direction:?} {align:?} {rich}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_field_takes_its_alignment_from_its_own_rule_and_not_from_the_container() {
+    let mut harness = surface(200.0, 120.0, || {
+        panel()
+            .column()
+            .class("card")
+            .child(label("Name"))
+            .child(text_input(RwSignal::new(String::from("plain"))))
+            .child(text_input(RwSignal::new(String::from("sum"))).class("sum"))
+    });
+    harness
+        .app()
+        .add_stylesheet(smudge_core::stylesheet::Stylesheet::parse(
+            "app.css",
+            ".card { text-align: center; } .sum { text-align: end; }",
+        ));
+    harness.settle();
+    let nodes = harness.app().semantics_nodes();
+    let edges = |prefix: &str| {
+        let node = nodes
+            .iter()
+            .find(|node| node.text_runs.iter().any(|run| run.text == prefix))
+            .expect("the text is shown");
+        shown_lines(node)[0]
+    };
+    assert_aligned((Ltr, TextAlign::Center), edges("Name"), (0.0, 200.0));
+    assert_aligned((Ltr, TextAlign::Start), edges("plain"), (0.0, 200.0));
+    assert_aligned((Ltr, TextAlign::End), edges("sum"), (0.0, 199.0));
+}
+
+#[test]
+fn the_caret_follows_a_field_whose_alignment_changes() {
+    for direction in [Ltr, Rtl] {
+        let build = |align: RwSignal<TextAlign>| {
+            let mut harness = surface(200.0, 60.0, move || {
+                panel().column().child(
+                    text_input(RwSignal::new(String::from("sum"))).text_align(move || align.get()),
+                )
+            });
+            harness.app().set_writing_direction(direction);
+            harness.settle();
+            let field = node(&mut harness, Role::TextInput).bounds;
+            harness.click(center(field));
+            harness.press_key(Key::End);
+            harness.settle();
+            harness
+        };
+        let align = RwSignal::new(TextAlign::Start);
+        let mut harness = build(align.clone());
+        for wanted in [TextAlign::Center, TextAlign::End, TextAlign::Start] {
+            align.set(wanted);
+            assert!(!harness.frame().layout_ran);
+            let bar = assert_caret_inside(&mut harness);
+            let text = node(&mut harness, Role::TextInput);
+            let shown = run(&text, "sum").bounds;
+            assert!((bar.x0 - shown.x1).abs() <= 1.02);
+            let mut expected = build(RwSignal::new(wanted));
+            near(bar.x0, caret(&mut expected).x0);
+            assert_same_glyphs(&mut harness, &mut expected);
+            harness.assert_matches_full_repaint();
+        }
+    }
+}
+
+#[test]
+fn aligned_text_snapshots() {
+    for (place, name) in ALIGNMENTS.into_iter().zip([
+        "aligned_ltr_start.png",
+        "aligned_ltr_center.png",
+        "aligned_ltr_end.png",
+        "aligned_rtl_start.png",
+        "aligned_rtl_center.png",
+        "aligned_rtl_end.png",
+    ]) {
+        let mut harness = surface(200.0, 168.0, move || {
+            let (first, second) = match place.0 {
+                Ltr => ("Seven minutes left ", "and שלום in between"),
+                Rtl => ("שלום עולם ", "and seven עוד minutes left"),
+            };
+            panel()
+                .column()
+                .padding(px(8.0))
+                .gap(6.0)
+                .background(Color::rgb(242, 246, 251))
+                .text_align(place.1)
+                .child(label(format!("{first}{second}")).font_size(18.0))
+                .child(label(format!("{first}\n{second}")).max_lines(Some(1)))
+                .child(
+                    label(format!("{first}{second} {first}{second}"))
+                        .underline(true)
+                        .max_lines(Some(2)),
+                )
+                .child(rich_text(Rc::from([
+                    Span::new(first, SpanStyle::default()),
+                    Span::new(
+                        second,
+                        SpanStyle {
+                            background: Some(Color::rgb(255, 224, 130).into()),
+                            strikethrough: true,
+                            ..SpanStyle::default()
+                        },
+                    ),
+                    Span::new(" one two", SpanStyle::default()),
+                ])))
+        });
+        harness.app().set_writing_direction(place.0);
+        harness.settle();
+        harness.assert_matches_full_repaint();
+        insta::assert_binary_snapshot!(name, harness.png());
+    }
+}

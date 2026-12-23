@@ -4,7 +4,7 @@
 //! [`TextStyle`], measures itself from the laid out lines, and paints the
 //! resulting glyph runs. A change to the text, the font size, the weight,
 //! the family or the line cap lays the label out again, and a change to the
-//! color only repaints it.
+//! color or the alignment only repaints it.
 //!
 //! Create one with [`label`]. Text properties inherit from the parent
 //! unless a stylesheet or a builder such as [`Element::font_size`] sets
@@ -21,7 +21,7 @@ use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 use smudge_core::paint::GlyphRun;
 use smudge_core::paint::PaintOp;
 use smudge_core::semantics::{Role, Semantics, TextSelection};
-use smudge_core::style::{ComputedText, WritingDirection};
+use smudge_core::style::{ComputedText, TextAlign, WritingDirection};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::AvailableSpace;
 use smudge_core::widget::MeasureInput;
@@ -29,7 +29,7 @@ use smudge_core::widget::PaintCx;
 use smudge_core::widget::Widget;
 
 use crate::a11y::{Hidden, scope_range, scope_selection, text_runs};
-use crate::layout::{TextLayout, break_rtl};
+use crate::layout::{LinePlacement, TextLayout};
 use crate::style::TextStyle;
 use crate::system::TextSystem;
 
@@ -55,7 +55,9 @@ pub struct Label {
     /// what keeps a layout engine's repeated measure calls for one node cheap.
     layout: LayoutSlot,
     direction: WritingDirection,
-    aligned_width: Cell<Option<f32>>,
+    align: TextAlign,
+    /// Where the lines of the layout were last put.
+    placed: Cell<LinePlacement>,
     reveal: Option<crate::selection::BlockReveal>,
     /// The width the lines of [`Label::layout`] were last broken at, `None`
     /// for max content, or `None` inside `None` when nothing is laid out.
@@ -123,7 +125,7 @@ impl LabelLayout {
 struct LabelAside {
     layout: LabelLayout,
     broken_width: Option<Option<f32>>,
-    aligned_width: Option<f32>,
+    placed: LinePlacement,
     runs: Option<CachedRuns>,
 }
 
@@ -204,7 +206,8 @@ impl Label {
             max_lines: None,
             layout: LayoutSlot::Own(RefCell::default()),
             direction: WritingDirection::default(),
-            aligned_width: Cell::new(None),
+            align: TextAlign::default(),
+            placed: Cell::default(),
             reveal: None,
             broken_width: None,
             min_content: None,
@@ -218,7 +221,7 @@ impl Label {
         self.layout
             .with_mut(|layout| layout.invalidate(self.text.len()));
         self.broken_width = None;
-        self.aligned_width.set(None);
+        self.placed.take();
         self.min_content = None;
         *self.runs.borrow_mut() = None;
     }
@@ -226,6 +229,12 @@ impl Label {
 
 impl Widget for Label {
     fn text_changed(&mut self, text: &ComputedText) -> Dirty {
+        if self.align != text.align {
+            self.align = text.align;
+            if let Some(reveal) = &self.reveal {
+                reveal.set_align(text.align);
+            }
+        }
         if self.style.update(text) {
             self.invalidate_layout();
             Dirty::Layout
@@ -355,7 +364,7 @@ impl Widget for Label {
         Some(Box::new(LabelAside {
             layout: self.layout.with_mut(LabelLayout::set_aside),
             broken_width: self.broken_width,
-            aligned_width: self.aligned_width.get(),
+            placed: self.placed.get(),
             runs: self.runs.take(),
         }))
     }
@@ -365,7 +374,7 @@ impl Widget for Label {
             let kept = *kept;
             self.layout.with_mut(|layout| *layout = kept.layout);
             self.broken_width = kept.broken_width;
-            self.aligned_width.set(kept.aligned_width);
+            self.placed.set(kept.placed);
             self.runs.replace(kept.runs);
         }
     }
@@ -384,13 +393,12 @@ impl Widget for Label {
     /// never paints its own node again from inside the call.
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
         let width = cx.content.width().max(0.0);
-        if self.direction == WritingDirection::RightToLeft
-            && self.aligned_width.get() != Some(width)
-        {
+        let placement = LinePlacement::new(width, self.align, self.direction);
+        if self.placed.get() != placement {
             self.layout.with_mut(|layout| {
                 if let Some(layout) = layout.as_mut() {
-                    break_rtl(&mut layout.layout, self.broken_width.flatten(), width);
-                    self.aligned_width.set(Some(width));
+                    layout.place_lines(self.broken_width.flatten(), placement);
+                    self.placed.set(placement);
                     *self.runs.borrow_mut() = None;
                 }
             });
@@ -494,7 +502,7 @@ impl Label {
             cache.valid = true;
         });
         self.broken_width = Some(max_width);
-        self.aligned_width.set(None);
+        self.placed.take();
         *self.runs.borrow_mut() = None;
     }
 }
@@ -614,12 +622,6 @@ pub(crate) fn wrap_width(space: AvailableSpace) -> Option<f32> {
     }
 }
 
-/// Moves a measured RTL line's right edge to the settled content width.
-/// The measured offset includes any hanging whitespace.
-pub(crate) fn rtl_line_shift(metrics: &parley::layout::LineMetrics, width: f32) -> f32 {
-    width - metrics.advance - metrics.offset
-}
-
 /// Moves the label's layout into `shared`, which its selection reads, so a
 /// drag over the label can find the character under the pointer.
 pub(crate) fn share_layout(
@@ -627,6 +629,7 @@ pub(crate) fn share_layout(
     (shared, reveal): (Rc<RefCell<LabelLayout>>, crate::selection::BlockReveal),
 ) -> Dirty {
     reveal.set_direction(label.direction);
+    reveal.set_align(label.align);
     label.reveal = Some(reveal);
     if let LayoutSlot::Own(layout) = &mut label.layout {
         *shared.borrow_mut() = std::mem::take(layout.get_mut());

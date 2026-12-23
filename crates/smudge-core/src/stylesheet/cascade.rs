@@ -568,6 +568,7 @@ impl Cascade {
             weight: Some(text.weight),
             italic: Some(text.italic),
             line_height: Some(text.line_height),
+            align: Some(text.align),
         };
         style.font_size_in_em = false;
         ComputedPart {

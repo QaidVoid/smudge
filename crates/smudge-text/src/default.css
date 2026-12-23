@@ -7,6 +7,7 @@ rich-text::link {
     border-radius: 2px;
 }
 
+text-input, text-area { text-align: start; }
 text-input:invalid, text-area:invalid { border-color: var(--error); }
 text-caret { background-color: initial; }
 

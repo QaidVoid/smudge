@@ -5,7 +5,7 @@ use smudge_core::geometry::{Color, Point};
 use smudge_core::paint::{DisplayItem, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Checked, Role};
-use smudge_core::style::pct;
+use smudge_core::style::{TextAlign, pct};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::{ColorScheme, ColorToken, Theme};
 use smudge_core::widget::panel;
@@ -332,4 +332,76 @@ fn diff_gutters_use_muted_ink_until_the_app_overrides_them() {
             "diff-line-number { color: #ff00ff; }",
         )),
     );
+}
+
+#[test]
+fn code_stays_at_its_start_in_a_centered_page() {
+    TextSystem::bundled_only().install();
+    let glyphs = |part: &'static str, align| {
+        let mut window = Harness::new(400.0, 200.0, 1.0, move || {
+            let part = match part {
+                "code view" => code_view("let n = 1;\n", "rust").into_any(),
+                "diff view" => diff_view("let n = 1;\n", "let n = 2;\n").into_any(),
+                text => {
+                    let source = MarkdownSource::new();
+                    source.push(text);
+                    markdown(&source, MarkdownOptions::default())
+                        .width(pct(100.0))
+                        .into_any()
+                }
+            };
+            panel()
+                .column()
+                .width(pct(100.0))
+                .text_align(align)
+                .child(part)
+        });
+        window.settle();
+        let list = &window.app().frame().list;
+        let places: Vec<f32> = list
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Op(PaintOp::Glyphs(run)) => run.glyphs.first().map(|glyph| glyph.x),
+                _ => None,
+            })
+            .collect();
+        assert!(!places.is_empty(), "{part} shows text");
+        places
+    };
+    for part in ["code view", "diff view", "```\nlet n = 1;\nn\n```\n"] {
+        assert_eq!(
+            glyphs(part, TextAlign::Center),
+            glyphs(part, TextAlign::Start)
+        );
+    }
+    assert_ne!(
+        glyphs("A paragraph.\n", TextAlign::Center),
+        glyphs("A paragraph.\n", TextAlign::Start)
+    );
+}
+
+#[test]
+fn list_markers_stand_below_each_other_in_a_centered_page() {
+    TextSystem::bundled_only().install();
+    let source = MarkdownSource::new();
+    source.push("- one\n- two\n\n9. nine\n10. ten[^a]\n\n[^a]: note\n");
+    let mut window = Harness::new(300.0, 300.0, 1.0, move || {
+        panel()
+            .column()
+            .width(pct(100.0))
+            .text_align(TextAlign::Center)
+            .child(markdown(&source, MarkdownOptions::default()).width(pct(100.0)))
+    });
+    window.settle();
+    let nodes = window.app().semantics_nodes();
+    let mut markers = 0;
+    for node in &nodes {
+        let value = node.value.as_deref().unwrap_or_default();
+        if ["•", "9.", "10.", "1."].contains(&value) {
+            assert_eq!(node.text_runs[0].bounds.x0, 0.0, "{value}");
+            markers += 1;
+        }
+    }
+    assert_eq!(markers, 5);
 }

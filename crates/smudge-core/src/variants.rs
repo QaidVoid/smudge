@@ -44,7 +44,7 @@ use crate::geometry::Size;
 use crate::path::Dash;
 use crate::style::{
     Align, Direction, Display, EdgeValues, Edges, FontFamilies, Justify, Length, Overflow,
-    Position, PropSet, Shadow, Style, StyleField, Track,
+    Position, PropSet, Shadow, Style, StyleField, TextAlign, Track,
 };
 use crate::theme::{ColorValue, CornerValues, LengthValue, RadiusValue, Spacing};
 
@@ -447,6 +447,13 @@ impl PatchBuilder {
     pub fn line_height(self, height: f32) -> Self {
         self.push(StyleField::LineHeight, move |style| {
             style.text.line_height = Some(height)
+        })
+    }
+
+    /// Sets where the lines of the text sit in a box wider than they are.
+    pub fn text_align(self, align: TextAlign) -> Self {
+        self.push(StyleField::TextAlign, move |style| {
+            style.text.align = Some(align)
         })
     }
 

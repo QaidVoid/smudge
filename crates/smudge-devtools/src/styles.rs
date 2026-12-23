@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fmt::{self, Write};
 
 use smudge_core::inspect::{CustomProperty, DesktopThemeStatus, NodeStyles, StyleRule, TreeEntry};
-use smudge_core::style::{ComputedText, EdgeValues, Edges, FontFamily, Length, Style};
+use smudge_core::style::{ComputedText, EdgeValues, Edges, FontFamily, Length, Style, TextAlign};
 use smudge_core::theme::{ColorValue, CornerValues, LengthValue, RadiusValue, Spacing};
 
 /// The UI shapes a single paragraph per report. A shared selector or source
@@ -136,11 +136,16 @@ pub(crate) fn computed(text: &ComputedText) -> String {
         }
         write!(
             out,
-            "\nfont-size: {}px\nfont-weight: {}\nfont-style: {}\nline-height: {}",
+            "\nfont-size: {}px\nfont-weight: {}\nfont-style: {}\nline-height: {}\ntext-align: {}",
             text.size,
             text.weight,
             if text.italic { "italic" } else { "normal" },
             text.line_height,
+            match text.align {
+                TextAlign::Start => "start",
+                TextAlign::Center => "center",
+                TextAlign::End => "end",
+            },
         )
     })
 }

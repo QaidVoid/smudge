@@ -27,7 +27,9 @@ use smudge_core::input::{Handled, Key, KeyEvent};
 use smudge_core::paint::{GlyphRun, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics, TextSelection};
-use smudge_core::style::{ComputedText, FontFamily, Length, Part, Style, WritingDirection};
+use smudge_core::style::{
+    ComputedText, FontFamily, Length, Part, Style, TextAlign, WritingDirection,
+};
 use smudge_core::text::{TextRole, TextScale, text_scale};
 use smudge_core::theme::{ColorValue, RadiusToken};
 use smudge_core::tree::Dirty;
@@ -36,8 +38,8 @@ use smudge_core::window::Cursor;
 
 use crate::a11y::{projected_text_runs, scope_range, scope_selection};
 use crate::glyphs::{include_edges, include_positioned_ink, rich_glyph_runs};
-use crate::label::{rtl_line_shift, wrap_width};
-use crate::layout::{RichLayout, RichLayoutOptions, SpanFont, break_rtl, caret_rect};
+use crate::label::wrap_width;
+use crate::layout::{LinePlacement, RichLayout, RichLayoutOptions, SpanFont, caret_rect};
 use crate::style::TextStyle;
 use crate::system::TextSystem;
 use crate::tooltip::tooltip_box;
@@ -331,7 +333,9 @@ pub struct RichText {
     layout: Rc<RefCell<Option<RichLayout>>>,
     direction: WritingDirection,
     overflow_wrap_anywhere: bool,
-    aligned_width: Cell<Option<f32>>,
+    align: TextAlign,
+    /// Where the lines of the layout were last put.
+    placed: Cell<LinePlacement>,
     content_width: Cell<Option<f32>>,
     /// Local rectangles cached together for the current layout and link groups.
     link_geometry: RefCell<Option<Vec<Vec<Rect>>>>,
@@ -366,7 +370,7 @@ pub struct RichText {
 struct RichAside {
     layout: Option<RichLayout>,
     broken_width: Option<Option<f32>>,
-    aligned_width: Option<f32>,
+    placed: LinePlacement,
     link_geometry: Option<Vec<Vec<Rect>>>,
     painted: Option<Painted>,
 }
@@ -605,7 +609,8 @@ impl RichText {
                         &layout.layout,
                         cursor,
                         8.0,
-                        self.aligned_width.get().is_some(),
+                        self.direction == WritingDirection::RightToLeft
+                            && !self.placed.get().is_left(),
                     );
                     let width = self
                         .content_width
@@ -639,12 +644,12 @@ impl RichText {
         if self.content_width.replace(Some(width)) != Some(width) {
             self.link_geometry.borrow_mut().take();
         }
-        if self.direction == WritingDirection::RightToLeft
-            && self.aligned_width.get() != Some(width)
+        let placement = LinePlacement::new(width, self.align, self.direction);
+        if self.placed.get() != placement
             && let Some(layout) = self.layout.borrow_mut().as_mut()
         {
-            break_rtl(&mut layout.layout, self.broken_width.flatten(), width);
-            self.aligned_width.set(Some(width));
+            layout.place_lines(self.broken_width.flatten(), placement);
+            self.placed.set(placement);
             self.link_geometry.borrow_mut().take();
             *self.painted.borrow_mut() = None;
         }
@@ -673,7 +678,8 @@ impl RichText {
             layout,
             direction: WritingDirection::default(),
             overflow_wrap_anywhere: false,
-            aligned_width: Cell::new(None),
+            align: TextAlign::default(),
+            placed: Cell::default(),
             content_width: Cell::new(None),
             link_geometry: RefCell::new(None),
             reveal: None,
@@ -693,7 +699,7 @@ impl RichText {
     fn invalidate_layout(&mut self) {
         *self.layout.borrow_mut() = None;
         self.broken_width = None;
-        self.aligned_width.set(None);
+        self.placed.take();
         self.link_geometry.get_mut().take();
         self.min_content = None;
         *self.painted.borrow_mut() = None;
@@ -751,7 +757,7 @@ impl RichText {
             }
         }
         self.broken_width = Some(max_width);
-        self.aligned_width.set(None);
+        self.placed.take();
         self.link_geometry.get_mut().take();
         *self.painted.borrow_mut() = None;
     }
@@ -828,10 +834,9 @@ impl RichText {
                 byte,
                 u32::try_from(span).ok()?,
                 height,
-                text.content_width.get().filter(|width| {
-                    text.direction == WritingDirection::RightToLeft
-                        && text.aligned_width.get() != Some(*width)
-                }),
+                text.content_width
+                    .get()
+                    .map(|width| LinePlacement::new(width, text.align, text.direction)),
                 &mut coords.borrow_mut(),
             )
         }
@@ -845,7 +850,7 @@ impl RichLayout {
         byte: usize,
         span: u32,
         height: f32,
-        rtl_width: Option<f32>,
+        placement: Option<LinePlacement>,
         coords: &mut Vec<skrifa::instance::NormalizedCoord>,
     ) -> Option<Rect> {
         if byte >= self.source_offset(self.layout.text_len()) {
@@ -885,10 +890,8 @@ impl RichLayout {
                 bounds.y1 = ink.y1;
             }
         }
-        if let Some(width) = rtl_width
-            && self.layout.is_rtl()
-        {
-            let shift = rtl_line_shift(line.metrics(), width);
+        if let Some(placement) = placement {
+            let shift = self.line_shift(cluster.path().line_index(), placement);
             bounds.x0 += shift;
             bounds.x1 += shift;
         }
@@ -924,6 +927,12 @@ impl Widget for RichText {
     }
 
     fn text_changed(&mut self, text: &ComputedText) -> Dirty {
+        if self.align != text.align {
+            self.align = text.align;
+            if let Some(reveal) = &self.reveal {
+                reveal.set_align(text.align);
+            }
+        }
         let changed = self.style.update(text);
         let scale = text_scale();
         let rescaled = std::mem::replace(&mut self.scale, scale) != scale;
@@ -1072,7 +1081,7 @@ impl Widget for RichText {
         Some(Box::new(RichAside {
             layout: std::mem::replace(&mut *layout, copy),
             broken_width: self.broken_width,
-            aligned_width: self.aligned_width.get(),
+            placed: self.placed.get(),
             link_geometry: self.link_geometry.take(),
             painted: self.painted.take(),
         }))
@@ -1082,7 +1091,7 @@ impl Widget for RichText {
         if let Ok(kept) = kept.downcast::<RichAside>() {
             self.layout.replace(kept.layout);
             self.broken_width = kept.broken_width;
-            self.aligned_width.set(kept.aligned_width);
+            self.placed.set(kept.placed);
             self.link_geometry.replace(kept.link_geometry);
             self.painted.replace(kept.painted);
         }
@@ -1675,6 +1684,7 @@ pub(crate) fn share_layout(
     (sink, reveal): (LayoutSink, crate::selection::BlockReveal),
 ) -> Dirty {
     reveal.set_direction(rich.direction);
+    reveal.set_align(rich.align);
     rich.reveal = Some(reveal);
     *sink.borrow_mut() = Some(Rc::clone(&rich.layout));
     Dirty::Clean

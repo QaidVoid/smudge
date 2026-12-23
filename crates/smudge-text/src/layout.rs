@@ -21,7 +21,7 @@ use parley::{
     Alignment, BaseDirection, Brush, Cluster, Cursor, OverflowWrap, PositionedLayoutItem,
 };
 use smudge_core::geometry::{Point, Rect, Size};
-use smudge_core::style::WritingDirection;
+use smudge_core::style::{TextAlign, WritingDirection};
 
 /// A block of text laid out in logical pixels against one style.
 ///
@@ -64,6 +64,13 @@ pub(crate) struct Truncation {
     pub(crate) height: f32,
 }
 
+impl Truncation {
+    /// The line that ends early and its cut.
+    fn cut_row(&self) -> Option<(usize, &Cut)> {
+        Some((self.kept_lines.checked_sub(1)?, self.cut.as_ref()?))
+    }
+}
+
 /// The cut of one line: where its glyphs stop and the ellipsis that replaces
 /// the rest.
 #[derive(Clone, Debug)]
@@ -95,10 +102,11 @@ pub(crate) struct CutPlacement {
 impl Cut {
     /// Resolves the cut boundary after line alignment. A natural RTL
     /// paragraph in a left-aligned label keeps that alignment after chopping
-    /// off its visual left side.
-    pub(crate) fn place(&self, offset: f32, rtl: bool, aligned: bool) -> CutPlacement {
+    /// off its visual left side. Lines that have been `placed` make room for
+    /// the marker themselves.
+    pub(crate) fn place(&self, offset: f32, rtl: bool, placed: bool) -> CutPlacement {
         let edge = offset + self.x;
-        let shift = if rtl && !aligned {
+        let shift = if rtl && !placed {
             self.ellipsis_width() - edge
         } else {
             0.0
@@ -296,6 +304,19 @@ impl TextLayout {
         self.truncation = None;
     }
 
+    /// Moves the lines, broken at `wrap`, to where `placement` puts them. A
+    /// cut stays as it is.
+    pub(crate) fn place_lines(&mut self, wrap: Option<f32>, placement: LinePlacement) {
+        let cut = self.truncation.as_ref().and_then(Truncation::cut_row);
+        place_lines(&mut self.layout, wrap, placement, cut);
+    }
+
+    /// How far the line `row` still is from where `placement` puts it.
+    pub(crate) fn line_shift(&self, row: usize, placement: LinePlacement) -> f32 {
+        let cut = self.truncation.as_ref().and_then(Truncation::cut_row);
+        line_shift(&self.layout, row, placement, cut)
+    }
+
     /// Breaks editor lines and aligns them without reshaping.
     pub(crate) fn rebreak_editor(&mut self, wrap: Option<f32>, alignment: Option<f32>) {
         if let Some(width) = alignment {
@@ -440,7 +461,7 @@ impl TextLayout {
             cut.place(
                 line.metrics().offset,
                 self.layout.is_rtl(),
-                aligned_rtl(&self.layout),
+                placed(&self.layout),
             ),
         ))
     }
@@ -528,7 +549,7 @@ impl TextLayout {
         let kept_lines = truncation.map_or(usize::MAX, |truncation| truncation.kept_lines);
         let rtl = self.layout.is_rtl();
         let mut underlines = Vec::new();
-        let aligned = aligned_rtl(&self.layout);
+        let aligned = placed(&self.layout);
         for (line_index, line) in self.layout.lines().enumerate().take(kept_lines) {
             let cut = truncation
                 .filter(|_| line_index + 1 == kept_lines)
@@ -846,15 +867,194 @@ fn break_natural<B: Brush>(layout: &mut parley::Layout<B>, width: Option<f32>) {
 /// All lines share a right edge. Content wider than the box overflows to
 /// the left, where a field can reveal it with a negative scroll offset.
 pub(crate) fn break_rtl<B: Brush>(layout: &mut parley::Layout<B>, wrap: Option<f32>, width: f32) {
-    let advance = wrap.unwrap_or(f32::MAX);
     layout.set_alignment(Alignment::Start, Default::default());
+    break_to_widths(layout, wrap, |_| width);
+}
+
+/// Where the lines of a text go in a content box of known width. The default
+/// is the left edge, where breaking leaves them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct LinePlacement {
+    width: f32,
+    align: TextAlign,
+    direction: WritingDirection,
+}
+
+impl LinePlacement {
+    /// The placement in a box `width` wide. Lines at the left edge have the
+    /// same one at every width, so a new width does not break them again.
+    pub(crate) fn new(width: f32, align: TextAlign, direction: WritingDirection) -> Self {
+        let placement = Self {
+            width,
+            align,
+            direction,
+        };
+        if placement.is_left() {
+            Self::default()
+        } else {
+            placement
+        }
+    }
+
+    /// Whether the lines stay at the left edge, where breaking leaves them.
+    pub(crate) fn is_left(self) -> bool {
+        self.align == TextAlign::Start && self.direction == WritingDirection::LeftToRight
+    }
+
+    /// The left edge of what a line shows over `visible` pixels.
+    fn left(self, visible: f32) -> f32 {
+        let slack = self.width - visible;
+        let (start, end) = match self.direction {
+            WritingDirection::LeftToRight => (0.0, slack),
+            WritingDirection::RightToLeft => (slack, 0.0),
+        };
+        match self.align {
+            TextAlign::Center if slack > 0.0 => slack / 2.0,
+            TextAlign::End if slack > 0.0 => end,
+            _ => start,
+        }
+    }
+
+    /// The offset that shows the line there, which counts the whitespace that
+    /// hangs on the left and the text that `cut` hides there.
+    fn offset<B: Brush>(self, line: &parley::Line<'_, B>, rtl: bool, cut: Option<&Cut>) -> f32 {
+        let advance = line.metrics().advance;
+        if self.is_left() {
+            return match cut {
+                Some(cut) if rtl => cut.ellipsis_width() - cut.x,
+                _ if rtl => -line.metrics().hanging_advance,
+                _ => 0.0,
+            };
+        }
+        if self.align == TextAlign::Start && rtl {
+            return self.left(advance);
+        }
+        let (left, right) = hanging_sides(line, rtl);
+        let (visible, hidden) = match (cut, rtl) {
+            (None, _) => (advance - left - right, left),
+            (Some(cut), false) => (cut.x + cut.ellipsis_width(), 0.0),
+            (Some(cut), true) => {
+                let hidden = cut.x - cut.ellipsis_width();
+                (advance - hidden - right, hidden)
+            }
+        };
+        self.left(visible) - hidden
+    }
+}
+
+/// The advance of the space a wrapped line ends with at its left and at its
+/// right edge. The layout counts it as hanging only at the edge where the
+/// paragraph ends, and a word of the other direction leaves it at the other.
+fn hanging_sides<B: Brush>(line: &parley::Line<'_, B>, rtl: bool) -> (f32, f32) {
+    use parley::BreakReason::{Emergency, Regular};
+
+    let hanging = line.metrics().hanging_advance;
+    if hanging == 0.0 && matches!(line.break_reason(), Regular | Emergency) {
+        let end = line.text_range().end;
+        let clusters = line.runs().flat_map(|run| run.visual_clusters());
+        return if rtl {
+            let last = clusters.fold((0.0, 0), |(space, _), cluster| {
+                let space = if cluster.is_space_or_nbsp() {
+                    space + cluster.advance()
+                } else {
+                    0.0
+                };
+                (space, cluster.text_range().end)
+            });
+            (0.0, if last.1 == end { last.0 } else { 0.0 })
+        } else {
+            let mut clusters = clusters.peekable();
+            let ends_line = clusters
+                .peek()
+                .is_some_and(|cluster| cluster.text_range().end == end);
+            let space = clusters.take_while(|cluster| ends_line && cluster.is_space_or_nbsp());
+            (space.map(|cluster| cluster.advance()).sum(), 0.0)
+        };
+    }
+    if rtl { (hanging, 0.0) } else { (0.0, hanging) }
+}
+
+/// How far the line `row` still is from where `placement` puts it.
+fn line_shift<B: Brush>(
+    layout: &parley::Layout<B>,
+    row: usize,
+    placement: LinePlacement,
+    cut: Option<(usize, &Cut)>,
+) -> f32 {
+    layout.get(row).map_or(0.0, |line| {
+        let cut = cut.filter(|(at, _)| *at == row).map(|(_, cut)| cut);
+        placement.offset(&line, layout.is_rtl(), cut) - line.metrics().offset
+    })
+}
+
+/// Breaks the lines at `wrap`, where they are broken already, and puts each
+/// where `placement` wants it.
+///
+/// Alignment to the right puts the end of a line, without the whitespace that
+/// hangs there, at a width that is given for each line, so the widths are
+/// where the lines shall end.
+fn place_lines<B: Brush>(
+    layout: &mut parley::Layout<B>,
+    wrap: Option<f32>,
+    placement: LinePlacement,
+    cut: Option<(usize, &Cut)>,
+) {
+    if placement.is_left() {
+        break_natural(layout, wrap);
+        return;
+    }
+    if placement.align == TextAlign::Start {
+        break_rtl(layout, wrap, placement.width);
+        return;
+    }
+    let rtl = layout.is_rtl();
+    let ends: Vec<f32> = layout
+        .lines()
+        .enumerate()
+        .map(|(row, line)| {
+            let metrics = line.metrics();
+            let hanging = if rtl { 0.0 } else { metrics.hanging_advance };
+            metrics.offset + line_shift(layout, row, placement, cut) + metrics.advance - hanging
+        })
+        .collect();
+    let (alignment, align_when_overflowing) = match placement.direction {
+        WritingDirection::LeftToRight => (Alignment::Right, true),
+        WritingDirection::RightToLeft => (Alignment::Start, false),
+    };
+    layout.set_alignment(
+        alignment,
+        parley::AlignmentOptions {
+            align_when_overflowing,
+            ..Default::default()
+        },
+    );
+    break_to_widths(layout, wrap, |row| {
+        ends.get(row).copied().unwrap_or(placement.width)
+    });
+}
+
+/// Breaks the lines at `wrap` and aligns each against a width of its own.
+fn break_to_widths<B: Brush>(
+    layout: &mut parley::Layout<B>,
+    wrap: Option<f32>,
+    width: impl Fn(usize) -> f32,
+) {
+    let advance = wrap.unwrap_or(f32::MAX);
     let mut lines = layout.break_lines();
     lines.state_mut().set_layout_max_advance(advance);
     lines.state_mut().set_line_max_advance(advance);
+    let mut row = 0;
     while let Some(YieldData::LineBreak(_)) = lines.break_next() {
-        lines.set_prior_line_width(width);
+        lines.set_prior_line_width(width(row));
+        row += 1;
     }
     lines.finish();
+}
+
+/// Whether the lines have been put somewhere, and not left at the left edge
+/// where breaking puts them.
+pub(crate) fn placed<B: Brush>(layout: &parley::Layout<B>) -> bool {
+    layout.alignment() != Some(Alignment::Left)
 }
 
 /// The cluster and physical edge named by the caret's logical affinity.
@@ -947,9 +1147,10 @@ pub(crate) fn rtl_logical_end<B: Brush>(
     Cursor::from_byte_index(layout, byte, side)
 }
 
-/// Whether the layout uses the forced base and placement of an RTL node.
+/// Whether the text runs right to left and its lines have been put somewhere,
+/// so that there can be room beside them.
 pub(crate) fn aligned_rtl<B: Brush>(layout: &parley::Layout<B>) -> bool {
-    layout.is_rtl() && layout.alignment() == Some(Alignment::Start)
+    layout.is_rtl() && placed(layout)
 }
 
 /// The cursor at a physical edge of a cluster. A separator itself marks
@@ -1251,6 +1452,16 @@ impl RichLayout {
     /// Re-wraps the laid out text at `max_width` without shaping it again.
     pub(crate) fn rebreak(&mut self, max_width: Option<f32>) {
         break_natural(&mut self.layout, max_width);
+    }
+
+    /// Moves the lines, broken at `wrap`, to where `placement` puts them.
+    pub(crate) fn place_lines(&mut self, wrap: Option<f32>, placement: LinePlacement) {
+        place_lines(&mut self.layout, wrap, placement, None);
+    }
+
+    /// How far the line `row` still is from where `placement` puts it.
+    pub(crate) fn line_shift(&self, row: usize, placement: LinePlacement) -> f32 {
+        line_shift(&self.layout, row, placement, None)
     }
 
     /// Returns the size of the laid out text in logical pixels.

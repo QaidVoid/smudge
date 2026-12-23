@@ -74,6 +74,7 @@ title-bar {
     flex-shrink: 0;
     align-items: center;
     padding-left: var(--space-medium);
+    text-align: start;
     background: var(--frame-background, var(--surface));
 }
 title-bar.active { background: var(--frame-background, var(--surface-hover)); }

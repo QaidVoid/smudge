@@ -312,8 +312,8 @@ let tags = row()
 
 Set a text property once on a container. Each descendant inherits the
 computed value unless it sets that property itself. This works for
-`text_color`, `font_family`, `font_size`, `font_weight`, `italic` and
-`line_height`, whether the value comes from a builder, a binding, a state
+`text_color`, `font_family`, `font_size`, `font_weight`, `italic`,
+`line_height` and `text_align`, whether the value comes from a builder, a binding, a state
 patch or a stylesheet.
 
 ```rust
@@ -332,7 +332,7 @@ parent's font size. In a width, padding or other [length](./layout#lengths),
 `em` uses the element's own computed font size.
 
 In a stylesheet, set `color`, `font-family`, `font-size`, `font-weight`,
-`font-style` and `line-height`. For example, `.sidebar { color: var(--text-muted); font-size: 13px; }`
+`font-style`, `line-height` and `text-align`. For example, `.sidebar { color: var(--text-muted); font-size: 13px; }`
 styles the text below a sidebar. An inherited color is already resolved.
 To use a different `--text` in that subtree, set `color: var(--text)` where
 you override the token. See [Text and input](./text-and-input#default-style)

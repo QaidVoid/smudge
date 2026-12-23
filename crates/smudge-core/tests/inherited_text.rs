@@ -9,7 +9,7 @@ use smudge_core::element::{Element, KeepAlive, Placement, show};
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Size};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::style::{ComputedText, FontFamilies, FontFamily, em, lh, px};
+use smudge_core::style::{ComputedText, FontFamilies, FontFamily, TextAlign, em, lh, px};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::{ColorScheme, ColorToken, ColorValue};
 use smudge_core::tree::Dirty;
@@ -106,6 +106,50 @@ fn overlay_contents_inherit_the_live_host_style() {
     assert_eq!(harness.pixel(10, 30), Some([0, 0, 255, 255]));
 }
 
+/// Paints a bar where text of its alignment goes, and hears of no change.
+struct Bar;
+
+impl Widget for Bar {
+    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        let mut rect = cx.rect;
+        match cx.text().align {
+            TextAlign::Start => rect.x1 = 10.0,
+            TextAlign::Center => (rect.x0, rect.x1) = (45.0, 55.0),
+            TextAlign::End => rect.x0 = 90.0,
+        }
+        out.push(PaintOp::FillRect {
+            rect,
+            radius: Corners::ZERO,
+            color: BLUE,
+        });
+    }
+}
+
+#[test]
+fn a_new_alignment_repaints_a_widget_that_reads_it_and_measures_nothing() {
+    let align = RwSignal::new(TextAlign::Start);
+    let read = align.clone();
+    let mut harness = Harness::new(100.0, 20.0, 1.0, move || {
+        panel()
+            .text_align(move || read.get())
+            .child(Element::new(Bar).width(px(100.0)).height(px(20.0)))
+    });
+    harness.settle();
+    for (wanted, at) in [
+        (TextAlign::Center, 50),
+        (TextAlign::End, 95),
+        (TextAlign::Start, 5),
+    ] {
+        align.set(wanted);
+        assert!(!harness.frame().layout_ran);
+        for x in [5, 50, 95] {
+            let is_blue = harness.pixel(x, 10) == Some([0, 0, 255, 255]);
+            assert_eq!(is_blue, x == at, "{wanted:?} at {x}");
+        }
+        harness.assert_matches_full_repaint();
+    }
+}
+
 struct Capture(Rc<RefCell<ComputedText>>);
 
 impl Widget for Capture {
@@ -131,12 +175,14 @@ fn text_builders_and_patches_override_only_the_fields_they_supply() {
             .font_weight(500)
             .italic(false)
             .line_height(1.5)
+            .text_align(TextAlign::Center)
             .text_color(RED)
             .hover(|p| {
                 p.font_size(20.0)
                     .font_weight(900)
                     .italic(true)
                     .line_height(2.0)
+                    .text_align(TextAlign::End)
                     .text_color(BLUE)
                     .font_family(FontFamily::Monospace)
             })
@@ -144,9 +190,11 @@ fn text_builders_and_patches_override_only_the_fields_they_supply() {
     });
     harness.app().add_stylesheet(sheet(
         ".host { font-family: sans-serif; color: black; font-size: 28px;
-                 font-weight: 300; font-style: italic; line-height: 3; }
+                 font-weight: 300; font-style: italic; line-height: 3;
+                 text-align: end; }
          .host:hover { font-family: system-ui; color: yellow; font-size: 50px;
-                       font-weight: 600; font-style: normal; line-height: 4; }",
+                       font-weight: 600; font-style: normal; line-height: 4;
+                       text-align: start; }",
     ));
     harness.frame();
     let mut expected = ComputedText {
@@ -154,6 +202,7 @@ fn text_builders_and_patches_override_only_the_fields_they_supply() {
         family: Some(FontFamily::Serif.into()),
         weight: 500,
         line_height: 1.5,
+        align: TextAlign::Center,
         italic: false,
         color: RED,
     };
@@ -165,6 +214,7 @@ fn text_builders_and_patches_override_only_the_fields_they_supply() {
         family: Some(FontFamily::Monospace.into()),
         weight: 900,
         line_height: 2.0,
+        align: TextAlign::End,
         italic: true,
         color: BLUE,
     };
@@ -193,6 +243,7 @@ fn forced_initials_reset_individual_text_fields_and_invalid_substitution_inherit
             .font_weight(800)
             .italic(true)
             .line_height(2.0)
+            .text_align(TextAlign::End)
             .font_family(FontFamily::Monospace)
             .text_color(RED)
             .child(
@@ -203,7 +254,7 @@ fn forced_initials_reset_individual_text_fields_and_invalid_substitution_inherit
     });
     harness.app().add_stylesheet(sheet(
         ".reset { font-family: initial; font-size: initial; font-style: initial;
-                  line-height: initial; font-weight: 300; font-weight: var(--absent);
+                  line-height: initial; text-align: initial; font-weight: 300; font-weight: var(--absent);
                   color: inherit; }",
     ));
     harness.frame();

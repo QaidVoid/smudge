@@ -773,7 +773,7 @@ fn the_inspector_explains_the_cascade_and_inherited_values_of_the_selected_row()
         "font-size: 14px (overridden)",
         "font-size: 18px (overridden)",
         "padding: 4px 8px (partly overridden: padding-left)",
-        "Computed text\ncolor: #123456\nfont-family: serif\nfont-size: 19px\nfont-weight: 700\nfont-style: italic\nline-height: 1.5",
+        "Computed text\ncolor: #123456\nfont-family: serif\nfont-size: 19px\nfont-weight: 700\nfont-style: italic\nline-height: 1.5\ntext-align: start",
         "--gap: 9px (row #1)",
         "--local: 7px (row #2)",
     ] {

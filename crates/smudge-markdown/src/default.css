@@ -3,6 +3,7 @@ markdown-block, footnotes { row-gap: 8px; }
 markdown-block.top-level, footnotes { padding: 4px 0; }
 markdown-list, footnote-list { row-gap: 4px; }
 markdown-list-item, task-item, footnote { column-gap: 6px; }
+markdown-list-item > label, footnote > label { text-align: start; }
 
 markdown rich-text.heading { font-weight: 700; }
 markdown rich-text.h1 { font-size: 2em; }
@@ -62,7 +63,10 @@ task-check {
 }
 task-item:checked > * > task-box > task-check { color: var(--accent-text); }
 
-code-view, diff-view { font-family: monospace; }
+code-view, diff-view {
+    font-family: monospace;
+    text-align: start;
+}
 diff-line.added { background-color: var(--diff-added); }
 diff-line.removed { background-color: var(--diff-removed); }
 diff-line.context { background-color: var(--surface); }

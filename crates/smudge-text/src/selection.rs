@@ -33,15 +33,15 @@ use smudge_core::reactive::{
     Owner, RenderEffect, RwSignal, prelude::*, provide_context, use_context,
 };
 use smudge_core::semantics::{TextAffinity, TextOffset, TextSelection};
-use smudge_core::style::{Part, WritingDirection, px};
+use smudge_core::style::{Part, TextAlign, WritingDirection, px};
 use smudge_core::widget::{PaintCx, Panel, panel};
 use web_time::Instant;
 
 use crate::chrome::{DOUBLE_CLICK_DISTANCE, DOUBLE_CLICK_TIME};
-use crate::label::{Label, LabelLayout, rtl_line_shift};
+use crate::label::{Label, LabelLayout};
 use crate::layout::{
-    CutPlacement, RichLayout, TextLayout, aligned_rtl, caret_rect, cursor_at_point,
-    rtl_cluster_edge, rtl_line_index, rtl_logical_end,
+    CutPlacement, LinePlacement, RichLayout, TextLayout, aligned_rtl, caret_rect, cursor_at_point,
+    placed, rtl_cluster_edge, rtl_line_index, rtl_logical_end,
 };
 use crate::rich_text::{LayoutSink, RichText};
 
@@ -504,7 +504,8 @@ pub(crate) struct BlockReveal {
 struct RevealRetry {
     /// Remeasurement can replace the lines without changing this content width.
     width: Cell<Option<f32>>,
-    rtl: Cell<bool>,
+    direction: Cell<WritingDirection>,
+    align: Cell<TextAlign>,
     waiting: Cell<bool>,
     current: Cell<Option<RevealAt>>,
 }
@@ -516,7 +517,8 @@ impl BlockReveal {
             requested,
             retry: Rc::new(RevealRetry {
                 width: Cell::new(None),
-                rtl: Cell::new(false),
+                direction: Cell::default(),
+                align: Cell::default(),
                 waiting: Cell::new(false),
                 current: Cell::new(initial),
             }),
@@ -545,13 +547,16 @@ impl BlockReveal {
                 if Some(gesture) != order {
                     return None;
                 }
-                let rect = if retry.rtl.get() {
-                    retry
-                        .width
-                        .get()
-                        .and_then(|width| nav.caret(offset, upstream, Some(width)))
+                let width = retry.width.get();
+                let placement = LinePlacement::new(
+                    width.unwrap_or_default(),
+                    retry.align.get(),
+                    retry.direction.get(),
+                );
+                let rect = if !placement.is_left() && width.is_none() {
+                    None
                 } else {
-                    nav.caret(offset, upstream, None)
+                    nav.caret(offset, upstream, placement)
                 };
                 retry.waiting.set(rect.is_none());
                 rect
@@ -572,11 +577,14 @@ impl BlockReveal {
         self.requested.set(Some(request));
     }
 
-    /// Only a forced RTL paragraph places its lines against the content edge.
+    /// Tells which edge the lines start at.
     pub(crate) fn set_direction(&self, direction: WritingDirection) {
-        self.retry
-            .rtl
-            .set(direction == WritingDirection::RightToLeft);
+        self.retry.direction.set(direction);
+    }
+
+    /// Tells where the lines sit in the width they have to spare.
+    pub(crate) fn set_align(&self, align: TextAlign) {
+        self.retry.align.set(align);
     }
 
     /// Remembers settled geometry even while the block is clipped before paint.
@@ -671,7 +679,7 @@ pub(crate) trait Nav {
 
     /// Returns the caret at `offset`, at the end of the line before it when
     /// `upstream` is set, relative to the block's content box.
-    fn caret(&self, offset: usize, upstream: bool, rtl_width: Option<f32>) -> Option<Rect>;
+    fn caret(&self, offset: usize, upstream: bool, placement: LinePlacement) -> Option<Rect>;
 
     /// Returns whether the block's text runs right to left, or `None` before
     /// it has a layout.
@@ -801,13 +809,20 @@ fn len_in<B: Brush>(layout: &parley::Layout<B>) -> usize {
     Cursor::from_byte_index(layout, usize::MAX, Affinity::Downstream).index()
 }
 
+/// Whether the lines of `layout` can still have to go to `placement`. Lines
+/// that breaking left at the left edge are there already.
+fn moves<B: Brush>(layout: &parley::Layout<B>, placement: LinePlacement) -> bool {
+    placed(layout) || !placement.is_left()
+}
+
 /// Returns the caret at `offset` in `layout`, at the end of the line before
-/// it when `upstream` is set.
+/// it when `upstream` is set. `shift` tells how far each line still has to go
+/// when the lines are not where paint will put them.
 fn caret_in<B: Brush>(
     layout: &parley::Layout<B>,
     offset: usize,
     upstream: bool,
-    rtl_width: Option<f32>,
+    shift: Option<impl Fn(usize) -> f32>,
     cut: Option<(usize, CutPlacement)>,
 ) -> Rect {
     let affinity = if upstream {
@@ -816,14 +831,16 @@ fn caret_in<B: Brush>(
         Affinity::Downstream
     };
     let cursor = Cursor::from_byte_index(layout, offset, affinity);
-    let project = layout.is_rtl() && (rtl_width.is_some() || cut.is_some());
-    let mut caret = caret_rect(layout, cursor, 1.0, project || aligned_rtl(layout));
+    let rtl = layout.is_rtl();
+    let project = shift.is_some() || (rtl && cut.is_some());
+    let mut caret = caret_rect(layout, cursor, 1.0, rtl && (project || aligned_rtl(layout)));
     if !project {
         return caret;
     }
     let Some(row) = rtl_line_index(layout, cursor) else {
         return caret;
     };
+    let cut = cut.filter(|_| rtl);
     let visible = cut.map_or(row, |(last, _)| last.min(row));
     let Some(line) = layout.get(visible) else {
         return caret;
@@ -840,12 +857,12 @@ fn caret_in<B: Brush>(
         } else {
             x = x.max(cut.edge);
         }
-        if rtl_width.is_none() {
+        if shift.is_none() {
             x += cut.shift;
         }
     }
-    if let Some(width) = rtl_width {
-        x += rtl_line_shift(metrics, width);
+    if let Some(shift) = shift {
+        x += shift(visible);
     }
     Rect::new(x, caret.y0, x + 1.0, caret.y1)
 }
@@ -2104,14 +2121,14 @@ impl Nav for LabelNav {
         }
     }
 
-    fn caret(&self, offset: usize, upstream: bool, rtl_width: Option<f32>) -> Option<Rect> {
+    fn caret(&self, offset: usize, upstream: bool, placement: LinePlacement) -> Option<Rect> {
         let slot = self.0.borrow();
         let layout = slot.as_ref()?;
         Some(caret_in(
             &layout.layout,
             offset,
             upstream,
-            rtl_width,
+            moves(&layout.layout, placement).then_some(|row| layout.line_shift(row, placement)),
             layout.last_cut(),
         ))
     }
@@ -2168,13 +2185,13 @@ impl Nav for RichNav {
         .unwrap_or(Stepped::NoLayout)
     }
 
-    fn caret(&self, offset: usize, upstream: bool, rtl_width: Option<f32>) -> Option<Rect> {
+    fn caret(&self, offset: usize, upstream: bool, placement: LinePlacement) -> Option<Rect> {
         self.with(|layout| {
             caret_in(
                 &layout.layout,
                 layout.shaped_offset(offset),
                 upstream,
-                rtl_width,
+                moves(&layout.layout, placement).then_some(|row| layout.line_shift(row, placement)),
                 None,
             )
         })

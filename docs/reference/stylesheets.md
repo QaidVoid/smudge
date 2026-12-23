@@ -203,11 +203,12 @@ Default, desktop and app sheets can set these properties.
 | `font-weight` | Whole number 100 through 900, `normal` (400), `bold` (700) | Yes |
 | `font-style` | `normal`, `italic` | Yes |
 | `line-height` | Nonnegative number multiplying the font size | Yes |
+| `text-align` | `start`, `center`, `end`, which follow the writing direction. The default stylesheets set `start` on controls: text fields, buttons, tabs, menus, dropdowns, tables, trees, toasts, code views and diff views among them. A text area ignores other values | Yes |
 | `transition` | `none`, `spring(snappy)`, `spring(smooth)`, `spring(bouncy)` or `spring(stiffness damping mass)` with three positive numbers | No |
 | `--name` | Custom component values as above | Yes |
 
 The spring animates background, border and text colors, radii and opacity.
-Layout and text metrics change immediately. Reduced motion skips the
+Layout, text metrics and alignment change immediately. Reduced motion skips the
 transition.
 
 ### Structural

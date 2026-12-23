@@ -113,6 +113,7 @@ properties! {
     FontWeight => ("font-weight", true, true),
     FontStyle => ("font-style", true, true),
     LineHeight => ("line-height", true, true),
+    TextAlign => ("text-align", true, true),
     Transition => ("transition", true, false),
     Display => ("display", false, false),
     FlexDirection => ("flex-direction", false, false),
@@ -161,6 +162,7 @@ pub(crate) enum CssValue {
     Number(f32),
     Bool(bool),
     FontWeight(u16),
+    TextAlign(crate::style::TextAlign),
     FontFamilies(Rc<[CssFamily]>),
     Dash(Rc<[CssLength]>),
     Shadows(Rc<[CssShadow]>),
@@ -736,6 +738,15 @@ fn parse_non_global(prop: &Property, input: &str) -> Result<Values, String> {
             }
             V::FontWeight(value as u16)
         }
+        TextAlign => V::TextAlign(keyword(
+            input,
+            &[
+                ("start", crate::style::TextAlign::Start),
+                ("center", crate::style::TextAlign::Center),
+                ("end", crate::style::TextAlign::End),
+            ],
+            "expected start, center or end",
+        )?),
         LineHeight | FlexGrow | FlexShrink => {
             let value = number(input)?;
             if value < 0.0 {

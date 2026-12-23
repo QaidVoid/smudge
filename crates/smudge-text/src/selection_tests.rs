@@ -5,25 +5,37 @@ use super::{Endpoint, Order, block_range, carried, join, ordered};
 #[test]
 fn revealing_a_caret_in_a_cut_rtl_label_uses_the_painted_edge() {
     use crate::a11y::{Hidden, text_runs};
-    use crate::layout::TextLayout;
-    use crate::{TextStyle, TextSystem};
+    use crate::layout::{LinePlacement, TextLayout};
+    use crate::{TextAlign, TextStyle, TextSystem};
     use smudge_core::geometry::Point;
+    use smudge_core::style::WritingDirection::{LeftToRight, RightToLeft};
 
     TextSystem::bundled_only().install();
     let style = TextStyle::default();
     let text = "שלום\nעוד";
-    for width in [None, Some(120.0)] {
+    let placements = [LeftToRight, RightToLeft]
+        .into_iter()
+        .flat_map(|direction| {
+            [TextAlign::Start, TextAlign::Center, TextAlign::End]
+                .map(|align| LinePlacement::new(120.0, align, direction))
+        });
+    let ways = placements
+        .clone()
+        .flat_map(|before| placements.clone().map(move |placement| (before, placement)));
+    for (before, placement) in ways {
         let mut layout = TextLayout::new(text, &style, None);
         layout.truncate(text, Some(1), None, &style);
+        layout.place_lines(None, before);
         let caret = |offset, upstream| {
-            super::caret_in(&layout.layout, offset, upstream, width, layout.last_cut())
+            let layout = &layout;
+            let shift = super::moves(&layout.layout, placement)
+                .then_some(|row| layout.line_shift(row, placement));
+            super::caret_in(&layout.layout, offset, upstream, shift, layout.last_cut())
         };
         let start = caret(0, false);
         let inside = caret('ש'.len_utf8(), false);
         let hidden = caret(text.len(), true);
-        if let Some(width) = width {
-            crate::layout::break_rtl(&mut layout.layout, None, width);
-        }
+        layout.place_lines(None, placement);
         let (_, cut) = layout.last_cut().expect("the first row is cut");
         let runs = text_runs(
             &layout.layout,
@@ -56,8 +68,8 @@ fn revealing_a_caret_in_a_cut_rtl_label_uses_the_painted_edge() {
 #[test]
 fn revealing_a_wrapped_rtl_caret_preserves_drag_hits_and_wrap_affinity() {
     use super::{Nav, RichNav, drag_hit};
-    use crate::layout::{RichLayout, RichLayoutOptions};
-    use crate::{TextStyle, TextSystem};
+    use crate::layout::{LinePlacement, RichLayout, RichLayoutOptions};
+    use crate::{TextAlign, TextStyle, TextSystem};
     use smudge_core::geometry::Point;
     use smudge_core::style::WritingDirection;
     use std::cell::RefCell;
@@ -80,8 +92,9 @@ fn revealing_a_wrapped_rtl_caret_preserves_drag_hits_and_wrap_affinity() {
     let point = Point { x: 15.0, y: 6.0 };
     let before = hit(point).unwrap().at;
     let boundary = "שלום   ".len();
-    let previous = nav.caret(boundary, true, Some(120.0)).unwrap();
-    let next = nav.caret(boundary, false, Some(120.0)).unwrap();
+    let placement = LinePlacement::new(120.0, TextAlign::Start, WritingDirection::RightToLeft);
+    let previous = nav.caret(boundary, true, placement).unwrap();
+    let next = nav.caret(boundary, false, placement).unwrap();
     assert_eq!(hit(point).unwrap().at, before);
     assert!(previous.y0 < next.y0);
     assert!((next.x0 - 120.0).abs() < 0.01);
