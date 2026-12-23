@@ -4,6 +4,7 @@
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
+use std::sync::{Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 
 use futures_executor::block_on;
@@ -51,10 +52,13 @@ pub fn device_limits(adapter: &Adapter) -> Limits {
 /// `WGPU_BACKEND` environment variable still picks the backends when it is
 /// set.
 pub fn instance() -> Instance {
+    /// Some drivers do not load safely from two threads at once.
+    static LOADING: Mutex<()> = Mutex::new(());
     let mut descriptor = InstanceDescriptor::new_without_display_handle_from_env();
     if std::env::var_os("WGPU_BACKEND").is_none() {
         descriptor.backends = wgpu::Backends::PRIMARY;
     }
+    let _loading = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
     Instance::new(descriptor)
 }
 
