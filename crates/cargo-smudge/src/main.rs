@@ -145,7 +145,8 @@ fn usage() -> ExitCode {
          [--features FEATURES] [--profile NAME]\n       \
          cargo smudge android new PATH [--name NAME] [--vcs VCS] [--edition YEAR]\n       \
          cargo smudge android build [-p NAME] [--release] [--target ABI]...\n       \
-         cargo smudge android run [-p NAME] [--release] [--device NAME]\n\
+         cargo smudge android run [-p NAME] [--release] [--device NAME]\n       \
+         cargo smudge android release [-p NAME] [--apk] [--target ABI]...\n\
          While dev runs, type `r` to restart the app and `q` to quit."
     );
     ExitCode::FAILURE

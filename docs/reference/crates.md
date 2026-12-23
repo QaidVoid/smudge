@@ -16,7 +16,7 @@
 | [`smudge-platform`](https://crates.io/crates/smudge-platform) | Windows, input, presentation, renderer choice, and the web build. | [docs.rs](https://docs.rs/smudge-platform) |
 | [`smudge-android`](https://crates.io/crates/smudge-android) | The Android window: its activity and view in Java, the encoder that hands each frame to the system's canvas, and the bridge to an app's own Java code. The facade brings it along on Android. | [docs.rs](https://docs.rs/smudge-android) |
 | [`smudge-a11y`](https://crates.io/crates/smudge-a11y) | The bridge from the widget tree's semantics to the platform accessibility APIs. | [docs.rs](https://docs.rs/smudge-a11y) |
-| [`cargo-smudge`](https://crates.io/crates/cargo-smudge) | The `cargo smudge` subcommand: `new` and `init` make an app from the template, `dev` builds, runs and hot-patches it, and `android new`, `android build` and `android run` make, pack and run one for Android. | [docs.rs](https://docs.rs/cargo-smudge) |
+| [`cargo-smudge`](https://crates.io/crates/cargo-smudge) | The `cargo smudge` subcommand: `new` and `init` make an app from the template, `dev` builds, runs and hot-patches it, and `android new`, `android build`, `android run` and `android release` make, pack, run and sign one for Android. | [docs.rs](https://docs.rs/cargo-smudge) |
 
 Add [`smudge-test`](https://crates.io/crates/smudge-test) as a development dependency to drive and render your app without a window using [`Harness`](https://docs.rs/smudge-test/latest/smudge_test/struct.Harness.html). Use the same release as `smudge`.
 
@@ -32,6 +32,7 @@ The repository also holds two unpublished crates: `smudge-bench` runs benchmarks
 | `cargo smudge android new PATH` | Makes an app that runs on the desktop and on Android. Takes the options of `new`. |
 | `cargo smudge android run` | Builds the app for the connected device, installs and starts it there, and prints its log. Takes `-p`, `--release` and `--device`, which names the device by its model or serial number. |
 | `cargo smudge android build` | Builds the app for Android and packs it into a signed APK, as [On Android](/guide/android) describes. Takes `-p`, `--release` and `--target`, which is `arm64-v8a` or `x86_64`. |
+| `cargo smudge android release` | Builds the app for other people and signs it with a key of yours, as an app bundle for Google Play or, with `--apk`, as an APK. [Release your app](/guide/android#release-your-app) describes the key. Takes `-p`, `--apk` and `--target`. |
 
 ## How they fit
 

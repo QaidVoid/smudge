@@ -1,4 +1,4 @@
-use super::{ABIS, Options, Task, parse};
+use super::{ABIS, Format, Options, Task, parse};
 
 /// The arguments of one invocation.
 fn args(text: &str) -> Vec<String> {
@@ -49,6 +49,23 @@ fn takes_every_option_and_each_target_once() {
 }
 
 #[test]
+fn a_release_is_a_bundle_and_with_apk_an_apk() {
+    let options = |abis| Options {
+        package: None,
+        release: true,
+        abis,
+    };
+    assert_eq!(
+        parse(&args("android release")),
+        Some(Ok(Task::Release(options(vec![ABIS[0]]), Format::Bundle)))
+    );
+    assert_eq!(
+        parse(&args("android release --apk --target x86_64")),
+        Some(Ok(Task::Release(options(vec![ABIS[1]]), Format::Apk)))
+    );
+}
+
+#[test]
 fn refuses_what_it_does_not_know() {
     for wrong in [
         "android",
@@ -60,6 +77,9 @@ fn refuses_what_it_does_not_know() {
         "android build app",
         "android build --target armeabi-v7a",
         "android build --target",
+        "android build --apk",
+        "android release --release",
+        "android release --device phone",
     ] {
         assert!(matches!(parse(&args(wrong)), Some(Err(_))), "{wrong}");
     }

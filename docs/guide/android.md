@@ -6,7 +6,6 @@ Android support is not finished. An app opens, draws, and keeps its state while 
 
 - The wheel of a mouse does not reach the app.
 - Screen readers have no effect.
-- There are no app bundles for Google Play.
 
 Drawing looks as it does on the desktop, apart from a few edges. [Known limits](/reference/limits#drawing) lists them.
 
@@ -26,7 +25,7 @@ sdkmanager "platforms;android-36" "build-tools;36.1.0" "ndk;28.2.13676358"
 rustup target add aarch64-linux-android x86_64-linux-android
 ```
 
-The command downloads none of them. When one is missing, it names it and says how to install it. It is tested on Linux.
+An app bundle for Google Play also needs `bundletool`, as [Release your app](#release-your-app) describes. The command downloads none of them. When one is missing, it names it and says how to install it. It is tested on Linux.
 
 ## Create and run an app
 
@@ -965,7 +964,73 @@ On other systems `files::supported()` is `false` and each request fails with `Fi
 
 ## The debug key
 
-Android installs only signed apps, so the first build makes a key and later builds use it again. It lies in `cargo-smudge/debug.keystore` in your data directory, which is `~/.local/share` on Linux, and only you can read it. Debug and release builds are both signed with it, so both install, but Google Play does not accept them. A device refuses an update signed with another key. Uninstall the app first if you removed the key or build on another machine.
+Android installs only signed apps, so the first build makes a key and later builds use it again. It lies in `cargo-smudge/debug.keystore` in your data directory, which is `~/.local/share` on Linux, and only you can read it. `android build` and `android run` sign every APK with it, with `--release` too, so it installs, but it is only for trying the app. Google Play does not accept it, and it is not one to give away. [Release your app](#release-your-app) needs a key of your own. A device refuses an update signed with another key. Uninstall the app first if you removed the key or build on another machine.
+
+## Release your app
+
+```sh
+cargo smudge android release
+```
+
+This builds with the release profile and writes `target/android/signed/my-app.aab`, an app bundle for Google Play. With `--apk` it writes `my-app.apk` instead, for people who get the app from you. It takes `-p` and `--target` as `android build` does. Both are signed with a key that you make and keep, so read about the key first. A bundle also needs [`bundletool`](#make-the-release).
+
+### What the key means
+
+A phone installs an update only when it is signed with the same key as the app that is there. Who signs what depends on how people get your app:
+
+- **From Google Play.** Two keys are at work. Google keeps the one that signs the app on the phones, the app signing key, and makes it for you unless you give it one. Your own key only proves to Google that a bundle comes from you, and is called the upload key. When you lose it, ask for a new one in the Play Console. Google can also [replace the app signing key](https://support.google.com/googleplay/android-developer/answer/9842756), but phones with an older Android keep the old one.
+- **From you, as an APK.** Your key signs the app on the phones, and nobody can give you another one. Without it you can never update that app again. People have to remove it, which deletes its data, and install a new one. Keep a copy of the key and of its password in a safe place, before you give the first APK away.
+
+An app from Google Play and an APK that you signed have different keys, so a phone does not update one with the other. When you want to offer both, the simple way is to give away the APK that Google signed. In the Play Console, open the latest releases and bundles of the app, choose the bundle, and download the signed, universal APK. You can also give Google your own key when you set up the signing for the app. Then keep that key as safe as one for APKs, because it signs the app on the phones.
+
+Android also begins to ask who made an app that does not come from Google Play. As of December 2026, Google plans for 2027 that phones everywhere install an app only when a [verified developer](https://developer.android.com/developer-verification) has registered it, unless a person allows others in the settings or installs it with `adb`.
+
+### Make the key
+
+`keytool` is part of the JDK. It asks for a password and for your name, which becomes part of the certificate that everybody can read:
+
+```sh
+mkdir -p ~/keys
+keytool -genkeypair -keystore ~/keys/my-app.p12 -alias release -keyalg RSA -keysize 4096 -validity 10000
+```
+
+Whoever has the key and its password can sign an app as you, and a project is copied, shared and published, so keep the file outside of it. `cargo smudge` makes no release key and does not copy it. It refuses:
+
+- a key in the project or its workspace, in their repositories or behind a link in one of these, and one in a directory the build writes to
+- a key in another repository around the project, such as one that holds your home directory, unless git says that it does not track the key
+- a debug key, one whose certificate has ended or is not valid yet, and a file with more than one key
+- a file with a second name, a hard link, because that one can lie in the project
+- for a bundle, a key that Google Play does not take. It wants [RSA with 2048 bits or more](https://support.google.com/googleplay/android-developer/answer/9842756) and a certificate that is valid [past 22 October 2033](https://developer.android.com/studio/publish/app-signing#considerations)
+
+### Make the release
+
+| Variable | Content |
+|---|---|
+| `SMUDGE_ANDROID_KEY` | The path of the key. |
+| `SMUDGE_ANDROID_KEY_PASSWORD` | The password of the key, for a build without a terminal. |
+| `BUNDLETOOL` | The path of `bundletool-all-1.18.3.jar` from [the releases of `bundletool`](https://github.com/google/bundletool/releases). Only a bundle needs it, and the SDK does not have it. |
+
+```sh
+export BUNDLETOOL=~/tools/bundletool-all-1.18.3.jar
+SMUDGE_ANDROID_KEY=~/keys/my-app.p12 cargo smudge android release
+```
+
+In a terminal, leave the password out. The command asks for it and does not show it, which is the safest way. On Windows it does not ask, so set the variable there.
+
+Do not write the password before the command, because the shell keeps what you type in its history. An automated build sets the variable from its store of secrets. In a shell, `read` takes it without showing or keeping the line:
+
+```sh
+IFS= read -rs SMUDGE_ANDROID_KEY_PASSWORD
+export SMUDGE_ANDROID_KEY_PASSWORD
+SMUDGE_ANDROID_KEY=~/keys/my-app.p12 cargo smudge android release
+unset SMUDGE_ANDROID_KEY_PASSWORD
+```
+
+The command opens the key and signs an empty file with it before it builds, so a wrong password or a key that cannot sign shows at once. It hands the password only to the tools that open the key, through their standard input. No argument, file or message holds it. Cargo and the build scripts of your dependencies get neither the password nor the path of the key. They run as the same user, though, so a malicious one could still look for the variable in the command that started it. When the command asks for the password, no variable holds it.
+
+An APK goes through the same checks as every other one. For a bundle, the command has `bundletool` validate the bundle, makes the APKs that come from it, and checks the [pages](#16-kb-pages) of their libraries. For both it checks that the signature is whole and comes from the key that it opened. When something is wrong, the last good file stays as it was.
+
+Raise the [`version-code`](#set-up-an-app-you-have) with every release. Google Play takes each number only once, and a phone does not go back to a lower one.
 
 ## When it does not start
 

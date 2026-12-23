@@ -2,13 +2,12 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::parts::{Background, Backup, Entries, Notifications, Part, Place, Schemes, Table};
-use super::{Abi, MIN_API, TARGET_API};
+use super::{Abi, MIN_API, TARGET_API, tool};
 
 /// The highest version code Google Play takes.
 const HIGHEST_CODE: u32 = 2_100_000_000;
@@ -25,11 +24,13 @@ pub(super) struct App {
     pub(super) manifest_path: PathBuf,
     /// The name of its library, as the compiler writes it.
     pub(super) library: String,
+    /// The directory of its workspace.
+    pub(super) workspace: PathBuf,
     /// The directory cargo builds into.
     pub(super) target_dir: PathBuf,
-    /// Whether the configuration keeps cargo's intermediate files in a
-    /// directory of their own.
-    pub(super) splits_build: bool,
+    /// The directory of cargo's intermediate files, which is the one it
+    /// builds into unless the configuration names another.
+    pub(super) cargo_dir: PathBuf,
     /// The app's application id, which names it on a device and in a store.
     pub(super) id: String,
     /// The name people see.
@@ -157,7 +158,7 @@ impl App {
     ///
     /// Returns why cargo could not answer, or what the package lacks.
     pub(super) fn read(name: Option<&str>, abis: &[Abi]) -> Result<App, String> {
-        let output = Command::new("cargo")
+        let output = tool("cargo")
             .args(["metadata", "--format-version", "1"])
             .args(
                 abis.iter()
@@ -260,9 +261,8 @@ impl App {
         Ok(App {
             library: text(&library["name"])?.replace('-', "_"),
             manifest_path: PathBuf::from(text(&package["manifest_path"])?),
-            splits_build: metadata["build_directory"]
-                .as_str()
-                .is_some_and(|dir| dir != target_dir),
+            cargo_dir: PathBuf::from(metadata["build_directory"].as_str().unwrap_or(&target_dir)),
+            workspace: PathBuf::from(text(&metadata["workspace_root"])?),
             target_dir: PathBuf::from(target_dir),
             id: app_id,
             code,
@@ -276,6 +276,12 @@ impl App {
             label,
             version,
         })
+    }
+
+    /// The directory of the app's manifest, which can lie outside of the one of
+    /// its workspace.
+    pub(super) fn dir(&self) -> &Path {
+        self.manifest_path.parent().unwrap_or(&self.workspace)
     }
 
     /// The directory only this app's builds write to. Packages may share

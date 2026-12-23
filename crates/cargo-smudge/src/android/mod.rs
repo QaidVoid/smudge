@@ -1,6 +1,8 @@
 //! The `android` commands. `build` packs a Smudge app into an APK with the
 //! tools of the Android SDK, the NDK and a JDK, and without Gradle. `run`
-//! also starts it on a device, and `new` makes such an app.
+//! also starts it on a device, and `new` makes such an app. `release` makes
+//! an app bundle for Google Play, or an APK for other people, and signs it
+//! with a key of the person.
 //!
 //! The steps run in a fixed order: cargo builds the app's library, `aapt2`
 //! turns the manifest and the resources into a first APK, `javac` and R8 turn the Java
@@ -11,21 +13,28 @@
 
 mod app;
 mod archive;
+mod bundle;
 mod device;
 mod key;
 mod pages;
 mod parts;
+mod place;
+mod release;
+#[cfg(unix)]
+mod terminal;
 mod tools;
 
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use app::{App, Built};
 use device::Device;
 use parts::{Entries, Part};
+use release::ReleaseKey;
 use tools::Tools;
 
 use crate::scaffold::{self, Scaffold};
@@ -80,6 +89,27 @@ pub(crate) enum Task {
     /// `run`, which packs one for the device of this name, or for the only
     /// one there is, and starts it there.
     Run(Options, Option<String>),
+    /// `release`, which packs one for other people.
+    Release(Options, Format),
+}
+
+/// What `release` makes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Format {
+    /// An app bundle, which Google Play takes.
+    Bundle,
+    /// An APK, which a device installs.
+    Apk,
+}
+
+/// What signs the app, and what is made of it.
+enum Purpose {
+    /// An APK with the debug key, to try the app.
+    Trial,
+    /// An APK with the key of the person.
+    Apk(ReleaseKey),
+    /// A bundle with that key, made with the `bundletool` at this path.
+    Bundle(ReleaseKey, PathBuf),
 }
 
 /// What to pack.
@@ -101,24 +131,51 @@ pub(crate) fn parse(args: &[String]) -> Option<Result<Task, String>> {
     (command == "android").then(|| match rest.split_first() {
         Some((command, rest)) if command == "new" => scaffold::parse_android(rest).map(Task::New),
         Some((command, rest)) if command == "build" => {
-            let (mut options, _) = parse_options(command, rest, &["--target"])?;
-            if options.abis.is_empty() {
-                options.abis.push(ABIS[0]);
-            }
-            Ok(Task::Build(options))
+            let parsed = parse_options(command, rest, &["--release"], &["--target"])?;
+            Ok(Task::Build(parsed.options.for_phones()))
+        }
+        Some((command, rest)) if command == "release" => {
+            let parsed = parse_options(command, rest, &["--apk"], &["--target"])?;
+            let format = if parsed.apk {
+                Format::Apk
+            } else {
+                Format::Bundle
+            };
+            let mut options = parsed.options.for_phones();
+            options.release = true;
+            Ok(Task::Release(options, format))
         }
         Some((command, rest)) if command == "run" => {
-            let (options, device) = parse_options(command, rest, &["--device"])?;
-            Ok(Task::Run(options, device))
+            let parsed = parse_options(command, rest, &["--release"], &["--device"])?;
+            Ok(Task::Run(parsed.options, parsed.device))
         }
         _ => Err(String::from(
-            "android takes one of the commands new, build and run",
+            "android takes one of the commands new, build, run and release",
         )),
     })
 }
 
-/// Parses the options that follow `android` and `command`, which takes `own`
-/// besides the common ones. Answers the device they name beside the rest.
+impl Options {
+    /// Builds for phones when no target is named.
+    fn for_phones(mut self) -> Options {
+        if self.abis.is_empty() {
+            self.abis.push(ABIS[0]);
+        }
+        self
+    }
+}
+
+/// What the options of an invocation say.
+struct Parsed {
+    options: Options,
+    /// The value of `--device`.
+    device: Option<String>,
+    /// Whether `--apk` is there.
+    apk: bool,
+}
+
+/// Parses the options that follow `android` and `command`, which takes the
+/// `switches` and the options with a `value` besides `-p`.
 ///
 /// # Errors
 ///
@@ -126,29 +183,35 @@ pub(crate) fn parse(args: &[String]) -> Option<Result<Task, String>> {
 fn parse_options(
     command: &str,
     args: &[String],
-    own: &[&str],
-) -> Result<(Options, Option<String>), String> {
-    let mut device = None;
-    let mut options = Options {
-        package: None,
-        release: false,
-        abis: Vec::new(),
+    switches: &[&str],
+    values: &[&str],
+) -> Result<Parsed, String> {
+    let mut parsed = Parsed {
+        options: Options {
+            package: None,
+            release: false,
+            abis: Vec::new(),
+        },
+        device: None,
+        apk: false,
     };
+    let options = &mut parsed.options;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        if arg == "--release" {
-            options.release = true;
+        if switches.contains(&arg.as_str()) {
+            options.release |= arg == "--release";
+            parsed.apk |= arg == "--apk";
             continue;
         }
         let (flag, inline) = match arg.split_once('=') {
             Some((flag, value)) => (flag, Some(String::from(value))),
             None => (arg.as_str(), None),
         };
-        if !["-p", "--package"].contains(&flag) && !own.contains(&flag) {
+        if !["-p", "--package"].contains(&flag) && !values.contains(&flag) {
             return Err(format!(
-                "{arg} is not an option of android {command}, which takes -p, \
-                 --release and {}",
-                own.join(", ")
+                "{arg} is not an option of android {command}, which takes -p, {} and {}",
+                switches.join(", "),
+                values.join(", ")
             ));
         }
         let value = inline
@@ -157,19 +220,20 @@ fn parse_options(
         if flag == "--target" {
             let abi = ABIS.iter().find(|abi| abi.name == value).ok_or_else(|| {
                 format!(
-                    "{value} is not a target of android build, which knows arm64-v8a and x86_64"
+                    "{value} is not a target of android {command}, which knows arm64-v8a and \
+                     x86_64"
                 )
             })?;
             if !options.abis.contains(abi) {
                 options.abis.push(*abi);
             }
         } else if flag == "--device" {
-            device = Some(value);
+            parsed.device = Some(value);
         } else {
             options.package = Some(value);
         }
     }
-    Ok((options, device))
+    Ok(parsed)
 }
 
 /// Does the task, and answers success, or reports why it failed.
@@ -177,7 +241,10 @@ pub(crate) fn run(task: Task) -> ExitCode {
     let done = match task {
         Task::New(scaffold) => return scaffold::run(&scaffold),
         Task::Build(options) => Tools::find()
-            .and_then(|tools| build(&tools, &options))
+            .and_then(|tools| build(&tools, &options, None))
+            .map(|_| ()),
+        Task::Release(options, format) => Tools::find()
+            .and_then(|tools| build(&tools, &options, Some(format)))
             .map(|_| ()),
         Task::Run(options, device) => start(options, device.as_deref()),
     };
@@ -200,14 +267,19 @@ fn start(mut options: Options, wanted: Option<&str>) -> Result<(), String> {
     let tools = Tools::find()?;
     let device = Device::find(tools.adb()?, wanted)?;
     options.abis = vec![device.abi()?];
-    let (apk, id, _lock) = build(&tools, &options)?;
+    let (apk, id, _lock) = build(&tools, &options, None)?;
     println!("installing on {}", device.model);
     device.install(&apk, &id)?;
     device.start(&id)
 }
 
-/// Runs every step, and answers the path of the APK, the app's id, and the
-/// lock that keeps another build from replacing the APK.
+/// Runs every step, and answers the path of what it made, the app's id, and
+/// the lock that keeps another build from replacing it. That is an APK to try
+/// the app, or what `format` names for other people.
+///
+/// The key for those is opened and tried out first, so one that cannot sign
+/// costs no time. Their work folder is made anew each time, so nothing that
+/// lies in it, such as a link to the key, takes what the steps write.
 ///
 /// The APK holds the library without its symbols, and the one cargo built
 /// keeps them for a debugger. Stored files carry a fixed date, so an
@@ -217,14 +289,39 @@ fn start(mut options: Options, wanted: Option<&str>) -> Result<(), String> {
 ///
 /// Returns what is missing, or the message of the step that failed. The
 /// output path then holds what it held before.
-fn build(tools: &Tools, options: &Options) -> Result<(PathBuf, String, File), String> {
+fn build(
+    tools: &Tools,
+    options: &Options,
+    format: Option<Format>,
+) -> Result<(PathBuf, String, File), String> {
     let app = App::read(options.package.as_deref(), &options.abis)?;
     let profile = if options.release { "release" } else { "debug" };
-    let out = app.target_dir.join("android").join(profile);
-    let work = app.build_dir().join(profile);
+    let out = app.target_dir.join("android").join(match format {
+        None => profile,
+        Some(_) => "signed",
+    });
+    let dir = app.build_dir();
+    let work = dir.join(if format.is_some() { "signed" } else { profile });
+    let cargo = dir.join("cargo");
+    let built = [&*app.target_dir, &app.cargo_dir, &out, &dir, &work, &cargo];
+    let own = [&*app.workspace, app.dir()];
+    let find = |format| ReleaseKey::find(tools, &own, &built, format);
+    let purpose = match format {
+        None => Purpose::Trial,
+        Some(Format::Apk) => Purpose::Apk(find(Format::Apk)?),
+        Some(Format::Bundle) => {
+            let bundletool = Tools::bundletool()?;
+            Purpose::Bundle(find(Format::Bundle)?, bundletool)
+        }
+    };
     make_dir(&out)?;
+    make_dir(&dir)?;
+    let lock = lock(&work.with_extension("lock"))?;
+    if let Purpose::Apk(key) | Purpose::Bundle(key, _) = &purpose {
+        fresh_dir(&work)?;
+        key.try_out(tools, &work)?;
+    }
     make_dir(&work)?;
-    let lock = lock(&work.join("lock"))?;
     app.entries(std::slice::from_ref(&app.own))?;
     if app.own.resources.is_some() {
         compile_resources(tools, &work, &app, std::slice::from_ref(&app.own))?;
@@ -245,7 +342,7 @@ fn build(tools: &Tools, options: &Options) -> Result<(PathBuf, String, File), St
         }
         step(
             "llvm-strip",
-            Command::new(tools.ndk_tool("llvm-strip"))
+            tool(tools.ndk_tool("llvm-strip"))
                 .args(["--strip-unneeded", "-o"])
                 .arg(stage.join(&entry))
                 .arg(built.library),
@@ -264,8 +361,9 @@ fn build(tools: &Tools, options: &Options) -> Result<(PathBuf, String, File), St
     let kept = work.join("manifest.pro");
     step(
         "aapt2",
-        Command::new(&tools.aapt2)
+        tool(&tools.aapt2)
             .arg("link")
+            .args(matches!(purpose, Purpose::Bundle(..)).then_some("--proto-format"))
             .arg("-o")
             .arg(&raw)
             .arg("-I")
@@ -279,16 +377,65 @@ fn build(tools: &Tools, options: &Options) -> Result<(PathBuf, String, File), St
 
     let dex = build_dex(&parts, tools, &work, &kept, options.release)?;
     check_classes(tools, &work.join("classes"), &wanted)?;
+    let (made, kind) = match &purpose {
+        Purpose::Trial => (
+            make_apk(tools, &work, &dex, &entries, options, None)?,
+            "apk",
+        ),
+        Purpose::Apk(key) => {
+            let apk = make_apk(tools, &work, &dex, &entries, options, Some(key))?;
+            (apk, "apk")
+        }
+        Purpose::Bundle(key, bundletool) => {
+            let content = bundle::Content {
+                linked: &raw,
+                dex: &dex,
+                stage: &stage,
+            };
+            let work = work.join("bundle");
+            let bundle = bundle::make(tools, bundletool, &work, &content, key)?;
+            (bundle, "aab")
+        }
+    };
+    let path = out.join(format!("{}.{kind}", app.name));
+    std::fs::rename(&made, &path).map_err(|error| format!("{}: {error}", path.display()))?;
+    println!("made {}", path.display());
+    if options.release && matches!(purpose, Purpose::Trial) {
+        println!(
+            "It is signed with the debug key and only for trying the app. `cargo smudge android \
+             release` makes one to give away"
+        );
+    }
+    Ok((path, app.id, lock))
+}
+
+/// Puts the code of the app into the `raw.apk` that `aapt2` left in `work`,
+/// aligns it, signs it with the `release` key or the debug key, checks it and
+/// answers its path.
+///
+/// # Errors
+///
+/// Returns the message of the step that failed, or what is wrong with the APK.
+fn make_apk(
+    tools: &Tools,
+    work: &Path,
+    dex: &Path,
+    entries: &[String],
+    options: &Options,
+    release: Option<&ReleaseKey>,
+) -> Result<PathBuf, String> {
+    let raw = work.join("raw.apk");
+    let stage = work.join("stage");
     let mut store = tools.java("jar");
     store
         .args(["--update", "--no-compress", "--no-manifest"])
         .arg("--date=1980-01-01T00:00:02Z")
         .arg("--file")
         .arg(&raw);
-    for file in files(&dex, "dex")? {
-        store.arg("-C").arg(&dex).args(file.file_name());
+    for file in files(dex, "dex")? {
+        store.arg("-C").arg(dex).args(file.file_name());
     }
-    for entry in &entries {
+    for entry in entries {
         store.arg("-C").arg(&stage).arg(entry);
     }
     step("jar", &mut store)?;
@@ -296,41 +443,38 @@ fn build(tools: &Tools, options: &Options) -> Result<(PathBuf, String, File), St
     let aligned = work.join("aligned.apk");
     step(
         "zipalign",
-        Command::new(&tools.zipalign)
+        tool(&tools.zipalign)
             .args(["-P", "16", "-f", "4"])
             .arg(&raw)
             .arg(&aligned),
     )?;
     let signed = work.join("signed.apk");
-    let key = key::debug(tools)?;
-    step(
-        "apksigner",
-        tools
-            .java("java")
-            .arg("-jar")
-            .arg(&tools.apksigner)
-            .arg("sign")
-            .arg("--ks")
-            .arg(&key)
-            .arg("--ks-pass")
-            .arg(format!("pass:{}", key::PASSWORD))
-            .args(["--v1-signing-enabled", "false"])
-            .args(["--v4-signing-enabled", "false", "--out"])
-            .arg(&signed)
-            .arg(&aligned),
-    )
-    .map_err(|reason| key::explain(tools, &key, reason))?;
+    let mut sign = tools.java("java");
+    sign.arg("-jar").arg(&tools.apksigner).arg("sign");
+    sign.args(["--v1-signing-enabled", "false"])
+        .args(["--v4-signing-enabled", "false", "--out"])
+        .arg(&signed);
+    if let Some(key) = release {
+        sign.args(["--ks-pass", "stdin", "--ks-key-alias"]);
+        sign.arg(&key.alias).arg("--ks").arg(&key.path);
+        step_with("apksigner", sign.arg(&aligned), Some(&key.password))?;
+    } else {
+        let key = key::debug(tools)?;
+        sign.arg("--ks-pass").arg(format!("pass:{}", key::PASSWORD));
+        sign.arg("--ks").arg(&key).arg(&aligned);
+        step("apksigner", &mut sign).map_err(|reason| key::explain(tools, &key, reason))?;
+    }
     if options.release {
         let mut verify = tools.java("java");
         verify.arg("-jar").arg(&tools.apksigner).arg("verify");
-        step("apksigner", verify.arg(&signed))
+        let found = step("apksigner", verify.arg("--print-certs").arg(&signed))
             .map_err(|reason| format!("the signature of the APK is not valid: {reason}"))?;
+        if let Some(key) = release {
+            key.made(&found)?;
+        }
     }
     pages::check(&signed)?;
-    let apk = out.join(format!("{}.apk", app.name));
-    std::fs::rename(&signed, &apk).map_err(|error| format!("{}: {error}", apk.display()))?;
-    println!("made {}", apk.display());
-    Ok((apk, app.id, lock))
+    Ok(signed)
 }
 
 /// Prints each permission of the app with the packages that ask for it, so
@@ -371,7 +515,7 @@ fn compile_resources(
         let file = dir.join(format!("{}.zip", compiled.len()));
         step(
             "aapt2",
-            Command::new(&tools.aapt2)
+            tool(&tools.aapt2)
                 .args(["compile", "--dir"])
                 .arg(resources)
                 .arg("-o")
@@ -426,7 +570,7 @@ fn check_needed(tools: &Tools, abi: Abi, library: &Path) -> Result<(), String> {
     };
     let needed = step(
         "llvm-readelf",
-        Command::new(tools.ndk_tool("llvm-readelf"))
+        tool(tools.ndk_tool("llvm-readelf"))
             .arg("--needed-libs")
             .arg(library),
     )?;
@@ -463,7 +607,7 @@ fn build_library(app: &App, tools: &Tools, abi: Abi, release: bool) -> Result<Bu
     let dir = app.build_dir().join("cargo");
     let name = abi.triple.replace('-', "_");
     let clang = tools.clang(abi.triple, "clang");
-    let mut cargo = Command::new("cargo");
+    let mut cargo = tool("cargo");
     cargo
         .args(["rustc", "--lib", "--crate-type", "cdylib"])
         .args(["--message-format", "json-render-diagnostics"])
@@ -484,7 +628,7 @@ fn build_library(app: &App, tools: &Tools, abi: Abi, release: bool) -> Result<Bu
         .env(format!("CXX_{name}"), tools.clang(abi.triple, "clang++"))
         .env(format!("AR_{name}"), tools.ndk_tool("llvm-ar"))
         .stderr(Stdio::inherit());
-    if app.splits_build {
+    if app.cargo_dir != app.target_dir {
         cargo.env("CARGO_BUILD_BUILD_DIR", &dir);
     }
     let output = cargo
@@ -627,24 +771,59 @@ fn sizes(dir: &Path) -> Result<String, String> {
     Ok(text)
 }
 
+/// A call of `program`, which does not hear where the release key is, nor its
+/// password. A build script that cargo runs, for example, is code of somebody
+/// else.
+fn tool(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command
+        .env_remove(release::KEY)
+        .env_remove(release::PASSWORD);
+    command
+}
+
 /// Runs one tool to its end and answers what it wrote.
 ///
 /// # Errors
 ///
 /// Returns what the tool wrote when it failed, or why it could not start.
 fn step(name: &str, command: &mut Command) -> Result<String, String> {
-    let output = command
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| format!("{name} could not start: {error}"))?;
+    step_with(name, command, None)
+}
+
+/// Runs one tool as [`step`] does, with `line` as what somebody types. A tool
+/// that ends without reading it says itself what is wrong.
+///
+/// # Errors
+///
+/// Returns the same as [`step`], with a stand-in for each `line` in it.
+fn step_with(name: &str, command: &mut Command, line: Option<&str>) -> Result<String, String> {
+    let input = if line.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let failed = |error| format!("{name} could not start: {error}");
+    let mut child = command
+        .stdin(input)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    if let (Some(line), Some(mut input)) = (line, child.stdin.take()) {
+        let _ = writeln!(input, "{line}");
+    }
+    let output = child.wait_with_output().map_err(failed)?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
-    Err(format!(
-        "{name} failed:\n{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    ))
+    let mut said = [output.stdout, output.stderr]
+        .map(|part| String::from_utf8_lossy(&part).into_owned())
+        .concat();
+    if let Some(line) = line {
+        said = said.replace(line, "[password]");
+    }
+    Err(format!("{name} failed:\n{said}"))
 }
 
 /// Holds the lock file at `path` until the answer is dropped, after

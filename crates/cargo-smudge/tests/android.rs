@@ -1,4 +1,4 @@
-//! Integration tests for `cargo smudge android build` and `run`.
+//! Integration tests for `cargo smudge android build`, `run` and `release`.
 //!
 //! Cargo builds a small app for real. The SDK, the NDK and the JDK are
 //! folders of scripts that write down how they were called and make the
@@ -10,20 +10,42 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 /// What every script starts with: it writes its name and its arguments
-/// down, one on each line, and fails when the test asks it to.
+/// down, one on each line, and whether it hears of the release key. It fails
+/// when the test asks it to. A key has its passwords in a file beside it: the
+/// one of the file, and the one of the key when that is another.
 const CALLED: &str = r#"#!/bin/sh
 name=${0##*/}
-case "$*" in *tools.r8*) name=r8;; *apksigner.jar*) name=apksigner;; esac
-{ echo "== $name"; printf '%s\n' "$@"; } >> "$FAKE_LOG"
+case "$*" in *tools.r8*) name=r8;; *apksigner.jar*) name=apksigner;; *bundletool.jar*) name=bundletool;; esac
+{ echo "== $name"; printf '%s\n' "$@"
+    if [ -n "${SMUDGE_ANDROID_KEY+x}${SMUDGE_ANDROID_KEY_PASSWORD+x}" ]; then echo "hears of the key"; fi
+} >> "$FAKE_LOG"
+if [ -n "$FAKE_LIST" ]; then
+    { echo "seen by $name"; cat /proc/[0-9]*/cmdline | tr '\0' '\n' | grep -a -F -f "$FAKE_LOG.typed"; } \
+        2> /dev/null >> "$FAKE_LIST"
+fi
 if [ "$name" = "$FAKE_FAILURE" ]; then echo "broken on purpose" >&2; exit 1; fi
+if [ "echo $name" = "$FAKE_FAILURE" ]; then echo "you typed <$(cat)>" >&2; exit 1; fi
 for last; do :; done
+opens() {
+    IFS= read -r line
+    if [ "$line" != "$(sed -n 1p "$1.password")" ]; then
+        echo "keytool error: java.io.IOException: keystore password was incorrect"
+        echo "	at java.base/sun.security.tools.keytool.Main.main(Main.java:412)"; exit 1
+    fi
+}
+signs() {
+    opens "$1"; own=$(sed -n 2p "$1.password")
+    if [ -n "$own" ] && [ "$own" != "$line" ]; then
+        echo "Enter key password for mine: jarsigner: you must enter key password"; exit 1
+    fi
+}
 after() { want=$1; shift; while [ "$1" != "$want" ]; do shift; done; out=$2; }
 "#;
 
 /// What each script does, by its path below the scratch directory. Each
 /// passes on the contents of what it reads, so the APK shows what it was
 /// made of.
-const TOOLS: [(&str, &str); 15] = [
+const TOOLS: [(&str, &str); 16] = [
     ("sdk/build-tools/36.1.0/aapt2", AAPT2),
     ("sdk/build-tools/36.1.0/zipalign", ZIPALIGN),
     ("NDK/aarch64-linux-android29-clang", CLANG),
@@ -40,6 +62,7 @@ const TOOLS: [(&str, &str); 15] = [
     ("jdk/bin/javac", JAVAC),
     ("jdk/bin/jar", JAR),
     ("jdk/bin/keytool", KEYTOOL),
+    ("jdk/bin/jarsigner", JARSIGNER),
     ("jdk/bin/java", JAVA),
     ("sdk/build-tools/9.0.0/aapt2", "exit 1"),
     ("sdk/platform-tools/adb", ADB),
@@ -54,7 +77,7 @@ mv "$out.new" "$out""#;
 const STRIP: &str = "after -o \"$@\"; sleep 0.3; cat \"$last\" > \"$out\"";
 
 /// Compiles resources, or writes the first APK and the rules `aapt2`
-/// derives from the manifest.
+/// derives from the manifest. The release key can become another one then.
 const AAPT2: &str = r#"if [ "$1" = compile ]; then
     after --dir "$@"; dir=$out; after -o "$@"
     find "$dir" -type f -exec cat {} + > "$out"; exit
@@ -62,7 +85,11 @@ fi
 after --manifest "$@"; manifest=$out
 after -o "$@"; { echo base; cat "$manifest"; } > "$out"
 for each; do case "$each" in *.zip) cat "$each" >> "$out";; esac; done
-after --proguard "$@"; echo "-keep class A" > "$out""#;
+after --proguard "$@"; echo "-keep class A" > "$out"
+if [ "$FAKE_FAILURE" = "other key" ]; then
+    sed 's/SHA256: .*/SHA256: 99:99/' "$HOME/keys/release.p12" > "$HOME/keys/new"
+    cat "$HOME/keys/new" > "$HOME/keys/release.p12"
+fi"#;
 
 /// Plays a phone and an emulator, whose log holds the lines of two apps.
 const ADB: &str = r#"case "$*" in
@@ -90,11 +117,15 @@ const ADB: &str = r#"case "$*" in
         if [ -n "$FAKE_IDLE" ]; then echo $$ > "$FAKE_LOG.pid"; exec sleep 30; fi;;
 esac"#;
 
-/// Lists the classes of Android, or adds the contents of each stored file.
+/// Lists the classes of Android, unpacks what `aapt2` made, or adds the
+/// contents of each stored file, with its name when a whole folder is stored.
 const JAR: &str = r#"if [ "$1" = --list ]; then echo android/app/Service.class; exit; fi
 after --file "$@"; apk=$out
+if [ "$1" = --extract ]; then cat "$apk" > AndroidManifest.xml; echo table > resources.pb; exit; fi
 while [ $# -gt 0 ]; do
-    if [ "$1" = -C ]; then cat "$2/$3" >> "$apk"; shift 2; fi
+    if [ "$1" = -C ] && [ -d "$2/$3" ]; then
+        (cd "$2" && find "$3" -type f -exec sh -c 'echo "at $1"; cat "$1"' - {} \;) >> "$apk"; shift 2
+    elif [ "$1" = -C ]; then cat "$2/$3" >> "$apk"; shift 2; fi
     shift
 done"#;
 
@@ -106,15 +137,37 @@ sed 's/^"//; s/"$//; s/\\\(.\)/\1/g' "${last#@}" | while IFS= read -r source; do
     cat "$source" > "$classes/$package/$(basename "$source" .java).class"
 done"#;
 
-/// Copies the APK.
-const ZIPALIGN: &str = r#"for last; do from=$to; to=$last; done; cat "$from" > "$to""#;
+/// Copies the APK without its signature, which a real `zipalign` drops too.
+const ZIPALIGN: &str =
+    r#"for last; do from=$to; to=$last; done; LC_ALL=C sed '/^signed$/d' "$from" > "$to""#;
 
-/// Makes a key in two parts, or reads one.
-const KEYTOOL: &str = r#"after -keystore "$@"
+/// Makes a key in two parts, or reads one, or tells who signed a bundle. A
+/// release key is a file with the list that is written for it.
+const KEYTOOL: &str = r#"if [ "$2" = -printcert ]; then
+    after -jarfile "$@"; print=$(sed -n 's/^signed by .* as //p' "$out")
+    if [ -n "$print" ]; then printf 'Signer #1:\n\t SHA256: %s\n' "$print"; fi
+    exit
+fi
+after -keystore "$@"
+if [ "$3" = -list ]; then opens "$out"; cat "$out"; exit; fi
 if [ "$1" = -list ]; then [ -s "$out" ]; exit; fi
 echo half >> "$out"; sleep 0.5; echo key >> "$out""#;
 
-/// Plays R8 and `apksigner`, which both run on `java`. The signer stops
+/// Signs an archive, which can lose its signature or get another entry after
+/// it, or looks at what the signature holds.
+const JARSIGNER: &str = r#"if [ "$2" = -verify ]; then
+    if ! grep -a -q "^signed by " "$last"; then echo "jar is unsigned."; exit; fi
+    echo "jar verified."
+    case "$(tail -n 1 "$last")" in "signed by "*) ;; *) echo "This jar contains unsigned entries which";; esac
+    exit
+fi
+after -keystore "$@"; key=$out; signs "$key"
+after -signedjar "$@"; shift $(($# - 2)); cat "$1" > "$out"
+if [ "$FAKE_FAILURE" = signature ]; then exit; fi
+echo "signed by $last as $(sed -n 's/.*SHA256: //p' "$key")" >> "$out"
+if [ "$FAKE_FAILURE" = entry ]; then echo "one more entry" >> "$out"; fi"#;
+
+/// Plays R8, `apksigner` and `bundletool`, which all run on `java`. The signer stops
 /// half way when the test asks it to or the key is empty. It puts what it
 /// reads between the library and the directory of the archive that
 /// [`Scratch::library`] made, which ends with the place of that directory.
@@ -124,20 +177,57 @@ const JAVA: &str = r#"if [ "$name" = r8 ]; then
         *.pro) cat "$each" >> "$out/classes.dex";;
         @*) while IFS= read -r class; do cat "$class" >> "$out/classes.dex"; done < "${each#@}";;
     esac; done
+elif [ "$name" = bundletool ]; then
+    for each; do case "$each" in
+        --modules=* | --bundle=*) from=${each#*=};;
+        --config=*) config=${each#*=};;
+        --output=*) out=${each#*=};;
+    esac; done
+    case "$4" in
+        build-bundle) cat "$from" "$config" > "$out"; echo >> "$out";;
+        validate) grep -a -q "^signed by " "$from" || exit 1;;
+        build-apks) mkdir -p "$out/splits"
+            for home in "${1#-Duser.home=}" "$HOME" "$ANDROID_SDK_HOME"; do
+                [ -d "$home" ] && [ ! -e "$home/.android" ] || { echo "a debug key signs"; exit 1; }
+            done
+            for part in "at lib/arm64-v8a/libhello_android.so" PAGE_ALIGNMENT_16K "signed by "; do
+                grep -a -q "$part" "$from" || { echo "the bundle lacks $part"; exit 1; }
+            done
+            cat "$FAKE_LOG.library" "$FAKE_LOG.directory" > "$out/splits/base-arm64_v8a.apk"
+            at=$(wc -c < "$FAKE_LOG.library")
+            printf "$(printf '\\%03o\\%03o\\%03o\\0\\0\\0' \
+                $((at & 255)) $((at >> 8 & 255)) $((at >> 16 & 255)))" \
+                >> "$out/splits/base-arm64_v8a.apk";;
+    esac
 elif [ "$3" = verify ]; then
-    if [ "$FAKE_FAILURE" = signature ]; then echo "broken on purpose" >&2; exit 1; fi
+    if [ "$FAKE_FAILURE" = signature ] || ! grep -a -q -x signed "$last"; then echo "broken on purpose" >&2; exit 1; fi
+    sed -n 's/^signed as /Signer #1 certificate SHA-256 digest: /p' "$last" | tail -n 1
 else
     after --ks "$@"; key=$out
+    case "$*" in *"--ks-pass stdin"*) signs "$key";; esac
     after --out "$@"; echo half > "$out"
     if [ "$FAKE_FAILURE" = signing ] || ! [ -s "$key" ]; then
         echo "broken on purpose" >&2; exit 1
     fi
-    { cat "$FAKE_LOG.library" "$last"; echo signed; } > "$out"
+    { cat "$FAKE_LOG.library" "$last"; printf '\nsigned\n'; sed -n 's/.*SHA256: /signed as /p' "$key" | tr -d :; } > "$out"
     at=$(wc -c < "$out")
     cat "$FAKE_LOG.directory" >> "$out"
     printf "$(printf '\\%03o\\%03o\\%03o\\0\\0\\0' \
         $((at & 255)) $((at >> 8 & 255)) $((at >> 16 & 255)))" >> "$out"
 fi"#;
+
+/// The password of the release key.
+const PASSWORD: &str = "pass word $HOME 'x'";
+
+/// The release key.
+const KEY: &str = "Alias name: mine
+Entry type: PrivateKeyEntry
+Certificate[1]:
+Owner: CN=Me
+Valid from: Tue Dec 23 15:26:01 UTC 2025 until: Sun May 10 15:26:01 UTC 2054
+\t SHA256: 12:34:56
+Subject Public Key Algorithm: 4096-bit RSA key
+";
 
 /// A phone in the list of devices.
 const PHONE: &str = "PHONE1 device usb:1-2 model:Pixel_8";
@@ -172,6 +262,7 @@ impl Scratch {
             "sdk/platforms/android-36/android.jar",
             "sdk/build-tools/36.1.0/lib/d8.jar",
             "sdk/build-tools/36.1.0/lib/apksigner.jar",
+            "bundletool.jar",
         ] {
             write(&dir.join(archive), "");
         }
@@ -179,9 +270,22 @@ impl Scratch {
             &dir.join("ndk/meta/system_libs.json"),
             r#"{ "libc.so": "21", "libicu.so": "31" }"#,
         );
+        write(&dir.join("log.typed"), PASSWORD);
         let scratch = Scratch(dir);
+        scratch.keep("keys/release.p12", KEY, PASSWORD);
         scratch.library(0x4000);
         scratch
+    }
+
+    /// Puts a key at `path` that `keytool` lists as `list`, with its
+    /// `passwords`.
+    fn keep(&self, path: &str, list: &str, passwords: &str) -> PathBuf {
+        let path = self.0.join(path);
+        write(&path, list);
+        let mut beside = path.clone().into_os_string();
+        beside.push(".password");
+        write(Path::new(&beside), passwords);
+        path
     }
 
     /// Makes the start and the end of each APK that is signed from now on.
@@ -256,6 +360,18 @@ impl Scratch {
             .env("FAKE_IDLE", "")
             .env("FAKE_LOG", self.0.join("log"))
             .env("FAKE_FAILURE", failure);
+        command
+    }
+
+    /// The command `android release` with the key of the test and its
+    /// password.
+    fn release(&self, args: &[&str], failure: &str) -> Command {
+        let mut command = self.android("release", args, failure);
+        command
+            .env("BUNDLETOOL", self.0.join("bundletool.jar"))
+            .env("SMUDGE_ANDROID_KEY", self.0.join("keys/release.p12"))
+            .env("SMUDGE_ANDROID_KEY_PASSWORD", PASSWORD)
+            .stdin(std::process::Stdio::null());
         command
     }
 
@@ -1141,4 +1257,492 @@ fn a_signal_to_the_command_alone_ends_the_log_too() {
     }
     kill("-KILL", pid.trim());
     panic!("adb still reads the log");
+}
+
+/// The contents of every file below `dir`, except the ones that tell the fake
+/// tools the password.
+fn everything(dir: &Path, into: &mut Vec<u8>) {
+    for entry in std::fs::read_dir(dir).expect("a directory") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            everything(&path, into);
+        } else if !path.ends_with("log.typed") && !path.ends_with("release.p12.password") {
+            into.extend(std::fs::read(&path).unwrap_or_default());
+        }
+    }
+}
+
+fn contains(bytes: &[u8], text: &str) -> bool {
+    bytes
+        .windows(text.len())
+        .any(|part| part == text.as_bytes())
+}
+
+#[test]
+fn a_release_is_a_bundle_with_the_persons_key() {
+    let scratch = Scratch::new("bundle");
+    write(&scratch.0.join(".android/debug.keystore"), "");
+    let (output, calls) = scratch.logged(&mut scratch.release(&[], ""));
+    assert_ok(&output);
+    let bundle = scratch.0.join("target/android/signed/hello-android.aab");
+    let bundle = std::fs::read(bundle).expect("a bundle");
+    for part in [
+        "at ./manifest/AndroidManifest.xml",
+        "at ./resources.pb",
+        "at ./dex/classes.dex",
+        "at lib/arm64-v8a/libhello_android.so",
+        "PAGE_ALIGNMENT_16K",
+        "signed by mine as 12:34:56",
+    ] {
+        assert!(contains(&bundle, part), "{part}");
+    }
+    let names = names(&calls);
+    assert_eq!(
+        names[..2],
+        ["keytool", "jarsigner"],
+        "the key is opened and signs before anything else runs"
+    );
+    assert_eq!(
+        names[names.len() - 4..],
+        ["bundletool", "jarsigner", "keytool", "bundletool"]
+    );
+    assert!(!scratch.key().exists(), "a release makes no key");
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.contains(&String::from("--proto-format")))
+    );
+    assert!(
+        !scratch
+            .0
+            .join("target/android/release/hello-android.apk")
+            .exists()
+    );
+}
+
+#[test]
+fn a_release_apk_passes_the_checks_of_every_apk() {
+    let scratch = Scratch::new("release apk");
+    let mut command = scratch.release(&["--apk"], "");
+    let (output, calls) = scratch.logged(command.env_remove("BUNDLETOOL"));
+    assert_ok(&output);
+    let names = names(&calls);
+    assert_eq!(names[names.len() - 2..], ["zipalign", "apksigner"]);
+    let sign = &calls[calls.len() - 2];
+    let key = scratch.0.join("keys/release.p12").display().to_string();
+    assert!(
+        sign.contains(&key) && sign.contains(&String::from("mine")),
+        "{sign:?}"
+    );
+    let apk = scratch.0.join("target/android/signed/hello-android.apk");
+    let before = std::fs::read(&apk).expect("an APK");
+
+    let (output, _) = scratch.logged(&mut scratch.release(&["--apk"], "signature"));
+    assert_refused(&output, &["the signature of the APK is not valid"]);
+    let (output, _) = scratch.logged(&mut scratch.release(&["--apk"], "other key"));
+    assert_refused(&output, &["not signed with the key that was opened"]);
+    scratch.keep("keys/release.p12", KEY, PASSWORD);
+    scratch.library(0x1000);
+    let (output, _) = scratch.logged(&mut scratch.release(&["--apk"], ""));
+    assert_refused(&output, &["memory pages of 16 KB"]);
+    assert_eq!(std::fs::read(&apk).expect("the last APK"), before);
+}
+
+#[test]
+fn the_password_of_a_release_is_in_no_argument_no_file_and_no_message() {
+    for args in [&[][..], &["--apk"]] {
+        let scratch = Scratch::new("password");
+        for failure in [
+            "",
+            "keytool",
+            "jarsigner",
+            "apksigner",
+            "signing",
+            "echo keytool",
+            "echo jarsigner",
+            "echo apksigner",
+        ] {
+            let mut command = scratch.release(args, failure);
+            let (output, calls) = scratch.logged(&mut command);
+            assert!(!calls.is_empty());
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                said.contains("you typed <[password]>"),
+                calls
+                    .last()
+                    .is_some_and(|call| failure == format!("echo {}", call[0])),
+                "{said}"
+            );
+            for call in &calls {
+                let told = |line: &String| line.contains("pass word") || line == "hears of the key";
+                let told = call.iter().any(told);
+                assert!(!told, "{} was told by {failure:?}", call[0]);
+            }
+            let mut seen = [output.stdout, output.stderr].concat();
+            everything(&scratch.0, &mut seen);
+            assert!(!contains(&seen, "pass word"), "{failure:?}");
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_process_list_does_not_show_the_password_of_a_release() {
+    let scratch = Scratch::new("process list");
+    let list = scratch.0.join("list");
+    for args in [&[][..], &["--apk"]] {
+        let mut command = scratch.release(args, "");
+        assert_ok(&scratch.logged(command.env("FAKE_LIST", &list)).0);
+    }
+    let list = std::fs::read_to_string(&list).expect("a list");
+    for tool in ["keytool", "jarsigner", "bundletool", "apksigner"] {
+        assert!(list.contains(&format!("seen by {tool}")), "{tool}");
+    }
+    let shown: Vec<&str> = list
+        .lines()
+        .filter(|line| !line.starts_with("seen by"))
+        .collect();
+    assert!(shown.is_empty(), "{shown:?}");
+}
+
+#[test]
+fn a_release_without_a_key_of_ones_own_builds_nothing() {
+    let scratch = Scratch::new("no key");
+    let inside = scratch.keep("app/release.p12", KEY, PASSWORD);
+    let to_inside = scratch.0.join("keys/link.p12");
+    let from_inside = scratch.0.join("app/app/link.p12");
+    let outside = scratch.0.join("keys/release.p12");
+    std::os::unix::fs::symlink(&inside, &to_inside).expect("a link");
+    std::os::unix::fs::symlink(&outside, &from_inside).expect("a link");
+    let around = scratch.0.join("app/../app/release.p12");
+    let list = KEY.replace("CN=Me", "C=US, O=Android, CN=Android Debug");
+    let debug = scratch.keep("keys/debug.p12", &list, PASSWORD);
+    let two = scratch.keep("keys/two.p12", &KEY.repeat(2), PASSWORD);
+    let list = KEY.replace("4096-bit RSA", "256-bit EC (secp256r1)");
+    let curve = scratch.keep("keys/curve.p12", &list, PASSWORD);
+    let list = KEY.replace("UTC 2054", "UTC 2025");
+    let over = scratch.keep("keys/over.p12", &list, PASSWORD);
+    let list = KEY.replace("UTC 2025", "UTC 2053");
+    let early = scratch.keep("keys/early.p12", &list, PASSWORD);
+    let list = KEY.replace("mine", "-mine");
+    let option = scratch.keep("keys/option.p12", &list, PASSWORD);
+    let none = scratch.0.join("keys/none.p12");
+    let keys = scratch.0.join("keys");
+    for (key, reason) in [
+        (Path::new(""), "set SMUDGE_ANDROID_KEY to its path"),
+        (&none, "No such file"),
+        (&keys, "is no file"),
+        (&inside, "lies in the project"),
+        (&around, "lies in the project"),
+        (&to_inside, "lies in the project"),
+        (&from_inside, "lies in the project"),
+        (&debug, "this is a debug key"),
+        (&two, "holds 2 keys"),
+        (&curve, "RSA key of 2048 bits or more"),
+        (&over, "which is over"),
+        (&early, "15:26:01 UTC 2053, which is still to come"),
+        (&option, "takes for an option"),
+    ] {
+        let mut command = scratch.release(&[], "");
+        let (output, calls) = scratch.logged(command.env("SMUDGE_ANDROID_KEY", key));
+        assert_refused(&output, &[reason]);
+        assert!(
+            names(&calls).iter().all(|name| *name == "keytool"),
+            "{key:?}"
+        );
+    }
+    for (password, reason) in [
+        ("", "Set SMUDGE_ANDROID_KEY_PASSWORD"),
+        ("x", "does not open: the password is wrong\n"),
+    ] {
+        let mut command = scratch.release(&["--apk"], "");
+        let command = command.env("SMUDGE_ANDROID_KEY_PASSWORD", password);
+        let (output, calls) = scratch.logged(command);
+        assert_refused(&output, &[reason]);
+        assert!(names(&calls).iter().all(|name| *name == "keytool"));
+    }
+    let mut command = scratch.release(&[], "");
+    let (output, calls) = scratch.logged(command.env_remove("BUNDLETOOL"));
+    assert_refused(&output, &["bundletool-all-", "set BUNDLETOOL to its path"]);
+    assert_eq!(calls.len(), 0);
+}
+
+#[test]
+fn a_key_that_cannot_sign_is_known_before_the_build() {
+    let scratch = Scratch::new("own password");
+    scratch.keep("keys/release.p12", KEY, &format!("{PASSWORD}\nanother"));
+    for args in [&[][..], &["--apk"]] {
+        let (output, calls) = scratch.logged(&mut scratch.release(args, ""));
+        assert_refused(&output, &["a password of its own", "keytool -keypasswd"]);
+        assert_eq!(names(&calls), ["keytool", "jarsigner"]);
+    }
+    std::fs::remove_file(scratch.0.join("jdk/bin/jarsigner")).expect("no jarsigner");
+    let (output, calls) = scratch.logged(&mut scratch.release(&[], ""));
+    assert_refused(&output, &["a release needs jarsigner"]);
+    assert_eq!(calls.len(), 0);
+}
+
+#[test]
+fn a_key_where_the_build_writes_stays_there_unharmed() {
+    let scratch = Scratch::new("target key");
+    assert_ok(&scratch.logged(&mut scratch.release(&[], "")).0);
+    let work = std::fs::read_dir(scratch.0.join("target/android/build"))
+        .expect("the work directory")
+        .next()
+        .expect("one for the app")
+        .expect("an entry")
+        .path();
+    let disk = scratch.0.join("disk");
+    std::fs::rename(work.join("cargo"), &disk).expect("another disk");
+    std::os::unix::fs::symlink(&disk, work.join("cargo")).expect("a link");
+    let stage = work.join("signed/stage/release.p12");
+    let output = scratch.0.join("target/android/signed/hello-android.aab");
+    for path in [stage, output, disk.join("release.p12")] {
+        let key = scratch.keep(path.to_str().expect("a path"), KEY, PASSWORD);
+        let mut command = scratch.release(&[], "");
+        let (output, calls) = scratch.logged(command.env("SMUDGE_ANDROID_KEY", &key));
+        assert_refused(&output, &["where a build removes and replaces files"]);
+        assert_eq!(calls.len(), 0);
+        assert_eq!(std::fs::read_to_string(&key).expect("the key"), KEY);
+    }
+}
+
+#[test]
+fn a_link_in_the_way_of_a_release_does_not_lead_to_the_key() {
+    use std::os::unix::fs::symlink;
+
+    let scratch = Scratch::new("links");
+    let key = scratch.0.join("keys/release.p12");
+    for args in [&[][..], &["--apk"]] {
+        assert_ok(&scratch.logged(&mut scratch.release(args, "")).0);
+        let app = std::fs::read_dir(scratch.0.join("target/android/build"))
+            .expect("the work directory")
+            .next()
+            .expect("one for the app")
+            .expect("an entry")
+            .path();
+        let work = app.join("signed");
+        let mut written = vec![app.join("signed.lock")];
+        for dir in [&work, &scratch.0.join("target/android/signed")] {
+            below(dir, &mut written);
+        }
+        for name in ["empty.zip", "tried.zip", "AndroidManifest.xml", "raw.apk"] {
+            assert!(written.contains(&work.join(name)), "{name}: {written:?}");
+        }
+        for file in &written {
+            std::fs::remove_file(file).expect("a file");
+            symlink(&key, file).expect("a link");
+        }
+        assert_ok(&scratch.logged(&mut scratch.release(args, "")).0);
+        assert_eq!(std::fs::read_to_string(&key).expect("the key"), KEY);
+
+        std::fs::remove_dir_all(&work).expect("the work directory");
+        symlink(scratch.0.join("keys"), &work).expect("a link");
+        let (output, _) = scratch.logged(&mut scratch.release(args, ""));
+        assert_refused(&output, &["where a build removes and replaces files"]);
+        assert_eq!(std::fs::read_to_string(&key).expect("the key"), KEY);
+        std::fs::remove_file(&work).expect("the link");
+    }
+}
+
+/// Collects every file below `dir`.
+fn below(dir: &Path, into: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("a directory") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            below(&path, into);
+        } else {
+            into.push(path);
+        }
+    }
+}
+
+/// Runs `android release` in a terminal of its own, types `typed` as soon as
+/// it asks, and answers what the terminal showed. Its settings are shown
+/// before and after. The shell can put it to rest when Ctrl-Z is typed, and
+/// lets it go on then.
+#[cfg(target_os = "linux")]
+fn in_a_terminal(scratch: &Scratch, typed: &str) -> String {
+    use std::io::{Read, Write};
+
+    write(
+        &scratch.0.join("run.sh"),
+        "trap : INT QUIT; if [ -n \"$JOBS\" ]; then set -m; fi; echo \"before $(stty -g)\"\n\
+         \"$SMUDGE\" smudge android release --apk; ended=$?\n\
+         echo \"ended $ended\"; sleep 1; echo \"after $(stty -g)\"\n\
+         if [ $ended = 148 ]; then fg; fi\n",
+    );
+    let command = scratch.release(&[], "");
+    let settings: Vec<_> = command
+        .get_envs()
+        .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())))
+        .collect();
+    // A shell that runs the tests in the background makes them ignore Ctrl-C.
+    let mut child = Command::new("env")
+        .args(["--default-signal=INT,QUIT", "script"])
+        .args(["-q", "-e", "-c", "exec sh \"$HOME/run.sh\"", "/dev/null"])
+        .current_dir(scratch.0.join("app/app"))
+        .envs(settings)
+        .env("SHELL", "/bin/sh")
+        .env("JOBS", if typed.contains('\x1a') { "yes" } else { "" })
+        .env("SMUDGE", env!("CARGO_BIN_EXE_cargo-smudge"))
+        .env_remove("SMUDGE_ANDROID_KEY_PASSWORD")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("script, which makes a terminal");
+    let mut input = child.stdin.take().expect("its input");
+    let mut output = child.stdout.take().expect("its output");
+    let mut shown = Vec::new();
+    let mut part = [0; 256];
+    let mut has_typed = false;
+    loop {
+        let length = output.read(&mut part).unwrap_or(0);
+        if length == 0 {
+            break;
+        }
+        shown.extend(&part[..length]);
+        if !has_typed && contains(&shown, "password of ") && contains(&shown, "release.p12: ") {
+            let (first, rest) = typed.split_at(typed.find('\x1a').map_or(typed.len(), |at| at + 1));
+            input.write_all(first.as_bytes()).expect("a line");
+            if !rest.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                assert_eq!(threads(scratch), [1], "one thread still asks");
+                input.write_all(rest.as_bytes()).expect("a line");
+            }
+            has_typed = true;
+        }
+    }
+    child.wait().expect("its end");
+    let shown = String::from_utf8_lossy(&shown).into_owned();
+    assert!(has_typed, "{shown}");
+    shown
+}
+
+/// How many threads each command that runs in the directory of the app has.
+#[cfg(target_os = "linux")]
+fn threads(scratch: &Scratch) -> Vec<usize> {
+    let app = scratch.0.join("app/app");
+    let app = app.canonicalize().expect("the app");
+    std::fs::read_dir("/proc")
+        .expect("the processes")
+        .filter_map(|process| {
+            let process = process.ok()?.path();
+            let is = |name: &str, path: &Path| {
+                std::fs::read_link(process.join(name)).is_ok_and(|found| found == path)
+            };
+            if !is("cwd", &app) || !is("exe", Path::new(env!("CARGO_BIN_EXE_cargo-smudge"))) {
+                return None;
+            }
+            Some(std::fs::read_dir(process.join("task")).ok()?.count())
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_terminal_asks_for_the_password_and_does_not_show_it() {
+    let scratch = Scratch::new("terminal");
+    for (typed, says) in [
+        (format!("{PASSWORD}\n"), "made "),
+        (String::from("pass word\n"), "the password is wrong"),
+        (String::from("\n"), "no password was given"),
+        (String::from("pass word\x03"), "ended 130"),
+        (String::from("pass word\x1c"), "ended 131"),
+        (String::from("pass word\x04\x04"), "the password is wrong"),
+        (format!("pass word\x1a{PASSWORD}\n"), "ended 148"),
+    ] {
+        let shown = in_a_terminal(&scratch, &typed);
+        assert!(shown.contains(says), "{typed:?}: {shown}");
+        assert!(!shown.contains("pass word"), "{typed:?}: {shown}");
+        let settings = |name: &str| {
+            let line = shown.lines().find_map(|line| line.strip_prefix(name));
+            String::from(line.unwrap_or_else(|| panic!("no {name:?} in {shown}")))
+        };
+        assert_eq!(settings("before "), settings("after "), "{typed:?}");
+        if says == "ended 148" {
+            let (_, later) = shown.split_once(says).expect("it rested");
+            assert!(later.contains("made "), "{shown}");
+        }
+    }
+    let mut files = Vec::new();
+    everything(&scratch.0, &mut files);
+    assert!(!contains(&files, "pass word"));
+}
+
+#[test]
+fn a_key_in_the_repository_around_the_project_is_refused() {
+    let scratch = Scratch::new("repository");
+    std::fs::create_dir(scratch.0.join(".git")).expect("a repository");
+    let (output, _) = scratch.logged(&mut scratch.release(&[], ""));
+    assert_refused(&output, &["lies in the project"]);
+}
+
+#[test]
+fn a_key_beside_an_app_that_lies_outside_of_its_workspace_is_refused() {
+    let scratch = Scratch::new("apart");
+    let (space, app) = (scratch.0.join("app"), scratch.0.join("apart"));
+    std::fs::rename(space.join("app"), &app).expect("the app moves");
+    let edit = |file: PathBuf, from: &str, to: &str| {
+        let text = std::fs::read_to_string(&file).expect("a manifest");
+        assert!(text.contains(from), "{text}");
+        write(&file, &text.replacen(from, to, 1));
+    };
+    edit(space.join("Cargo.toml"), "\"app\"", "\"../apart\"");
+    edit(
+        app.join("Cargo.toml"),
+        "[package]",
+        "[package]\nworkspace = \"../app\"",
+    );
+    edit(
+        app.join("Cargo.toml"),
+        "\"../smudge-android\"",
+        "\"../app/smudge-android\"",
+    );
+    let inside = scratch.keep("apart/release.p12", KEY, PASSWORD);
+    let outside = scratch.0.join("keys/release.p12");
+    for (key, is_refused) in [(inside, true), (outside, false)] {
+        let mut command = scratch.release(&["--apk"], "");
+        command.current_dir(&app).env("SMUDGE_ANDROID_KEY", key);
+        let (output, _) = scratch.logged(&mut command);
+        if is_refused {
+            assert_refused(&output, &["lies in the project"]);
+        } else {
+            assert_ok(&output);
+        }
+    }
+}
+
+#[test]
+fn a_bundle_that_is_not_right_leaves_the_last_one() {
+    let scratch = Scratch::new("last bundle");
+    assert_ok(&scratch.logged(&mut scratch.release(&[], "")).0);
+    let bundle = scratch.0.join("target/android/signed/hello-android.aab");
+    let before = std::fs::read(&bundle).expect("a bundle");
+    for (failure, reason) in [
+        ("bundletool", "bundletool failed"),
+        ("jarsigner", "jarsigner failed"),
+        ("signature", "the signature of the bundle is not valid"),
+        ("entry", "unsigned entries"),
+        ("other key", "not signed with the key that was opened"),
+    ] {
+        scratch.keep("keys/release.p12", KEY, PASSWORD);
+        let (output, _) = scratch.logged(&mut scratch.release(&[], failure));
+        assert_refused(&output, &[reason]);
+    }
+    scratch.keep("keys/release.p12", KEY, PASSWORD);
+    scratch.library(0x1000);
+    let (output, _) = scratch.logged(&mut scratch.release(&[], ""));
+    assert_refused(&output, &["memory pages of 16 KB"]);
+    assert_eq!(std::fs::read(&bundle).expect("the last bundle"), before);
+}
+
+#[test]
+fn a_release_build_with_the_debug_key_says_that_it_is_not_to_give_away() {
+    let scratch = Scratch::new("trial");
+    for (args, says) in [(&["--release"][..], true), (&[], false)] {
+        let (output, _) = scratch.build(args, "");
+        assert_ok(&output);
+        assert_eq!(contains(&output.stdout, "only for trying the app"), says);
+    }
 }

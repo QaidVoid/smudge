@@ -25,6 +25,7 @@ fn metadata() -> Value {
         "workspace_members": ["app"],
         "resolve": { "root": "app" },
         "target_directory": "/work/target",
+        "workspace_root": "/work",
     })
 }
 

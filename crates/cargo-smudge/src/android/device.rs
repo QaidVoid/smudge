@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::{ABIS, Abi, step};
+use super::{ABIS, Abi, step, tool};
 
 /// A device that takes commands.
 #[derive(Debug)]
@@ -36,7 +36,7 @@ impl Device {
     ///
     /// Returns that there is none, or that several need a choice.
     pub(super) fn find(adb: PathBuf, wanted: Option<&str>) -> Result<Device, String> {
-        let output = step("adb", Command::new(&adb).args(["devices", "-l"]))?;
+        let output = step("adb", tool(&adb).args(["devices", "-l"]))?;
         let device = choose(list(&output), wanted)?;
         Ok(Device {
             adb,
@@ -47,7 +47,7 @@ impl Device {
 
     /// A call of `adb` that reaches only this device.
     fn adb(&self) -> Command {
-        let mut command = Command::new(&self.adb);
+        let mut command = tool(&self.adb);
         command.arg("-s").arg(&self.serial);
         command
     }

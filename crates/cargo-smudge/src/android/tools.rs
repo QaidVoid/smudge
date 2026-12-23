@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{ABIS, MIN_API, TARGET_API};
+use super::{ABIS, MIN_API, TARGET_API, tool};
 
 /// The version of the build tools the command was tested with.
 const BUILD_TOOLS: &str = "36.1.0";
@@ -18,6 +18,9 @@ const OLDEST_BUILD_TOOLS: u32 = 35;
 
 /// The version of the NDK the command was tested with.
 const NDK: &str = "28.2.13676358";
+
+/// The version of `bundletool` the command was tested with.
+const BUNDLETOOL: &str = "1.18.3";
 
 /// Where the tools are.
 #[derive(Debug)]
@@ -183,6 +186,27 @@ impl Tools {
         ))
     }
 
+    /// The Java archive of `bundletool`, which only an app bundle needs.
+    ///
+    /// # Errors
+    ///
+    /// Returns where to get it.
+    pub(super) fn bundletool() -> Result<PathBuf, String> {
+        let path = from_environment("BUNDLETOOL");
+        if let Some(path) = path.as_ref().filter(|path| path.is_file()) {
+            return Ok(path.clone());
+        }
+        Err(format!(
+            "an app bundle needs bundletool, which the SDK does not have{}. Download \
+             bundletool-all-{BUNDLETOOL}.jar from https://github.com/google/bundletool/releases \
+             and set BUNDLETOOL to its path. An APK, with --apk, needs none",
+            path.map_or_else(String::new, |path| format!(
+                ", and {} is no file",
+                path.display()
+            ))
+        ))
+    }
+
     /// The NDK's compiler `name` for the Rust target `triple` and the
     /// oldest Android version an app runs on.
     pub(super) fn clang(&self, triple: &str, name: &str) -> PathBuf {
@@ -197,9 +221,14 @@ impl Tools {
     /// A call of the JDK's executable `name`. Java decodes its arguments by
     /// the locale, so it gets one that knows every character of a path.
     pub(super) fn java(&self, name: &str) -> Command {
-        let mut command = Command::new(executable(&self.jdk, name));
+        let mut command = tool(executable(&self.jdk, name));
         command.env("LC_ALL", "C.UTF-8");
         command
+    }
+
+    /// The path of the JDK's executable `name`, when it is not there.
+    pub(super) fn lacks(&self, name: &str) -> Option<PathBuf> {
+        Some(executable(&self.jdk, name)).filter(|path| !path.is_file())
     }
 
     /// The NDK's list of the libraries Android has, each with the API level
