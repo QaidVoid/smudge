@@ -835,11 +835,25 @@ impl WinitWindow {
     }
 
     /// Returns the monitor the window is on, if that is known.
+    ///
+    /// On X11 the windowing library guesses the monitor of a new window from the
+    /// mouse pointer, and keeps the guess until the window manager reports
+    /// another place. There the place of the window says more.
     #[cfg(not(target_arch = "wasm32"))]
     fn output(&self) -> Option<OutputId> {
-        let on = self.window.current_monitor();
-        self.on
-            .set(on.and_then(|on| self.monitors.borrow().id(&on)));
+        use winit::raw_window_handle::RawWindowHandle;
+
+        let monitors = self.monitors.borrow();
+        let handle = self.window.window_handle().map(|handle| handle.as_raw());
+        let placed = match handle {
+            Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) => {
+                let corner = self.window.outer_position().ok();
+                corner.and_then(|corner| monitors.under(corner, self.window.outer_size()))
+            }
+            _ => None,
+        };
+        let told = || monitors.id(&self.window.current_monitor()?);
+        self.on.set(placed.or_else(told));
         self.on.get()
     }
 

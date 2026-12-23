@@ -155,6 +155,27 @@ impl<H: PartialEq> Monitors<H> {
         found.map(|(id, ..)| *id)
     }
 
+    /// Returns the id of the monitor that shows most of a window whose frame has
+    /// its top left corner at `corner`, or `None` when no monitor shows it.
+    pub(crate) fn under(
+        &self,
+        corner: PhysicalPosition<i32>,
+        size: PhysicalSize<u32>,
+    ) -> Option<OutputId> {
+        let shared = |from: i32, length: u32, start: i32, room: u32| {
+            let end = |at: i32, length: u32| i64::from(at) + i64::from(length);
+            let end = end(from, length).min(end(start, room));
+            (end - i64::from(from.max(start))).max(0)
+        };
+        let each = self.0.iter().map(|(id, _, one)| {
+            let across = shared(corner.x, size.width, one.corner.x, one.size.width);
+            let down = shared(corner.y, size.height, one.corner.y, one.size.height);
+            (across.saturating_mul(down), *id)
+        });
+        let most = each.reduce(|most, one| if one.0 > most.0 { one } else { most });
+        most.filter(|(area, _)| *area > 0).map(|(_, id)| id)
+    }
+
     /// Returns the monitor `id` while it is connected.
     pub(crate) fn find(&self, id: OutputId) -> Option<(&H, &Monitor)> {
         let found = self.0.iter().find(|(known, ..)| *known == id);

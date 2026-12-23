@@ -1,6 +1,6 @@
 use smudge_core::geometry::{Point, Size};
 use smudge_core::window::OutputId;
-use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 
 use super::{Monitor, Monitors};
 
@@ -148,4 +148,21 @@ fn a_position_alone_needs_the_one_monitor_that_has_it() {
     let right = monitor("right", (1920, 0), (1920, 1080), 2.0);
     let either = at(1200.0, 120.0);
     assert_eq!(place(either, &[main, right]), None, "two monitors have it");
+}
+
+#[test]
+fn a_window_is_on_the_monitor_that_shows_most_of_it() {
+    let list = listed(&[
+        monitor("DP-1", (0, 0), (1280, 720), 1.0),
+        monitor("DP-2", (1280, -200), (1920, 1080), 2.0),
+    ]);
+    let (left, right) = (list.id(&0), list.id(&1));
+    let on = |x, y| list.under(PhysicalPosition::new(x, y), PhysicalSize::new(200, 100));
+    assert_eq!(on(1820, 310), right);
+    assert_eq!(on(1179, 0), left);
+    assert_eq!(on(1181, 0), right);
+    assert_eq!(on(1181, -199), right, "most of what shows is there");
+    assert_eq!(on(-100, 700), left, "only a corner shows");
+    assert_eq!(on(0, 720), None, "it is below the monitor");
+    assert_eq!(on(i32::MAX, i32::MIN), None);
 }
