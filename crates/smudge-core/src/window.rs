@@ -40,8 +40,8 @@
 //! keeps content clear of them. [`on_back`] takes the system's back action, and
 //! [`back_progress`] follows the gesture that leads to it.
 //!
-//! [`open_url`] opens a link in another app, and [`inhibit_idle`] keeps the
-//! screen on.
+//! [`open_url`] opens a link in another app, [`inhibit_idle`] keeps the screen
+//! on, and [`limit_frame_rate`] lets a page draw fewer frames.
 //!
 //! [`Cursor`] chooses the pointer's look over a node, set with the
 //! [`cursor`](crate::element::Element::cursor) builder. The cursor shows
@@ -79,10 +79,13 @@
 //! ```
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub use self::requests::{IdleInhibitor, OpenUrlError, UrlRequest, inhibit_idle, open_url};
+pub use self::requests::{
+    FrameRateLimit, IdleInhibitor, OpenUrlError, UrlRequest, inhibit_idle, limit_frame_rate,
+    open_url,
+};
 use crate::element::{AnyElement, IntoElement, UpdateQueue, WeakUpdateQueue};
 use crate::geometry::{Point, Size};
 use crate::image::Image;
@@ -104,7 +107,7 @@ pub use attributes::{
 };
 pub use layer::{ExclusiveZone, KeyboardInteractivity, LayerAttributes, ShellLayer, update_layer};
 pub use outputs::{Output, OutputId, output, outputs, set_output};
-pub(crate) use outputs::{report_output, report_outputs};
+pub(crate) use outputs::{refresh_rate, report_output, report_outputs};
 pub use popup::{PopupAlign, PopupPlace, PopupSide};
 pub(crate) use shared::SharedBook;
 pub use shared::{WindowChange, WindowHandle, open};
@@ -1024,6 +1027,7 @@ pub(crate) fn new_book(
             icon: None,
             layer: None,
             inhibiting: Rc::default(),
+            frame_rates: Vec::new(),
             urls: Vec::new(),
             root: root.clone(),
             pointer: Cell::default(),
@@ -1106,6 +1110,8 @@ pub(crate) struct WindowBook {
     layer: Option<LayerAttributes>,
     /// Shared with every live request to keep the screen on.
     inhibiting: Rc<()>,
+    /// The live limits of the frame rate, among some that have ended.
+    frame_rates: Vec<Weak<f32>>,
     /// The links to open since the windowing layer last took them.
     urls: Vec<UrlRequest>,
     /// The owner of the surface.

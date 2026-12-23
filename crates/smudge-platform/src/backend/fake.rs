@@ -395,7 +395,7 @@ impl FakeLoop {
             scale,
             geometry: Geometry::default()
                 .with_size(Size::new(size.0 as f32 / scale, size.1 as f32 / scale)),
-            output: None,
+            output: self.outputs.first().map(|output| output.id),
             ime_off_for_passwords: false,
             #[cfg(all(
                 feature = "window",

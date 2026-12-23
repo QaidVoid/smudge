@@ -652,6 +652,26 @@ impl Backend {
         }
     }
 
+    /// Returns how often the display refreshes in a second, where the window
+    /// knows that and the app's list of monitors does not.
+    pub(crate) fn refresh_rate(&self) -> Option<f32> {
+        match *self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::External(ref window) => window.refresh_rate(),
+            #[cfg(all(feature = "window", not(target_os = "android")))]
+            Backend::Winit(_) => None,
+            #[cfg(all(
+                feature = "embed",
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ))]
+            Backend::Embedded(_) => None,
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(_) => None,
+            #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
+            Backend::Fake(_) => None,
+        }
+    }
+
     /// Asks for a [`BackendEvent::Redraw`]. Calls before it arrives ask for
     /// one only, and calls while there is no surface do nothing.
     pub(crate) fn request_redraw(&self) {

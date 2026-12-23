@@ -644,6 +644,7 @@ impl Paced {
                 covered: false,
                 owed: false,
                 misses: 0,
+                limited: None,
             },
             physical,
             scale: 1.0,
@@ -684,7 +685,7 @@ impl Paced {
     /// every frame.
     fn redraw(&mut self) -> bool {
         let age = u8::from(!self.pacing.owed);
-        self.pacing.next_frame = None;
+        self.pacing.begin();
         let driven = self.app.has_tick() || self.app.is_animating();
         let output = self.app.frame();
         let presented = self
@@ -703,8 +704,10 @@ impl Paced {
                 Ok(Attempt::Presented(()))
             })
             .expect("the buffer never fails");
+        let limit = self.app.frame_rate_limit();
+        let limit = limit.and_then(|limit| crate::driver::Spacing::new(limit, None));
         self.pacing
-            .schedule(presented.is_some(), driven, None, self.now, self.now)
+            .schedule(presented.is_some(), driven, limit, None, self.now, self.now)
     }
 }
 
@@ -793,6 +796,20 @@ fn an_app_that_keeps_itself_awake_is_paced_while_its_window_is_empty() {
     }
     assert_eq!(ticks.get(), 4, "the app goes on while the window is empty");
     assert_eq!(window.submitted, 1);
+}
+
+#[test]
+fn a_missed_present_is_attempted_again_without_regard_to_the_limit() {
+    let mut window = Paced::new(PhysicalSize::new(80, 60), None, panel);
+    window.app.set_tick(|_| {});
+    let mut limit = None;
+    window
+        .app
+        .configure(|_| limit = Some(smudge_core::window::limit_frame_rate(1.0)));
+    window.answers = [Attempt::Missed].into();
+    assert!(!window.redraw());
+    let again = window.pacing.next_frame.expect("another attempt");
+    assert_eq!(again - window.now, crate::driver::DEFAULT_PERIOD);
 }
 
 impl Paced {

@@ -50,6 +50,7 @@
 //! | `ints`, `floats` | nothing | Return the memory of a stream as a direct buffer |
 //! | `bitmap` | number | Returns the pixels of a bitmap that the last picture brings or changes as a direct buffer |
 //! | `systemFonts` | nothing | Returns whether text can use the fonts of the system. Java asks before the first `create`, so that it can name an emoji font first |
+//! | `refreshRate` | rate | How many times a second the display refreshes now. Java tells it before a frame while the app asks for [`LIMITED`] |
 //!
 //! The view that shows the app has the highest number. A call with any other
 //! number changes nothing, because Android can destroy an activity after it
@@ -165,7 +166,7 @@
 use std::ffi::CStr;
 
 /// The native methods, by name and signature.
-pub(crate) const METHODS: [(&CStr, &CStr); 41] = [
+pub(crate) const METHODS: [(&CStr, &CStr); 42] = [
     (c"wakes", c"(J)I"),
     (c"create", c"(IIIF)I"),
     (c"restore", c"(Ljava/lang/String;Ljava/lang/String;[B[I)Z"),
@@ -207,6 +208,7 @@ pub(crate) const METHODS: [(&CStr, &CStr); 41] = [
     (c"floats", c"()Ljava/nio/ByteBuffer;"),
     (c"bitmap", c"(I)Ljava/nio/ByteBuffer;"),
     (c"systemFonts", c"()Z"),
+    (c"refreshRate", c"(F)I"),
 ];
 
 /// Where the length of the integer stream is, with its header.
@@ -299,6 +301,8 @@ pub(crate) const TICK: i32 = 8192;
 /// A finger scrolls the app, which has hosted views, or did so before it was
 /// lifted in this call. The one that has the finger loses it.
 pub(crate) const PANS: i32 = 16384;
+/// The app limits its frame rate, so leave the mode of the display to Android.
+pub(crate) const LIMITED: i32 = 32768;
 /// The new picture is light behind the bar at the top, so the icons there have
 /// to be dark. A new picture without it needs light ones.
 pub(crate) const DARK_ICONS: i32 = 65536;

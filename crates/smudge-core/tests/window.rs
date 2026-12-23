@@ -1236,6 +1236,32 @@ fn the_screen_stays_on_until_the_last_request_ends() {
 }
 
 #[test]
+fn the_lowest_live_limit_of_the_frame_rate_counts() {
+    let mut app = App::new(config(), panel);
+    assert_eq!(app.frame_rate_limit(), None);
+    let mut limits = Vec::new();
+    app.configure(|_| limits.extend([60.0, 30.0, 90.0].map(window::limit_frame_rate)));
+    assert_eq!(app.frame_rate_limit(), Some(30.0));
+    limits.remove(1);
+    assert_eq!(app.frame_rate_limit(), Some(60.0));
+    limits.clear();
+    assert_eq!(app.frame_rate_limit(), None);
+}
+
+#[test]
+fn a_frame_rate_without_a_meaning_limits_nothing() {
+    let mut app = App::new(config(), panel);
+    let mut limits = Vec::new();
+    app.configure(|_| {
+        let rates = [f32::NAN, 0.0, -0.0, -60.0, f32::INFINITY, f32::NEG_INFINITY];
+        limits.extend(rates.map(window::limit_frame_rate));
+    });
+    assert_eq!(app.frame_rate_limit(), None);
+    app.configure(|_| limits.push(window::limit_frame_rate(f32::MIN_POSITIVE)));
+    assert_eq!(app.frame_rate_limit(), Some(1.0), "the app still draws");
+}
+
+#[test]
 fn effects_of_one_scope_keep_the_screen_on_each_for_itself() {
     let states = [RwSignal::new(true), RwSignal::new(true)];
     let follows = states.clone();

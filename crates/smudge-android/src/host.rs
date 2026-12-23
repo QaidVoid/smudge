@@ -123,6 +123,7 @@ impl Host {
             covered: Cell::default(),
             appearance: Cell::default(),
             called: Cell::new(false),
+            refresh_rate: Cell::default(),
             services: Rc::default(),
             restored: Restored::new(log),
             wake: Arc::new(wake),
@@ -395,6 +396,13 @@ impl Host {
             {
                 app.event(ExternalEvent::LongPressTime(Duration::from_millis(millis)));
             }
+            host.turn();
+        })
+    }
+
+    pub(crate) fn refresh_rate(&mut self, rate: f32) -> i32 {
+        self.call(|host| {
+            host.canvas.refresh_rate.set(Some(rate));
             host.turn();
         })
     }
@@ -791,6 +799,10 @@ impl Host {
         if self.surface.is_some() && self.canvas.services.awake.get() {
             requests |= wire::SCREEN_ON;
         }
+        let app = self.app.as_mut().map(DriverHandle::app);
+        if app.is_some_and(|app| app.frame_rate_limit().is_some()) {
+            requests |= wire::LIMITED;
+        }
         let now = Instant::now();
         let wait = self.until.map_or(-1, |until| {
             let wait = match until.saturating_duration_since(now) {
@@ -899,6 +911,8 @@ struct Canvas {
     appearance: Cell<Appearance>,
     /// Whether a call from Java runs.
     called: Cell<bool>,
+    /// How often the display refreshes in a second, once Java told.
+    refresh_rate: Cell<Option<f32>>,
     services: Rc<Services>,
     restored: Restored,
     /// Ends the sleep of the thread, through the other end of
@@ -932,6 +946,10 @@ impl ExternalWindow for Window {
     fn prepare(&self, app: &mut App) {
         self.0.appearance.get().report(app);
         self.0.restored.give(app);
+    }
+
+    fn refresh_rate(&self) -> Option<f32> {
+        self.0.refresh_rate.get()
     }
 
     fn clipboard(&self) -> Box<dyn Clipboard> {

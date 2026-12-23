@@ -1300,6 +1300,216 @@ fn a_wait_for_a_frame_ends_with_the_window_that_asked() {
     assert_eq!(*runs.borrow(), [], "one window waits anew");
 }
 
+/// How a window system runs the redraws that an app asks for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Redraws {
+    /// Each at the first refresh after the request, and a little late.
+    AtTheNextRefresh,
+    /// At once, if the display has refreshed since the last one.
+    OnceTheLastIsShown,
+    /// At once.
+    WhenAsked,
+}
+
+/// Limits an animation to `limit` for ten seconds on a display with `rate`
+/// refreshes a second, and returns how many refreshes lie between the frames.
+fn gaps(limit: f32, rate: f64, known: bool, redraws: Redraws) -> Vec<u32> {
+    let mut system = FakeLoop::new();
+    let mut output = Output::new(OutputId::unique());
+    output.refresh_rate = known.then_some(rate as f32);
+    system.outputs = vec![output];
+    let options = WindowOptions::default();
+    let mut driver = system
+        .start_open(options, (120, 80), pad, |app| app.set_tick(|_| {}))
+        .expect("a window");
+    let period = Duration::from_secs_f64(rate.recip());
+    if redraws == Redraws::WhenAsked {
+        driver.panes[0].pacing.frame_period = Some(period);
+    } else {
+        driver.panes[0].pacing.frame_period = None;
+        system.screen.paced.set(true);
+    }
+    let mut kept = None;
+    driver
+        .app
+        .configure(|_| kept = Some(window::limit_frame_rate(limit)));
+    let start = system.clock.now();
+    let (mut last, mut gaps, mut chance) = (0, Vec::new(), 7_u32);
+    for refresh in 1..=(rate * 10.0) as u32 {
+        chance = chance.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let late = period * (chance >> 16 & 255) / 700;
+        let before = system.screen.redraws.get();
+        let at = start + period * refresh + late;
+        system.clock.advance(at - system.clock.now());
+        if redraws != Redraws::WhenAsked {
+            system.screen.shows.set(false);
+        }
+        system.settle(&mut driver);
+        if redraws == Redraws::AtTheNextRefresh {
+            system.screen.shows.set(true);
+        }
+        let until = start + period * (refresh + 1) - Duration::from_micros(1);
+        system.pass(&mut driver, until - system.clock.now());
+        if system.screen.redraws.get() > before {
+            gaps.push(refresh - last);
+            last = refresh;
+        }
+    }
+    gaps
+}
+
+#[test]
+fn a_limited_animation_draws_evenly_at_a_rate_that_the_display_has() {
+    let ways = [
+        Redraws::AtTheNextRefresh,
+        Redraws::OnceTheLastIsShown,
+        Redraws::WhenAsked,
+    ];
+    let cases = [
+        (60.0, 60.0, 1),
+        (60.0, 59.94, 1),
+        (60.0, 60.3, 1),
+        (60.0, 90.0, 2),
+        (60.0, 120.0, 2),
+        (60.0, 144.0, 3),
+        (55.0, 60.0, 2),
+        (30.0, 59.94, 2),
+        (90.0, 60.0, 1),
+        (10.0, 90.0, 9),
+    ];
+    for (limit, rate, expected) in cases {
+        for redraws in ways {
+            let gaps = gaps(limit, rate, true, redraws);
+            let case = format!("{limit} at {rate}, {redraws:?}: {gaps:?}");
+            assert!(
+                gaps.len() as f64 > rate * 9.7 / f64::from(expected),
+                "{case}"
+            );
+            assert!(gaps[2..].iter().all(|gap| *gap == expected), "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_limit_holds_on_a_display_that_tells_no_rate() {
+    for redraws in [Redraws::AtTheNextRefresh, Redraws::OnceTheLastIsShown] {
+        for (limit, rate, expected) in [(50.0, 60.0, 500), (60.0, 60.0, 600), (30.0, 144.0, 300)] {
+            let frames = gaps(limit, rate, false, redraws).len();
+            let case = format!("{limit} at {rate}, {redraws:?}: {frames}");
+            assert!((expected - 12..=expected + 2).contains(&frames), "{case}");
+        }
+    }
+}
+
+#[test]
+fn timers_and_long_presses_come_in_time_under_a_limit() {
+    for limit in [1.0, 10.0] {
+        let held = Rc::new(Cell::new(None));
+        let hold = Rc::clone(&held);
+        let (mut system, mut driver) = start(RunUntil::default(), move || {
+            pad().on_long_press(move |_| hold.set(Some(timer::now())))
+        });
+        let frames = Rc::new(Cell::new(0));
+        let drawn = Rc::clone(&frames);
+        let mut kept = None;
+        driver.app.set_tick(move |_| drawn.set(drawn.get() + 1));
+        driver
+            .app
+            .configure(|_| kept = Some(window::limit_frame_rate(limit)));
+        driver.request_redraws();
+        system.pass(&mut driver, 2000 * MS);
+        frames.set(0);
+        let runs = timed(&mut driver, 70 * MS);
+        let start = system.clock.now();
+        let down = InputEvent::PointerDown {
+            position: AT,
+            button: PointerButton::Primary,
+            pointer: Pointer::touch(PointerId(1)),
+        };
+        system.send(&mut driver, BackendEvent::Input(vec![down]));
+        system.pass(&mut driver, 1000 * MS);
+        let mut before = start;
+        for at in runs.take() {
+            let late = at - before - 70 * MS;
+            assert!(late <= DEFAULT_PERIOD, "a timer is late by {late:?}");
+            before = at;
+        }
+        assert!(before > start + 900 * MS);
+        let held = held.get().expect("a long press") - start;
+        assert!(held <= 500 * MS + DEFAULT_PERIOD, "held after {held:?}");
+        let most = limit as usize + 2;
+        assert!(
+            (1..=most).contains(&frames.get()),
+            "{} frames",
+            frames.get()
+        );
+    }
+}
+
+#[test]
+fn a_press_shows_at_once_under_a_limit() {
+    let width = RwSignal::new(10.0);
+    let shown = width.clone();
+    let (mut system, mut driver) = start(RunUntil::default(), move || {
+        panel().child(bar(&shown).on_press(move || width.set(30.0)))
+    });
+    let mut kept = None;
+    let frames = Rc::new(Cell::new(0));
+    let drawn = Rc::clone(&frames);
+    driver.app.set_tick(move |_| drawn.set(drawn.get() + 1));
+    driver
+        .app
+        .configure(|_| kept = Some(window::limit_frame_rate(1.0)));
+    driver.request_redraws();
+    system.pass(&mut driver, 300 * MS);
+    let presents = system.screen.presents.borrow().len();
+    system.send(&mut driver, click());
+    assert!(system.screen.presents.borrow().len() > presents);
+    frames.set(0);
+    system.pass(&mut driver, 990 * MS);
+    assert_eq!(frames.get(), 0, "the limit counts from that frame");
+    system.pass(&mut driver, 20 * MS);
+    assert_eq!(frames.get(), 1);
+}
+
+#[test]
+fn a_limited_animation_does_not_catch_up_once_its_window_shows_again() {
+    let (mut system, mut driver, frames) = animated();
+    let mut kept = None;
+    driver
+        .app
+        .configure(|_| kept = Some(window::limit_frame_rate(10.0)));
+    system.pass(&mut driver, 1000 * MS);
+    system.screen.covered.set(true);
+    system.pass(&mut driver, 5000 * MS);
+    system.screen.covered.set(false);
+    frames.take();
+    system.pass(&mut driver, 1000 * MS);
+    let frames = frames.borrow().len();
+    assert!((9..=11).contains(&frames), "{frames} frames");
+}
+
+#[test]
+fn a_wait_ends_with_the_limit_that_it_keeps_to() {
+    for next in [None, Some(20.0)] {
+        let (mut system, mut driver, frames) = animated();
+        let mut kept = None;
+        driver
+            .app
+            .configure(|_| kept = Some(window::limit_frame_rate(1.0)));
+        system.pass(&mut driver, 2300 * MS);
+        let drawn = frames.borrow().len();
+        driver
+            .app
+            .configure(|_| kept = next.map(window::limit_frame_rate));
+        system.settle(&mut driver);
+        assert_eq!(frames.borrow().len(), drawn + 1, "then {next:?}");
+        system.pass(&mut driver, 100 * MS);
+        let more = frames.borrow().len() - drawn;
+        assert_eq!(more, if next.is_some() { 3 } else { 6 }, "then {next:?}");
+    }
+}
+
 #[test]
 fn a_timer_does_not_wait_for_a_frame_that_is_far_away() {
     for (period, expected) in [(100 * MS, 9), (Duration::ZERO, 60)] {

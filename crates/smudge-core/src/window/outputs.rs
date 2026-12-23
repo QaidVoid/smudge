@@ -145,3 +145,9 @@ pub(crate) fn report_output(book: &RefCell<WindowBook>, output: Option<OutputId>
         });
     }
 }
+
+/// Returns the refresh rate of the window's monitor.
+pub(crate) fn refresh_rate(book: &RefCell<WindowBook>) -> Option<f32> {
+    let book = book.borrow();
+    book.output.value.as_ref()?.refresh_rate
+}

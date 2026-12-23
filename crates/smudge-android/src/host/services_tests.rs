@@ -388,6 +388,26 @@ fn the_screen_stays_on_only_for_a_live_request_in_a_view_that_is_seen() {
 }
 
 #[test]
+fn a_page_with_a_limit_waits_only_where_the_display_is_faster() {
+    let (mut phone, _) = reader();
+    phone.app(|| ());
+    assert!(!phone.asks(wire::LIMITED));
+    let page = phone.app(|| window::limit_frame_rate(60.0));
+    assert!(phone.asks(wire::LIMITED));
+    let app = phone.host.app.as_mut().expect("an app");
+    app.app().set_tick(|_| {});
+    for (rate, waits) in [(60.0, false), (120.0, true), (59.94, false)] {
+        phone.host.refresh_rate(rate);
+        phone.host.canvas.redraw.set(true);
+        phone.host.frame(1, 0);
+        assert_eq!(!phone.asks(wire::FRAME), waits, "at {rate}");
+    }
+    drop(page);
+    phone.host.woke();
+    assert!(!phone.asks(wire::LIMITED));
+}
+
+#[test]
 fn an_app_that_closes_lets_the_screen_go_off_and_still_copies() {
     let (mut phone, _) = reader();
     phone.app(|| {

@@ -32,8 +32,21 @@ fn java_and_rust_agree_on_every_number() {
     java.append(&mut numbers(INPUT, "static final int "));
     java.append(&mut numbers(CONNECTION, "static final int "));
     java.append(&mut numbers(MENU, "static final int "));
-    assert_eq!(rust.len(), 123, "a constant was added, or one is not read");
+    assert_eq!(rust.len(), 124, "a constant was added, or one is not read");
     assert_eq!(java, rust);
+}
+
+#[test]
+fn every_request_has_a_bit_of_its_own() {
+    let requests = WIRE.split_once("pub(crate) const FRAME:");
+    let requests = requests.and_then(|(_, rest)| rest.split_once("pub(crate) const MENU_CUT"));
+    let (requests, _) = requests.expect("the requests");
+    let mut taken = super::FRAME;
+    for (name, bit) in numbers(requests, "pub(crate) const ") {
+        assert_eq!((bit.count_ones(), taken & bit), (1, 0), "{name}");
+        taken |= bit;
+    }
+    assert_ne!(taken & super::LIMITED, 0);
 }
 
 #[test]

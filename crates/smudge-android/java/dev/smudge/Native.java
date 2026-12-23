@@ -87,4 +87,6 @@ final class Native {
     static native ByteBuffer bitmap(int number);
 
     static native boolean systemFonts();
+
+    static native int refreshRate(float rate);
 }

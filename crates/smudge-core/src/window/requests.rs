@@ -1,5 +1,5 @@
 //! What an application asks of the system beyond its window: to keep the
-//! screen on and to open a link.
+//! screen on, to draw fewer frames and to open a link.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -62,6 +62,88 @@ pub struct IdleInhibitor {
 /// Returns whether a live request keeps the screen on.
 pub(crate) fn idle_inhibited(book: &RefCell<WindowBook>) -> bool {
     Rc::strong_count(&book.borrow().inhibiting) > 1
+}
+
+/// Limits how many frames a second the window draws on its own, for as long as
+/// the returned value lives.
+///
+/// This is for a page with one long animation that looks as good with fewer
+/// frames than the display can show. An animation keeps its speed, because it
+/// follows the time and not the frames. A frame after input comes as soon as
+/// without a limit. Everything else that moves on the page is limited as well,
+/// also a list that rolls on after the finger has left it.
+///
+/// A display shows only whole refreshes, so the frames come at the next rate
+/// that divides the one of the display: with a limit of 60, a display with 120
+/// refreshes a second shows 60 frames, and one with 90 shows 45. The limit is
+/// what the page draws at most, and the frames come evenly, so a limit of 55
+/// gives 30 frames on a display with 60. A limit within one percent of the
+/// display's rate or above it changes nothing. Where that rate is not known, as
+/// on the web, the frames can come unevenly. On Android the window also stops
+/// asking for the fastest mode of the display.
+///
+/// With several limits the lowest one counts. A limit belongs to the window that
+/// shows the calling scope, so keep the value where it goes away with the page.
+/// A rate that is not a number, infinite, zero or negative limits nothing, and
+/// one below a frame a second counts as one. With no application above the
+/// running code the call does nothing.
+///
+/// ```
+/// use smudge_core::reactive::Owner;
+/// use smudge_core::window;
+///
+/// let limit = window::limit_frame_rate(60.0);
+/// Owner::on_cleanup(move || drop(limit));
+/// ```
+#[must_use = "the limit ends as soon as the value is dropped"]
+pub fn limit_frame_rate(frames_per_second: f32) -> FrameRateLimit {
+    let sound = frames_per_second.is_finite() && frames_per_second > 0.0;
+    let book = runtime::app_service(|root| &root.window_book).filter(|_| sound);
+    FrameRateLimit {
+        limit: book.map(|(_, book)| {
+            let limit = Rc::new(frames_per_second.max(1.0));
+            let limits = &mut book.borrow_mut().frame_rates;
+            limits.push(Rc::downgrade(&limit));
+            (limit, Rc::downgrade(&book))
+        }),
+    }
+}
+
+/// A limit of the frame rate, which [`limit_frame_rate`] sets and which ends when
+/// this is dropped.
+pub struct FrameRateLimit {
+    /// The rate, and the window it belongs to.
+    limit: Option<(Rc<f32>, Weak<RefCell<WindowBook>>)>,
+}
+
+impl fmt::Debug for FrameRateLimit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let rate = self.limit.as_ref().map(|(rate, _)| rate);
+        f.debug_tuple("FrameRateLimit").field(&rate).finish()
+    }
+}
+
+impl Drop for FrameRateLimit {
+    /// The rate ends in any case. Its place in the list stays until the next
+    /// one ends when the window is busy, as while it closes.
+    fn drop(&mut self) {
+        let Some((rate, book)) = self.limit.take() else {
+            return;
+        };
+        drop(rate);
+        if let Some(book) = book.upgrade()
+            && let Ok(mut book) = book.try_borrow_mut()
+        {
+            book.frame_rates.retain(|limit| limit.strong_count() > 0);
+        }
+    }
+}
+
+/// Returns the lowest live limit.
+pub(crate) fn frame_rate_limit(book: &RefCell<WindowBook>) -> Option<f32> {
+    let book = book.borrow();
+    let live = book.frame_rates.iter().filter_map(Weak::upgrade);
+    live.map(|limit| *limit).reduce(f32::min)
 }
 
 /// Opens `url` in the app the person uses for it, and calls `done` once with

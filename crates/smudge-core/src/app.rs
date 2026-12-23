@@ -1226,6 +1226,22 @@ impl App {
         crate::window::requests::idle_inhibited(&self.surface.window)
     }
 
+    /// Returns the lowest frame rate that something in the surface asks for
+    /// through [`window::limit_frame_rate`](crate::window::limit_frame_rate), or
+    /// `None` without a limit. It is at least one frame a second.
+    ///
+    /// The windowing layer keeps to it when it asks for the next frame of an app
+    /// that draws frames on its own.
+    pub fn frame_rate_limit(&self) -> Option<f32> {
+        crate::window::requests::frame_rate_limit(&self.surface.window)
+    }
+
+    /// Returns how many times a second the monitor that the window is on shows
+    /// a new picture, as [`Self::set_outputs`] and [`Self::set_output`] told.
+    pub fn refresh_rate(&self) -> Option<f32> {
+        crate::window::refresh_rate(&self.surface.window)
+    }
+
     /// Reports the window's [`size`](crate::window::size),
     /// [`position`](crate::window::position) and [`maximized`](crate::window::maximized) state.
     ///

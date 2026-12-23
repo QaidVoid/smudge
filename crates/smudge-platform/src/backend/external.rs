@@ -144,6 +144,14 @@ pub trait ExternalWindow {
         let _ = app;
     }
 
+    /// Returns how many times a second the display refreshes at the moment, so
+    /// that the frames of an app that
+    /// [limits them](smudge_core::window::limit_frame_rate) come evenly. The
+    /// default is that nobody knows.
+    fn refresh_rate(&self) -> Option<f32> {
+        None
+    }
+
     /// Asks for one [`ExternalEvent::Redraw`] at the next refresh of the
     /// display.
     ///

@@ -114,6 +114,12 @@ final class SmudgeView extends ViewGroup
     /** Whether the window asks for the fastest mode. */
     private boolean fast;
 
+    /** Whether the app limits its frame rate, and with it this. */
+    private boolean limited;
+
+    /** The refresh rate of the display that Rust was last told. */
+    private float rate;
+
     /** The movement of the keyboard that Android announced and that has not ended. */
     private Object moving;
 
@@ -461,6 +467,10 @@ final class SmudgeView extends ViewGroup
         input.answer(requests);
         menu.answer(requests);
         keepScreenOn((requests & Replay.SCREEN_ON) != 0);
+        limited = (requests & Replay.LIMITED) != 0;
+        if (limited && fast) {
+            hurry(false);
+        }
     }
 
     /**
@@ -499,8 +509,11 @@ final class SmudgeView extends ViewGroup
         if (flowing) {
             askForFrame();
         }
+        if (limited) {
+            tellRate();
+        }
         follow(Native.frame(number, time));
-        if (!fast && (posted || row >= ROW)) {
+        if (!fast && !limited && (posted || row >= ROW)) {
             hurry(true);
         }
         if (!posted) {
@@ -510,6 +523,15 @@ final class SmudgeView extends ViewGroup
         } else if (!flowing) {
             flowing = true;
             HANDLER.removeCallbacks(slow);
+        }
+    }
+
+    /** The display changes its rate at any time, and only a limit needs to know it. */
+    private void tellRate() {
+        Display display = getDisplay();
+        if (display != null && display.getRefreshRate() != rate) {
+            rate = display.getRefreshRate();
+            follow(Native.refreshRate(rate));
         }
     }
 

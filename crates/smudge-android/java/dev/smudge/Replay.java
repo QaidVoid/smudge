@@ -47,6 +47,7 @@ final class Replay {
     static final int SCREEN_ON = 32;
     static final int BRIDGE = 4096;
     static final int PANS = 16384;
+    static final int LIMITED = 32768;
     static final int DARK_ICONS = 65536;
     static final int DARK_ICONS_BELOW = 131072;
 

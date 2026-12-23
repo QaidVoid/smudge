@@ -22,7 +22,7 @@ use web_time::Instant;
 #[cfg(feature = "_devtools")]
 use super::frame_record;
 use super::{
-    FrameScript, Pacing, WaitDecision, frame_flow, logical_size, observe_frame_attempt,
+    FrameScript, Pacing, Spacing, WaitDecision, frame_flow, logical_size, observe_frame_attempt,
     observe_size, script_redraw_allowed, wait_decision,
 };
 #[cfg(all(
@@ -191,7 +191,7 @@ pub(super) struct Drawn {
     presented: bool,
     /// Whether another frame follows by itself.
     driven: bool,
-    /// When the frame started.
+    /// When the frame started, or the refresh that it is for.
     started: Instant,
 }
 
@@ -287,6 +287,7 @@ impl Pane {
                 frame_limit: options.frame_limit,
                 frames_presented: 0,
                 frame_period: None,
+                limited: None,
                 next_frame: None,
                 covered: false,
                 owed: false,
@@ -633,7 +634,7 @@ impl Pane {
         let areas = areas || self.devtools.is_open();
         app.set_damage_areas(areas);
         let started = app.now();
-        self.pacing.next_frame = None;
+        self.pacing.begin();
         let output = match refreshed {
             Some(refreshed) => app.frame_at(refreshed),
             None => app.frame(),
@@ -737,7 +738,7 @@ impl Pane {
         Ok(Some(Drawn {
             presented: presented.is_some(),
             driven: paced || self.is_animating(app),
-            started,
+            started: refreshed.unwrap_or(started),
         }))
     }
 
@@ -752,12 +753,20 @@ impl Pane {
         if self.pacing.schedule(
             drawn.presented,
             drawn.driven,
+            self.spacing(app),
             self.script.as_ref(),
             drawn.started,
             app.now(),
         ) {
             self.request_redraw();
         }
+    }
+
+    /// Returns how far apart the app's limit keeps the frames, if it has one
+    /// that the display does not keep to by itself.
+    fn spacing(&self, app: &App) -> Option<Spacing> {
+        let rate = self.backend.refresh_rate();
+        Spacing::new(app.frame_rate_limit()?, rate.or_else(|| app.refresh_rate()))
     }
 
     /// Asks for the frame that is due, and returns how the window goes on and
@@ -783,6 +792,9 @@ impl Pane {
                 self.end_first_frame_hold();
                 return (Pace::Held, None);
             }
+        }
+        if self.pacing.limited.is_some() && self.pacing.loosen(self.spacing(app)) {
+            self.request_redraw();
         }
         if self.is_shown() && self.driven(app) {
             let decision = wait_decision(self.pacing.next_frame, app.now());

@@ -140,6 +140,7 @@ pub unsafe fn load<E: Display>(
         floats as *mut c_void,
         bitmap as *mut c_void,
         system_fonts as *mut c_void,
+        refresh_rate as *mut c_void,
     ];
     let mut methods = wire::METHODS.map(|(name, signature)| JNINativeMethod {
         name: name.as_ptr().cast_mut(),
@@ -432,6 +433,10 @@ extern "system" fn motion(
 
 extern "system" fn long_press(_: *mut JNIEnv, _: jclass, millis: jint) -> jint {
     with(|host| host.long_press(millis))
+}
+
+extern "system" fn refresh_rate(_: *mut JNIEnv, _: jclass, rate: jfloat) -> jint {
+    with(|host| host.refresh_rate(rate))
 }
 
 extern "system" fn focus(_: *mut JNIEnv, _: jclass, view: jint, focused: jboolean) -> jint {

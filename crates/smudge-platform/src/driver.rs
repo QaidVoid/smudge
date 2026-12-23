@@ -266,6 +266,54 @@ pub(crate) struct Pacing {
     /// How many attempts in a row the surface missed, zero while the window
     /// is covered.
     pub(crate) misses: u32,
+    /// The limit that the wait for the next frame keeps to, and when that
+    /// frame is due.
+    pub(crate) limited: Option<(Spacing, Instant)>,
+}
+
+/// How far apart the frames of an app with a limit start.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct Spacing {
+    apart: Duration,
+    /// The time from one refresh of the display to the next, if it is known.
+    refresh: Option<Duration>,
+}
+
+impl Spacing {
+    /// Returns the smallest whole number of refreshes that keeps to `limit`
+    /// frames a second, or `None` on a display that is no faster. Rates within
+    /// one percent count as the same.
+    pub(crate) fn new(limit: f32, refresh_rate: Option<f32>) -> Option<Spacing> {
+        let limit = f64::from(limit);
+        let Some(rate) = refresh_rate.filter(|rate| rate.is_finite() && *rate >= 1.0) else {
+            return Some(Spacing {
+                apart: Duration::from_secs_f64(limit.recip()),
+                refresh: None,
+            });
+        };
+        let rate = f64::from(rate);
+        let refreshes = (rate / limit * 0.99).ceil();
+        (refreshes > 1.0).then(|| Spacing {
+            apart: Duration::from_secs_f64(refreshes / rate),
+            refresh: Some(Duration::from_secs_f64(rate.recip())),
+        })
+    }
+
+    /// Returns when the frame that started at `started` counts as due, given
+    /// that it was planned for `due`. That is the plan, unless the frame shows
+    /// that the display's refreshes lie elsewhere or that one was missed.
+    ///
+    /// A `paced` frame that starts long before its refresh did not wait for the
+    /// display, which had taken the last one already. It tells nothing about
+    /// the refreshes.
+    fn settle(self, due: Instant, started: Instant, paced: bool) -> Instant {
+        let kept = match self.refresh {
+            Some(refresh) if paced => started + refresh / 4 < due,
+            Some(refresh) => started < due + refresh / 2,
+            None => started < due + self.apart,
+        };
+        if kept { due } else { started }
+    }
 }
 
 impl Pacing {
@@ -348,10 +396,17 @@ impl Pacing {
     /// wait instead, this records when its next frame is due. For any other
     /// window that missed a present, it records when to attempt it again,
     /// after a wait that doubles with each miss up to about a second.
+    ///
+    /// With a `limit`, the frames of a driven window start that far apart,
+    /// counted from when the last one was due, so that a late one does not move
+    /// those after it. Where the display paces them, the wait ends early, so
+    /// that the request for the refresh that is due comes in time. An attempt
+    /// at a missed present is not limited.
     pub(crate) fn schedule(
         &mut self,
         presented: bool,
         driven: bool,
+        limit: Option<Spacing>,
         script: Option<&FrameScript>,
         started: Instant,
         now: Instant,
@@ -368,11 +423,48 @@ impl Pacing {
             return false;
         }
         let shown = self.drawable && !self.owed;
-        self.next_frame = self
+        let period = self
             .frame_period
-            .or(if shown { None } else { UNSHOWN_PERIOD })
-            .and_then(|period| next_frame_at(started, period, now));
+            .or(if shown { None } else { UNSHOWN_PERIOD });
+        let last = self.limited.take();
+        self.next_frame = match limit.filter(|_| self.misses == 0) {
+            Some(limit) => {
+                let paced = period.is_none();
+                let due = last.map_or(started, |(_, due)| limit.settle(due, started, paced))
+                    + limit.apart.max(period.unwrap_or_default());
+                self.limited = Some((limit, due));
+                let early = match limit.refresh {
+                    _ if !paced => Duration::ZERO,
+                    Some(refresh) => refresh / 2,
+                    None => limit.apart / 8,
+                };
+                Some(due - early).filter(|at| *at > now)
+            }
+            None => period.and_then(|period| next_frame_at(started, period, now)),
+        };
         self.next_frame.is_none()
+    }
+
+    /// Takes a frame that starts now. One that comes while the window still
+    /// waits for the next, as after input, begins the distances anew.
+    pub(crate) fn begin(&mut self) {
+        if self.next_frame.take().is_some() {
+            self.limited = None;
+        }
+    }
+
+    /// Ends the wait for the next frame when `limit` allows it sooner than the
+    /// one that the wait keeps to, and returns whether it did. The caller then
+    /// asks for the frame.
+    pub(crate) fn loosen(&mut self, limit: Option<Spacing>) -> bool {
+        let Some((kept, _)) = self.limited else {
+            return false;
+        };
+        if limit.is_some_and(|limit| limit.apart >= kept.apart) {
+            return false;
+        }
+        self.limited = None;
+        self.next_frame.take().is_some()
     }
 
     /// Returns when to attempt a missed present again, for a window that
@@ -411,6 +503,7 @@ impl Pacing {
     /// Takes the surface going away, and with it every frame it waited for.
     fn lose_surface(&mut self) {
         self.next_frame = None;
+        self.limited = None;
         self.covered = false;
         self.misses = 0;
     }
