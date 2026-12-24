@@ -77,7 +77,7 @@ impl ApplicationHandler<PlatformEvent> for WebPlatform {
             return;
         };
         let backend = pane.backend.winit();
-        let Some(canvas) = backend.window.canvas() else {
+        let Some(canvas) = backend.shown().canvas() else {
             return;
         };
         if self.clipboard_listeners.is_empty() {

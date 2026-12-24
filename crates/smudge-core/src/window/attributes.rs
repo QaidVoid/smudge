@@ -350,8 +350,7 @@ pub enum Capability {
     LayerShell,
     /// Taking a window off the screen and showing it again.
     ///
-    /// X11, Windows and macOS have it. On Wayland an app has it if its first
-    /// window is a layer surface.
+    /// Wayland, X11, Windows and macOS have it.
     Hide,
     /// Letting clicks through parts of a window.
     InputRegion,

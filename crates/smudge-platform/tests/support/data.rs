@@ -12,12 +12,12 @@ use std::time::{Duration, Instant};
 
 use smudge_core::clipboard;
 use smudge_core::dropped_file::DroppedFile;
-use smudge_core::element::IntoElement;
+use smudge_core::element::Element;
 use smudge_core::geometry::{Rect, Size};
 use smudge_core::input::Handled;
 use smudge_core::reactive::Owner;
 use smudge_core::style::{pct, px};
-use smudge_core::widget::panel;
+use smudge_core::widget::{Panel, panel};
 use smudge_core::window::{
     self, KeyboardInteractivity, LayerAttributes, PopupPlace, SurfaceRole, WindowAttributes,
     WindowHandle,
@@ -275,7 +275,7 @@ impl Desk {
     }
 
     /// Takes what is over a surface away from it.
-    fn drag_off(&mut self) {
+    pub(crate) fn drag_off(&mut self) {
         let (device, _) = self.data.drag.take().expect("a drag");
         device.leave();
     }
@@ -1229,7 +1229,7 @@ fn strip() -> WindowAttributes {
 
 /// A place that says which files are dropped on it, and which are over it when it
 /// `watches` them.
-fn zone(name: &'static str, watches: bool) -> impl IntoElement {
+fn zone(name: &'static str, watches: bool) -> Element<Panel> {
     let names = |files: &[DroppedFile]| {
         let names: Vec<_> = files.iter().map(|file| file.name().to_owned()).collect();
         format!("{names:?}")
@@ -1253,7 +1253,7 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
         let path = std::env::var_os(name).map(PathBuf::from);
         path.is_some_and(|path| path.starts_with(env!("CARGO_TARGET_TMPDIR")))
     };
-    if !["copies", "zones"].contains(&name) {
+    if !["copies", "zones", "hides-files"].contains(&name) {
         return None;
     }
     assert!(is_own("XDG_RUNTIME_DIR"), "a clipboard of someone else");
@@ -1273,6 +1273,24 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
             },
             |_| listen_for(|line| moves(line) || copies(line)),
         )));
+    }
+    if name == "hides-files" {
+        let build = || {
+            let zone = zone("window", true).focusable().autofocus();
+            zone.on_pointer_down(|_| println!("down"))
+                .on_press(|| println!("clicked"))
+        };
+        let attributes = WindowAttributes::new().size(Size::new(200.0, 100.0));
+        let turns = |line: &str| {
+            let turned = ["hide", "show"].contains(&line);
+            if turned {
+                window::set_visible(line == "show");
+            }
+            turned
+        };
+        return Some(exit(run_with(attributes, build, move |_| {
+            listen_for(move |line| turns(line) || copies(line));
+        })));
     }
     let window: WindowAttributes = overlay().size(Size::new(300.0, 100.0));
     let build = || {

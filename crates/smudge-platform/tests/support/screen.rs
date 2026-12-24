@@ -54,8 +54,8 @@ struct Desk {
     serial: u32,
     /// Whether the last wish for other monitors came true.
     arranged: Option<bool>,
-    /// The size and the bytes of a row that a picture needs.
-    asked: Option<(u32, u32, u32)>,
+    /// The size, the bytes of a row and the format that a picture needs.
+    asked: Option<(u32, u32, u32, Format)>,
     /// Whether the last picture was taken.
     taken: Option<bool>,
 }
@@ -132,7 +132,7 @@ impl Wayland {
         let shm: WlShm = self.globals.bind(&handle, 1..=1, ()).expect(missing);
         let copy = copies.capture_output(0, output, &handle, ());
         self.ask(queue, &mut desk);
-        let (width, height, stride) = desk.asked.expect("a picture of four bytes a pixel");
+        let (width, height, stride, format) = desk.asked.expect("a picture of four bytes a pixel");
         let length = stride * height;
         let path = self.dir.join("picture");
         let file = fs::File::create_new(&path).expect("the directory is writable");
@@ -142,15 +142,7 @@ impl Wayland {
         let file = file.expect("it was just made");
         let pool = shm.create_pool(file.as_fd(), length as i32, &handle, ());
         let (across, down) = (width as i32, height as i32);
-        let buffer = pool.create_buffer(
-            0,
-            across,
-            down,
-            stride as i32,
-            Format::Xrgb8888,
-            &handle,
-            (),
-        );
+        let buffer = pool.create_buffer(0, across, down, stride as i32, format, &handle, ());
         copy.copy(&buffer);
         while desk.taken.is_none() {
             in_time(&self.connection, || queue.blocking_dispatch(&mut desk))
@@ -164,10 +156,14 @@ impl Wayland {
         fs::remove_file(&path).expect("it was just read");
         let rows = bytes.chunks_exact(stride as usize);
         let pixels = rows.flat_map(|row| row[..4 * width as usize].as_chunks::<4>().0);
+        let is_red_first = matches!(format, Format::Xbgr8888 | Format::Abgr8888);
         Picture {
             size: (width, height),
             pixels: pixels
-                .map(|[blue, green, red, _]| [*blue, *green, *red])
+                .map(|&[first, green, last, _]| match is_red_first {
+                    true => [last, green, first],
+                    false => [first, green, last],
+                })
                 .collect(),
         }
     }
@@ -247,11 +243,17 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for Desk {
     ) {
         match event {
             frame::Event::Buffer {
-                format: WEnum::Value(Format::Xrgb8888),
+                format:
+                    WEnum::Value(
+                        format @ (Format::Xrgb8888
+                        | Format::Argb8888
+                        | Format::Xbgr8888
+                        | Format::Abgr8888),
+                    ),
                 width,
                 height,
                 stride,
-            } => desk.asked = Some((width, height, stride)),
+            } => desk.asked = Some((width, height, stride, format)),
             frame::Event::Ready { .. } => desk.taken = Some(true),
             frame::Event::Failed => desk.taken = Some(false),
             _ => {}

@@ -7,7 +7,8 @@
 //! run on the window's thread after the window opened, so each can borrow
 //! them. In an app with several windows each gets the window it belongs to.
 //! The closure that builds a window runs before the window opens, so it can
-//! borrow nothing yet. The handles implement the [`raw_window_handle`] traits
+//! borrow nothing yet. On Wayland a window that hides has no handles either, and
+//! comes back with others. The handles implement the [`raw_window_handle`] traits
 //! in the version this module re-exports, so a dialog library can be matched
 //! to it.
 //!
@@ -97,10 +98,10 @@ impl HasDisplayHandle for WindowHandles {
 /// # Errors
 ///
 /// Returns [`HandleError::Unavailable`] when the calling code belongs to no
-/// open window, as before the window opens, after it closed or the run ended,
-/// on another thread, in a headless test, or in a callback that runs outside
-/// the app. Returns [`HandleError::NotSupported`] on the web, which
-/// has no native window.
+/// open window, as before the window opens, while it hides on Wayland, after it
+/// closed or the run ended, on another thread, in a headless test, or in a
+/// callback that runs outside the app. Returns [`HandleError::NotSupported`] on
+/// the web, which has no native window.
 pub fn with_window_handles<R>(lend: impl FnOnce(&WindowHandles) -> R) -> Result<R, HandleError> {
     if cfg!(target_arch = "wasm32") {
         return Err(HandleError::NotSupported);

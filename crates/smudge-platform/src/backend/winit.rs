@@ -1,12 +1,13 @@
 //! The window system of desktop and web targets.
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::num::NonZeroU32;
 use std::rc::Rc;
-use std::sync::Arc;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use smudge_core::app::{App, FrameOutput};
@@ -59,6 +60,10 @@ use crate::a11y_delivery::ReaderEvent;
     ))
 ))]
 use crate::driver::FIRST_FRAME_HOLD;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::driver::logical_size;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::driver::opens_so;
 use crate::driver::{DEFAULT_PERIOD, Driver, Setup, observe_size, require_ordinary};
 use crate::error::{BackendError, PlatformError};
 use crate::events::EventTranslator;
@@ -156,22 +161,6 @@ pub(crate) fn prepare(setup: Setup) -> Result<Prepared, PlatformError> {
     let event_loop = EventLoop::<PlatformEvent>::with_user_event()
         .build()
         .map_err(|error| BackendError::new("the event loop could not be created", error))?;
-    #[cfg(all(
-        unix,
-        not(any(
-            target_os = "redox",
-            target_family = "wasm",
-            target_os = "android",
-            target_os = "ios",
-            target_os = "macos"
-        ))
-    ))]
-    {
-        use winit::platform::wayland::EventLoopExtWayland as _;
-        if !setup.options.window.visible && event_loop.is_wayland() {
-            return Err(PlatformError::Unsupported(Capability::Hide));
-        }
-    }
     let proxy = event_loop.create_proxy();
     Ok(Prepared {
         setup,
@@ -376,17 +365,6 @@ impl Platform {
                 ))
             ))]
             self.hold,
-            #[cfg(all(
-                unix,
-                not(any(
-                    target_os = "redox",
-                    target_family = "wasm",
-                    target_os = "android",
-                    target_os = "ios",
-                    target_os = "macos"
-                ))
-            ))]
-            start_token(event_loop),
             #[cfg(target_os = "windows")]
             None,
             #[cfg(target_arch = "wasm32")]
@@ -411,7 +389,10 @@ impl Platform {
             window.data_device = self.data_device.clone();
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let outputs = self.monitors.borrow().outputs();
+        let outputs = {
+            follow_monitors(&self.monitors, event_loop.available_monitors());
+            self.monitors.borrow().outputs()
+        };
         #[cfg(target_arch = "wasm32")]
         let outputs = Vec::new();
         Driver::open(
@@ -448,21 +429,10 @@ impl Platform {
                     ))
                 ))]
                 self.hold,
-                #[cfg(all(
-                    unix,
-                    not(any(
-                        target_os = "redox",
-                        target_family = "wasm",
-                        target_os = "android",
-                        target_os = "ios",
-                        target_os = "macos"
-                    ))
-                ))]
-                None,
                 #[cfg(target_os = "windows")]
                 driver
                     .pane(wanted.parent)
-                    .and_then(|pane| owner_window(&pane.backend.winit().window)),
+                    .and_then(|pane| owner_window(pane.backend.winit().window.as_ref()?)),
             );
             match opened {
                 Ok((window, surface)) => {
@@ -480,10 +450,12 @@ impl Platform {
     /// Hides and shows the windows that the app turned since the last time, and
     /// returns whether there were any.
     #[cfg(not(target_arch = "wasm32"))]
-    fn turn_windows(&mut self) -> bool {
-        let Some(driver) = self.driver.as_mut().filter(|driver| !driver.closing()) else {
+    fn turn_windows(&mut self, event_loop: &ActiveEventLoop) -> bool {
+        let turns = |driver: &&mut Driver| driver.turns && !driver.closing();
+        let Some(driver) = self.driver.as_mut().filter(turns) else {
             return false;
         };
+        driver.turns = false;
         let mut turned = Vec::new();
         driver.each(|pane, _| {
             if pane.backend.winit().turns() {
@@ -494,8 +466,13 @@ impl Platform {
             let shown = driver.on(surface, |pane, _| {
                 let geometry = pane.geometry;
                 let window = pane.backend.winit();
-                window.visible.then(|| {
-                    window.show(
+                if !window.visible {
+                    return Ok(None);
+                }
+                let Some(options) = window.opens_again() else {
+                    #[cfg(feature = "a11y")]
+                    window.let_readers_in(event_loop, &self.waker);
+                    let info = window.show(
                         geometry,
                         #[cfg(all(
                             unix,
@@ -508,15 +485,55 @@ impl Platform {
                             ))
                         ))]
                         self.hold,
-                    )
-                })
+                    );
+                    pane.follow_new_window();
+                    return Ok(Some(info));
+                };
+                let options = options.title(pane.title.clone());
+                let (opened, info) = open_window(
+                    event_loop,
+                    &options,
+                    &self.monitors,
+                    #[cfg(feature = "a11y")]
+                    &self.waker,
+                    #[cfg(all(
+                        unix,
+                        not(any(
+                            target_os = "redox",
+                            target_family = "wasm",
+                            target_os = "android",
+                            target_os = "ios",
+                            target_os = "macos"
+                        ))
+                    ))]
+                    self.hold,
+                    #[cfg(target_os = "windows")]
+                    None,
+                )?;
+                pane.backend.winit().replace(opened);
+                pane.follow_new_window();
+                Ok(info)
             });
             match shown {
-                Some(Some(info)) => driver.event(surface, BackendEvent::SurfaceCreated(info)),
-                Some(None) => {
+                Some(Ok(Some(info))) => driver.event(surface, BackendEvent::SurfaceCreated(info)),
+                Some(Ok(None)) => {
                     driver.event(surface, BackendEvent::SurfaceLost);
                     driver.on(surface, |pane, _| pane.backend.winit().hide());
+                    #[cfg(all(
+                        unix,
+                        not(any(
+                            target_os = "redox",
+                            target_family = "wasm",
+                            target_os = "android",
+                            target_os = "ios",
+                            target_os = "macos"
+                        ))
+                    ))]
+                    if let Some(device) = &self.data_device {
+                        device.forget(surface);
+                    }
                 }
+                Some(Err(error)) => driver.event(surface, BackendEvent::ConnectionLost(error)),
                 None => {}
             }
         }
@@ -565,9 +582,13 @@ pub(crate) fn is_first_start() -> bool {
 /// Opens a window with the attributes `options`.
 ///
 /// Its first frame waits until `hold` for the desktop's first appearance
-/// report. With a `token` it may come to the front. On Windows a dialog stays
-/// above its `owner`, and on the web the window draws into the page's
-/// `page_canvas` when there is one. A window that starts hidden has no surface yet.
+/// report. The first one that the windowing library opens may come to the front
+/// with the token of the start. On Windows a dialog stays above its `owner`, and on
+/// the web the window draws into the page's `page_canvas` when there is one.
+///
+/// A window that starts hidden has no surface yet, and on Wayland no window of the
+/// windowing library either. One that shows covers a screen from the start when the
+/// window system says so, and keeps that.
 fn open_window(
     event_loop: &ActiveEventLoop,
     options: &WindowAttributes,
@@ -584,17 +605,6 @@ fn open_window(
         ))
     ))]
     hold: Option<Instant>,
-    #[cfg(all(
-        unix,
-        not(any(
-            target_os = "redox",
-            target_family = "wasm",
-            target_os = "android",
-            target_os = "ios",
-            target_os = "macos"
-        ))
-    ))]
-    token: Option<winit::window::ActivationToken>,
     #[cfg(target_os = "windows")] owner: Option<isize>,
     #[cfg(target_arch = "wasm32")] page_canvas: Option<web_sys::HtmlCanvasElement>,
 ) -> Result<(WinitWindow, Option<SurfaceInfo>), PlatformError> {
@@ -734,7 +744,8 @@ fn open_window(
     ))]
     let attributes = {
         use winit::platform::startup_notify::WindowAttributesExtStartupNotify as _;
-        match token {
+        let opens = options.visible || !wayland;
+        match opens.then(|| start_token(event_loop)).flatten() {
             Some(token) => attributes.with_activation_token(token),
             None => attributes,
         }
@@ -749,31 +760,19 @@ fn open_window(
             None => attributes.with_append(true),
         }
     };
-    let window = Arc::new(
-        event_loop
-            .create_window(attributes)
-            .map_err(|error| BackendError::new("the window could not be created", error))?,
-    );
-    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-    let (adapter, reader_generation) = {
-        let generation = Arc::new(AtomicUsize::new(0));
-        let handler = A11yHandler {
-            generation: Arc::clone(&generation),
-            waker: waker.clone(),
-        };
-        let adapter = accesskit_winit::Adapter::with_direct_handlers(
-            event_loop,
-            &window,
-            handler.clone(),
-            handler.clone(),
-            handler,
-        );
-        (adapter, generation)
+    let window = (options.visible || !wayland)
+        .then(|| event_loop.create_window(attributes).map(Arc::new))
+        .transpose()
+        .map_err(|error| BackendError::new("the window could not be created", error))?;
+    let fullscreen = match &window {
+        Some(window) if options.visible => window.fullscreen(),
+        _ => fullscreen,
     };
     // The frame is known only now, and on macOS the creation attribute
     // positions the content instead of it.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     if position.is_some()
+        && let Some(window) = &window
         && let Some(position) = placed(window.outer_size().to_logical(window.scale_factor()))
     {
         window.set_outer_position(position);
@@ -814,19 +813,30 @@ fn open_window(
         x11,
         #[cfg(not(target_arch = "wasm32"))]
         visible: options.visible,
+        #[cfg(not(target_arch = "wasm32"))]
+        opens: wayland.then(|| Box::new(options.clone())),
         hidden: Some(Box::new(Hidden {
-            maximized: options.maximized && !wayland && !cfg!(target_arch = "wasm32"),
+            maximized: options.maximized && !cfg!(target_arch = "wasm32"),
             fullscreen,
         })),
+        #[cfg(not(target_arch = "wasm32"))]
+        asked: None,
         #[cfg(not(target_arch = "wasm32"))]
         resized: false,
         translator: EventTranslator::new().with_touch_echo(x11),
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        adapter,
+        adapter: None,
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        reader_generation,
+        reader_generation: Arc::default(),
+        shared: Rc::new(RefCell::new(
+            window.as_ref().map(Arc::downgrade).unwrap_or_default(),
+        )),
         window,
     };
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    if options.visible || !window.leaves_readers() {
+        window.let_readers_in(event_loop, waker);
+    }
     let surface = options.visible.then(|| {
         window.show(
             geometry,
@@ -844,6 +854,15 @@ fn open_window(
         )
     });
     Ok((window, surface))
+}
+
+/// Keeps `size` for when `window` opens again, unless it is maximized or over the
+/// whole screen.
+#[cfg(not(target_arch = "wasm32"))]
+fn remember_size(opens: &mut WindowAttributes, window: &Window, size: (u32, u32)) {
+    if !window.is_maximized() && window.fullscreen().is_none() {
+        opens.size = logical_size(size, window.scale_factor() as f32);
+    }
 }
 
 /// How a hidden window is when it shows next.
@@ -897,8 +916,15 @@ pub(crate) struct WinitWindow {
     /// Whether the app wants the window to show.
     #[cfg(not(target_arch = "wasm32"))]
     visible: bool,
+    /// How the window opens again on Wayland, where hiding a window closes it.
+    #[cfg(not(target_arch = "wasm32"))]
+    opens: Option<Box<WindowAttributes>>,
     /// How the window shows next, while it is off the screen.
     hidden: Option<Box<Hidden>>,
+    /// Whether the app last asked the window to cover a screen or not to, until it
+    /// has another size. A window that hides before that still comes back that way.
+    #[cfg(not(target_arch = "wasm32"))]
+    asked: Option<bool>,
     /// Whether the window took a new size at once, which no event tells.
     #[cfg(not(target_arch = "wasm32"))]
     resized: bool,
@@ -907,15 +933,17 @@ pub(crate) struct WinitWindow {
     /// The bridge that maps the app's accessibility projection onto the
     /// platform's, when the platform builds with accessibility.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-    pub(super) adapter: accesskit_winit::Adapter,
+    pub(super) adapter: Option<accesskit_winit::Adapter>,
     /// Counts the readers of the adapter's tree as they arrive.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     pub(super) reader_generation: Arc<AtomicUsize>,
-    /// The window the surface presents to.
+    /// The window the surface presents to. A hidden one on Wayland has none.
     ///
     /// The shared handle is an `Arc` because the wgpu surface target must be
     /// sendable; everything else in the window stays on the main thread.
-    pub(super) window: Arc<Window>,
+    pub(super) window: Option<Arc<Window>>,
+    /// The same window for the callbacks of the app, which outlive it.
+    shared: Rc<RefCell<Weak<Window>>>,
 }
 
 /// The monitors, which the windows of a run share.
@@ -938,8 +966,9 @@ fn take_resized(driver: &mut Driver) -> Vec<(SurfaceId, BackendEvent)> {
     let mut news = Vec::new();
     driver.each(|pane, _| {
         let backend = pane.backend.winit();
-        if std::mem::take(&mut backend.resized) {
-            let window = &backend.window;
+        if std::mem::take(&mut backend.resized)
+            && let Some(window) = &backend.window
+        {
             let resized = BackendEvent::Configured {
                 size: window.inner_size().into(),
                 scale: window.scale_factor() as f32,
@@ -979,6 +1008,10 @@ impl WinitWindow {
     /// comes back as well.
     #[cfg(not(target_arch = "wasm32"))]
     fn hide(&mut self) {
+        #[cfg(feature = "a11y")]
+        if self.leaves_readers() {
+            self.adapter = None;
+        }
         for request in [
             SurfaceRequest::PointerLock(false),
             SurfaceRequest::CursorVisible(true),
@@ -988,11 +1021,21 @@ impl WinitWindow {
         ] {
             self.request(request);
         }
-        let window = &self.window;
-        let fullscreen = window.fullscreen();
+        let output = self.output();
+        let Some(window) = &self.window else {
+            return;
+        };
+        if let Some(opens) = &mut self.opens {
+            remember_size(opens, window, window.inner_size().into());
+        }
+        let fullscreen = match (self.asked.take(), window.fullscreen()) {
+            (Some(true), None) => Some(Fullscreen::Borderless(None)),
+            (Some(false), _) => None,
+            (_, fullscreen) => fullscreen,
+        };
         let is_maximized = window.is_maximized();
         if self.x11 {
-            if fullscreen.is_some() {
+            if window.fullscreen().is_some() {
                 window.set_fullscreen(None);
             }
             if is_maximized {
@@ -1015,12 +1058,148 @@ impl WinitWindow {
             maximized: is_maximized,
             fullscreen,
         }));
+        if let Some(opens) = &mut self.opens {
+            opens.output = output.filter(|_| {
+                self.hidden
+                    .as_ref()
+                    .is_some_and(|next| next.fullscreen.is_some())
+            });
+            self.window = None;
+        }
+    }
+
+    /// Returns whether a hidden window has to leave the accessibility tree itself.
+    /// Windows and macOS keep a hidden window from the readers.
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    fn leaves_readers(&self) -> bool {
+        self.x11 || self.opens.is_some()
+    }
+
+    /// Lets the accessibility readers find the window, which must not show yet,
+    /// unless they already can.
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    fn let_readers_in(&mut self, event_loop: &ActiveEventLoop, waker: &Waker) {
+        let (Some(window), None) = (&self.window, &self.adapter) else {
+            return;
+        };
+        self.reader_generation = Arc::default();
+        let handler = A11yHandler {
+            generation: Arc::clone(&self.reader_generation),
+            waker: waker.clone(),
+        };
+        self.adapter = Some(accesskit_winit::Adapter::with_direct_handlers(
+            event_loop,
+            window,
+            handler.clone(),
+            handler.clone(),
+            handler,
+        ));
+    }
+
+    /// Returns how a window opens that the app shows again and that closed when
+    /// it hid, as on Wayland.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn opens_again(&self) -> Option<WindowAttributes> {
+        let next = self.hidden.as_ref()?;
+        let mut options = WindowAttributes::clone(self.opens.as_ref()?);
+        options.visible = true;
+        options.maximized = next.maximized;
+        options.fullscreen = next.fullscreen.is_some();
+        options.size = opening_size(&options);
+        Some(options)
+    }
+
+    /// Goes on with the window that `opened` in place of the one that hid.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn replace(&mut self, opened: Self) {
+        let shared = Rc::clone(&self.shared);
+        shared.replace(opened.shared.take());
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        let data_device = self.data_device.take();
+        *self = Self {
+            shared,
+            #[cfg(all(
+                unix,
+                not(any(
+                    target_os = "redox",
+                    target_family = "wasm",
+                    target_os = "android",
+                    target_os = "ios",
+                    target_os = "macos"
+                ))
+            ))]
+            data_device,
+            ..opened
+        };
+    }
+
+    /// Returns the window, which a shown one has on every system.
+    pub(super) fn shown(&self) -> &Arc<Window> {
+        self.window
+            .as_ref()
+            .expect("a window with a surface is open")
+    }
+
+    /// Returns whether the window is maximized.
+    pub(super) fn is_maximized(&self) -> bool {
+        self.window
+            .as_ref()
+            .is_some_and(|window| window.is_maximized())
+    }
+
+    /// Returns whether the window covers a screen now.
+    pub(super) fn covers_screen(&self) -> bool {
+        self.window
+            .as_ref()
+            .is_some_and(|window| window.fullscreen().is_some())
+    }
+
+    /// Returns whether the windowing library names the window `id`.
+    pub(super) fn is(&self, id: WindowId) -> bool {
+        self.window.as_ref().is_some_and(|window| window.id() == id)
+    }
+
+    /// Asks the window for a redraw.
+    pub(super) fn request_redraw(&self) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// Hands `update` to the accessibility reader, if there is one.
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    pub(super) fn update_a11y(&mut self, update: impl FnOnce() -> accesskit::TreeUpdate) {
+        if let Some(adapter) = &mut self.adapter {
+            adapter.update_if_active(update);
+        }
+    }
+
+    /// Returns whether the window has the input focus.
+    pub(super) fn has_focus(&self) -> bool {
+        self.window
+            .as_ref()
+            .is_some_and(|window| window.has_focus())
     }
 
     /// Shows the window as it was left, or as the app wants it by now, and
     /// returns its surface. `geometry` is the last one the app knows.
     ///
-    /// On X11 the window waits for the end of the `hold` on its first frame.
+    /// On X11 the window waits for the end of the `hold` on its first frame, and is
+    /// maximized after it shows, because only a mapped window can be. Elsewhere that
+    /// comes first, because on Windows it can itself show the window.
+    ///
+    /// Password fields turn the input method off on X11 and Windows. Neither takes
+    /// the purpose of the text, and both still combine dead keys without the input
+    /// method. macOS does so only through it.
     fn show(
         &mut self,
         geometry: Geometry,
@@ -1038,7 +1217,8 @@ impl WinitWindow {
     ) -> SurfaceInfo {
         let next = self.hidden.take();
         let maximize = next.as_ref().is_some_and(|next| next.maximized);
-        let window = &self.window;
+        let window = Arc::clone(self.shown());
+        let window = &*window;
         let mut geometry = observe_size(
             geometry,
             window.inner_size().into(),
@@ -1067,10 +1247,8 @@ impl WinitWindow {
                 show_x11(window, maximize);
             }
         }
-        // X11 maximizes only a mapped window. On Windows the call can itself
-        // show the window.
         if !self.x11 {
-            if maximize {
+            if maximize && !window.is_maximized() {
                 window.set_maximized(true);
             }
             window.set_visible(true);
@@ -1089,8 +1267,6 @@ impl WinitWindow {
             output: self.output(),
             #[cfg(target_arch = "wasm32")]
             output: None,
-            // Neither takes the purpose of the text, and both still combine dead
-            // keys without the input method. macOS does so only through it.
             ime_off_for_passwords: self.x11 || cfg!(target_os = "windows"),
             #[cfg(all(
                 unix,
@@ -1111,7 +1287,7 @@ impl WinitWindow {
     fn is_fullscreen(&self) -> bool {
         match &self.hidden {
             Some(next) => next.fullscreen.is_some(),
-            None => self.window.fullscreen().is_some(),
+            None => self.covers_screen(),
         }
     }
 
@@ -1120,7 +1296,12 @@ impl WinitWindow {
     fn cover(&mut self, fullscreen: Option<Fullscreen>) {
         match &mut self.hidden {
             Some(next) => next.fullscreen = fullscreen,
-            None => self.window.set_fullscreen(fullscreen),
+            None => {
+                self.asked = Some(fullscreen.is_some());
+                if let Some(window) = &self.window {
+                    window.set_fullscreen(fullscreen);
+                }
+            }
         }
     }
 
@@ -1130,9 +1311,6 @@ impl WinitWindow {
     /// windowing library does not pass that on.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn capabilities(&self) -> &'static [Capability] {
-        use winit::raw_window_handle::RawWindowHandle;
-
-        let handle = self.window.window_handle().map(|handle| handle.as_raw());
         if cfg!(target_os = "windows") {
             &[
                 Capability::SeveralWindows,
@@ -1146,7 +1324,7 @@ impl WinitWindow {
                 Capability::InputMethod,
                 Capability::Hide,
             ]
-        } else if matches!(handle, Ok(RawWindowHandle::Wayland(_))) {
+        } else if self.opens.is_some() {
             &[
                 Capability::SeveralWindows,
                 Capability::Toplevel,
@@ -1155,6 +1333,7 @@ impl WinitWindow {
                 Capability::Fullscreen,
                 Capability::WindowMenu,
                 Capability::InputMethod,
+                Capability::Hide,
             ]
         } else {
             &[
@@ -1179,16 +1358,19 @@ impl WinitWindow {
     fn output(&self) -> Option<OutputId> {
         use winit::raw_window_handle::RawWindowHandle;
 
+        let Some(window) = &self.window else {
+            return self.on.get();
+        };
         let monitors = self.monitors.borrow();
-        let handle = self.window.window_handle().map(|handle| handle.as_raw());
+        let handle = window.window_handle().map(|handle| handle.as_raw());
         let placed = match handle {
             Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) => {
-                let corner = self.window.outer_position().ok();
-                corner.and_then(|corner| monitors.under(corner, self.window.outer_size()))
+                let corner = window.outer_position().ok();
+                corner.and_then(|corner| monitors.under(corner, window.outer_size()))
             }
             _ => None,
         };
-        let told = || monitors.id(&self.window.current_monitor()?);
+        let told = || monitors.id(&window.current_monitor()?);
         self.on.set(placed.or_else(told));
         self.on.get()
     }
@@ -1196,7 +1378,9 @@ impl WinitWindow {
     /// Moves the window to a monitor, and returns whether that is there.
     #[cfg(not(target_arch = "wasm32"))]
     fn move_to(&mut self, output: OutputId) -> bool {
-        follow_monitors(&self.monitors, self.window.available_monitors());
+        if let Some(window) = &self.window {
+            follow_monitors(&self.monitors, window.available_monitors());
+        }
         let shared = Rc::clone(&self.monitors);
         let monitors = shared.borrow();
         let Some((handle, monitor)) = monitors.find(output) else {
@@ -1204,17 +1388,26 @@ impl WinitWindow {
         };
         if self.is_fullscreen() {
             self.cover(Some(Fullscreen::Borderless(Some(handle.clone()))));
-        } else {
-            let size = self.window.outer_size();
-            let place = monitor.middle(size.to_logical(self.window.scale_factor()));
-            self.window.set_outer_position(place.position());
+        } else if let Some(window) = &self.window {
+            let size = window.outer_size();
+            let place = monitor.middle(size.to_logical(window.scale_factor()));
+            window.set_outer_position(place.position());
         }
         true
     }
 
     /// Carries out `request`, and returns whether the window system took it.
     pub(super) fn request(&mut self, request: SurfaceRequest<'_>) -> bool {
-        let window = &self.window;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(opens), SurfaceRequest::Command(command)) = (&mut self.opens, &request) {
+            if matches!(command, WindowCommand::SetSize(size) if content_size(*size).is_none()) {
+                return false;
+            }
+            opens_so(opens, command);
+        }
+        let Some(window) = &self.window else {
+            return self.request_closed(request);
+        };
         match request {
             #[cfg(all(
                 unix,
@@ -1264,11 +1457,7 @@ impl WinitWindow {
                 self.cover(fullscreen.then_some(Fullscreen::Borderless(None)));
             }
             #[cfg(not(target_arch = "wasm32"))]
-            SurfaceRequest::Command(WindowCommand::SetVisible(visible))
-                if self.capabilities().contains(&Capability::Hide) =>
-            {
-                self.visible = visible;
-            }
+            SurfaceRequest::Command(WindowCommand::SetVisible(visible)) => self.visible = visible,
             #[cfg(not(target_arch = "wasm32"))]
             SurfaceRequest::Command(WindowCommand::SetResizable(resizable)) => {
                 window.set_resizable(resizable);
@@ -1315,11 +1504,34 @@ impl WinitWindow {
         true
     }
 
+    /// Carries out `request` for a window that is closed while it hides, and
+    /// returns whether it is about how the window opens again.
+    fn request_closed(&mut self, request: SurfaceRequest<'_>) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let SurfaceRequest::Command(command) = request {
+            match command {
+                WindowCommand::SetVisible(visible) => self.visible = visible,
+                WindowCommand::SetFullscreen(fullscreen) => {
+                    self.cover(fullscreen.then_some(Fullscreen::Borderless(None)));
+                }
+                WindowCommand::MoveTo(output) => return self.move_to(output),
+                WindowCommand::SetSize(_)
+                | WindowCommand::SetMinSize(_)
+                | WindowCommand::SetMaxSize(_)
+                | WindowCommand::SetResizable(_) => {}
+                _ => return false,
+            }
+            return true;
+        }
+        let _ = request;
+        false
+    }
+
     /// Returns what asks the window for a redraw while it is open.
     pub(super) fn redraw_handle(&self) -> Rc<dyn Fn()> {
-        let window = Arc::downgrade(&self.window);
+        let window = Rc::clone(&self.shared);
         Rc::new(move || {
-            if let Some(window) = window.upgrade() {
+            if let Some(window) = window.borrow().upgrade() {
                 window.request_redraw();
             }
         })
@@ -1337,7 +1549,7 @@ impl WinitWindow {
         ))
     ))]
     pub(super) fn wayland_surface(&self) -> Option<usize> {
-        match self.window.window_handle().ok()?.as_raw() {
+        match self.window.as_ref()?.window_handle().ok()?.as_raw() {
             winit::raw_window_handle::RawWindowHandle::Wayland(handle) => {
                 Some(handle.surface.as_ptr() as usize)
             }
@@ -1392,7 +1604,7 @@ impl WinitWindow {
         ))]
         let _lasts_for_the_process = super::follow_desktop(waker);
         #[cfg(any(target_os = "macos", target_os = "windows", target_arch = "wasm32"))]
-        app.set_system_color_scheme(self.window.theme().map(color_scheme));
+        app.set_system_color_scheme(self.shown().theme().map(color_scheme));
         #[cfg(target_arch = "wasm32")]
         {
             self._appearance_listeners = crate::web_appearance::watch(app, waker);
@@ -1443,6 +1655,8 @@ impl ApplicationHandler<PlatformEvent> for Platform {
         self.follow(event_loop);
     }
 
+    /// Hands `event` to the window it is for. What still arrives for a hidden window
+    /// changes only the state of the keyboard.
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(driver) = self.driver.as_mut() else {
             return;
@@ -1469,13 +1683,16 @@ impl ApplicationHandler<PlatformEvent> for Platform {
         let drops_composition = pane.drops_composition();
         let spare = std::mem::take(&mut pane.spare_inputs);
         let backend = pane.backend.winit();
+        let Some(window) = &backend.window else {
+            return;
+        };
         backend.translator.recycle(spare);
         // The accessibility adapter sees every event before the app does,
         // because it reacts to moves, resizes and focus changes itself.
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        backend.adapter.process_event(&backend.window, &event);
-        // What still arrives for a hidden window changes only the state of the
-        // keyboard.
+        if let Some(adapter) = &mut backend.adapter {
+            adapter.process_event(window, &event);
+        }
         if backend.hidden.is_some()
             && !matches!(
                 event,
@@ -1487,7 +1704,13 @@ impl ApplicationHandler<PlatformEvent> for Platform {
             backend.translator.flush();
             return;
         }
-        let window = &backend.window;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let WindowEvent::Resized(size) = event {
+            backend.asked = None;
+            if let Some(opens) = &mut backend.opens {
+                remember_size(opens, window, size.into());
+            }
+        }
         let event = match event {
             WindowEvent::CloseRequested | WindowEvent::Destroyed => BackendEvent::Closed,
             WindowEvent::Resized(physical) => BackendEvent::Configured {
@@ -1596,7 +1819,8 @@ impl ApplicationHandler<PlatformEvent> for Platform {
             || driver
                 .panes
                 .iter_mut()
-                .any(|pane| pane.backend.winit().on.get().is_none())
+                .map(|pane| pane.backend.winit())
+                .any(|window| window.window.is_some() && window.on.get().is_none())
         {
             follow_monitors(&self.monitors, event_loop.available_monitors());
             report_monitors(driver, &self.monitors);
@@ -1604,7 +1828,7 @@ impl ApplicationHandler<PlatformEvent> for Platform {
         let until = driver.turn();
         self.follow(event_loop);
         #[cfg(not(target_arch = "wasm32"))]
-        let until = if self.turn_windows() {
+        let until = if self.turn_windows(event_loop) {
             Some(Instant::now())
         } else {
             until

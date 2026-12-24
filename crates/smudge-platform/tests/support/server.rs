@@ -205,6 +205,16 @@ impl Wayland {
     /// Returns what is missing, which the caller reports as a skip or as a
     /// failure.
     pub(crate) fn start(name: &str, needs: &[(&str, u32)]) -> Result<Wayland, String> {
+        Wayland::start_on(name, needs, None)
+    }
+
+    /// Starts the compositor as [`Wayland::start`] does, and lets it draw on the
+    /// graphics card at `card`, so that it shows what apps draw on one.
+    pub(crate) fn start_on(
+        name: &str,
+        needs: &[(&str, u32)],
+        card: Option<&str>,
+    ) -> Result<Wayland, String> {
         let program = std::env::var("SMUDGE_LABWC").unwrap_or_else(|_| String::from("labwc"));
         let dir = private_dir(name);
         let version = version(&program, &dir)?;
@@ -216,11 +226,12 @@ impl Wayland {
         fs::create_dir_all(&config).map_err(|error| error.to_string())?;
         let mut compositor = Command::new(&program);
         compositor.arg("-C").arg(&config);
-        let headless = [
+        let mut headless = vec![
             ("WLR_BACKENDS", "headless"),
-            ("WLR_RENDERER", "pixman"),
+            ("WLR_RENDERER", card.map_or("pixman", |_| "gles2")),
             ("WLR_HEADLESS_OUTPUTS", "2"),
         ];
+        headless.extend(card.map(|card| ("WLR_RENDER_DRM_DEVICE", card)));
         let compositor = Server::start(&compositor, &headless, &dir, "compositor.log")?;
         let socket = wait_for(|| {
             let names = fs::read_dir(&dir).ok()?;

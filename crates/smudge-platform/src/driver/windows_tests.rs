@@ -796,6 +796,49 @@ fn a_hidden_window_lets_the_screen_go_off_and_asks_again_when_it_returns() {
     assert!(idle_requests(&system.screen).is_empty());
 }
 
+#[cfg(feature = "a11y")]
+#[test]
+fn a_screen_reader_presses_nothing_in_a_window_without_a_surface() {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    use accesskit::{Action, ActionRequest, NodeId, TreeId};
+    use smudge_core::semantics::Role;
+
+    use crate::a11y_delivery::ReaderEvent;
+    use crate::backend::PlatformEvent;
+
+    let presses = Rc::new(Cell::new(0));
+    let pressed = Rc::clone(&presses);
+    let (mut system, mut driver) = start(RunUntil::default(), move || {
+        let button = pad().role(Role::Button).focusable().autofocus();
+        button.on_press(move || pressed.set(pressed.get() + 1))
+    });
+    system.settle(&mut driver);
+    let readers = Arc::clone(&driver.panes[0].reader_generation);
+    readers.store(1, Ordering::Release);
+    let tell = |driver: &mut Driver, event| {
+        driver.service(PlatformEvent::A11y(Arc::clone(&readers), 1, event));
+    };
+    tell(&mut driver, ReaderEvent::InitialTreeRequested);
+    system.settle(&mut driver);
+    let button = driver.app.focused().expect("a focused button");
+    let press = || {
+        ReaderEvent::ActionRequested(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: NodeId(button.as_u64()),
+            data: None,
+        })
+    };
+    tell(&mut driver, press());
+    assert_eq!(presses.get(), 1);
+    let root = driver.root();
+    driver.event(root, BackendEvent::SurfaceLost);
+    tell(&mut driver, press());
+    assert_eq!(presses.get(), 1);
+}
+
 #[test]
 fn the_first_window_lets_the_screen_go_off_when_the_run_outlives_it() {
     let wanted = RwSignal::new(true);

@@ -13,6 +13,7 @@ use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::image::Image;
 use smudge_core::input::{Handled, Key};
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
+use smudge_core::semantics::Role;
 use smudge_core::style::{pct, px};
 use smudge_core::timer::after;
 use smudge_core::widget::panel;
@@ -1889,6 +1890,8 @@ fn content(name: String) -> impl IntoElement {
             println!("{rested} long");
             happens("long");
         })
+        .role(Role::Button)
+        .accessible_label("Pad")
         .focusable()
         .autofocus()
         .on_key(move |event| {
@@ -2014,6 +2017,14 @@ fn follow(line: &str) -> bool {
             within(name, || window::set_input_region(Some(parts)));
         }
         ["hide", name] => within(name, || window::set_visible(false)),
+        ["hide", name, "cover"] => within(name, || {
+            window::set_visible(false);
+            window::set_fullscreen(true);
+        }),
+        ["cover", name, "hide"] => within(name, || {
+            window::set_fullscreen(true);
+            window::set_visible(false);
+        }),
         ["show", name] => within(name, || window::set_visible(true)),
         ["cover", name, covers] => within(name, || window::set_fullscreen(covers == "true")),
         ["fixed", name, fixed] => within(name, || window::set_resizable(fixed != "true")),
@@ -2064,6 +2075,7 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
         "first" | "first-framed" | "first-hidden" | "first-hidden-last" | "first-hides" => "plain",
         "first-bare-framed" => "bare",
         "first-maximized" => "maximized",
+        "first-hidden-fixed" => "fixed",
         "first-icon" => "icon",
         _ => return None,
     });
@@ -2072,8 +2084,9 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
         _ if name.ends_with("-framed") => Some(Rc::new(frame)),
         _ => None,
     };
+    let starts_hidden = name.contains("hidden");
     let options = WindowOptions {
-        window: attributes(ROOT.get()).visible(!name.contains("hidden")),
+        window: attributes(ROOT.get()).visible(!starts_hidden),
         run_until: if name.ends_with("-last") {
             RunUntil::LastWindowCloses
         } else {
@@ -2085,6 +2098,9 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
     let tells = name == "first";
     let hides = name == "first-hides";
     let build = move || {
+        if starts_hidden {
+            RenderEffect::new(|| println!("{} monitors", window::outputs().len()));
+        }
         if hides {
             window::set_visible(false);
         }

@@ -209,6 +209,17 @@ impl WaylandDataDevice {
         let _ = client.connection.flush();
     }
 
+    /// Keeps what is over `surface` or was dropped on it from the window that opens
+    /// for it next, because the one that it was meant for hides.
+    pub(crate) fn forget(&self, surface: SurfaceId) {
+        let state = &mut self.0.borrow_mut().state;
+        let drops = state.drops.values_mut().map(|drop| &mut drop.surface);
+        let drags = state.seats.values_mut().map(|seat| &mut seat.drag.surface);
+        for over in drops.chain(drags) {
+            over.take_if(|over| *over == surface);
+        }
+    }
+
     /// Lets the clipboard act for the seat whose global is `seat`, as long as it has
     /// the keyboard, while the app handles what somebody pressed there. Without one,
     /// it acts for the seat that typed last.

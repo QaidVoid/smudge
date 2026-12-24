@@ -529,8 +529,10 @@ impl Backend {
     pub(crate) fn lend_handles(&self, surface: SurfaceId) {
         match *self {
             Backend::Winit(ref window) => {
-                let window = Arc::downgrade(&window.window);
-                crate::handle::opened(surface, window);
+                if let Some(window) = &window.window {
+                    let window = Arc::downgrade(window);
+                    crate::handle::opened(surface, window);
+                }
             }
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(_) => {}
@@ -572,7 +574,7 @@ impl Backend {
     pub(crate) fn maximized(&self) -> bool {
         match *self {
             #[cfg(all(feature = "window", not(target_os = "android")))]
-            Backend::Winit(ref window) => window.window.is_maximized(),
+            Backend::Winit(ref window) => window.is_maximized(),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(_) => false,
             #[cfg(all(
@@ -591,7 +593,7 @@ impl Backend {
     pub(crate) fn fullscreen(&self) -> bool {
         match *self {
             #[cfg(all(feature = "window", not(target_os = "android")))]
-            Backend::Winit(ref window) => window.window.fullscreen().is_some(),
+            Backend::Winit(ref window) => window.covers_screen(),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(_) => false,
             #[cfg(all(
@@ -647,7 +649,7 @@ impl Backend {
     pub(crate) fn focused(&self) -> bool {
         match *self {
             #[cfg(all(feature = "window", not(target_os = "android")))]
-            Backend::Winit(ref window) => window.window.has_focus(),
+            Backend::Winit(ref window) => window.has_focus(),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(_) => true,
             #[cfg(all(
@@ -667,7 +669,7 @@ impl Backend {
     pub(crate) fn frame_period(&self) -> Option<Duration> {
         match *self {
             #[cfg(all(feature = "window", not(target_os = "android")))]
-            Backend::Winit(ref window) => winit::frame_period(&window.window),
+            Backend::Winit(ref window) => winit::frame_period(window.window.as_ref()?),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(_) => None,
             #[cfg(all(
@@ -707,7 +709,7 @@ impl Backend {
     pub(crate) fn request_redraw(&self) {
         match *self {
             #[cfg(all(feature = "window", not(target_os = "android")))]
-            Backend::Winit(ref window) => window.window.request_redraw(),
+            Backend::Winit(ref window) => window.request_redraw(),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(ref window) => window.request_redraw(),
             #[cfg(all(
@@ -755,7 +757,7 @@ impl Backend {
         match *self {
             #[cfg(all(feature = "window", not(target_os = "android")))]
             Backend::Winit(ref window) => {
-                winit::create_presenter(&window.window, choice, size.0, size.1, show_damage)
+                winit::create_presenter(window.shown(), choice, size.0, size.1, show_damage)
             }
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(ref window) => Ok(Presenter::External(ExternalFrames::new(
@@ -801,7 +803,7 @@ impl Backend {
                 feature = "window",
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
-            Backend::Winit(window) => window.capabilities().contains(&Capability::Hide),
+            Backend::Winit(_) => true,
             #[cfg(all(feature = "window", target_os = "linux"))]
             Backend::Layer(_) => true,
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
@@ -884,7 +886,7 @@ impl Backend {
     pub(crate) fn update_a11y(&mut self, update: impl FnOnce() -> accesskit::TreeUpdate) {
         match *self {
             #[cfg(all(feature = "window", not(target_os = "android")))]
-            Backend::Winit(ref mut window) => window.adapter.update_if_active(update),
+            Backend::Winit(ref mut window) => window.update_a11y(update),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(_) => drop(update),
             #[cfg(all(
@@ -924,7 +926,7 @@ impl Backend {
     #[cfg(all(feature = "window", not(target_os = "android")))]
     pub(crate) fn is_winit(&self, id: ::winit::window::WindowId) -> bool {
         match *self {
-            Backend::Winit(ref window) => window.window.id() == id,
+            Backend::Winit(ref window) => window.is(id),
             #[cfg(not(target_arch = "wasm32"))]
             _ => false,
         }

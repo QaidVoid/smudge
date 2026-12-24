@@ -292,10 +292,10 @@ fn remind_later() {
 }
 ```
 
-- **`commands::supports(Capability::Hide)` tells whether a window can hide.** It can on X11, Windows and macOS. On Wayland only an app that starts with a [layer surface](/guide/shells#hiding-a-window) can, and the web and Android have no other place for the window. There the command does nothing, and a warning says so once.
+- **`commands::supports(Capability::Hide)` tells whether a window can hide.** It can on Wayland, X11, Windows and macOS. The web and Android have no other place for the window. There the command does nothing, and a warning says so once.
 - **A hidden window goes on.** It keeps its content, and its effects and timers run, but it draws nothing and hears of no input.
 - **It comes back with what the app changed in the meantime,** with its size and its title, and maximized or over the whole screen where it was. It lets go of the keys and the buttons that were down.
-- **The window system places it.** Windows and macOS keep the place. On X11 that is up to the window manager, which can put the window somewhere else.
+- **The window system places it.** Windows and macOS keep the place. On Wayland and X11 that is up to the compositor or the window manager, which can put the window somewhere else.
 - **Its dialogs stay.** Hide them too where they make no sense alone.
 - **It counts as open.** With `RunUntil::LastWindowCloses` an app whose windows are all hidden runs on, with nothing on the screen to click. Let a timer, another window or a message from outside show it again, or close it in place of hiding it.
 - **A window can start hidden,** with `WindowAttributes::visible(false)`, also the first one. Without the capability a first window ends the run with `PlatformError::Unsupported`, and a later one fails with `SurfaceError::Unsupported`.

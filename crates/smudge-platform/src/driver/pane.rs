@@ -164,7 +164,7 @@ pub(crate) struct Pane {
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     pub(super) delivery: A11yDelivery,
     /// The window's title, which every new surface shows again.
-    pub(super) title: String,
+    pub(crate) title: String,
     /// The window's icon, which every new surface shows again.
     pub(super) icon: Option<smudge_core::image::Image>,
     /// Whether the surface was asked to keep the screen on.
@@ -1347,6 +1347,24 @@ impl Pane {
         self.ime_held || !self.ime_allowed
     }
 
+    /// Follows the window that the backend shows again, which can be another one and
+    /// have new accessibility readers.
+    #[cfg(all(
+        feature = "window",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) fn follow_new_window(&mut self) {
+        self.backend.lend_handles(self.id);
+        #[cfg(feature = "a11y")]
+        {
+            let generation = self.backend.reader_generation();
+            if !Arc::ptr_eq(&generation, &self.reader_generation) {
+                self.reader_generation = generation;
+                self.delivery = A11yDelivery::default();
+            }
+        }
+    }
+
     /// Asks the window system for a frame.
     pub(crate) fn request_redraw(&self) {
         self.backend.request_redraw();
@@ -1360,7 +1378,8 @@ impl Pane {
     }
 
     /// Hands `event` of the accessibility reader that arrived as number
-    /// `generation` to the app, and asks for the frame it needs.
+    /// `generation` to the app, and asks for the frame it needs. Nobody acts on a
+    /// window without a surface.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     pub(super) fn handle_a11y_event(
         &mut self,
@@ -1368,6 +1387,9 @@ impl Pane {
         generation: usize,
         event: ReaderEvent,
     ) {
+        if self.presenter.is_none() && matches!(event, ReaderEvent::ActionRequested(_)) {
+            return;
+        }
         if self
             .delivery
             .event(app, &self.a11y, &self.reader_generation, generation, event)

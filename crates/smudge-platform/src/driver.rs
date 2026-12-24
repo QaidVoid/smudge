@@ -523,7 +523,11 @@ fn placed(
 ) -> ((u32, u32), f32, Geometry) {
     match surface {
         Some(surface) => (surface.size, surface.scale, surface.geometry),
-        None => ((0, 0), 1.0, Geometry::default().with_size(attributes.size)),
+        None => {
+            let mut geometry = Geometry::default().with_size(attributes.size);
+            geometry.resizable = attributes.resizable;
+            ((0, 0), 1.0, geometry)
+        }
     }
 }
 
@@ -549,7 +553,7 @@ pub(crate) fn require_ordinary(
     any(feature = "window", feature = "embed"),
     not(any(target_arch = "wasm32", target_os = "android"))
 ))]
-fn opens_so(attributes: &mut WindowAttributes, command: &WindowCommand) -> bool {
+pub(crate) fn opens_so(attributes: &mut WindowAttributes, command: &WindowCommand) -> bool {
     match *command {
         WindowCommand::SetVisible(visible) => attributes.visible = visible,
         WindowCommand::SetSize(size) => attributes.size = size,
@@ -665,6 +669,13 @@ pub(crate) struct Driver {
     /// Whether the app has or had a window that shows.
     #[cfg(not(target_arch = "wasm32"))]
     any_shown: bool,
+    /// Whether the app hid or showed a window that is open since the backend last
+    /// looked.
+    #[cfg(all(
+        feature = "window",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) turns: bool,
     /// Follows desktop sheets for the user's app, never for the devtools panel.
     #[cfg(all(
         feature = "window",
@@ -914,6 +925,11 @@ impl Driver {
             run_until,
             #[cfg(not(target_arch = "wasm32"))]
             any_shown,
+            #[cfg(all(
+                feature = "window",
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ))]
+            turns: false,
             #[cfg(all(
                 feature = "window",
                 not(any(target_family = "wasm", target_os = "android"))
@@ -1405,6 +1421,13 @@ impl Driver {
                     }
                 }
                 command => {
+                    #[cfg(all(
+                        feature = "window",
+                        not(any(target_arch = "wasm32", target_os = "android"))
+                    ))]
+                    {
+                        self.turns |= matches!(command, WindowCommand::SetVisible(_));
+                    }
                     self.on(surface, |pane, app| pane.apply_command(app, command));
                     #[cfg(not(target_arch = "wasm32"))]
                     {
