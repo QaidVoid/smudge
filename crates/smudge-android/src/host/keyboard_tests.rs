@@ -729,20 +729,24 @@ fn the_last_field_of_a_dialog_is_done() {
 
 #[test]
 fn each_purpose_asks_for_its_keyboard_and_takes_any_text() {
-    let texts = values(["", "", "", ""]);
+    let texts = values(["", "", "", "", "", ""]);
     let fields = texts.clone();
     let mut phone = Phone::new(move || {
-        let area = text_area(fields[3].clone()).height(px(ROW / SCALE));
+        let area = text_area(fields[5].clone()).height(px(ROW / SCALE));
         vec![
             field(&fields[0]).purpose(ImePurpose::Number).into_any(),
             field(&fields[1]).purpose(ImePurpose::Email).into_any(),
-            field(&fields[2]).into_any(),
+            field(&fields[2]).purpose(ImePurpose::Phone).into_any(),
+            field(&fields[3]).purpose(ImePurpose::Url).into_any(),
+            field(&fields[4]).into_any(),
             area.into_any(),
         ]
     });
     let kinds = [
         wire::NUMBER,
         wire::EMAIL,
+        wire::PHONE,
+        wire::URL,
         wire::PLAIN,
         wire::PLAIN | wire::LINES,
     ];

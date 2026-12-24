@@ -784,12 +784,14 @@ The phone's keyboard works with `text_input` and `text_area` as with any other t
 use smudge::core::input::ImePurpose;
 use smudge::prelude::*;
 
-fn contact(email: RwSignal<String>, age: RwSignal<String>) -> impl IntoElement {
+fn contact(email: RwSignal<String>, phone: RwSignal<String>) -> impl IntoElement {
     column()
         .child(text_input(email).purpose(ImePurpose::Email))
-        .child(text_input(age).purpose(ImePurpose::Number))
+        .child(text_input(phone).purpose(ImePurpose::Phone))
 }
 ```
+
+`ImePurpose::Number` asks for digits, `ImePurpose::Url` for a keyboard with a slash, and `ImePurpose::Password` for one that suggests nothing. The app checks the text itself, because a keyboard can send any text for every purpose.
 
 The action key of the keyboard goes to the next field, in the order of the Tab key. In the last field, and in the last one of a dialog, it is Done, which presses `Key::Enter` in your `on_key` handlers and then hides the keyboard, unless the handler moved the focus. In a `text_area` the key breaks the line.
 

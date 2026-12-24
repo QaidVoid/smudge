@@ -1523,12 +1523,14 @@ fn a_handle_under_the_last_line_of_the_window_can_be_dragged() {
 }
 
 #[test]
-fn a_field_for_a_number_or_an_address_is_selected_whole() {
+fn a_field_for_one_value_is_selected_whole() {
     let part = "X one@example.org";
     type Setup = fn(Element<TextInput>) -> Element<TextInput>;
-    let setups: [(Setup, &str); 6] = [
+    let setups: [(Setup, &str); 8] = [
         (|field| field.purpose(ImePurpose::Number), "X"),
         (|field| field.purpose(ImePurpose::Email), "X"),
+        (|field| field.purpose(ImePurpose::Phone), "X"),
+        (|field| field.purpose(ImePurpose::Url), "X"),
         (|field| field.purpose(ImePurpose::Normal), part),
         (
             |field| field.purpose(ImePurpose::Email).purpose(ImePurpose::Normal),

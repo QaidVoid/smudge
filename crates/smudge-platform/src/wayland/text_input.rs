@@ -347,6 +347,8 @@ fn purpose(purpose: ImePurpose) -> ContentPurpose {
         ImePurpose::Password => ContentPurpose::Password,
         ImePurpose::Number => ContentPurpose::Number,
         ImePurpose::Email => ContentPurpose::Email,
+        ImePurpose::Phone => ContentPurpose::Phone,
+        ImePurpose::Url => ContentPurpose::Url,
         _ => ContentPurpose::Normal,
     }
 }

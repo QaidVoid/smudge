@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use smudge_core::element::Placement;
 use smudge_core::geometry::Size;
+use smudge_core::input::ImePurpose;
 use smudge_core::reactive::{RenderEffect, RwSignal, prelude::*};
 use smudge_core::style::{Direction, pct, px};
 use smudge_core::widget::panel;
@@ -64,6 +65,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_password_after_an_ordinary_field_is_told_as_one_without_its_text",
         a_password_after_an_ordinary_field_is_told_as_one_without_its_text,
+    ),
+    (
+        "a_field_says_what_its_text_is_for",
+        a_field_says_what_its_text_is_for,
     ),
     (
         "a_late_answer_for_another_field_is_dropped",
@@ -613,6 +618,16 @@ fn a_password_after_an_ordinary_field_is_told_as_one_without_its_text() -> Resul
     talk.reply(commit("!"));
     let commits = &talk.commits(0, before + 3)[before..];
     assert!(!format!("{commits:?}").contains("secret"));
+    talk.finish();
+    Ok(())
+}
+
+fn a_field_says_what_its_text_is_for() -> Result<(), String> {
+    let mut talk = Talk::start("purposes");
+    for (field, kind) in [("phone", "Phone"), ("url", "Url")] {
+        talk.say(&format!("{field} focus"));
+        assert_eq!(talk.last("type").as_deref(), Some(kind));
+    }
     talk.finish();
     Ok(())
 }
@@ -1359,7 +1374,7 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
             "input methods {}",
             window::supports(Capability::InputMethod)
         );
-        let names = ["a", "b", "card", "password"];
+        let names = ["a", "b", "card", "password", "phone", "url"];
         *fields.borrow_mut() = names.map(Field::new).into();
         let fields = fields.borrow();
         let area = |at: usize| {
@@ -1378,6 +1393,12 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
                 let focused = focused.clone();
                 move || focused.get() == "password"
             });
+        let line = |at: usize, purpose| {
+            let (name, focused) = (names[at], focused.clone());
+            text_input(fields[at].text.clone())
+                .purpose(purpose)
+                .focus_when(move || focused.get() == name)
+        };
         panel()
             .width(pct(100.0))
             .height(pct(100.0))
@@ -1386,6 +1407,8 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
             .child(area(1))
             .child(area(2))
             .child(password)
+            .child(line(4, ImePurpose::Phone))
+            .child(line(5, ImePurpose::Url))
     };
     let hears = move |line: &str| {
         let mut words = line.splitn(3, ' ');

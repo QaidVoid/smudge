@@ -64,14 +64,17 @@ public final class Typing extends Instrumentation {
         PASSWORD(290, InputType.TYPE_TEXT_VARIATION_PASSWORD),
         SHOWN_PASSWORD(340, 0),
         REVEALED(390, 0),
-        LIMITED(440, InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        LIMITED(440, InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES),
+        PHONE(490, InputType.TYPE_CLASS_PHONE),
+        URL(540, InputType.TYPE_TEXT_VARIATION_URI);
 
         final int top;
         final int type;
 
         Kind(int top, int type) {
             this.top = top;
-            this.type = InputType.TYPE_CLASS_TEXT | type;
+            boolean text = (type & InputType.TYPE_MASK_CLASS) == 0;
+            this.type = text ? InputType.TYPE_CLASS_TEXT | type : type;
         }
     }
 
@@ -321,6 +324,18 @@ public final class Typing extends Instrumentation {
         }
     }
 
+    /** Checks that a field asks for the keyboard that suits its text. */
+    private void purposes() {
+        for (Kind kind : new Kind[] {Kind.LINE, Kind.EMAIL, Kind.PASSWORD, Kind.PHONE, Kind.URL}) {
+            tap(kind);
+            EditorInfo info = new EditorInfo();
+            view.onCreateInputConnection(info);
+            int mask = InputType.TYPE_MASK_CLASS | InputType.TYPE_MASK_VARIATION;
+            boolean same = (info.inputType & mask) == (kind.type & mask);
+            fail("the keyboard for " + kind, same ? null : "asked for " + info.inputType);
+        }
+    }
+
     /** Compares what random calls do not reach. */
     private void fixed() {
         int accent = KeyEvent.KEYCODE_E;
@@ -519,6 +534,7 @@ public final class Typing extends Instrumentation {
         int count = argument("count", 1500);
         int first = argument("seed", 1);
         showReference();
+        onMain(this::purposes);
         onMain(this::fixed);
         onMain(this::panel);
         for (int seed = first; seed < first + count; seed++) {

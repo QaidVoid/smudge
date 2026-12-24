@@ -96,7 +96,10 @@ impl TextInput {
 
     /// Lets a touch select the whole text of a field that holds one value.
     fn follow_purpose(&self) {
-        let one = matches!(self.purpose, ImePurpose::Number | ImePurpose::Email);
+        let one = matches!(
+            self.purpose,
+            ImePurpose::Number | ImePurpose::Email | ImePurpose::Phone | ImePurpose::Url
+        );
         self.chrome.handles.whole.set(self.whole || one);
     }
 

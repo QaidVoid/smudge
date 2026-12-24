@@ -407,6 +407,10 @@ pub(crate) const NUMBER: i32 = 2;
 pub(crate) const EMAIL: i32 = 3;
 /// A field that hides its text.
 pub(crate) const PASSWORD: i32 = 4;
+/// A field for a phone number.
+pub(crate) const PHONE: i32 = 5;
+/// A field for a URL.
+pub(crate) const URL: i32 = 6;
 /// The text can have several lines. This is added to the kind.
 pub(crate) const LINES: i32 = 16;
 /// The field shows its text and keeps it to itself. This is added to the kind.

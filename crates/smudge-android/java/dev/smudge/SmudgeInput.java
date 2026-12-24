@@ -43,6 +43,8 @@ final class SmudgeInput {
     static final int NUMBER = 2;
     static final int EMAIL = 3;
     static final int PASSWORD = 4;
+    static final int PHONE = 5;
+    static final int URL = 6;
     static final int LINES = 16;
     static final int SECRET = 32;
 
@@ -173,6 +175,12 @@ final class SmudgeInput {
                         | InputType.TYPE_NUMBER_FLAG_DECIMAL;
             case EMAIL:
                 type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS;
+                break;
+            case PHONE:
+                type = InputType.TYPE_CLASS_PHONE;
+                break;
+            case URL:
+                type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI;
                 break;
             case PASSWORD:
                 type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;

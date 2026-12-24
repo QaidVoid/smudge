@@ -928,6 +928,8 @@ fn kind(purpose: ImePurpose, view: &FocusedEditor<'_>) -> i32 {
         ImePurpose::Password => wire::PASSWORD,
         ImePurpose::Number => wire::NUMBER,
         ImePurpose::Email => wire::EMAIL,
+        ImePurpose::Phone => wire::PHONE,
+        ImePurpose::Url => wire::URL,
         _ => wire::PLAIN,
     };
     if view.is_sensitive() && kind != wire::PASSWORD {

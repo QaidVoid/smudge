@@ -628,12 +628,15 @@ pub struct KeyEvent {
 /// It only helps the input method. A keyboard can send any text for every
 /// purpose, so a field that takes only some text checks it itself.
 ///
-/// Android knows every purpose. The other platforms know only passwords.
+/// Android learns every purpose, and so does the input method on Wayland when
+/// the app's first window has the role
+/// [`SurfaceRole::Layer`](crate::window::SurfaceRole::Layer). For other windows
+/// Wayland learns only that a field is for a password.
 ///
-/// Wayland takes the hint. Windows and X11 cannot, so there a password
-/// field turns the input method off and takes plain keys, as native
-/// password fields do. macOS cannot either, but combines accents only
-/// through the input method, so it keeps it on.
+/// Windows and X11 learn nothing, so there a password field turns the input
+/// method off and takes plain keys, as native password fields do. macOS learns
+/// nothing either, but combines accents only through the input method, so it
+/// keeps it on. The web learns nothing.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ImePurpose {
@@ -647,6 +650,10 @@ pub enum ImePurpose {
     Number,
     /// An email address.
     Email,
+    /// A phone number.
+    Phone,
+    /// The address of a page on the web, or any other URL.
+    Url,
 }
 
 /// What a finger does to the text of the focused field, for a platform that

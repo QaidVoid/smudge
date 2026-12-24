@@ -69,10 +69,10 @@ mod typing {
     use smudge::core::input::ImePurpose;
     use smudge::prelude::*;
 
-    fn contact(email: RwSignal<String>, age: RwSignal<String>) -> impl IntoElement {
+    fn contact(email: RwSignal<String>, phone: RwSignal<String>) -> impl IntoElement {
         column()
             .child(text_input(email).purpose(ImePurpose::Email))
-            .child(text_input(age).purpose(ImePurpose::Number))
+            .child(text_input(phone).purpose(ImePurpose::Phone))
     }
 }
 
