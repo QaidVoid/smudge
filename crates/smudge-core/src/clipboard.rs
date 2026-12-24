@@ -85,6 +85,15 @@ pub trait Clipboard {
         self.try_set_for_cut(text)
     }
 
+    /// Returns the clipboard that holds what was selected last, which a middle
+    /// click pastes, on a system that has one.
+    ///
+    /// It takes a text without a copy. The default has none, and a middle click
+    /// pastes nothing then.
+    fn selection(&mut self) -> Option<&mut dyn Clipboard> {
+        None
+    }
+
     /// Returns whether there is text to paste.
     ///
     /// A system that tells the person about each read answers this without
@@ -190,7 +199,20 @@ pub fn with<R>(f: impl FnOnce(&mut dyn Clipboard) -> R) -> Option<R> {
 /// });
 /// ```
 pub fn read(done: impl FnOnce(Option<String>) + 'static) {
-    match with(|clipboard| clipboard.read()) {
+    finish(with(|clipboard| clipboard.read()), done);
+}
+
+/// Reads the text that was selected last, as [`read`] does that of the
+/// clipboard. `done` gets `None` on a system without such a
+/// [selection](Clipboard::selection).
+pub fn read_selection(done: impl FnOnce(Option<String>) + 'static) {
+    let reading = with(|clipboard| Some(clipboard.selection()?.read()));
+    finish(reading.flatten(), done);
+}
+
+/// Hands the text of `reading` to `done`, now or once it is there.
+fn finish(reading: Option<Reading>, done: impl FnOnce(Option<String>) + 'static) {
+    match reading {
         None => done(None),
         Some(Reading::Done(text)) => done(text),
         Some(Reading::Waits(start)) => {

@@ -20,7 +20,8 @@ use web_time::Instant;
 
 use crate::CaretRange;
 use crate::chrome::{
-    InputChrome, distance_squared, handle_release, handle_wheel, layout_position, scroll_room,
+    InputChrome, distance_squared, handle_button, handle_release, handle_wheel, layout_position,
+    offer_selection, scroll_room,
 };
 use crate::input::Lead;
 
@@ -496,7 +497,7 @@ pub(crate) fn by_touch<W: Widget>(field: Element<W>, chrome: &Rc<InputChrome>) -
         .on_button_down(move |event| {
             let finger = event.pointer.kind == PointerKind::Touch;
             press.handles.finger.set(finger);
-            Handled::No
+            handle_button(&press, event)
         })
         .on_long_press(move |position| long_press(&long, position))
         .on_drag(move |step| {
@@ -621,6 +622,9 @@ pub(crate) fn handle_lift(chrome: &Rc<InputChrome>) {
         {
             chrome.handles.open_menu(chrome);
         }
+    }
+    if chrome.dragging.get() {
+        offer_selection(chrome);
     }
     handle_release(chrome);
 }

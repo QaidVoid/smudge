@@ -412,6 +412,8 @@ A field does not wait for the text of a paste. On Wayland another program sends 
 
 In your own handlers, `smudge::core::clipboard::read` does the same and calls you with the text. `clipboard::with(|clipboard| clipboard.get())` returns it directly, and stops the app for up to a second when the other program does not answer.
 
+On Wayland, a middle click pastes what was selected last in any program, if the compositor keeps that. A text field, a text area and a `selection_scope` tell it what the person selected, once the drag ends or the key comes up. A password never does, and an empty selection leaves the last one as it is. The click puts the caret where the pointer is, gives the field the focus and pastes there. An `on_button_down` of your own on the field takes the place of all this. On other systems and in X11 sessions a middle click on a field does nothing. `Clipboard::selection` and `clipboard::read_selection` reach the same text from your own code.
+
 Two calls of `Clipboard` differ between the systems. `try_set_sensitive` copies a secret and asks the system not to show or keep it, and `has_text` tells whether there is text to paste:
 
 | System | What the mark of a secret does | How `has_text` finds out |

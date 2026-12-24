@@ -18,7 +18,10 @@ use smudge_core::clipboard;
 use smudge_core::editor::{EditorEdit, EditorState};
 use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
-use smudge_core::input::{ClipboardAction, Handled, KeyEvent, Modifiers, TextTouch, event_time};
+use smudge_core::input::{
+    ButtonEvent, ClipboardAction, Handled, KeyEvent, Modifiers, PointerButton, TextTouch,
+    event_time,
+};
 use smudge_core::paint::GlyphRun;
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
@@ -127,6 +130,10 @@ pub(crate) struct InputChrome {
     /// The pastes whose text did not come yet, in the order the person asked for
     /// them.
     pub(crate) pastes: RefCell<VecDeque<Rc<Waiting>>>,
+    /// Whether a key changed the selection since the last key came up.
+    pub(crate) selects: Cell<bool>,
+    /// Set while a middle click wants the keyboard focus for the widget.
+    pub(crate) wants_focus: RwSignal<bool>,
 }
 
 /// A paste that waits for its text, or for that of an earlier one.
@@ -227,6 +234,8 @@ impl InputChrome {
             hold: RwSignal::new(None),
             handles: Handles::new(),
             pastes: RefCell::default(),
+            selects: Cell::new(false),
+            wants_focus: RwSignal::new(false),
         }
     }
 
@@ -949,18 +958,89 @@ pub(crate) fn handle_clipboard(chrome: &Rc<InputChrome>, action: ClipboardAction
             }
         }
         ClipboardAction::Paste => {
-            let paste = Rc::new(Waiting::default());
-            chrome.pastes.borrow_mut().push_back(Rc::clone(&paste));
-            let chrome = Rc::downgrade(chrome);
-            clipboard::read(move |text| {
-                paste.text.replace(Some(text));
-                if let Some(chrome) = chrome.upgrade() {
-                    put_in(&chrome);
-                }
-            });
+            clipboard::read(paste(chrome));
         }
     }
     Handled::Yes
+}
+
+/// Queues a paste, and returns what takes its text.
+fn paste(chrome: &Rc<InputChrome>) -> impl FnOnce(Option<String>) + 'static {
+    let paste = Rc::new(Waiting::default());
+    chrome.pastes.borrow_mut().push_back(Rc::clone(&paste));
+    let chrome = Rc::downgrade(chrome);
+    move |text| {
+        paste.text.replace(Some(text));
+        if let Some(chrome) = chrome.upgrade() {
+            put_in(&chrome);
+        }
+    }
+}
+
+/// Pastes what was selected last where a middle click hits the text, on a system
+/// that keeps the selection.
+pub(crate) fn handle_button(chrome: &Rc<InputChrome>, event: ButtonEvent) -> Handled {
+    let keeps = || clipboard::with(|slot| slot.selection().is_some()) == Some(true);
+    if event.button != PointerButton::Middle || chrome.holds_press() || !keeps() {
+        return Handled::No;
+    }
+    let (x, y) = layout_position(chrome, event.position);
+    chrome.editor.move_to_point(x, y);
+    chrome.touched();
+    chrome.wants_focus.set(true);
+    clipboard::read_selection(paste(chrome));
+    Handled::Yes
+}
+
+/// Gives `field` the focus after a [middle click](handle_button).
+pub(crate) fn focus_by_click<W: Widget>(field: Element<W>, chrome: &InputChrome) -> Element<W> {
+    let (wants, asked) = (chrome.wants_focus.clone(), chrome.wants_focus.clone());
+    field.focus_on_request(
+        move || wants.get(),
+        move || {
+            let stands = asked.get() && asked.written_since_focus_move();
+            asked.set(false);
+            stands
+        },
+    )
+}
+
+/// Runs `handle` for a key, and hands the selection to the system once the key
+/// that changed it comes up.
+pub(crate) fn follow_selection(
+    chrome: &InputChrome,
+    event: &KeyEvent,
+    handle: fn(&InputChrome, &KeyEvent) -> Handled,
+) -> Handled {
+    let before = chrome.editor.selection();
+    let handled = handle(chrome, event);
+    if event.pressed {
+        let changed = chrome.editor.selection() != before;
+        chrome.selects.set(changed || chrome.selects.get());
+    } else if chrome.selects.take() {
+        offer_selection(chrome);
+    }
+    handled
+}
+
+/// Hands the selected text to the system for a middle click, except that of a
+/// password.
+pub(crate) fn offer_selection(chrome: &InputChrome) {
+    if !chrome.password.get() {
+        offer(|| chrome.editor.selected_text());
+    }
+}
+
+/// Hands `text` to the system for a middle click, if the system keeps such a text
+/// and there is one.
+pub(crate) fn offer(text: impl FnOnce() -> Option<String>) {
+    clipboard::with(|slot| {
+        if let Some(selection) = slot.selection()
+            && let Some(text) = text().filter(|text| !text.is_empty())
+        {
+            selection.set(text);
+        }
+    });
 }
 
 /// Pastes the texts that came, up to the first one that is still on its way.

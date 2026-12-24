@@ -14,6 +14,7 @@
 
 use std::io::{ErrorKind, PipeReader, Read};
 use std::os::fd::{AsFd, OwnedFd};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -88,12 +89,31 @@ const FLUSH_PAUSE: Duration = Duration::from_millis(10);
 /// The highest `wl_seat` version the client binds, the first with `release`.
 const SEAT_VERSION: u32 = 5;
 
+/// Which of the two texts of a session a clipboard holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Slot {
+    /// What was copied last.
+    Copied,
+    /// What was selected last, which a middle click pastes.
+    Selected,
+}
+
 /// The clipboard of a Wayland session, reached through a data-control
 /// protocol.
+pub(crate) struct WaylandClipboard {
+    /// The connection, shared by the clipboards of both texts.
+    link: Rc<Link>,
+    /// The text that this clipboard holds.
+    slot: Slot,
+    /// The clipboard of what was selected last, beside that of the copies.
+    selected: Option<Box<WaylandClipboard>>,
+}
+
+/// The connection of a clipboard to its compositor.
 ///
 /// Dropping it stops its dispatch thread and closes its connection, which
 /// clears a selection this clipboard still owns.
-pub(crate) struct WaylandClipboard {
+struct Link {
     /// The clipboard's own connection to the compositor.
     connection: Connection,
     /// The handle of the queue the dispatch thread reads.
@@ -147,12 +167,22 @@ impl WaylandClipboard {
                 }
             })
             .ok()?;
-        Some(WaylandClipboard {
+        let link = Rc::new(Link {
             connection,
             queue,
             manager,
             seats,
             alive,
+        });
+        let selected = WaylandClipboard {
+            link: Rc::clone(&link),
+            slot: Slot::Selected,
+            selected: None,
+        };
+        Some(WaylandClipboard {
+            link,
+            slot: Slot::Copied,
+            selected: Some(Box::new(selected)),
         })
     }
 }
@@ -160,18 +190,17 @@ impl WaylandClipboard {
 impl WaylandClipboard {
     /// Asks for the text of the first seat that has some.
     fn ask(&self) -> Option<Asked> {
-        if !self.alive.load(Ordering::Acquire) {
+        if !self.link.alive.load(Ordering::Acquire) {
             return None;
         }
         let reader = {
-            let seats = lock(&self.seats);
-            let seat = seats
-                .iter()
-                .find(|seat| seat.source.is_some() || seat.offer.is_some())?;
-            if let Some(source) = &seat.source {
+            let seats = lock(&self.link.seats);
+            let mut held = seats.iter().map(|seat| seat.held(self.slot));
+            let held = held.find(|held| held.source.is_some() || held.offer.is_some())?;
+            if let Some(source) = &held.source {
                 return source.text().map(|text| Asked::Own(text.into()));
             }
-            let offer = seat.offer.as_ref()?;
+            let offer = held.offer.as_ref()?;
             let mime = offer.best_mime()?;
             let (reader, writer) = std::io::pipe().ok()?;
             offer.receive(&mime, &writer);
@@ -180,7 +209,7 @@ impl WaylandClipboard {
         // The request carries its own duplicate of the write end, so with
         // ours dropped the pipe ends when the copying application closes its
         // copy.
-        flush_within(&self.connection, READ_TIMEOUT).then_some(Asked::Pipe(reader))
+        flush_within(&self.link.connection, READ_TIMEOUT).then_some(Asked::Pipe(reader))
     }
 }
 
@@ -232,6 +261,14 @@ impl Clipboard for WaylandClipboard {
         read_later(self.ask())
     }
 
+    fn selection(&mut self) -> Option<&mut dyn Clipboard> {
+        let selected = self.selected.as_deref_mut()?;
+        lock(&self.link.seats)
+            .iter()
+            .any(|seat| seat.keeps_selected)
+            .then_some(selected as &mut dyn Clipboard)
+    }
+
     fn set(&mut self, text: String) {
         self.try_set(text);
     }
@@ -253,29 +290,30 @@ impl WaylandClipboard {
     /// Makes `text` the selection of every seat, and returns whether the
     /// compositor was told in time.
     fn copy(&mut self, text: String, secret: bool) -> bool {
-        if !self.alive.load(Ordering::Acquire) {
+        let link = &self.link;
+        if !link.alive.load(Ordering::Acquire) {
             return false;
         }
         let text: Arc<str> = text.into();
-        let mut seats = lock(&self.seats);
+        let mut seats = lock(&link.seats);
         if seats.is_empty() {
             return false;
         }
         for seat in seats.iter_mut() {
-            let source = self
+            let source = link
                 .manager
-                .create_source(Arc::clone(&text), secret, &self.queue);
-            seat.device.set_selection(&source);
-            if let Some(previous) = seat.source.replace(source) {
+                .create_source(Arc::clone(&text), secret, &link.queue);
+            seat.device.set_selection(&source, self.slot);
+            if let Some(previous) = seat.held_mut(self.slot).source.replace(source) {
                 previous.destroy();
             }
         }
         drop(seats);
-        flush_within(&self.connection, READ_TIMEOUT)
+        flush_within(&link.connection, READ_TIMEOUT)
     }
 }
 
-impl Drop for WaylandClipboard {
+impl Drop for Link {
     fn drop(&mut self) {
         // The dispatch thread blocks until an event arrives, so the
         // compositor's answer to this sync is what wakes it to stop. A
@@ -522,7 +560,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// One seat and its selection.
+/// One seat and its selections.
 struct Seat {
     /// The registry name of the seat's global, which its removal refers to.
     name: u32,
@@ -530,6 +568,18 @@ struct Seat {
     seat: wl_seat::WlSeat,
     /// The seat's data-control device.
     device: Device,
+    /// What was copied last.
+    copied: Held,
+    /// What was selected last.
+    selected: Held,
+    /// Whether the compositor said what was selected last, which it does at the
+    /// start if it keeps that.
+    keeps_selected: bool,
+}
+
+/// One selection of a seat.
+#[derive(Default)]
+struct Held {
     /// The seat's current selection, when it has one.
     offer: Option<Offer>,
     /// The source this clipboard set as the seat's selection, while it is.
@@ -537,14 +587,32 @@ struct Seat {
 }
 
 impl Seat {
+    /// Returns the selection that `slot` names.
+    fn held(&self, slot: Slot) -> &Held {
+        match slot {
+            Slot::Copied => &self.copied,
+            Slot::Selected => &self.selected,
+        }
+    }
+
+    /// Returns the selection that `slot` names, to change it.
+    fn held_mut(&mut self, slot: Slot) -> &mut Held {
+        match slot {
+            Slot::Copied => &mut self.copied,
+            Slot::Selected => &mut self.selected,
+        }
+    }
+
     /// Destroys the seat's protocol objects.
     fn destroy(self) {
         self.device.destroy();
-        if let Some(offer) = self.offer {
-            offer.destroy();
-        }
-        if let Some(source) = self.source {
-            source.destroy();
+        for held in [self.copied, self.selected] {
+            if let Some(offer) = held.offer {
+                offer.destroy();
+            }
+            if let Some(source) = held.source {
+                source.destroy();
+            }
         }
         if self.seat.version() >= SEAT_VERSION {
             self.seat.release();
@@ -577,8 +645,9 @@ impl State {
             name,
             seat,
             device,
-            offer: None,
-            source: None,
+            copied: Held::default(),
+            selected: Held::default(),
+            keeps_selected: false,
         });
     }
 
@@ -590,12 +659,13 @@ impl State {
         }
     }
 
-    /// Records `offer` as the selection of the seat whose global is `name`.
-    fn selection(&self, name: u32, offer: Option<Offer>) {
+    /// Records `offer` as what `slot` names of the seat whose global is `name`.
+    fn selection(&self, name: u32, slot: Slot, offer: Option<Offer>) {
         let mut seats = lock(&self.seats);
         match seats.iter_mut().find(|seat| seat.name == name) {
             Some(seat) => {
-                if let Some(previous) = std::mem::replace(&mut seat.offer, offer) {
+                seat.keeps_selected |= slot == Slot::Selected;
+                if let Some(previous) = std::mem::replace(&mut seat.held_mut(slot).offer, offer) {
                     previous.destroy();
                 }
             }
@@ -611,8 +681,10 @@ impl State {
     /// text.
     fn cancelled(&self, source: Source) {
         for seat in lock(&self.seats).iter_mut() {
-            if seat.source.as_ref() == Some(&source) {
-                seat.source = None;
+            for held in [&mut seat.copied, &mut seat.selected] {
+                if held.source.as_ref() == Some(&source) {
+                    held.source = None;
+                }
             }
         }
         source.destroy();
@@ -662,11 +734,21 @@ enum Device {
 }
 
 impl Device {
-    /// Makes `source` the seat's selection.
-    fn set_selection(&self, source: &Source) {
-        match (self, source) {
-            (Device::Ext(device), Source::Ext(source)) => device.set_selection(Some(source)),
-            (Device::Wlr(device), Source::Wlr(source)) => device.set_selection(Some(source)),
+    /// Makes `source` the selection of the seat that `slot` names.
+    fn set_selection(&self, source: &Source, slot: Slot) {
+        match (self, source, slot) {
+            (Device::Ext(device), Source::Ext(source), Slot::Copied) => {
+                device.set_selection(Some(source));
+            }
+            (Device::Ext(device), Source::Ext(source), Slot::Selected) => {
+                device.set_primary_selection(Some(source));
+            }
+            (Device::Wlr(device), Source::Wlr(source), Slot::Copied) => {
+                device.set_selection(Some(source));
+            }
+            (Device::Wlr(device), Source::Wlr(source), Slot::Selected) => {
+                device.set_primary_selection(Some(source));
+            }
             _ => {}
         }
     }
@@ -826,9 +908,11 @@ macro_rules! dispatch_data_control {
             ) {
                 match event {
                     $device::Event::Selection { id } => {
-                        state.selection(*seat, id.map(Offer::$variant));
+                        state.selection(*seat, Slot::Copied, id.map(Offer::$variant));
                     }
-                    $device::Event::PrimarySelection { id: Some(offer) } => offer.destroy(),
+                    $device::Event::PrimarySelection { id } => {
+                        state.selection(*seat, Slot::Selected, id.map(Offer::$variant));
+                    }
                     $device::Event::Finished => state.remove_seat(*seat),
                     _ => {}
                 }

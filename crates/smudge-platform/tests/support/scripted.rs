@@ -73,6 +73,8 @@ use wayland_server::{
 };
 
 use crate::data::Data;
+use crate::primary::Primary;
+use wayland_protocols::wp::primary_selection::zv1::server::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1;
 use crate::input_methods::TextInput;
 use crate::server::{PATIENCE, private, private_dir, wait_for};
 
@@ -347,6 +349,8 @@ pub(crate) struct Desk {
     pub(crate) text_inputs: Vec<TextInput>,
     /// The clipboards and the drags.
     pub(crate) data: Data,
+    /// What a person selected last.
+    pub(crate) primary: Primary,
     /// The globals of the seats that are there.
     offered: Vec<GlobalId>,
     seats: Vec<WlSeat>,
@@ -532,6 +536,7 @@ impl Desk {
         }
         if offer.data > 0 {
             display.create_global::<Desk, WlDataDeviceManager, ()>(offer.data, ());
+            display.create_global::<Desk, ZwpPrimarySelectionDeviceManagerV1, ()>(1, ());
         }
         if offer.text_inputs {
             display.create_global::<Desk, ZwpTextInputManagerV3, ()>(1, ());
@@ -576,6 +581,7 @@ impl Desk {
             holds_tokens: false,
             text_inputs: Vec::new(),
             data: Data::default(),
+            primary: Primary::default(),
             offered,
             seats: Vec::new(),
             pointers: Vec::new(),

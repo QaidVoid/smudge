@@ -28,6 +28,9 @@ mod layers;
 #[path = "support/popups.rs"]
 mod popups;
 #[cfg(target_os = "linux")]
+#[path = "support/primary.rs"]
+mod primary;
+#[cfg(target_os = "linux")]
 #[path = "support/scripted.rs"]
 mod scripted;
 #[cfg(target_os = "linux")]
@@ -176,7 +179,8 @@ mod linux {
             .chain(crate::toplevels::CHECKS)
             .chain(crate::widgets::CHECKS)
             .chain(crate::activation::CHECKS)
-            .chain(crate::data::CHECKS);
+            .chain(crate::data::CHECKS)
+            .chain(crate::primary::CHECKS);
         let count = checks.clone().count();
         for (name, check) in checks {
             let result = catch_unwind(AssertUnwindSafe(check));

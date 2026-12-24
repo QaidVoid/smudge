@@ -159,6 +159,8 @@ A copy waits until the compositor offers the app its own text back, and `Clipboa
 
 Each seat has a clipboard of its own on this route. While the app handles a press, the backend for layer surfaces names the seat of that press, so a key pastes what the same person copied. At any other time, and in windows of the windowing library, the seat that typed last counts.
 
+The text that was selected last goes the same ways, through the data control protocol or through `zwp_primary_selection_v1` in `wayland_data_device/primary.rs`. The app sets it without waiting for the compositor. Whether it still has that text shows in the offer, which carries a mark of its own for each selection.
+
 What the other program sends is not trusted. A paste ends at 64 MiB and a list of files at 1 MiB. A list has a second from the drop on, and the app goes on meanwhile. A program that ends before it sent anything pastes nothing. The program that the files come from hears that they arrived only if their window is still there, because it may delete files that it believes to have been moved.
 
 ## The Android window

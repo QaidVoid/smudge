@@ -192,7 +192,7 @@ pub(crate) struct Data {
     /// The types that the clients asked for.
     pub(crate) asked: Vec<String>,
     /// The pipes that wait for the check to write into them.
-    pipes: Vec<OwnedFd>,
+    pub(crate) pipes: Vec<OwnedFd>,
     /// What is over a surface of a client, which can drop.
     drag: Option<(WlDataDevice, WlDataOffer)>,
     /// The offers that may be finished, because the client agreed to copy.
@@ -204,7 +204,8 @@ pub(crate) struct Data {
 impl Desk {
     /// Gives the keyboard of `seat` to the surface numbered `at`, which hears what
     /// is on the clipboard.
-    fn focus(&mut self, seat: usize, serial: u32, at: usize) {
+    pub(crate) fn focus(&mut self, seat: usize, serial: u32, at: usize) {
+        self.tell_primary(seat, at);
         self.type_from(seat, at, |keyboard, surface| {
             keyboard.enter(serial, surface, Vec::new());
             keyboard.modifiers(serial, 0, 0, 0, 0);
@@ -213,7 +214,7 @@ impl Desk {
     }
 
     /// Takes the keyboard of `seat` away from the surface numbered `at`.
-    fn blur(&mut self, seat: usize, at: usize) {
+    pub(crate) fn blur(&mut self, seat: usize, at: usize) {
         self.type_from(seat, at, |keyboard, surface| keyboard.leave(1, surface));
     }
 
@@ -291,7 +292,7 @@ impl Desk {
     }
 
     /// Returns the number of a surface of `client` that is there.
-    fn surface_of_client(&self, client: &Peer) -> Option<usize> {
+    pub(crate) fn surface_of_client(&self, client: &Peer) -> Option<usize> {
         let mut each = self.surfaces.iter();
         each.position(|one| one.alive && one.object.client().as_ref() == Some(client))
     }
@@ -446,7 +447,7 @@ impl Dispatch<WlDataOffer, Origin> for Desk {
 }
 
 /// Starts the compositor of the check `name` with as many `seats`.
-fn compositor(name: &str, seats: u32) -> Scripted {
+pub(crate) fn compositor(name: &str, seats: u32) -> Scripted {
     let compositor = Scripted::start(
         name,
         Offer {
@@ -459,8 +460,19 @@ fn compositor(name: &str, seats: u32) -> Scripted {
     compositor
 }
 
+/// Starts two apps on the compositor of the check `name`. The first one has the
+/// keyboard since the serial 5.
+pub(crate) fn pair(name: &str) -> (Scripted, Client, Client) {
+    let compositor = compositor(name, 1);
+    let mut one = app(&compositor, 0);
+    let other = app(&compositor, 1);
+    compositor.with(|desk| desk.focus(0, 5, 0));
+    settle(&compositor, &mut one);
+    (compositor, one, other)
+}
+
 /// Starts an app that does what the check says, whose surface is numbered `at`.
-fn app(compositor: &Scripted, at: usize) -> Client {
+pub(crate) fn app(compositor: &Scripted, at: usize) -> Client {
     let mut client = start_with(compositor, "copies", |_| {});
     shown(compositor, at);
     settle(compositor, &mut client);
@@ -468,13 +480,13 @@ fn app(compositor: &Scripted, at: usize) -> Client {
 }
 
 /// Tells `client` to do `what`, and returns what comes of it.
-fn ask(client: &mut Client, what: &str) -> String {
+pub(crate) fn ask(client: &mut Client, what: &str) -> String {
     client.say(what);
     client.line().expect("the app answers")
 }
 
 /// Returns the pipe that the app asked the check to write into.
-fn pipe(compositor: &Scripted) -> File {
+pub(crate) fn pipe(compositor: &Scripted) -> File {
     compositor.wait("nobody asked for the text", |desk| {
         (!desk.data.pipes.is_empty()).then_some(())
     });
@@ -482,11 +494,7 @@ fn pipe(compositor: &Scripted) -> File {
 }
 
 fn text_goes_from_one_app_to_another() -> Result<(), String> {
-    let compositor = compositor("text", 1);
-    let mut one = app(&compositor, 0);
-    let mut other = app(&compositor, 1);
-    compositor.with(|desk| desk.focus(0, 5, 0));
-    settle(&compositor, &mut one);
+    let (compositor, mut one, mut other) = pair("text");
     assert_eq!(ask(&mut one, "copy one \u{1f642} text"), "copied true");
     compositor.with(|desk| {
         desk.blur(0, 0);
@@ -796,7 +804,20 @@ fn an_app_with_a_clipboard_sleeps() -> Result<(), String> {
 }
 
 fn two_apps_share_text_on_a_real_compositor() -> Result<(), String> {
-    let session = Wayland::start("share", &[("zwlr_layer_shell_v1", 4)])?;
+    share("share", "copy ある日", "copied true", |other| {
+        ask(other, "paste") == "pasted ある日" && ask(other, "read") == "read ある日"
+    })
+}
+
+/// Starts two apps on a real compositor. The first one answers `done` to `says`,
+/// and `arrives` tells whether the other one has the text.
+pub(crate) fn share(
+    name: &str,
+    says: &str,
+    done: &str,
+    arrives: impl Fn(&mut Client) -> bool,
+) -> Result<(), String> {
+    let session = Wayland::start(name, &[("zwlr_layer_shell_v1", 4)])?;
     let start = || {
         let mut client = Client::start(session.client(&this("copies")));
         client.say("hello");
@@ -804,16 +825,11 @@ fn two_apps_share_text_on_a_real_compositor() -> Result<(), String> {
         client
     };
     let mut one = start();
-    one.say("copy ある日");
-    skip_to(&one, "copied true");
+    one.say(says);
+    skip_to(&one, done);
     let mut other = start();
-    let pasted = wait_for(|| {
-        other.say("paste");
-        let (_, line) = other.until(|line| line.starts_with("pasted"));
-        line.filter(|line| line == "pasted ある日")
-    });
-    assert!(pasted.is_some(), "the text does not arrive");
-    assert_eq!(ask(&mut other, "read"), "read ある日");
+    let arrived = wait_for(|| arrives(&mut other).then_some(()));
+    assert!(arrived.is_some(), "the text does not arrive");
     assert!(other.finish() && one.finish());
     Ok(())
 }
@@ -1092,7 +1108,7 @@ fn a_thread_that_reads_the_socket_holds_no_paste_up() -> Result<(), String> {
 
 /// Presses a key on the first seat and then one on the second, which the app hears
 /// together, with `serial` and the one after it.
-fn press_both(desk: &mut Desk, serial: u32) {
+pub(crate) fn press_both(desk: &mut Desk, serial: u32) {
     for seat in [0, 1] {
         desk.type_from(seat, 0, |keyboard, _| {
             keyboard.key(serial + seat as u32, 0, A, KeyState::Pressed);
@@ -1194,6 +1210,13 @@ fn copies(line: &str) -> bool {
         "follow" => follow_beside(),
         "read" => clipboard::read(|text| {
             println!("read {}", text.as_deref().unwrap_or("nothing"));
+        }),
+        "select" => {
+            let selected = clipboard::with(|slot| Some(slot.selection()?.try_set(text.to_owned())));
+            println!("selected {}", selected.flatten() == Some(true));
+        }
+        "middle" => clipboard::read_selection(|text| {
+            println!("middle {}", text.as_deref().unwrap_or("nothing"));
         }),
         _ => return false,
     }

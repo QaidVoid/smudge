@@ -39,15 +39,18 @@ use wayland_client::protocol::{
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, event_created_child,
 };
+use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1;
 use winit::event_loop::OwnedDisplayHandle;
 
 use crate::clipboard::{
-    Asked, BestMime, READ_LIMIT as TEXT_LIMIT, READ_TIMEOUT as TEXT_TIMEOUT, SECRET_MIME,
+    Asked, BestMime, READ_LIMIT as TEXT_LIMIT, READ_TIMEOUT as TEXT_TIMEOUT, SECRET_MIME, Slot,
     TEXT_MIMES, flush_within, offered, read_later, read_to_end_with, serve_as, text_of,
 };
 
 mod drag_reader;
+mod primary;
 use drag_reader::{Completion, ReadId, Reader, Transfers};
+use primary::Primary;
 
 /// The type a file manager offers its file list under.
 const URI_LIST_MIME: &str = "text/uri-list";
@@ -115,6 +118,7 @@ impl WaylandDataDevice {
         let (transfers, drag_reader) = Transfers::pair().ok()?;
         let mut state = State {
             manager: Some(manager),
+            primaries: globals.bind(&handle, 1..=1, ()).ok(),
             transfers: Some(transfers),
             ..State::default()
         };
@@ -153,7 +157,14 @@ impl WaylandDataDevice {
     /// The optional core clipboard route; the event loop continues to own the
     /// client.
     pub(crate) fn clipboard(&self) -> Box<dyn Clipboard> {
-        Box::new(CoreClipboard(Rc::downgrade(&self.0)))
+        let held = |slot, selected| CoreClipboard {
+            client: Rc::downgrade(&self.0),
+            slot,
+            selected,
+        };
+        let keeps = self.0.borrow().state.primaries.is_some();
+        let selected = keeps.then(|| Box::new(held(Slot::Selected, None)));
+        Box::new(held(Slot::Copied, selected))
     }
 
     /// Dispatches pending protocol events and consumes the drag events, each
@@ -265,18 +276,25 @@ impl Client {
         self.dispatch()
     }
 
-    /// Asks for the active seat's text, without a pipe for our own selection source.
-    fn ask(&mut self) -> Option<Asked> {
+    /// Asks for the active seat's text in `slot`, without a pipe for our own
+    /// selection source.
+    fn ask(&mut self, slot: Slot) -> Option<Asked> {
         if !self.dispatch() {
             return None;
         }
         self.state.settle_copies();
-        let (offer, mime) = match self.state.focused_seat()?.paste_request()? {
-            PasteRequest::Local(text) => return Some(Asked::Own(text.to_string())),
-            PasteRequest::Offer { offer, mime } => (offer, mime),
-        };
+        let seat = self.state.focused_seat()?;
         let (reader, writer) = std::io::pipe().ok()?;
-        offer.receive(mime, writer.as_fd());
+        if slot == Slot::Selected {
+            if let Some(text) = seat.primary.as_ref()?.receive(writer.as_fd())? {
+                return Some(Asked::Own(text));
+            }
+        } else {
+            match seat.paste_request()? {
+                PasteRequest::Local(text) => return Some(Asked::Own(text.to_string())),
+                PasteRequest::Offer { offer, mime } => offer.receive(mime, writer.as_fd()),
+            }
+        }
         drop(writer);
         flush_within(&self.connection, TEXT_TIMEOUT).then_some(Asked::Pipe(reader))
     }
@@ -284,15 +302,24 @@ impl Client {
     /// Reads the active seat's text. Services requests to our other seats'
     /// clipboard sources while waiting for EOF. Drag events remain queued for the
     /// window to dispatch.
-    fn paste(&mut self) -> Option<String> {
+    fn paste(&mut self, slot: Slot) -> Option<String> {
         let deadline = Instant::now() + TEXT_TIMEOUT;
-        let reader = match self.ask()? {
+        let reader = match self.ask(slot)? {
             Asked::Own(text) => return Some(text),
             Asked::Pipe(reader) => reader,
         };
         let left = deadline.checked_duration_since(Instant::now())?;
         let dispatch = Some(|| self.dispatch_waiting());
         text_of(read_to_end_with(reader, left, TEXT_LIMIT, dispatch))
+    }
+
+    /// Tells the compositor that `text` was selected on the last keyboard seat, and
+    /// returns whether that seat may do so. Nothing waits for the compositor.
+    fn select(&mut self, text: String) -> bool {
+        let queue = self.queue.handle();
+        let selected = self.dispatch() && self.state.select(text.into(), &queue);
+        let _ = self.connection.flush();
+        selected
     }
 
     /// Publishes fresh text on the last keyboard seat using its latest serial.
@@ -352,16 +379,32 @@ impl Drop for Client {
 }
 
 /// The app weakly borrows the window's data devices for text.
-struct CoreClipboard(Weak<RefCell<Client>>);
+struct CoreClipboard {
+    /// The device client, which the window owns.
+    client: Weak<RefCell<Client>>,
+    /// The text that this clipboard holds.
+    slot: Slot,
+    /// The clipboard of what was selected last, beside that of the copies.
+    selected: Option<Box<CoreClipboard>>,
+}
 
 impl Clipboard for CoreClipboard {
     fn get(&mut self) -> Option<String> {
-        self.0.upgrade()?.try_borrow_mut().ok()?.paste()
+        self.client
+            .upgrade()?
+            .try_borrow_mut()
+            .ok()?
+            .paste(self.slot)
     }
 
     fn read(&mut self) -> Reading {
-        let client = self.0.upgrade();
-        read_later(client.and_then(|client| client.try_borrow_mut().ok()?.ask()))
+        let client = self.client.upgrade();
+        read_later(client.and_then(|client| client.try_borrow_mut().ok()?.ask(self.slot)))
+    }
+
+    fn selection(&mut self) -> Option<&mut dyn Clipboard> {
+        let selected = self.selected.as_deref_mut()?;
+        Some(selected)
     }
 
     fn set(&mut self, text: String) {
@@ -383,10 +426,13 @@ impl Clipboard for CoreClipboard {
 
 impl CoreClipboard {
     fn copy(&self, text: String, secret: bool) -> bool {
-        self.0.upgrade().is_some_and(|client| {
+        self.client.upgrade().is_some_and(|client| {
             client
                 .try_borrow_mut()
-                .is_ok_and(|mut client| client.copy(text, secret))
+                .is_ok_and(|mut client| match self.slot {
+                    Slot::Copied => client.copy(text, secret),
+                    Slot::Selected => client.select(text),
+                })
         })
     }
 }
@@ -478,6 +524,9 @@ fn read_pipes(wake: impl Fn(), stop: Arc<AtomicBool>, mut reader: Reader) {
 struct State {
     /// The global data device manager, which lives for the session.
     manager: Option<wl_data_device_manager::WlDataDeviceManager>,
+    /// What makes the devices for the text that was selected last. Missing where
+    /// the compositor does not keep it.
+    primaries: Option<ZwpPrimarySelectionDeviceManagerV1>,
     /// Per-seat objects indexed by their registry names.
     seats: BTreeMap<u32, Seat>,
     /// The most recent seat to deliver keyboard focus or a key.
@@ -519,7 +568,12 @@ impl State {
         self.seats.entry(name).or_insert_with(|| {
             let seat = registry.bind(name, version.min(SEAT_VERSION), queue, name);
             let device = manager.get_data_device(&seat, queue, name);
-            Seat::new(seat, device)
+            let primaries = self.primaries.as_ref();
+            let primary = primaries.map(|primaries| Primary::new(primaries, &seat, name, queue));
+            Seat {
+                primary,
+                ..Seat::new(seat, device)
+            }
         });
     }
 
@@ -660,6 +714,20 @@ impl State {
             return false;
         }
         seat.settle_copy() && synced
+    }
+
+    /// Hands `text` to the compositor as what was selected last.
+    fn select(&mut self, text: Arc<str>, queue: &QueueHandle<Self>) -> bool {
+        let (Some(name), Some(primaries)) = (self.clipboard_seat(), &self.primaries) else {
+            return false;
+        };
+        let seat = self.seats.get_mut(&name).filter(|seat| seat.focused);
+        let Some((serial, primary)) = seat.and_then(|seat| seat.serial.zip(seat.primary.as_mut()))
+        else {
+            return false;
+        };
+        primary.set(primaries, CopyText::new(name, text), serial, queue);
+        true
     }
 
     /// Revisits outstanding writes when their seat gets an echo or refocuses.
@@ -947,6 +1015,8 @@ struct Seat {
     source: Option<(wl_data_source::WlDataSource, Arc<str>)>,
     /// A source not yet confirmed as the compositor's current selection.
     pending: Option<PendingSource>,
+    /// What was selected last. Missing where the compositor does not keep it.
+    primary: Option<Primary>,
     /// Any drag in progress on this seat.
     drag: DragState,
 }
@@ -965,6 +1035,7 @@ impl Seat {
             selection: None,
             source: None,
             pending: None,
+            primary: None,
             drag: DragState::default(),
         }
     }
@@ -1020,6 +1091,9 @@ impl Seat {
     fn lose_focus(&mut self) {
         self.focused = false;
         self.serial = None;
+        if let Some(primary) = &mut self.primary {
+            primary.offered(None);
+        }
     }
 
     /// Drops the pointer after loss of capability.
@@ -1053,6 +1127,9 @@ impl Seat {
         self.release_keyboard();
         self.release_pointer();
         self.release_touch();
+        if let Some(primary) = self.primary.take() {
+            primary.release();
+        }
         if self.device.version() >= 2 {
             self.device.release();
         }

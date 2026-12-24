@@ -34,8 +34,9 @@ use smudge_core::window::Cursor;
 
 use crate::chrome::{
     Direction, InputChrome, ParagraphCache, Placeholder, apply_active, apply_move, caret_node,
-    handle_clipboard, handle_commit, handle_focus, handle_move, handle_preedit, handle_press,
-    handle_wheel, is_shortcut, paint_paragraphs, paint_selection, types_text,
+    focus_by_click, follow_selection, handle_clipboard, handle_commit, handle_focus, handle_move,
+    handle_preedit, handle_press, handle_wheel, is_shortcut, paint_paragraphs, paint_selection,
+    types_text,
 };
 use crate::handles::{by_touch, handle_cancel, handle_lift};
 use crate::style::TextStyle;
@@ -500,7 +501,7 @@ fn build_area(editor: Editor) -> Element<TextArea> {
         move || active_chrome.track_active(),
         apply_active,
     )
-    .on_key(move |event| handle_key(&key_chrome, event))
+    .on_key(move |event| follow_selection(&key_chrome, event, handle_key))
     .on_clipboard(move |action| handle_clipboard(&clipboard_chrome, action))
     .on_pointer_down(move |position| handle_press(&press_chrome, position))
     .keep_pointer_drag()
@@ -513,7 +514,7 @@ fn build_area(editor: Editor) -> Element<TextArea> {
     .on_ime_preedit(move |text, cursor| handle_preedit(&preedit_chrome, text, cursor))
     .child(body)
     .child(caret_node(&caret_chrome));
-    by_touch(area, &chrome)
+    by_touch(focus_by_click(area, &chrome), &chrome)
 }
 
 /// The childless node inside an area that the layout engine measures.

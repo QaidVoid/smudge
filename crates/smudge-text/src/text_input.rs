@@ -38,9 +38,9 @@ use smudge_core::window::Cursor;
 
 use crate::chrome::{
     Direction, HoldSlot, InputChrome, ParagraphCache, Placeholder, apply_active, apply_move,
-    apply_outside_write, caret_node, click_at, handle_clipboard, handle_commit, handle_focus,
-    handle_move, handle_preedit, handle_press, is_shortcut, outside_write, paint_paragraphs,
-    paint_selection, types_text,
+    apply_outside_write, caret_node, click_at, focus_by_click, follow_selection, handle_clipboard,
+    handle_commit, handle_focus, handle_move, handle_preedit, handle_press, is_shortcut,
+    outside_write, paint_paragraphs, paint_selection, types_text,
 };
 use crate::handles::{by_touch, handle_cancel, handle_lift};
 use crate::style::TextStyle;
@@ -413,7 +413,7 @@ pub fn text_input(value: RwSignal<String>) -> Element<TextInput> {
             move || active_chrome.track_active(),
             apply_active,
         )
-        .on_key(move |event| handle_key(&key_chrome, event))
+        .on_key(move |event| follow_selection(&key_chrome, event, handle_key))
         .on_clipboard(move |action| handle_clipboard(&clipboard_chrome, action))
         .on_pointer_down(move |position| handle_press(&press_chrome, position))
         .keep_pointer_drag()
@@ -433,7 +433,7 @@ pub fn text_input(value: RwSignal<String>) -> Element<TextInput> {
                 .shrink(0.0),
         )
         .child(caret_node(&caret_chrome));
-    by_touch(field, &chrome)
+    by_touch(focus_by_click(field, &chrome), &chrome)
 }
 
 /// Builder methods on a [`text_input`] element.

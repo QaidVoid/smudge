@@ -1024,6 +1024,8 @@ pub(crate) struct Scope<K> {
     pressing: Cell<bool>,
     /// When and where the last press began, for a double click.
     last_press: Cell<Option<(Instant, Point)>>,
+    /// Whether a key changed the selection since the last key came up.
+    selects: Cell<bool>,
     fingers: Fingers<K>,
 }
 
@@ -1298,6 +1300,20 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
             *self.focus.borrow_mut() = Some(at);
             self.update();
         }
+    }
+
+    /// Handles a key as [`key`](Self::key) does, and hands the selection to the
+    /// system once the key that changed it comes up.
+    fn follow_key(self: &Rc<Self>, event: &KeyEvent) -> Handled {
+        let ends = || (self.anchor.borrow().clone(), self.focus.borrow().clone());
+        let before = ends();
+        let handled = self.key(event);
+        if event.pressed {
+            self.selects.set(ends() != before || self.selects.get());
+        } else if self.selects.take() {
+            crate::chrome::offer(|| self.selected_text());
+        }
+        handled
     }
 
     /// Handles a key event the scope's focus received: select all,
@@ -1657,7 +1673,9 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
 
     /// Ends the drag, whichever node took its press.
     fn release(&self) {
-        self.pressing.set(false);
+        if self.pressing.replace(false) {
+            crate::chrome::offer(|| self.selected_text());
+        }
         *self.origin.borrow_mut() = None;
         *self.over.borrow_mut() = None;
     }
@@ -2159,6 +2177,7 @@ fn selection_scope_with<K: Clone + Eq + Hash + 'static, E: IntoElement>(
         stepped: RefCell::new(None),
         pressing: Cell::new(false),
         last_press: Cell::new(None),
+        selects: Cell::new(false),
         fingers: Fingers::new(),
     });
     {
@@ -2190,7 +2209,7 @@ fn selection_scope_with<K: Clone + Eq + Hash + 'static, E: IntoElement>(
             }
             Handled::No
         })
-        .on_key(move |event: &KeyEvent| keys.key(event))
+        .on_key(move |event: &KeyEvent| keys.follow_key(event))
         .on_clipboard(move |action| clipboard.clipboard(action))
         // The content mounts under an owner of its own, which carries the
         // scope, so blocks built inside it later, such as a virtual list's
