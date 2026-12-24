@@ -181,6 +181,26 @@ fn bar_with_a_gap() -> impl IntoElement {
         .child(label("12:30").width(px(300.0)))
 }
 
+use smudge::commands::{BlurRegion, Capability};
+use smudge::core::geometry::Corners;
+
+fn open_blurred_bar(attributes: WindowAttributes) -> WindowHandle {
+    let attributes = attributes.clear_color(Color::TRANSPARENT);
+    commands::open(attributes, || {
+        commands::set_background_blur(Some(BlurRegion::Window(Corners::all(12.0))));
+        let background = || {
+            let blurs = commands::supports(Capability::BackgroundBlur);
+            Color::rgba(20, 22, 28, if blurs { 140 } else { 235 }).into()
+        };
+        row()
+            .width(pct(100.0))
+            .height(pct(100.0))
+            .background(background)
+            .corner_radius(12.0)
+            .child(label("Hello"))
+    })
+}
+
 fn notes_button() -> impl IntoElement {
     let last = RwSignal::new(None::<WindowHandle>);
     let shows = RwSignal::new(true);

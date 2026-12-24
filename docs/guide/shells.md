@@ -138,7 +138,7 @@ fn open_round_bar(attributes: WindowAttributes) -> WindowHandle {
 }
 ```
 
-The color has to be a literal, because a translucent color of the theme is drawn opaque. The mouse stays with the surface over its transparent parts too.
+The color has to be a literal, because a translucent color of the theme is drawn opaque. The compositor can also [blur](#blurring-what-is-behind) what shows through. The mouse stays with the surface over its transparent parts too.
 
 `commands::update_layer` changes these settings of the surface whose code calls it, and gets the present ones to start from. This strip slides behind the edge and gives its space back while `hidden` is true:
 
@@ -389,6 +389,40 @@ fn bar_with_a_gap() -> impl IntoElement {
 - What the surface draws stays the same. The shadow of a popup takes no clicks in any case.
 - It works for layer surfaces, popups and ordinary windows of an app that starts with a layer surface. Everywhere else `commands::supports(Capability::InputRegion)` is `false`, and the command does nothing but warn once.
 
+### Blurring what is behind
+
+A translucent surface is hard to read over a busy wallpaper. `commands::set_background_blur` asks the compositor to blur what is behind it. This bar has round corners, and it is more solid where nothing blurs:
+
+```rust
+use smudge::commands::{BlurRegion, Capability};
+use smudge::core::geometry::Corners;
+
+fn open_blurred_bar(attributes: WindowAttributes) -> WindowHandle {
+    let attributes = attributes.clear_color(Color::TRANSPARENT);
+    commands::open(attributes, || {
+        commands::set_background_blur(Some(BlurRegion::Window(Corners::all(12.0))));
+        let background = || {
+            let blurs = commands::supports(Capability::BackgroundBlur);
+            Color::rgba(20, 22, 28, if blurs { 140 } else { 235 }).into()
+        };
+        row()
+            .width(pct(100.0))
+            .height(pct(100.0))
+            .background(background)
+            .corner_radius(12.0)
+            .child(label("Hello"))
+    })
+}
+```
+
+- **Choose the colors with `supports`,** as here. The compositor needs `ext_background_effect_manager_v1`, and it can stop to blur while the app runs, for example to save power. The colors then follow by themselves, and they are right in the first frame.
+- **The call needs no such check.** The window keeps the region, and it counts as soon as the compositor blurs.
+- **Only what is translucent shows a blur.** An opaque background covers it.
+- **`BlurRegion::Window` is the whole surface** at every size, without the shadow of a popup. Give it the `corner_radius` of the background, because the blur would show beyond the round corners otherwise.
+- **`BlurRegion::Parts` names single parts** in the logical pixels of the window, each with its corners, for a bar of several islands. Set it again when they move, in an effect as for the [clicks](#letting-clicks-through). `None` ends the blur.
+- A region and a color that change in the same event show in the same frame.
+- How strong the blur is, the compositor decides.
+
 ### A frame that the app draws
 
 Some compositors draw no frames. There, an ordinary window gets the one of `WindowOptions::client_frame`, and none without that option:
@@ -518,7 +552,7 @@ Smudge knows only the protocols it needs itself. A shell needs more, such as the
 The windows of Smudge are on another connection, which decides what you can do here:
 
 - **What needs none of these windows works,** such as the windows of other apps, the outputs, workspaces, or a clipboard manager on a data control protocol.
-- **Smudge's surfaces are unknown there.** No event names one, so you cannot use a protocol that changes a surface of Smudge, such as one that blurs what is behind it.
+- **Smudge's surfaces are unknown there.** No event names one, so you cannot use a protocol that changes a surface of Smudge, such as one that names the kind of its content.
 - **Serials of input on Smudge's windows are not valid there.** A request that needs the serial of a press fails or does nothing.
 - **What only the program with the focus gets does not come,** such as the plain clipboard. The compositor gives the focus to the connection that has the window.
 
@@ -697,6 +731,5 @@ fn taskbar() -> Element<Panel> {
 - **An app cannot lock the pointer,** and a pen does nothing unless the compositor makes a mouse of it.
 - **The cursor needs `cursor-shape-v1` or a cursor theme.** Without the protocol, Smudge reads the theme that `XCURSOR_THEME` and `XCURSOR_SIZE` name, or the one called `default`, and shows the first picture of an animated cursor. Without either, the compositor decides what the cursor looks like, and `Cursor::Hidden` does not hide it.
 - **Only the CPU renderer draws them.** Asking for the GPU renderer ends the run with an error before the first window opens. A small change is cheap, but one that repaints a whole monitor in every frame is expensive.
-- **Nothing blurs what is behind them.** A translucent surface shows it sharp.
 - **Screen readers do not see them.**
 - **A layer surface keeps the size it was opened with.** Only the compositor changes it.

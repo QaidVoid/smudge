@@ -89,6 +89,10 @@ use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_shm::{self, Format, WlShm};
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle};
+use wayland_protocols::ext::background_effect::v1::client::{
+    ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
+    ext_background_effect_surface_v1::{self, ExtBackgroundEffectSurfaceV1},
+};
 use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::{
     self, WpCursorShapeManagerV1,
@@ -136,6 +140,7 @@ use crate::shm::OutgoingBuffer;
 use crate::wayland_data_device::WaylandDataDevice;
 
 mod activation;
+mod blur;
 mod cursor;
 mod data;
 mod events;
@@ -192,6 +197,12 @@ pub(crate) struct Shell {
     icons: Option<XdgToplevelIconManagerV1>,
     /// The sides of the icons that the compositor prefers, in logical pixels.
     icon_sizes: RefCell<Vec<u32>>,
+    /// Missing where the compositor has no effects behind windows.
+    effects: Option<ExtBackgroundEffectManagerV1>,
+    /// Whether it blurs what is behind them at the moment.
+    blurs: Cell<bool>,
+    /// Whether the region that blurs has changed for some window.
+    blur_changed: Cell<bool>,
     viewporter: Option<WpViewporter>,
     /// Missing without the viewporter, which a fraction needs too.
     fractional: Option<WpFractionalScaleManagerV1>,
@@ -254,6 +265,9 @@ impl Shell {
         let mut all = self.capabilities.clone();
         if self.popups.is_some() {
             all.extend(self.offered.get().capabilities());
+        }
+        if self.blurs.get() {
+            all.push(Capability::BackgroundBlur);
         }
         all
     }
@@ -433,6 +447,9 @@ impl Prepared {
             decorations: globals.bind(&queue, 1..=1, ()).ok(),
             icons: globals.bind(&queue, 1..=1, ()).ok(),
             icon_sizes: RefCell::default(),
+            effects: globals.bind(&queue, 1..=1, ()).ok(),
+            blurs: Cell::default(),
+            blur_changed: Cell::default(),
             fractional: match viewporter {
                 Some(_) => globals.bind(&queue, 1..=1, ()).ok(),
                 None => None,
@@ -665,6 +682,9 @@ impl Run {
             ran |= turned | self.open_windows(driver);
             if driver.closing() {
                 return Ok(());
+            }
+            if self.state.0.blur_changed.take() {
+                self.each(driver, |_, _, window| window.commit_blur());
             }
             self.tell_text_inputs(driver);
             // The app's code may have read events of its own queues, for which
@@ -1189,6 +1209,7 @@ ignore!(
     WlCompositor in wl_compositor,
     XdgToplevelIconV1 in xdg_toplevel_icon_v1,
     WlRegion in wl_region,
+    ExtBackgroundEffectSurfaceV1 in ext_background_effect_surface_v1,
     WlShm in wl_shm,
     ZwlrLayerShellV1 in zwlr_layer_shell_v1,
     WpCursorShapeManagerV1 in wp_cursor_shape_manager_v1,

@@ -634,7 +634,7 @@ pub(crate) fn close_menu(compositor: &Scripted, client: &mut Client) {
 }
 
 /// The shadow of a popup that is "shaded".
-const SHADOW: Edges<f32> = Edges {
+pub(crate) const SHADOW: Edges<f32> = Edges {
     top: 4.0,
     right: 8.0,
     bottom: 11.5,

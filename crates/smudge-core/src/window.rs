@@ -88,7 +88,7 @@ pub use self::requests::{
     limit_frame_rate, open_url,
 };
 use crate::element::{AnyElement, IntoElement, UpdateQueue, WeakUpdateQueue};
-use crate::geometry::{Point, Rect, Size};
+use crate::geometry::{Corners, Point, Rect, Size};
 use crate::image::Image;
 use crate::reactive::{DeferredWakes, Owner, RwSignal, prelude::*, runtime};
 use crate::style::{Edges, WritingDirection};
@@ -165,6 +165,21 @@ pub enum ResizeEdge {
     SouthWest,
 }
 
+/// The parts of a window behind which the window system blurs what is there.
+///
+/// A corner that is rounder than half of the shorter side counts as that half, as it
+/// does where a background is drawn.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum BlurRegion {
+    /// The whole window at every size it gets, with these round corners. The shadow
+    /// around a popup is no part of it.
+    Window(Corners),
+    /// These parts in the logical pixels of the window, each with its round corners.
+    /// What of them lies outside of the window counts for nothing.
+    Parts(Vec<(Rect, Corners)>),
+}
+
 /// One request to change the window, as
 /// [`App::take_window_commands`](crate::App::take_window_commands) hands it
 /// to the windowing layer.
@@ -186,6 +201,8 @@ pub enum WindowCommand {
     /// Take clicks only in these parts of the window, in its logical pixels, or in
     /// all of it.
     SetInputRegion(Option<Vec<Rect>>),
+    /// Blur what is behind these parts of the window, or behind none.
+    SetBackgroundBlur(Option<BlurRegion>),
     /// Give the content of the window this size in logical pixels.
     SetSize(Size),
     /// Let the user make the content no smaller than this, or as small as they
@@ -566,6 +583,70 @@ pub fn set_input_region(region: Option<Vec<Rect>>) {
         Capability::InputRegion,
         WindowCommand::SetInputRegion(region),
     );
+}
+
+/// Blurs what is behind the window in `region`, or nothing, as a window does at first.
+///
+/// The blur shows only through what the window draws translucent. The region stays
+/// until the next call. [`BlurRegion::Window`] follows the size of the window by
+/// itself. Call this again when parts of the content move, for example in an effect.
+/// A region and a color that change in the same event show in the same frame.
+///
+/// A window system without [`Capability::BackgroundBlur`] shows what is behind sharp,
+/// and text over it is hard to read. Read [`supports`] for the colors, and let them be
+/// more solid there. The call itself needs no such check. The window keeps the region,
+/// and it counts as soon as the window system blurs. Today that is a desktop shell on
+/// a Wayland compositor that offers it.
+///
+/// The compositor takes whole logical pixels, so along a round corner the blur ends up
+/// to one pixel inside of it. A window can have hundreds of parts with round corners.
+/// Of thousands only the first ones blur. With no application above the running code
+/// the call does nothing.
+///
+/// ```
+/// use smudge_core::geometry::Corners;
+/// use smudge_core::window::{self, BlurRegion};
+///
+/// // A panel whose background has a radius of 12.
+/// window::set_background_blur(Some(BlurRegion::Window(Corners::all(12.0))));
+/// ```
+pub fn set_background_blur(region: Option<BlurRegion>) {
+    #[cfg(target_arch = "wasm32")]
+    let _ = region;
+    #[cfg(not(target_arch = "wasm32"))]
+    queue(WindowCommand::SetBackgroundBlur(region));
+}
+
+/// Takes the blur that a surface asks for while its frame is still borrowed.
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub struct FrameBlur {
+    shared: Rc<RefCell<SharedBook>>,
+    surface: SurfaceId,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FrameBlur {
+    pub(crate) fn new(shared: &Rc<RefCell<SharedBook>>, surface: SurfaceId) -> FrameBlur {
+        FrameBlur {
+            shared: Rc::clone(shared),
+            surface,
+        }
+    }
+
+    /// Takes the last [`WindowCommand::SetBackgroundBlur`] of the surface out of the
+    /// queue, with those that it replaces.
+    pub fn take(&self) -> Option<WindowCommand> {
+        let mut shared = self.shared.borrow_mut();
+        let own = |(surface, command): &mut (SurfaceId, WindowCommand)| {
+            *surface == self.surface && matches!(command, WindowCommand::SetBackgroundBlur(_))
+        };
+        shared
+            .commands
+            .extract_if(.., own)
+            .last()
+            .map(|(_, command)| command)
+    }
 }
 
 /// Lets the user resize the window, or not.

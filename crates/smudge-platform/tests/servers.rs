@@ -13,6 +13,9 @@
 #[path = "support/activation.rs"]
 mod activation;
 #[cfg(target_os = "linux")]
+#[path = "support/blur.rs"]
+mod blur;
+#[cfg(target_os = "linux")]
 #[path = "support/data.rs"]
 mod data;
 #[cfg(target_os = "linux")]
@@ -236,6 +239,7 @@ mod linux {
             .chain(crate::popups::CHECKS)
             .chain(crate::toplevels::CHECKS)
             .chain(crate::first_windows::CHECKS)
+            .chain(crate::blur::CHECKS)
             .chain(crate::widgets::CHECKS)
             .chain(crate::activation::CHECKS)
             .chain(crate::data::CHECKS)
@@ -391,6 +395,7 @@ mod linux {
                 .or_else(|| crate::input_methods::client(name))
                 .or_else(|| crate::popups::client(name))
                 .or_else(|| crate::toplevels::client(name))
+                .or_else(|| crate::blur::client(name))
                 .or_else(|| crate::widgets::client(name))
                 .or_else(|| crate::activation::client(name))
                 .or_else(|| crate::data::client(name))

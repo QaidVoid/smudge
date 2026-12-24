@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use smudge_core::channel::channel;
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
 use smudge_core::element::{Element, IntoElement, Placement};
-use smudge_core::geometry::{Color, PixelRect, Point, Rect, Size};
+use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect, Size};
 use smudge_core::input::{Handled, InputEvent, KeyEvent, Modifiers, Pointer, PointerButton};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
@@ -19,8 +19,8 @@ use smudge_core::stylesheet::Stylesheet;
 use smudge_core::timer;
 use smudge_core::widget::{MeasureInput, PaintCx, Panel, Widget, panel};
 use smudge_core::window::{
-    self, Capability, Cursor, OpenUrlError, Output, OutputId, PopupPlace, PopupSide, ResizeEdge,
-    SurfaceError, SurfaceId, SurfaceRole, SurfaceState, TiledEdges, WindowAttributes,
+    self, BlurRegion, Capability, Cursor, OpenUrlError, Output, OutputId, PopupPlace, PopupSide,
+    ResizeEdge, SurfaceError, SurfaceId, SurfaceRole, SurfaceState, TiledEdges, WindowAttributes,
     WindowCommand, WindowHandle, WindowState,
 };
 
@@ -938,6 +938,75 @@ fn the_host_hears_once_where_a_window_takes_clicks() {
         app.take_requests().iter().filter(|one| heard(one)).count(),
         1
     );
+}
+
+#[test]
+fn the_host_hears_of_a_blur_that_it_does_not_name() {
+    let mut app = Embedded::new(
+        Instant::now,
+        [Capability::SeveralWindows],
+        attributes(),
+        panel,
+    );
+    shown(&mut app, 1.0);
+    let radius = RwSignal::new(8.0);
+    let scope = Rc::new(RefCell::new(None));
+    let inner = Rc::clone(&scope);
+    let followed = radius.clone();
+    let second = open(&mut app, move || {
+        inner.replace(Owner::current());
+        RenderEffect::new(move || {
+            let corners = Corners::all(followed.get());
+            window::request_attention();
+            window::set_background_blur(None);
+            window::set_background_blur(Some(BlurRegion::Window(corners)));
+            window::request_attention();
+        });
+        panel()
+    })
+    .id();
+    app.advance();
+    app.configure(second, SIZE, 1.0);
+    let blurs = |app: &mut Embedded| {
+        let requests = app.take_requests().into_iter();
+        let each = requests.filter_map(|one| match one {
+            HostRequest::Window(surface, WindowCommand::SetBackgroundBlur(region)) => {
+                assert_eq!(surface, second);
+                Some(region)
+            }
+            _ => None,
+        });
+        each.collect::<Vec<_>>()
+    };
+    let whole = |radius| BlurRegion::Window(Corners::all(radius));
+    assert_eq!(blurs(&mut app).last(), Some(&Some(whole(8.0))));
+    show(&mut app, second);
+    app.take_requests();
+
+    radius.set(4.0);
+    let mut pixels = buffer(&app, second);
+    let drawn = draw(&mut app, second, &mut pixels, 0);
+    let asked = app.take_requests().into_iter().filter_map(|one| match one {
+        HostRequest::Window(surface, command) if surface == second => Some(command),
+        _ => None,
+    });
+    let expected = [
+        WindowCommand::SetBackgroundBlur(Some(whole(4.0))),
+        WindowCommand::RequestAttention,
+        WindowCommand::RequestAttention,
+    ];
+    assert_eq!(
+        asked.collect::<Vec<_>>(),
+        expected,
+        "it belongs to the frame"
+    );
+    app.presented(drawn.token, Presentation::Shown);
+    show(&mut app, second);
+    assert_eq!(blurs(&mut app), [], "the host hears of it once");
+
+    let scope = scope.take().expect("a build has a scope");
+    app.with_app(|_| scope.with(|| window::set_background_blur(None)));
+    assert_eq!(blurs(&mut app), [None]);
 }
 
 #[test]

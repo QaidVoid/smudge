@@ -16,6 +16,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use wayland_protocols::ext::background_effect::v1::server::{
+    ext_background_effect_manager_v1::{
+        self, Capability as Effect, ExtBackgroundEffectManagerV1 as EffectManager,
+    },
+    ext_background_effect_surface_v1::{self, ExtBackgroundEffectSurfaceV1 as SurfaceEffect},
+};
 use wayland_protocols::ext::session_lock::v1::server::{
     ext_session_lock_manager_v1::{self, ExtSessionLockManagerV1},
     ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
@@ -123,6 +129,8 @@ pub(crate) struct Offer {
     pub(crate) decorations: bool,
     /// The sizes of the icons it prefers, if it shows icons of windows.
     pub(crate) icons: Option<Vec<i32>>,
+    /// Whether it blurs what is behind windows from the start, if it ever does.
+    pub(crate) blurs: Option<bool>,
     /// Whether it scales by fractions, for which it stretches buffers.
     pub(crate) fractions: bool,
     /// Whether it gives programs tokens for the focus.
@@ -349,6 +357,9 @@ pub(crate) struct Desk {
     monitors: Vec<Monitor>,
     /// Every surface that a client ever made.
     pub(crate) surfaces: Vec<Surface>,
+    /// Whether the compositor blurs what is behind windows, and who hears of that.
+    blurs: bool,
+    effects: Vec<EffectManager>,
     /// Whether nobody tells the clients when to draw the next frame.
     pub(crate) holds_frames: bool,
     /// Whether the compositor keeps every buffer it gets.
@@ -439,6 +450,10 @@ pub(crate) struct Surface {
     pub(crate) clickable: Option<Vec<[i32; 4]>>,
     clicks: Option<Option<Vec<[i32; 4]>>>,
     fraction: Option<WpFractionalScaleV1>,
+    effect: Option<SurfaceEffect>,
+    /// Where the client wants a blur behind it, and what the next commit makes of that.
+    pub(crate) blurred: Vec<[i32; 4]>,
+    blur: Option<Vec<[i32; 4]>>,
     /// What it shows.
     pub(crate) picture: Option<Picture>,
     /// What each commit with a buffer said that changed.
@@ -463,6 +478,11 @@ impl Surface {
     /// Returns whether this is what the client knows as `object`.
     pub(crate) fn is(&self, object: &WlSurface) -> bool {
         self.object == *object
+    }
+
+    /// Returns whether the client has an object for the effects behind it.
+    pub(crate) fn has_effect(&self) -> bool {
+        self.effect.as_ref().is_some_and(Resource::is_alive)
     }
 }
 
@@ -669,6 +689,9 @@ impl Desk {
         if let Some(sizes) = offer.icons {
             display.create_global::<Desk, XdgToplevelIconManagerV1, Vec<i32>>(1, sizes);
         }
+        if offer.blurs.is_some() {
+            display.create_global::<Desk, EffectManager, ()>(1, ());
+        }
         if offer.decorations {
             display.create_global::<Desk, ZxdgDecorationManagerV1, ()>(1, ());
         }
@@ -686,6 +709,8 @@ impl Desk {
             display,
             monitors: Vec::new(),
             surfaces: Vec::new(),
+            blurs: offer.blurs == Some(true),
+            effects: Vec::new(),
             holds_frames: false,
             keeps_buffers: false,
             windowing: 0,
@@ -747,6 +772,14 @@ impl Desk {
     /// Returns how many monitors are connected.
     pub(crate) fn screens(&self) -> usize {
         self.monitors.len()
+    }
+
+    /// Starts to blur what is behind windows, or stops, and tells the clients.
+    pub(crate) fn let_blur(&mut self, blurs: bool) {
+        self.blurs = blurs;
+        for manager in &self.effects {
+            manager.capabilities(effects(blurs));
+        }
     }
 
     /// Gives the monitor `name` another logical size.
@@ -1122,6 +1155,9 @@ impl Desk {
         surface.trace.push(String::from("commit"));
         if let Some(clicks) = surface.clicks.take() {
             surface.clickable = clicks;
+        }
+        if let Some(blur) = surface.blur.take() {
+            surface.blurred = blur;
         }
         let frame = surface.frame.take();
         let damage = std::mem::take(&mut surface.damage);
@@ -1797,6 +1833,9 @@ requests!(
                 clicks: None,
                 scale: 1,
                 fraction: None,
+                effect: None,
+                blurred: Vec::new(),
+                blur: None,
                 picture: None,
                 presents: Vec::new(),
             });
@@ -2441,6 +2480,70 @@ requests!(
             Request::Destroy if !making.buffers.iter().all(Resource::is_alive) => {
                 object.post_error(Error::NoBuffer, "a buffer went before its icon");
             }
+            _ => {}
+        }
+    }
+);
+
+/// Names the effects of a compositor that `blurs`.
+fn effects(blurs: bool) -> Effect {
+    if blurs { Effect::Blur } else { Effect::empty() }
+}
+
+impl GlobalDispatch<EffectManager, ()> for Desk {
+    fn bind(
+        desk: &mut Desk,
+        _: &DisplayHandle,
+        _: &Client,
+        new: New<EffectManager>,
+        (): &(),
+        init: &mut DataInit<'_, Desk>,
+    ) {
+        let manager = init.init(new, ());
+        manager.capabilities(effects(desk.blurs));
+        desk.effects.push(manager);
+    }
+}
+
+requests!(
+    EffectManager,
+    (),
+    ext_background_effect_manager_v1,
+    |desk, object, request, _, init| {
+        use ext_background_effect_manager_v1::{Error, Request};
+        if let Request::GetBackgroundEffect { id, surface } = request {
+            let effect = init.init(id, surface.clone());
+            let surface = desk.surface(&surface);
+            if surface.has_effect() {
+                let error = Error::BackgroundEffectExists;
+                return object.post_error(error, "the surface has its effects");
+            }
+            surface.trace.push(String::from("get_background_effect"));
+            surface.effect = Some(effect);
+        }
+    }
+);
+
+requests!(
+    SurfaceEffect,
+    WlSurface,
+    ext_background_effect_surface_v1,
+    |desk, object, request, surface, _| {
+        use ext_background_effect_surface_v1::{Error, Request};
+        let surface = desk.surface(surface);
+        match request {
+            Request::SetBlurRegion { .. } if !surface.alive => {
+                object.post_error(Error::SurfaceDestroyed, "the surface is gone");
+            }
+            Request::SetBlurRegion { region } => {
+                surface.trace.push(String::from("set_blur_region"));
+                let area = region.map(|region| {
+                    let area: &Area = region.data().expect("a region");
+                    area.lock().expect("nothing panicked").clone()
+                });
+                surface.blur = Some(area.unwrap_or_default());
+            }
+            Request::Destroy => surface.blur = Some(Vec::new()),
             _ => {}
         }
     }

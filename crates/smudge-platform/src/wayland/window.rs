@@ -8,8 +8,9 @@ use smudge_core::geometry::{PixelRect, Point, Rect, Size};
 use smudge_core::input::InputEvent;
 use smudge_core::style::Edges;
 use smudge_core::window::{
-    Capability, Cursor, ExclusiveZone, KeyboardInteractivity as Keyboard, LayerAttributes,
-    OutputId, PopupPlace, ShellLayer, SurfaceRole, TiledEdges, WindowAttributes, WindowCommand,
+    BlurRegion, Capability, Cursor, ExclusiveZone, KeyboardInteractivity as Keyboard,
+    LayerAttributes, OutputId, PopupPlace, ShellLayer, SurfaceRole, TiledEdges, WindowAttributes,
+    WindowCommand,
 };
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_callback::{self, WlCallback};
@@ -30,6 +31,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
     self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1,
 };
 
+use super::blur::Blurred;
 use super::lock::Guard;
 use super::outputs::SCALE_STEPS;
 use super::pointer::Heard;
@@ -99,6 +101,8 @@ struct Objects {
     opaque: Cell<bool>,
     viewport: Option<WpViewport>,
     fractional: Option<WpFractionalScaleV1>,
+    /// What blurs behind it. It goes before the surface.
+    blurred: RefCell<Blurred>,
     /// The part without the shadow that the compositor knows, once it was told.
     framed: Cell<Option<[u32; 4]>>,
     /// Whether it has shown a frame.
@@ -113,6 +117,7 @@ struct Objects {
 
 impl Drop for Objects {
     fn drop(&mut self) {
+        self.blurred.take();
         if let Some(fractional) = &self.fractional {
             fractional.destroy();
         }
@@ -200,6 +205,8 @@ pub(crate) struct Shown {
     stack: RefCell<Vec<Stacked>>,
     /// The parts that take clicks, in logical pixels, if not all of it does.
     region: RefCell<Option<Vec<Rect>>>,
+    /// The parts that blur what is behind them, if some do.
+    blur: RefCell<Option<BlurRegion>>,
     /// How it sits as a surface of a desktop shell.
     layer: RefCell<LayerAttributes>,
     /// The size that the app asked for.
@@ -293,6 +300,7 @@ impl Shown {
             surface,
             role,
             opaque: Cell::new(false),
+            blurred: RefCell::default(),
             framed: Cell::default(),
             drawn: Cell::new(false),
             shows: Cell::default(),
@@ -746,6 +754,33 @@ impl Shown {
         object.destroy();
     }
 
+    /// Tells the compositor what to blur behind the window from the next commit on.
+    /// Returns whether that is news.
+    fn tell_blur(&self, objects: &Objects) -> bool {
+        let mut blurred = objects.blurred.borrow_mut();
+        blurred.tell(&self.shell, &objects.surface, &self.blur, self.frame())
+    }
+
+    /// Lets `change` what the compositor knows of the blur, and tells it with the next
+    /// frame or at the end of the turn.
+    pub(super) fn change_blur(&self, change: fn(&mut Blurred)) {
+        if let Some(objects) = self.objects.borrow().as_ref() {
+            change(&mut objects.blurred.borrow_mut());
+            self.shell.blur_changed.set(true);
+        }
+    }
+
+    /// Lets a new blur count, unless a frame is due that brings it along with what
+    /// else changed.
+    pub(super) fn commit_blur(&self) {
+        if let Some(objects) = self.objects.borrow().as_ref()
+            && !self.redraw.get()
+            && self.tell_blur(objects)
+        {
+            objects.surface.commit();
+        }
+    }
+
     /// Returns the scale in steps of 1/[`SCALE_STEPS`].
     pub(super) fn scale(&self) -> u32 {
         self.scale.get()
@@ -851,6 +886,7 @@ impl Shown {
     /// Hands what was asked of the surface to the compositor as one change.
     pub(super) fn commit(&self) {
         if let Some(objects) = self.objects.borrow().as_ref() {
+            self.tell_blur(objects);
             objects.surface.commit();
         }
     }
@@ -868,6 +904,7 @@ impl Shown {
         objects.shows.set((self.logical.get(), self.scale.get()));
         self.await_next_frame();
         self.tell_frame(objects);
+        self.tell_blur(objects);
         let Objects {
             surface,
             viewport,
@@ -1028,6 +1065,7 @@ impl LayerWindow {
             guard,
             stack: RefCell::default(),
             region: RefCell::default(),
+            blur: RefCell::default(),
             layer: RefCell::new(layer),
             size: attributes.size,
             output: Cell::new(output),
@@ -1080,6 +1118,10 @@ impl LayerWindow {
                     shown.tell_region(&objects.surface);
                     objects.surface.commit();
                 }
+            }
+            SurfaceRequest::Command(WindowCommand::SetBackgroundBlur(region)) => {
+                shown.blur.replace(region);
+                shown.change_blur(Blurred::change);
             }
             SurfaceRequest::Command(WindowCommand::Focus) if shown.toplevel.is_some() => {
                 let surface = shown.surface();

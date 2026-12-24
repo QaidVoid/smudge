@@ -1338,6 +1338,14 @@ impl App {
         std::mem::take(&mut self.shared.borrow_mut().commands)
     }
 
+    /// Returns what takes the blur that the code of the next frame asks for, so that
+    /// the windowing layer shows it together with that frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)]
+    pub fn frame_blur(&self) -> crate::window::FrameBlur {
+        crate::window::FrameBlur::new(&self.shared, self.surface.id)
+    }
+
     /// Tells the app the title its window has, which
     /// [`window::title`](crate::window::title) reads.
     ///

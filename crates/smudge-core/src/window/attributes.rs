@@ -317,6 +317,9 @@ pub enum Capability {
     Hide,
     /// Letting clicks through parts of a window.
     InputRegion,
+    /// Blurring what is behind a window. A compositor can take it back and offer it
+    /// again while the app runs, for example to save power.
+    BackgroundBlur,
     /// Composing text with an input method, as many languages need it. Without
     /// one, a field takes what the keys type. The web composes text too, but
     /// [`supports`](super::supports) knows nothing of it there.
@@ -349,6 +352,7 @@ impl std::fmt::Display for Capability {
             Capability::LayerShell => "showing surfaces of a desktop shell",
             Capability::Hide => "hiding a window",
             Capability::InputRegion => "letting clicks through a window",
+            Capability::BackgroundBlur => "blurring what is behind a window",
             Capability::InputMethod => "composing text with an input method",
             Capability::Activate => "bringing windows to the front with tokens",
             Capability::SessionLock => "locking the session",

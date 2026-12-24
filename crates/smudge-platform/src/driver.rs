@@ -711,12 +711,13 @@ pub(crate) struct Wanted {
         expect(dead_code, reason = "no backend there opens a second window")
     )]
     pub(crate) attributes: Box<WindowAttributes>,
-    /// The last command for the parts that take clicks, which no attribute names.
+    /// The last command for the parts that take clicks and the last one for those
+    /// that blur, which no attribute names.
     #[cfg_attr(
         not(all(any(feature = "window", feature = "embed"), not(target_os = "android"))),
         expect(dead_code, reason = "no backend there opens a second window")
     )]
-    pub(crate) region: Option<WindowCommand>,
+    pub(crate) regions: [Option<WindowCommand>; 2],
 }
 
 /// The options of the run that hold for every window.
@@ -1377,8 +1378,13 @@ impl Driver {
                         .iter()
                         .position(|wanted| wanted.surface == surface) =>
                 {
-                    if matches!(command, WindowCommand::SetInputRegion(_)) {
-                        self.wanted[at].region = Some(command);
+                    let region = match command {
+                        WindowCommand::SetInputRegion(_) => Some(0),
+                        WindowCommand::SetBackgroundBlur(_) => Some(1),
+                        _ => None,
+                    };
+                    if let Some(region) = region {
+                        self.wanted[at].regions[region] = Some(command);
                         continue;
                     }
                     if !opens_so(&mut self.wanted[at].attributes, &command) {
@@ -1517,7 +1523,7 @@ impl Driver {
                         surface,
                         parent,
                         attributes,
-                        region: None,
+                        regions: [None, None],
                     });
                 }
                 WindowChange::Closed(surface) => self.end(surface, SurfaceState::Closed),
@@ -1646,7 +1652,7 @@ impl Driver {
             if let Some(info) = info {
                 pane.surface_event(&mut app, BackendEvent::SurfaceCreated(info))?;
             }
-            if let Some(region) = wanted.region {
+            for region in wanted.regions.into_iter().flatten() {
                 pane.apply_command(&mut app, region);
             }
             Ok::<Pane, PlatformError>(pane)

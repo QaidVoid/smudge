@@ -635,6 +635,8 @@ impl Pane {
         #[cfg(feature = "_devtools")]
         let areas = areas || self.devtools.is_open();
         app.set_damage_areas(areas);
+        #[cfg(not(target_arch = "wasm32"))]
+        let blur = app.frame_blur();
         let started = app.now();
         self.pacing.begin();
         let output = match refreshed {
@@ -643,6 +645,12 @@ impl Pane {
         };
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         let woke_during_frame = self.app_woke.get();
+        #[cfg(not(target_arch = "wasm32"))]
+        if !super::is_cover(self.id)
+            && let Some(blur) = blur.take()
+        {
+            self.backend.request(SurfaceRequest::Command(blur));
+        }
         self.rendered = true;
         #[cfg(feature = "_devtools")]
         if self.devtools.is_open() {
@@ -1039,6 +1047,7 @@ impl Pane {
                 | WindowCommand::SetLayer(_)
                 | WindowCommand::SetVisible(_)
                 | WindowCommand::SetInputRegion(_)
+                | WindowCommand::SetBackgroundBlur(_)
                 | WindowCommand::SetSize(_)
                 | WindowCommand::SetMinSize(_)
                 | WindowCommand::SetMaxSize(_)
@@ -1073,6 +1082,7 @@ impl Pane {
             WindowCommand::Focus
             | WindowCommand::Minimize
             | WindowCommand::SetInputRegion(_)
+            | WindowCommand::SetBackgroundBlur(_)
             | WindowCommand::SetSize(_)
             | WindowCommand::SetMinSize(_)
             | WindowCommand::SetMaxSize(_)
