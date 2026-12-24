@@ -611,6 +611,7 @@ fn a_late_answer_for_another_field_is_dropped() -> Result<(), String> {
 
     let old = talk.serial(0);
     talk.begin(0, deletes(""));
+    talk.settle();
     talk.say("a focus");
     talk.answer(0, commit("x"), old);
     assert_eq!(talk.said(), [""; 0]);
@@ -821,6 +822,7 @@ fn composed_text_goes_when_the_input_method_leaves() -> Result<(), String> {
     let before = talk.serial(0);
     talk.begin(0, preedit("more"));
     talk.leave(0);
+    talk.settle();
     talk.say("b text def");
     talk.say("b focus");
     assert_eq!(talk.serial(0), before);
@@ -919,6 +921,7 @@ fn a_text_with_a_zero_byte_is_not_told() -> Result<(), String> {
 fn an_unfinished_answer_ends_with_its_field() -> Result<(), String> {
     let mut talk = Talk::start("unfinished");
     talk.begin(0, commit("old"));
+    talk.settle();
     talk.say("b focus");
     talk.answer(0, Answer::default(), talk.serial(0));
     assert_eq!(talk.said(), [""; 0]);
