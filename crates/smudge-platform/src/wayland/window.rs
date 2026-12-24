@@ -586,6 +586,11 @@ impl Shown {
         });
     }
 
+    /// Returns whether the app wants a frame that it has not drawn yet.
+    pub(super) fn wants_frame(&self) -> bool {
+        self.redraw.get()
+    }
+
     /// Returns whether to draw a frame now, which answers the wish for one.
     pub(super) fn take_redraw(&self) -> bool {
         self.draws() && self.redraw.take()

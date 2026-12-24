@@ -181,6 +181,9 @@ pub(crate) struct Shell {
     press: RefCell<Option<Press>>,
     /// The name of the window that it is in.
     pressed: Cell<u64>,
+    /// The last press that the app handled, with the window that heard of it. A
+    /// menu that opens in the next frame of that window opens on it.
+    kept: RefCell<Option<(u64, Press)>>,
     /// The tokens that the compositor was asked for.
     tokens: RefCell<Vec<Asked>>,
     /// The popups that a press elsewhere closes, in the order they opened.
@@ -205,6 +208,12 @@ impl Drop for Shell {
 }
 
 impl Shell {
+    /// Returns the press that what the app does now belongs to, if there is one.
+    fn press(&self) -> Option<Press> {
+        let kept = || self.kept.borrow().as_ref().map(|(_, press)| press.clone());
+        self.press.borrow().clone().or_else(kept)
+    }
+
     /// Returns a new name for `window`, under which its events find it.
     fn name(&self, window: &Rc<Shown>) -> u64 {
         let key = self.named.get() + 1;
@@ -358,6 +367,7 @@ impl Prepared {
             seats: RefCell::default(),
             press: RefCell::default(),
             pressed: Cell::default(),
+            kept: RefCell::default(),
             tokens: RefCell::default(),
             menus: RefCell::default(),
             windows: RefCell::default(),
@@ -663,6 +673,9 @@ impl Run {
     /// each window names the press that it opens on, and one that closes on a press
     /// hears of no release. Only the motions of one press go together, because a
     /// mouse reports many of them.
+    ///
+    /// A menu can also open in the frame that a press asked for, which has the press
+    /// until then, or until the next one.
     fn hand_over(&mut self, driver: &mut Driver, inputs: &mut Vec<Heard>) {
         let mut each = inputs.drain(..).peekable();
         while !driver.closing()
@@ -714,7 +727,11 @@ impl Run {
             self.state.0.press.replace(press);
             driver.event(surface, BackendEvent::Input(together));
             self.open_windows(driver);
-            self.state.0.press.take();
+            let press = self.state.0.press.take();
+            let kept = press
+                .filter(|_| window.wants_frame())
+                .map(|press| (key, press));
+            self.state.0.kept.replace(kept);
         }
     }
 
@@ -869,15 +886,22 @@ impl Run {
         });
     }
 
-    /// Draws the windows whose turn it is, and returns whether there were any.
+    /// Draws the windows whose turn it is, and returns whether there were any. What
+    /// the app asks for in the frame after a press opens on that press.
     fn draw(&mut self, driver: &mut Driver) -> bool {
-        let drew = Cell::new(false);
+        let (drew, ends) = (Cell::new(false), Cell::new(false));
+        let kept = self.state.0.kept.borrow().as_ref().map(|(key, _)| *key);
         self.each(driver, |driver, surface, window| {
             if window.take_redraw() {
                 driver.event(surface, BackendEvent::Redraw(None));
                 drew.set(true);
+                ends.set(ends.get() || kept.is_some_and(|key| window.is(key)));
             }
         });
+        if ends.get() {
+            self.open_windows(driver);
+            self.state.0.kept.take();
+        }
         drew.get()
     }
 

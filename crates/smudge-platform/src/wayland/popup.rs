@@ -50,7 +50,7 @@ impl Popup {
             room: Cell::new(room),
             wanted: Cell::new(whole(without(size, place.shadow), parent.scale())),
             given: Cell::default(),
-            press: Cell::new(parent.shell.press.borrow().clone()),
+            press: Cell::new(parent.shell.press()),
             grabs: Cell::default(),
         }
     }

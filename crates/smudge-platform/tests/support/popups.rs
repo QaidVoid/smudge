@@ -6,12 +6,14 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::time::Duration;
 
 use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Rect, Size};
 use smudge_core::input::{Handled, Key};
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::style::{Edges, WritingDirection, pct, px};
+use smudge_core::timer;
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window::{
     self, Capability, PopupAlign, PopupPlace, PopupSide, SurfaceRole, WindowAttributes,
@@ -95,6 +97,14 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_menu_names_the_press_that_it_opens_on",
         a_menu_names_the_press_that_it_opens_on,
+    ),
+    (
+        "a_menu_of_the_next_frame_opens_on_the_press_before",
+        a_menu_of_the_next_frame_opens_on_the_press_before,
+    ),
+    (
+        "a_press_ends_with_the_frame_after_it",
+        a_press_ends_with_the_frame_after_it,
     ),
     (
         "a_menu_names_the_seat_of_its_press",
@@ -672,6 +682,70 @@ fn a_menu_names_the_press_that_it_opens_on() -> Result<(), String> {
     Ok(())
 }
 
+/// The overlays of the widgets open in the frame after the press.
+fn a_menu_of_the_next_frame_opens_on_the_press_before() -> Result<(), String> {
+    type Case = (&'static str, fn(&mut Desk), Option<(usize, u32)>);
+    let cases: [Case; 4] = [
+        ("later", |_| {}, Some((0, 21))),
+        ("soon", |_| {}, None),
+        (
+            "later",
+            |desk| desk.type_at(0, key(30, 30, KeyState::Pressed)),
+            Some((0, 30)),
+        ),
+        (
+            "later",
+            |desk| desk.point(0, |pointer, _| pointer.motion(0, 12.0, 5.0)),
+            Some((0, 21)),
+        ),
+    ];
+    for (when, then, wanted) in cases {
+        let compositor = Scripted::start("frame", offer(&[PLAIN]));
+        send_keymap(&compositor, KEYMAP);
+        let mut client = start(&compositor);
+        client.say(&format!("on down {when} {MENU}"));
+        settle(&compositor, &mut client);
+        compositor.with(|desk| {
+            desk.type_at(0, |keyboard, surface| {
+                keyboard.enter(1, surface, Vec::new());
+            });
+        });
+        settle(&compositor, &mut client);
+        compositor.with(move |desk| {
+            desk.point(0, |pointer, surface| pointer.enter(20, surface, 11.0, 5.0));
+            desk.point(0, button(21, ButtonState::Pressed));
+            then(desk);
+        });
+        assert_eq!(grab(&compositor), wanted, "a menu that opens {when}");
+        assert!(client.finish());
+    }
+    Ok(())
+}
+
+fn a_press_ends_with_the_frame_after_it() -> Result<(), String> {
+    let compositor = Scripted::start("frame-end", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("on down later on never ready");
+    settle(&compositor, &mut client);
+    let frames = |desk: &Desk| {
+        let trace = desk.surfaces[0].trace.iter();
+        trace.filter(|request| *request == "commit").count()
+    };
+    let before = compositor.with(move |desk| {
+        desk.point(0, |pointer, surface| pointer.enter(20, surface, 11.0, 5.0));
+        desk.point(0, button(21, ButtonState::Pressed));
+        frames(desk)
+    });
+    compositor.wait("the strip draws no frame", move |desk| {
+        (frames(desk) > before).then_some(())
+    });
+    settle(&compositor, &mut client);
+    client.say(MENU);
+    assert_eq!(grab(&compositor), None);
+    assert!(client.finish());
+    Ok(())
+}
+
 fn a_menu_names_the_seat_of_its_press() -> Result<(), String> {
     let compositor = Scripted::start(
         "seat",
@@ -822,21 +896,36 @@ fn a_release_alone_is_no_press() -> Result<(), String> {
     Ok(())
 }
 
+/// Returns whether the surface numbered `at` asked for the keyboard.
+fn asks(desk: &Desk, at: usize) -> bool {
+    let surface = desk.surfaces.get(at);
+    surface.is_some_and(|surface| surface.trace.iter().any(|request| request == "grab"))
+}
+
 fn a_press_gives_one_menu_the_keyboard() -> Result<(), String> {
-    let compositor = Scripted::start("once", offer(&[PLAIN]));
-    let mut client = start(&compositor);
     let other = "open other root below 60 4 90 20 70 60 grab";
-    client.say(&format!("on down {MENU} ; on drag {other}"));
-    settle(&compositor, &mut client);
-    compositor.with(|desk| {
-        desk.point(0, |pointer, surface| pointer.enter(20, surface, 11.0, 5.0));
-        desk.point(0, button(21, ButtonState::Pressed));
-    });
-    assert_eq!(grab(&compositor), Some((0, 21)));
-    compositor.with(|desk| desk.point(0, |pointer, _| pointer.motion(0, 12.0, 5.0)));
-    shown(&compositor, 2);
-    assert_eq!(grabs(&compositor), [None]);
-    assert!(client.finish());
+    for when in ["on drag", "later"] {
+        let compositor = Scripted::start("once", offer(&[PLAIN]));
+        let errors = compositor.write("errors", b"");
+        let file = File::create(&errors).expect("the directory is writable");
+        let mut client = start_with(&compositor, "menus", |command| {
+            command.stderr(file);
+        });
+        client.say(&format!("on down {MENU} ; {when} {other}"));
+        settle(&compositor, &mut client);
+        compositor.with(|desk| {
+            desk.point(0, |pointer, surface| pointer.enter(20, surface, 11.0, 5.0));
+            desk.point(0, button(21, ButtonState::Pressed));
+        });
+        compositor.wait("no menu takes the keyboard", |desk| {
+            asks(desk, 1).then_some(())
+        });
+        compositor.with(|desk| desk.point(0, |pointer, _| pointer.motion(0, 12.0, 5.0)));
+        shown(&compositor, 2);
+        assert!(!compositor.with(|desk| asks(desk, 2)), "{when}");
+        assert!(client.finish());
+        assert_eq!(reports(&errors, "the press of another one"), 1, "{when}");
+    }
     Ok(())
 }
 
@@ -1201,6 +1290,8 @@ thread_local! {
     static HANDLES: RefCell<HashMap<String, WindowHandle>> = RefCell::default();
     /// An event and what to do when it happens.
     static ARMED: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+    /// What the strip does in its next frame.
+    static LATER: RefCell<Option<RwSignal<String>>> = const { RefCell::new(None) };
 }
 
 /// Remembers the scope that runs as the window `name`.
@@ -1342,6 +1433,19 @@ fn follow(line: &str) -> bool {
             ARMED.set(Some((event.to_owned(), then)));
         }
         ["ready"] => println!("ready"),
+        ["later", ..] => LATER.with_borrow(|later| {
+            let later = later.as_ref().expect("the strip is built");
+            later.set(words[1..].join(" "));
+        }),
+        ["soon", ..] => {
+            let then = words[1..].join(" ");
+            let root = OPENED.with_borrow(|all| all["root"].scope.clone());
+            root.with(|| {
+                timer::after(Duration::from_millis(100), move || {
+                    follow(&then);
+                });
+            });
+        }
         ["open", ..] => open(&words[1..]),
         ["close", name] => {
             HANDLES.with_borrow(|all| all[name].clone()).close();
@@ -1395,6 +1499,14 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
         if !window::supports(Capability::Popup) {
             println!("no popups");
         }
+        let later = RwSignal::new(String::new());
+        LATER.set(Some(later.clone()));
+        RenderEffect::new(move || {
+            let line = later.get();
+            if !line.is_empty() {
+                follow(&line);
+            }
+        });
         listens("root").width(pct(100.0)).height(pct(100.0))
     };
     Some(exit(run_with(options, build, |_| listen_for(follow))))
