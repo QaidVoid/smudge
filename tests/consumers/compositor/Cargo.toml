@@ -16,6 +16,7 @@ softbuffer = { version = "0.4", default-features = false, features = ["x11", "x1
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 
 [dev-dependencies]
+smudge = { path = "../../../crates/smudge", default-features = false, features = ["window"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }

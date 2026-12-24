@@ -2,6 +2,7 @@
 
 mod host;
 mod layers;
+mod overlay;
 mod shell;
 mod typing;
 
