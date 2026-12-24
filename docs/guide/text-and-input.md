@@ -898,8 +898,9 @@ What reaches the app depends on the system:
 | Windows | Touch, with pressure if the device has it | Not reported | Wheel | As a finger, with pressure |
 | macOS | No touch screens | `InputEvent::Pinch` | Wheel | As the mouse |
 | Web | Touch, with pressure if the browser has it | Not reported | Wheel | As the mouse |
+| Android | Touch, with pressure | As two fingers on a touch screen | As two fingers on a touch screen | As a pen, with pressure and tilt |
 
-`InputEvent::Pan` is for systems that report a pan apart from the wheel, as an app with layer surfaces hears of a swipe with three fingers. Many compositors keep such a swipe for themselves. The window layer reports no pen as a pen yet, so `PointerKind::Pen` reaches an app only from events it builds itself.
+`InputEvent::Pan` is for systems that report a pan apart from the wheel, as an app with layer surfaces hears of a swipe with three fingers. Many compositors keep such a swipe for themselves. Only Android reports a pen as a pen. Elsewhere `PointerKind::Pen` reaches an app only from events that it or its [host program](./embedding#input-and-focus) builds.
 
 **Moving from an earlier version.** Every pointer variant of `InputEvent` has a `pointer` field, and `PointerLeft` has fields where it had none. Code that builds events of the mouse calls `InputEvent::pointer_moved`, `pointer_down`, `pointer_up` and `pointer_left`. Code that matches them adds `..`:
 

@@ -23,7 +23,7 @@ A frame that changes one small box rasterizes and presents one small box, and an
 
 Many machines that run desktop software have no usable GPU: virtual machines, remote desktops, thin clients and older laptops. There, a renderer that redraws the whole window every frame spends its time drawing pixels that did not change. Smudge's CPU renderer keeps the last frame and only touches the damage, so a typical interaction costs microseconds instead of milliseconds.
 
-When a real GPU is present, the optional GPU renderer takes over automatically, because it is faster when large parts of the window change at once. When the only adapter is a software rasterizer, Smudge stays on the CPU renderer. [Windows and renderers](./rendering) covers the choice.
+The optional GPU renderer is faster when large parts of the window change at once. An app that asks for `RendererChoice::Auto` gets it where a real GPU is present. When the only adapter is a software rasterizer, Smudge stays on the CPU renderer. [Windows and renderers](./rendering) covers the choice.
 
 ## What is in it
 

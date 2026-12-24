@@ -551,13 +551,16 @@ state of the window, such as `.active`, `.maximized` and `.tiled-left`, which
 - A Wayland compositor can lack the window menu or a way to minimize or
   maximize. Smudge does not hear of that yet, so the button is there and does
   nothing.
+- Neither holds for the ordinary windows of an app that starts with a
+  [layer surface](./shells#ordinary-windows).
 - The frame is a part of the window's content. The backdrop of a `modal`
   covers it, and while a modal window of the app is open it hears no presses,
   so the user cannot move or close the window behind.
 - It has no shadow and no round corners, because a window is opaque up to its
   edges.
 - A window that a tiling desktop placed beside another one keeps its border,
-  because Smudge does not hear of that yet. A compositor that embeds Smudge
+  because Smudge does not hear of that yet. An app that starts with a layer
+  surface hears of it on Wayland, and a compositor that embeds Smudge
   tells its title bars, as
   [Title bars for other programs](./embedding#title-bars-for-other-programs)
   shows.

@@ -108,7 +108,7 @@ Add `--features devtools` and press Ctrl+Shift+D in the window for the devtools 
 
 ## Status
 
-Smudge is young. Minor versions still change the API, and the changelog marks every breaking change. It is built and tested on Linux under Wayland, and the window layer supports Windows and macOS. The [known limits](docs/reference/limits.md) list what is not there yet, such as horizontal scrolling.
+Smudge is young. Minor versions still change the API, and the changelog marks every breaking change. It is built and tested on Linux under Wayland, and the window layer supports Windows and macOS. The [known limits](docs/reference/limits.md) list what is not there yet, such as screen readers on the web.
 
 ## Documentation
 
@@ -137,7 +137,7 @@ Most apps depend on `smudge` alone, which re-exports the rest.
 | `smudge-gpu` | The GPU renderer, and app-drawn wgpu content. |
 | `smudge-platform` | Windows, input, presentation and the web build. |
 | `smudge-android` | The Android window, drawn through the system's canvas. |
-| `smudge-ads` | Full-screen ads from AdMob in apps for Android, with consent. Not part of the facade. |
+| `smudge-ads` | Ads from AdMob in apps for Android, with consent: full-screen ads, banners and native ads. Not part of the facade. |
 | `smudge-a11y` | The bridge to the platform accessibility APIs. |
 | `smudge-devtools` | The devtools panel drawn over a running app. |
 | `cargo-smudge` | `cargo smudge new`, `cargo smudge dev`, which hot-patches a running app, and `cargo smudge android`, which makes an app for Android, packs it into an APK and runs it on a phone. |

@@ -2,7 +2,7 @@
 
 <p class="lead">The crate <code>smudge-ads</code> brings ads from Google's AdMob to an app on Android. It asks the person for consent first, and no ad is asked for before that.</p>
 
-The crate has ads that cover the app: between two parts of it, for a reward, and when the person comes back. It also has banners, which stand at an edge of the app while it is used. On other systems it builds and does nothing, so the same code runs everywhere.
+The crate has ads that cover the app: between two parts of it, for a reward, and when the person comes back. It also has banners, which stand at an edge of the app or scroll with a list, and native ads, which have the look of the app. On other systems it builds and does nothing, so the same code runs everywhere.
 
 ## Setup
 

@@ -33,7 +33,7 @@ const features = [
   },
   {
     title: 'Fast without a GPU',
-    body: 'A CPU renderer that is fast on its own, for virtual machines, remote desktops and older laptops. A GPU renderer takes over when a real adapter is there.',
+    body: 'A CPU renderer that is fast on its own, for virtual machines, remote desktops and older laptops. An app can ask for a GPU renderer, which draws where a real adapter is there.',
     icon: 'cpu',
   },
   {
@@ -48,7 +48,7 @@ const features = [
   },
   {
     title: 'Desktop and the web',
-    body: 'One window API for the desktop, tested on Linux in this release, and the CPU renderer in a browser canvas. Desktop builds expose the widget tree to screen readers.',
+    body: 'One window API for the desktop, tested on Linux, and the CPU renderer in a browser canvas. Desktop builds expose the widget tree to screen readers.',
     icon: 'web',
   },
 ]

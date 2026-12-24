@@ -151,7 +151,7 @@ let ask = button("Delete").on_press(move || {
 });
 ```
 
-The other windows of the app keep their input. Screen readers hear the window as a dialog. Windows keeps a dialog above the window that opened it, and `supports(Capability::DialogParent)` is true there. X11 is told that the window is a dialog, and Wayland and macOS are told nothing. See [Limits](/reference/limits).
+The other windows of the app keep their input. Screen readers hear the window as a dialog. Windows keeps a dialog above the window that opened it, and so does Wayland in an app that starts with a [layer surface](/guide/shells#ordinary-windows). `supports(Capability::DialogParent)` is true for both. X11 is told that the window is a dialog. macOS is told nothing, and neither is Wayland in an app that starts with an ordinary window. See [Limits](/reference/limits).
 
 ### When the run ends
 
@@ -259,7 +259,7 @@ fn icon_from_svg(bytes: &'static [u8]) {
 }
 ```
 
-The icon arrives a frame or more after the window opens, because the SVG renders on a worker. Wayland and macOS show no icon from the window. To have it at the first frame, decode the pixels ahead of time and give them to `WindowAttributes::icon`.
+The icon arrives a frame or more after the window opens, because the SVG renders on a worker. To have it at the first frame, decode the pixels ahead of time and give them to `WindowAttributes::icon`.
 
 ## Monitors
 
