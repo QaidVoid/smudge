@@ -6,7 +6,7 @@ Turn on the `embed` feature. An app that opens no window of its own needs neithe
 
 ```toml
 [dependencies]
-smudge = { version = "0.6", default-features = false, features = ["embed", "bundled-fonts"] }
+smudge = { version = "0.7", default-features = false, features = ["embed", "bundled-fonts"] }
 ```
 
 The `Embedded` type holds the app. It opens no window and no connection to a display, and it never reads the environment. It keeps no thread of its own. Only a frame that repaints 500,000 physical pixels or more is drawn by up to four threads, which end before `render_cpu` returns. It works on every desktop system, and not on the web or on Android.

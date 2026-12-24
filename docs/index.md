@@ -13,7 +13,7 @@ titleTemplate: A Rust GUI library that repaints only what changed
 
 A button and a label bound to one signal. Each press writes the signal, the label's text closure runs again, and the next frame repaints the label and the pressed button. Nothing else in the window is touched.
 
-```rust release
+```rust
 use smudge::prelude::*;
 
 fn main() -> Result<(), PlatformError> {
@@ -23,10 +23,10 @@ fn main() -> Result<(), PlatformError> {
     let increment = move || press.update(|count| *count += 1);
 
     run_with(
-        WindowOptions {
-            clear_color: Color::rgb(16, 17, 21).into(),
-            ..WindowOptions::new("Counter", Size::new(280.0, 140.0))
-        },
+        WindowAttributes::new()
+            .title("Counter")
+            .size(Size::new(280.0, 140.0))
+            .clear_color(Color::rgb(16, 17, 21)),
         move || {
             column()
                 .padding(px(24.0))
@@ -35,22 +35,9 @@ fn main() -> Result<(), PlatformError> {
                 .child(button("Count up").primary().on_press(increment))
                 .child(label(move || format!("Clicked {} times", shown.get())))
         },
-        |app| app.set_theme(Theme::dark()),
+        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )
 }
-```
-
-The program is written for Smudge 0.6, the release on crates.io. In a checkout of the repository, the window options and the setup closure look like this instead:
-
-```rust
-WindowAttributes::new()
-    .title("Counter")
-    .size(Size::new(280.0, 140.0))
-    .clear_color(Color::rgb(16, 17, 21)),
-```
-
-```rust
-|app| app.set_color_scheme(Some(ColorScheme::Dark)),
 ```
 
 <div class="sm-home-next">

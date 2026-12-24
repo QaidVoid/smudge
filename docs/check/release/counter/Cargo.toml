@@ -6,4 +6,4 @@ version = "0.1.0"
 publish = false
 
 [dependencies]
-smudge = "0.6"
+smudge = "0.7"

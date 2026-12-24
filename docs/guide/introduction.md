@@ -33,8 +33,10 @@ The optional GPU renderer is faster when large parts of the window change at onc
 - Keyboard focus with autofocus and focus traps, app-wide key handlers, pointer and wheel input, input methods for composing languages, and the system clipboard on the desktop.
 - Messages from other threads, timers, and window commands and cursors for a custom title bar.
 - A CPU renderer, and a GPU renderer behind the `gpu` feature.
-- Screen reader support on the desktop.
+- Screen reader support on the desktop and on Android.
+- Several windows on the desktop, and the surfaces of [desktop shells](./shells) on Wayland.
 - A web build that runs the CPU renderer in a browser canvas.
+- Apps for [Android](./android), and apps [inside another program](./embedding).
 
 Smudge is young. The API will change between minor versions while it settles, and [Known limits](/reference/limits) lists what it does not do yet.
 

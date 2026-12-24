@@ -1,9 +1,8 @@
 //! Checks that every Rust sample on a page appears in the module that
 //! mirrors it, so a page edit that is not copied here fails the gates, and
 //! that every page under `docs/` with a Rust sample, and the README, is
-//! listed here. A sample marked `rust release` is written for the published
-//! release instead, and appears in the app under `docs/check/release` that
-//! builds against it.
+//! listed here. The starter samples also appear in the apps under
+//! `docs/check/release`, which build against the published release.
 
 /// Each page with Rust samples, by its path from the repository root, and
 /// the module that holds them.
@@ -168,23 +167,6 @@ const PAGES: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// Each page with samples for the published release, and the source under
-/// `docs/check/release` that holds them.
-const RELEASE_PAGES: &[(&str, &str)] = &[
-    (
-        "README.md",
-        include_str!("../../release/counter/src/main.rs"),
-    ),
-    (
-        "docs/index.md",
-        include_str!("../../release/counter/src/main.rs"),
-    ),
-    (
-        "docs/guide/quick-start.md",
-        include_str!("../../release/counter/src/main.rs"),
-    ),
-];
-
 /// The non-blank lines of `text`, without their indentation.
 fn lines(text: &str) -> Vec<&str> {
     text.lines()
@@ -193,21 +175,18 @@ fn lines(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// The bodies of the page's ```rust blocks, each with whether it is marked
-/// for the published release.
-fn rust_blocks(page: &str) -> Vec<(bool, String)> {
+/// The bodies of the page's ```rust blocks.
+fn rust_blocks(page: &str) -> Vec<String> {
     let mut blocks = Vec::new();
-    let mut current: Option<(bool, String)> = None;
+    let mut current: Option<String> = None;
     for line in page.lines() {
         match current.as_mut() {
-            None if line.trim_start().starts_with("```rust") => {
-                current = Some((line.trim() == "```rust release", String::new()));
-            }
+            None if line.trim_start().starts_with("```rust") => current = Some(String::new()),
             None => {}
             Some(_) if line.trim_start().starts_with("```") => {
                 blocks.extend(current.take());
             }
-            Some((_, block)) => {
+            Some(block) => {
                 block.push_str(line);
                 block.push('\n');
             }
@@ -229,13 +208,8 @@ fn holds(source: &str, block: &str) -> bool {
 fn every_page_sample_is_compiled() {
     let mut missing = Vec::new();
     for (page, text, module) in PAGES {
-        let release = RELEASE_PAGES
-            .iter()
-            .find(|(listed, _)| listed == page)
-            .map_or("", |(_, source)| source);
-        for (index, (published, block)) in rust_blocks(text).iter().enumerate() {
-            let source = if *published { release } else { module };
-            if !holds(source, block) {
+        for (index, block) in rust_blocks(text).iter().enumerate() {
+            if !holds(module, block) {
                 missing.push(format!("{page}, sample {}", index + 1));
             }
         }
@@ -287,24 +261,42 @@ fn every_page_with_rust_samples_is_listed() {
     );
 }
 
-#[test]
-fn the_release_samples_build_against_the_published_crate() {
-    let install = "cargo add smudge@0.6";
-    assert!(include_str!("../../../../README.md").contains(install));
-    assert!(include_str!("../../../guide/quick-start.md").contains(install));
-    assert!(include_str!("../../../.vitepress/theme/components/Home.vue").contains(install));
-    let manifest = include_str!("../../release/counter/Cargo.toml");
-    assert!(manifest.ends_with("[dependencies]\nsmudge = \"0.6\"\n"));
+/// The release that the docs are written for, as a dependency names it.
+const RELEASE: &str = "0.7";
 
-    let mut resolved = 0;
-    for package in include_str!("../../release/Cargo.lock").split("[[package]]") {
-        if package.contains("name = \"smudge") {
-            assert!(package.contains("version = \"0.6.0\""), "{package}");
-            assert!(package.contains("source = \"registry+"), "{package}");
-            resolved += 1;
+#[test]
+fn the_starter_program_matches_its_release_app() {
+    let install = format!("cargo add smudge@{RELEASE}\n");
+    let readme = include_str!("../../../../README.md");
+    let quick_start = include_str!("../../../guide/quick-start.md");
+    assert!(readme.contains(&install));
+    assert!(quick_start.contains(&install));
+    let home = include_str!("../../../.vitepress/theme/components/Home.vue");
+    assert!(home.contains(&format!("<code>cargo add smudge@{RELEASE}</code>")));
+
+    let manifest = include_str!("../../release/counter/Cargo.toml");
+    assert!(manifest.ends_with(&format!("[dependencies]\nsmudge = \"{RELEASE}\"\n")));
+    let app = include_str!("../../release/counter/src/main.rs");
+    for page in [readme, include_str!("../../../index.md"), quick_start] {
+        assert_eq!(lines(&rust_blocks(page)[0]), lines(app));
+    }
+}
+
+#[test]
+fn every_page_depends_on_the_same_release() {
+    let root = repository_root();
+    let mut pages = vec![String::from("README.md")];
+    markdown_pages(&root, "docs", &mut pages);
+    let named = format!("version = \"{RELEASE}\"");
+    let mut others = Vec::new();
+    for page in pages {
+        let text = std::fs::read_to_string(root.join(&page)).expect("the page is readable");
+        let dependencies = text.lines().filter(|line| line.starts_with("smudge = "));
+        for line in dependencies.filter(|line| !line.contains(&named)) {
+            others.push(format!("{page}: {line}"));
         }
     }
-    assert!(resolved > 0, "the release lockfile holds no smudge crate");
+    assert!(others.is_empty(), "not for {RELEASE}: {others:?}");
 }
 
 #[test]
@@ -319,7 +311,7 @@ fn the_markdown_setup_matches_its_release_app() {
         include_str!("../../release/markdown/Cargo.toml").ends_with(setup),
         "docs/check/release/markdown does not build the dependency the page shows: {setup}"
     );
-    let (_, sample) = &rust_blocks(page)[0];
+    let sample = &rust_blocks(page)[0];
     assert!(
         holds(
             include_str!("../../release/markdown/tests/showing.rs"),

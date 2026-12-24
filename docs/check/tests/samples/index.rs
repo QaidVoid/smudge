@@ -1,9 +1,8 @@
-//! Mirrors docs/index.md and README.md: the Rust samples for the checkout.
+//! Mirrors docs/index.md and README.md: the Rust samples.
 //!
-//! The page's complete program targets the published release, so
-//! docs/check/release holds it. This is the same program for the checkout,
-//! with the setup closure the page shows for it. The page is the source of
-//! truth: change it here and there together.
+//! The same program is in docs/check/release, which builds it against the
+//! published release. The page is the source of truth: change it in all of
+//! these places together.
 #![allow(dead_code)]
 #![allow(unused_variables)]
 #![allow(unused_mut)]

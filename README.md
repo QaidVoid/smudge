@@ -28,19 +28,24 @@ Smudge builds your interface once as a tree of widgets and keeps it. State lives
 - **Drawing.** A canvas that strokes and fills paths, with curves, arcs, joins, caps and dashes, in its own coordinates.
 - **Text.** Shaped text with variable fonts at any weight, from the bundled fonts, the system's or the app's own. Rich text with links, text that selects and copies, a text input and a text area with undo, input method composition, and the clipboard. Markdown rendered while it streams in.
 - **Motion.** Springs that move paint properties, and nodes that fade in and out as they mount and leave, following the system's reduced-motion setting.
-- **Input.** Every pointer button, pointer lock with raw motion, arrow-key navigation, focus traps, autofocus and app-wide shortcuts.
-- **Accessibility.** The widget tree reaches screen readers on the desktop with roles, names, states, values and announcements, and works from the keyboard.
+- **Input.** Every pointer button, pointer lock with raw motion, arrow-key navigation, focus traps, autofocus and app-wide shortcuts. Fingers scroll, pinch, press long and select text with handles.
+- **Accessibility.** The widget tree reaches screen readers on the desktop and on Android with roles, names, states, values and announcements, and works from the keyboard.
 - **Hot reload and devtools.** `cargo smudge dev` patches a running app on every save. A devtools panel over the app shows what each frame cost, what repainted, why a binding reran, the focus order and the accessibility tree.
 - **Desktop and web.** One window API for the desktop, and the CPU renderer in a browser canvas.
+- **Several windows.** An app opens tool windows and dialogs on the desktop. They share its signals, timers and styles.
+- **Android.** `cargo smudge android` makes an app, packs it into an APK or an app bundle, and runs it on a phone. The phone's keyboard, permissions, notifications, files and views of Android work in it.
+- **Desktop shells.** On Wayland, an app shows bars, launchers, wallpapers and a lock screen, with menus, popups and ordinary windows beside them.
+- **Embedding.** A compositor, a game or a plugin runs an app inside itself, brings the input and gets the pixels.
+- **Ads as an add-on.** The separate crate `smudge-ads` shows ads from AdMob on Android, after it asked for consent.
 - **Testable headless.** An `App` runs without a window, frame by frame, and reports what each frame did.
 
 ## Example
 
 ```sh
-cargo add smudge@0.6
+cargo add smudge@0.7
 ```
 
-```rust release
+```rust
 use smudge::prelude::*;
 
 fn main() -> Result<(), PlatformError> {
@@ -50,10 +55,10 @@ fn main() -> Result<(), PlatformError> {
     let increment = move || press.update(|count| *count += 1);
 
     run_with(
-        WindowOptions {
-            clear_color: Color::rgb(16, 17, 21).into(),
-            ..WindowOptions::new("Counter", Size::new(280.0, 140.0))
-        },
+        WindowAttributes::new()
+            .title("Counter")
+            .size(Size::new(280.0, 140.0))
+            .clear_color(Color::rgb(16, 17, 21)),
         move || {
             column()
                 .padding(px(24.0))
@@ -62,25 +67,12 @@ fn main() -> Result<(), PlatformError> {
                 .child(button("Count up").primary().on_press(increment))
                 .child(label(move || format!("Clicked {} times", shown.get())))
         },
-        |app| app.set_theme(Theme::dark()),
+        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )
 }
 ```
 
-The program is written for Smudge 0.6, the release on crates.io. In a checkout of the repository, the window options and the setup closure look like this instead:
-
-```rust
-WindowAttributes::new()
-    .title("Counter")
-    .size(Size::new(280.0, 140.0))
-    .clear_color(Color::rgb(16, 17, 21)),
-```
-
-```rust
-|app| app.set_color_scheme(Some(ColorScheme::Dark)),
-```
-
-Set `show_damage: true` to tint what each frame repaints.
+Set `show_damage: true` in `WindowOptions` to tint what each frame repaints.
 
 To start an app that hot-reloads, on x86-64 Linux:
 
@@ -108,7 +100,7 @@ Add `--features devtools` and press Ctrl+Shift+D in the window for the devtools 
 
 ## Status
 
-Smudge is young. Minor versions still change the API, and the changelog marks every breaking change. It is built and tested on Linux under Wayland, and the window layer supports Windows and macOS. The [known limits](docs/reference/limits.md) list what is not there yet, such as screen readers on the web.
+Smudge is young. Minor versions still change the API, and the changelog marks every breaking change. It is built and tested on Linux under Wayland, and the window layer supports Windows and macOS. Android support is not finished. The [known limits](docs/reference/limits.md) list what is not there yet, such as screen readers on the web.
 
 ## Documentation
 
@@ -120,7 +112,7 @@ bun install
 bun run dev
 ```
 
-It covers signals, layout, styling, widgets, text and input, rendering, markdown, the web build, accessibility, hot reload, devtools, headless testing, and how a frame works inside. The API reference is on [docs.rs](https://docs.rs/smudge).
+It covers signals, layout, styling, widgets, text and input, rendering, markdown, the web build, Android, ads, desktop shells, embedding, accessibility, hot reload, devtools, headless testing, and how a frame works inside. The API reference is on [docs.rs](https://docs.rs/smudge).
 
 ## Crates
 

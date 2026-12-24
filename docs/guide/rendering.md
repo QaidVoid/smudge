@@ -82,7 +82,7 @@ let options = WindowOptions {
 };
 ```
 
-In Smudge 0.6 every setting was a field of `WindowOptions`. To move to the checkout, put `title`, `size`, `min_size`, `position`, `maximized`, `decorations`, `app_id`, `icon` and `clear_color` into the attributes. `WindowOptions::new(title, size)` still sets the two. A literal that names every field of the options also needs `run_until`, whose default is `RunUntil::FirstWindowCloses`. An app that matches on `PlatformError` handles `Backend` where it handled `EventLoop`, `Window` and `Surface`, and `Disconnected` when the connection to the window system breaks. It also needs a wildcard arm.
+In Smudge 0.6 every setting was a field of `WindowOptions`. To move to 0.7, put `title`, `size`, `min_size`, `position`, `maximized`, `decorations`, `app_id`, `icon` and `clear_color` into the attributes. `WindowOptions::new(title, size)` still sets the two. A literal that names every field of the options also needs `run_until`, whose default is `RunUntil::FirstWindowCloses`. An app that matches on `PlatformError` handles `Backend` where it handled `EventLoop`, `Window` and `Surface`, and `Disconnected` when the connection to the window system breaks. It also needs a wildcard arm.
 
 ### Transparent windows
 

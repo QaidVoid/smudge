@@ -85,22 +85,22 @@ Besides `window`, three features are on by default, and they exist mostly so an 
 
 ```toml
 # The defaults.
-smudge = { version = "0.3" }
+smudge = { version = "0.7" }
 ```
 
 ```toml
 # a11y off.
-smudge = { version = "0.3", default-features = false, features = ["window", "bundled-fonts"] }
+smudge = { version = "0.7", default-features = false, features = ["window", "bundled-fonts"] }
 ```
 
 ```toml
 # bundled-fonts off, system-fonts on.
-smudge = { version = "0.3", default-features = false, features = ["window", "a11y", "system-fonts"] }
+smudge = { version = "0.7", default-features = false, features = ["window", "a11y", "system-fonts"] }
 ```
 
 ```toml
 # Both off, system-fonts on.
-smudge = { version = "0.3", default-features = false, features = ["window", "system-fonts"] }
+smudge = { version = "0.7", default-features = false, features = ["window", "system-fonts"] }
 ```
 
 Only the first of them has grid layout. Add `"grid"` to the features of another one when the application uses it.
@@ -109,20 +109,20 @@ An application that ships its own fonts can use them as its only source, with `a
 
 ```toml
 # bundled-fonts off, the application's own fonts on.
-smudge = { version = "0.3", default-features = false, features = ["window", "a11y", "app-fonts"] }
+smudge = { version = "0.7", default-features = false, features = ["window", "a11y", "app-fonts"] }
 ```
 
 A headless application, one that drives `App` without a window, leaves out `window` and keeps a font feature:
 
 ```toml
-smudge = { version = "0.3", default-features = false, features = ["bundled-fonts"] }
+smudge = { version = "0.7", default-features = false, features = ["bundled-fonts"] }
 ```
 
 An application that wants these switchable at build time forwards the features through its own:
 
 ```toml
 [dependencies]
-smudge = { version = "0.3", default-features = false, features = ["window"] }
+smudge = { version = "0.7", default-features = false, features = ["window"] }
 
 [features]
 default = ["a11y", "bundled-fonts", "grid"]

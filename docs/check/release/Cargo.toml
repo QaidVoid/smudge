@@ -1,6 +1,8 @@
 # The guide's samples for the published release, each built as the app a
 # reader would write. This workspace stands apart from the repository's, so
-# `smudge` comes from crates.io here. Run ./check.sh to check it.
+# `smudge` comes from crates.io here. Run ./check.sh to check it once the
+# release is published. It has no lockfile, as the app of a new reader has
+# none.
 [workspace]
 resolver = "3"
 members = ["counter", "markdown"]

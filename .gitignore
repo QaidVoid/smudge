@@ -9,5 +9,6 @@
 /docs/.vitepress/dist
 /tests/consumers/*/Cargo.lock
 /tests/consumers/*/target
+/docs/check/release/Cargo.lock
 /docs/check/release/target
 smudge-docking-layout.json

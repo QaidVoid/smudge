@@ -7,10 +7,10 @@ fn main() -> Result<(), PlatformError> {
     let increment = move || press.update(|count| *count += 1);
 
     run_with(
-        WindowOptions {
-            clear_color: Color::rgb(16, 17, 21).into(),
-            ..WindowOptions::new("Counter", Size::new(280.0, 140.0))
-        },
+        WindowAttributes::new()
+            .title("Counter")
+            .size(Size::new(280.0, 140.0))
+            .clear_color(Color::rgb(16, 17, 21)),
         move || {
             column()
                 .padding(px(24.0))
@@ -19,6 +19,6 @@ fn main() -> Result<(), PlatformError> {
                 .child(button("Count up").primary().on_press(increment))
                 .child(label(move || format!("Clicked {} times", shown.get())))
         },
-        |app| app.set_theme(Theme::dark()),
+        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )
 }

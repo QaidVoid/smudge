@@ -47,8 +47,8 @@ const features = [
     icon: 'text',
   },
   {
-    title: 'Desktop and the web',
-    body: 'One window API for the desktop, tested on Linux, and the CPU renderer in a browser canvas. Desktop builds expose the widget tree to screen readers.',
+    title: 'Desktop, Android and the web',
+    body: 'One window API for the desktop, tested on Linux, an app on Android that draws through the system, and the CPU renderer in a browser canvas. Desktop and Android builds expose the widget tree to screen readers.',
     icon: 'web',
   },
 ]
@@ -67,7 +67,7 @@ const features = [
           Smudge is a native Rust GUI library with a retained widget tree,
           fine-grained reactive signals and damage-tracked repainting. It is
           built to stay fast where there is no usable GPU, and it runs on the
-          desktop and in the browser.
+          desktop, on Android and in the browser.
         </p>
         <div class="actions">
           <a class="btn primary" :href="withBase('/guide/quick-start')">Get started</a>
@@ -78,7 +78,7 @@ const features = [
         </div>
         <div class="install">
           <span class="prompt">$</span>
-          <code>cargo add smudge@0.6</code>
+          <code>cargo add smudge@0.7</code>
         </div>
       </div>
       <div class="visual">
