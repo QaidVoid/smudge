@@ -40,6 +40,9 @@ pub(super) struct Table {
     pub(super) version_code: Option<u32>,
     /// The resource that is the app's icon.
     pub(super) icon: Option<String>,
+    /// The languages the app has texts in, the one to fall back to first.
+    #[serde(default)]
+    pub(super) languages: Vec<String>,
     /// What stays out of the copies Android makes of the app's data.
     pub(super) backup: Option<Backup>,
     /// The color of the window before the app draws.

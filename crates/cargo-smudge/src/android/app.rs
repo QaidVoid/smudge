@@ -43,6 +43,8 @@ pub(super) struct App {
     code: u32,
     /// The resource that is the app's icon.
     icon: Option<String>,
+    /// The languages the app has texts in, the one to fall back to first.
+    languages: Vec<String>,
     /// What stays out of the copies Android makes of the app's data.
     backup: Option<Backup>,
     /// The color of the window before the app draws, for people whose apps
@@ -236,6 +238,10 @@ impl App {
             icon.as_deref().map_or(Ok(()), check_icon)?;
         }
         config
+            .languages
+            .iter()
+            .try_for_each(|tag| check_language(tag))?;
+        config
             .ads_app_id
             .as_deref()
             .map_or(Ok(()), check_ads_app_id)?;
@@ -279,6 +285,7 @@ impl App {
             id: app_id,
             code,
             icon: config.icon,
+            languages: config.languages,
             backup: config.backup,
             background,
             notifications: config.notifications,
@@ -418,6 +425,9 @@ impl App {
                  \n        android:dataExtractionRules=\"@xml/smudge_data_extraction\""
             }
         };
+        let languages = self.language_list().map_or_else(String::new, |(name, _)| {
+            format!("\n        android:localeConfig=\"@xml/{name}\"")
+        });
         let factory = entries.factory().map_or_else(String::new, |class| {
             format!("\n        android:appComponentFactory=\"{class}\"")
         });
@@ -441,9 +451,10 @@ impl App {
 {top}<queries>
 {queries}</queries>
 <application{icon}{factory}
-        android:label="{label}"{backup}
+        android:label="{label}"{backup}{languages}
         android:debuggable="{debuggable}"
         android:extractNativeLibs="false"
+        android:supportsRtl="true"
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/{THEME}">
 {small}{application}</application>
@@ -491,6 +502,26 @@ impl App {
                 theme("Theme.Material.NoActionBar", dark),
             ),
         ]
+    }
+
+    /// The resource that lists the app's languages, with its name, or `None`
+    /// for an app that names none. Android 13 and later offer the person these
+    /// languages for this app alone.
+    pub(super) fn language_list(&self) -> Option<(&'static str, String)> {
+        let locales: String = self
+            .languages
+            .iter()
+            .map(|tag| format!("<locale android:name=\"{tag}\" />\n"))
+            .collect();
+        (!locales.is_empty()).then(|| {
+            (
+                "smudge_languages",
+                format!(
+                    "<locale-config xmlns:android=\"http://schemas.android.com/apk/res/android\">\n\
+                     {locales}</locale-config>\n"
+                ),
+            )
+        })
     }
 
     /// The resources that hold the app's backup rules, each with its name.
@@ -630,6 +661,28 @@ fn check_ads_app_id(id: &str) -> Result<(), String> {
              AdMob, such as {TEST_ADS}~3347511713. An id with a slash names one ad and not the app"
         )),
     }
+}
+
+/// Refuses what cannot be a BCP 47 tag.
+///
+/// # Errors
+///
+/// Returns the tag and what one looks like.
+fn check_language(tag: &str) -> Result<(), String> {
+    let fits = |part: &str| {
+        (1..=8).contains(&part.len()) && part.bytes().all(|each| each.is_ascii_alphanumeric())
+    };
+    let language = tag.split('-').next().unwrap_or_default();
+    if tag.split('-').all(fits)
+        && language.len() > 1
+        && language.bytes().all(|each| each.is_ascii_alphabetic())
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "{tag:?} among the languages in [package.metadata.smudge.android] is no language tag \
+         such as \"en\" or \"pt-BR\""
+    ))
 }
 
 /// Refuses a `label` or a `version` that is empty or holds a character a

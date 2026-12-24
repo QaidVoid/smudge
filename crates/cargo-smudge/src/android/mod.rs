@@ -606,7 +606,7 @@ fn compile_resources(
     for (path, text) in app.themes() {
         write(&own.join(path), text)?;
     }
-    for (name, text) in app.backup_rules() {
+    for (name, text) in app.backup_rules().into_iter().chain(app.language_list()) {
         write(&own.join("xml").join(format!("{name}.xml")), text)?;
     }
     let mut compiled = Vec::new();

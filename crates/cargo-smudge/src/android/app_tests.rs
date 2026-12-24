@@ -59,6 +59,7 @@ fn an_id_alone_names_the_app_after_its_package() {
         r#"android:name="android.app.lib_name" android:value="\u006dy_app""#,
         r#"android:debuggable="false""#,
         r#"android:enableOnBackInvokedCallback="true""#,
+        r#"android:supportsRtl="true""#,
         r#"android:windowSoftInputMode="stateHidden|adjustResize""#,
         r#"android:resizeableActivity="true""#,
         r#"android:minSdkVersion="29" android:targetSdkVersion="36""#,
@@ -251,6 +252,33 @@ fn packages_of_one_name_build_apart() {
     other["packages"][0]["manifest_path"] = json!("/elsewhere/app/Cargo.toml");
     let other = App::from_metadata(&other, None).expect("an app");
     assert_ne!(one.build_dir(), other.build_dir());
+}
+
+#[test]
+fn the_package_lists_the_languages_the_app_names() {
+    let mut metadata = metadata();
+    let app = App::from_metadata(&metadata, None).expect("an app");
+    assert_eq!(app.language_list(), None);
+    assert!(!manifest(&app, true).contains("localeConfig"));
+
+    table(&mut metadata)["languages"] = json!(["en", "ar", "zh-Hant", "es-419"]);
+    let app = App::from_metadata(&metadata, None).expect("an app");
+    let (name, list) = app.language_list().expect("a list");
+    assert!(manifest(&app, true).contains(&format!("android:localeConfig=\"@xml/{name}\"")));
+    let tags: Vec<&str> = list
+        .split("android:name=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
+    assert_eq!(tags, ["en", "ar", "zh-Hant", "es-419"]);
+
+    for wrong in ["", "e", "en_US", "en-", "English language", "a\"b", "12"] {
+        table(&mut metadata)["languages"] = json!(["en", wrong]);
+        assert!(
+            refusal(&metadata).contains(&format!("{wrong:?}")),
+            "{wrong}"
+        );
+    }
 }
 
 /// The app that asks for `backup`.

@@ -91,6 +91,7 @@ label = "My app"
 | `version` | The version people see. | the package's version |
 | `version-code` | A whole number that grows with every version you publish. | `1` |
 | `icon` | The resource that is the icon, such as `@mipmap/icon`. | the system's |
+| `languages` | The languages the app has texts in, such as `["en", "ar"]`. From Android 13 on, the person can then choose one of them for this app alone. | no such choice |
 | `backup` | Less backup than Android makes by itself: `device-only` or `none`. | Android's own backup |
 | `background` | The color of the window before the first frame, as `"#rrggbb"`, or one for each color scheme as `{ light = "#rrggbb", dark = "#rrggbb" }`. See [Appearance](#appearance). | the window color of the default palette |
 | `notifications` | What the app needs to post notifications. See [Notifications](#notifications). | nothing |
