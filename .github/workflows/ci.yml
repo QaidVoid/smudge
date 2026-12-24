@@ -81,8 +81,10 @@ jobs:
           persist-credentials: false
       - name: Install Rust toolchain
         run: rustup toolchain install stable --profile minimal && rustup default stable
+      # Xwayland loads libegl1 at its start and crashes without it, but its
+      # package does not ask for it.
       - name: Install the message bus, the sandbox and the client libraries
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap dbus-daemon libwayland-client0 libxkbcommon0 xwayland libx11-6 libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap dbus-daemon libwayland-client0 libxkbcommon0 xwayland libegl1 libx11-6 libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0
       # Ubuntu lets only programs with a profile of their own create the
       # namespace that the sandbox needs.
       - name: Let the sandbox start
