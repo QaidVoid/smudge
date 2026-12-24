@@ -45,6 +45,15 @@ pub(crate) enum Limit {
         /// much at most, where edges are not soft.
         jagged: (usize, u8),
     },
+    /// A line that fades to nothing along a gradient. The edges of its faint end
+    /// have too little contrast to count as such, and a phone gives them slightly
+    /// other shades, which nobody sees.
+    ///
+    /// The emulator of Android 16 draws free paths without soft edges, so the
+    /// faint end differs more there. It also draws a few bright pixels at the
+    /// start of the line, where the gradient is clear. A plain view that strokes
+    /// the same path with a `LinearGradient` shows them there too.
+    Fading,
     /// Shadows, which differ little in every pixel.
     Shadow,
 }
@@ -102,23 +111,6 @@ const SEAM: Limit = Limit::Shape {
 /// from a ramp.
 const SHADE: Limit = Limit::Path {
     inside: 4,
-    jagged: (360, 185),
-};
-
-/// A line that fades to nothing along a gradient. The edges of its faint end
-/// have too little contrast to count as such. A phone gives them slightly other
-/// shades, up to 7 apart, which nobody sees. The line lies in the same place and
-/// ends the same.
-///
-/// The line fails on the emulator of Android 16, which draws free paths without
-/// soft edges. At a density of 420 the edges of its faint end differ by 20 and
-/// count as inside. At the emulator's own density a few pixels at the start of
-/// the line are bright red, although the gradient is clear there. A plain view
-/// that strokes the same path with a `LinearGradient` shows them on that
-/// emulator as well, and a bitmap does not. Android 10 draws the line within
-/// the limit.
-const FADING: Limit = Limit::Path {
-    inside: 8,
     jagged: (360, 185),
 };
 
@@ -751,7 +743,7 @@ fn gradients() -> Vec<Cell> {
             let gradient = Gradient::conic(to(start, 30.0, 20.0), -2.0);
             fill(r, gradient.with_stop(0.2, CLEAR).with_stop(0.8, BLUE))
         }),
-        one("gradient, line", FADING, |start, _| {
+        one("gradient, line", Limit::Fading, |start, _| {
             let (line, trail) = wave(start);
             PathPaint::stroked(line, Stroke::new(5.0, trail).with_cap(LineCap::Round))
         }),

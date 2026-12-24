@@ -424,6 +424,8 @@ struct Area {
 struct Found {
     /// The largest difference of a channel where the picture is smooth.
     inside: u8,
+    /// How many of these pixels differ by more than [`STEP`].
+    specks: usize,
     /// The largest difference of a channel at an edge, but for those of
     /// `stray`.
     edge: u8,
@@ -442,6 +444,7 @@ struct Found {
 
 impl Area {
     fn measure(&self, wanted: &[u8], copy: &[u8]) -> Found {
+        let mut specks = 0;
         let (mut inside, mut edge, mut stray, mut colorful) = (0, 0, (0, 0), 0);
         let (mut sum, mut channels) = (0.0, 0.0_f32);
         let mut inks = [[0.0_f64; 3]; 2];
@@ -461,6 +464,7 @@ impl Area {
                 let most = apart[0].max(apart[1]).max(apart[2]);
                 if self.smooth(wanted, x, y) {
                     inside = inside.max(most);
+                    specks += usize::from(most > STEP);
                 } else if most > EDGE {
                     stray = (stray.0 + 1, stray.1.max(most));
                 } else {
@@ -476,6 +480,7 @@ impl Area {
         let center = |axis: usize| (found[axis] / found[0] - wanted[axis] / wanted[0]) as f32;
         Found {
             inside,
+            specks,
             edge,
             stray,
             mean: sum / channels,
@@ -522,6 +527,20 @@ impl Found {
             Limit::Shape { inside, stray } => {
                 self.inside <= inside && self.stray.0 <= stray.0 && self.stray.1 <= stray.1
             }
+            Limit::Fading if jagged => {
+                self.specks <= 40
+                    && (0.98..=1.02).contains(&self.ink)
+                    && self.apart.0.abs().max(self.apart.1.abs()) < 3.0
+                    && self.stray.0 <= 360
+                    && self.stray.1 <= 185
+            }
+            Limit::Fading => {
+                let limit = Limit::Path {
+                    inside: 8,
+                    jagged: (360, 185),
+                };
+                self.within(limit, false)
+            }
             Limit::Shadow => self.inside.max(self.edge) <= 8 && self.stray.0 == 0,
             Limit::Path {
                 inside,
@@ -542,8 +561,9 @@ impl std::fmt::Display for Found {
     fn fmt(&self, line: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             line,
-            "inside {}, edge {}, {} more up to {}, mean {:.2}, ink {:.3}, center {:+.2} {:+.2}",
+            "inside {}, {} specks, edge {}, {} more up to {}, mean {:.2}, ink {:.3}, center {:+.2} {:+.2}",
             self.inside,
+            self.specks,
             self.edge,
             self.stray.0,
             self.stray.1,
