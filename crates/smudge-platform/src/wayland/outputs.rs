@@ -68,7 +68,7 @@ impl Monitor {
         };
         output.size = Size::new(logical_width as f32, logical_height as f32);
         output.scale = self.scale as f32 / SCALE_STEPS as f32;
-        output.refresh_rate = (draft.refresh > 0).then(|| draft.refresh as f32 / 1_000.0);
+        output.refresh_rate = (draft.refresh > 0).then_some(draft.refresh as f32 / 1_000.0);
         self.output = Some(output);
     }
 }

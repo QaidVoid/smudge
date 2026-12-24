@@ -1172,12 +1172,10 @@ impl WidgetTree {
         let passed = |start: f32, before: f32, now: f32| {
             let side = (now - start).signum();
             let (before, now) = ((before - start) * side, (now - start) * side);
-            (now > SLOP).then(|| {
-                if before < SLOP {
-                    (SLOP - before) / (now - before)
-                } else {
-                    0.0
-                }
+            (now > SLOP).then_some(if before < SLOP {
+                (SLOP - before) / (now - before)
+            } else {
+                0.0
             })
         };
         let across = passed(start.x, before.x, position.x);

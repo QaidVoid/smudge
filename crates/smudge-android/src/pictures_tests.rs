@@ -130,7 +130,7 @@ fn stretch(java: &Java, ints: &[i32], floats: &[f32]) -> Vec<u8> {
     for (part, source) in parts.chunks(8).zip(sources.chunks(8)) {
         let inside = |at: usize, from: f32, to: f32| {
             let center = at as f32 + 0.5;
-            (center >= from && center < to).then(|| (center - from) / (to - from))
+            (center >= from && center < to).then_some((center - from) / (to - from))
         };
         for y in 0..160 {
             for x in 0..200 {

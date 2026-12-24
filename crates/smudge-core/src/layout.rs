@@ -1619,7 +1619,7 @@ impl WidgetTree {
                 .any(|ancestor| ancestor == id);
             if !stays && !inside && self.hover_moves_layout(id) {
                 let response_lost = *response_lost.get_or_insert_with(|| {
-                    !target_unavailable && self.hovered.is_some_and(&response_lost_at)
+                    !target_unavailable && self.hovered.is_some_and(response_lost_at)
                 });
                 if leaving || target_unavailable || response_lost {
                     let candidate_lost = if !target_unavailable && self.hovered == Some(id) {

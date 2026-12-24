@@ -5,10 +5,10 @@
 //! but a closure the tree has already stored keeps the code it was built
 //! with, because only a call through the patch's jump table reaches the new
 //! version. Every entry where Smudge erases a user closure's type calls one
-//! of the [`wrap`](crate::hot::wrap) functions here, so the stored closure carries the address
+//! of the [`wrap`] functions here, so the stored closure carries the address
 //! of a small generic shim and reaches the patched version of that shim on
-//! every call. [`call`](crate::hot::call) does the same for a loop body on a thread the app
-//! spawned, and [`on_hot_patch`](crate::hot::on_hot_patch) registers a hook the window runs after it
+//! every call. [`call`] does the same for a loop body on a thread the app
+//! spawned, and [`on_hot_patch`] registers a hook the window runs after it
 //! applied a patch and remounted, so an app can restart the workers it
 //! created outside the build.
 //!
@@ -43,7 +43,7 @@
 //! A patch is applied on the thread that runs the event loop, which
 //! publishes the installed table with release ordering once it is in
 //! place. Every lookup, of a wrapped closure as much as of a loop body
-//! through [`call`](crate::hot::call), reads that published pointer with
+//! through [`call`], reads that published pointer with
 //! acquire ordering, so a call on any thread that sees the table also sees
 //! the whole table that came with the patch, and code on the installing
 //! thread needs no edge of its own.

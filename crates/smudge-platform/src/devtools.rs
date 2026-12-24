@@ -725,7 +725,7 @@ impl Devtools {
                 .iter()
                 .filter_map(|(place, runs)| {
                     let ran = runs.saturating_sub(before.get(place).copied().unwrap_or(0));
-                    (ran > 0).then(|| (*place, ran as f64 / seconds))
+                    (ran > 0).then_some((*place, ran as f64 / seconds))
                 })
                 .collect();
             busiest.sort_by(|a, b| b.1.total_cmp(&a.1));

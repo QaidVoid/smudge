@@ -1223,7 +1223,7 @@ fn busy_share(start: MachineSample, end: MachineSample, excluded: u64) -> Option
         .checked_sub(start.busy_ticks?)?
         .saturating_sub(excluded);
     let total = end.total_ticks?.checked_sub(start.total_ticks?)?;
-    (total > 0).then(|| busy as f64 / total as f64)
+    (total > 0).then_some(busy as f64 / total as f64)
 }
 
 /// Returns the processor ticks this process used between two samples, in the

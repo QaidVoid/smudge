@@ -92,7 +92,7 @@ pub fn stem_lean(pixels: &[u8], width: usize) -> Option<f32> {
                 .fold((0usize, 0usize), |(sum, count), (x, _)| {
                     (sum + x, count + 1)
                 });
-            (count != 0).then(|| sum as f32 / count as f32)
+            (count != 0).then_some(sum as f32 / count as f32)
         })
         .collect();
     (rows.len() >= 4).then(|| rows[rows.len() / 4] - rows[3 * rows.len() / 4])
