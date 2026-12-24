@@ -893,12 +893,13 @@ What reaches the app depends on the system:
 | System | Fingers | Pinch on a touchpad | Pan on a touchpad | Pen |
 |---|---|---|---|---|
 | Linux on Wayland | Touch | Not reported | Wheel | Not reported |
+| Linux beside a [desktop shell](shells.md) | Touch | `InputEvent::Pinch` | Wheel with two fingers, `InputEvent::Pan` with more | Not reported |
 | Linux on X11 | Touch | Not reported | Wheel | As the mouse |
 | Windows | Touch, with pressure if the device has it | Not reported | Wheel | As a finger, with pressure |
 | macOS | No touch screens | `InputEvent::Pinch` | Wheel | As the mouse |
 | Web | Touch, with pressure if the browser has it | Not reported | Wheel | As the mouse |
 
-`InputEvent::Pan` is for systems that report a pan apart from the wheel. None in the table does. The window layer reports no pen as a pen yet, so `PointerKind::Pen` reaches an app only from events it builds itself.
+`InputEvent::Pan` is for systems that report a pan apart from the wheel, as an app with layer surfaces hears of a swipe with three fingers. Many compositors keep such a swipe for themselves. The window layer reports no pen as a pen yet, so `PointerKind::Pen` reaches an app only from events it builds itself.
 
 **Moving from an earlier version.** Every pointer variant of `InputEvent` has a `pointer` field, and `PointerLeft` has fields where it had none. Code that builds events of the mouse calls `InputEvent::pointer_moved`, `pointer_down`, `pointer_up` and `pointer_left`. Code that matches them adds `..`:
 

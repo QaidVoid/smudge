@@ -6,6 +6,7 @@ use std::thread;
 use std::time::Duration;
 
 use smudge_core::element::Element;
+use smudge_core::geometry::Point;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{pct, px};
 use smudge_core::widget::{Panel, panel};
@@ -37,6 +38,14 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         a_finger_scrolls_a_strip_and_flings_it,
     ),
     ("two_fingers_zoom", two_fingers_zoom),
+    (
+        "pinches_and_swipes_on_a_touchpad_are_gestures",
+        pinches_and_swipes_on_a_touchpad_are_gestures,
+    ),
+    (
+        "a_gesture_ends_when_its_touchpad_is_taken_away",
+        a_gesture_ends_when_its_touchpad_is_taken_away,
+    ),
     (
         "a_finger_reaches_an_ordinary_window",
         a_finger_reaches_an_ordinary_window,
@@ -100,6 +109,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_finger_works_on_what_locks_the_session",
         a_finger_works_on_what_locks_the_session,
+    ),
+    (
+        "a_gesture_ends_with_the_lock_and_works_on_it",
+        a_gesture_ends_with_the_lock_and_works_on_it,
     ),
 ];
 
@@ -250,7 +263,75 @@ fn two_fingers_zoom() -> Result<(), String> {
         desk.touch(0, up(5, 1));
     });
     let heard = said(&compositor, &mut client);
-    assert_eq!(heard, ["Started 1", "Changed 2", "Ended 1"]);
+    assert_eq!(
+        heard,
+        ["Started 1 by 0 0", "Changed 2 by 50 0", "Ended 1 by 0 0"]
+    );
+    assert!(client.finish());
+    Ok(())
+}
+
+/// A pinch can move as well. Its scale counts from its start, and one of zero is
+/// no number to divide by.
+fn pinches_and_swipes_on_a_touchpad_are_gestures() -> Result<(), String> {
+    let compositor = Scripted::start("touchpad", offer(&[PLAIN]));
+    let mut client = start(&compositor, "zooms");
+    compositor.with(|desk| {
+        desk.point(0, |pointer, surface| pointer.enter(1, surface, 9.0, 5.0));
+        desk.pinch(0, |pinch, surface| {
+            pinch.begin(2, 2, surface, 2);
+            pinch.update(3, 4.0, 0.0, 1.5, 0.0);
+            pinch.update(4, 0.0, 0.0, 3.0, 90.0);
+            pinch.end(5, 5, 0);
+            pinch.update(6, 1.0, 1.0, 1.0, 0.0);
+            pinch.begin(7, 7, surface, 2);
+            pinch.update(8, 0.0, 0.0, 0.0, 0.0);
+            pinch.update(9, 0.0, 0.0, 0.5, 0.0);
+            pinch.end(10, 10, 0);
+        });
+        desk.swipe(0, |swipe, surface| {
+            swipe.begin(11, 11, surface, 3);
+            swipe.update(12, 5.0, -3.0);
+            swipe.end(13, 13, 1);
+        });
+    });
+    let heard = said(&compositor, &mut client);
+    let wanted = [
+        "Started 1 by 0 0",
+        "Changed 1 by 4 0",
+        "Changed 1.5 by 0 0",
+        "Changed 2 by 0 0",
+        "Ended 1 by 0 0",
+        "Started 1 by 0 0",
+        "Changed 0.01 by 0 0",
+        "Changed 50 by 0 0",
+        "Ended 1 by 0 0",
+        "Started 1 by 0 0",
+        "Changed 1 by 5 -3",
+        "Cancelled 1 by 0 0",
+    ];
+    assert_eq!(heard, wanted);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_gesture_ends_when_its_touchpad_is_taken_away() -> Result<(), String> {
+    let compositor = Scripted::start("no-touchpad", offer(&[PLAIN]));
+    let mut client = start(&compositor, "zooms");
+    for leaves in [true, false] {
+        compositor.with(move |desk| {
+            desk.point(0, |pointer, surface| pointer.enter(1, surface, 9.0, 5.0));
+            desk.pinch(0, |pinch, surface| pinch.begin(2, 2, surface, 2));
+            if leaves {
+                desk.point(0, |pointer, surface| pointer.leave(3, surface));
+            } else {
+                desk.equip(Capability::Keyboard);
+            }
+            desk.pinch(0, |pinch, _| pinch.end(4, 4, 0));
+        });
+        let heard = said(&compositor, &mut client);
+        assert_eq!(heard, ["Started 1 by 0 0", "Cancelled 1 by 0 0"]);
+    }
     assert!(client.finish());
     Ok(())
 }
@@ -732,6 +813,43 @@ fn a_finger_works_on_what_locks_the_session() -> Result<(), String> {
     Ok(())
 }
 
+fn a_gesture_ends_with_the_lock_and_works_on_it() -> Result<(), String> {
+    let compositor = Scripted::start("pinched-lock", offer(&[PLAIN]));
+    let mut client = asks_for_the_lock(&compositor);
+    compositor.with(|desk| {
+        let cover = cover_on(desk, "PLAIN-1");
+        desk.point(0, |pointer, surface| pointer.enter(1, surface, 9.0, 5.0));
+        desk.pinch(0, |pinch, surface| pinch.begin(2, 2, surface, 2));
+        desk.grant(0);
+        desk.pinch(0, |pinch, _| {
+            pinch.update(3, 0.0, 0.0, 2.0, 0.0);
+            pinch.end(4, 4, 0);
+        });
+        desk.point(0, |pointer, surface| pointer.leave(5, surface));
+        desk.point(cover, |pointer, surface| {
+            pointer.enter(6, surface, 9.0, 50.0)
+        });
+        desk.pinch(cover, |pinch, surface| {
+            pinch.begin(7, 7, surface, 2);
+            pinch.end(8, 8, 0);
+        });
+    });
+    let (mut heard, locked) = client.until(|line| line == "Locked");
+    assert!(locked.is_some(), "no lock after {heard:#?}");
+    heard.extend(said(&compositor, &mut client));
+    heard.retain(|line| line.contains(" pinch "));
+    let wanted = [
+        "root pinch Started",
+        "root pinch Cancelled",
+        "PLAIN-1 pinch Started",
+        "PLAIN-1 pinch Ended",
+    ];
+    assert_eq!(heard, wanted);
+    client.say("unlock");
+    assert!(client.finish());
+    Ok(())
+}
+
 /// A strip that is much wider than its monitor and scrolls to `offset`.
 fn scrolls(offset: RwSignal<f32>) -> Element<ScrollView> {
     scroll(panel().width(px(9000.0)).height(px(20.0)))
@@ -746,7 +864,10 @@ fn zooms() -> Element<Panel> {
     panel()
         .width(pct(100.0))
         .height(pct(100.0))
-        .on_gesture(|step| println!("{:?} {}", step.phase, step.scale))
+        .on_gesture(|step| {
+            let Point { x, y } = step.delta;
+            println!("{:?} {} by {x} {y}", step.phase, step.scale);
+        })
 }
 
 /// Runs the client `name`, if it is one of this file.

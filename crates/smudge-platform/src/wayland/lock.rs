@@ -47,7 +47,7 @@ use std::time::Duration;
 
 use smudge_core::element::{AnyElement, IntoElement};
 use smudge_core::hot;
-use smudge_core::input::InputEvent;
+use smudge_core::input::{GesturePhase, InputEvent};
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 use smudge_core::window::{
     self, LayerAttributes, Output, OutputId, SurfaceId, WindowAttributes, WindowHandle,
@@ -493,6 +493,10 @@ impl Run {
                 let away = vec![
                     InputEvent::WindowFocus(false),
                     InputEvent::FileHoverCancelled,
+                    InputEvent::Pinch {
+                        phase: GesturePhase::Cancelled,
+                        scale: 1.0,
+                    },
                 ];
                 driver.event(surface, BackendEvent::Input(away));
             }

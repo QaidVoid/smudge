@@ -29,6 +29,11 @@ use wayland_protocols::wp::fractional_scale::v1::server::{
     wp_fractional_scale_manager_v1::{self, WpFractionalScaleManagerV1},
     wp_fractional_scale_v1::{self, WpFractionalScaleV1},
 };
+use wayland_protocols::wp::pointer_gestures::zv1::server::{
+    zwp_pointer_gesture_pinch_v1::{self, ZwpPointerGesturePinchV1},
+    zwp_pointer_gesture_swipe_v1::{self, ZwpPointerGestureSwipeV1},
+    zwp_pointer_gestures_v1::{self, ZwpPointerGesturesV1},
+};
 use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::viewporter::server::{
     wp_viewport::{self, WpViewport},
@@ -126,6 +131,8 @@ pub(crate) struct Offer {
     pub(crate) locks: bool,
     /// Whether it knows cursors by name.
     pub(crate) shapes: bool,
+    /// Whether it tells of the gestures on a touchpad.
+    pub(crate) gestures: bool,
     /// Whether it has input methods.
     pub(crate) text_inputs: bool,
     /// The version of what carries the clipboard and drags, or 0 where nothing does.
@@ -380,6 +387,8 @@ pub(crate) struct Desk {
     offered: Vec<GlobalId>,
     seats: Vec<WlSeat>,
     pointers: Vec<WlPointer>,
+    swipes: Vec<ZwpPointerGestureSwipeV1>,
+    pinches: Vec<ZwpPointerGesturePinchV1>,
     keyboards: Vec<WlKeyboard>,
     screens: Vec<WlTouch>,
     keymap: Option<Keymap>,
@@ -633,6 +642,9 @@ impl Desk {
         display.create_global::<Desk, ZxdgOutputManagerV1, ()>(3, ());
         let seat = |at| display.create_global::<Desk, WlSeat, usize>(offer.seat, at);
         let offered = (0..offer.seats as usize).map(seat).collect();
+        if offer.gestures {
+            display.create_global::<Desk, ZwpPointerGesturesV1, ()>(1, ());
+        }
         if offer.shapes {
             display.create_global::<Desk, WpCursorShapeManagerV1, ()>(1, ());
         }
@@ -696,6 +708,8 @@ impl Desk {
             offered,
             seats: Vec::new(),
             pointers: Vec::new(),
+            swipes: Vec::new(),
+            pinches: Vec::new(),
             keyboards: Vec::new(),
             screens: Vec::new(),
             keymap: None,
@@ -906,6 +920,29 @@ impl Desk {
     /// Returns how many pointers clients ever asked for.
     pub(crate) fn pointers(&self) -> usize {
         self.pointers.len()
+    }
+
+    /// Runs `event` with the touchpad that pinches on the surface numbered `at`,
+    /// and that surface.
+    pub(crate) fn pinch(
+        &mut self,
+        at: usize,
+        event: impl Fn(&ZwpPointerGesturePinchV1, &WlSurface),
+    ) {
+        for pinch in self.pinches.iter().filter(|one| one.is_alive()) {
+            event(pinch, &self.surfaces[at].object);
+        }
+    }
+
+    /// Does what [`Desk::pinch`] does with a swipe.
+    pub(crate) fn swipe(
+        &mut self,
+        at: usize,
+        event: impl Fn(&ZwpPointerGestureSwipeV1, &WlSurface),
+    ) {
+        for swipe in self.swipes.iter().filter(|one| one.is_alive()) {
+            event(swipe, &self.surfaces[at].object);
+        }
     }
 
     /// Lets the seat have `devices` and no others.
@@ -1360,6 +1397,7 @@ offer!(
     WpViewporter,
     WpFractionalScaleManagerV1,
     WpCursorShapeManagerV1,
+    ZwpPointerGesturesV1,
     XdgActivationV1,
     ZxdgDecorationManagerV1,
     ExtSessionLockManagerV1,
@@ -1650,6 +1688,35 @@ requests!(
 requests!(WlKeyboard, usize, wl_keyboard, |_, _, request, _, _| {
     let _ = request;
 });
+requests!(
+    ZwpPointerGesturesV1,
+    (),
+    zwp_pointer_gestures_v1,
+    |desk, _, request, _, init| {
+        use zwp_pointer_gestures_v1::Request;
+        match request {
+            Request::GetSwipeGesture { id, .. } => desk.swipes.push(init.init(id, ())),
+            Request::GetPinchGesture { id, .. } => desk.pinches.push(init.init(id, ())),
+            _ => {}
+        }
+    }
+);
+requests!(
+    ZwpPointerGestureSwipeV1,
+    (),
+    zwp_pointer_gesture_swipe_v1,
+    |_, _, request, _, _| {
+        let _ = request;
+    }
+);
+requests!(
+    ZwpPointerGesturePinchV1,
+    (),
+    zwp_pointer_gesture_pinch_v1,
+    |_, _, request, _, _| {
+        let _ = request;
+    }
+);
 requests!(WlTouch, (), wl_touch, |_, _, request, _, _| {
     let _ = request;
 });

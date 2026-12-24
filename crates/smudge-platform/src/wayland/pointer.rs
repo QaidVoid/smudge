@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use smudge_core::geometry::Point;
-use smudge_core::input::{InputEvent, Pointer, PointerButton};
+use smudge_core::input::{GesturePhase, InputEvent, Pointer, PointerButton};
 use smudge_core::window::{Cursor, ResizeEdge};
 use wayland_client::protocol::wl_pointer::{self, Axis, ButtonState, WlPointer};
 use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
@@ -14,6 +14,7 @@ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::
     self, Shape, WpCursorShapeDeviceV1,
 };
 
+use super::gestures::Gestures;
 use super::keyboard::Keyboard;
 use super::lock::Answer;
 use super::text_input::{self, TextInput};
@@ -99,8 +100,10 @@ impl Drop for Seat {
 }
 
 /// The pointer of a seat.
-struct Mouse {
+pub(super) struct Mouse {
     pointer: WlPointer,
+    /// Missing where the compositor tells of no gestures.
+    pub(super) gestures: Option<Gestures>,
     /// What shows a cursor by its name, from a compositor that can.
     shapes: Option<WpCursorShapeDeviceV1>,
     /// What shows a picture of the cursor otherwise.
@@ -118,6 +121,7 @@ struct Mouse {
 
 impl Drop for Mouse {
     fn drop(&mut self) {
+        self.gestures = None;
         if let Some(shapes) = &self.shapes {
             shapes.destroy();
         }
@@ -274,13 +278,15 @@ impl Seats {
         each.find(|seat| seat.global == global)
     }
 
-    fn mouse(&mut self, global: u32) -> Option<&mut Mouse> {
+    /// Returns the pointer of the seat `global`, while it has one.
+    pub(super) fn mouse(&mut self, global: u32) -> Option<&mut Mouse> {
         self.seat(global)?.mouse.as_mut()
     }
 
     /// Notes that the pointer of the seat `global` is over no window anymore.
     /// The window hears of no release then, so what is held ends.
     fn leave(&mut self, global: u32) {
+        self.end_gesture(global, GesturePhase::Cancelled);
         let Some(mouse) = self.mouse(global) else {
             return;
         };
@@ -446,7 +452,9 @@ impl Dispatch<WlSeat, u32> for State {
         } else if seat.mouse.is_none() {
             let pointer = handle.get_pointer(queue, *global);
             let shapes = state.0.shapes.as_ref();
+            let gestures = state.0.gestures.as_ref();
             seat.mouse = Some(Mouse {
+                gestures: gestures.map(|all| Gestures::new(all, &pointer, queue, *global)),
                 shapes: shapes.map(|all| all.get_pointer(&pointer, queue, ())),
                 picture: None,
                 pointer,

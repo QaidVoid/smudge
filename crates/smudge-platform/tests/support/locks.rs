@@ -1588,6 +1588,7 @@ fn hears(name: &str) -> Element<Panel> {
     });
     let (down, cancelled, types) = (name.to_owned(), name.to_owned(), name.to_owned());
     let (moved, hovered, dropped) = (name.to_owned(), name.to_owned(), name.to_owned());
+    let pinched = name.to_owned();
     panel()
         .width(pct(100.0))
         .height(pct(100.0))
@@ -1612,6 +1613,7 @@ fn hears(name: &str) -> Element<Panel> {
                 within("root", || popup("menu", true));
             }
         })
+        .on_gesture(move |step| println!("{pinched} pinch {:?}", step.phase))
         .on_file_hover(move |files| {
             let what = if files.is_some() { "files" } else { "nothing" };
             println!("{hovered} hears of {what}");

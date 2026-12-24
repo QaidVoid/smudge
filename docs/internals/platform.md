@@ -173,6 +173,8 @@ The press of a finger belongs to its motions and its release, as that of a butto
 
 The speed of a finger comes from the times that the compositor gives its events, because a slow frame lets several of them arrive at once.
 
+Pinches and swipes on a touchpad come from `zwp_pointer_gestures_v1`, in `wayland/gestures.rs`. A pinch becomes `InputEvent::Pinch`, and what it moves on the way becomes `InputEvent::Pan`, as a swipe does. The compositor tells the scale since the start, and the app hears of the change since the last event.
+
 ## The Android window
 
 `smudge-android` provides the window on Android through that contract. The Java side has these parts. `SmudgeActivity` loads the app's library and forwards the lifecycle. `SmudgeView` covers the whole window, draws and keeps the time. `Replay` turns a picture into calls on a `Canvas`, `Motion` hands the events of touch, pens and mice over, `Services` reaches the clipboard and other apps, `Handlers` runs the Java code that the app calls, and `Native` declares the native methods.
