@@ -147,6 +147,24 @@ fn menu_button() -> impl IntoElement {
     })
 }
 
+fn settings_button() -> impl IntoElement {
+    let last = RwSignal::new(None::<WindowHandle>);
+    button("Settings").on_press(move || {
+        if last.get().is_some_and(|window| !window.state().is_over()) {
+            return;
+        }
+        let attributes = WindowAttributes::new()
+            .title("Settings")
+            .app_id("org.example.shell")
+            .size(Size::new(640.0, 480.0));
+        last.set(Some(commands::open(attributes, || {
+            column()
+                .child(label("Settings"))
+                .child(button("Close").on_press(commands::close))
+        })));
+    })
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod menus {
     use smudge::core::input::{InputEvent, PointerButton};

@@ -580,7 +580,7 @@ impl Backend {
             ))]
             Backend::Embedded(ref window) => window.state().maximized,
             #[cfg(all(feature = "window", target_os = "linux"))]
-            Backend::Layer(_) => false,
+            Backend::Layer(ref window) => window.maximized(),
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => false,
         }
@@ -599,7 +599,7 @@ impl Backend {
             ))]
             Backend::Embedded(ref window) => window.state().fullscreen,
             #[cfg(all(feature = "window", target_os = "linux"))]
-            Backend::Layer(_) => false,
+            Backend::Layer(ref window) => window.fullscreen(),
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => false,
         }

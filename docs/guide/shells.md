@@ -18,7 +18,7 @@ let options = WindowOptions {
 
 The first window of a shell stays hidden, because it lives as long as the app while monitors and the strips on them come and go. A hidden window has no surface, reserves no space and appears in no list of the compositor. Its build closure still runs, and what that creates lives until the run ends.
 
-The role of the first window chooses what the app can show. After `layer`, every window of the app has to be a layer surface.
+The role of the first window chooses what the app can show. After `layer`, the app opens layer surfaces, [popups](#menus-and-other-popups) and [ordinary windows](#ordinary-windows).
 
 On a compositor without the protocol the run ends at once with `PlatformError::Unsupported(Capability::LayerShell)`, also when the first window is hidden.
 
@@ -296,6 +296,36 @@ fn editor_button() -> impl IntoElement {
 - `commands::supports(Capability::Activate)` tells whether the compositor has tokens. The code above needs no such check.
 - A window of the shell cannot ask for the front itself yet.
 
+## Ordinary windows
+
+A shell opens its settings like any other window, with `commands::open` and without the `layer` role:
+
+```rust
+fn settings_button() -> impl IntoElement {
+    let last = RwSignal::new(None::<WindowHandle>);
+    button("Settings").on_press(move || {
+        if last.get().is_some_and(|window| !window.state().is_over()) {
+            return;
+        }
+        let attributes = WindowAttributes::new()
+            .title("Settings")
+            .app_id("org.example.shell")
+            .size(Size::new(640.0, 480.0));
+        last.set(Some(commands::open(attributes, || {
+            column()
+                .child(label("Settings"))
+                .child(button("Close").on_press(commands::close))
+        })));
+    })
+}
+```
+
+- **It closes with the code that opened it.** A window that a button of a strip opens goes with that strip. Open it from the first window of the app when it has to outlive the strip, and choose `RunUntil::LastWindowCloses` when the app ends with its windows.
+- **The compositor chooses the place,** and may choose the size. Without a wish of its own it takes the `size`, `min_size` and `max_size` of the app. `output` counts only for a window that starts with `fullscreen(true)`.
+- **A dialog names its parent.** `ToplevelKind::Dialog` stays above the window whose code opened it, and closes with it. One that a layer surface opens stands alone, because a layer surface cannot be the parent of a window.
+- **The compositor draws the frame** where it offers `zxdg_decoration_manager_v1`. With `decorations(false)` it draws none. A compositor that offers the protocol and still leaves the frame to the app shows the window without one, which a tiling window manager may want. A compositor without the protocol shows no frame either.
+- Without `xdg-shell` in the compositor, the window fails with `SurfaceError::Unsupported(Capability::Toplevel)`.
+
 ## Protocols of your own
 
 Smudge knows only the protocols it needs itself. A shell needs more, such as the list of open windows for a taskbar. `smudge::window::wayland` lets the app use them on the connection that Smudge has:
@@ -473,8 +503,9 @@ fn taskbar() -> Element<Panel> {
 
 ## What does not work yet
 
-- **Ordinary windows and layer surfaces cannot share an app.** A window without the `layer` role, such as the settings of a shell, fails with `SurfaceError::Unsupported(Capability::Toplevel)` beside layer surfaces, and a layer surface fails with `Capability::LayerShell` beside ordinary windows. Start a second program for the settings until then.
-- **Touch does not reach layer surfaces.** An app cannot lock the pointer there either.
+- **An app that starts with an ordinary window shows no layer surfaces.** They fail with `SurfaceError::Unsupported(Capability::LayerShell)`. Start with a layer surface, which can be hidden.
+- **The window commands do nothing** in an ordinary window beside layer surfaces: `start_move`, `start_resize`, `toggle_maximize`, `minimize` and `show_menu`. The frame of the compositor does all of it.
+- **Touch does not reach the windows of such an app.** An app cannot lock the pointer there either.
 - **The cursor needs `cursor-shape-v1` or a cursor theme.** Without the protocol, Smudge reads the theme that `XCURSOR_THEME` and `XCURSOR_SIZE` name, or the one called `default`, and shows the first picture of an animated cursor. Without either, the compositor decides what the cursor looks like, and `Cursor::Hidden` does not hide it.
 - **Only the CPU renderer draws them.** Asking for the GPU renderer ends the run with an error before the first window opens. A small change is cheap, but one that repaints a whole monitor in every frame is expensive.
 - **Nothing blurs what is behind them.** A translucent surface shows it sharp.

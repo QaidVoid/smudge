@@ -76,7 +76,7 @@ use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 use rustix::io::Errno;
 use smudge_core::geometry::{Point, Size};
 use smudge_core::input::InputEvent;
-use smudge_core::window::{Capability, SurfaceError, SurfaceId, SurfaceRole};
+use smudge_core::window::{Capability, SurfaceError, SurfaceId, SurfaceRole, ToplevelKind};
 use wayland_client::backend::WaylandError;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::WlBuffer;
@@ -99,6 +99,9 @@ use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::{
 };
 use wayland_protocols::wp::viewporter::client::wp_viewporter::{self, WpViewporter};
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::{self, XdgActivationV1};
+use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::{
+    self, ZxdgDecorationManagerV1,
+};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::{
     self, ZxdgOutputManagerV1,
@@ -112,6 +115,7 @@ use self::events::Listeners;
 use self::outputs::Outputs;
 use self::pointer::{Heard, Press, Seats};
 use self::popup::{POPUPS, Popup};
+use self::toplevel::Toplevel;
 use self::window::{News, Shown};
 use crate::backend::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, Waker};
 use crate::color_scheme::Watch;
@@ -129,6 +133,7 @@ mod pointer;
 mod popup;
 mod present;
 mod text_input;
+mod toplevel;
 mod window;
 
 pub use activation::{TokenError, pass_token, request_token};
@@ -161,8 +166,11 @@ pub(crate) struct Shell {
     layers: ZwlrLayerShellV1,
     /// What the windows of this connection can do.
     capabilities: Vec<Capability>,
-    /// Missing where no window can belong to another one.
+    /// What makes popups and ordinary windows. Missing where there are only surfaces
+    /// of a desktop shell.
     popups: Option<XdgWmBase>,
+    /// Missing where the compositor draws no frames around windows.
+    decorations: Option<ZxdgDecorationManagerV1>,
     viewporter: Option<WpViewporter>,
     /// Missing without the viewporter, which a fraction needs too.
     fractional: Option<WpFractionalScaleManagerV1>,
@@ -340,6 +348,8 @@ impl Prepared {
         ];
         let offered = [
             (Capability::Popup, popups.is_some()),
+            (Capability::Toplevel, popups.is_some()),
+            (Capability::DialogParent, popups.is_some()),
             (Capability::Activate, activation.is_some()),
             (Capability::InputMethod, text_inputs.is_some()),
         ];
@@ -353,6 +363,7 @@ impl Prepared {
             layers,
             capabilities,
             popups,
+            decorations: globals.bind(&queue, 1..=1, ()).ok(),
             fractional: match viewporter {
                 Some(_) => globals.bind(&queue, 1..=1, ()).ok(),
                 None => None,
@@ -420,7 +431,7 @@ impl Prepared {
         let mut events = self.events;
         let mut state = State(Rc::clone(&self.shell));
         events::running(&self.shell);
-        let window = LayerWindow::new(&self.shell, &self.setup.options.window, None);
+        let window = LayerWindow::new(&self.shell, &self.setup.options.window, None, None);
         let surface = if self.setup.options.window.visible {
             Some(show_first(&window, &mut events, &mut state, hold)?)
         } else {
@@ -630,7 +641,7 @@ impl Run {
                     BackendEvent::Configured {
                         size,
                         scale,
-                        maximized: false,
+                        maximized: window.toplevel.as_ref().is_some_and(Toplevel::is_maximized),
                     }
                 } else {
                     BackendEvent::SurfaceCreated(window.info(size, scale, hold))
@@ -818,11 +829,11 @@ impl Run {
             }
         }
         while let Some(wanted) = driver.next_wanted(|wanted| self.waits(driver, wanted)) {
-            let surface = wanted.surface;
+            let (surface, opener) = (wanted.surface, wanted.parent);
             let attributes = wanted.attributes.clone();
             let mut popup = None;
             if let SurfaceRole::Popup(place) = attributes.role {
-                let parent = window_of(driver, wanted.parent);
+                let parent = window_of(driver, opener);
                 let parent = parent.filter(|parent| parent.is_open() && !parent.is_taken());
                 let Some(parent) = parent else {
                     driver.refused(
@@ -843,7 +854,9 @@ impl Run {
                 let (place, size) = wants.unwrap_or((place, Size::default()));
                 popup = Some(Popup::new(place, &parent, room, size, is_passed));
             }
-            let window = LayerWindow::new(&self.state.0, &attributes, popup);
+            let toplevel = matches!(attributes.role, SurfaceRole::Toplevel(_))
+                .then(|| Toplevel::new(&attributes, window_of(driver, opener).as_ref()));
+            let window = LayerWindow::new(&self.state.0, &attributes, popup, toplevel);
             if attributes.visible {
                 window.0.open();
                 self.opening.push((surface, window));
@@ -862,7 +875,9 @@ impl Run {
         if opens(wanted.surface) {
             return true;
         }
-        if !matches!(wanted.attributes.role, SurfaceRole::Popup(_)) {
+        let role = &wanted.attributes.role;
+        let dialog = matches!(role, SurfaceRole::Toplevel(ToplevelKind::Dialog { .. }));
+        if !dialog && !matches!(role, SurfaceRole::Popup(_)) {
             return false;
         }
         match window_of(driver, wanted.parent) {
@@ -1036,6 +1051,7 @@ ignore!(
     WlShm in wl_shm,
     ZwlrLayerShellV1 in zwlr_layer_shell_v1,
     WpCursorShapeManagerV1 in wp_cursor_shape_manager_v1,
+    ZxdgDecorationManagerV1 in zxdg_decoration_manager_v1,
     WpViewporter in wp_viewporter,
     XdgActivationV1 in xdg_activation_v1,
     WpFractionalScaleManagerV1 in wp_fractional_scale_manager_v1,

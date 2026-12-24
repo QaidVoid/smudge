@@ -180,10 +180,6 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         a_strip_that_closes_after_its_first_size_is_closed_for_the_app,
     ),
     (
-        "an_ordinary_window_beside_a_strip_is_refused",
-        an_ordinary_window_beside_a_strip_is_refused,
-    ),
-    (
         "a_shell_ends_with_its_compositor",
         a_shell_ends_with_its_compositor,
     ),
@@ -203,6 +199,7 @@ pub(crate) fn offer(screens: &[Screen]) -> Offer {
         screens: screens.to_vec(),
         layers: true,
         popups: 6,
+        decorations: true,
         fractions: true,
         tokens: true,
         shapes: true,
@@ -369,10 +366,6 @@ fn a_hidden_window_stays_hidden_whatever_changes() -> Result<(), String> {
     for change in ["overlay", "rename", "move WIDE-1", "move PLAIN-1"] {
         client.say(change);
     }
-    // The answer to this one shows that the client did all of them.
-    client.say("window");
-    let (before, refused) = client.until(|line| line == "Failed(Unsupported(Toplevel))");
-    assert!(refused.is_some(), "no refusal after {before:#?}");
     settle(&compositor, &mut client);
     assert_eq!(compositor.with(|desk| desk.surfaces.len()), 2);
     assert!(client.finish());
@@ -1313,19 +1306,6 @@ fn a_strip_that_closes_after_its_first_size_is_closed_for_the_app() -> Result<()
     Ok(())
 }
 
-fn an_ordinary_window_beside_a_strip_is_refused() -> Result<(), String> {
-    let compositor = Scripted::start("beside", offer(&[PLAIN]));
-    let mut client = start(&compositor, "strip");
-    shown(&compositor, 0);
-    client.say("window");
-    assert_eq!(client.line().as_deref(), Some("built"));
-    let said = client.line();
-    assert_eq!(said.as_deref(), Some("Failed(Unsupported(Toplevel))"));
-    step(&compositor, &mut client, 0);
-    assert!(client.finish());
-    Ok(())
-}
-
 fn a_shell_ends_with_its_compositor() -> Result<(), String> {
     let compositor = Scripted::start("gone", offer(&[PLAIN]));
     let client = start(&compositor, "strips");
@@ -1634,7 +1614,6 @@ pub(crate) fn listen_for(first: impl Fn(&str) -> bool + 'static) {
         "hello" => answer(4),
         "overlay" => window::update_layer(|layer| layer.layer(ShellLayer::Overlay)),
         "rename" => window::update_layer(|layer| layer.namespace("other")),
-        "window" => println!("{:?}", window::open(WindowAttributes::new(), panel).state()),
         "" => window::quit(),
         other => {
             let (what, name) = other.split_once(' ').expect("a verb and a monitor");

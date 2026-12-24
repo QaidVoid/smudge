@@ -155,7 +155,7 @@ impl Popup {
                     layer.get_popup(&popup);
                     popup
                 }
-                Role::Popup { object: parent, .. } => {
+                Role::Popup { object: parent, .. } | Role::Toplevel { object: parent, .. } => {
                     object.get_popup(Some(parent), &rules, queue, key)
                 }
             };
@@ -380,9 +380,9 @@ impl Dispatch<XdgSurface, u64> for State {
     ) {
         if let xdg_surface::Event::Configure { serial } = event
             && let Some(window) = state.0.window(*key)
-            && let Some(popup) = &window.popup
         {
-            let size = popup.given.get();
+            let given = window.popup.as_ref().map(|popup| popup.given.get());
+            let size = given.unwrap_or_default();
             window.configure.set(Some(Configure { serial, size }));
         }
     }

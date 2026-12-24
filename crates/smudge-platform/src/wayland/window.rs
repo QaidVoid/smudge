@@ -20,8 +20,10 @@ use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1:
     self, WpFractionalScaleV1,
 };
 use wayland_protocols::wp::viewporter::client::wp_viewport::{self, WpViewport};
+use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1;
 use wayland_protocols::xdg::shell::client::xdg_popup::XdgPopup;
 use wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface;
+use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
     self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1,
@@ -31,6 +33,7 @@ use super::outputs::SCALE_STEPS;
 use super::pointer::Heard;
 use super::popup::Popup;
 use super::present::ShmPresenter;
+use super::toplevel::Toplevel;
 use super::{Shell, State};
 use crate::backend::{SurfaceInfo, SurfaceRequest};
 use crate::color_scheme::Watch;
@@ -58,13 +61,24 @@ pub(super) enum Role {
         /// What sits beside the parent.
         popup: XdgPopup,
     },
+    /// An ordinary window.
+    Toplevel {
+        /// What takes the sizes of the compositor.
+        object: XdgSurface,
+        /// What has a title and can be maximized.
+        toplevel: XdgToplevel,
+        /// What says who draws the frame, where the compositor can.
+        decoration: Option<ZxdgToplevelDecorationV1>,
+    },
 }
 
 impl Role {
     fn acknowledge(&self, serial: u32) {
         match self {
             Role::Layer { object, .. } => object.ack_configure(serial),
-            Role::Popup { object, .. } => object.ack_configure(serial),
+            Role::Popup { object, .. } | Role::Toplevel { object, .. } => {
+                object.ack_configure(serial);
+            }
         }
     }
 }
@@ -99,6 +113,17 @@ impl Drop for Objects {
             Role::Layer { object, .. } => object.destroy(),
             Role::Popup { object, popup } => {
                 popup.destroy();
+                object.destroy();
+            }
+            Role::Toplevel {
+                object,
+                toplevel,
+                decoration,
+            } => {
+                if let Some(decoration) = decoration {
+                    decoration.destroy();
+                }
+                toplevel.destroy();
                 object.destroy();
             }
         }
@@ -144,6 +169,8 @@ pub(crate) struct Shown {
     objects: RefCell<Option<Objects>>,
     /// What it is beside another window, if it belongs to one.
     pub(super) popup: Option<Popup>,
+    /// What it is as an ordinary window, if it is one.
+    pub(super) toplevel: Option<Toplevel>,
     /// The popups that belong to it and to its popups. A popup keeps none
     /// itself.
     stack: RefCell<Vec<Stacked>>,
@@ -198,9 +225,15 @@ impl Shown {
         let queue = &shell.queue;
         let key = shell.name(self);
         let surface = shell.compositor.create_surface(queue, key);
-        let role = match &self.popup {
-            Some(popup) => popup.show(&surface, queue, key),
-            None => Some(self.show_layer(&surface, key)),
+        let role = match (&self.popup, &self.toplevel) {
+            (Some(popup), _) => popup.show(&surface, queue, key),
+            (None, Some(toplevel)) => {
+                let outputs = shell.outputs.borrow();
+                let output = self.output.get();
+                let output = output.and_then(|output| outputs.handle(output));
+                toplevel.show(shell, &surface, output, key)
+            }
+            (None, None) => Some(self.show_layer(&surface, key)),
         };
         let Some(role) = role else {
             surface.destroy();
@@ -252,8 +285,14 @@ impl Shown {
                 });
                 shell.connection.display().sync(queue, Opens(key));
             }
+            None if self.toplevel.is_some() => self.commit(),
             None => self.arrange(),
         }
+    }
+
+    /// Returns whether the window is a surface of a desktop shell.
+    fn is_layer(&self) -> bool {
+        self.popup.is_none() && self.toplevel.is_none()
     }
 
     /// Makes `surface` one of a desktop shell.
@@ -354,7 +393,7 @@ impl Shown {
         let objects = self.objects.borrow();
         let renamed = |objects: &Objects| match &objects.role {
             Role::Layer { namespace, .. } => *namespace != self.layer.borrow().namespace,
-            Role::Popup { .. } => false,
+            Role::Popup { .. } | Role::Toplevel { .. } => false,
         };
         self.moves_to.get().is_some() || objects.as_ref().is_some_and(renamed)
     }
@@ -368,9 +407,9 @@ impl Shown {
     }
 
     /// Goes to the monitor `output`, and returns whether that is there. A popup
-    /// stays beside its parent.
+    /// stays beside its parent, and the compositor places an ordinary window.
     fn go_to(&self, output: OutputId) -> bool {
-        let there = self.popup.is_none() && self.shell.outputs.borrow().handle(output).is_some();
+        let there = self.is_layer() && self.shell.outputs.borrow().handle(output).is_some();
         if there && self.objects.borrow().is_none() {
             self.output.set(Some(output));
         } else if there {
@@ -451,9 +490,10 @@ impl Shown {
         let rescaled = self.rescaled.take();
         if let Some(Configure { serial, size }) = configure {
             let own = |length: f32| (length.round() as u32).max(1);
-            let own = match &self.popup {
-                Some(popup) => popup.wanted(),
-                None => (own(self.size.width), own(self.size.height)),
+            let own = match (&self.popup, &self.toplevel) {
+                (Some(popup), _) => popup.wanted(),
+                (None, Some(toplevel)) => toplevel.settle(),
+                (None, None) => (own(self.size.width), own(self.size.height)),
             };
             let or = |given: u32, own: u32| if given == 0 { own } else { given };
             let shadow = self.shadow();
@@ -495,10 +535,14 @@ impl Shown {
         scale: f32,
         hold: Option<web_time::Instant>,
     ) -> SurfaceInfo {
+        let mut info = SurfaceInfo::new(size, scale);
+        if let Some(toplevel) = &self.toplevel {
+            info.geometry = toplevel.state(info.geometry);
+        }
         SurfaceInfo {
             output: self.on(),
             first_frame_hold: hold,
-            ..SurfaceInfo::new(size, scale)
+            ..info
         }
     }
 
@@ -790,19 +834,22 @@ impl LayerWindow {
         shell: &Rc<Shell>,
         attributes: &WindowAttributes,
         popup: Option<Popup>,
+        toplevel: Option<Toplevel>,
     ) -> LayerWindow {
         let layer = match &attributes.role {
             SurfaceRole::Layer(layer) => layer.clone(),
             _ => LayerAttributes::default(),
         };
+        let covers = toplevel.as_ref().is_none_or(Toplevel::starts_fullscreen);
         LayerWindow(Rc::new(Shown {
             shell: Rc::clone(shell),
             objects: RefCell::default(),
             popup,
+            toplevel,
             stack: RefCell::default(),
             layer: RefCell::new(layer),
             size: attributes.size,
-            output: Cell::new(attributes.output),
+            output: Cell::new(attributes.output.filter(|_| covers)),
             entered: RefCell::default(),
             configure: Cell::default(),
             logical: Cell::default(),
@@ -833,10 +880,19 @@ impl LayerWindow {
     pub(crate) fn request(&mut self, request: SurfaceRequest<'_>) -> bool {
         let shown = &*self.0;
         match request {
-            SurfaceRequest::Command(WindowCommand::SetLayer(layer)) if shown.popup.is_none() => {
+            SurfaceRequest::Command(WindowCommand::SetLayer(layer)) if shown.is_layer() => {
                 shown.sit(layer);
             }
             SurfaceRequest::Command(WindowCommand::MoveTo(output)) => return shown.go_to(output),
+            SurfaceRequest::Title(title) => {
+                let objects = shown.objects.borrow();
+                let role = objects.as_ref().map(|objects| &objects.role);
+                let (Some(own), Some(Role::Toplevel { toplevel, .. })) = (&shown.toplevel, role)
+                else {
+                    return false;
+                };
+                own.rename(toplevel, title);
+            }
             SurfaceRequest::Cursor(cursor) => {
                 shown.cursor.set(cursor);
                 shown.change_cursor();
@@ -848,6 +904,18 @@ impl LayerWindow {
             _ => return false,
         }
         true
+    }
+
+    /// Returns whether the window is maximized.
+    pub(crate) fn maximized(&self) -> bool {
+        let toplevel = self.0.toplevel.as_ref();
+        toplevel.is_some_and(Toplevel::is_maximized)
+    }
+
+    /// Returns whether the window covers its screen.
+    pub(crate) fn fullscreen(&self) -> bool {
+        let toplevel = self.0.toplevel.as_ref();
+        toplevel.is_some_and(Toplevel::is_fullscreen)
     }
 
     /// Returns whether the compositor has yet to tell when to draw the next

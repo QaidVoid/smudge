@@ -284,8 +284,8 @@ pub enum ToplevelKind {
 pub enum Capability {
     /// Showing more than one window.
     SeveralWindows,
-    /// Showing ordinary windows. An app on Wayland whose first window has the
-    /// role [`SurfaceRole::Layer`] cannot do it yet.
+    /// Showing ordinary windows. Every window system can, except a Wayland
+    /// compositor that only shows the surfaces of a desktop shell.
     Toplevel,
     /// Keeping a dialog above the window whose code opened it.
     DialogParent,

@@ -31,6 +31,9 @@ mod scripted;
 #[path = "support/server.rs"]
 mod server;
 #[cfg(target_os = "linux")]
+#[path = "support/toplevels.rs"]
+mod toplevels;
+#[cfg(target_os = "linux")]
 #[path = "support/widgets.rs"]
 mod widgets;
 
@@ -163,6 +166,7 @@ mod linux {
             .chain(crate::keys::CHECKS)
             .chain(crate::input_methods::CHECKS)
             .chain(crate::popups::CHECKS)
+            .chain(crate::toplevels::CHECKS)
             .chain(crate::widgets::CHECKS)
             .chain(crate::activation::CHECKS);
         let count = checks.clone().count();
@@ -287,6 +291,7 @@ mod linux {
             ended
                 .or_else(|| crate::input_methods::client(name))
                 .or_else(|| crate::popups::client(name))
+                .or_else(|| crate::toplevels::client(name))
                 .or_else(|| crate::widgets::client(name))
                 .or_else(|| crate::activation::client(name))
         };

@@ -33,10 +33,15 @@ use wayland_protocols::xdg::activation::v1::server::{
     xdg_activation_token_v1::{self, XdgActivationTokenV1},
     xdg_activation_v1::{self, XdgActivationV1},
 };
+use wayland_protocols::xdg::decoration::zv1::server::{
+    zxdg_decoration_manager_v1::{self, ZxdgDecorationManagerV1},
+    zxdg_toplevel_decoration_v1::{self, Mode, ZxdgToplevelDecorationV1},
+};
 use wayland_protocols::xdg::shell::server::{
     xdg_popup::{self, XdgPopup},
     xdg_positioner::{self, XdgPositioner},
     xdg_surface::{self, XdgSurface},
+    xdg_toplevel::{self, XdgToplevel},
     xdg_wm_base::{self, XdgWmBase},
 };
 use wayland_protocols::xdg::xdg_output::zv1::server::{
@@ -95,6 +100,8 @@ pub(crate) struct Offer {
     pub(crate) layers: bool,
     /// The version of the popups, or 0 where there are none.
     pub(crate) popups: u32,
+    /// Whether it draws the frames of ordinary windows.
+    pub(crate) decorations: bool,
     /// Whether it scales by fractions, for which it stretches buffers.
     pub(crate) fractions: bool,
     /// Whether it gives programs tokens for the focus.
@@ -313,6 +320,8 @@ pub(crate) struct Desk {
     pub(crate) silent: bool,
     /// Where the next popup goes, as its corner beside that of its parent.
     pub(crate) puts: (i32, i32),
+    /// The size and the states that a new ordinary window hears first.
+    pub(crate) starts: ((i32, i32), Vec<xdg_toplevel::State>),
     /// Whether the next layer surface that gets a popup closes right before that.
     pub(crate) snatches: bool,
     /// The monitor for a surface that names none, instead of the first one.
@@ -358,6 +367,8 @@ pub(crate) struct Surface {
     pub(crate) role: Option<Role>,
     /// What it is as a popup, if it is one.
     pub(crate) popup: Option<Popup>,
+    /// What it is as an ordinary window, if it is one.
+    pub(crate) toplevel: Option<Toplevel>,
     /// Whether it is there still.
     pub(crate) alive: bool,
     /// The buffer of the next commit, or none to show nothing from then on.
@@ -390,6 +401,13 @@ pub(crate) struct Picture {
     pub(crate) format: wl_shm::Format,
     /// Blue, green, red and alpha.
     pub(crate) pixels: Vec<u8>,
+}
+
+impl Surface {
+    /// Returns whether this is what the client knows as `object`.
+    pub(crate) fn is(&self, object: &WlSurface) -> bool {
+        self.object == *object
+    }
 }
 
 impl Picture {
@@ -462,6 +480,25 @@ pub(crate) struct Popup {
     pub(crate) settled: bool,
 }
 
+/// What an ordinary window is.
+pub(crate) struct Toplevel {
+    object: XdgToplevel,
+    shell: XdgSurface,
+    pub(crate) title: String,
+    pub(crate) app_id: String,
+    /// The least and the most that it takes.
+    pub(crate) limits: [(i32, i32); 2],
+    /// The surface that it belongs to, if it is a dialog.
+    pub(crate) parent: Option<WlSurface>,
+    decoration: Option<ZxdgToplevelDecorationV1>,
+    /// Whether the client asked the compositor for the frame, if it said so.
+    pub(crate) decorated: Option<bool>,
+    /// The sizes it was told and has not answered, each with its serial.
+    told: Vec<(u32, (i32, i32))>,
+    /// The size that it answered last.
+    answered: Option<(i32, i32)>,
+}
+
 /// Where a popup goes beside its parent.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Rules {
@@ -492,6 +529,9 @@ impl Desk {
         if offer.popups > 0 {
             display.create_global::<Desk, XdgWmBase, ()>(offer.popups, ());
         }
+        if offer.decorations {
+            display.create_global::<Desk, ZxdgDecorationManagerV1, ()>(1, ());
+        }
         if offer.fractions {
             display.create_global::<Desk, WpViewporter, ()>(1, ());
             display.create_global::<Desk, WpFractionalScaleManagerV1, ()>(1, ());
@@ -507,6 +547,7 @@ impl Desk {
             keeps_buffers: false,
             silent: false,
             puts: (0, 0),
+            starts: ((0, 0), Vec::new()),
             snatches: false,
             chooses: None,
             gone: Vec::new(),
@@ -609,6 +650,21 @@ impl Desk {
     pub(crate) fn popups(&self) -> impl Iterator<Item = &Surface> {
         let each = self.surfaces.iter();
         each.filter(|one| one.alive && one.popup.is_some())
+    }
+
+    /// Tells the ordinary window numbered `at` a size, with zero where it decides,
+    /// and how it stands.
+    pub(crate) fn tell(&mut self, at: usize, size: (i32, i32), states: &[xdg_toplevel::State]) {
+        self.serial += 1;
+        let toplevel = self.surfaces[at].toplevel.as_mut();
+        let toplevel = toplevel.expect("an ordinary window");
+        toplevel.configure(self.serial, size, states);
+    }
+
+    /// Asks the ordinary window numbered `at` to close.
+    pub(crate) fn ask_to_close(&self, at: usize) {
+        let toplevel = self.surfaces[at].toplevel.as_ref();
+        toplevel.expect("an ordinary window").object.close();
     }
 
     /// Tells the client that nobody wants the popup numbered `at` anymore.
@@ -767,6 +823,15 @@ impl Desk {
         found.expect("a popup")
     }
 
+    fn toplevel(&mut self, object: &XdgToplevel) -> &mut Surface {
+        let mut each = self.surfaces.iter_mut();
+        let found = each.find(|one| {
+            let toplevel = one.toplevel.as_ref();
+            toplevel.is_some_and(|one| one.object == *object)
+        });
+        found.expect("an ordinary window")
+    }
+
     /// Returns the surface that `popup` belongs to in the end.
     fn root_of(&self, popup: &WlSurface) -> Option<&Surface> {
         let surface = self.surfaces.iter().find(|one| one.object == *popup)?;
@@ -778,12 +843,17 @@ impl Desk {
 
     /// Returns the monitor of the surface that `popup` belongs to in the end.
     fn screen_of(&self, popup: &WlSurface) -> Option<&'static str> {
-        self.root_of(popup)?.role.as_ref()?.screen
+        let root = self.root_of(popup)?;
+        if root.toplevel.is_some() {
+            return self.monitors.first().map(|one| one.screen.name);
+        }
+        root.role.as_ref()?.screen
     }
 
     fn commit(&mut self, object: &WlSurface) {
         let screen_of = self.screen_of(object);
         let (silent, serial) = (self.silent, self.serial + 1);
+        let starts = self.starts.clone();
         let sizes: Vec<Screen> = self.monitors.iter().map(|one| one.screen).collect();
         let surface = self.surface(object);
         surface.trace.push(String::from("commit"));
@@ -852,6 +922,26 @@ impl Desk {
                 entered = screen_of;
             }
         }
+        if let Some(toplevel) = &mut surface.toplevel {
+            if buffer.is_some() && toplevel.answered.is_none() {
+                let error = xdg_surface::Error::UnconfiguredBuffer;
+                let shell = &toplevel.shell;
+                shell.post_error(error, "a buffer before the first answer");
+                return;
+            }
+            let [least, most] = toplevel.limits;
+            if (most.0 > 0 && most.0 < least.0) || (most.1 > 0 && most.1 < least.1) {
+                let error = xdg_toplevel::Error::InvalidSize;
+                toplevel.object.post_error(error, "limits without a size");
+                return;
+            }
+            if toplevel.told.is_empty() && toplevel.answered.is_none() && !silent {
+                toplevel.configure(serial, starts.0, &starts.1);
+            }
+            if buffer.is_some() && surface.picture.is_none() {
+                entered = screen_of;
+            }
+        }
         if let Some(buffer) = &buffer {
             let pixels: &Pixels = buffer.data().expect("a buffer of shared memory");
             let whole = pixels.read();
@@ -874,6 +964,13 @@ impl Desk {
                 let framed = popup.framed.map(|[_, _, width, height]| (width, height));
                 let shown = framed.or(Some((wide, high)));
                 assert_eq!(shown, popup.answered, "a size that nobody agreed to");
+            }
+            if let Some(toplevel) = &surface.toplevel {
+                let (width, height) = toplevel.answered.expect("it answered");
+                assert!(
+                    [0, wide].contains(&width) && [0, high].contains(&height),
+                    "{wide} by {high} is not the size that it agreed to"
+                );
             }
             let covers = |[x, y, width, height]: [i32; 4]| {
                 x <= 0
@@ -917,6 +1014,16 @@ impl Role {
     fn close(&mut self) {
         self.closed = true;
         self.object.closed();
+    }
+}
+
+impl Toplevel {
+    fn configure(&mut self, serial: u32, size: (i32, i32), states: &[xdg_toplevel::State]) {
+        self.told.push((serial, size));
+        let states = states.iter();
+        let states = states.flat_map(|state| u32::from(*state).to_ne_bytes());
+        self.object.configure(size.0, size.1, states.collect());
+        self.shell.configure(serial);
     }
 }
 
@@ -990,6 +1097,7 @@ offer!(
     WpFractionalScaleManagerV1,
     WpCursorShapeManagerV1,
     XdgActivationV1,
+    ZxdgDecorationManagerV1,
 );
 
 /// Answers the requests of an object, for which `$desk`, `$object`, `$request`,
@@ -1235,6 +1343,7 @@ requests!(
                 trace: Vec::new(),
                 role: None,
                 popup: None,
+                toplevel: None,
                 alive: true,
                 attached: None,
                 damage: Vec::new(),
@@ -1352,6 +1461,11 @@ requests!(
                 assert!(
                     popup.is_none_or(|popup| !popup.shell.is_alive()),
                     "a popup without its surface"
+                );
+                let toplevel = surface.toplevel.as_ref();
+                assert!(
+                    toplevel.is_none_or(|toplevel| !toplevel.shell.is_alive()),
+                    "a window without its surface"
                 );
                 surface.trace.push(String::from("destroy"));
                 surface.alive = false;
@@ -1602,16 +1716,39 @@ requests!(
                 surface.trace.push(String::from("get_popup"));
                 surface.popup = Some(popup);
             }
+            xdg_surface::Request::GetToplevel { id } => {
+                let toplevel = Toplevel {
+                    object: init.init(id, ()),
+                    shell: object.clone(),
+                    title: String::new(),
+                    app_id: String::new(),
+                    limits: [(0, 0); 2],
+                    parent: None,
+                    decoration: None,
+                    decorated: None,
+                    told: Vec::new(),
+                    answered: None,
+                };
+                let surface = desk.surface(surface);
+                surface.trace.push(String::from("get_toplevel"));
+                surface.toplevel = Some(toplevel);
+            }
             xdg_surface::Request::AckConfigure { serial } => {
                 let surface = desk.surface(surface);
                 surface.trace.push(String::from("ack_configure"));
-                let popup = surface.popup.as_mut().expect("a popup");
-                let at = popup.told.iter().position(|(told, _)| *told == serial);
+                let (told, answered) = match (&mut surface.popup, &mut surface.toplevel) {
+                    (Some(popup), _) => (&mut popup.told, &mut popup.answered),
+                    (None, toplevel) => {
+                        let toplevel = toplevel.as_mut().expect("a role");
+                        (&mut toplevel.told, &mut toplevel.answered)
+                    }
+                };
+                let at = told.iter().position(|(told, _)| *told == serial);
                 let Some(at) = at else {
                     let error = xdg_surface::Error::InvalidSerial;
                     return object.post_error(error, "an answer to nothing");
                 };
-                popup.answered = popup.told.drain(..=at).next_back().map(|(_, size)| size);
+                *answered = told.drain(..=at).next_back().map(|(_, size)| size);
             }
             xdg_surface::Request::SetWindowGeometry {
                 x,
@@ -1698,5 +1835,100 @@ requests!(
             popup.configure(serial);
         }
         _ => {}
+    }
+);
+
+requests!(
+    XdgToplevel,
+    (),
+    xdg_toplevel,
+    |desk, object, request, _, _| {
+        use xdg_toplevel::Request;
+        if let Request::SetParent { parent } = &request {
+            let parent = parent.as_ref().map(|parent| {
+                let parent = desk.toplevel(parent);
+                assert!(parent.picture.is_some(), "the parent shows already");
+                parent.object.clone()
+            });
+            let toplevel = desk.toplevel(object).toplevel.as_mut();
+            toplevel.expect("an ordinary window").parent = parent;
+        }
+        let own = desk.toplevel(object).object.clone();
+        let above = desk.popups().any(|one| {
+            let popup = one.popup.as_ref().expect("a popup");
+            popup.object.is_alive() && popup.parent.as_ref() == Some(&own)
+        });
+        let surface = desk.toplevel(object);
+        let toplevel = surface.toplevel.as_mut().expect("an ordinary window");
+        let said = match request {
+            Request::SetTitle { title } => {
+                toplevel.title = title;
+                "set_title"
+            }
+            Request::SetAppId { app_id } => {
+                toplevel.app_id = app_id;
+                "set_app_id"
+            }
+            Request::SetMinSize { width, height } => {
+                toplevel.limits[0] = (width, height);
+                return;
+            }
+            Request::SetMaxSize { width, height } => {
+                toplevel.limits[1] = (width, height);
+                return;
+            }
+            Request::SetParent { .. } => "set_parent",
+            Request::SetMaximized => "set_maximized",
+            Request::SetFullscreen { output } => {
+                let name = output.and_then(|output| output.data::<&'static str>().copied());
+                let said = format!("set_fullscreen {}", name.unwrap_or("anywhere"));
+                return surface.trace.push(said);
+            }
+            Request::Destroy => {
+                assert!(!above, "a popup goes before its parent");
+                let decoration = toplevel.decoration.as_ref();
+                assert!(
+                    decoration.is_none_or(|decoration| !decoration.is_alive()),
+                    "a frame goes before its window"
+                );
+                "destroy toplevel"
+            }
+            _ => return,
+        };
+        surface.trace.push(String::from(said));
+    }
+);
+
+requests!(
+    ZxdgDecorationManagerV1,
+    (),
+    zxdg_decoration_manager_v1,
+    |desk, _, request, _, init| {
+        use zxdg_decoration_manager_v1::Request;
+        if let Request::GetToplevelDecoration { id, toplevel } = request {
+            let surface = desk.toplevel(&toplevel);
+            assert!(
+                surface.picture.is_none(),
+                "a frame comes before the picture"
+            );
+            let decoration = init.init(id, toplevel);
+            let toplevel = surface.toplevel.as_mut().expect("an ordinary window");
+            toplevel.decoration = Some(decoration);
+        }
+    }
+);
+
+requests!(
+    ZxdgToplevelDecorationV1,
+    XdgToplevel,
+    zxdg_toplevel_decoration_v1,
+    |desk, object, request, toplevel, _| {
+        if let zxdg_toplevel_decoration_v1::Request::SetMode { mode } = request {
+            let mode = mode.into_result().expect("a known mode");
+            object.configure(mode);
+            let surface = desk.toplevel(toplevel);
+            let toplevel = surface.toplevel.as_mut().expect("an ordinary window");
+            toplevel.decorated = Some(mode == Mode::ServerSide);
+        }
     }
 );
