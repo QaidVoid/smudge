@@ -27,7 +27,6 @@ use smudge_platform::backend::accesskit::{
 use self::details::Details;
 use super::keyboard::{Keyboard, Source};
 use super::{Host, services};
-#[cfg(target_os = "android")]
 use crate::bridge::HostedSlot;
 
 mod details;
@@ -66,23 +65,45 @@ pub(crate) struct Reader {
     anew: bool,
     veil: Veil,
     events: Vec<QueuedEvents>,
-    /// The nodes that the reader went to, the latest one last.
+    /// Android's numbers for the nodes that it asked for.
+    numbers: HashMap<NodeId, i32>,
+    /// Where the reader went, the latest place last.
     stops: Vec<Stop>,
     /// Whether what held the last of them has closed.
     returns: bool,
     /// The node that Android says the reader is on.
     #[cfg(target_os = "android")]
     reads: Option<i32>,
+    /// The hosted view that the reader is on.
+    hosted: Option<i32>,
+    /// What there is to read before and after that view, in the order of the
+    /// app.
+    around: [Vec<WidgetId>; 2],
+    /// Whether that view went with the reader on it, which has not come to
+    /// another place yet.
+    strands: bool,
 }
 
-/// A node that the reader went to.
+/// Somewhere a reader can be.
+#[cfg_attr(
+    not(any(target_os = "android", test)),
+    expect(dead_code, reason = "a reader goes somewhere only through Java")
+)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    /// A node, by Android's number for it.
+    Node(i32),
+    /// A hosted view, by its number.
+    Hosted(i32),
+}
+
+/// A place that the reader went to.
 #[cfg_attr(
     not(any(target_os = "android", test)),
     expect(dead_code, reason = "a reader goes somewhere only through Java")
 )]
 struct Stop {
-    /// Android's number for it.
-    id: i32,
+    place: Place,
     /// The dialog, the menu or the list of choices around it.
     popup: Option<WidgetId>,
 }
@@ -106,13 +127,38 @@ impl Reader {
             let open = |popup| app.is_projected(popup) || app.has_visible_part(popup);
             stop.popup.is_some_and(|popup| !open(popup))
         };
+        self.numbers
+            .retain(|node, _| app.has_widget(WidgetId::from_u64(node.0)));
         self.returns |= self.stops.last().is_some_and(closed);
         self.stops.retain(|stop| !closed(stop));
+        self.look_around(app);
     }
 
     /// Returns whether there are events to raise.
     pub(crate) fn has_events(&self) -> bool {
-        self.returns || !self.events.is_empty()
+        self.returns || self.strands || !self.events.is_empty()
+    }
+
+    /// Notes what lies around the hosted view that the reader is on. One behind
+    /// a dialog is gone for the reader. So is one that is cut off, also while
+    /// Java still draws the row of pixels that its edge shares with what shows.
+    fn look_around(&mut self, app: &App) {
+        let Some(number) = self.hosted else {
+            return;
+        };
+        let slot = HostedSlot::of(app, number);
+        let mut page = page(app);
+        match page.iter().position(|id| Some(*id) == slot) {
+            Some(at) => {
+                let after = page.split_off(at + 1);
+                page.pop();
+                self.around = [page, after];
+            }
+            None => {
+                self.hosted = None;
+                self.strands = true;
+            }
+        }
     }
 
     fn take_events(&mut self) -> Vec<QueuedEvents> {
@@ -122,7 +168,8 @@ impl Reader {
     /// Notes where the reader is.
     #[cfg(any(target_os = "android", test))]
     fn visit(&mut self, stop: Stop) {
-        self.stops.retain(|before| before.id != stop.id);
+        self.strands = false;
+        self.stops.retain(|before| before.place != stop.place);
         let beside = |before: &Stop| before.popup == stop.popup;
         if self.stops.iter().filter(|before| beside(before)).count() == STOPS {
             let oldest = self.stops.iter().position(beside);
@@ -265,6 +312,47 @@ impl Veil {
     }
 }
 
+/// Returns what shows and has something to read, in the order of the app. A
+/// hosted view is there with the element that has it.
+fn page(app: &App) -> Vec<WidgetId> {
+    let mut page = Vec::new();
+    let mut stack = app.semantics_roots();
+    stack.reverse();
+    while let Some(id) = stack.pop() {
+        let shows = app.visible_bounds(id).is_some();
+        if let Some(has_view) = app.read_widget(id, HostedSlot::has_view) {
+            page.extend((shows && has_view).then_some(id));
+            continue;
+        }
+        if !app.has_visible_part(id) {
+            continue;
+        }
+        let Some(node) = app.semantics_node(id) else {
+            continue;
+        };
+        let reads = node.label.is_some() || node.children.is_empty();
+        page.extend((shows && reads).then_some(id));
+        stack.extend(node.children.iter().rev());
+    }
+    page
+}
+
+/// Returns `page` with what is nearest to a lost place first, where `around`
+/// was before and after it. What is new between the two took that place.
+#[cfg(any(target_os = "android", test))]
+fn nearest(page: &[WidgetId], [before, after]: &[Vec<WidgetId>; 2]) -> Vec<WidgetId> {
+    let at = |id: &WidgetId| page.iter().position(|other| other == id);
+    let start = before.iter().rev().find_map(at).map_or(0, |at| at + 1);
+    let end = after.iter().find_map(at).unwrap_or(page.len()).max(start);
+    let (mut before, mut after) = (page[..start].iter().rev(), page[end..].iter());
+    let mut near = page[start..end].to_vec();
+    while near.len() < page.len() {
+        near.extend(after.next());
+        near.extend(before.next());
+    }
+    near
+}
+
 /// Returns the dialog, the menu or the list of choices around `node`.
 #[cfg(any(target_os = "android", test))]
 fn popup(app: &mut DriverHandle, node: NodeId) -> Option<WidgetId> {
@@ -278,6 +366,31 @@ fn popup(app: &mut DriverHandle, node: NodeId) -> Option<WidgetId> {
         next = node.parent.and_then(|parent| app.semantics_node(parent));
     }
     None
+}
+
+#[cfg(any(target_os = "android", test))]
+impl Reader {
+    /// Returns where the reader goes now that what it was in has closed or that
+    /// the hosted view it was on went, the best place first. Android has to have
+    /// asked for a node to go there. Without any the reader waits for one.
+    fn ways(&mut self, app: &App) -> Vec<Place> {
+        let mut ways = Vec::new();
+        if std::mem::take(&mut self.returns) {
+            ways.extend(self.stops.iter().rev().map(|stop| stop.place));
+        }
+        if self.strands {
+            let place = |id: WidgetId| {
+                let number = app.read_widget(id, HostedSlot::number);
+                let node = || self.numbers.get(&NodeId(id.as_u64())).copied();
+                number
+                    .map(Place::Hosted)
+                    .or_else(|| node().map(Place::Node))
+            };
+            let near = nearest(&page(app), &self.around);
+            ways.extend(near.into_iter().filter_map(place));
+        }
+        ways
+    }
 }
 
 /// The methods that need Java, and with it a device.
@@ -310,25 +423,38 @@ impl Reader {
         }
     }
 
-    /// Takes the reader back to the last node it was on that is still there.
-    fn go_back(&mut self, env: &mut Env<'_>) -> Result<()> {
-        if !std::mem::take(&mut self.returns) {
-            return Ok(());
-        }
-        let Some(read) = PlatformAction::from_java(env, READ, &JObject::null())? else {
-            return Ok(());
+    /// Takes the reader to the first of the places of [`Reader::ways`] that is
+    /// there. Returns the number of a hosted view, which Java goes to, or zero.
+    fn go_back(&mut self, handle: &mut DriverHandle, env: &mut Env<'_>) -> Result<i32> {
+        let app = handle.app();
+        let ways = self.ways(app);
+        let there = |reader: &mut Reader, env: &mut Env<'_>, place| match place {
+            Place::Node(id) => reader.node(env, id).is_some(),
+            Place::Hosted(number) => {
+                let slot = HostedSlot::of(app, number);
+                slot.is_some_and(|slot| app.visible_bounds(slot).is_some())
+            }
         };
-        let back = (0..self.stops.len()).rev().map(|at| self.stops[at].id);
-        let ids: Vec<_> = back.collect();
-        let id = ids.into_iter().find(|id| self.node(env, *id).is_some());
-        if let Some(id) = id.filter(|_| self.reads != id) {
+        let place = ways.into_iter().find(|place| there(self, env, *place));
+        let id = match place {
+            Some(Place::Hosted(number)) if self.hosted != Some(number) => return Ok(number),
+            Some(Place::Node(id)) if self.strands || self.reads != Some(id) => id,
+            _ => return Ok(if self.strands { -1 } else { 0 }),
+        };
+        if let Some(node) = self.node(env, id) {
+            let popup = popup(handle, node);
+            let place = Place::Node(id);
+            self.visit(Stop { place, popup });
+        }
+        if let Some(read) = PlatformAction::from_java(env, READ, &JObject::null())? {
             self.reads = Some(id);
+            self.hosted = None;
             let events = self
                 .adapter
                 .perform_action(&mut Wishes::default(), id, &read);
             self.events.extend(events);
         }
-        Ok(())
+        Ok(0)
     }
 }
 
@@ -357,6 +483,7 @@ impl Host {
         if id != VIEW
             && let Some(node) = self.reader.node(env, id)
         {
+            self.reader.numbers.insert(node, id);
             self.complete(env, &info, node)?;
         }
         Ok(info)
@@ -434,8 +561,10 @@ impl Host {
         self.reader.events.extend(events.filter(|_| done));
         if code == READ && done {
             let popup = popup(app, node);
-            self.reader.visit(Stop { id, popup });
+            let place = Place::Node(id);
+            self.reader.visit(Stop { place, popup });
             self.reader.reads = Some(id);
+            self.reader.hosted = None;
         }
         if code == LEAVE && there {
             self.reader.reads = None;
@@ -445,25 +574,26 @@ impl Host {
 
     /// Takes the events that wait, and first takes the reader back from what
     /// has closed. Whoever raises them must have let go of the host, because
-    /// Android can ask about a node meanwhile.
+    /// Android can ask about a node meanwhile. Also returns the number of the
+    /// hosted view that the reader has to go to, zero, or -1 while it waits for
+    /// a node to go to.
     ///
     /// # Errors
     ///
     /// Returns the error of a call to Java.
-    pub(crate) fn told(&mut self, env: &mut Env<'_>) -> Result<Vec<QueuedEvents>> {
-        self.reader.go_back(env)?;
-        Ok(self.reader.take_events())
+    pub(crate) fn told(&mut self, env: &mut Env<'_>) -> Result<(Vec<QueuedEvents>, i32)> {
+        let number = match &mut self.app {
+            Some(app) => self.reader.go_back(app, env)?,
+            None => 0,
+        };
+        Ok((self.reader.take_events(), number))
     }
 
-    /// Returns whether a reader may go to the hosted view with this number. It
-    /// must not while a dialog lies above the view.
-    pub(crate) fn reaches(&mut self, view: i32, number: i32) -> bool {
-        let shows = self.shows(view);
-        let app = self.app.as_mut().filter(|_| shows);
-        app.is_some_and(|app| {
-            app.app()
-                .reaches_widget(|slot: &HostedSlot| slot.number() == number)
-        })
+    /// Returns the number of the hosted view that stands in the node `id`, -1
+    /// for one that another node has, or zero for a node of the app.
+    pub(crate) fn hosted(&mut self, env: &mut Env<'_>, view: i32, id: i32) -> i32 {
+        let node = self.reader.node(env, id).filter(|_| self.shows(view));
+        node.map_or(0, |node| self.stands_in(node))
     }
 
     /// Does what the reader asks of the node `id`. `code` is Android's number
@@ -498,6 +628,52 @@ impl Host {
 
 #[cfg(any(target_os = "android", test))]
 impl Host {
+    /// Returns what `Host::hosted` does for a node of the adapter.
+    fn stands_in(&mut self, node: NodeId) -> i32 {
+        let id = WidgetId::from_u64(node.0);
+        let app = self.app.as_mut().map(DriverHandle::app);
+        let number = app.and_then(|app| {
+            let number = app.read_widget(id, HostedSlot::number)?;
+            let own = HostedSlot::of(app, number) == Some(id);
+            Some(if own { number } else { -1 })
+        });
+        number.unwrap_or(0)
+    }
+
+    /// Returns Android's number for the node that a hosted view stands in, once
+    /// Android has asked for that node. The adapter tells no number before.
+    pub(crate) fn slot(&mut self, view: i32, number: i32) -> Option<i32> {
+        let shows = self.shows(view);
+        let app = self.app.as_mut().filter(|_| shows)?;
+        let slot = HostedSlot::of(app.app(), number)?;
+        self.reader.numbers.get(&NodeId(slot.as_u64())).copied()
+    }
+
+    /// Notes that the reader went to a hosted view.
+    pub(crate) fn visits(&mut self, view: i32, number: i32) {
+        let shows = self.shows(view);
+        let Some(app) = self.app.as_mut().filter(|_| shows) else {
+            return;
+        };
+        if let Some(slot) = HostedSlot::of(app.app(), number) {
+            let popup = popup(app, NodeId(slot.as_u64()));
+            let place = Place::Hosted(number);
+            self.reader.visit(Stop { place, popup });
+            self.reader.hosted = Some(number);
+            self.reader.look_around(app.app());
+        }
+    }
+
+    /// Notes that a hosted view goes, or stops to show, with the reader on it.
+    pub(crate) fn leaves(&mut self, view: i32, number: i32) -> i32 {
+        self.call(|host| {
+            if host.shows(view) && host.reader.hosted == Some(number) {
+                host.reader.hosted = None;
+                host.reader.strands = true;
+            }
+        })
+    }
+
     /// Does something to a node that the adapter knows no action for. Returns
     /// whether the app did it, or `None` for an action of the adapter.
     fn act_beyond(&mut self, node: NodeId, code: i32, text: Option<String>) -> Option<bool> {

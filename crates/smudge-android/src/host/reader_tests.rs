@@ -22,7 +22,8 @@ use smudge_text::{
 use smudge_widgets::{dropdown, modal};
 
 use super::details::{self, Details};
-use super::{STOPS, Stop, Veil, popup};
+use super::{Place, STOPS, Stop, Veil, popup};
+use crate::bridge::{HostedSlot, bridge, hosted_view};
 use crate::host::keyboard::Call;
 use crate::host::{Host, lend, services};
 use crate::{run, wire};
@@ -831,10 +832,16 @@ fn read(host: &mut Host, name: &str, id: i32) -> i32 {
         .find(|node| node.label.as_deref().or(node.value.as_deref()) == Some(name));
     let node = NodeId(node.expect("the node shows").id.as_u64());
     host.reader.visit(Stop {
-        id,
+        place: Place::Node(id),
         popup: popup(app, node),
     });
     id
+}
+
+/// Where the reader goes now, the best place first.
+fn ways(host: &mut Host) -> Vec<Place> {
+    let app = host.app.as_mut().expect("the app has started").app();
+    host.reader.ways(app)
 }
 
 /// The nodes that the reader can go back to when something has closed, the
@@ -842,8 +849,13 @@ fn read(host: &mut Host, name: &str, id: i32) -> i32 {
 fn back(host: &mut Host) -> Option<Vec<i32>> {
     host.woke();
     settle(host);
-    let stops = host.reader.stops.iter().map(|stop| stop.id).collect();
-    std::mem::take(&mut host.reader.returns).then_some(stops)
+    let returns = host.reader.returns;
+    let ways = ways(host).into_iter().rev();
+    let ways = ways.map(|place| match place {
+        Place::Node(id) => id,
+        Place::Hosted(number) => panic!("the app has no view {number}"),
+    });
+    returns.then(|| ways.collect())
 }
 
 #[test]
@@ -911,6 +923,308 @@ fn a_reader_goes_back_to_the_dialog_below_the_one_that_closes() {
     assert_eq!(back(&mut host), Some(vec![account]));
 }
 
+/// Android asks for the node with this name, and gets this number for it.
+fn asked(host: &mut Host, name: &str, id: i32) {
+    let app = host.app.as_mut().expect("the app has started").app();
+    let nodes = app.semantics_nodes();
+    let node = nodes
+        .iter()
+        .find(|node| node.label.as_deref().or(node.value.as_deref()) == Some(name));
+    let node = NodeId(node.expect("the node shows").id.as_u64());
+    host.reader.numbers.insert(node, id);
+}
+
+/// The numbers of the hosted views, in the order of the app.
+fn hosted(host: &mut Host) -> Vec<i32> {
+    let app = host.app.as_mut().expect("the app has started").app();
+    let nodes = app.semantics_nodes();
+    let slots = nodes
+        .iter()
+        .filter_map(|node| app.read_widget(node.id, HostedSlot::number));
+    slots.collect()
+}
+
+fn map() -> impl IntoElement + 'static {
+    hosted_view(&bridge("com.example.Maps").view("city"))
+        .width(px(100.0))
+        .height(px(40.0))
+}
+
+#[test]
+fn a_hosted_view_has_a_node_between_what_is_beside_it() {
+    let mut host = phone(|| {
+        let row = |name| label(name).height(px(20.0));
+        panel()
+            .column()
+            .child(row("first"))
+            .child(map())
+            .child(row("second"))
+    });
+    settle(&mut host);
+    let update = tree(&mut host, true).expect("the app has drawn");
+    let view = field(&update, Role::Group);
+    let mut nodes = update.nodes.iter();
+    let around = nodes.find_map(|(_, node)| {
+        let at = node.children().iter().position(|child| *child == view)?;
+        Some((at, node.children().len()))
+    });
+    assert_eq!(around, Some((1, 3)));
+    let number = hosted(&mut host)[0];
+    assert_eq!(host.slot(1, number), None, "Android has not asked for it");
+    host.reader.numbers.insert(view, 5);
+    assert_eq!(host.slot(1, number), Some(5));
+    assert_eq!(host.slot(2, number), None, "no such window");
+}
+
+#[test]
+fn only_the_element_that_shows_a_view_has_it_for_a_reader() {
+    let plain = RwSignal::new(false);
+    let is_plain = plain.clone();
+    let mut host = phone(move || {
+        let view = bridge("com.example.Maps").view("city");
+        let is_plain = is_plain.clone();
+        let place = |view| hosted_view(view).width(px(100.0)).height(px(40.0));
+        panel()
+            .column()
+            .child(place(&view).corner_radius(move || f32::from(u8::from(!is_plain.get())).into()))
+            .child(label("between").height(px(20.0)))
+            .child(place(&view))
+    });
+    let slots = |host: &mut Host| {
+        host.woke();
+        settle(host);
+        let app = host.app.as_mut().expect("the app has started").app();
+        let nodes = app.semantics_nodes().into_iter();
+        let slots = nodes.filter(|node| app.read_widget(node.id, HostedSlot::number).is_some());
+        let slots: Vec<_> = slots.map(|node| NodeId(node.id.as_u64())).collect();
+        let stands = slots.into_iter().map(|slot| host.stands_in(slot));
+        stands.collect::<Vec<_>>()
+    };
+    let [none, number] = slots(&mut host)[..] else {
+        panic!("the view has two elements");
+    };
+    assert_eq!(none, -1);
+    assert!(number > 0);
+    plain.set(true);
+    assert_eq!(slots(&mut host), [number, -1]);
+}
+
+#[test]
+fn a_reader_finds_a_place_on_a_page_that_is_all_new() {
+    let page = RwSignal::new(0);
+    let turned = page.clone();
+    let mut host = phone(move || {
+        let (hosts, turned) = (turned.clone(), turned.clone());
+        panel()
+            .column()
+            .child(label("title").height(px(20.0)))
+            .child(show(move || hosts.get() == 0, map))
+            .child(show(
+                move || turned.get() == 1,
+                || panel().child(label("new")).child(label("newer")),
+            ))
+    });
+    settle(&mut host);
+    host.hover(1, ENTER, 10.0, 10.0);
+    let gone = hosted(&mut host)[0];
+    host.visits(1, gone);
+    page.set(1);
+    host.woke();
+    settle(&mut host);
+    assert_eq!(ways(&mut host), [], "Android has asked for nothing yet");
+    assert!(asks(&host, wire::TELL));
+    asked(&mut host, "title", 1);
+    asked(&mut host, "newer", 2);
+    assert_eq!(ways(&mut host), [2, 1].map(Place::Node));
+    host.reader.visit(Stop {
+        place: Place::Node(2),
+        popup: None,
+    });
+    assert_eq!(ways(&mut host), [], "the reader has a place");
+    assert!(!host.reader.strands);
+}
+
+#[test]
+fn a_reader_on_a_view_goes_into_a_dialog_that_opens_over_it() {
+    let open = RwSignal::new(false);
+    let opens = open.clone();
+    let mut host = phone(move || {
+        panel()
+            .column()
+            .child(label("behind").height(px(20.0)))
+            .child(map())
+            .child(modal(opens.clone(), || label("Sure")))
+    });
+    settle(&mut host);
+    host.hover(1, ENTER, 10.0, 10.0);
+    asked(&mut host, "behind", 1);
+    let below = hosted(&mut host)[0];
+    host.visits(1, below);
+    open.set(true);
+    host.woke();
+    settle(&mut host);
+    asked(&mut host, "Sure", 2);
+    assert_eq!(ways(&mut host), [Place::Node(2)]);
+}
+
+#[test]
+fn a_reader_leaves_a_view_that_has_the_keyboard_once_that_is_cut_off() {
+    let above = RwSignal::new(px(0.0));
+    let height = above.clone();
+    let mut host = phone(move || {
+        let height = height.clone();
+        let list = panel()
+            .column()
+            .height(px(40.0))
+            .overflow(Overflow::Clip)
+            .child(panel().shrink(0.0).height(move || height.get()))
+            .child(panel().shrink(0.0).child(map()));
+        panel().column().child(label("first")).child(list)
+    });
+    settle(&mut host);
+    host.hover(1, ENTER, 10.0, 10.0);
+    asked(&mut host, "first", 7);
+    let cut = hosted(&mut host)[0];
+    host.holds(1, cut);
+    host.visits(1, cut);
+    above.set(px(80.0));
+    host.woke();
+    settle(&mut host);
+    assert_eq!(ways(&mut host), [Place::Node(7)]);
+    let holder = host.canvas.encoder.borrow().ints()[wire::HOLDER].get();
+    assert_eq!(holder, cut, "the keyboard stays in it");
+}
+
+#[test]
+fn the_numbers_of_what_is_gone_go_and_those_of_what_is_hidden_stay() {
+    let [shown, hidden] = [true, false].map(RwSignal::new);
+    let (shows, hides) = (shown.clone(), hidden.clone());
+    let mut host = phone(move || {
+        let (shows, hides) = (shows.clone(), hides.clone());
+        panel()
+            .child(show(move || shows.get(), || label("gone")))
+            .child(label("hidden").hidden(move || hides.get()))
+    });
+    settle(&mut host);
+    host.hover(1, ENTER, 10.0, 10.0);
+    asked(&mut host, "gone", 1);
+    asked(&mut host, "hidden", 2);
+    shown.set(false);
+    hidden.set(true);
+    host.woke();
+    settle(&mut host);
+    let numbers: Vec<_> = host.reader.numbers.values().copied().collect();
+    assert_eq!(numbers, [2]);
+}
+
+#[test]
+fn a_reader_goes_to_what_is_nearest_when_the_view_it_is_on_goes() {
+    let shown = RwSignal::new(true);
+    let shows = shown.clone();
+    let mut host = phone(move || {
+        let row = |name| label(name).height(px(20.0));
+        panel()
+            .column()
+            .child(row("first"))
+            .child(row("second"))
+            .child(show(
+                {
+                    let shows = shows.clone();
+                    move || shows.get()
+                },
+                || panel().child(map()),
+            ))
+            .child(map())
+            .child(row("third"))
+            .child(row("fourth"))
+    });
+    settle(&mut host);
+    host.hover(1, ENTER, 10.0, 10.0);
+    for (id, name) in ["first", "second", "third", "fourth"].iter().enumerate() {
+        asked(&mut host, name, id as i32);
+    }
+    let gone = hosted(&mut host)[0];
+    host.visits(1, gone);
+    assert_eq!(ways(&mut host), [], "the view is there");
+    shown.set(false);
+    host.woke();
+    settle(&mut host);
+    host.reader.take_events();
+    host.leaves(1, gone);
+    assert!(asks(&host, wire::TELL));
+    let left = hosted(&mut host)[0];
+    let [first, second, third, fourth] = [0, 1, 2, 3].map(Place::Node);
+    let near = [Place::Hosted(left), second, third, first, fourth];
+    assert_eq!(ways(&mut host), near);
+    host.leaves(1, gone);
+    host.visits(1, left);
+    host.leaves(1, gone);
+    assert_eq!(ways(&mut host), [], "the reader has left it");
+}
+
+#[test]
+fn a_reader_leaves_a_view_that_a_list_cuts_off_before_java_takes_it_away() {
+    let above = RwSignal::new(px(0.0));
+    let height = above.clone();
+    let mut host = phone(move || {
+        let height = height.clone();
+        let list = panel()
+            .column()
+            .height(px(40.0))
+            .overflow(Overflow::Clip)
+            .child(panel().shrink(0.0).height(move || height.get()))
+            .child(panel().shrink(0.0).child(map()))
+            .child(label("own").focusable().shrink(0.0));
+        panel()
+            .column()
+            .child(label("first").height(px(20.0)))
+            .child(list)
+    });
+    settle(&mut host);
+    host.hover(1, ENTER, 10.0, 10.0);
+    asked(&mut host, "first", 7);
+    asked(&mut host, "own", 8);
+    let app = host.app.as_mut().expect("the app has started").app();
+    let nodes = app.semantics_nodes().into_iter();
+    let mut own = nodes.filter(|node| node.focusable).map(|node| node.id);
+    let own = own.next_back().expect("the label takes the focus");
+    assert!(app.focus_in_place(own));
+    let cut = hosted(&mut host)[0];
+    host.visits(1, cut);
+    above.set(px(40.0));
+    host.woke();
+    settle(&mut host);
+    assert_eq!(ways(&mut host), [Place::Node(7)]);
+}
+
+#[test]
+fn a_reader_goes_back_to_a_hosted_view_when_a_dialog_closes() {
+    let open = RwSignal::new(false);
+    let opens = open.clone();
+    let mut host = phone(move || {
+        panel()
+            .column()
+            .child(map())
+            .child(modal(opens.clone(), || panel().child(map())))
+    });
+    settle(&mut host);
+    host.hover(1, ENTER, 10.0, 10.0);
+    let below = hosted(&mut host)[0];
+    host.visits(1, below);
+    open.set(true);
+    host.woke();
+    settle(&mut host);
+    let inside = hosted(&mut host)[0];
+    assert_ne!(inside, below, "the dialog hides what is behind it");
+    host.visits(1, inside);
+    assert_eq!(host.slot(1, below), None);
+    open.set(false);
+    host.woke();
+    settle(&mut host);
+    host.leaves(1, inside);
+    assert_eq!(ways(&mut host).first(), Some(&Place::Hosted(below)));
+}
+
 #[test]
 fn a_reader_on_a_link_goes_back_when_the_dialog_around_its_text_closes() {
     let open = RwSignal::new(true);
@@ -931,7 +1245,8 @@ fn a_reader_on_a_link_goes_back_when_the_dialog_around_its_text_closes() {
     let app = host.app.as_mut().expect("the app has started");
     let popup = popup(app, link);
     assert!(popup.is_some());
-    host.reader.visit(Stop { id: 1, popup });
+    let place = Place::Node(1);
+    host.reader.visit(Stop { place, popup });
     open.set(false);
     assert_eq!(back(&mut host), Some(vec![]));
 }

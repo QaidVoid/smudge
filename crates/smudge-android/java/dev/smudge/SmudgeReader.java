@@ -7,6 +7,7 @@ import android.view.View;
 import android.view.ViewParent;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
 import android.view.accessibility.AccessibilityNodeProvider;
 
 /** Answers a screen reader for what the app shows in one view, and does in it what the reader asks. */
@@ -14,6 +15,9 @@ final class SmudgeReader extends AccessibilityNodeProvider
         implements AccessibilityManager.AccessibilityStateChangeListener {
     private final SmudgeView view;
     private final AccessibilityManager manager;
+
+    /** Whether the reader has lost its place, and nothing near it can be read yet. */
+    private boolean lost;
 
     SmudgeReader(SmudgeView view) {
         this.view = view;
@@ -43,21 +47,61 @@ final class SmudgeReader extends AccessibilityNodeProvider
         AccessibilityNodeInfo info = Native.node(view, view.number, id);
         if (info != null && id == View.NO_ID) {
             join(info);
+        } else if (info != null && Hosted.any()) {
+            fill(info, Native.hosted(view.number, id));
+        }
+        if (info != null && lost) {
+            lost = false;
+            view.post(this::tell);
         }
         return info;
     }
 
-    /** The node of the whole view stands between what is around it and the views inside it. */
+    /** The node of the whole view is joined to what is around it. */
     private void join(AccessibilityNodeInfo info) {
         ViewParent parent = view.getParentForAccessibility();
         if (parent instanceof View) {
             info.setParent((View) parent);
         }
-        for (int at = 0; at < view.getChildCount(); at++) {
-            HostedFrame child = (HostedFrame) view.getChildAt(at);
-            if (child.hosted.isReached(view)) {
-                info.addChild(child);
-            }
+    }
+
+    /**
+     * Puts a hosted view into the node of its element. The reader stops at the view and not at the
+     * element, which has nothing of its own to say.
+     */
+    private void fill(AccessibilityNodeInfo info, int number) {
+        if (number == 0) {
+            return;
+        }
+        info.setFocusable(false);
+        info.removeAction(AccessibilityAction.ACTION_FOCUS);
+        HostedFrame frame = Hosted.shown(view, number);
+        if (frame != null) {
+            info.addChild(frame);
+        }
+    }
+
+    /** Names the node of the element that a hosted view stands in, once the reader knows that. */
+    void place(AccessibilityNodeInfo info, int number) {
+        info.setParent(view, Native.slot(view.number, number));
+    }
+
+    void visits(int number) {
+        Native.visits(view.number, number);
+    }
+
+    /** Takes the reader on from a hosted view that is about to go, once no other call runs. */
+    void leaves(int number) {
+        view.post(() -> follow(Native.leaves(view.number, number)));
+    }
+
+    /** Raises what the reader has to hear, and takes it back to a hosted view. */
+    void tell() {
+        int number = Native.tell(view);
+        HostedFrame frame = Hosted.shown(view, number);
+        lost = number != 0 && frame == null;
+        if (frame != null) {
+            frame.read();
         }
     }
 

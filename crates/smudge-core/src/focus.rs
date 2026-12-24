@@ -770,6 +770,17 @@ impl WidgetTree {
         self.request_ordered_focus(id, order)
     }
 
+    /// See [`App::focus_in_place`](crate::app::App::focus_in_place).
+    pub(crate) fn focus_in_place(&mut self, id: WidgetId) -> bool {
+        let point = FocusPoint::node(id);
+        if !self.valid_focus_point(point) {
+            return false;
+        }
+        self.user_moved_focus(GestureOrder::now());
+        self.set_focus_point(Some(point));
+        true
+    }
+
     pub(crate) fn request_ordered_focus(&mut self, id: WidgetId, order: GestureOrder) -> bool {
         self.request_focus_point(FocusPoint::node(id), order)
     }

@@ -1,12 +1,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use smudge_core::element::show;
+use smudge_core::element::{IntoElement, show};
 use smudge_core::geometry::Rect;
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 use smudge_core::style::{Direction, Edges, Length, Overflow, px};
 use smudge_core::widget::panel;
 use smudge_platform::WindowOptions;
+use smudge_widgets::modal;
 
 use super::{HostedView, hosted_view};
 use crate::bridge::{BRIDGES, END_VIEW, MEASURE, VIEW, bridge};
@@ -522,4 +523,249 @@ fn a_view_that_claims_its_finger_keeps_the_list_still() {
     finger(&mut host, wire::CANCEL, 90.0);
     assert!(!finger(&mut host, wire::MOVED, 20.0));
     assert_eq!(*offset.borrow(), 0.0);
+}
+
+/// An app with a view between two buttons, and with one in a dialog.
+fn between(open: &RwSignal<bool>) -> Host {
+    let open = open.clone();
+    let main = move || {
+        let open = open.clone();
+        let build = move || {
+            let maps = bridge("com.example.Maps");
+            let view = |name| {
+                hosted_view(&maps.view(name))
+                    .width(px(50.0))
+                    .height(px(20.0))
+            };
+            let button = || panel().focusable().width(px(50.0)).height(px(20.0));
+            let over = maps.view("over");
+            panel()
+                .child(button())
+                .child(view("city"))
+                .child(button())
+                .child(modal(open.clone(), move || {
+                    panel().child(hosted_view(&over).width(px(50.0)).height(px(20.0)))
+                }))
+        };
+        run::run(WindowOptions::default(), build).expect("the options are sound");
+    };
+    let mut host = Host::new(main, |_| {}).expect("a pair of sockets");
+    host.create(1, 200, 100, 2.0);
+    host.started(1);
+    host.frame(1, 0);
+    host
+}
+
+/// The hosted view that has the focus of the app, as Java reads it.
+fn holder(host: &Host) -> i32 {
+    host.integers()[wire::HOLDER]
+}
+
+/// Presses Tab, and returns the view that has the focus after it.
+fn tab(host: &mut Host, back: bool) -> i32 {
+    /// Android's number for the key.
+    const TAB: i32 = 61;
+    for action in [0, wire::KEY_UP] {
+        host.key(1, 0, action, TAB, i32::from(back), 0);
+    }
+    holder(host)
+}
+
+#[test]
+fn tab_stops_at_the_element_of_a_view_between_what_is_beside_it() {
+    let mut host = between(&RwSignal::new(false));
+    assert_eq!(tab(&mut host, false), 0);
+    let view = tab(&mut host, false);
+    assert_ne!(view, 0);
+    assert_eq!(tab(&mut host, false), 0);
+    assert_eq!(tab(&mut host, true), view);
+    assert_eq!(tab(&mut host, true), 0);
+}
+
+#[test]
+fn a_view_that_took_the_focus_has_it_in_the_app_unless_a_dialog_hides_it() {
+    let open = RwSignal::new(false);
+    let mut host = between(&open);
+    tab(&mut host, false);
+    let view = tab(&mut host, false);
+    tab(&mut host, false);
+    host.holds(1, view);
+    assert_eq!(holder(&host), view);
+    assert_eq!(tab(&mut host, false), 0, "it goes on from there");
+    open.set(true);
+    host.woke();
+    host.frame(1, 0);
+    host.holds(1, view);
+    assert_ne!(holder(&host), view);
+}
+
+/// Opens an app that is 100 by 50 logical pixels, and draws it.
+fn small<E: IntoElement + 'static>(build: impl Fn() -> E + Clone + 'static) -> Host {
+    let main = move || {
+        run::run(WindowOptions::default(), build.clone()).expect("the options are sound");
+    };
+    let mut host = Host::new(main, |_| {}).expect("a pair of sockets");
+    host.create(1, 200, 100, 2.0);
+    host.started(1);
+    host.frame(1, 0);
+    host
+}
+
+/// How the last picture draws its views.
+fn drawn(host: &Host) -> Vec<i32> {
+    let ints = host.integers();
+    let records = &ints[ints[wire::BITMAPS] as usize..ints[wire::INTS] as usize];
+    let places = records
+        .chunks(9)
+        .take_while(|record| record[0] == wire::PLACE);
+    places.map(|record| record[6]).collect()
+}
+
+#[test]
+fn a_dialog_with_nothing_to_focus_takes_the_keyboard_from_the_view_behind_it() {
+    let open = RwSignal::new(false);
+    let opens = open.clone();
+    let mut host = small(move || {
+        let view = bridge("com.example.Maps").view("city");
+        let note = || panel().width(px(10.0)).height(px(10.0));
+        panel()
+            .child(hosted_view(&view).width(px(50.0)).height(px(20.0)))
+            .child(modal(opens.clone(), note))
+    });
+    tab(&mut host, false);
+    let mut turn = |to| {
+        open.set(to);
+        host.woke();
+        for time in 0..100 {
+            host.frame(1, time * 16_000_000);
+        }
+        (host.integers()[wire::STOP] != 0, drawn(&host))
+    };
+    assert_eq!(turn(false), (true, vec![1]));
+    assert_eq!(turn(true), (false, vec![wire::COVERED]));
+    assert_eq!(turn(false), (true, vec![1]));
+}
+
+#[test]
+fn a_view_that_shows_behind_a_dialog_is_not_reached_through_an_element_in_it() {
+    let open = RwSignal::new(false);
+    let opens = open.clone();
+    let mut host = small(move || {
+        let view = bridge("com.example.Maps").view("city");
+        let place = |view: &HostedView| hosted_view(view).width(px(50.0)).height(px(20.0));
+        let behind = place(&view);
+        panel()
+            .child(behind)
+            .child(modal(opens.clone(), move || panel().child(place(&view))))
+    });
+    open.set(true);
+    host.woke();
+    for time in 0..100 {
+        host.frame(1, time * 16_000_000);
+    }
+    assert_eq!(drawn(&host), [wire::COVERED]);
+}
+
+#[test]
+fn a_view_of_which_only_a_shared_row_of_pixels_shows_is_not_reached() {
+    let above = RwSignal::new(px(0.0));
+    let height = above.clone();
+    let mut host = small(move || {
+        let view = bridge("com.example.Maps").view("city");
+        let height = height.clone();
+        let list = panel()
+            .direction(Direction::Column)
+            .height(px(21.0))
+            .overflow(Overflow::Clip)
+            .child(panel().height(move || height.get()).shrink(0.0))
+            .child(hosted_view(&view).height(px(20.0)).shrink(0.0));
+        panel().direction(Direction::Column).child(list)
+    });
+    host.resized(1, 200, 100, 2.625);
+    host.frame(1, 1);
+    tab(&mut host, false);
+    let number = holder(&host);
+    assert_eq!(drawn(&host), [1]);
+    above.set(px(21.0));
+    host.woke();
+    host.frame(1, 2);
+    assert_eq!(drawn(&host), [wire::COVERED]);
+    assert_eq!(holder(&host), number, "it keeps the keyboard");
+}
+
+#[test]
+fn a_view_in_two_elements_has_the_focus_only_in_the_one_that_shows_it() {
+    let mut host = small(|| {
+        let view = bridge("com.example.Maps").view("city");
+        let place = |view| hosted_view(view).width(px(50.0)).height(px(10.0));
+        panel()
+            .direction(Direction::Column)
+            .child(place(&view))
+            .child(place(&view))
+    });
+    let shown = tab(&mut host, false);
+    let first = host.integers()[wire::STOP];
+    assert_ne!(shown, 0);
+    assert_eq!(tab(&mut host, false), 0);
+    let second = host.integers()[wire::STOP];
+    assert!(second != 0 && second != first);
+    host.holds(1, shown);
+    assert_eq!(host.integers()[wire::STOP], first);
+}
+
+#[test]
+fn a_view_that_takes_the_focus_scrolls_nothing_and_tab_does() {
+    let offset = RwSignal::new(0.0);
+    let scrolled = offset.clone();
+    let mut host = small(move || {
+        let view = bridge("com.example.Maps").view("city");
+        let (shift, scrolls) = (scrolled.clone(), scrolled.clone());
+        panel()
+            .direction(Direction::Column)
+            .height(px(50.0))
+            .overflow(Overflow::Scroll)
+            .scroll_offset(move || smudge_core::geometry::Point {
+                x: 0.0,
+                y: shift.get(),
+            })
+            .on_reveal(move |to| scrolls.set(to.y))
+            .child(hosted_view(&view).height(px(40.0)).shrink(0.0))
+            .child(panel().height(px(100.0)).shrink(0.0))
+    });
+    offset.set(30.0);
+    host.woke();
+    host.frame(1, 1);
+    let number = host.view_at(1, 20.0, 10.0, true);
+    assert_ne!(number, 0);
+    host.holds(1, number);
+    host.frame(1, 2);
+    assert_eq!((holder(&host), offset.get()), (number, 30.0));
+    host.holds(1, 0);
+    tab(&mut host, false);
+    host.frame(1, 3);
+    assert_eq!((holder(&host), offset.get()), (number, 0.0));
+}
+
+#[test]
+fn a_tap_where_a_view_does_not_show_goes_to_what_is_around_it() {
+    let presses = <Rc<RefCell<i32>>>::default();
+    let pressed = Rc::clone(&presses);
+    let main = move || {
+        let pressed = Rc::clone(&pressed);
+        let build = move || {
+            let view = bridge("com.example.Maps").view("city");
+            let view = hosted_view(&view).width(px(80.0)).height(px(40.0));
+            panel()
+                .on_press(move || *pressed.borrow_mut() += 1)
+                .child(view)
+        };
+        run::run(WindowOptions::default(), build).expect("the options are sound");
+    };
+    let mut host = Host::new(main, |_| {}).expect("a pair of sockets");
+    host.create(1, 200, 100, 2.0);
+    host.started(1);
+    host.frame(1, 0);
+    finger(&mut host, wire::DOWN, 20.0);
+    finger(&mut host, wire::UP, 20.0);
+    assert_eq!(presses.take(), 1);
 }

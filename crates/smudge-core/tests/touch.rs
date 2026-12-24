@@ -1681,15 +1681,37 @@ fn a_dialog_keeps_a_reader_from_the_widgets_behind_it_only() {
     let mut harness = harness(host);
     let mut reached = || {
         harness.frame();
-        [7, 8].map(|number| harness.app().reaches_widget(|slot: &Slot| slot.0 == number))
+        [7, 8].map(|number| {
+            let app = harness.app();
+            let found = app.find_widget(|slot: &Slot| slot.0 == number);
+            assert!(
+                found.is_none_or(|id| app.read_widget(id, |slot: &Slot| slot.0) == Some(number))
+            );
+            found.is_some()
+        })
     };
     assert_eq!(reached(), [true, false], "it is only cut off");
+    hidden.set(true);
+    assert_eq!(reached(), [false, false]);
+    hidden.set(false);
     open.set(true);
     assert_eq!(reached(), [false, true]);
     open.set(false);
     assert_eq!(reached(), [true, false]);
     hidden.set(true);
     assert_eq!(reached(), [false, false]);
+}
+
+#[test]
+fn the_first_widget_in_the_order_of_the_app_is_found() {
+    let group = panel()
+        .child(panel().child(Element::new(Slot(1))))
+        .child(Element::new(Slot(2)));
+    let mut harness = harness(panel().child(group).child(Element::new(Slot(3))));
+    let app = harness.app();
+    let first = app.find_widget(|slot: &Slot| slot.0 != 0);
+    let number = first.and_then(|id| app.read_widget(id, |slot: &Slot| slot.0));
+    assert_eq!(number, Some(1));
 }
 
 #[test]

@@ -516,6 +516,17 @@ impl Host {
         number.unwrap_or(0)
     }
 
+    /// Moves the app's focus to the slot of a hosted view that took Android's,
+    /// unless something hides it from the keyboard.
+    pub(crate) fn holds(&mut self, view: i32, number: i32) -> i32 {
+        self.with_keyboard(view, |_, app| {
+            let app = app.app();
+            if let Some(slot) = HostedSlot::of(app, number) {
+                app.focus_in_place(slot);
+            }
+        })
+    }
+
     pub(crate) fn view_height(&mut self, number: i32, width: i32, pixels: i32) -> i32 {
         self.call(|host| {
             host.bridges.view_height(number, width, pixels);
@@ -852,6 +863,7 @@ impl Host {
         let keyboard = app.map_or_else(Report::default, |app| self.keyboard.report(app, scale));
         let menu = self.menu(scale);
         let ticks = self.end_moved();
+        let holder = self.holder();
         let encoder = self.canvas.encoder.borrow();
         let redraw = self.canvas.redraw.get();
         let mut requests = keyboard.requests;
@@ -863,6 +875,12 @@ impl Host {
         }
         if self.canvas.picture.take() {
             requests |= wire::PICTURE;
+            if self.bridges.has_views()
+                && let Some(app) = &mut self.app
+            {
+                let app = app.app();
+                encoder.cover(|number| HostedSlot::is_reached(app, number));
+            }
             let [top, bottom] = self.canvas.light.get();
             if top {
                 requests |= wire::DARK_ICONS;
@@ -913,7 +931,7 @@ impl Host {
             i32::try_from(wait.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX)
         });
         let icon = self.canvas.services.icon();
-        encoder.ask(requests, wait, keyboard.numbers, menu, icon);
+        encoder.ask(requests, wait, keyboard.numbers, menu, icon, holder);
         let (skipped, memory) = (encoder.skipped(), encoder.memory());
         let hides = encoder.hides();
         drop(encoder);
@@ -925,6 +943,18 @@ impl Host {
             );
         }
         memory
+    }
+
+    /// Returns what stands at [`wire::HOLDER`].
+    fn holder(&mut self) -> [i32; 2] {
+        let app = self.app.as_mut().map(DriverHandle::app);
+        let holder = app.and_then(|app| {
+            let id = app.focused().filter(|id| app.is_projected(*id))?;
+            let number = app.read_widget(id, HostedSlot::number)?;
+            let own = HostedSlot::of(app, number) == Some(id);
+            Some([if own { number } else { 0 }, id.as_u64() as i32])
+        });
+        holder.unwrap_or_default()
     }
 
     /// Returns whether a finger moved an end of a selection outside of a field

@@ -34,7 +34,7 @@ final class Hosted {
     /** Counts the pictures, to see which views the last one has. */
     private static int picture = 1;
 
-    private final int number;
+    final int number;
 
     private int handler;
 
@@ -56,6 +56,9 @@ final class Hosted {
 
     /** Whether the picture draws it. */
     private boolean draws;
+
+    /** Whether the picture draws it where no reader reaches it, such as behind a dialog. */
+    private boolean covered;
 
     /** Whether the app has it in a part that it reads from right to left. */
     private boolean mirrored;
@@ -121,8 +124,8 @@ final class Hosted {
     }
 
     /**
-     * Takes the place of a view from a picture, with its edges, whether it is drawn, the width at
-     * which it says how high it is, or zero, and whether it is mirrored.
+     * Takes the place of a view from a picture, with its edges, how it is drawn, the width at which
+     * it says how high it is, or zero, and whether it is mirrored.
      */
     static void place(
             int number,
@@ -130,13 +133,14 @@ final class Hosted {
             int top,
             int right,
             int bottom,
-            boolean draws,
+            int draws,
             int width,
             boolean mirrored) {
         Hosted hosted = at(number);
         hosted.ask(width);
         hosted.place.set(left, top, right, bottom);
-        hosted.draws = draws;
+        hosted.draws = draws != 0;
+        hosted.covered = draws == Replay.COVERED;
         hosted.mirrored = mirrored;
         hosted.seen = picture;
     }
@@ -190,9 +194,32 @@ final class Hosted {
         picture++;
     }
 
-    /** Whether a screen reader may go to the view, and not only to a dialog of the app above it. */
-    boolean isReached(SmudgeView parent) {
-        return Native.reaches(parent.number, number);
+    /** Returns the number of the last picture. */
+    static int picture() {
+        return picture;
+    }
+
+    /** Whether the keyboard and a screen reader reach the view, once it is on the window. */
+    boolean isReached() {
+        return seen == picture && draws && !covered;
+    }
+
+    /**
+     * Returns the view with this number if it shows in {@code parent} with no dialog above it, and
+     * null otherwise.
+     */
+    static HostedFrame shown(SmudgeView parent, int number) {
+        Hosted hosted = ALL.get(number);
+        return hosted != null && hosted.isIn(parent) && hosted.isReached() ? hosted.frame : null;
+    }
+
+    /**
+     * Whether the last picture shows a view that is not on the window yet, because the app has still
+     * to tell its name.
+     */
+    static boolean isDue(int number) {
+        Hosted hosted = ALL.get(number);
+        return hosted != null && !hosted.missing && hosted.isReached();
     }
 
     private boolean isIn(SmudgeView parent) {
@@ -221,6 +248,10 @@ final class Hosted {
         SmudgeView.settleSoon();
     }
 
+    /**
+     * Follows the picture. A view that has the keyboard keeps it while it is out of sight, like a
+     * field of the app, and Android takes it from a view that is invisible.
+     */
     private void show() {
         frame.setLayoutDirection(
                 mirrored ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
@@ -231,7 +262,15 @@ final class Hosted {
             frame.offsetLeftAndRight(place.left - frame.getLeft());
             frame.offsetTopAndBottom(place.top - frame.getTop());
         }
-        frame.setVisibility(draws ? View.VISIBLE : View.INVISIBLE);
+        if (!isReached()) {
+            strand();
+        }
+        frame.setImportantForAccessibility(
+                isReached()
+                        ? View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                        : View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        boolean stays = draws || frame.hasFocus();
+        frame.setVisibility(stays ? View.VISIBLE : View.INVISIBLE);
     }
 
     private void layout() {
@@ -313,7 +352,24 @@ final class Hosted {
 
     private void takeOff() {
         if (frame != null && frame.getParent() != null) {
+            vacate();
             ((ViewGroup) frame.getParent()).removeView(frame);
+        }
+    }
+
+    /** Hands the focus and a screen reader back to the app, before the view leaves the window. */
+    private void vacate() {
+        if (frame.hasFocus()) {
+            ((SmudgeView) frame.getParent()).requestFocus();
+        }
+        strand();
+    }
+
+    /** Hands a screen reader back to the app, before it no longer reaches the view. */
+    private void strand() {
+        SmudgeView parent = (SmudgeView) frame.getParent();
+        if (parent.reader() != null && frame.isRead()) {
+            parent.reader().leaves(number);
         }
     }
 

@@ -53,7 +53,8 @@ fn controls(open: RwSignal<bool>) -> Element<Panel> {
                         .accessible_label("Settings")
                         .on_press(move || presses.update(|presses| *presses += 1)),
                 )
-                .child(hosted("row 1")),
+                .child(hosted("row 1", 40.0))
+                .child(hosted("pair", 220.0)),
         )
         .child(label(move || format!("Pressed {}", count.get())))
         .child(
@@ -106,18 +107,18 @@ fn question(open: RwSignal<bool>) -> Element<Panel> {
         .accessible_label("Delete the account?")
         .child(label("This cannot be undone"))
         .child(markdown(&rules, MarkdownOptions::default().on_link(|_| {})))
-        .child(hosted("row 2"))
+        .child(hosted("row 2", 40.0))
         .child(button("Keep it").on_press(move || open.set(false)))
 }
 
-/// Shows a view of Android with this name.
+/// Shows a view of Android with this name and width.
 #[cfg(target_os = "android")]
-fn hosted(name: &str) -> impl IntoElement + 'static {
-    consumer_android_bridge::hosted::named(name)
+fn hosted(name: &str, width: f32) -> impl IntoElement + 'static {
+    consumer_android_bridge::hosted::sized(name, width, 40.0)
 }
 
 #[cfg(not(target_os = "android"))]
-fn hosted(name: &str) -> impl IntoElement + 'static {
+fn hosted(name: &str, _: f32) -> impl IntoElement + 'static {
     label(String::from(name))
 }
 

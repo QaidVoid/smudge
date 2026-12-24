@@ -140,6 +140,7 @@ pub unsafe fn load<E: Display>(
         publish as *mut c_void,
         view_at as *mut c_void,
         view_height as *mut c_void,
+        holds as *mut c_void,
         ints as *mut c_void,
         floats as *mut c_void,
         bitmap as *mut c_void,
@@ -647,6 +648,10 @@ extern "system" fn view_height(
     pixels: jint,
 ) -> jint {
     with(|host| host.view_height(number, width, pixels))
+}
+
+extern "system" fn holds(_: *mut JNIEnv, _: jclass, view: jint, number: jint) -> jint {
+    with(|host| host.holds(view, number))
 }
 
 extern "system" fn view_at(

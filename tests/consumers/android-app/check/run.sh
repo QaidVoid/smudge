@@ -4,8 +4,8 @@
 # Usage: run.sh SERIAL [--pixels | --scroll SECONDS | --cards SECONDS |
 # --idle SECONDS | --motion SECONDS | --chart SECONDS | --around | --hands |
 # --looks | --language | --services | --reader | --menu | --typing COUNT |
-# --edits | --quiet | --bridge | --permissions | --files | --hosted | --step |
-# --surfaces | --tenth SECONDS] [--release].
+# --edits | --quiet | --bridge | --permissions | --files | --hosted | --slots |
+# --step | --surfaces | --tenth SECONDS] [--release].
 # The tools come from ANDROID_HOME and JAVA_HOME, as for `cargo smudge android
 # build`. With --pixels it compares pages of cells with the CPU renderer. An
 # emulator has to keep its own density for that, because the one of Android 10
@@ -48,7 +48,8 @@
 # a provider of its own in the place of the system's, and ends the app at each
 # step of a save, which takes a debug build. killed.sh does so with the system's
 # screens. With --hosted views of Android stand in a list of the app, which
-# takes a debug build too. With --step it flings such a list, compares where the
+# takes a debug build too. With --slots it goes through such views with the keys
+# and as a screen reader. With --step it flings such a list, compares where the
 # views are in every picture with where the app drew their rows, and checks that
 # against copies of the window. With --surfaces it does so with a SurfaceView in
 # every fourth row and measures on the screen how far their surfaces are behind.
@@ -152,6 +153,10 @@ case "${1:-}" in
         ;;
     --hosted)
         check=.Hosted
+        shift
+        ;;
+    --slots)
+        check=.Slots
         shift
         ;;
 esac

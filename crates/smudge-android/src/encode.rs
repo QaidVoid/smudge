@@ -85,6 +85,8 @@ pub(crate) struct Encoder {
     waiting: PixelRect,
     /// The integers of [`wire::PLACE`] for each hosted view.
     places: Vec<[i32; 8]>,
+    /// Where the first of them is in the integers.
+    places_at: usize,
     /// Whether a hosted view is left out because of what is around it.
     hides: bool,
     pieces: Pieces,
@@ -243,12 +245,18 @@ pub(crate) struct Place {
     pub(crate) width: i32,
     /// Whether the element reads from right to left.
     pub(crate) mirrored: bool,
+    /// The number of the element among those of the view.
+    pub(crate) slot: u32,
 }
 
 /// A view that Java draws.
 pub(crate) struct Source {
     /// The number of the view, or zero for one that shows nothing any more.
     pub(crate) number: Cell<i32>,
+    /// The number of the element that a picture showed it in last, or zero.
+    pub(crate) shown: Cell<u32>,
+    /// How many elements it got so far.
+    pub(crate) slots: Cell<u32>,
 }
 
 impl Source {
@@ -257,6 +265,8 @@ impl Source {
     pub(crate) fn new(number: i32) -> Source {
         Source {
             number: Cell::new(number),
+            shown: Cell::new(0),
+            slots: Cell::new(0),
         }
     }
 }
@@ -286,6 +296,7 @@ impl Encoder {
             quads: Vec::new(),
             waiting: PixelRect::default(),
             places: Vec::new(),
+            places_at: 0,
             hides: false,
             origin: [0.0; 2],
             far: [0.0; 2],
@@ -361,6 +372,7 @@ impl Encoder {
         }
         self.atlas.end(&mut self.bitmaps);
         self.ints.set(wire::BITMAPS, [self.ints.len as i32]);
+        self.places_at = self.ints.len;
         for place in &self.places {
             self.ints.put([wire::PLACE]);
             self.ints.put(*place);
@@ -377,8 +389,9 @@ impl Encoder {
         self.ints.set(wire::COUNT, [self.count]);
     }
 
-    /// Writes what the app asks of Android into the header, and the numbers
-    /// about the keyboard, the menu and the mouse pointer.
+    /// Writes what the app asks of Android into the header, the numbers about
+    /// the keyboard, the menu and the mouse pointer, and the hosted view whose
+    /// element has the focus, with the number of that element.
     pub(crate) fn ask(
         &self,
         requests: i32,
@@ -386,12 +399,25 @@ impl Encoder {
         keyboard: [i32; wire::MENU - wire::ANSWER],
         menu: [i32; wire::COUNT - wire::MENU],
         icon: i32,
+        holder: [i32; wire::HEADER - wire::HOLDER],
     ) {
         self.ints.set(wire::REQUESTS, [requests]);
         self.ints.set(wire::WAIT, [wait]);
         self.ints.set(wire::ANSWER, keyboard);
         self.ints.set(wire::MENU, menu);
         self.ints.set(wire::ICON, [icon]);
+        self.ints.set(wire::HOLDER, holder);
+    }
+
+    /// Says for each hosted view that the last picture draws whether a screen
+    /// reader reaches it, which `reached` tells by its number.
+    pub(crate) fn cover(&self, reached: impl Fn(i32) -> bool) {
+        for (at, [number, _, _, _, _, draws, ..]) in self.places.iter().enumerate() {
+            if *draws != 0 && !reached(*number) {
+                let record = self.places_at + at * (self.places[at].len() + 1);
+                self.ints.set(record + 6, [wire::COVERED]);
+            }
+        }
     }
 
     /// Returns the number of the streams' memory, which changes when either
@@ -1007,7 +1033,8 @@ impl Encoder {
     ///
     /// Of several places, the first where the view can be drawn is its own.
     fn host(&mut self, place: &Place, rect: Rect, radius: Corners) {
-        let number = place.source.number.get();
+        let Place { source, slot, .. } = place;
+        let number = source.number.get();
         let placed = self.places.iter().position(|place| place[0] == number);
         if number == 0 || placed.is_some_and(|at| self.places[at][5] != 0) {
             return;
@@ -1048,6 +1075,7 @@ impl Encoder {
         let Some(area) = shown else {
             return;
         };
+        source.shown.set(*slot);
         if self.waiting.intersect(area).is_some() {
             self.flush();
         }

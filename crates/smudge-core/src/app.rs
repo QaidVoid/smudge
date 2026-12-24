@@ -1939,17 +1939,40 @@ impl App {
         widget.downcast_ref().map(read)
     }
 
-    /// Returns whether a screen reader reaches a `W` that `is` picks out.
+    /// Returns the first `W` that `is` picks out and that a screen reader and
+    /// the keyboard reach.
     ///
-    /// It reaches none that is hidden, fading out or behind a modal dialog,
-    /// and one that a scroll view cuts off it does. A windowing layer that
-    /// shows views of the system in the place of widgets keeps those from the
-    /// reader that this rules out.
-    pub fn reaches_widget<W: crate::widget::Widget>(&self, is: impl Fn(&W) -> bool) -> bool {
-        self.surface.tree.reaches_widget(&|widget| {
+    /// They reach none that is hidden, fading out or behind a modal dialog,
+    /// and one that a scroll view cuts off they do. A windowing layer that
+    /// shows views of the system in the place of widgets finds the widget of
+    /// such a view with this.
+    #[doc(hidden)]
+    pub fn find_widget<W: crate::widget::Widget>(
+        &self,
+        is: impl Fn(&W) -> bool,
+    ) -> Option<WidgetId> {
+        self.surface.tree.find_widget(&|widget| {
             let widget: &dyn Any = widget;
             widget.downcast_ref().is_some_and(&is)
         })
+    }
+
+    /// Returns whether the widget `id` still exists, also while it is hidden.
+    #[doc(hidden)]
+    pub fn has_widget(&self, id: WidgetId) -> bool {
+        self.surface.tree.widget(id).is_some()
+    }
+
+    /// Returns what `read` returns for the widget `id`, or `None` when that is
+    /// no `W` or is gone.
+    #[doc(hidden)]
+    pub fn read_widget<W: crate::widget::Widget, R>(
+        &self,
+        id: WidgetId,
+        read: impl FnOnce(&W) -> R,
+    ) -> Option<R> {
+        let widget: &dyn Any = self.surface.tree.widget(id)?;
+        widget.downcast_ref().map(read)
     }
 
     /// Returns whether a finger scrolls something, or did so and was lifted
@@ -2915,6 +2938,14 @@ impl App {
     /// [`Element::on_reveal`](crate::element::Element::on_reveal) describes.
     pub fn request_focus(&mut self, id: WidgetId) -> bool {
         !self.is_inert() && self.surface.tree.request_focus(id)
+    }
+
+    /// Moves the keyboard focus to `id` like [`App::request_focus`], but
+    /// scrolls nothing, as a press does. This is for a windowing layer whose
+    /// own view in the place of the widget took the focus.
+    #[doc(hidden)]
+    pub fn focus_in_place(&mut self, id: WidgetId) -> bool {
+        !self.is_inert() && self.surface.tree.focus_in_place(id)
     }
 
     /// Focuses an indexed stop of a widget and reveals it in the next frame.

@@ -668,6 +668,7 @@ impl Widget for Content {
                 source,
                 width: 0,
                 mirrored: false,
+                slot: 1,
             });
             out.push(PaintOp::External {
                 rect: Rect::new(x0 + 5.0, y0 + 4.0, x1 - 9.0, y1 - 4.0),

@@ -7,7 +7,9 @@ import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.widget.Button;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import dev.smudge.SmudgeHandler;
 import dev.smudge.SmudgeReply;
 import dev.smudge.SmudgeSender;
@@ -74,6 +76,14 @@ public final class Views implements SmudgeHandler {
     /** Tells the app to do something. */
     public static void tell(String command) {
         app.event(command.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Notes a press on a button, and the second one also asks the app for a dialog. */
+    private static void press(String label) {
+        SEEN.add("press " + label);
+        if (label.equals("Second")) {
+            tell("dialog");
+        }
     }
 
     /** Has the plain view draw itself again and again, or stops that. */
@@ -166,7 +176,25 @@ public final class Views implements SmudgeHandler {
             case "field":
                 EditText field = new EditText(activity);
                 field.setSingleLine();
+                field.setContentDescription(name);
                 return field;
+            case "pair":
+                LinearLayout pair = new LinearLayout(activity);
+                for (String label : new String[] {"First", "Second"}) {
+                    Button button = new Button(activity);
+                    button.setText(label);
+                    button.setAllCaps(false);
+                    button.setOnClickListener(pressed -> press(label));
+                    pair.addView(button);
+                }
+                return pair;
+            case "note":
+                EditText note = new EditText(activity);
+                note.setMinLines(2);
+                note.setContentDescription(name);
+                return note;
+            case "none":
+                return null;
             case "swing":
                 return new Swing(activity);
             case "surface":

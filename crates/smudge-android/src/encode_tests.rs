@@ -708,6 +708,7 @@ fn seven() -> Rc<dyn Any> {
         source: Rc::new(Source::new(7)),
         width: 0,
         mirrored: false,
+        slot: 1,
     })
 }
 
@@ -872,6 +873,7 @@ fn a_hosted_view_without_a_height_has_its_place_and_width_but_is_not_drawn() {
             source: Rc::new(Source::new(7)),
             width: 50,
             mirrored: true,
+            slot: 1,
         });
         let flat = Rect::new(10.0, top, 60.0, top);
         let (ints, _) = with_external(source, 1.0, |list, view| {

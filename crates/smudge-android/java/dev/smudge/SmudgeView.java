@@ -13,6 +13,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.LocaleList;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.format.DateFormat;
 import android.util.DisplayMetrics;
@@ -37,8 +38,10 @@ import android.view.accessibility.AccessibilityNodeProvider;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * The view that shows the app.
@@ -152,6 +155,36 @@ final class SmudgeView extends ViewGroup
 
     /** Whether the replay holds a picture of this density, drawn since this view started. */
     private boolean fresh;
+
+    /**
+     * The number of the hosted view whose element has the focus of the app, or zero, also where
+     * another element shows that view.
+     */
+    private int holder;
+
+    /** The number of that element, or zero. */
+    private int stop;
+
+    /**
+     * The direction in which the focus still has to go into that view, or zero. It is {@code
+     * FOCUS_DOWN} when no Tab brought it there.
+     */
+    private int enters;
+
+    /** The last picture before that, which can still lack the view. */
+    private int since;
+
+    /** Whether the app waits for a frame. */
+    private boolean draws;
+
+    /** The direction of the Tab that the app hears now, or {@code FOCUS_DOWN}. */
+    private int way = FOCUS_DOWN;
+
+    /** The direction in which the focus leaves a hosted view now, or zero. */
+    private int leaves;
+
+    /** The elements of hosted views that had nothing to take the focus from this Tab. */
+    private final Set<Integer> passed = new HashSet<>();
 
     SmudgeView(SmudgeActivity activity) {
         super(activity);
@@ -461,6 +494,9 @@ final class SmudgeView extends ViewGroup
     }
 
     private void answer(int requests) {
+        int focused = Replay.header(Replay.HOLDER);
+        int element = Replay.header(Replay.STOP);
+        draws = (requests & Replay.FRAME) != 0;
         if ((requests & Replay.PICTURE) != 0 && !lost) {
             Hosted.next();
             boolean whole = replay.fetch();
@@ -478,7 +514,7 @@ final class SmudgeView extends ViewGroup
             activity.darkenIcons(requests & (Replay.DARK_ICONS | Replay.DARK_ICONS_BELOW));
             invalidate();
         }
-        if ((requests & Replay.FRAME) != 0) {
+        if (draws) {
             askForFrame();
         } else {
             cancelFrame();
@@ -501,8 +537,9 @@ final class SmudgeView extends ViewGroup
             hurry(false);
         }
         shape(Replay.header(Replay.ICON));
+        hold(focused, element);
         if ((requests & Replay.TELL) != 0) {
-            Native.tell(this);
+            reader.tell();
         }
     }
 
@@ -520,7 +557,7 @@ final class SmudgeView extends ViewGroup
      */
     @Override
     public AccessibilityNodeProvider getAccessibilityNodeProvider() {
-        return current == this && reader != null && reader.isOn() ? reader : null;
+        return reader();
     }
 
     /**
@@ -622,6 +659,7 @@ final class SmudgeView extends ViewGroup
                 () -> {
                     if (current != null) {
                         Hosted.settle(current);
+                        current.enter();
                         current.invalidate();
                     }
                 });
@@ -683,6 +721,11 @@ final class SmudgeView extends ViewGroup
     public boolean onInterceptHoverEvent(MotionEvent event) {
         return Hosted.any()
                 && !(explores(event) && Hosted.under(this, event.getX(), event.getY(), true) != null);
+    }
+
+    /** Returns what answers a screen reader, or null while none is on or the app has none. */
+    SmudgeReader reader() {
+        return current == this && reader != null && reader.isOn() ? reader : null;
     }
 
     private boolean explores(MotionEvent event) {
@@ -772,6 +815,101 @@ final class SmudgeView extends ViewGroup
         if (!focused && menu.isWanted()) {
             menu.back();
         }
+        if (focused && leaves != 0) {
+            int on = leaves;
+            leaves = 0;
+            passed.clear();
+            HANDLER.post(() -> tab(on));
+        }
+    }
+
+    /** Keeps the hosted views out of the way of the focus. The app says when it is their turn. */
+    @Override
+    public void addFocusables(ArrayList<View> views, int direction, int mode) {
+        views.add(this);
+    }
+
+    /** Tells the app that a hosted view took the focus, as a tap does. The app may refuse it. */
+    @Override
+    public void requestChildFocus(View child, View focused) {
+        super.requestChildFocus(child, focused);
+        int took = ((HostedFrame) child).hosted.number;
+        if (took == holder) {
+            return;
+        }
+        HANDLER.post(
+                () -> {
+                    if (current != this || !child.hasFocus() || took == holder) {
+                        return;
+                    }
+                    follow(Native.holds(number, took));
+                    if (took != holder) {
+                        requestFocus();
+                    }
+                });
+    }
+
+    /** Follows the focus of the app into a hosted view and out of it. */
+    private void hold(int focused, int element) {
+        if (focused != holder || element != stop) {
+            HostedFrame has = (HostedFrame) getFocusedChild();
+            if (has != null && has.hosted.number == holder) {
+                requestFocus();
+            }
+            holder = focused;
+            stop = element;
+            enters = element == 0 ? 0 : way;
+            since = Hosted.picture();
+        }
+        enter();
+    }
+
+    /**
+     * Moves the focus into the hosted view that it belongs to, once that shows. The next picture has
+     * a view that was out of sight, because the app scrolls to what has the focus. Tab goes on from
+     * a view that does not show then or has nothing to focus, until it is back at one of those.
+     */
+    private void enter() {
+        HostedFrame frame = Hosted.shown(this, holder);
+        boolean comes = Hosted.isDue(holder) || draws && since == Hosted.picture();
+        if (enters == 0 || frame == null && holder != 0 && comes) {
+            return;
+        }
+        int direction = enters;
+        enters = 0;
+        boolean entered = frame != null && frame.enter(direction);
+        if (!entered && direction != FOCUS_DOWN && passed.add(stop)) {
+            HANDLER.post(() -> tab(direction));
+        }
+    }
+
+    /**
+     * Returns the view that gets the focus from a hosted one where Tab ends there. A web page asks
+     * for it like any other view, and does not say the direction again once it hands the focus on.
+     */
+    View leave(int direction) {
+        leaves = direction;
+        HANDLER.post(() -> leaves = 0);
+        return this;
+    }
+
+    /** Has the app go on from the element of a hosted view. */
+    private void tab(int direction) {
+        if (current != this) {
+            return;
+        }
+        int last = stop;
+        int shift = KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON;
+        int state = direction == FOCUS_BACKWARD ? shift : 0;
+        long now = SystemClock.uptimeMillis();
+        for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+            KeyEvent event = new KeyEvent(now, now, action, KeyEvent.KEYCODE_TAB, 0, state);
+            key(SmudgeMenu.FROM_KEYS, input.accent, event);
+        }
+        if (last != 0 && last == stop) {
+            enters = direction;
+            enter();
+        }
     }
 
     @Override
@@ -786,6 +924,7 @@ final class SmudgeView extends ViewGroup
 
     @Override
     public boolean onKeyDown(int code, KeyEvent event) {
+        passed.clear();
         return key(SmudgeMenu.FROM_KEYS, input.accent, event) || super.onKeyDown(code, event);
     }
 
@@ -808,7 +947,12 @@ final class SmudgeView extends ViewGroup
 
     /** Hands a key to the app, and returns whether the app has a name for it. */
     boolean key(int connection, SmudgeInput.Accent accent, KeyEvent event) {
-        return input.key(number, connection, accent, event);
+        if (event.getKeyCode() == KeyEvent.KEYCODE_TAB) {
+            way = event.isShiftPressed() ? FOCUS_BACKWARD : FOCUS_FORWARD;
+        }
+        boolean known = input.key(number, connection, accent, event);
+        way = FOCUS_DOWN;
+        return known;
     }
 
     /**

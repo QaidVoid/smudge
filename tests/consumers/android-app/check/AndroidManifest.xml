@@ -76,6 +76,9 @@
         android:name="dev.smudge.consumer.check.Hosted"
         android:targetPackage="dev.smudge.consumer" />
     <instrumentation
+        android:name="dev.smudge.consumer.check.Slots"
+        android:targetPackage="dev.smudge.consumer" />
+    <instrumentation
         android:name="dev.smudge.consumer.check.Step"
         android:targetPackage="dev.smudge.consumer" />
 </manifest>

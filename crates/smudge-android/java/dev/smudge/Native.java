@@ -85,6 +85,8 @@ final class Native {
 
     static native int viewHeight(int number, int width, int pixels);
 
+    static native int holds(int view, int number);
+
     static native ByteBuffer ints();
 
     static native ByteBuffer floats();
@@ -105,9 +107,15 @@ final class Native {
 
     static native int hover(int view, int action, float x, float y);
 
-    static native boolean reaches(int view, int number);
+    static native int hosted(int view, int id);
 
-    static native void tell(View host);
+    static native int slot(int view, int number);
+
+    static native void visits(int view, int number);
+
+    static native int leaves(int view, int number);
+
+    static native int tell(View host);
 
     static native void unread();
 }

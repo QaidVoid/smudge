@@ -3875,20 +3875,25 @@ impl WidgetTree {
         )
     }
 
-    /// Returns whether a widget that `is` picks out shows in a subtree of
+    /// Returns the widget of `id`, or `None` when that is gone.
+    pub(crate) fn widget(&self, id: WidgetId) -> Option<&dyn Widget> {
+        self.nodes.get(id).map(|node| &*node.widget)
+    }
+
+    /// Returns the first widget that `is` picks out in a subtree of
     /// [`WidgetTree::a11y_tops`].
-    pub(crate) fn reaches_widget(&self, is: &dyn Fn(&dyn Widget) -> bool) -> bool {
+    pub(crate) fn find_widget(&self, is: &dyn Fn(&dyn Widget) -> bool) -> Option<WidgetId> {
         let mut stack: Vec<_> = self.a11y_tops().collect();
         while let Some(id) = stack.pop() {
             let Some(node) = self.nodes.get(id).filter(|node| !node.withdrawn()) else {
                 continue;
             };
             if is(&*node.widget) {
-                return true;
+                return Some(id);
             }
-            stack.extend(&node.children);
+            stack.extend(node.children.iter().rev());
         }
-        false
+        None
     }
 
     /// Returns whether a screen reader and the keyboard reach `id`: whether

@@ -3,12 +3,14 @@ use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
+use smudge_core::app::App;
 use smudge_core::element::Element;
 use smudge_core::geometry::{Corners, Rect, Size};
 use smudge_core::paint::{External, PaintOp};
 use smudge_core::reactive::{Owner, RwSignal, WeakOwner, prelude::*};
+use smudge_core::semantics::{Role, Semantics};
 use smudge_core::style::{Length, WritingDirection};
-use smudge_core::tree::Dirty;
+use smudge_core::tree::{Dirty, WidgetId};
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Panel, Widget};
 
 use super::{BRIDGES, Bridge, Bridges, END_VIEW, MEASURE, Run, VIEW};
@@ -167,6 +169,8 @@ pub struct HostedSlot {
     scale: f32,
     /// The width that the view was last asked about.
     asked: Cell<i32>,
+    /// Its number among the elements of the view.
+    place: u32,
 }
 
 /// The key of the binding of the heights.
@@ -204,9 +208,39 @@ impl HostedSlot {
     pub(crate) fn number(&self) -> i32 {
         self.source.number.get()
     }
+
+    /// Whether the view showed last in this element and not in another one.
+    pub(crate) fn has_view(&self) -> bool {
+        self.source.shown.get() == self.place
+    }
+
+    /// The slot of the view with this number, unless something hides it from the
+    /// keyboard and from a screen reader. Of several it is the one that has the
+    /// view, or else the first.
+    pub(crate) fn of(app: &App, number: i32) -> Option<WidgetId> {
+        let is = |slot: &HostedSlot| slot.number() == number;
+        app.find_widget(|slot: &HostedSlot| is(slot) && slot.has_view())
+            .or_else(|| app.find_widget(is))
+    }
+
+    /// Whether a screen reader reaches the view with this number, which a
+    /// picture draws. It does not reach one behind a dialog, or one that only
+    /// has the row of pixels left that its edge shares with what shows.
+    pub(crate) fn is_reached(app: &App, number: i32) -> bool {
+        let slot = HostedSlot::of(app, number);
+        slot.is_some_and(|slot| {
+            app.visible_bounds(slot).is_some()
+                && app.read_widget(slot, HostedSlot::has_view) == Some(true)
+        })
+    }
 }
 
 impl Widget for HostedSlot {
+    /// A node of its own, which holds the view for a screen reader.
+    fn semantics(&self) -> Option<Semantics> {
+        Some(Semantics::new(Role::Group))
+    }
+
     /// Takes the width on offer and the height that the view wants there. That
     /// goes up to a whole logical pixel, because the layout rounds and would cut
     /// a part of the last row off.
@@ -253,6 +287,7 @@ impl Widget for HostedSlot {
             source: Rc::clone(&self.source),
             width,
             mirrored: cx.writing_direction == WritingDirection::RightToLeft,
+            slot: self.place,
         });
         let content = External::new(number as u64, 0, None, Some(place));
         out.push(PaintOp::External {
@@ -290,6 +325,14 @@ impl Widget for HostedSlot {
 /// A view shows in one place. When several elements have the same one, the first
 /// that can show it does.
 ///
+/// A person who uses the keyboard or a screen reader meets the view at its place
+/// in the app. Tab goes into it, through what takes the focus there, and on to
+/// what follows in the app. The arrow keys stay in the view. One that has the
+/// keyboard keeps it out of sight, as an element of the app does.
+///
+/// The element itself hears no pointer. A tap where the view does not show goes
+/// to what is around it, so that is where a handler for one belongs.
+///
 /// ```no_run
 /// use smudge_android::bridge::{bridge, hosted_view};
 /// use smudge_core::element::IntoElement;
@@ -303,13 +346,18 @@ impl Widget for HostedSlot {
 #[track_caller]
 pub fn hosted_view(view: &HostedView) -> Element<HostedSlot> {
     let heights = view.heights.clone();
+    let place = view.source.slots.get() + 1;
+    view.source.slots.set(place);
     Element::new(HostedSlot {
         source: Rc::clone(&view.source),
         heights: Vec::new(),
         height: 0,
         scale: 0.0,
         asked: Cell::new(0),
+        place,
     })
+    .focusable()
+    .responds_at(|_| false)
     .bind(
         Heights,
         move || heights.get(),

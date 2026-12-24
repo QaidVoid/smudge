@@ -10,7 +10,7 @@ use std::ffi::c_void;
 use accesskit_android::PlatformAction;
 use accesskit_android::jni::errors::{LogErrorAndDefault, Result};
 use accesskit_android::jni::objects::{JClass, JObject, JString};
-use accesskit_android::jni::sys::{jboolean, jfloat, jint};
+use accesskit_android::jni::sys::{jfloat, jint};
 use accesskit_android::jni::{Env, EnvUnowned};
 
 use super::{HOST, log};
@@ -24,7 +24,10 @@ pub(super) fn functions() -> [*mut c_void; wire::READER.len()] {
         focused as *mut c_void,
         act as *mut c_void,
         hover as *mut c_void,
-        reaches as *mut c_void,
+        hosted as *mut c_void,
+        slot as *mut c_void,
+        visits as *mut c_void,
+        leaves as *mut c_void,
         tell as *mut c_void,
         unread as *mut c_void,
     ]
@@ -108,24 +111,63 @@ extern "system" fn hover<'local>(
     })
 }
 
-extern "system" fn reaches<'local>(
+extern "system" fn hosted<'local>(
+    env: EnvUnowned<'local>,
+    _: JClass<'local>,
+    view: jint,
+    id: jint,
+) -> jint {
+    answer(env, |env| {
+        Ok(with(|host| host.hosted(env, view, id)).unwrap_or(0))
+    })
+}
+
+extern "system" fn slot<'local>(
     env: EnvUnowned<'local>,
     _: JClass<'local>,
     view: jint,
     number: jint,
-) -> jboolean {
+) -> jint {
     answer(env, |_| {
-        Ok(with(|host| host.reaches(view, number)).unwrap_or(false))
+        Ok(with(|host| host.slot(view, number)).flatten().unwrap_or(-1))
     })
 }
 
-extern "system" fn tell<'local>(env: EnvUnowned<'local>, _: JClass<'local>, view: JObject<'local>) {
+extern "system" fn visits<'local>(
+    env: EnvUnowned<'local>,
+    _: JClass<'local>,
+    view: jint,
+    number: jint,
+) {
+    answer(env, |_| {
+        with(|host| host.visits(view, number));
+        Ok(())
+    })
+}
+
+extern "system" fn leaves<'local>(
+    env: EnvUnowned<'local>,
+    _: JClass<'local>,
+    view: jint,
+    number: jint,
+) -> jint {
+    answer(env, |_| {
+        Ok(with(|host| host.leaves(view, number)).unwrap_or(0))
+    })
+}
+
+extern "system" fn tell<'local>(
+    env: EnvUnowned<'local>,
+    _: JClass<'local>,
+    view: JObject<'local>,
+) -> jint {
     answer(env, |env| {
         let told = with(|host| host.told(env)).transpose()?;
-        for events in told.unwrap_or_default() {
+        let (events, number) = told.unwrap_or_default();
+        for events in events {
             events.raise(env, &view)?;
         }
-        Ok(())
+        Ok(number)
     })
 }
 

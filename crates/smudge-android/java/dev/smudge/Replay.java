@@ -38,7 +38,9 @@ final class Replay {
     static final int BITMAPS = 6;
     static final int COUNT = 22;
     static final int ICON = 23;
-    static final int HEADER = 24;
+    static final int HOLDER = 24;
+    static final int STOP = 25;
+    static final int HEADER = 26;
 
     static final int FRAME = 1;
     static final int PICTURE = 2;
@@ -82,6 +84,7 @@ final class Replay {
     static final int PATH = 4;
     static final int PATH_FREE = 5;
     static final int PLACE = 6;
+    static final int COVERED = 2;
     static final int KEEP = 7;
     static final int DROP = 8;
     static final int GRADIENT = 9;
@@ -350,7 +353,7 @@ final class Replay {
                             ints[at + 1],
                             ints[at + 2],
                             ints[at + 3],
-                            ints[at + 4] != 0,
+                            ints[at + 4],
                             ints[at + 5],
                             ints[at + 6] != 0);
                     at += 7;

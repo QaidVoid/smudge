@@ -50,6 +50,7 @@
 //! | `publish` | handler, topic, message | The handler published a message, or one that was too long when it is null. This one runs on any thread, and never touches the app |
 //! | `viewAt` | view, x, y, whether a finger asks | Returns the number of the hosted view at this place, or zero where the app has something above it, also something that fades out. Java asks only while the window has such a view |
 //! | `viewHeight` | number, width, pixels | A hosted view of this number wants to be this high at this width |
+//! | `holds` | view, number | Android's focus went into the hosted view with this number. Where [`HOLDER`] has another one after that, the app keeps the focus from it |
 //! | `ints`, `floats` | nothing | Return the memory of a stream as a direct buffer |
 //! | `bitmap` | number | Returns the pixels of a bitmap that the last picture brings or changes as a direct buffer |
 //! | `systemFonts` | nothing | Returns whether text can use the fonts of the system. Java asks before the first `create`, so that it can name an emoji font first |
@@ -59,8 +60,11 @@
 //! | `focused` | the view, view, kind | Returns the node that has the focus of the keyboard (1) or of the reader (2), or null |
 //! | `act` | view, id, action, arguments, text | The reader does something to a node. The numbers of the actions are Android's, and the text is the one to set, or null |
 //! | `hover` | view, action, x, y | A finger explores the view, in physical pixels. The action is Android's for a mouse that hovers |
-//! | `reaches` | view, number | Returns whether the reader may go to the hosted view with this number, which it must not while a dialog lies above it |
-//! | `tell` | the view | Raises the events that wait after a call that asked for [`TELL`]. Android can ask for a node meanwhile |
+//! | `hosted` | view, node | Returns the number of the hosted view that stands in this node, -1 for one that another node has, or zero for a node of the app. Java asks only while the app has a view |
+//! | `slot` | view, number | Returns Android's number for the node that the hosted view with this number stands in, or -1 for the whole view while nobody asked for that node |
+//! | `visits` | view, number | The reader went to the hosted view with this number |
+//! | `leaves` | view, number | That view goes, or stops to show, with the reader on it |
+//! | `tell` | the view | Raises the events that wait after a call that asked for [`TELL`], and returns the number of the hosted view that the reader has to go to, or zero. It is -1 while the reader has lost its place and Android has asked for no node near it, and Java calls again after the next one. Android can ask for a node meanwhile |
 //! | `unread` | nothing | No reader is on anymore |
 //!
 //! The view that shows the app has the highest number. A call with any other
@@ -69,11 +73,11 @@
 //! number through `create`. A size is zero until the view has one.
 //!
 //! Every method but `wakes`, `restore`, `save`, `forget`, `clip`, `service`,
-//! `publish`, `viewAt`, `systemFonts`, `reads`, `reaches`, `tell`, `unread` and
-//! those that return a buffer or a node returns the number of the streams'
-//! memory, which starts at one and changes when a stream outgrew its memory or
-//! gave it back. The buffers Java got before then point to freed memory, so it
-//! calls `ints` and `floats` again before it reads.
+//! `publish`, `viewAt`, `systemFonts`, `reads`, `hosted`, `slot`, `visits`,
+//! `tell`, `unread` and those that return a buffer or a node returns the number
+//! of the streams' memory, which starts at one and changes when a stream outgrew
+//! its memory or gave it back. The buffers Java got before then point to freed
+//! memory, so it calls `ints` and `floats` again before it reads.
 //!
 //! The methods below `reads` are the only ones that Android can cause while
 //! another call runs, when a handler of the app calls Java and that asks for the
@@ -168,6 +172,12 @@
 //! and a pen do not enter at all. Before the view hears the end of a touch,
 //! Java asks `viewAt` whether the app has put something above it since.
 //!
+//! The element of a view is one stop of the app's focus, and [`HOLDER`] says
+//! which view has it. Java then moves Android's focus into that view. Once Tab
+//! finds nothing more in it, Java takes the focus back and hands that Tab to the
+//! app, which goes on from the element. It does so at once where the view has
+//! nothing to focus or does not show.
+//!
 //! # The bitmaps, the paths and the parts
 //!
 //! Java keeps bitmaps, paths and parts of the picture, each under numbers that
@@ -185,7 +195,7 @@
 use std::ffi::CStr;
 
 /// The native methods, by name and signature.
-pub(crate) const METHODS: [(&CStr, &CStr); 44] = [
+pub(crate) const METHODS: [(&CStr, &CStr); 45] = [
     (c"wakes", c"(J)I"),
     (c"create", c"(IIIF)I"),
     (c"restore", c"(Ljava/lang/String;Ljava/lang/String;[B[I)Z"),
@@ -227,6 +237,7 @@ pub(crate) const METHODS: [(&CStr, &CStr); 44] = [
     (c"publish", c"(ILjava/lang/String;[B)V"),
     (c"viewAt", c"(IFFZ)I"),
     (c"viewHeight", c"(III)I"),
+    (c"holds", c"(II)I"),
     (c"ints", c"()Ljava/nio/ByteBuffer;"),
     (c"floats", c"()Ljava/nio/ByteBuffer;"),
     (c"bitmap", c"(I)Ljava/nio/ByteBuffer;"),
@@ -237,7 +248,7 @@ pub(crate) const METHODS: [(&CStr, &CStr); 44] = [
 
 /// The native methods that only an app has that a screen reader can read.
 #[cfg(any(feature = "a11y", test))]
-pub(crate) const READER: [(&CStr, &CStr); 7] = [
+pub(crate) const READER: [(&CStr, &CStr); 10] = [
     (
         c"node",
         c"(Landroid/view/View;II)Landroid/view/accessibility/AccessibilityNodeInfo;",
@@ -248,8 +259,11 @@ pub(crate) const READER: [(&CStr, &CStr); 7] = [
     ),
     (c"act", c"(IIILandroid/os/Bundle;Ljava/lang/String;)I"),
     (c"hover", c"(IIFF)I"),
-    (c"reaches", c"(II)Z"),
-    (c"tell", c"(Landroid/view/View;)V"),
+    (c"hosted", c"(II)I"),
+    (c"slot", c"(II)I"),
+    (c"visits", c"(II)V"),
+    (c"leaves", c"(II)I"),
+    (c"tell", c"(Landroid/view/View;)I"),
     (c"unread", c"()V"),
 ];
 
@@ -311,8 +325,15 @@ pub(crate) const COUNT: usize = 22;
 /// Where the look of the mouse pointer is, as a type of Android's `PointerIcon`,
 /// or -1 for the one that the system chooses.
 pub(crate) const ICON: usize = 23;
+/// Where the number of the hosted view is whose element has the focus of the app,
+/// or zero, also where another element shows that view.
+pub(crate) const HOLDER: usize = 24;
+/// Where the number of that element is, which is zero while no element of a
+/// hosted view has the focus.
+#[cfg_attr(not(test), expect(dead_code, reason = "it stands right after HOLDER"))]
+pub(crate) const STOP: usize = 25;
 /// How many integers come before the commands.
-pub(crate) const HEADER: usize = 24;
+pub(crate) const HEADER: usize = 26;
 
 /// Call `frame` at the next refresh of the display.
 pub(crate) const FRAME: i32 = 1;
@@ -536,10 +557,14 @@ pub(crate) const PATH: i32 = 4;
 pub(crate) const PATH_FREE: i32 = 5;
 /// Says where a hosted view is, once for each that the layout has. A view
 /// that a picture leaves out leaves the window. Integers: its number, its four
-/// edges in whole pixels, one while the picture draws it or else zero, and
-/// the width at which Java asks the view for its height and tells `viewHeight`,
-/// or zero, and one for a view that is laid out from right to left or else zero.
+/// edges in whole pixels, one while the picture draws it, [`COVERED`] while it
+/// does so where no reader reaches it or else zero, the width at which Java
+/// asks the view for its height and tells `viewHeight`, or zero, and one for a
+/// view that is laid out from right to left or else zero.
 pub(crate) const PLACE: i32 = 6;
+/// In a [`PLACE`]: the picture draws the view, but a dialog keeps the keyboard
+/// and a screen reader from it, or only a row of its pixels is left.
+pub(crate) const COVERED: i32 = 2;
 /// Makes a gradient. Integers: its number, which no path has at the time, where
 /// its floats start, one for a linear shape, two for a radial and three for a
 /// conic one, what lies beyond its ends, which is zero for the last color, one

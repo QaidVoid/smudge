@@ -34,6 +34,8 @@ mod reader;
 mod reading;
 mod restores;
 mod services;
+#[cfg(target_os = "android")]
+mod slots;
 mod typing;
 
 use smudge::core::style::{Edges, Length};
@@ -85,6 +87,8 @@ pub fn main() -> Result<(), PlatformError> {
         Some("reader") => reader::run_scene(options),
         Some("form") => form::run_form(options),
         Some("typing") => typing::run_fields(options),
+        #[cfg(target_os = "android")]
+        Some("slots") => run(options, slots::view),
         #[cfg(target_os = "android")]
         Some("bridge") => run(options, consumer_android_bridge::scene),
         #[cfg(target_os = "android")]
