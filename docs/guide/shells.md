@@ -324,6 +324,9 @@ fn settings_button() -> impl IntoElement {
 - **The compositor chooses the place,** and may choose the size. Without a wish of its own it takes the `size`, `min_size` and `max_size` of the app. `output` counts only for a window that starts with `fullscreen(true)`.
 - **A dialog names its parent.** `ToplevelKind::Dialog` stays above the window whose code opened it, and closes with it. One that a layer surface opens stands alone, because a layer surface cannot be the parent of a window.
 - **The compositor draws the frame** where it offers `zxdg_decoration_manager_v1`. With `decorations(false)` it draws none. A compositor that offers the protocol and still leaves the frame to the app shows the window without one, which a tiling window manager may want. A compositor without the protocol shows no frame either.
+- **The window commands work as in any window.** `start_move`, `start_resize` and `show_menu` need something that is pressed, so call them in the handler of the press. Without one nothing happens, and a line on the standard error output says so. `commands::supports` tells whether the compositor maximizes, minimizes and has a menu, which a tiling window manager may not do.
+- **`commands::tiled()` names the edges that touch something,** such as another window or the edge of the screen. A header can leave out its round corners there.
+- **A window that nobody sees draws nothing** where the compositor says so, and shows the newest state once it is seen again.
 - Without `xdg-shell` in the compositor, the window fails with `SurfaceError::Unsupported(Capability::Toplevel)`.
 
 ## Protocols of your own
@@ -504,7 +507,6 @@ fn taskbar() -> Element<Panel> {
 ## What does not work yet
 
 - **An app that starts with an ordinary window shows no layer surfaces.** They fail with `SurfaceError::Unsupported(Capability::LayerShell)`. Start with a layer surface, which can be hidden.
-- **The window commands do nothing** in an ordinary window beside layer surfaces: `start_move`, `start_resize`, `toggle_maximize`, `minimize` and `show_menu`. The frame of the compositor does all of it.
 - **Touch does not reach the windows of such an app.** An app cannot lock the pointer there either.
 - **The cursor needs `cursor-shape-v1` or a cursor theme.** Without the protocol, Smudge reads the theme that `XCURSOR_THEME` and `XCURSOR_SIZE` name, or the one called `default`, and shows the first picture of an animated cursor. Without either, the compositor decides what the cursor looks like, and `Cursor::Hidden` does not hide it.
 - **Only the CPU renderer draws them.** Asking for the GPU renderer ends the run with an error before the first window opens. A small change is cheap, but one that repaints a whole monitor in every frame is expensive.

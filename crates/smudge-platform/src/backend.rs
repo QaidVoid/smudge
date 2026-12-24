@@ -59,7 +59,7 @@ use smudge_core::window::SurfaceId;
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::window::{BackProgress, Capability};
 use smudge_core::window::{
-    Cursor, Haptic, OutputId, UrlRequest, WindowCommand, WindowState as Geometry,
+    Cursor, Haptic, OutputId, TiledEdges, UrlRequest, WindowCommand, WindowState as Geometry,
 };
 use web_time::Instant;
 
@@ -547,23 +547,23 @@ impl Backend {
 
     /// Returns what the window system can do.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn capabilities(&self) -> &[Capability] {
+    pub(crate) fn capabilities(&self) -> Vec<Capability> {
         match *self {
             #[cfg(all(feature = "window", not(target_os = "android")))]
-            Backend::Winit(ref window) => window.capabilities(),
+            Backend::Winit(ref window) => window.capabilities().to_vec(),
             Backend::External(ref window) if window.has_input_method() => {
-                &[Capability::Toplevel, Capability::InputMethod]
+                vec![Capability::Toplevel, Capability::InputMethod]
             }
-            Backend::External(_) => &[Capability::Toplevel],
+            Backend::External(_) => vec![Capability::Toplevel],
             #[cfg(all(
                 feature = "embed",
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
-            Backend::Embedded(ref window) => &window.host.capabilities,
+            Backend::Embedded(ref window) => window.host.capabilities.clone(),
             #[cfg(all(feature = "window", target_os = "linux"))]
             Backend::Layer(ref window) => window.capabilities(),
             #[cfg(all(test, feature = "window"))]
-            Backend::Fake(ref window) => window.capabilities(),
+            Backend::Fake(ref window) => window.capabilities().to_vec(),
         }
     }
 
@@ -602,6 +602,21 @@ impl Backend {
             Backend::Layer(ref window) => window.fullscreen(),
             #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => false,
+        }
+    }
+
+    /// Returns the edges of the window that touch another one or the edge of the
+    /// screen, as far as the window system tells.
+    pub(crate) fn tiled(&self) -> TiledEdges {
+        match *self {
+            #[cfg(all(
+                feature = "embed",
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ))]
+            Backend::Embedded(ref window) => window.state().tiled,
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(ref window) => window.tiled(),
+            _ => TiledEdges::default(),
         }
     }
 

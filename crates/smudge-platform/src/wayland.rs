@@ -115,7 +115,7 @@ use self::events::Listeners;
 use self::outputs::Outputs;
 use self::pointer::{Heard, Press, Seats};
 use self::popup::{POPUPS, Popup};
-use self::toplevel::Toplevel;
+use self::toplevel::{Offered, Toplevel};
 use self::window::{News, Shown};
 use crate::backend::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, Waker};
 use crate::color_scheme::Watch;
@@ -164,7 +164,7 @@ pub(crate) struct Shell {
     compositor: WlCompositor,
     shm: WlShm,
     layers: ZwlrLayerShellV1,
-    /// What the windows of this connection can do.
+    /// What the windows of this connection can do, without the window commands.
     capabilities: Vec<Capability>,
     /// What makes popups and ordinary windows. Missing where there are only surfaces
     /// of a desktop shell.
@@ -201,6 +201,10 @@ pub(crate) struct Shell {
     named: Cell<u64>,
     /// Whether a window is on other monitors than the app knows.
     moved: Cell<bool>,
+    /// The window commands that the compositor has, and whether the app knows less
+    /// or more of them.
+    offered: Cell<Offered>,
+    offers: Cell<bool>,
     /// Whether the compositor took a window away that the app still has.
     closes: Cell<bool>,
     /// What tells the app about the desktop, which ends with the run.
@@ -216,6 +220,15 @@ impl Drop for Shell {
 }
 
 impl Shell {
+    /// Returns what the windows of an app can do here.
+    fn capabilities(&self) -> Vec<Capability> {
+        let mut all = self.capabilities.clone();
+        if self.popups.is_some() {
+            all.extend(self.offered.get().capabilities());
+        }
+        all
+    }
+
     /// Returns the press that what the app does now belongs to, if there is one.
     fn press(&self) -> Option<Press> {
         let kept = || self.kept.borrow().as_ref().map(|(_, press)| press.clone());
@@ -384,6 +397,8 @@ impl Prepared {
             windows: RefCell::default(),
             named: Cell::default(),
             moved: Cell::default(),
+            offered: Cell::default(),
+            offers: Cell::default(),
             closes: Cell::default(),
             watches: RefCell::default(),
             queue,
@@ -615,6 +630,9 @@ impl Run {
     /// Hands to `driver` what the compositor said.
     fn tell_news(&mut self, driver: &mut Driver) {
         let shell = Rc::clone(&self.state.0);
+        if shell.offers.take() {
+            driver.app.set_capabilities(shell.capabilities());
+        }
         let changed = shell.outputs.borrow_mut().take_changed();
         let moved = shell.moved.take();
         if changed {

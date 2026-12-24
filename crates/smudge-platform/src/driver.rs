@@ -745,7 +745,7 @@ impl Driver {
         };
         let mut app = (setup.build)(config, &|app| {
             #[cfg(not(target_arch = "wasm32"))]
-            app.set_capabilities(backend.capabilities().iter().copied());
+            app.set_capabilities(backend.capabilities());
             app.set_window_title(options.window.title.clone());
             app.set_role(&options.window.role);
             app.set_languages(&options.languages);

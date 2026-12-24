@@ -41,7 +41,7 @@ use wayland_protocols::xdg::shell::server::{
     xdg_popup::{self, XdgPopup},
     xdg_positioner::{self, XdgPositioner},
     xdg_surface::{self, XdgSurface},
-    xdg_toplevel::{self, XdgToplevel},
+    xdg_toplevel::{self, WmCapabilities, XdgToplevel},
     xdg_wm_base::{self, XdgWmBase},
 };
 use wayland_protocols::xdg::xdg_output::zv1::server::{
@@ -322,6 +322,8 @@ pub(crate) struct Desk {
     pub(crate) puts: (i32, i32),
     /// The size and the states that a new ordinary window hears first.
     pub(crate) starts: ((i32, i32), Vec<xdg_toplevel::State>),
+    /// The commands that it says that it has for an ordinary window.
+    pub(crate) allows: Vec<WmCapabilities>,
     /// Whether the next layer surface that gets a popup closes right before that.
     pub(crate) snatches: bool,
     /// The monitor for a surface that names none, instead of the first one.
@@ -549,6 +551,12 @@ impl Desk {
             silent: false,
             puts: (0, 0),
             starts: ((0, 0), Vec::new()),
+            allows: vec![
+                WmCapabilities::Maximize,
+                WmCapabilities::Minimize,
+                WmCapabilities::WindowMenu,
+                WmCapabilities::Fullscreen,
+            ],
             snatches: false,
             chooses: None,
             gone: Vec::new(),
@@ -660,6 +668,14 @@ impl Desk {
         let toplevel = self.surfaces[at].toplevel.as_mut();
         let toplevel = toplevel.expect("an ordinary window");
         toplevel.configure(self.serial, size, states);
+    }
+
+    /// Tells the ordinary window numbered `at` that it has these commands from now
+    /// on.
+    pub(crate) fn allow(&mut self, at: usize, allows: Vec<WmCapabilities>) {
+        self.allows = allows;
+        let toplevel = self.surfaces[at].toplevel.as_ref();
+        toplevel.expect("an ordinary window").allow(&self.allows);
     }
 
     /// Asks the ordinary window numbered `at` to close.
@@ -858,7 +874,7 @@ impl Desk {
     fn commit(&mut self, object: &WlSurface) {
         let screen_of = self.screen_of(object);
         let (silent, serial) = (self.silent, self.serial + 1);
-        let starts = self.starts.clone();
+        let (starts, allows) = (self.starts.clone(), self.allows.clone());
         let sizes: Vec<Screen> = self.monitors.iter().map(|one| one.screen).collect();
         let surface = self.surface(object);
         surface.trace.push(String::from("commit"));
@@ -940,6 +956,7 @@ impl Desk {
                 return;
             }
             if toplevel.told.is_empty() && toplevel.answered.is_none() && !silent {
+                toplevel.allow(&allows);
                 toplevel.configure(serial, starts.0, &starts.1);
             }
             if buffer.is_some() && surface.picture.is_none() {
@@ -1037,6 +1054,14 @@ impl Role {
 }
 
 impl Toplevel {
+    fn allow(&self, allows: &[WmCapabilities]) {
+        if self.object.version() >= xdg_toplevel::EVT_WM_CAPABILITIES_SINCE {
+            let each = allows.iter();
+            let each = each.flat_map(|one| u32::from(*one).to_ne_bytes());
+            self.object.wm_capabilities(each.collect());
+        }
+    }
+
     fn configure(&mut self, serial: u32, size: (i32, i32), states: &[xdg_toplevel::State]) {
         self.told.push((serial, size));
         let states = states.iter();
@@ -1879,9 +1904,33 @@ requests!(
             let popup = one.popup.as_ref().expect("a popup");
             popup.object.is_alive() && popup.parent.as_ref() == Some(&own)
         });
+        let seats = desk.seats.clone();
+        let who = |seat: WlSeat| {
+            let at = seats.iter().position(|one| *one == seat);
+            at.expect("a seat of this compositor")
+        };
         let surface = desk.toplevel(object);
         let toplevel = surface.toplevel.as_mut().expect("an ordinary window");
         let said = match request {
+            Request::Move { seat, serial } => {
+                let said = format!("move {} {serial}", who(seat));
+                return surface.trace.push(said);
+            }
+            Request::Resize {
+                seat,
+                serial,
+                edges,
+            } => {
+                let edges = edges.into_result().expect("a known edge");
+                let said = format!("resize {} {serial} {edges:?}", who(seat));
+                return surface.trace.push(said);
+            }
+            Request::ShowWindowMenu { seat, serial, x, y } => {
+                let said = format!("show_window_menu {} {serial} {x} {y}", who(seat));
+                return surface.trace.push(said);
+            }
+            Request::UnsetMaximized => "unset_maximized",
+            Request::SetMinimized => "set_minimized",
             Request::SetTitle { title } => {
                 toplevel.title = title;
                 "set_title"

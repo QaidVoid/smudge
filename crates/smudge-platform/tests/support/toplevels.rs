@@ -1,28 +1,33 @@
 //! The ordinary windows that an app opens beside the surfaces of a desktop shell,
 //! on a compositor that a check scripts.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::fs::File;
 use std::process::ExitCode;
+use std::rc::Rc;
 
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::{Handled, Key};
-use smudge_core::reactive::{Owner, RenderEffect};
+use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::style::pct;
 use smudge_core::widget::panel;
 use smudge_core::window::{
-    self, Capability, PopupPlace, SurfaceRole, ToplevelKind, WindowAttributes,
+    self, Capability, PopupPlace, ResizeEdge, SurfaceRole, ToplevelKind, WindowAttributes,
 };
 use smudge_platform::{RunUntil, WindowOptions, run_with};
-use wayland_protocols::xdg::shell::server::xdg_toplevel::State;
+use wayland_protocols::xdg::shell::server::xdg_toplevel::{State, WmCapabilities};
 use wayland_server::Resource;
+use wayland_server::protocol::wl_pointer::ButtonState;
 
+use crate::keys::reports;
 use crate::layers::{
     PLAIN, WIDE, answers_a_new_size_with_its_own_picture, exit, listen_for, monitor, offer, said,
     settle, shown, start_with, strip,
 };
 use crate::linux::Check;
+use crate::popups::button;
 use crate::scripted::{Desk, Offer, Scripted, Toplevel};
 use crate::server::Client;
 
@@ -86,6 +91,38 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_window_takes_its_dialog_and_its_popup_along",
         a_window_takes_its_dialog_and_its_popup_along,
+    ),
+    (
+        "a_move_and_a_resize_name_their_own_press",
+        a_move_and_a_resize_name_their_own_press,
+    ),
+    (
+        "a_click_counts_after_the_compositor_took_a_press",
+        a_click_counts_after_the_compositor_took_a_press,
+    ),
+    (
+        "a_move_without_a_press_is_dropped_with_one_report",
+        a_move_without_a_press_is_dropped_with_one_report,
+    ),
+    (
+        "a_window_asks_to_be_maximized_and_minimized",
+        a_window_asks_to_be_maximized_and_minimized,
+    ),
+    (
+        "an_app_knows_the_commands_that_the_compositor_has",
+        an_app_knows_the_commands_that_the_compositor_has,
+    ),
+    (
+        "a_fixed_edge_does_not_resize_and_is_no_tiled_one",
+        a_fixed_edge_does_not_resize_and_is_no_tiled_one,
+    ),
+    (
+        "a_window_that_nobody_sees_draws_nothing",
+        a_window_that_nobody_sees_draws_nothing,
+    ),
+    (
+        "a_window_that_covers_a_monitor_goes_to_another_one",
+        a_window_that_covers_a_monitor_goes_to_another_one,
     ),
     (
         "no_window_opens_where_the_compositor_has_none",
@@ -403,6 +440,239 @@ fn a_window_takes_its_dialog_and_its_popup_along() -> Result<(), String> {
     Ok(())
 }
 
+/// Returns the last request of the window numbered `at` that starts with `what`,
+/// once there is one.
+fn asked(compositor: &Scripted, at: usize, what: &'static str) -> String {
+    compositor.wait(&format!("no {what}"), move |desk| {
+        let mut each = desk.surfaces.get(at)?.trace.iter().rev();
+        each.find(|one| one.starts_with(what)).cloned()
+    })
+}
+
+/// Puts the pointer of the seat `which` over the window numbered `at`.
+fn enter(desk: &mut Desk, which: usize, at: usize) {
+    desk.point_with(which, at, |pointer, surface| {
+        pointer.enter(1, surface, 20.0, 20.0);
+    });
+}
+
+fn a_move_and_a_resize_name_their_own_press() -> Result<(), String> {
+    let two = Offer {
+        seats: 2,
+        ..offer(&[PLAIN])
+    };
+    let compositor = Scripted::start("moves", two);
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    let words = [
+        ("move plain", "move", "move 0 21"),
+        ("resize plain se", "resize", "resize 0 21 BottomRight"),
+        ("resize plain n", "resize", "resize 0 21 Top"),
+        (
+            "menu plain",
+            "show_window_menu",
+            "show_window_menu 0 21 30 30",
+        ),
+    ];
+    for (line, what, wanted) in words {
+        client.say(&format!("on drag {line}"));
+        settle(&compositor, &mut client);
+        compositor.with(|desk| {
+            enter(desk, 0, 1);
+            enter(desk, 1, 0);
+            desk.point_with(0, 1, button(21, ButtonState::Pressed));
+            desk.point_with(1, 0, button(31, ButtonState::Pressed));
+            desk.point_with(0, 1, |pointer, _| pointer.motion(0, 30.0, 30.0));
+        });
+        assert_eq!(asked(&compositor, 1, what), wanted, "the press of the drag");
+        compositor.with(|desk| {
+            desk.point_with(1, 0, button(32, ButtonState::Released));
+            desk.point_with(0, 1, |pointer, surface| pointer.leave(2, surface));
+        });
+        compositor.with(|desk| desk.surfaces[1].trace.clear());
+    }
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_click_counts_after_the_compositor_took_a_press() -> Result<(), String> {
+    let compositor = Scripted::start("moved", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    client.say("on down move plain");
+    settle(&compositor, &mut client);
+    compositor.with(|desk| {
+        enter(desk, 0, 1);
+        desk.point(1, button(21, ButtonState::Pressed));
+    });
+    assert_eq!(asked(&compositor, 1, "move"), "move 0 21");
+    compositor.with(|desk| {
+        desk.point(1, |pointer, surface| pointer.leave(22, surface));
+        enter(desk, 0, 1);
+        desk.point(1, button(23, ButtonState::Pressed));
+        desk.point(1, button(24, ButtonState::Released));
+    });
+    let (lines, last) = client.until(|line| line == "plain clicked");
+    assert!(last.is_some(), "{lines:#?}");
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_move_without_a_press_is_dropped_with_one_report() -> Result<(), String> {
+    let compositor = Scripted::start("unpressed", offer(&[PLAIN]));
+    let errors = compositor.write("errors", b"");
+    let file = File::create(&errors).expect("the directory is writable");
+    let mut client = start_with(&compositor, "opens", |command| {
+        command.stderr(file);
+    });
+    shown(&compositor, 0);
+    client.say("open plain");
+    shown(&compositor, 1);
+    let mut wanted = 0;
+    for line in ["move plain", "resize plain se", "menu plain"] {
+        client.say(line);
+        settle(&compositor, &mut client);
+        wanted += 1;
+        let reported = reports(&errors, "while something is pressed");
+        assert_eq!(reported, wanted, "{line}");
+    }
+    let trace = compositor.with(|desk| desk.surfaces[1].trace.clone());
+    let sent = |one: &String| {
+        let mut each = ["move", "resize", "show_window_menu"].iter();
+        each.any(|what| one.starts_with(what))
+    };
+    assert!(!trace.iter().any(sent), "{trace:#?}");
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_window_asks_to_be_maximized_and_minimized() -> Result<(), String> {
+    let compositor = Scripted::start("asks", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    client.say("maximize plain");
+    asked(&compositor, 1, "set_maximized");
+    compositor.with(|desk| desk.tell(1, (800, 600), &[State::Maximized]));
+    wait_for_size(&compositor, 1, (800, 600));
+    client.say("maximize plain");
+    asked(&compositor, 1, "unset_maximized");
+    client.say("minimize plain");
+    asked(&compositor, 1, "set_minimized");
+    assert!(client.finish());
+    Ok(())
+}
+
+fn an_app_knows_the_commands_that_the_compositor_has() -> Result<(), String> {
+    let compositor = Scripted::start("commands", offer(&[PLAIN]));
+    compositor.with(|desk| desk.allows = vec![WmCapabilities::Maximize]);
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    let lines = said(&compositor, &mut client);
+    let last = lines.iter().rfind(|line| line.starts_with("plain can"));
+    assert_eq!(last.map(String::as_str), Some("plain can Maximize"));
+    client.say("minimize plain");
+    settle(&compositor, &mut client);
+    let trace = compositor.with(|desk| desk.surfaces[1].trace.clone());
+    assert!(!trace.contains(&String::from("set_minimized")));
+    let more = vec![WmCapabilities::Maximize, WmCapabilities::Minimize];
+    compositor.with(|desk| desk.allow(1, more));
+    let (lines, last) = client.until(|line| line == "plain can Maximize Minimize");
+    assert!(last.is_some(), "{lines:#?}");
+    compositor.with(|desk| desk.allow(1, Vec::new()));
+    let (lines, last) = client.until(|line| line == "plain can nothing");
+    assert!(last.is_some(), "{lines:#?}");
+    assert!(client.finish());
+
+    let old = Offer {
+        popups: 4,
+        ..offer(&[PLAIN])
+    };
+    let compositor = Scripted::start("old-commands", old);
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    let lines = said(&compositor, &mut client);
+    let last = lines.iter().rfind(|line| line.starts_with("plain can"));
+    let all = "plain can Maximize Minimize WindowMenu";
+    assert_eq!(last.map(String::as_str), Some(all), "it says nothing");
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_fixed_edge_does_not_resize_and_is_no_tiled_one() -> Result<(), String> {
+    let newest = Offer {
+        popups: 7,
+        ..offer(&[PLAIN])
+    };
+    let compositor = Scripted::start("fixed", newest);
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    compositor.with(|desk| {
+        desk.tell(1, (0, 0), &[State::TiledRight, State::ConstrainedLeft]);
+    });
+    let (lines, last) = client.until(|line| line == "plain tiles right");
+    assert!(last.is_some(), "{lines:#?}");
+    client.say("on down resize plain w");
+    client.say("on up resize plain e");
+    settle(&compositor, &mut client);
+    compositor.with(|desk| {
+        enter(desk, 0, 1);
+        desk.point(1, button(21, ButtonState::Pressed));
+        desk.point(1, button(22, ButtonState::Released));
+    });
+    assert_eq!(asked(&compositor, 1, "resize"), "resize 0 21 Right");
+    let trace = compositor.with(|desk| desk.surfaces[1].trace.clone());
+    assert!(!trace.contains(&String::from("resize 0 21 Left")));
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_window_that_nobody_sees_draws_nothing() -> Result<(), String> {
+    let compositor = Scripted::start("suspended", offer(&[PLAIN]));
+    compositor.with(|desk| desk.starts.1 = vec![State::Suspended]);
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    let presents = |desk: &mut Desk| desk.surfaces[1].presents.len();
+    settle(&compositor, &mut client);
+    let before = compositor.with(presents);
+    client.say("paint plain");
+    settle(&compositor, &mut client);
+    let after = compositor.with(presents);
+    assert_eq!(
+        after, before,
+        "it shows a frame already, and nobody sees another"
+    );
+    compositor.with(|desk| desk.tell(1, (0, 0), &[]));
+    compositor.wait("the frame is lost", move |desk| {
+        (desk.surfaces[1].presents.len() > before).then_some(())
+    });
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_window_that_covers_a_monitor_goes_to_another_one() -> Result<(), String> {
+    let compositor = Scripted::start("goes", offer(&[PLAIN, WIDE]));
+    compositor.with(|desk| desk.starts.1 = vec![State::Fullscreen]);
+    let mut client = start(&compositor);
+    client.say("open covers");
+    shown(&compositor, 1);
+    client.say("take covers PLAIN-1");
+    compositor.wait("it stays", |desk| {
+        let mut trace = desk.surfaces[1].trace.iter();
+        trace
+            .any(|one| one == "set_fullscreen PLAIN-1")
+            .then_some(())
+    });
+    assert!(client.finish());
+    Ok(())
+}
+
 fn no_window_opens_where_the_compositor_has_none() -> Result<(), String> {
     let compositor = Scripted::start(
         "no-windows",
@@ -423,6 +693,10 @@ fn no_window_opens_where_the_compositor_has_none() -> Result<(), String> {
 thread_local! {
     /// The scope of each window that was built, by its name.
     static SCOPES: RefCell<HashMap<String, Owner>> = RefCell::default();
+    /// The color of each window, by its name.
+    static COLORS: RefCell<HashMap<String, RwSignal<Color>>> = RefCell::default();
+    /// Events, and what to do when each of them happens.
+    static ARMED: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Runs `act` in the window `name`.
@@ -475,10 +749,36 @@ fn content(name: String) -> impl IntoElement {
         };
         println!("{stands} is {how}");
     });
+    let (can, touches) = (types.clone(), types.clone());
+    RenderEffect::new(move || println!("{can} can {}", commands()));
+    RenderEffect::new(move || {
+        let edges = tiles();
+        if !edges.is_empty() {
+            println!("{touches} tiles {edges}");
+        }
+    });
+    let color = RwSignal::new(Color::rgb(0, 0, 255));
+    COLORS.with_borrow_mut(|all| all.insert(types.clone(), color.clone()));
+    let (clicks, drags) = (types.clone(), Rc::new(Cell::new(false)));
+    let (pressed, released) = (Rc::clone(&drags), Rc::clone(&drags));
     panel()
         .width(pct(100.0))
         .height(pct(100.0))
-        .background(Color::rgb(0, 0, 255))
+        .background(move || color.get().into())
+        .on_pointer_down(move |_| {
+            pressed.set(true);
+            happens("down");
+        })
+        .on_pointer_move(move |_| {
+            if drags.get() {
+                happens("drag");
+            }
+        })
+        .on_pointer_up(move |_| {
+            released.set(false);
+            happens("up");
+        })
+        .on_press(move || println!("{clicks} clicked"))
         .focusable()
         .autofocus()
         .on_key(move |event| {
@@ -487,6 +787,45 @@ fn content(name: String) -> impl IntoElement {
             }
             Handled::No
         })
+}
+
+/// Does what waits for `event`, once.
+fn happens(event: &str) {
+    let armed = ARMED.with_borrow_mut(|armed| {
+        let at = armed.iter().position(|(on, _)| on == event)?;
+        Some(armed.remove(at).1)
+    });
+    if let Some(line) = armed {
+        follow(&line);
+    }
+}
+
+/// Returns the names of what the window can do on its own.
+fn commands() -> String {
+    let mut each = vec![
+        Capability::Maximize,
+        Capability::Minimize,
+        Capability::WindowMenu,
+    ];
+    each.retain(|one| window::supports(*one));
+    let names: Vec<_> = each.iter().map(|one| format!("{one:?}")).collect();
+    if names.is_empty() {
+        return String::from("nothing");
+    }
+    names.join(" ")
+}
+
+/// Returns the edges of the window that touch something.
+fn tiles() -> String {
+    let edges = window::tiled();
+    let each = [
+        (edges.top, "top"),
+        (edges.right, "right"),
+        (edges.bottom, "bottom"),
+        (edges.left, "left"),
+    ];
+    let names: Vec<_> = each.iter().filter(|one| one.0).map(|one| one.1).collect();
+    names.join(" ")
 }
 
 /// Opens the window `name` from the code of the window `from`.
@@ -514,6 +853,24 @@ fn follow(line: &str) -> bool {
         ["title", name, title] => within(name, || window::set_title(title)),
         ["take", name, output] => within(name, || window::set_output(monitor(output))),
         ["close", name] => within(name, window::close),
+        ["move", name] => within(name, window::start_move),
+        ["resize", name, edge] => {
+            let edge = match edge {
+                "n" => ResizeEdge::North,
+                "e" => ResizeEdge::East,
+                "w" => ResizeEdge::West,
+                _ => ResizeEdge::SouthEast,
+            };
+            within(name, || window::start_resize(edge));
+        }
+        ["menu", name] => within(name, window::show_menu),
+        ["maximize", name] => within(name, window::toggle_maximize),
+        ["minimize", name] => within(name, window::minimize),
+        ["paint", name] => COLORS.with_borrow(|all| all[name].set(Color::rgb(255, 0, 0))),
+        ["on", event, ..] => {
+            let then = line.splitn(3, ' ').nth(2).expect("a deed");
+            ARMED.with_borrow_mut(|armed| armed.push((event.to_owned(), then.to_owned())));
+        }
         _ => return false,
     }
     true

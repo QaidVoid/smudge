@@ -3,15 +3,21 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
+use smudge_core::diagnostics::warn;
 use smudge_core::geometry::Size;
-use smudge_core::window::{SurfaceRole, ToplevelKind, WindowAttributes, WindowState};
+use smudge_core::window::{
+    Capability, ResizeEdge, SurfaceRole, TiledEdges, ToplevelKind, WindowAttributes, WindowCommand,
+    WindowState,
+};
 use wayland_client::protocol::wl_output::WlOutput;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::{
     self, Mode, ZxdgToplevelDecorationV1,
 };
-use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
+use wayland_protocols::xdg::shell::client::xdg_toplevel::{
+    self, ResizeEdge as Edge, WmCapabilities, XdgToplevel,
+};
 
 use super::window::{Role, Shown};
 use super::{Shell, State};
@@ -50,6 +56,43 @@ struct Told {
     size: (u32, u32),
     maximized: bool,
     fullscreen: bool,
+    tiled: TiledEdges,
+    /// The edges that a person cannot drag now.
+    fixed: TiledEdges,
+    /// Whether nobody sees the window.
+    suspended: bool,
+}
+
+/// The window commands that the compositor has, as far as it said so.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Offered {
+    maximize: bool,
+    minimize: bool,
+    menu: bool,
+}
+
+impl Default for Offered {
+    /// Nothing is known to be missing where a compositor says nothing.
+    fn default() -> Offered {
+        Offered {
+            maximize: true,
+            minimize: true,
+            menu: true,
+        }
+    }
+}
+
+impl Offered {
+    /// Returns the names of the commands.
+    pub(super) fn capabilities(self) -> impl Iterator<Item = Capability> {
+        let each = [
+            (self.maximize, Capability::Maximize),
+            (self.minimize, Capability::Minimize),
+            (self.menu, Capability::WindowMenu),
+        ];
+        each.into_iter()
+            .filter_map(|(has, name)| has.then_some(name))
+    }
 }
 
 impl Toplevel {
@@ -145,6 +188,59 @@ impl Toplevel {
         }
     }
 
+    /// Carries out `command` in the window whose protocol object is `toplevel`, and
+    /// returns whether the compositor heard of it. It takes a move, a resize and the
+    /// menu only for something that a person presses.
+    pub(super) fn obey(
+        &self,
+        toplevel: &XdgToplevel,
+        command: WindowCommand,
+        shell: &Shell,
+    ) -> bool {
+        let pressed = || {
+            let press = shell.press();
+            let press = press.filter(|press| shell.seats.borrow().has(&press.seat));
+            if press.is_none() {
+                warn("a window moves, resizes and shows its menu only while something is pressed");
+            }
+            press
+        };
+        let now = self.now.get();
+        match command {
+            WindowCommand::Move => {
+                let Some(press) = pressed() else {
+                    return false;
+                };
+                toplevel._move(&press.seat, press.serial);
+            }
+            WindowCommand::Resize(edge) if !is_fixed(edge, now.fixed) => {
+                let Some(press) = pressed() else {
+                    return false;
+                };
+                toplevel.resize(&press.seat, press.serial, dragged(edge));
+            }
+            WindowCommand::ShowMenu(at) => {
+                let Some(press) = pressed() else {
+                    return false;
+                };
+                let (x, y) = (at.x.round() as i32, at.y.round() as i32);
+                toplevel.show_window_menu(&press.seat, press.serial, x, y);
+            }
+            WindowCommand::ToggleMaximize if now.maximized => toplevel.unset_maximized(),
+            WindowCommand::ToggleMaximize => toplevel.set_maximized(),
+            WindowCommand::Minimize => toplevel.set_minimized(),
+            WindowCommand::MoveTo(output) if now.fullscreen => {
+                let outputs = shell.outputs.borrow();
+                let Some(output) = outputs.handle(output) else {
+                    return false;
+                };
+                toplevel.set_fullscreen(Some(output));
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// Returns `state` with what the window is now. The size of a maximized one is
     /// the one that it goes back to.
     pub(super) fn state(&self, state: WindowState) -> WindowState {
@@ -158,6 +254,7 @@ impl Toplevel {
             .with_size(size)
             .with_maximized(self.is_maximized())
             .with_fullscreen(self.is_fullscreen())
+            .with_tiled(self.tiled())
             .with_resizable(self.resizable)
     }
 
@@ -184,6 +281,16 @@ impl Toplevel {
     /// Returns whether the window covers its screen.
     pub(super) fn is_fullscreen(&self) -> bool {
         self.now.get().fullscreen
+    }
+
+    /// Returns the edges that touch another window or the edge of the screen.
+    pub(super) fn tiled(&self) -> TiledEdges {
+        self.now.get().tiled
+    }
+
+    /// Returns whether the compositor says that nobody sees the window.
+    pub(super) fn is_suspended(&self) -> bool {
+        self.now.get().suspended
     }
 
     /// Returns whether the window opens over a whole screen.
@@ -224,10 +331,33 @@ fn sizes(attributes: &WindowAttributes) -> ((u32, u32), [(i32, i32); 2]) {
     ((wide, high), [(widths.0, heights.0), (widths.1, heights.1)])
 }
 
-/// Returns whether the list `states` of the compositor has `state`.
-fn has(states: &[u8], state: xdg_toplevel::State) -> bool {
-    let (each, _) = states.as_chunks();
-    each.contains(&u32::from(state).to_ne_bytes())
+/// Returns whether the `list` of the compositor has `value`.
+fn has(list: &[u8], value: impl Into<u32>) -> bool {
+    let (each, _) = list.as_chunks();
+    each.contains(&value.into().to_ne_bytes())
+}
+
+/// Returns whether a drag of `edge` would move one of the `fixed` ones.
+fn is_fixed(edge: ResizeEdge, fixed: TiledEdges) -> bool {
+    use ResizeEdge::*;
+    fixed.top && matches!(edge, North | NorthEast | NorthWest)
+        || fixed.right && matches!(edge, East | NorthEast | SouthEast)
+        || fixed.bottom && matches!(edge, South | SouthEast | SouthWest)
+        || fixed.left && matches!(edge, West | NorthWest | SouthWest)
+}
+
+/// Returns what the protocol calls `edge`.
+fn dragged(edge: ResizeEdge) -> Edge {
+    match edge {
+        ResizeEdge::North => Edge::Top,
+        ResizeEdge::NorthEast => Edge::TopRight,
+        ResizeEdge::East => Edge::Right,
+        ResizeEdge::SouthEast => Edge::BottomRight,
+        ResizeEdge::South => Edge::Bottom,
+        ResizeEdge::SouthWest => Edge::BottomLeft,
+        ResizeEdge::West => Edge::Left,
+        ResizeEdge::NorthWest => Edge::TopLeft,
+    }
 }
 
 impl Dispatch<XdgToplevel, u64> for State {
@@ -248,12 +378,37 @@ impl Dispatch<XdgToplevel, u64> for State {
                 height,
                 states,
             } => {
+                use xdg_toplevel::State as Is;
+                let is = |state: Is| has(&states, state);
                 if let Some(toplevel) = &window.toplevel {
                     toplevel.told.set(Told {
                         size: (width.max(0) as u32, height.max(0) as u32),
-                        maximized: has(&states, xdg_toplevel::State::Maximized),
-                        fullscreen: has(&states, xdg_toplevel::State::Fullscreen),
+                        maximized: is(Is::Maximized),
+                        fullscreen: is(Is::Fullscreen),
+                        tiled: TiledEdges {
+                            top: is(Is::TiledTop),
+                            right: is(Is::TiledRight),
+                            bottom: is(Is::TiledBottom),
+                            left: is(Is::TiledLeft),
+                        },
+                        fixed: TiledEdges {
+                            top: is(Is::ConstrainedTop),
+                            right: is(Is::ConstrainedRight),
+                            bottom: is(Is::ConstrainedBottom),
+                            left: is(Is::ConstrainedLeft),
+                        },
+                        suspended: is(Is::Suspended),
                     });
+                }
+            }
+            xdg_toplevel::Event::WmCapabilities { capabilities } => {
+                let offered = Offered {
+                    maximize: has(&capabilities, WmCapabilities::Maximize),
+                    minimize: has(&capabilities, WmCapabilities::Minimize),
+                    menu: has(&capabilities, WmCapabilities::WindowMenu),
+                };
+                if state.0.offered.replace(offered) != offered {
+                    state.0.offers.set(true);
                 }
             }
             xdg_toplevel::Event::Close => {

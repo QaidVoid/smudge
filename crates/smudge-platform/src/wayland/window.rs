@@ -9,7 +9,7 @@ use smudge_core::input::InputEvent;
 use smudge_core::style::Edges;
 use smudge_core::window::{
     Capability, Cursor, ExclusiveZone, KeyboardInteractivity as Keyboard, LayerAttributes,
-    OutputId, PopupPlace, ShellLayer, SurfaceRole, WindowAttributes, WindowCommand,
+    OutputId, PopupPlace, ShellLayer, SurfaceRole, TiledEdges, WindowAttributes, WindowCommand,
 };
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_callback::{self, WlCallback};
@@ -705,7 +705,15 @@ impl Shown {
 
     /// Returns whether a frame is asked for and can be drawn now.
     fn draws(&self) -> bool {
-        self.redraw.get() && !self.waits.get()
+        self.redraw.get() && !self.is_blocked()
+    }
+
+    /// Returns whether the window shows a frame and the compositor wants no other
+    /// one now, because it has not drawn that one yet or nobody sees the window.
+    fn is_blocked(&self) -> bool {
+        let toplevel = self.toplevel.as_ref();
+        let suspended = toplevel.is_some_and(Toplevel::is_suspended);
+        self.waits.get() || suspended && self.with_role(|_| ()).is_some()
     }
 
     /// Asks the compositor to tell with the next commit when to draw again.
@@ -897,8 +905,8 @@ impl LayerWindow {
     }
 
     /// Returns what the windows of this module can do.
-    pub(crate) fn capabilities(&self) -> &[Capability] {
-        &self.0.shell.capabilities
+    pub(crate) fn capabilities(&self) -> Vec<Capability> {
+        self.0.shell.capabilities()
     }
 
     /// Carries out `request`, and returns whether the window took it. A hidden
@@ -908,6 +916,15 @@ impl LayerWindow {
         match request {
             SurfaceRequest::Command(WindowCommand::SetLayer(layer)) if shown.is_layer() => {
                 shown.sit(layer);
+            }
+            SurfaceRequest::Command(command) if shown.toplevel.is_some() => {
+                let objects = shown.objects.borrow();
+                let role = objects.as_ref().map(|objects| &objects.role);
+                let (Some(own), Some(Role::Toplevel { toplevel, .. })) = (&shown.toplevel, role)
+                else {
+                    return false;
+                };
+                return own.obey(toplevel, command, &shown.shell);
             }
             SurfaceRequest::Command(WindowCommand::MoveTo(output)) => return shown.go_to(output),
             SurfaceRequest::Title(title) => {
@@ -944,10 +961,16 @@ impl LayerWindow {
         toplevel.is_some_and(Toplevel::is_fullscreen)
     }
 
+    /// Returns the edges that touch another window or the edge of the screen.
+    pub(crate) fn tiled(&self) -> TiledEdges {
+        let toplevel = self.0.toplevel.as_ref();
+        toplevel.map(Toplevel::tiled).unwrap_or_default()
+    }
+
     /// Returns whether the compositor has yet to tell when to draw the next
     /// frame, which it may not do while the window is covered.
     pub(crate) fn is_blocked(&self) -> bool {
-        self.0.waits.get()
+        self.0.is_blocked()
     }
 
     /// Asks for a frame.

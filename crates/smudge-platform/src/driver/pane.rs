@@ -528,6 +528,7 @@ impl Pane {
     ) -> Result<(), PlatformError> {
         self.geometry = observe_size(self.geometry, physical, scale, maximized);
         self.geometry.fullscreen = self.backend.fullscreen();
+        self.geometry.tiled = self.backend.tiled();
         app.set_window_state(self.geometry);
         if !scale.is_finite() || scale <= 0.0 {
             return Ok(());
