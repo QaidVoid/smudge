@@ -113,6 +113,10 @@ mod linux {
             a_second_wayland_window_outlives_the_first,
         ),
         (
+            "the_first_window_alone_uses_the_token_of_the_start",
+            the_first_window_alone_uses_the_token_of_the_start,
+        ),
+        (
             "an_idle_wayland_window_sleeps",
             an_idle_wayland_window_sleeps,
         ),
@@ -422,6 +426,35 @@ mod linux {
         shows(&[SECOND]);
         assert!(client.finish(), "the client ended with an error");
         shows(&[]);
+        Ok(())
+    }
+
+    fn the_first_window_alone_uses_the_token_of_the_start() -> Result<(), String> {
+        let session = Wayland::start("started", UNION)?;
+        let requests = session.write("requests", b"");
+        let file = fs::File::create(&requests).expect("the directory is writable");
+        let mut command = session.client(&this("windows"));
+        command
+            .env("XDG_ACTIVATION_TOKEN", "a start")
+            .env("WAYLAND_DEBUG", "1")
+            .stderr(file);
+        let client = Client::start(command);
+        let both = wait_for(|| (session.titles().len() == 2).then_some(()));
+        assert!(both.is_some(), "a window is missing");
+        assert!(client.finish(), "the client ended with an error");
+        let requests = fs::read_to_string(&requests).expect("the client writes it");
+        let used = requests.lines().filter(|line| line.contains(".activate("));
+        let used: Vec<_> = used.collect();
+        assert!(
+            matches!(used[..], [one] if one.contains("\"a start\"")),
+            "{used:#?}"
+        );
+
+        let mut command = session.x11_client(&this("window"))?;
+        command.env("DESKTOP_STARTUP_ID", "a start");
+        let client = Client::start(command);
+        assert_eq!(client.line().as_deref(), Some("presented"));
+        assert!(client.finish(), "the client ended with an error");
         Ok(())
     }
 

@@ -270,6 +270,7 @@ fn editor_button() -> impl IntoElement {
 | `TokenError::Unanswered` | The compositor did not answer within a second, or the run ended before. | Start the program without a token. |
 
 - **Call `pass_token` for every program that the app starts,** also with `None`. The shell itself may have been started with a token, which stays in its environment, and a program that inherits it could take the focus with it. `pass_token` removes it from the command.
+- A program with ordinary windows that is written with Smudge gives the token to its first window by itself.
 - `Some("org.example.Editor")` is the app id of the windows that the program opens. Pass `None` where you do not know it.
 - `commands::supports(Capability::Activate)` tells whether the compositor has tokens. The code above needs no such check.
 - A window of the shell cannot ask for the front itself yet.

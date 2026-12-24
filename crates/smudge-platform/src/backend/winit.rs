@@ -343,6 +343,17 @@ impl Platform {
                 ))
             ))]
             hold,
+            #[cfg(all(
+                unix,
+                not(any(
+                    target_os = "redox",
+                    target_family = "wasm",
+                    target_os = "android",
+                    target_os = "ios",
+                    target_os = "macos"
+                ))
+            ))]
+            start_token(event_loop),
             #[cfg(target_os = "windows")]
             None,
             #[cfg(target_arch = "wasm32")]
@@ -404,6 +415,17 @@ impl Platform {
                     ))
                 ))]
                 driver.hold(),
+                #[cfg(all(
+                    unix,
+                    not(any(
+                        target_os = "redox",
+                        target_family = "wasm",
+                        target_os = "android",
+                        target_os = "ios",
+                        target_os = "macos"
+                    ))
+                ))]
+                None,
                 #[cfg(target_os = "windows")]
                 driver
                     .pane(wanted.parent)
@@ -423,11 +445,34 @@ impl Platform {
     }
 }
 
+/// Returns the token that somebody started the program with, the first time.
+///
+/// It lets one window come to the front, so neither a later window nor a later
+/// run in the same process gets it.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+fn start_token(event_loop: &ActiveEventLoop) -> Option<winit::window::ActivationToken> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use winit::platform::startup_notify::EventLoopExtStartupNotify as _;
+    static TAKEN: AtomicBool = AtomicBool::new(false);
+    let token = event_loop.read_token_from_env()?;
+    (!TAKEN.swap(true, Ordering::Relaxed)).then_some(token)
+}
+
 /// Opens a window with the attributes `options`.
 ///
 /// Its first frame waits until `hold` for the desktop's first appearance
-/// report. On Windows a dialog stays above its `owner`, and on the web the
-/// window draws into the page's `page_canvas` when there is one.
+/// report. With a `token` it may come to the front. On Windows a dialog stays
+/// above its `owner`, and on the web the window draws into the page's
+/// `page_canvas` when there is one.
 fn open_window(
     event_loop: &ActiveEventLoop,
     options: &WindowAttributes,
@@ -444,6 +489,17 @@ fn open_window(
         ))
     ))]
     hold: Option<Instant>,
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    token: Option<winit::window::ActivationToken>,
     #[cfg(target_os = "windows")] owner: Option<isize>,
     #[cfg(target_arch = "wasm32")] page_canvas: Option<web_sys::HtmlCanvasElement>,
 ) -> Result<(WinitWindow, SurfaceInfo), PlatformError> {
@@ -571,6 +627,23 @@ fn open_window(
     let attributes = match options.app_id.clone() {
         Some(app_id) => with_app_name(attributes, app_id),
         None => attributes,
+    };
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    let attributes = {
+        use winit::platform::startup_notify::WindowAttributesExtStartupNotify as _;
+        match token {
+            Some(token) => attributes.with_activation_token(token),
+            None => attributes,
+        }
     };
     // A web window draws into a canvas, which the page shows only once it
     // is part of the document.
