@@ -1070,15 +1070,16 @@ impl Devtools {
         }
     }
 
+    /// Returns whether the keys go to the overlay.
+    pub(crate) fn has_keys(&self) -> bool {
+        self.open && self.keys
+    }
+
     /// Returns the area the input method anchors to, and what the text it
     /// takes is for: the overlay's while the keys go to it, and `app`'s
     /// otherwise, so composed text reaches the side that hears the keys.
     pub(crate) fn ime_state(&self, app: &App) -> (Option<Rect>, smudge_core::input::ImePurpose) {
-        let side = if self.open && self.keys {
-            &self.app
-        } else {
-            app
-        };
+        let side = if self.has_keys() { &self.app } else { app };
         (side.ime_area(), side.ime_purpose())
     }
 

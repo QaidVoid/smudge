@@ -6,6 +6,8 @@ use smudge_core::geometry::Rect;
 use smudge_core::input::ImePurpose;
 use smudge_core::window::SurfaceId;
 
+use crate::secret::is_secret;
+
 /// The most bytes of text the host gets, which is what one message of the
 /// Wayland protocols for text input holds.
 const AROUND: usize = 4000;
@@ -156,11 +158,6 @@ impl InputMethodEdit {
 /// its text changed in between.
 pub(super) fn is_same_field(one: EditorKey, other: EditorKey) -> bool {
     (one.surface, one.node, one.focus) == (other.surface, other.node, other.focus)
-}
-
-/// Returns whether the host learns only where the text of a field is.
-fn is_secret(field: &FocusedEditor<'_>, purpose: ImePurpose) -> bool {
-    field.is_sensitive() || purpose == ImePurpose::Password
 }
 
 /// Returns the text around the cursor that the host learns of a field, which

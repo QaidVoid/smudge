@@ -46,7 +46,7 @@ const COMPOSE: &str = include_str!("compose");
 const ESCAPE: u32 = 1;
 const Q: u32 = 16;
 const E: u32 = 18;
-const A: u32 = 30;
+pub(crate) const A: u32 = 30;
 const QUOTE: u32 = 40;
 const SHIFT: u32 = 42;
 const F12: u32 = 88;
@@ -71,9 +71,9 @@ const WAITING: usize = 256;
 
 /// How long the check waits for a repeat that must not come, which is many
 /// times the gap between two.
-const QUIET: Duration = Duration::from_millis(400);
+pub(crate) const QUIET: Duration = Duration::from_millis(400);
 
-const FAST: Rate = Rate {
+pub(crate) const FAST: Rate = Rate {
     delay: 100,
     each_second: 25,
 };
@@ -212,7 +212,7 @@ fn send_file(compositor: &Scripted, bytes: &[u8], size: u32, format: KeymapForma
     compositor.with(move |desk| desk.change_keymap(file, size, format));
 }
 
-fn enter(held: &[u32]) -> impl Fn(&WlKeyboard, &WlSurface) {
+pub(crate) fn enter(held: &[u32]) -> impl Fn(&WlKeyboard, &WlSurface) {
     let held: Vec<u8> = held.iter().flat_map(|key| key.to_ne_bytes()).collect();
     move |keyboard, surface| {
         keyboard.enter(1, surface, held.clone());
@@ -224,11 +224,11 @@ fn leave(keyboard: &WlKeyboard, surface: &WlSurface) {
     keyboard.leave(1, surface);
 }
 
-fn down(key: u32) -> impl Fn(&WlKeyboard, &WlSurface) {
+pub(crate) fn down(key: u32) -> impl Fn(&WlKeyboard, &WlSurface) {
     move |keyboard, _| keyboard.key(1, 0, key, KeyState::Pressed)
 }
 
-fn up(key: u32) -> impl Fn(&WlKeyboard, &WlSurface) {
+pub(crate) fn up(key: u32) -> impl Fn(&WlKeyboard, &WlSurface) {
     move |keyboard, _| keyboard.key(1, 0, key, KeyState::Released)
 }
 
@@ -1252,7 +1252,7 @@ fn fields(strip: String) -> Element<Panel> {
 }
 
 /// A surface above everything else that has the keyboard as long as it shows.
-fn overlay() -> WindowAttributes {
+pub(crate) fn overlay() -> WindowAttributes {
     let layer = LayerAttributes::new()
         .layer(ShellLayer::Overlay)
         .keyboard(KeyboardInteractivity::Exclusive);

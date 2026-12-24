@@ -285,6 +285,13 @@ impl Seats {
         }
     }
 
+    /// Ends the repeat of the key that is held on the keyboard of the seat `global`.
+    pub(super) fn end_repeat(&mut self, global: u32) {
+        if let Some(keyboard) = self.keyboard(global) {
+            keyboard.repeats = None;
+        }
+    }
+
     /// Returns when the next key repeats, if one is held.
     pub(super) fn next_repeat(&mut self) -> Option<Instant> {
         let repeats = self.keyboards().filter_map(|one| one.repeats.as_ref());

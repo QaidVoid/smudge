@@ -170,6 +170,14 @@ mod a11y_delivery;
 #[cfg_attr(target_os = "windows", allow(unsafe_code))]
 mod reduced_motion;
 mod renderer;
+#[cfg(any(
+    all(feature = "window", target_os = "linux"),
+    all(
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    )
+))]
+mod secret;
 #[cfg(all(feature = "window", target_os = "linux"))]
 mod shm;
 #[cfg(all(feature = "window", target_os = "linux"))]

@@ -199,9 +199,11 @@ fn open_launcher() -> WindowHandle {
 - `KeyboardInteractivity::OnDemand` gets it when the person chooses the surface, for example with a click, and is right for a panel with a search field.
 - `commands::focused()` reads whether the surface has the keyboard. The focus inside of it stays where it was while the keyboard is elsewhere.
 
-Keys mean what they mean in an ordinary window: they follow the layout, repeat at the rate of the compositor, and dead keys and the compose key work. The sequences come from the first of these files that is there: the one that the variable `XCOMPOSEFILE` names, `XCompose` in `$XDG_CONFIG_HOME` or else in `~/.config`, `~/.XCompose`, and the one of the person's language in `/usr/share/X11/locale`. Input methods do not work yet, see [below](#what-does-not-work-yet).
+Keys mean what they mean in an ordinary window: they follow the layout, repeat at the rate of the compositor, and dead keys and the compose key work. The sequences come from the first of these files that is there: the one that the variable `XCOMPOSEFILE` names, `XCompose` in `$XDG_CONFIG_HOME` or else in `~/.config`, `~/.XCompose`, and the one of the person's language in `/usr/share/X11/locale`.
 
 A key that was down before the surface got the keyboard types nothing there, such as one of the shortcut that opened the launcher. Only its release arrives. What is typed while the launcher still opens is not lost, and goes to the field that has the focus in its first frame. That holds for the first 256 presses, repeats and releases, and those after them are dropped until the frame shows.
+
+Input methods compose text in the fields of a surface where the compositor has `text-input-v3`, and `commands::supports(Capability::InputMethod)` says whether it does. The input method gets up to 4,000 bytes around the cursor, except from a [password or another secret](./text-and-input#passwords). When it answers for a text that the app has changed since, what it finished is still written and nothing is deleted, not even the selected text. A widget of your own that takes text needs an [`EditorState`](./text-and-input#your-own-editor) for this.
 
 ## Menus and other popups
 
@@ -453,7 +455,7 @@ fn taskbar() -> Element<Panel> {
 ## What does not work yet
 
 - **Ordinary windows and layer surfaces cannot share an app.** A window without the `layer` role, such as the settings of a shell, fails with `SurfaceError::Unsupported(Capability::Toplevel)` beside layer surfaces, and a layer surface fails with `Capability::LayerShell` beside ordinary windows. Start a second program for the settings until then.
-- **Input methods and touch do not reach layer surfaces.** Dead keys and the compose key work, but nobody can write Chinese or Japanese in a launcher yet. An app cannot lock the pointer there either.
+- **Touch does not reach layer surfaces.** An app cannot lock the pointer there either.
 - **The cursor needs `cursor-shape-v1` or a cursor theme.** Without the protocol, Smudge reads the theme that `XCURSOR_THEME` and `XCURSOR_SIZE` name, or the one called `default`, and shows the first picture of an animated cursor. Without either, the compositor decides what the cursor looks like, and `Cursor::Hidden` does not hide it.
 - **Only the CPU renderer draws them.** Asking for the GPU renderer ends the run with an error before the first window opens. A small change is cheap, but one that repaints a whole monitor in every frame is expensive.
 - **Nothing blurs what is behind them.** A translucent surface shows it sharp.

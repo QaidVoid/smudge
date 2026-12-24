@@ -3772,7 +3772,8 @@ impl<W: Widget> Element<W> {
     /// the node or one of its descendants holds the keyboard focus.
     ///
     /// The handler receives the composing text and the byte range of the
-    /// cursor inside it, or `None` when the input method shows no cursor. An
+    /// cursor inside it, or `None` when the input method shows no cursor. Both
+    /// ends of the range lie in the text and between its characters. An
     /// empty text means the composition was canceled or committed, and the
     /// preedit must go. An editor draws the composing text itself, usually
     /// underlined, and does not write it into its value until the commit

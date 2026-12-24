@@ -330,6 +330,11 @@ impl Wayland {
         self.connection.flush().expect("the compositor listens");
     }
 
+    /// Returns the connection that the check has itself, and what it found there.
+    pub(crate) fn own(&self) -> (&Connection, &GlobalList) {
+        (&self.connection, &self.globals)
+    }
+
     /// Prepares `program` as a client of this session.
     pub(crate) fn client(&self, program: &Command) -> Command {
         let mut command = private(program, &self.dir);
@@ -575,7 +580,7 @@ fn log(dir: &Path, name: &str) -> Result<fs::File, String> {
 
 /// Runs `ask`, which waits for the compositor at the other end of `connection`.
 /// The connection ends when that takes too long, and the wait with it.
-fn in_time<T>(connection: &Connection, ask: impl FnOnce() -> T) -> T {
+pub(crate) fn in_time<T>(connection: &Connection, ask: impl FnOnce() -> T) -> T {
     let socket = connection.as_fd().try_clone_to_owned();
     let socket = UnixStream::from(socket.expect("a descriptor is free"));
     let (answered, waits) = channel::<()>();

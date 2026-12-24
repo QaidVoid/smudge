@@ -94,6 +94,9 @@ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1:
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::{
     self, WpFractionalScaleManagerV1,
 };
+use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::{
+    self, ZwpTextInputManagerV3,
+};
 use wayland_protocols::wp::viewporter::client::wp_viewporter::{self, WpViewporter};
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::{self, XdgActivationV1};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
@@ -125,6 +128,7 @@ mod outputs;
 mod pointer;
 mod popup;
 mod present;
+mod text_input;
 mod window;
 
 pub use activation::{TokenError, pass_token, request_token};
@@ -155,6 +159,8 @@ pub(crate) struct Shell {
     compositor: WlCompositor,
     shm: WlShm,
     layers: ZwlrLayerShellV1,
+    /// What the windows of this connection can do.
+    capabilities: Vec<Capability>,
     /// Missing where no window can belong to another one.
     popups: Option<XdgWmBase>,
     viewporter: Option<WpViewporter>,
@@ -168,6 +174,8 @@ pub(crate) struct Shell {
     /// The cursors to show where they have none.
     theme: RefCell<Theme>,
     outputs: RefCell<Outputs>,
+    /// Missing where the compositor has no input methods.
+    text_inputs: Option<ZwpTextInputManagerV3>,
     seats: RefCell<Seats>,
     /// The press whose input the app handles right now.
     press: RefCell<Option<Press>>,
@@ -312,6 +320,21 @@ impl Prepared {
         };
         let lacks = |error| BackendError::new("the compositor lacks a part that draws", error);
         let viewporter: Option<WpViewporter> = globals.bind(&queue, 1..=1, ()).ok();
+        let popups: Option<XdgWmBase> = globals.bind(&queue, POPUPS, ()).ok();
+        let activation: Option<XdgActivationV1> = globals.bind(&queue, 1..=1, ()).ok();
+        let text_inputs: Option<ZwpTextInputManagerV3> = globals.bind(&queue, 1..=1, ()).ok();
+        let mut capabilities = vec![
+            Capability::SeveralWindows,
+            Capability::LayerShell,
+            Capability::Hide,
+            Capability::OutputPlacement,
+        ];
+        let offered = [
+            (Capability::Popup, popups.is_some()),
+            (Capability::Activate, activation.is_some()),
+            (Capability::InputMethod, text_inputs.is_some()),
+        ];
+        capabilities.extend(offered.iter().filter(|(_, is)| *is).map(|(one, _)| *one));
         let shell = Rc::new(Shell {
             connection: connection.clone(),
             listeners: RefCell::default(),
@@ -319,7 +342,8 @@ impl Prepared {
             compositor: globals.bind(&queue, COMPOSITOR, ()).map_err(lacks)?,
             shm: globals.bind(&queue, 1..=1, ()).map_err(lacks)?,
             layers,
-            popups: globals.bind(&queue, POPUPS, ()).ok(),
+            capabilities,
+            popups,
             fractional: match viewporter {
                 Some(_) => globals.bind(&queue, 1..=1, ()).ok(),
                 None => None,
@@ -327,9 +351,10 @@ impl Prepared {
             viewporter,
             output_details: globals.bind(&queue, 1..=3, ()).ok(),
             shapes: globals.bind(&queue, 1..=1, ()).ok(),
-            activation: globals.bind(&queue, 1..=1, ()).ok(),
+            activation,
             theme: RefCell::default(),
             outputs: RefCell::default(),
+            text_inputs,
             seats: RefCell::default(),
             press: RefCell::default(),
             pressed: Cell::default(),
@@ -542,6 +567,7 @@ impl Run {
             if driver.closing() {
                 return Ok(());
             }
+            self.tell_text_inputs(driver);
             // The app's code may have read events of its own queues, for which
             // nothing would end the sleep.
             let again = ran && !self.state.0.listeners.borrow().is_empty();
@@ -610,7 +636,22 @@ impl Run {
     /// frame.
     fn hand_over_input(&mut self, driver: &mut Driver) {
         let mut inputs = std::mem::take(&mut self.inputs);
-        self.state.0.seats.borrow_mut().take_inputs(&mut inputs);
+        let said = {
+            let mut seats = self.state.0.seats.borrow_mut();
+            seats.take_inputs(&mut inputs);
+            seats.take_said()
+        };
+        let mut handed = 0;
+        for (at, global, said) in said {
+            if driver.closing() {
+                break;
+            }
+            let later = inputs.split_off(at - handed);
+            self.hand_over(driver, &mut inputs);
+            self.hear_text_input(driver, global, said);
+            inputs = later;
+            handed = at;
+        }
         self.hand_over(driver, &mut inputs);
         self.inputs = inputs;
     }
@@ -960,4 +1001,5 @@ ignore!(
     XdgActivationV1 in xdg_activation_v1,
     WpFractionalScaleManagerV1 in wp_fractional_scale_manager_v1,
     ZxdgOutputManagerV1 in zxdg_output_manager_v1,
+    ZwpTextInputManagerV3 in zwp_text_input_manager_v3,
 );

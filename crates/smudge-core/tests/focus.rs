@@ -808,6 +808,29 @@ fn preedit_log(name: &'static str) -> PreeditLog {
 }
 
 #[test]
+fn the_cursor_of_composed_text_lies_between_its_characters() {
+    let (log, on_preedit) = preedit_log("input");
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        scene(panel().focusable().autofocus().on_ime_preedit(on_preedit))
+    });
+    harness.frame();
+    for cursor in [(1, 3), (2, 2), (usize::MAX, 1)] {
+        harness.event(InputEvent::ImePreedit {
+            text: String::from("é"),
+            cursor: Some(cursor),
+        });
+    }
+    assert_eq!(
+        *log.borrow(),
+        [
+            "input:é:Some((0, 2))",
+            "input:é:Some((2, 2))",
+            "input:é:Some((2, 0))"
+        ]
+    );
+}
+
+#[test]
 fn an_ime_preedit_goes_to_the_deepest_handler_in_the_focused_chain() {
     let (outer_log, on_outer) = preedit_log("outer");
     let (inner_log, on_inner) = preedit_log("inner");

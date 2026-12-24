@@ -806,19 +806,8 @@ impl LayerWindow {
     }
 
     /// Returns what the windows of this module can do.
-    pub(crate) fn capabilities(&self) -> &'static [Capability] {
-        const ALL: &[Capability] = &[
-            Capability::Activate,
-            Capability::SeveralWindows,
-            Capability::LayerShell,
-            Capability::Hide,
-            Capability::OutputPlacement,
-            Capability::Popup,
-        ];
-        let shell = &self.0.shell;
-        let first = usize::from(shell.activation.is_none());
-        let end = ALL.len() - usize::from(shell.popups.is_none());
-        &ALL[first..end]
+    pub(crate) fn capabilities(&self) -> &[Capability] {
+        &self.0.shell.capabilities
     }
 
     /// Carries out `request`, and returns whether the window took it. A hidden

@@ -523,8 +523,12 @@ impl WidgetTree {
     /// which is how a canceled composition arrives. The routing is the
     /// commit's: the deepest `on_ime_preedit` handler in the focused chain
     /// takes it, and a node that can no longer hold the focus does not hear
-    /// it while its ancestors still can.
+    /// it while its ancestors still can. The input method is another program,
+    /// so both ends of `cursor` move into the text and before the character
+    /// they are in.
     pub(crate) fn ime_preedit(&mut self, text: &str, cursor: Option<(usize, usize)>) {
+        let whole = |at| text.floor_char_boundary(at);
+        let cursor = cursor.map(|(start, end)| (whole(start), whole(end)));
         self.route_from_focus(|tree, id| {
             let Some(on_ime_preedit) = tree
                 .nodes

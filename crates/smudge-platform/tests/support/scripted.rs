@@ -24,6 +24,7 @@ use wayland_protocols::wp::fractional_scale::v1::server::{
     wp_fractional_scale_manager_v1::{self, WpFractionalScaleManagerV1},
     wp_fractional_scale_v1::{self, WpFractionalScaleV1},
 };
+use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::viewporter::server::{
     wp_viewport::{self, WpViewport},
     wp_viewporter::{self, WpViewporter},
@@ -65,6 +66,7 @@ use wayland_server::{
     Resource,
 };
 
+use crate::input_methods::TextInput;
 use crate::server::{PATIENCE, private, private_dir, wait_for};
 
 /// The name of the compositor's socket.
@@ -99,6 +101,8 @@ pub(crate) struct Offer {
     pub(crate) tokens: bool,
     /// Whether it knows cursors by name.
     pub(crate) shapes: bool,
+    /// Whether it has input methods.
+    pub(crate) text_inputs: bool,
     /// The version of the surfaces. From 6 on they have whole scales of their own.
     pub(crate) surfaces: u32,
     /// The version of the seat, whose mouse and keyboard are there from the start.
@@ -321,6 +325,8 @@ pub(crate) struct Desk {
     pub(crate) tokens: Vec<Token>,
     /// Whether a new one gets no answer.
     pub(crate) holds_tokens: bool,
+    /// What the clients asked of their text inputs.
+    pub(crate) text_inputs: Vec<TextInput>,
     /// The globals of the seats that are there.
     offered: Vec<GlobalId>,
     seats: Vec<WlSeat>,
@@ -344,7 +350,7 @@ struct Monitor {
 
 /// A surface and what a client asked of it.
 pub(crate) struct Surface {
-    object: WlSurface,
+    pub(crate) object: WlSurface,
     /// Every request since it exists.
     pub(crate) trace: Vec<String>,
     pub(crate) role: Option<Role>,
@@ -472,6 +478,9 @@ impl Desk {
         if offer.shapes {
             display.create_global::<Desk, WpCursorShapeManagerV1, ()>(1, ());
         }
+        if offer.text_inputs {
+            display.create_global::<Desk, ZwpTextInputManagerV3, ()>(1, ());
+        }
         if offer.layers {
             display.create_global::<Desk, ZwlrLayerShellV1, ()>(4, ());
         }
@@ -499,6 +508,7 @@ impl Desk {
             cursors: Vec::new(),
             tokens: Vec::new(),
             holds_tokens: false,
+            text_inputs: Vec::new(),
             offered,
             seats: Vec::new(),
             pointers: Vec::new(),

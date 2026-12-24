@@ -137,6 +137,16 @@ An event about the surface that comes while there is none changes nothing. A siz
 
 Each pane keeps the damage of its last three shown frames. A buffer of the age N gets the damage of its last N - 1 frames beside that of the new one. A frame enters this list only once the host said that it reached the screen, and the token that `render_cpu` returned says which frame the host means. A discarded frame hands its damage to the next one.
 
+## Input methods on Wayland
+
+Layer surfaces and their popups talk to the input method through `zwp_text_input_v3`, in `wayland/text_input.rs`. Each seat has one text input, which the compositor puts on a surface. What the compositor says to it waits in the same order as the keys, so a word and the key after it cannot change places.
+
+Before the loop sleeps, it compares the focused field with what the compositor knows. A change goes out in one commit, and without one nothing is sent. Another field turns the text input off and on again, so every answer from before counts for the old one and is dropped. The text input is also off while the panel of the devtools has the keys. The protocol ends a text at its first zero byte, so a text with such a byte is not sent.
+
+An answer names the commit that the input method knew. The last eight commits keep the key of the field and the text they sent. A deletion applies only while the field still has exactly that state, because its bytes were counted in that text. Without the deletion, the finished text goes behind the selection instead of replacing it. Finished text applies during the whole stay of the focus. Composed text and deletions need an answer to a commit since the text input was turned on last, which happens again in the same field when its text starts or stops being sent. An answer to a commit that was never sent is dropped. When the answer names an older commit than the last one, the loop holds back the new text, the purpose and the place of the cursor until an answer names the last one, as the protocol asks. A change of the focus never waits.
+
+When two seats write in one window, the composed text belongs to the one that composed last, and the text input of the other one starts again. What that one answers before is dropped.
+
 ## The Android window
 
 `smudge-android` provides the window on Android through that contract. The Java side has these parts. `SmudgeActivity` loads the app's library and forwards the lifecycle. `SmudgeView` covers the whole window, draws and keeps the time. `Replay` turns a picture into calls on a `Canvas`, `Motion` hands the events of touch, pens and mice over, `Services` reaches the clipboard and other apps, `Handlers` runs the Java code that the app calls, and `Native` declares the native methods.

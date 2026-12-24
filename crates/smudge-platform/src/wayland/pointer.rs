@@ -15,6 +15,7 @@ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::
 };
 
 use super::keyboard::Keyboard;
+use super::text_input::{Said, TextInput};
 use super::window::Shown;
 use super::{Shell, State};
 
@@ -151,12 +152,27 @@ pub(super) struct Seats {
     pub(super) seats: Vec<Seat>,
     /// The input since the run loop last looked, in order.
     inputs: Vec<Heard>,
+    /// The text input of each seat, where the compositor has input methods.
+    pub(super) text_inputs: Vec<TextInput>,
+    /// What the compositor said to them meanwhile, each with the number of the
+    /// seat's global and of the `inputs` that came before it.
+    said: Vec<(usize, u32, Said)>,
 }
 
 impl Seats {
     /// Exchanges the input that waits for the empty `other`.
     pub(super) fn take_inputs(&mut self, other: &mut Vec<Heard>) {
         std::mem::swap(&mut self.inputs, other);
+    }
+
+    /// Notes what the compositor `said` to the text input of the seat `global`.
+    pub(super) fn hear_said(&mut self, global: u32, said: Said) {
+        self.said.push((self.inputs.len(), global, said));
+    }
+
+    /// Returns what the compositor said to the text inputs since the last time.
+    pub(super) fn take_said(&mut self) -> Vec<(usize, u32, Said)> {
+        std::mem::take(&mut self.said)
     }
 
     /// Notes `input` of the window called `window`, which belongs to no press.
@@ -204,6 +220,7 @@ impl Seats {
         if let Some(at) = self.seats.iter().position(|seat| seat.global == global) {
             self.leave(global);
             self.unfocus(global);
+            self.hear_said(global, Said::Gone);
             self.seats.remove(at);
         }
     }
@@ -293,7 +310,8 @@ impl Shell {
     /// Starts to follow the seat of the global numbered `global`.
     pub(super) fn add_seat(&self, global: u32, version: u32) {
         let version = version.min(SEAT_VERSION);
-        let handle = self.registry.bind(global, version, &self.queue, global);
+        let handle: WlSeat = self.registry.bind(global, version, &self.queue, global);
+        self.add_text_input(&handle, global);
         self.seats.borrow_mut().seats.push(Seat {
             global,
             handle,

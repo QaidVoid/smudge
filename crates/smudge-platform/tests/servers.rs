@@ -13,6 +13,9 @@
 #[path = "support/activation.rs"]
 mod activation;
 #[cfg(target_os = "linux")]
+#[path = "support/input_methods.rs"]
+mod input_methods;
+#[cfg(target_os = "linux")]
 #[path = "support/keys.rs"]
 mod keys;
 #[cfg(target_os = "linux")]
@@ -155,6 +158,7 @@ mod linux {
             .iter()
             .chain(crate::layers::CHECKS)
             .chain(crate::keys::CHECKS)
+            .chain(crate::input_methods::CHECKS)
             .chain(crate::popups::CHECKS)
             .chain(crate::activation::CHECKS);
         let count = checks.clone().count();
@@ -277,6 +281,7 @@ mod linux {
         let shell = || {
             let ended = crate::layers::client(name).or_else(|| crate::keys::client(name));
             ended
+                .or_else(|| crate::input_methods::client(name))
                 .or_else(|| crate::popups::client(name))
                 .or_else(|| crate::activation::client(name))
         };
