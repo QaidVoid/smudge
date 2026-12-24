@@ -1,0 +1,285 @@
+//! The windows that belong to another one, such as a menu of a panel.
+
+use std::cell::Cell;
+use std::rc::{Rc, Weak};
+
+use smudge_core::geometry::{Rect, Size};
+use smudge_core::style::WritingDirection;
+use smudge_core::window::{PopupAlign, PopupPlace, PopupSide};
+use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
+use wayland_protocols::xdg::shell::client::xdg_popup::{self, XdgPopup};
+use wayland_protocols::xdg::shell::client::xdg_positioner::{
+    self, Anchor, ConstraintAdjustment, Gravity, XdgPositioner,
+};
+use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
+use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
+
+use super::State;
+use super::outputs::SCALE_STEPS;
+use super::window::{Configure, Role, Shown, physical};
+
+/// The versions of the popups that this module knows.
+pub(super) const POPUPS: std::ops::RangeInclusive<u32> = 1..=7;
+
+/// What a window is that belongs to another one.
+pub(super) struct Popup {
+    place: PopupPlace,
+    parent: Weak<Shown>,
+    /// The room on its monitor that its content was measured for.
+    pub(super) room: Cell<Size>,
+    /// The size in logical pixels that its content wants.
+    wanted: Cell<(u32, u32)>,
+    /// The size that the compositor gives with its next `configure`.
+    given: Cell<(u32, u32)>,
+}
+
+impl Popup {
+    /// Describes a popup at `place` beside `parent`, for a content that wants
+    /// `size` in this `room`.
+    pub(super) fn new(place: PopupPlace, parent: &Rc<Shown>, room: Size, size: Size) -> Popup {
+        Popup {
+            place,
+            parent: Rc::downgrade(parent),
+            room: Cell::new(room),
+            wanted: Cell::new(whole(size, parent.scale())),
+            given: Cell::default(),
+        }
+    }
+
+    /// Returns whether the popup belongs right to `window`.
+    pub(super) fn is_beside(&self, window: &Shown) -> bool {
+        std::ptr::eq(self.parent.as_ptr(), window)
+    }
+
+    /// Returns the window that it belongs to, while that is there.
+    pub(super) fn parent(&self) -> Option<Rc<Shown>> {
+        self.parent.upgrade()
+    }
+
+    /// Returns the size in logical pixels that its content wants.
+    pub(super) fn wanted(&self) -> (u32, u32) {
+        self.wanted.get()
+    }
+
+    /// Makes `surface` a popup, unless its parent does not show anymore.
+    pub(super) fn show(
+        &self,
+        surface: &WlSurface,
+        queue: &QueueHandle<State>,
+        key: u64,
+    ) -> Option<Role> {
+        let parent = self.parent()?;
+        let popups = parent.shell.popups.as_ref()?;
+        parent.with_role(|role| {
+            let object = popups.get_xdg_surface(surface, queue, key);
+            let rules = self.rules(popups, parent.logical(), queue);
+            let popup = match role {
+                Role::Layer { object: layer, .. } => {
+                    let popup = object.get_popup(None, &rules, queue, key);
+                    layer.get_popup(&popup);
+                    popup
+                }
+                Role::Popup { object: parent, .. } => {
+                    object.get_popup(Some(parent), &rules, queue, key)
+                }
+            };
+            rules.destroy();
+            Role::Popup { object, popup }
+        })
+    }
+
+    /// Follows a content that wants `size` at `scale` now, for the window whose
+    /// protocol object is `popup`. An older compositor cannot change the size.
+    pub(super) fn follow(
+        &self,
+        popup: &XdgPopup,
+        size: Size,
+        scale: u32,
+        queue: &QueueHandle<State>,
+    ) {
+        let size = whole(size, scale);
+        if self.wanted.replace(size) == size || popup.version() < xdg_popup::REQ_REPOSITION_SINCE {
+            return;
+        }
+        let Some(parent) = self.parent() else {
+            return;
+        };
+        if let Some(popups) = &parent.shell.popups {
+            let rules = self.rules(popups, parent.logical(), queue);
+            popup.reposition(&rules, 0);
+            rules.destroy();
+        }
+    }
+
+    /// Says where the popup goes beside a parent of the size `room`.
+    fn rules(
+        &self,
+        popups: &XdgWmBase,
+        room: (u32, u32),
+        queue: &QueueHandle<State>,
+    ) -> XdgPositioner {
+        let rules = popups.create_positioner(queue, ());
+        let (width, height) = self.wanted.get();
+        rules.set_size(width as i32, height as i32);
+        let [x, y, width, height] = within(self.place.anchor, room);
+        rules.set_anchor_rect(x, y, width, height);
+        let (anchor, gravity, adjustment) = sides(&self.place);
+        rules.set_anchor(anchor);
+        rules.set_gravity(gravity);
+        rules.set_constraint_adjustment(adjustment);
+        if rules.version() >= xdg_positioner::REQ_SET_REACTIVE_SINCE {
+            rules.set_reactive();
+        }
+        rules
+    }
+}
+
+/// Returns the least whole size with room for `size` at `scale`, in steps of
+/// 1/[`SCALE_STEPS`]. The physical pixels of a window are rounded, so that one
+/// logical pixel more can be needed.
+fn whole(size: Size, scale: u32) -> (u32, u32) {
+    let length = |wanted: f32| {
+        let length = wanted.ceil().max(1.0).min(i16::MAX.into()) as u32;
+        let room = physical(length, scale) as f32 * SCALE_STEPS as f32 / scale as f32;
+        length + u32::from(room + 0.01 < wanted)
+    };
+    (length(size.width), length(size.height))
+}
+
+/// Returns the corner and the size of `anchor` in whole pixels inside a parent of
+/// the size `room`. The protocol knows no empty one and none outside. An edge that
+/// is not a number counts as the start of the parent or of the anchor.
+fn within(anchor: Rect, room: (u32, u32)) -> [i32; 4] {
+    let along = |from: f32, to: f32, room: u32| {
+        let room = room.max(1) as f32;
+        let from = if from.is_nan() { 0.0 } else { from };
+        let to = if to.is_nan() { from } else { to };
+        let start = from.floor().clamp(0.0, room - 1.0);
+        let end = to.ceil().clamp(start + 1.0, room);
+        (start as i32, (end - start) as i32)
+    };
+    let (x, width) = along(anchor.x0, anchor.x1, room.0);
+    let (y, height) = along(anchor.y0, anchor.y1, room.1);
+    [x, y, width, height]
+}
+
+/// Returns the point of the anchor and the way from there that `place` means, and
+/// what the compositor may do where there is no room. These are the rules of
+/// [`PopupPlace::place`].
+fn sides(place: &PopupPlace) -> (Anchor, Gravity, ConstraintAdjustment) {
+    let mirrored = place.direction == Some(WritingDirection::RightToLeft);
+    let at_end = place.align == PopupAlign::End;
+    let anchor = place.anchor;
+    let (point, line) = (anchor.x0 == anchor.x1, anchor.y0 == anchor.y1);
+    let beside = matches!(place.side, PopupSide::After | PopupSide::Before);
+    let (grows_right, grows_down) = if beside {
+        (
+            (place.side == PopupSide::After) != mirrored,
+            line || !at_end,
+        )
+    } else {
+        (point || at_end == mirrored, place.side != PopupSide::Above)
+    };
+    let (from_right, from_bottom) = if beside {
+        (grows_right && !point, at_end && !line)
+    } else {
+        (!grows_right, grows_down && !line)
+    };
+    let anchor = match (from_right, from_bottom) {
+        (false, false) => Anchor::TopLeft,
+        (true, false) => Anchor::TopRight,
+        (false, true) => Anchor::BottomLeft,
+        (true, true) => Anchor::BottomRight,
+    };
+    let gravity = match (grows_right, grows_down) {
+        (false, false) => Gravity::TopLeft,
+        (true, false) => Gravity::TopRight,
+        (false, true) => Gravity::BottomLeft,
+        (true, true) => Gravity::BottomRight,
+    };
+    let mut adjustment = ConstraintAdjustment::SlideX
+        | ConstraintAdjustment::SlideY
+        | ConstraintAdjustment::ResizeX
+        | ConstraintAdjustment::ResizeY;
+    adjustment.set(ConstraintAdjustment::FlipX, beside || point);
+    adjustment.set(ConstraintAdjustment::FlipY, !beside || line);
+    (anchor, gravity, adjustment)
+}
+
+impl Dispatch<XdgWmBase, ()> for State {
+    fn event(
+        _: &mut Self,
+        popups: &XdgWmBase,
+        event: xdg_wm_base::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            popups.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<XdgPositioner, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &XdgPositioner,
+        _: xdg_positioner::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<XdgSurface, u64> for State {
+    fn event(
+        state: &mut Self,
+        _: &XdgSurface,
+        event: xdg_surface::Event,
+        key: &u64,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event
+            && let Some(window) = state.0.window(*key)
+            && let Some(popup) = &window.popup
+        {
+            let size = popup.given.get();
+            window.configure.set(Some(Configure { serial, size }));
+        }
+    }
+}
+
+impl Dispatch<XdgPopup, u64> for State {
+    fn event(
+        state: &mut Self,
+        _: &XdgPopup,
+        event: xdg_popup::Event,
+        key: &u64,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(window) = state.0.window(*key) else {
+            return;
+        };
+        match event {
+            xdg_popup::Event::Configure { width, height, .. } => {
+                if let Some(popup) = &window.popup {
+                    popup.given.set((width.max(0) as u32, height.max(0) as u32));
+                }
+            }
+            xdg_popup::Event::PopupDone => {
+                window.closed.set(true);
+                state.0.closes.set(true);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "popup_tests.rs"]
+mod tests;

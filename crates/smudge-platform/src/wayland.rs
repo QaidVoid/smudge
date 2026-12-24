@@ -72,7 +72,7 @@ use std::time::Duration;
 use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 use rustix::io::Errno;
 use smudge_core::input::InputEvent;
-use smudge_core::window::{Capability, SurfaceError, SurfaceId};
+use smudge_core::window::{Capability, SurfaceError, SurfaceId, SurfaceRole};
 use wayland_client::backend::WaylandError;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::WlBuffer;
@@ -91,6 +91,7 @@ use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_man
     self, WpFractionalScaleManagerV1,
 };
 use wayland_protocols::wp::viewporter::client::wp_viewporter::{self, WpViewporter};
+use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::{
     self, ZxdgOutputManagerV1,
 };
@@ -101,10 +102,11 @@ use self::cursor::Theme;
 use self::events::Listeners;
 use self::outputs::Outputs;
 use self::pointer::Seats;
+use self::popup::{POPUPS, Popup};
 use self::window::{News, Shown};
 use crate::backend::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, Waker};
 use crate::color_scheme::Watch;
-use crate::driver::{Driver, FIRST_FRAME_HOLD, Setup};
+use crate::driver::{Driver, FIRST_FRAME_HOLD, Setup, Wanted};
 use crate::error::{BackendError, PlatformError};
 use crate::renderer::RendererChoice;
 use crate::shm::OutgoingBuffer;
@@ -114,6 +116,7 @@ mod events;
 mod keyboard;
 mod outputs;
 mod pointer;
+mod popup;
 mod present;
 mod window;
 
@@ -144,6 +147,8 @@ pub(crate) struct Shell {
     compositor: WlCompositor,
     shm: WlShm,
     layers: ZwlrLayerShellV1,
+    /// Missing where no window can belong to another one.
+    popups: Option<XdgWmBase>,
     viewporter: Option<WpViewporter>,
     /// Missing without the viewporter, which a fraction needs too.
     fractional: Option<WpFractionalScaleManagerV1>,
@@ -296,6 +301,7 @@ impl Prepared {
             compositor: globals.bind(&queue, COMPOSITOR, ()).map_err(lacks)?,
             shm: globals.bind(&queue, 1..=1, ()).map_err(lacks)?,
             layers,
+            popups: globals.bind(&queue, POPUPS, ()).ok(),
             fractional: match viewporter {
                 Some(_) => globals.bind(&queue, 1..=1, ()).ok(),
                 None => None,
@@ -356,7 +362,7 @@ impl Prepared {
         let mut events = self.events;
         let mut state = State(Rc::clone(&self.shell));
         events::running(&self.shell);
-        let window = LayerWindow::new(&self.shell, &self.setup.options.window);
+        let window = LayerWindow::new(&self.shell, &self.setup.options.window, None);
         let surface = if self.setup.options.window.visible {
             Some(show_first(&window, &mut events, &mut state, hold)?)
         } else {
@@ -502,6 +508,7 @@ impl Run {
             let mut ran = self.open_windows(driver);
             ran |= self.draw(driver);
             ran |= self.greet(driver);
+            self.follow_contents(driver);
             if driver.closing() {
                 return Ok(());
             }
@@ -621,7 +628,8 @@ impl Run {
     }
 
     /// Opens the windows the app asked for, and hands over those that the
-    /// compositor has answered. One that the app no longer wants goes at once.
+    /// compositor has answered. One that the app no longer wants goes at once, and
+    /// a popup that is gone before its first frame closed like any other.
     ///
     /// Returns whether the app heard of any.
     fn open_windows(&mut self, driver: &mut Driver) -> bool {
@@ -657,6 +665,7 @@ impl Run {
                         driver.opened(wanted, Backend::Layer(window), Some(info));
                     }
                 }
+                _ if window.0.popup.is_some() => driver.event(surface, BackendEvent::Closed),
                 _ => driver.refused(
                     surface,
                     SurfaceError::Refused,
@@ -664,11 +673,28 @@ impl Run {
                 ),
             }
         }
-        while let Some((surface, attributes)) = driver.next_wanted(|surface| {
-            let mut opening = self.opening.iter();
-            opening.any(|(open, _)| *open == surface)
-        }) {
-            let window = LayerWindow::new(&self.state.0, attributes);
+        while let Some(wanted) = driver.next_wanted(|wanted| self.waits(driver, wanted)) {
+            let surface = wanted.surface;
+            let attributes = wanted.attributes.clone();
+            let mut popup = None;
+            if let SurfaceRole::Popup(place) = attributes.role {
+                let parent = window_of(driver, wanted.parent);
+                let parent = parent.filter(|parent| parent.is_open() && !parent.is_taken());
+                let Some(parent) = parent else {
+                    driver.refused(
+                        surface,
+                        SurfaceError::Refused,
+                        &"a popup needs a window that shows",
+                    );
+                    told = true;
+                    continue;
+                };
+                let room = self.state.0.outputs.borrow().room(parent.on());
+                let size = driver.app.surface_mut(surface);
+                let size = size.map(|mut app| app.wanted_size(room));
+                popup = Some(Popup::new(place, &parent, room, size.unwrap_or_default()));
+            }
+            let window = LayerWindow::new(&self.state.0, &attributes, popup);
             if attributes.visible {
                 window.0.open();
                 self.opening.push((surface, window));
@@ -678,6 +704,37 @@ impl Run {
             }
         }
         told
+    }
+
+    /// Returns whether the window that `wanted` asks for does not open now: it
+    /// opens already, or it belongs to one that has not shown a frame yet.
+    fn waits(&self, driver: &Driver, wanted: &Wanted) -> bool {
+        let opens = |surface| self.opening.iter().any(|(open, _)| *open == surface);
+        if opens(wanted.surface) {
+            return true;
+        }
+        if !matches!(wanted.attributes.role, SurfaceRole::Popup(_)) {
+            return false;
+        }
+        match window_of(driver, wanted.parent) {
+            Some(parent) => parent.is_open() && parent.with_role(|_| ()).is_none(),
+            None => opens(wanted.parent) || driver.wanted_attributes(wanted.parent).is_some(),
+        }
+    }
+
+    /// Makes each popup as large as its content wants to be now.
+    fn follow_contents(&mut self, driver: &mut Driver) {
+        let shell = Rc::clone(&self.state.0);
+        self.each(driver, |driver, surface, window| {
+            if window.is_shown_popup()
+                && let Some(mut app) = driver.app.surface_mut(surface)
+            {
+                let room = shell.outputs.borrow().room(window.on());
+                if app.take_wanted_change() | window.change_room(room) {
+                    window.follow_content(app.wanted_size(room));
+                }
+            }
+        });
     }
 
     /// Draws the windows whose turn it is, and returns whether there were any.
@@ -740,6 +797,15 @@ impl Run {
         }
         let _ = rustix::io::read(&self.bell, &mut [0; 8]);
         Ok(())
+    }
+}
+
+/// Returns the window that shows `surface`, if it opened.
+fn window_of(driver: &Driver, surface: SurfaceId) -> Option<Rc<Shown>> {
+    let pane = driver.panes.iter().find(|pane| pane.id == surface)?;
+    match &pane.backend {
+        Backend::Layer(window) => Some(Rc::clone(&window.0)),
+        _ => None,
     }
 }
 

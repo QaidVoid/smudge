@@ -194,6 +194,7 @@ pub(crate) fn offer(screens: &[Screen]) -> Offer {
     Offer {
         screens: screens.to_vec(),
         layers: true,
+        popups: 6,
         fractions: true,
         shapes: true,
         surfaces: 5,
@@ -1367,7 +1368,7 @@ fn a_strip_docks_sleeps_and_takes_clicks() -> Result<(), String> {
 }
 
 /// A strip along the top edge.
-fn strip() -> WindowAttributes {
+pub(crate) fn strip() -> WindowAttributes {
     let layer = LayerAttributes::new()
         .anchor(Edges {
             bottom: false,
@@ -1462,7 +1463,7 @@ pub(crate) fn strips_on_each_monitor(content: fn(String) -> Element<Panel>) -> E
 }
 
 /// Returns the monitor called `name`.
-fn monitor(name: &str) -> OutputId {
+pub(crate) fn monitor(name: &str) -> OutputId {
     let named = |output: &Output| output.name.as_deref() == Some(name);
     let output = window::outputs().into_iter().find(named);
     output.expect("a monitor").id
@@ -1518,8 +1519,20 @@ fn print_rest() {
 /// Does what the check says, one line after the other, until an empty one ends
 /// the run.
 pub(crate) fn listen(left: RwSignal<f32>) {
+    listen_for(move |line| {
+        let steps = line == "step";
+        if steps {
+            left.update(|left| *left += 10.0);
+        }
+        steps
+    });
+}
+
+/// Does what [`listen`] does, after `first`, which returns whether it knew the
+/// line.
+pub(crate) fn listen_for(first: impl Fn(&str) -> bool + 'static) {
     let heard = channel(move |line: String| match line.as_str() {
-        "step" => left.update(|left| *left += 10.0),
+        line if first(line) => {}
         "hello" => answer(4),
         "overlay" => window::update_layer(|layer| layer.layer(ShellLayer::Overlay)),
         "rename" => window::update_layer(|layer| layer.namespace("other")),

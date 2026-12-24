@@ -125,6 +125,16 @@ impl Outputs {
         each.filter_map(|monitor| monitor.output.clone()).collect()
     }
 
+    /// Returns the size in logical pixels of the monitor `id`, or that of
+    /// another one while nobody knows it.
+    pub(super) fn room(&self, id: Option<OutputId>) -> Size {
+        let mut each = self.monitors.iter();
+        let found = each.find(|monitor| Some(monitor.id) == id);
+        let found = found.or(self.monitors.first());
+        let output = found.and_then(|monitor| monitor.output.as_ref());
+        output.map_or(Size::default(), |output| output.size)
+    }
+
     /// Returns the protocol object of the monitor `id` while it is connected.
     pub(super) fn handle(&self, id: OutputId) -> Option<&WlOutput> {
         let mut each = self.monitors.iter();

@@ -28,6 +28,12 @@ use wayland_protocols::wp::viewporter::server::{
     wp_viewport::{self, WpViewport},
     wp_viewporter::{self, WpViewporter},
 };
+use wayland_protocols::xdg::shell::server::{
+    xdg_popup::{self, XdgPopup},
+    xdg_positioner::{self, XdgPositioner},
+    xdg_surface::{self, XdgSurface},
+    xdg_wm_base::{self, XdgWmBase},
+};
 use wayland_protocols::xdg::xdg_output::zv1::server::{
     zxdg_output_manager_v1::{self, ZxdgOutputManagerV1},
     zxdg_output_v1::{self, ZxdgOutputV1},
@@ -60,6 +66,9 @@ use crate::server::{PATIENCE, private, private_dir, wait_for};
 /// The name of the compositor's socket.
 const SOCKET: &str = "wayland-scripted";
 
+/// The serial with which the compositor asks whether a client is there.
+const PING: u32 = 77;
+
 /// Something to do on the compositor's thread.
 type Task = Box<dyn FnOnce(&mut Desk) + Send>;
 
@@ -78,6 +87,8 @@ pub(crate) struct Offer {
     pub(crate) screens: Vec<Screen>,
     /// Whether it knows the surfaces of a desktop shell.
     pub(crate) layers: bool,
+    /// The version of the popups, or 0 where there are none.
+    pub(crate) popups: u32,
     /// Whether it scales by fractions, for which it stretches buffers.
     pub(crate) fractions: bool,
     /// Whether it knows cursors by name.
@@ -290,8 +301,14 @@ pub(crate) struct Desk {
     pub(crate) keeps_buffers: bool,
     /// Whether a new layer surface gets no size.
     pub(crate) silent: bool,
+    /// Whether the next layer surface that gets a popup closes right before that.
+    pub(crate) snatches: bool,
     /// The monitor for a surface that names none, instead of the first one.
     pub(crate) chooses: Option<&'static str>,
+    /// The size that each popup had that is gone, in the order they went.
+    pub(crate) gone: Vec<(i32, i32)>,
+    /// Whether a client said that it is there still.
+    pub(crate) awake: bool,
     /// What the clients asked of the cursor.
     pub(crate) cursors: Vec<String>,
     /// The globals of the seats that are there.
@@ -311,6 +328,8 @@ struct Monitor {
     screen: Screen,
     global: GlobalId,
     bound: Vec<WlOutput>,
+    /// What tells its logical size.
+    details: Vec<ZxdgOutputV1>,
 }
 
 /// A surface and what a client asked of it.
@@ -319,10 +338,12 @@ pub(crate) struct Surface {
     /// Every request since it exists.
     pub(crate) trace: Vec<String>,
     pub(crate) role: Option<Role>,
+    /// What it is as a popup, if it is one.
+    pub(crate) popup: Option<Popup>,
     /// Whether it is there still.
     pub(crate) alive: bool,
-    /// The buffer of the next commit.
-    attached: Option<WlBuffer>,
+    /// The buffer of the next commit, or none to show nothing from then on.
+    attached: Option<Option<WlBuffer>>,
     damage: Vec<[i32; 4]>,
     frame: Option<WlCallback>,
     destination: Option<(i32, i32)>,
@@ -376,6 +397,35 @@ pub(crate) struct Role {
     /// The serial that the client has to answer before it shows pixels.
     configured: Option<u32>,
     answered: bool,
+    /// Whether it was told to close, after which it takes nothing anymore.
+    closed: bool,
+}
+
+/// The place of a popup.
+pub(crate) struct Popup {
+    object: XdgPopup,
+    shell: XdgSurface,
+    /// The surface it belongs to, once that is known.
+    parent: Option<WlSurface>,
+    /// Where it goes, as the client said last.
+    pub(crate) rules: Rules,
+    /// The sizes it was told and has not answered, each with its serial.
+    told: Vec<(u32, (i32, i32))>,
+    /// The size that it answered last.
+    answered: Option<(i32, i32)>,
+    /// Whether a commit made that answer count.
+    pub(crate) settled: bool,
+}
+
+/// Where a popup goes beside its parent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Rules {
+    pub(crate) size: (i32, i32),
+    /// The corner and the size of what it hangs off.
+    pub(crate) anchor: [i32; 4],
+    /// The point of the anchor, the way from there, and what may change.
+    pub(crate) sides: [String; 3],
+    pub(crate) reactive: bool,
 }
 
 impl Desk {
@@ -391,6 +441,9 @@ impl Desk {
         if offer.layers {
             display.create_global::<Desk, ZwlrLayerShellV1, ()>(4, ());
         }
+        if offer.popups > 0 {
+            display.create_global::<Desk, XdgWmBase, ()>(offer.popups, ());
+        }
         if offer.fractions {
             display.create_global::<Desk, WpViewporter, ()>(1, ());
             display.create_global::<Desk, WpFractionalScaleManagerV1, ()>(1, ());
@@ -402,7 +455,10 @@ impl Desk {
             holds_frames: false,
             keeps_buffers: false,
             silent: false,
+            snatches: false,
             chooses: None,
+            gone: Vec::new(),
+            awake: false,
             cursors: Vec::new(),
             offered,
             seats: Vec::new(),
@@ -429,17 +485,31 @@ impl Desk {
             screen,
             global,
             bound: Vec::new(),
+            details: Vec::new(),
         });
+    }
+
+    /// Gives the monitor `name` another logical size.
+    pub(crate) fn enlarge(&mut self, name: &str, logical: (i32, i32)) {
+        let mut each = self.monitors.iter_mut();
+        let monitor = each.find(|one| one.screen.name == name).expect("a monitor");
+        monitor.screen.logical = logical;
+        for details in &monitor.details {
+            details.logical_size(logical.0, logical.1);
+        }
+        for output in &monitor.bound {
+            output.done();
+        }
     }
 
     /// Takes the monitor `name` away with the surfaces on it.
     pub(crate) fn unplug(&mut self, name: &str) {
-        for surface in &self.surfaces {
-            if let Some(role) = &surface.role
+        for surface in &mut self.surfaces {
+            if let Some(role) = &mut surface.role
                 && role.screen == Some(name)
                 && surface.alive
             {
-                role.object.closed();
+                role.close();
             }
         }
         let at = self
@@ -475,9 +545,25 @@ impl Desk {
         each.filter(|one| one.alive && one.role.is_some())
     }
 
-    /// Tells the layer surface numbered `at` another size.
+    /// Returns the popups that are there, in the order they opened.
+    pub(crate) fn popups(&self) -> impl Iterator<Item = &Surface> {
+        let each = self.surfaces.iter();
+        each.filter(|one| one.alive && one.popup.is_some())
+    }
+
+    /// Tells the client that nobody wants the popup numbered `at` anymore.
+    pub(crate) fn dismiss(&mut self, at: usize) {
+        let popup = self.surfaces[at].popup.as_ref().expect("a popup");
+        popup.object.popup_done();
+    }
+
+    /// Tells the layer surface or the popup numbered `at` another size.
     pub(crate) fn resize(&mut self, at: usize, size: (u32, u32)) {
         self.serial += 1;
+        if let Some(popup) = &mut self.surfaces[at].popup {
+            popup.rules.size = (size.0 as i32, size.1 as i32);
+            return popup.configure(self.serial);
+        }
         let role = self.surfaces[at].role.as_mut().expect("a layer surface");
         role.configured = Some(self.serial);
         role.object.configure(self.serial, size.0, size.1);
@@ -494,8 +580,8 @@ impl Desk {
 
     /// Takes the layer surface numbered `at` away.
     pub(crate) fn close(&mut self, at: usize) {
-        let role = self.surfaces[at].role.as_ref().expect("a layer surface");
-        role.object.closed();
+        let role = self.surfaces[at].role.as_mut().expect("a layer surface");
+        role.close();
     }
 
     /// Runs `event` with the pointer of the client whose surface is numbered
@@ -590,14 +676,42 @@ impl Desk {
         found.expect("a layer surface")
     }
 
+    fn popup(&mut self, object: &XdgPopup) -> &mut Surface {
+        let mut each = self.surfaces.iter_mut();
+        let found = each.find(|one| one.popup.as_ref().is_some_and(|one| one.object == *object));
+        found.expect("a popup")
+    }
+
+    /// Returns the surface that `popup` belongs to in the end.
+    fn root_of(&self, popup: &WlSurface) -> Option<&Surface> {
+        let surface = self.surfaces.iter().find(|one| one.object == *popup)?;
+        match &surface.popup {
+            Some(popup) => self.root_of(popup.parent.as_ref()?),
+            None => Some(surface),
+        }
+    }
+
+    /// Returns the monitor of the surface that `popup` belongs to in the end.
+    fn screen_of(&self, popup: &WlSurface) -> Option<&'static str> {
+        self.root_of(popup)?.role.as_ref()?.screen
+    }
+
     fn commit(&mut self, object: &WlSurface) {
+        let screen_of = self.screen_of(object);
         let (silent, serial) = (self.silent, self.serial + 1);
         let sizes: Vec<Screen> = self.monitors.iter().map(|one| one.screen).collect();
         let surface = self.surface(object);
         surface.trace.push(String::from("commit"));
         let frame = surface.frame.take();
         let damage = std::mem::take(&mut surface.damage);
-        let buffer = surface.attached.take();
+        let attached = surface.attached.take();
+        if let (Some(None), Some(popup)) = (&attached, &mut surface.popup) {
+            surface.picture = None;
+            popup.told.clear();
+            popup.answered = None;
+            return;
+        }
+        let buffer = attached.flatten();
         let mut entered = None;
         if let Some(role) = &mut surface.role {
             let (left, right) = (Anchor::Left, Anchor::Right);
@@ -625,11 +739,32 @@ impl Desk {
                         role.configured = Some(serial);
                         role.object.configure(serial, width, height);
                     }
-                    None => role.object.closed(),
+                    None => role.close(),
                 }
             }
             if buffer.is_some() && surface.picture.is_none() {
                 entered = role.screen;
+            }
+        }
+        if let Some(popup) = &mut surface.popup {
+            if popup.parent.is_none() {
+                let error = xdg_wm_base::Error::InvalidPopupParent;
+                popup.shell.post_error(error, "no parent");
+                return;
+            }
+            if buffer.is_some() && popup.answered.is_none() {
+                let error = xdg_surface::Error::UnconfiguredBuffer;
+                popup
+                    .shell
+                    .post_error(error, "a buffer before the first answer");
+                return;
+            }
+            popup.settled = popup.told.is_empty() && popup.answered.is_some();
+            if popup.told.is_empty() && popup.answered.is_none() && !silent {
+                popup.configure(serial);
+            }
+            if buffer.is_some() && surface.picture.is_none() {
+                entered = screen_of;
             }
         }
         if let Some(buffer) = &buffer {
@@ -650,6 +785,10 @@ impl Desk {
             let (wide, high) = surface
                 .destination
                 .unwrap_or((width / surface.scale, height / surface.scale));
+            if let Some(popup) = &surface.popup {
+                let shown = Some((wide, high));
+                assert_eq!(shown, popup.answered, "a size that nobody agreed to");
+            }
             let covers = |[x, y, width, height]: [i32; 4]| {
                 x <= 0
                     && y <= 0
@@ -685,6 +824,23 @@ impl Desk {
             Some(buffer) => buffer.release(),
             None => {}
         }
+    }
+}
+
+impl Role {
+    fn close(&mut self) {
+        self.closed = true;
+        self.object.closed();
+    }
+}
+
+impl Popup {
+    fn configure(&mut self, serial: u32) {
+        let (width, height) = self.rules.size;
+        self.told.push((serial, (width, height)));
+        self.settled = false;
+        self.object.configure(0, 0, width, height);
+        self.shell.configure(serial);
     }
 }
 
@@ -767,6 +923,19 @@ macro_rules! requests {
             }
         }
     };
+}
+
+impl GlobalDispatch<XdgWmBase, ()> for Desk {
+    fn bind(
+        _: &mut Desk,
+        _: &DisplayHandle,
+        _: &Client,
+        new: New<XdgWmBase>,
+        (): &(),
+        init: &mut DataInit<'_, Desk>,
+    ) {
+        init.init(new, ()).ping(PING);
+    }
 }
 
 impl GlobalDispatch<WlShm, ()> for Desk {
@@ -939,6 +1108,7 @@ requests!(
                 object,
                 trace: Vec::new(),
                 role: None,
+                popup: None,
                 alive: true,
                 attached: None,
                 damage: Vec::new(),
@@ -1024,7 +1194,7 @@ requests!(
                     }
                     None => String::from("attach nothing"),
                 });
-                surface.attached = buffer;
+                surface.attached = Some(buffer);
             }
             wl_surface::Request::DamageBuffer {
                 x,
@@ -1044,6 +1214,11 @@ requests!(
                 surface.frame = Some(init.init(callback, ()));
             }
             wl_surface::Request::Destroy => {
+                let popup = surface.popup.as_ref();
+                assert!(
+                    popup.is_none_or(|popup| !popup.shell.is_alive()),
+                    "a popup without its surface"
+                );
                 surface.trace.push(String::from("destroy"));
                 surface.alive = false;
             }
@@ -1060,8 +1235,9 @@ requests!(
         if let zxdg_output_manager_v1::Request::GetXdgOutput { id, output } = request {
             let details = init.init(id, ());
             let name: &&str = output.data().expect("a monitor");
-            let mut each = desk.monitors.iter();
+            let mut each = desk.monitors.iter_mut();
             if let Some(monitor) = each.find(|one| one.screen.name == *name) {
+                monitor.details.push(details.clone());
                 details.logical_position(0, 0);
                 let (width, height) = monitor.screen.logical;
                 details.logical_size(width, height);
@@ -1137,6 +1313,7 @@ requests!(
                 anchor: Anchor::empty(),
                 configured: None,
                 answered: false,
+                closed: false,
             });
         }
     }
@@ -1148,6 +1325,21 @@ requests!(
     zwlr_layer_surface_v1,
     |desk, object, request, _, _| {
         use zwlr_layer_surface_v1::Request;
+        if let Request::GetPopup { popup } = &request {
+            let snatches = std::mem::take(&mut desk.snatches);
+            let role = desk.layer(object).role.as_mut().expect("a layer surface");
+            if snatches {
+                role.close();
+            }
+            if role.closed {
+                return;
+            }
+            let parent = desk.layer(object).object.clone();
+            let popup = desk.popup(popup).popup.as_mut().expect("a popup");
+            assert!(popup.parent.is_none(), "a popup has one parent");
+            popup.parent = Some(parent);
+            return;
+        }
         let surface = desk.layer(object);
         let role = surface.role.as_mut().expect("a layer surface");
         let said = match request {
@@ -1178,6 +1370,15 @@ requests!(
                     layer.into_result().expect("a known layer")
                 )
             }
+            Request::Destroy => {
+                let (own, alive) = (surface.object.clone(), surface.alive);
+                let above = desk.popups().any(|one| {
+                    let popup = one.popup.as_ref().expect("a popup");
+                    popup.object.is_alive() && popup.parent.as_ref() == Some(&own)
+                });
+                assert!(!alive || !above, "a popup goes before its parent");
+                return;
+            }
             Request::AckConfigure { serial } => {
                 role.answered |= role.configured == Some(serial);
                 String::from("ack_configure")
@@ -1185,5 +1386,146 @@ requests!(
             _ => return,
         };
         surface.trace.push(said);
+    }
+);
+
+requests!(XdgWmBase, (), xdg_wm_base, |desk, _, request, _, init| {
+    match request {
+        xdg_wm_base::Request::CreatePositioner { id } => {
+            init.init(id, Mutex::<Rules>::default());
+        }
+        xdg_wm_base::Request::Pong { serial } => desk.awake |= serial == PING,
+        xdg_wm_base::Request::GetXdgSurface { id, surface } => {
+            init.init(id, surface);
+        }
+        _ => {}
+    }
+});
+
+requests!(
+    XdgPositioner,
+    Mutex<Rules>,
+    xdg_positioner,
+    |_, _, request, rules, _| {
+        use xdg_positioner::Request;
+        let mut rules = rules.lock().expect("nothing panicked");
+        match request {
+            Request::SetSize { width, height } => rules.size = (width, height),
+            Request::SetAnchorRect {
+                x,
+                y,
+                width,
+                height,
+            } => rules.anchor = [x, y, width, height],
+            Request::SetAnchor { anchor } => {
+                rules.sides[0] = format!("{:?}", anchor.into_result().expect("a known side"));
+            }
+            Request::SetGravity { gravity } => {
+                rules.sides[1] = format!("{:?}", gravity.into_result().expect("a known side"));
+            }
+            Request::SetConstraintAdjustment {
+                constraint_adjustment,
+            } => {
+                let known = constraint_adjustment.into_result().expect("known changes");
+                let names = known.iter_names().map(|(name, _)| name);
+                rules.sides[2] = names.collect::<Vec<_>>().join(" ");
+            }
+            Request::SetReactive => rules.reactive = true,
+            _ => {}
+        }
+    }
+);
+
+requests!(
+    XdgSurface,
+    WlSurface,
+    xdg_surface,
+    |desk, object, request, surface, init| {
+        match request {
+            xdg_surface::Request::GetPopup {
+                id,
+                parent,
+                positioner,
+            } => {
+                let parent = parent.map(|parent| {
+                    let surface: &WlSurface = parent.data().expect("a surface");
+                    surface.clone()
+                });
+                let object = object.clone();
+                let popup = Popup {
+                    object: init.init(id, ()),
+                    shell: object,
+                    parent,
+                    rules: rules(&positioner),
+                    told: Vec::new(),
+                    answered: None,
+                    settled: false,
+                };
+                let surface = desk.surface(surface);
+                surface.trace.push(String::from("get_popup"));
+                surface.popup = Some(popup);
+            }
+            xdg_surface::Request::AckConfigure { serial } => {
+                let surface = desk.surface(surface);
+                surface.trace.push(String::from("ack_configure"));
+                let popup = surface.popup.as_mut().expect("a popup");
+                let at = popup.told.iter().position(|(told, _)| *told == serial);
+                let Some(at) = at else {
+                    let error = xdg_surface::Error::InvalidSerial;
+                    return object.post_error(error, "an answer to nothing");
+                };
+                popup.answered = popup.told.drain(..=at).next_back().map(|(_, size)| size);
+            }
+            _ => {}
+        }
+    }
+);
+
+/// Returns what the client told `positioner`, which has to be enough.
+fn rules(positioner: &XdgPositioner) -> Rules {
+    let rules: &Mutex<Rules> = positioner.data().expect("a positioner");
+    let rules = rules.lock().expect("nothing panicked").clone();
+    let [x, y, width, height] = rules.anchor;
+    assert!(rules.size.0 > 0 && rules.size.1 > 0, "a popup has a size");
+    assert!(
+        x >= 0 && y >= 0 && width > 0 && height > 0,
+        "a popup hangs off something"
+    );
+    rules
+}
+
+requests!(
+    XdgPopup,
+    (),
+    xdg_popup,
+    |desk, object, request, _, _| match request {
+        xdg_popup::Request::Destroy => {
+            let own = desk.popup(object).object.clone();
+            let root = desk.root_of(&own).map(|one| &one.object);
+            let above = {
+                let each = desk.popups().skip_while(|one| one.object != own);
+                let mut later = each.skip(1).filter(|one| {
+                    let popup = one.popup.as_ref().expect("a popup");
+                    popup.object.is_alive()
+                });
+                later.any(|one| desk.root_of(&one.object).map(|one| &one.object) == root)
+            };
+            assert!(!above, "only the popup that opened last may go");
+            let surface = desk.popup(object);
+            surface.trace.push(String::from("destroy popup"));
+            let size = surface.popup.as_ref().expect("a popup").rules.size;
+            desk.gone.push(size);
+        }
+        xdg_popup::Request::Reposition { positioner, token } => {
+            desk.serial += 1;
+            let serial = desk.serial;
+            let surface = desk.popup(object);
+            surface.trace.push(String::from("reposition"));
+            let popup = surface.popup.as_mut().expect("a popup");
+            popup.rules = rules(&positioner);
+            object.repositioned(token);
+            popup.configure(serial);
+        }
+        _ => {}
     }
 );

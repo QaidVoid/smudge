@@ -20,12 +20,15 @@ use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1:
     self, WpFractionalScaleV1,
 };
 use wayland_protocols::wp::viewporter::client::wp_viewport::{self, WpViewport};
+use wayland_protocols::xdg::shell::client::xdg_popup::XdgPopup;
+use wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
     self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1,
 };
 
 use super::outputs::SCALE_STEPS;
+use super::popup::Popup;
 use super::present::ShmPresenter;
 use super::{Shell, State};
 use crate::backend::{SurfaceInfo, SurfaceRequest};
@@ -38,14 +41,39 @@ use crate::present::Presenter;
 /// are dropped, so that what is typed keeps its order.
 const WAITING: usize = 256;
 
+/// The protocol object that says what a window is.
+pub(super) enum Role {
+    /// A surface of a desktop shell.
+    Layer {
+        /// What sits on the monitor.
+        object: ZwlrLayerSurfaceV1,
+        /// What it opened as, which is fixed while it is open.
+        namespace: String,
+    },
+    /// A window that belongs to another one.
+    Popup {
+        /// What takes the sizes of the compositor.
+        object: XdgSurface,
+        /// What sits beside the parent.
+        popup: XdgPopup,
+    },
+}
+
+impl Role {
+    fn acknowledge(&self, serial: u32) {
+        match self {
+            Role::Layer { object, .. } => object.ack_configure(serial),
+            Role::Popup { object, .. } => object.ack_configure(serial),
+        }
+    }
+}
+
 /// The protocol objects of a window that shows.
 struct Objects {
     /// Names them in the events of the compositor.
     key: u64,
     surface: WlSurface,
-    layer: ZwlrLayerSurfaceV1,
-    /// What it opened as, which is fixed while it is open.
-    namespace: String,
+    role: Role,
     /// Whether the compositor knows that nothing shows through.
     opaque: Cell<bool>,
     viewport: Option<WpViewport>,
@@ -64,16 +92,44 @@ impl Drop for Objects {
         if let Some(viewport) = &self.viewport {
             viewport.destroy();
         }
-        self.layer.destroy();
+        match &self.role {
+            Role::Layer { object, .. } => object.destroy(),
+            Role::Popup { object, popup } => {
+                popup.destroy();
+                object.destroy();
+            }
+        }
         self.surface.destroy();
     }
 }
 
+impl Objects {
+    /// Takes the window off the screen and keeps its objects.
+    fn unmap(&self) {
+        if self.drawn.replace(false) {
+            self.surface.attach(None, 0, 0);
+            self.surface.commit();
+        }
+    }
+}
+
+/// A popup in the order in which those of a window opened.
+struct Stacked {
+    /// The name of its protocol objects.
+    key: u64,
+    window: Weak<Shown>,
+    /// Its protocol objects once it is closed, while one that opened later is
+    /// still there. The protocol lets an app destroy only the last one.
+    left: Option<Objects>,
+}
+
 /// What the compositor asked for with a `configure`.
 #[derive(Clone, Copy)]
-struct Configure {
-    serial: u32,
-    size: (u32, u32),
+pub(super) struct Configure {
+    /// What the app answers it with.
+    pub(super) serial: u32,
+    /// The size in logical pixels, with zero where the app decides.
+    pub(super) size: (u32, u32),
 }
 
 /// A window as the run loop, its presenter and the compositor's events share
@@ -83,6 +139,12 @@ pub(crate) struct Shown {
     pub(super) shell: Rc<Shell>,
     /// Missing while the window is hidden or opens again.
     objects: RefCell<Option<Objects>>,
+    /// What it is beside another window, if it belongs to one.
+    pub(super) popup: Option<Popup>,
+    /// The popups that belong to it and to its popups. A popup keeps none
+    /// itself.
+    stack: RefCell<Vec<Stacked>>,
+    /// How it sits as a surface of a desktop shell.
     layer: RefCell<LayerAttributes>,
     /// The size that the app asked for.
     size: Size,
@@ -90,7 +152,8 @@ pub(crate) struct Shown {
     output: Cell<Option<OutputId>>,
     /// The monitors that show some of the window.
     entered: RefCell<Vec<WlOutput>>,
-    configure: Cell<Option<Configure>>,
+    /// What the compositor asked for and the run loop has not answered yet.
+    pub(super) configure: Cell<Option<Configure>>,
     /// The size in logical pixels that the compositor agreed to.
     logical: Cell<(u32, u32)>,
     /// The scale in steps of 1/[`SCALE_STEPS`].
@@ -98,7 +161,7 @@ pub(crate) struct Shown {
     /// Whether the scale is another one than the app knows.
     rescaled: Cell<bool>,
     /// Whether the compositor took the window away.
-    closed: Cell<bool>,
+    pub(super) closed: Cell<bool>,
     /// The other monitor that the app wants the window on, for which it has to
     /// open again.
     moves_to: Cell<Option<OutputId>>,
@@ -132,45 +195,86 @@ impl Shown {
         let queue = &shell.queue;
         let key = shell.name(self);
         let surface = shell.compositor.create_surface(queue, key);
-        let layer = self.layer.borrow();
+        let role = match &self.popup {
+            Some(popup) => popup.show(&surface, queue, key),
+            None => Some(self.show_layer(&surface, key)),
+        };
+        let Some(role) = role else {
+            surface.destroy();
+            self.closed.set(true);
+            return;
+        };
         let outputs = shell.outputs.borrow();
-        let output = self.output.get();
-        let object = shell.layers.get_layer_surface(
-            &surface,
-            output.and_then(|output| outputs.handle(output)),
-            level(layer.layer),
-            // The protocol ends a text at its first zero byte.
-            layer.namespace.replace('\0', ""),
-            queue,
-            key,
-        );
+        let parent = self.popup.as_ref().and_then(Popup::parent);
         let viewport = shell.viewporter.as_ref();
         let viewport = viewport.map(|all| all.get_viewport(&surface, queue, ()));
         let fractional = shell.fractional.as_ref();
         let fractional = fractional.map(|all| all.get_fractional_scale(&surface, queue, key));
-        self.scale
-            .set(match (&fractional, outputs.likely_scale(output)) {
-                (Some(_), Some(likely)) => likely,
-                _ => SCALE_STEPS,
-            });
+        let likely = match &parent {
+            Some(parent) => Some(parent.scale()),
+            None => outputs.likely_scale(self.output.get()),
+        };
+        self.scale.set(match (&fractional, likely) {
+            (Some(_), Some(likely)) => likely,
+            _ => SCALE_STEPS,
+        });
         self.objects.replace(Some(Objects {
             key,
             surface,
-            layer: object,
-            namespace: layer.namespace.clone(),
+            role,
             opaque: Cell::new(false),
             drawn: Cell::new(false),
             early: RefCell::new(Some(Vec::new())),
             viewport,
             fractional,
         }));
-        drop(layer);
-        self.arrange();
+        match parent {
+            Some(_) => {
+                let window = Rc::downgrade(self);
+                self.with_stack(|stack| {
+                    stack.push(Stacked {
+                        key,
+                        window,
+                        left: None,
+                    });
+                });
+                shell.connection.display().sync(queue, Opens(key));
+            }
+            None => self.arrange(),
+        }
     }
 
-    /// Takes the window off the screen.
+    /// Makes `surface` one of a desktop shell.
+    fn show_layer(&self, surface: &WlSurface, key: u64) -> Role {
+        let shell = &self.shell;
+        let layer = self.layer.borrow();
+        let outputs = shell.outputs.borrow();
+        let output = self.output.get();
+        let object = shell.layers.get_layer_surface(
+            surface,
+            output.and_then(|output| outputs.handle(output)),
+            level(layer.layer),
+            // The protocol ends a text at its first zero byte.
+            layer.namespace.replace('\0', ""),
+            &shell.queue,
+            key,
+        );
+        Role::Layer {
+            object,
+            namespace: layer.namespace.clone(),
+        }
+    }
+
+    /// Takes the window off the screen, after those that belong to it, which
+    /// close.
     pub(super) fn hide(&self) {
-        self.objects.take();
+        while let Some(popup) = self.last_popup() {
+            popup.hide();
+            popup.closed.set(true);
+        }
+        if let Some(objects) = self.objects.take() {
+            self.give_back(objects);
+        }
         self.entered.take();
         self.configure.take();
         self.logical.take();
@@ -182,11 +286,59 @@ impl Shown {
         self.cursor_visible.set(true);
     }
 
+    /// Runs `act` on the popups of the window that this one belongs to in the end,
+    /// while that is there.
+    fn with_stack<T>(&self, act: impl FnOnce(&mut Vec<Stacked>) -> T) -> Option<T> {
+        match &self.popup {
+            Some(popup) => popup.parent()?.with_stack(act),
+            None => Some(act(&mut self.stack.borrow_mut())),
+        }
+    }
+
+    /// Returns the last popup that opened right beside this window, if one is open.
+    fn last_popup(&self) -> Option<Rc<Shown>> {
+        self.with_stack(|stack| {
+            let mut open = stack.iter().rev().filter_map(|one| one.window.upgrade());
+            open.find(|one| {
+                let popup = one.popup.as_ref();
+                one.is_open() && popup.is_some_and(|popup| popup.is_beside(self))
+            })
+        })?
+    }
+
+    /// Lets go of the `objects` that the window had. Those of a popup wait, out of
+    /// sight, for the popups that opened after it.
+    fn give_back(&self, objects: Objects) {
+        let key = objects.key;
+        let mut objects = Some(objects);
+        self.with_stack(|stack| {
+            if let Some(own) = stack.iter_mut().find(|one| one.key == key) {
+                own.left = objects.take();
+            }
+            while stack.pop_if(|last| last.left.is_some()).is_some() {}
+            let waits = stack.iter().find(|one| one.key == key);
+            if let Some(waits) = waits.and_then(|one| one.left.as_ref()) {
+                waits.unmap();
+            }
+        });
+    }
+
+    /// Returns whether the compositor took the window away, or one that it belongs
+    /// to. Nothing can belong to it anymore then.
+    pub(super) fn is_taken(&self) -> bool {
+        let parent = self.popup.as_ref().map(Popup::parent);
+        let parent = parent.map(|parent| parent.is_none_or(|parent| parent.is_taken()));
+        self.closed.get() || parent.unwrap_or(false)
+    }
+
     /// Returns whether the window has to open again to change what is fixed
     /// while it is open.
     fn reopens(&self) -> bool {
         let objects = self.objects.borrow();
-        let renamed = |objects: &Objects| objects.namespace != self.layer.borrow().namespace;
+        let renamed = |objects: &Objects| match &objects.role {
+            Role::Layer { namespace, .. } => *namespace != self.layer.borrow().namespace,
+            Role::Popup { .. } => false,
+        };
         self.moves_to.get().is_some() || objects.as_ref().is_some_and(renamed)
     }
 
@@ -198,9 +350,10 @@ impl Shown {
         }
     }
 
-    /// Goes to the monitor `output`, and returns whether that is there.
+    /// Goes to the monitor `output`, and returns whether that is there. A popup
+    /// stays beside its parent.
     fn go_to(&self, output: OutputId) -> bool {
-        let there = self.shell.outputs.borrow().handle(output).is_some();
+        let there = self.popup.is_none() && self.shell.outputs.borrow().handle(output).is_some();
         if there && self.objects.borrow().is_none() {
             self.output.set(Some(output));
         } else if there {
@@ -240,8 +393,10 @@ impl Shown {
         let Some(objects) = objects.as_ref() else {
             return;
         };
+        let Role::Layer { object, .. } = &objects.role else {
+            return;
+        };
         let layer = self.layer.borrow();
-        let object = &objects.layer;
         let (width, height) = wished(self.size, layer.anchor);
         object.set_layer(level(layer.layer));
         object.set_size(width, height);
@@ -264,6 +419,9 @@ impl Shown {
     }
 
     /// Returns what happened since the last call, if anything did.
+    ///
+    /// A `configure` of the same size, such as one that only moves a popup, counts
+    /// from the next commit on. No frame brings that, so it happens here.
     pub(super) fn news(&self) -> Option<News> {
         if self.closed.take() {
             return Some(News::Closed);
@@ -276,16 +434,23 @@ impl Shown {
         let rescaled = self.rescaled.take();
         if let Some(Configure { serial, size }) = configure {
             let own = |length: f32| (length.round() as u32).max(1);
+            let own = match &self.popup {
+                Some(popup) => popup.wanted(),
+                None => (own(self.size.width), own(self.size.height)),
+            };
             let or = |given: u32, own: u32| if given == 0 { own } else { given };
-            self.logical.set((
-                or(size.0, own(self.size.width)),
-                or(size.1, own(self.size.height)),
-            ));
+            let size = (or(size.0, own.0), or(size.1, own.1));
+            let resized = self.logical.replace(size) != size;
             if let Some(objects) = self.objects.borrow().as_ref() {
-                objects.layer.ack_configure(serial);
-                let zone = self.zone();
-                if self.reserved.replace(zone) != zone {
-                    objects.layer.set_exclusive_zone(zone);
+                objects.role.acknowledge(serial);
+                if let Role::Layer { object, .. } = &objects.role {
+                    let zone = self.zone();
+                    if self.reserved.replace(zone) != zone {
+                        object.set_exclusive_zone(zone);
+                    }
+                }
+                if !resized && !rescaled && objects.drawn.get() {
+                    objects.surface.commit();
                 }
             }
         } else if !rescaled || self.logical.get().0 == 0 {
@@ -321,10 +486,57 @@ impl Shown {
         let outputs = self.shell.outputs.borrow();
         let entered = self.entered.borrow();
         let on = entered.iter().find_map(|handle| outputs.id(handle));
-        on.or_else(|| {
-            let wished = self.output.get();
-            wished.filter(|wished| outputs.handle(*wished).is_some())
+        on.or_else(|| match &self.popup {
+            Some(popup) => popup.parent()?.on(),
+            None => {
+                let wished = self.output.get();
+                wished.filter(|wished| outputs.handle(*wished).is_some())
+            }
         })
+    }
+
+    /// Runs `read` with what the window is, while it shows a frame.
+    pub(super) fn with_role<T>(&self, read: impl FnOnce(&Role) -> T) -> Option<T> {
+        let objects = self.objects.borrow();
+        let objects = objects.as_ref().filter(|objects| objects.drawn.get())?;
+        Some(read(&objects.role))
+    }
+
+    /// Returns whether the window is a popup that shows a frame.
+    pub(super) fn is_shown_popup(&self) -> bool {
+        self.popup.is_some() && self.with_role(|_| ()).is_some()
+    }
+
+    /// Returns whether the window has protocol objects.
+    pub(super) fn is_open(&self) -> bool {
+        self.objects.borrow().is_some()
+    }
+
+    /// Returns the size in logical pixels.
+    pub(super) fn logical(&self) -> (u32, u32) {
+        self.logical.get()
+    }
+
+    /// Returns the scale in steps of 1/[`SCALE_STEPS`].
+    pub(super) fn scale(&self) -> u32 {
+        self.scale.get()
+    }
+
+    /// Notes that the monitor has this `room` for a popup, and returns whether it
+    /// had another.
+    pub(super) fn change_room(&self, room: Size) -> bool {
+        let popup = self.popup.as_ref();
+        popup.is_some_and(|popup| popup.room.replace(room) != room)
+    }
+
+    /// Makes a popup as large as a content that wants `size` now.
+    pub(super) fn follow_content(&self, size: Size) {
+        let popup = self.popup.as_ref();
+        self.with_role(|role| {
+            if let (Some(own), Role::Popup { popup, .. }) = (popup, role) {
+                own.follow(popup, size, self.scale.get(), &self.shell.queue);
+            }
+        });
     }
 
     /// Returns whether to draw a frame now, which answers the wish for one.
@@ -374,7 +586,7 @@ impl Shown {
 
     /// Returns whether the run loop has something to do for the window at once.
     pub(super) fn is_busy(&self) -> bool {
-        self.draws() || self.reopens()
+        self.draws() || self.reopens() || self.closed.get()
     }
 
     /// Hands what was asked of the surface to the compositor as one change.
@@ -502,7 +714,11 @@ impl Drop for LayerWindow {
 
 impl LayerWindow {
     /// Creates a window with `attributes`, which nobody sees until it opens.
-    pub(super) fn new(shell: &Rc<Shell>, attributes: &WindowAttributes) -> LayerWindow {
+    pub(super) fn new(
+        shell: &Rc<Shell>,
+        attributes: &WindowAttributes,
+        popup: Option<Popup>,
+    ) -> LayerWindow {
         let layer = match &attributes.role {
             SurfaceRole::Layer(layer) => layer.clone(),
             _ => LayerAttributes::default(),
@@ -510,6 +726,8 @@ impl LayerWindow {
         LayerWindow(Rc::new(Shown {
             shell: Rc::clone(shell),
             objects: RefCell::default(),
+            popup,
+            stack: RefCell::default(),
             layer: RefCell::new(layer),
             size: attributes.size,
             output: Cell::new(attributes.output),
@@ -534,13 +752,18 @@ impl LayerWindow {
     }
 
     /// Returns what the windows of this module can do.
-    pub(crate) fn capabilities() -> &'static [Capability] {
-        &[
+    pub(crate) fn capabilities(&self) -> &'static [Capability] {
+        const ALL: &[Capability] = &[
             Capability::SeveralWindows,
             Capability::LayerShell,
             Capability::Hide,
             Capability::OutputPlacement,
-        ]
+            Capability::Popup,
+        ];
+        match self.0.shell.popups {
+            Some(_) => ALL,
+            None => &ALL[..ALL.len() - 1],
+        }
     }
 
     /// Carries out `request`, and returns whether the window took it. A hidden
@@ -548,7 +771,9 @@ impl LayerWindow {
     pub(crate) fn request(&mut self, request: SurfaceRequest<'_>) -> bool {
         let shown = &*self.0;
         match request {
-            SurfaceRequest::Command(WindowCommand::SetLayer(layer)) => shown.sit(layer),
+            SurfaceRequest::Command(WindowCommand::SetLayer(layer)) if shown.popup.is_none() => {
+                shown.sit(layer);
+            }
             SurfaceRequest::Command(WindowCommand::MoveTo(output)) => return shown.go_to(output),
             SurfaceRequest::Cursor(cursor) => {
                 shown.cursor.set(cursor);
@@ -606,7 +831,7 @@ impl LayerWindow {
 }
 
 /// Returns how many physical pixels `length` logical ones take at `scale`.
-fn physical(length: u32, scale: u32) -> u32 {
+pub(super) fn physical(length: u32, scale: u32) -> u32 {
     let steps = u64::from(length) * u64::from(scale) + u64::from(SCALE_STEPS / 2);
     u32::try_from(steps / u64::from(SCALE_STEPS)).unwrap_or(u32::MAX)
 }
@@ -747,6 +972,31 @@ impl Dispatch<WpFractionalScaleV1, u64> for State {
             && let Some(window) = state.0.window(*key)
         {
             window.rescale(scale);
+        }
+    }
+}
+
+/// Names a popup that opens once the compositor has seen its parent.
+///
+/// A window that the compositor took away meanwhile is nobody's parent, and a
+/// popup without one ends the connection with its first commit. The news of it
+/// comes before the answer to this.
+struct Opens(u64);
+
+impl Dispatch<WlCallback, Opens> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        event: wl_callback::Event,
+        Opens(key): &Opens,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, wl_callback::Event::Done { .. })
+            && let Some(window) = state.0.window(*key)
+            && !window.is_taken()
+        {
+            window.commit();
         }
     }
 }

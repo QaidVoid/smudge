@@ -553,7 +553,7 @@ impl Backend {
             ))]
             Backend::Embedded(ref window) => &window.host.capabilities,
             #[cfg(all(feature = "window", target_os = "linux"))]
-            Backend::Layer(_) => crate::wayland::LayerWindow::capabilities(),
+            Backend::Layer(ref window) => window.capabilities(),
             #[cfg(all(test, feature = "window"))]
             Backend::Fake(ref window) => window.capabilities(),
         }

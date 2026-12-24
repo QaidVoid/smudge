@@ -526,10 +526,11 @@ fn placed(
 }
 
 /// Refuses a first `window` that a backend cannot show, which is that of a
-/// desktop shell and one that stays hidden.
+/// desktop shell, a popup, for want of a parent, and one that stays hidden.
 pub(crate) fn require_ordinary(window: &WindowAttributes) -> Result<(), PlatformError> {
     let missing = match window.role {
         SurfaceRole::Layer(_) => Capability::LayerShell,
+        SurfaceRole::Popup(_) => Capability::Popup,
         _ if !window.visible => Capability::Hide,
         _ => return Ok(()),
     };
@@ -537,10 +538,12 @@ pub(crate) fn require_ordinary(window: &WindowAttributes) -> Result<(), Platform
 }
 
 /// Returns whether a window with `attributes` lets what is behind it through,
-/// which only the surfaces of a desktop shell can.
+/// which only the surfaces of a desktop shell and popups can.
 fn is_translucent(attributes: &WindowAttributes) -> bool {
-    !matches!(attributes.role, SurfaceRole::Layer(_))
-        && matches!(attributes.clear_color, ColorValue::Literal(color) if !color.is_opaque())
+    !matches!(
+        attributes.role,
+        SurfaceRole::Layer(_) | SurfaceRole::Popup(_)
+    ) && matches!(attributes.clear_color, ColorValue::Literal(color) if !color.is_opaque())
 }
 
 /// Returns the earlier of two instants, if there is one.
@@ -648,7 +651,7 @@ pub(crate) struct Wanted {
     pub(crate) surface: SurfaceId,
     /// The surface whose code asked.
     #[cfg_attr(
-        not(all(feature = "window", target_os = "windows")),
+        not(all(feature = "window", any(target_os = "windows", target_os = "linux"))),
         expect(dead_code, reason = "elsewhere a window cannot be told its parent")
     )]
     pub(crate) parent: SurfaceId,
@@ -1409,16 +1412,11 @@ impl Driver {
         self.wanted.pop_front()
     }
 
-    /// Returns the next window the app asked for, unless `known` says that the
-    /// backend is at it already.
+    /// Returns the next window the app asked for that `waits` does not hold back.
     #[cfg(all(feature = "window", target_os = "linux"))]
-    pub(crate) fn next_wanted(
-        &self,
-        known: impl Fn(SurfaceId) -> bool,
-    ) -> Option<(SurfaceId, &WindowAttributes)> {
+    pub(crate) fn next_wanted(&self, waits: impl Fn(&Wanted) -> bool) -> Option<&Wanted> {
         let mut wanted = self.wanted.iter().filter(|_| !self.closing);
-        let next = wanted.find(|wanted| !known(wanted.surface))?;
-        Some((next.surface, &next.attributes))
+        wanted.find(|wanted| !waits(wanted))
     }
 
     /// Returns what the window that shows `surface` opens with, as long as the

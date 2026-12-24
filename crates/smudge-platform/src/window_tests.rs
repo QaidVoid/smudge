@@ -7,9 +7,11 @@ use winit::dpi::PhysicalSize;
 
 use smudge_core::app::RepaintMode;
 use smudge_core::element::IntoElement;
-use smudge_core::geometry::{Color, Size};
+use smudge_core::geometry::{Color, Rect, Size};
 use smudge_core::widget::panel;
-use smudge_core::window::{Capability, LayerAttributes, WindowAttributes, WindowState as Geometry};
+use smudge_core::window::{
+    Capability, LayerAttributes, PopupPlace, SurfaceRole, WindowAttributes, WindowState as Geometry,
+};
 
 use super::{WindowOptions, run_view, run_with};
 use crate::PlatformError;
@@ -119,10 +121,14 @@ fn run_view_rejects_a_translucent_clear_color_before_any_window_opens() {
 fn a_first_window_that_the_system_cannot_show_fails_before_any_window_opens() {
     let attributes = || options(Color::WHITE).window;
     let panel_of_a_shell = attributes().layer(LayerAttributes::new());
+    let place = PopupPlace::new(Rect::new(0.0, 0.0, 10.0, 10.0));
+    let popup = attributes().role(SurfaceRole::Popup(place));
     for (window, missing) in [
         (attributes().visible(false), Capability::Hide),
         (panel_of_a_shell.clone(), Capability::LayerShell),
         (panel_of_a_shell.visible(false), Capability::LayerShell),
+        (popup.clone(), Capability::Popup),
+        (popup.clear_color(Color::TRANSPARENT), Capability::Popup),
     ] {
         let setup = Setup::new(window.into(), panel, |_| {}).expect("the color is opaque");
         let refused = prepare(setup).err();
