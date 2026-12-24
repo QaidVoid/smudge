@@ -740,16 +740,17 @@ public final class Menus extends Instrumentation {
         touch(down, MotionEvent.ACTION_UP, x, y);
     }
 
-    /** Taps twice, and again when a busy machine took so long that these are two single taps. */
+    /** Taps twice. Where a busy machine is too late for the second tap, it starts anew. */
     private void twice(float x, float y) {
-        long first;
+        long up;
         do {
             SystemClock.sleep(ViewConfiguration.getDoubleTapTimeout());
-            tap(x, y);
-            first = SystemClock.uptimeMillis();
+            long down = touch(0, MotionEvent.ACTION_DOWN, x, y);
+            up = SystemClock.uptimeMillis();
+            touch(down, MotionEvent.ACTION_UP, x, y);
             SystemClock.sleep(60);
-            tap(x, y);
-        } while (SystemClock.uptimeMillis() - first > ViewConfiguration.getDoubleTapTimeout());
+        } while (SystemClock.uptimeMillis() - up > ViewConfiguration.getDoubleTapTimeout());
+        tap(x, y);
     }
 
     private void press(float x, float y) {
