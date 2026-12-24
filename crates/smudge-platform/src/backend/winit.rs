@@ -15,19 +15,8 @@ use smudge_core::clipboard::Clipboard;
 use smudge_core::clipboard::MemoryClipboard;
 use smudge_core::geometry::{Point, Size};
 use smudge_core::input::{ImePurpose, InputEvent};
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "redox",
-        target_family = "wasm",
-        target_os = "android",
-        target_os = "ios",
-        target_os = "macos"
-    ))
-))]
-use smudge_core::window::SurfaceId;
 #[cfg(not(target_arch = "wasm32"))]
-use smudge_core::window::{Capability, OutputId, SurfaceError};
+use smudge_core::window::{Capability, OutputId, SurfaceError, SurfaceId};
 use smudge_core::window::{Cursor, WindowAttributes, WindowCommand, WindowState as Geometry};
 use softbuffer::{Context, SoftBufferError, Surface};
 use web_time::Instant;
