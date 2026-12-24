@@ -48,7 +48,7 @@ use crate::server::{Client, Wayland, wait_for};
 const TEXT: &str = "text/plain;charset=utf-8";
 
 /// The type under which a file manager offers what a person drags.
-const FILES: &str = "text/uri-list";
+pub(crate) const FILES: &str = "text/uri-list";
 
 /// The serial of every drag.
 const DRAG: u32 = 40;
@@ -257,7 +257,7 @@ impl Desk {
 
     /// Moves something of the check with `types` over the surface numbered `at`, to
     /// `x` and `y` of it.
-    fn drag(&mut self, at: usize, types: &[&str], (x, y): (f64, f64)) {
+    pub(crate) fn drag(&mut self, at: usize, types: &[&str], (x, y): (f64, f64)) {
         let surface = self.surfaces[at].object.clone();
         let theirs =
             |device: &WlDataDevice| device.is_alive() && device.client() == surface.client();
@@ -286,7 +286,7 @@ impl Desk {
     }
 
     /// Lets go of what is over a surface.
-    fn let_go(&mut self) {
+    pub(crate) fn let_go(&mut self) {
         let (device, _) = self.data.drag.take().expect("a drag");
         device.drop();
     }
@@ -852,7 +852,7 @@ fn zones(name: &str) -> (Scripted, Client) {
 }
 
 /// Returns what the clients said of the drags since the last time.
-fn said_of_drags(compositor: &Scripted) -> Vec<String> {
+pub(crate) fn said_of_drags(compositor: &Scripted) -> Vec<String> {
     compositor.with(|desk| std::mem::take(&mut desk.data.said))
 }
 

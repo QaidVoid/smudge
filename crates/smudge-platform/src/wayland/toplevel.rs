@@ -266,7 +266,8 @@ impl Toplevel {
 
     /// Carries out `command` in the window whose protocol object is `toplevel`, and
     /// returns whether the compositor heard of it. It takes a move, a resize and the
-    /// menu only for something that a person presses.
+    /// menu only for something that a person presses, and that never counts for a
+    /// window behind the lock of the session.
     pub(super) fn obey(
         &self,
         toplevel: &XdgToplevel,
@@ -274,10 +275,13 @@ impl Toplevel {
         shell: &Shell,
     ) -> bool {
         let pressed = || {
-            let press = shell.press();
+            let press = shell.press().filter(|_| !shell.is_locked());
             let press = press.filter(|press| shell.seats.borrow().has(&press.seat));
             if press.is_none() {
-                warn("a window moves, resizes and shows its menu only while something is pressed");
+                warn(
+                    "a window moves, resizes and shows its menu only while something is pressed \
+                     and the session is not locked",
+                );
             }
             press
         };

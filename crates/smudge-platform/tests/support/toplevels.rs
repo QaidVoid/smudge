@@ -534,7 +534,7 @@ fn a_window_covers_the_screen_and_comes_back() -> Result<(), String> {
 }
 
 /// Waits until the surface numbered `at` is gone.
-fn gone(compositor: &Scripted, at: usize) {
+pub(crate) fn gone(compositor: &Scripted, at: usize) {
     compositor.wait(&format!("surface {at} stays"), move |desk| {
         (!desk.surfaces.get(at)?.alive).then_some(())
     });

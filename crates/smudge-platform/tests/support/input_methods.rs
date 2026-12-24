@@ -154,12 +154,20 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
 
 /// The text input of a seat, as the compositor has it.
 pub(crate) struct TextInput {
-    object: ZwpTextInputV3,
+    pub(crate) object: ZwpTextInputV3,
     over: Option<WlSurface>,
     /// What the next commit changes.
     pending: Vec<String>,
     /// What each commit changed.
-    commits: Vec<Vec<String>>,
+    pub(crate) commits: Vec<Vec<String>>,
+}
+
+impl TextInput {
+    /// Says that whoever types with it types into `surface`.
+    pub(crate) fn enter(&mut self, surface: &WlSurface) {
+        self.object.enter(surface);
+        self.over = Some(surface.clone());
+    }
 }
 
 impl GlobalDispatch<ZwpTextInputManagerV3, ()> for Desk {
@@ -366,9 +374,7 @@ impl Talk {
     fn enter_on(&self, which: usize, at: usize) {
         self.compositor.with(move |desk| {
             let surface = desk.surfaces[at].object.clone();
-            let one = &mut desk.text_inputs[which];
-            one.object.enter(&surface);
-            one.over = Some(surface);
+            desk.text_inputs[which].enter(&surface);
         });
     }
 

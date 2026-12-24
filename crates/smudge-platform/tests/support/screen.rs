@@ -85,6 +85,31 @@ impl Wayland {
         assert_eq!(desk.arranged, Some(true), "no monitors of {size:?}");
     }
 
+    /// Turns on the first `count` monitors and turns off the others.
+    pub(crate) fn turn_on(&self, count: usize) {
+        let mut queue = self.connection.new_event_queue();
+        let handle = queue.handle();
+        let mut desk = Desk::default();
+        let manager: ZwlrOutputManagerV1 = self
+            .globals
+            .bind(&handle, 1..=1, ())
+            .expect("the compositor lets monitors be set up");
+        self.ask(&mut queue, &mut desk);
+        let wish = manager.create_configuration(desk.serial, &handle, ());
+        for (at, head) in desk.heads.iter().enumerate() {
+            if at < count {
+                wish.enable_head(head, &handle, ());
+            } else {
+                wish.disable_head(head);
+            }
+        }
+        wish.apply();
+        self.ask(&mut queue, &mut desk);
+        wish.destroy();
+        manager.stop();
+        assert_eq!(desk.arranged, Some(true), "not {count} monitors");
+    }
+
     /// Returns what each monitor shows, without the cursor.
     pub(crate) fn pictures(&self) -> Vec<Picture> {
         let globals = self.globals.contents().clone_list();

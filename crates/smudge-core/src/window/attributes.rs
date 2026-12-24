@@ -324,6 +324,10 @@ pub enum Capability {
     /// [`SurfaceRole::Layer`]. Other window systems let a window ask for the front
     /// without one.
     Activate,
+    /// Locking the session, with a surface of the app on each monitor. A Wayland
+    /// compositor can offer it to an app whose first window has the role
+    /// [`SurfaceRole::Layer`].
+    SessionLock,
 }
 
 impl std::fmt::Display for Capability {
@@ -343,6 +347,7 @@ impl std::fmt::Display for Capability {
             Capability::InputRegion => "letting clicks through a window",
             Capability::InputMethod => "composing text with an input method",
             Capability::Activate => "bringing windows to the front with tokens",
+            Capability::SessionLock => "locking the session",
         })
     }
 }

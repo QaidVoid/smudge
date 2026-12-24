@@ -16,6 +16,7 @@ use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_output::WlOutput;
 use wayland_client::protocol::wl_surface::{self, WlSurface};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
+use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_surface_v1::ExtSessionLockSurfaceV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::{
     self, WpFractionalScaleV1,
 };
@@ -29,6 +30,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
     self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1,
 };
 
+use super::lock::Guard;
 use super::outputs::SCALE_STEPS;
 use super::pointer::Heard;
 use super::popup::Popup;
@@ -71,6 +73,8 @@ pub(super) enum Role {
         /// What says who draws the frame, where the compositor can.
         decoration: Option<ZxdgToplevelDecorationV1>,
     },
+    /// What covers a monitor while the session is locked.
+    Lock(ExtSessionLockSurfaceV1),
 }
 
 impl Role {
@@ -80,6 +84,7 @@ impl Role {
             Role::Popup { object, .. } | Role::Toplevel { object, .. } => {
                 object.ack_configure(serial);
             }
+            Role::Lock(object) => object.ack_configure(serial),
         }
     }
 }
@@ -131,6 +136,7 @@ impl Drop for Objects {
                 toplevel.destroy();
                 object.destroy();
             }
+            Role::Lock(object) => object.destroy(),
         }
         self.surface.destroy();
     }
@@ -187,6 +193,8 @@ pub(crate) struct Shown {
     pub(super) popup: Option<Popup>,
     /// What it is as an ordinary window, if it is one.
     pub(super) toplevel: Option<Toplevel>,
+    /// What makes it cover a monitor of a locked session, if it does.
+    pub(super) guard: Option<Guard>,
     /// The popups that belong to it and to its popups. A popup keeps none
     /// itself.
     stack: RefCell<Vec<Stacked>>,
@@ -247,15 +255,16 @@ impl Shown {
         let queue = &shell.queue;
         let key = shell.name(self);
         let surface = shell.compositor.create_surface(queue, key);
-        let role = match (&self.popup, &self.toplevel) {
-            (Some(popup), _) => popup.show(&surface, queue, key),
-            (None, Some(toplevel)) => {
+        let role = match (&self.guard, &self.popup, &self.toplevel) {
+            (Some(guard), _, _) => guard.show(&surface, shell, key),
+            (None, Some(popup), _) => popup.show(&surface, queue, key),
+            (None, None, Some(toplevel)) => {
                 let outputs = shell.outputs.borrow();
                 let output = self.output.get();
                 let output = output.and_then(|output| outputs.handle(output));
                 toplevel.show(shell, &surface, output, key)
             }
-            (None, None) => Some(self.show_layer(&surface, key)),
+            (None, None, None) => Some(self.show_layer(&surface, key)),
         };
         let Some(role) = role else {
             surface.destroy();
@@ -314,7 +323,7 @@ impl Shown {
 
     /// Returns whether the window is a surface of a desktop shell.
     fn is_layer(&self) -> bool {
-        self.popup.is_none() && self.toplevel.is_none()
+        self.popup.is_none() && self.toplevel.is_none() && self.guard.is_none()
     }
 
     /// Makes `surface` one of a desktop shell.
@@ -461,7 +470,7 @@ impl Shown {
         let objects = self.objects.borrow();
         let renamed = |objects: &Objects| match &objects.role {
             Role::Layer { namespace, .. } => *namespace != self.layer.borrow().namespace,
-            Role::Popup { .. } | Role::Toplevel { .. } => false,
+            Role::Popup { .. } | Role::Toplevel { .. } | Role::Lock(_) => false,
         };
         self.moves_to.get().is_some() || objects.as_ref().is_some_and(renamed)
     }
@@ -475,7 +484,8 @@ impl Shown {
     }
 
     /// Goes to the monitor `output`, and returns whether that is there. A popup
-    /// stays beside its parent, and the compositor places an ordinary window.
+    /// stays beside its parent, what covers a monitor stays there, and the
+    /// compositor places an ordinary window.
     fn go_to(&self, output: OutputId) -> bool {
         let there = self.is_layer() && self.shell.outputs.borrow().handle(output).is_some();
         if there && self.objects.borrow().is_none() {
@@ -579,7 +589,8 @@ impl Shown {
                 (None, Some(toplevel)) => toplevel.settle(),
                 (None, None) => (own(self.size.width), own(self.size.height)),
             };
-            let or = |given: u32, own: u32| if given == 0 { own } else { given };
+            let decides = self.guard.is_none();
+            let or = |given: u32, own: u32| if given == 0 && decides { own } else { given };
             let shadow = self.shadow();
             let size = (
                 or(size.0, own.0) + shadow.left + shadow.right,
@@ -800,6 +811,15 @@ impl Shown {
         objects.is_some_and(|objects| objects.unanswered.get().is_some())
     }
 
+    /// Returns what the app hears again about who is at the window, once it shows a
+    /// frame.
+    pub(super) fn greeting(&self) -> Vec<Heard> {
+        let objects = self.objects.borrow();
+        let objects = objects.as_ref().filter(|objects| objects.drawn.get());
+        let seats = self.shell.seats.borrow();
+        objects.map_or_else(Vec::new, |objects| seats.greet(objects.key, Vec::new()))
+    }
+
     /// Returns whether a frame is asked for and can be drawn now.
     fn draws(&self) -> bool {
         self.redraw.get() && !self.is_blocked()
@@ -990,23 +1010,27 @@ impl LayerWindow {
         attributes: &WindowAttributes,
         popup: Option<Popup>,
         toplevel: Option<Toplevel>,
+        guard: Option<Guard>,
     ) -> LayerWindow {
         let layer = match &attributes.role {
             SurfaceRole::Layer(layer) => layer.clone(),
             _ => LayerAttributes::default(),
         };
         let covers = toplevel.as_ref().is_none_or(Toplevel::starts_fullscreen);
+        let output = guard.as_ref().map(|guard| guard.output);
+        let output = output.or(attributes.output.filter(|_| covers));
         LayerWindow(Rc::new(Shown {
             shell: Rc::clone(shell),
             visible: Cell::new(attributes.visible),
             objects: RefCell::default(),
             popup,
             toplevel,
+            guard,
             stack: RefCell::default(),
             region: RefCell::default(),
             layer: RefCell::new(layer),
             size: attributes.size,
-            output: Cell::new(attributes.output.filter(|_| covers)),
+            output: Cell::new(output),
             entered: RefCell::default(),
             configure: Cell::default(),
             logical: Cell::default(),

@@ -52,6 +52,8 @@ use crate::desktop_theme::{Locations, watch::DesktopTheme};
 use crate::error::PlatformError;
 use crate::present::{Attempt, PresentStats, PresentedFrame};
 use crate::renderer::RendererChoice;
+#[cfg(all(feature = "window", target_os = "linux"))]
+use crate::wayland::lock::{self, LockState};
 #[cfg(target_arch = "wasm32")]
 use crate::web_appearance;
 use crate::window::{RunUntil, WindowOptions};
@@ -569,6 +571,28 @@ fn is_translucent(attributes: &WindowAttributes) -> bool {
     ) && matches!(attributes.clear_color, ColorValue::Literal(color) if !color.is_opaque())
 }
 
+/// Returns whether the app holds the lock of the session.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_locked() -> bool {
+    #[cfg(all(feature = "window", target_os = "linux"))]
+    return lock::holds_run();
+    #[cfg(not(all(feature = "window", target_os = "linux")))]
+    false
+}
+
+/// Returns whether `surface` only covers a monitor of the locked session, and is
+/// no window of the app's own.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_cover(surface: SurfaceId) -> bool {
+    #[cfg(all(feature = "window", target_os = "linux"))]
+    return lock::covers(surface);
+    #[cfg(not(all(feature = "window", target_os = "linux")))]
+    {
+        let _ = surface;
+        false
+    }
+}
+
 /// Returns the earlier of two instants, if there is one.
 pub(crate) fn earliest(one: Option<Instant>, other: Option<Instant>) -> Option<Instant> {
     one.into_iter().chain(other).min()
@@ -661,6 +685,9 @@ pub(crate) struct Driver {
     requests: Requests,
     /// Whether the run is over.
     closing: bool,
+    /// Whether the run ends once the lock of the session is over.
+    #[cfg(all(feature = "window", target_os = "linux"))]
+    put_off: bool,
     /// The first error that stopped the run.
     error: Option<PlatformError>,
     /// Posts to the event loop from any thread.
@@ -891,13 +918,19 @@ impl Driver {
             #[cfg(not(target_arch = "wasm32"))]
             requests: Requests::default(),
             closing: false,
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            put_off: false,
             error: None,
             waker,
         };
         if let Some(surface) = surface {
             let Driver { app, panes, .. } = &mut driver;
-            let presenter = panes[0].presenter(app.surface_size())?;
-            panes[0].attach(app, surface, presenter);
+            match panes[0].presenter(app.surface_size()) {
+                Ok(presenter) => panes[0].attach(app, surface, presenter),
+                #[cfg(not(target_arch = "wasm32"))]
+                Err(error) if is_locked() => driver.broke(driver.root(), error),
+                Err(error) => return Err(error),
+            }
         }
         driver.run_requests();
         Ok(driver)
@@ -1031,13 +1064,17 @@ impl Driver {
     }
 
     /// Takes `error`, after which `surface` cannot be drawn anymore. The run
-    /// ends when it is the first window, and goes on without any other.
+    /// [stops](Driver::stop) when it is the first window, and goes on without any
+    /// other.
     fn broke(&mut self, surface: SurfaceId, error: PlatformError) {
         #[cfg(not(target_arch = "wasm32"))]
-        if surface != self.root() {
+        if surface != self.root() || !self.stop() {
             warn(&format!("a window closed because it broke: {error}"));
             self.on(surface, |pane, app| pane.detach(app));
             self.end(surface, SurfaceState::Failed(SurfaceError::Lost));
+            if surface == self.root() {
+                self.error.get_or_insert(error);
+            }
             return;
         }
         #[cfg(target_arch = "wasm32")]
@@ -1078,7 +1115,9 @@ impl Driver {
                 self.update_activity();
             }
         }
-        self.closing |= self.pane(surface).is_some_and(|pane| pane.finished());
+        if self.pane(surface).is_some_and(|pane| pane.finished()) {
+            self.stop();
+        }
         Ok(())
     }
 
@@ -1272,14 +1311,19 @@ impl Driver {
                 }
                 let ends = self.run_until == RunUntil::LastWindowCloses
                     && self.any_shown
-                    && self.panes.iter().all(|pane| pane.unseen)
-                    && self.wanted.is_empty();
+                    && self
+                        .panes
+                        .iter()
+                        .all(|pane| pane.unseen || is_cover(pane.id))
+                    && self.wanted.iter().all(|wanted| is_cover(wanted.surface));
                 if !ends {
                     return;
                 }
                 let last = !self.app.has_waiting_work();
                 self.app.run_waiting_work();
-                self.closing = last;
+                if last && !self.stop() {
+                    return;
+                }
             }
             self.requests.unfinished = !self.closing;
             if !self.closing && !std::mem::replace(&mut self.requests.warned, true) {
@@ -1298,6 +1342,8 @@ impl Driver {
                 // Ending the loop on the web would tear down the page's input
                 // handling, and a page cannot close itself.
                 WindowCommand::Close | WindowCommand::Quit if cfg!(target_arch = "wasm32") => {}
+                #[cfg(not(target_arch = "wasm32"))]
+                _ if is_cover(surface) && !matches!(command, WindowCommand::Quit) => {}
                 #[cfg(all(
                     feature = "embed",
                     not(any(target_arch = "wasm32", target_os = "android"))
@@ -1316,7 +1362,9 @@ impl Driver {
                 WindowCommand::Quit if let Some(host) = &self.host => {
                     host.push(HostRequest::Window(surface, command));
                 }
-                WindowCommand::Quit => self.closing = true,
+                WindowCommand::Quit => {
+                    self.stop();
+                }
                 #[cfg(all(
                     any(feature = "window", feature = "embed"),
                     not(any(target_arch = "wasm32", target_os = "android"))
@@ -1343,7 +1391,8 @@ impl Driver {
                     self.on(surface, |pane, app| pane.apply_command(app, command));
                     #[cfg(not(target_arch = "wasm32"))]
                     {
-                        self.any_shown |= self.panes.iter().any(|pane| !pane.unseen);
+                        let mut panes = self.panes.iter();
+                        self.any_shown |= panes.any(|pane| !pane.unseen && !is_cover(pane.id));
                     }
                 }
             }
@@ -1351,12 +1400,39 @@ impl Driver {
         any
     }
 
+    /// Ends the run, unless the app holds the lock of the session. Nobody could
+    /// unlock that anymore, so the run ends once the lock is over. Returns whether
+    /// it ends now.
+    fn stop(&mut self) -> bool {
+        #[cfg(all(feature = "window", target_os = "linux"))]
+        if is_locked() {
+            let before = std::mem::replace(&mut self.put_off, true);
+            if !before && lock::state() != LockState::Unlocking {
+                warn("the app goes on until it unlocks the session, which nobody else could do");
+            }
+            return false;
+        }
+        self.closing = true;
+        true
+    }
+
+    /// Ends the run now if a lock of the session kept it from that and none does
+    /// anymore. The app can ask for another one in answer to the end of the last, so
+    /// its effects run first.
+    #[cfg(all(feature = "window", target_os = "linux"))]
+    pub(crate) fn release(&mut self) {
+        self.app.run_waiting_work();
+        if !is_locked() {
+            self.closing |= std::mem::take(&mut self.put_off);
+        }
+        self.run_requests();
+    }
+
     /// Closes the window that shows `surface`, and ends the run when that is
     /// the first one and the run lasts as long. One that is gone already stays
     /// as it is. A link that the closing window asked for still opens.
     fn close(&mut self, surface: SurfaceId) {
-        if surface == self.root() && self.run_until == RunUntil::FirstWindowCloses {
-            self.closing = true;
+        if surface == self.root() && self.run_until == RunUntil::FirstWindowCloses && self.stop() {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1575,7 +1651,7 @@ impl Driver {
         });
         match shown {
             Some(Ok(pane)) => {
-                self.any_shown |= !pane.unseen;
+                self.any_shown |= !pane.unseen && !is_cover(surface);
                 self.panes.push(pane);
                 self.update_activity();
                 self.app.set_surface_state(surface, SurfaceState::Open);

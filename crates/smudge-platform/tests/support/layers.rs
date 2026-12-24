@@ -207,6 +207,7 @@ pub(crate) fn offer(screens: &[Screen]) -> Offer {
         icons: None,
         fractions: true,
         tokens: true,
+        locks: true,
         shapes: true,
         text_inputs: false,
         data: 0,

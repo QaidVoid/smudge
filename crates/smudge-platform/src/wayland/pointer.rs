@@ -15,7 +15,8 @@ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::
 };
 
 use super::keyboard::Keyboard;
-use super::text_input::{Said, TextInput};
+use super::lock::Answer;
+use super::text_input::{self, TextInput};
 use super::window::Shown;
 use super::{Shell, State};
 
@@ -63,6 +64,14 @@ pub(super) struct Heard {
     pub(super) input: InputEvent,
     /// The press that it belongs to, if there is one.
     pub(super) press: Option<Press>,
+}
+
+/// What the compositor said that counts from its place among the inputs on.
+pub(super) enum Said {
+    /// To the text input of the seat with this global.
+    TextInput(u32, text_input::Said),
+    /// About the lock of the session.
+    Lock(Answer),
 }
 
 /// Somebody's devices.
@@ -154,9 +163,9 @@ pub(super) struct Seats {
     inputs: Vec<Heard>,
     /// The text input of each seat, where the compositor has input methods.
     pub(super) text_inputs: Vec<TextInput>,
-    /// What the compositor said to them meanwhile, each with the number of the
-    /// seat's global and of the `inputs` that came before it.
-    said: Vec<(usize, u32, Said)>,
+    /// What the compositor said meanwhile, each with the number of the `inputs`
+    /// that came before it.
+    said: Vec<(usize, Said)>,
 }
 
 impl Seats {
@@ -165,13 +174,13 @@ impl Seats {
         std::mem::swap(&mut self.inputs, other);
     }
 
-    /// Notes what the compositor `said` to the text input of the seat `global`.
-    pub(super) fn hear_said(&mut self, global: u32, said: Said) {
-        self.said.push((self.inputs.len(), global, said));
+    /// Notes what the compositor `said`.
+    pub(super) fn hear_said(&mut self, said: Said) {
+        self.said.push((self.inputs.len(), said));
     }
 
-    /// Returns what the compositor said to the text inputs since the last time.
-    pub(super) fn take_said(&mut self) -> Vec<(usize, u32, Said)> {
+    /// Returns what the compositor said since the last time.
+    pub(super) fn take_said(&mut self) -> Vec<(usize, Said)> {
         std::mem::take(&mut self.said)
     }
 
@@ -220,8 +229,25 @@ impl Seats {
         if let Some(at) = self.seats.iter().position(|seat| seat.global == global) {
             self.leave(global);
             self.unfocus(global);
-            self.hear_said(global, Said::Gone);
+            self.hear_said(Said::TextInput(global, text_input::Said::Gone));
             self.seats.remove(at);
+        }
+    }
+
+    /// Takes the pointers and the keyboards from the windows that `loses` names,
+    /// which hear that they went.
+    pub(super) fn take_from(&mut self, loses: impl Fn(u64) -> bool) {
+        for at in 0..self.seats.len() {
+            let seat = &self.seats[at];
+            let global = seat.global;
+            let over = seat.mouse.as_ref().and_then(|mouse| mouse.over);
+            let types = seat.keyboard.as_ref().and_then(|keyboard| keyboard.over);
+            if over.is_some_and(&loses) {
+                self.leave(global);
+            }
+            if types.is_some_and(&loses) {
+                self.unfocus(global);
+            }
         }
     }
 

@@ -29,7 +29,7 @@ pub(super) struct Keyboard {
     compose: OnceCell<Option<Compose>>,
     held: Held,
     /// The window that has the keyboard.
-    over: Option<u64>,
+    pub(super) over: Option<u64>,
     /// The keys that went down in that window.
     pressed: Vec<Pressed>,
     /// How a key repeats, if keys do.

@@ -16,6 +16,11 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use wayland_protocols::ext::session_lock::v1::server::{
+    ext_session_lock_manager_v1::{self, ExtSessionLockManagerV1},
+    ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
+    ext_session_lock_v1::{self, ExtSessionLockV1},
+};
 use wayland_protocols::wp::cursor_shape::v1::server::{
     wp_cursor_shape_device_v1::{self, WpCursorShapeDeviceV1},
     wp_cursor_shape_manager_v1::{self, WpCursorShapeManagerV1},
@@ -116,6 +121,8 @@ pub(crate) struct Offer {
     pub(crate) fractions: bool,
     /// Whether it gives programs tokens for the focus.
     pub(crate) tokens: bool,
+    /// Whether it lets a program lock the session.
+    pub(crate) locks: bool,
     /// Whether it knows cursors by name.
     pub(crate) shapes: bool,
     /// Whether it has input methods.
@@ -248,17 +255,21 @@ impl Scripted {
         path
     }
 
+    /// Runs `task` with the state of the compositor, without waiting for it.
+    pub(crate) fn start_task(&self, task: impl FnOnce(&mut Desk) + Send + 'static) {
+        let tasks = self.tasks.as_ref().expect("only a drop ends it");
+        tasks.send(Box::new(task)).expect("the compositor runs");
+    }
+
     /// Runs `task` with the state of the compositor.
     pub(crate) fn with<T: Send + 'static>(
         &self,
         task: impl FnOnce(&mut Desk) -> T + Send + 'static,
     ) -> T {
         let (answer, answered) = channel();
-        let task = Box::new(move |desk: &mut Desk| {
+        self.start_task(move |desk| {
             let _ = answer.send(task(desk));
         });
-        let tasks = self.tasks.as_ref().expect("only a drop ends it");
-        tasks.send(task).expect("the compositor runs");
         answered
             .recv_timeout(PATIENCE)
             .expect("the compositor answers in time")
@@ -360,6 +371,10 @@ pub(crate) struct Desk {
     pub(crate) data: Data,
     /// What a person selected last.
     pub(crate) primary: Primary,
+    /// The locks that the clients asked for.
+    pub(crate) locks: Vec<Lock>,
+    /// Whether a new one gets no answer.
+    pub(crate) holds_locks: bool,
     /// The globals of the seats that are there.
     offered: Vec<GlobalId>,
     seats: Vec<WlSeat>,
@@ -391,6 +406,8 @@ pub(crate) struct Surface {
     pub(crate) popup: Option<Popup>,
     /// What it is as an ordinary window, if it is one.
     pub(crate) toplevel: Option<Toplevel>,
+    /// What it is on a monitor of a locked session, if it is for that.
+    pub(crate) cover: Option<Cover>,
     /// Whether it is there still.
     pub(crate) alive: bool,
     /// The buffer of the next commit, or none to show nothing from then on.
@@ -478,6 +495,52 @@ impl Token {
     /// Returns whether the client still waits for it.
     pub(crate) fn is_awaited(&self) -> bool {
         self.object.is_alive()
+    }
+}
+
+/// A lock and what its client asked of it.
+pub(crate) struct Lock {
+    object: ExtSessionLockV1,
+    /// The requests that end it.
+    pub(crate) requests: Vec<&'static str>,
+    /// Whether the compositor said that the session is locked.
+    granted: bool,
+}
+
+impl Lock {
+    /// Returns whether its client has ended it or is gone.
+    pub(crate) fn is_over(&self) -> bool {
+        !self.object.is_alive()
+    }
+}
+
+/// The place of a surface that covers a monitor.
+pub(crate) struct Cover {
+    object: ExtSessionLockSurfaceV1,
+    /// The name of its monitor.
+    pub(crate) screen: &'static str,
+    /// The sizes it was told and has not answered, each with its serial.
+    told: Vec<(u32, (i32, i32))>,
+    /// The size that it answered last.
+    pub(crate) answered: Option<(i32, i32)>,
+}
+
+impl Cover {
+    fn configure(&mut self, serial: u32, (width, height): (i32, i32)) {
+        self.told.push((serial, (width, height)));
+        self.object.configure(serial, width as u32, height as u32);
+    }
+
+    /// Returns the rule that a commit breaks after which the surface has `size`,
+    /// if it has a picture then.
+    fn broken_by(&self, size: Option<(i32, i32)>) -> Option<ext_session_lock_surface_v1::Error> {
+        use ext_session_lock_surface_v1::Error;
+        match (self.answered, size) {
+            (None, _) => Some(Error::CommitBeforeFirstAck),
+            (_, None) => Some(Error::NullBuffer),
+            (answered, size) if answered != size => Some(Error::DimensionsMismatch),
+            _ => None,
+        }
     }
 }
 
@@ -597,6 +660,9 @@ impl Desk {
         if offer.tokens {
             display.create_global::<Desk, XdgActivationV1, ()>(1, ());
         }
+        if offer.locks {
+            display.create_global::<Desk, ExtSessionLockManagerV1, ()>(1, ());
+        }
         let mut desk = Desk {
             display,
             monitors: Vec::new(),
@@ -623,6 +689,8 @@ impl Desk {
             text_inputs: Vec::new(),
             data: Data::default(),
             primary: Primary::default(),
+            locks: Vec::new(),
+            holds_locks: false,
             offered,
             seats: Vec::new(),
             pointers: Vec::new(),
@@ -742,6 +810,23 @@ impl Desk {
         toplevel.expect("an ordinary window").object.close();
     }
 
+    /// Returns the surfaces that cover a monitor, in the order they opened.
+    pub(crate) fn covers(&self) -> impl Iterator<Item = &Surface> {
+        let each = self.surfaces.iter();
+        each.filter(|one| one.alive && one.cover.is_some())
+    }
+
+    /// Says that the session is locked by the lock numbered `at`.
+    pub(crate) fn grant(&mut self, at: usize) {
+        self.locks[at].granted = true;
+        self.locks[at].object.locked();
+    }
+
+    /// Refuses the lock numbered `at`, or ends it.
+    pub(crate) fn end_lock(&mut self, at: usize) {
+        self.locks[at].object.finished();
+    }
+
     /// Tells the client that nobody wants the popup numbered `at` anymore.
     pub(crate) fn dismiss(&mut self, at: usize) {
         let popup = self.surfaces[at].popup.as_ref().expect("a popup");
@@ -760,6 +845,9 @@ impl Desk {
     /// at it.
     pub(crate) fn resize(&mut self, at: usize, size: (u32, u32)) {
         self.serial += 1;
+        if let Some(cover) = &mut self.surfaces[at].cover {
+            return cover.configure(self.serial, (size.0 as i32, size.1 as i32));
+        }
         if let Some(popup) = &mut self.surfaces[at].popup {
             popup.rules.size = (size.0 as i32, size.1 as i32);
             return popup.configure(self.serial);
@@ -963,8 +1051,29 @@ impl Desk {
             popup.answered = None;
             return;
         }
+        let clears = matches!(attached, Some(None));
         let buffer = attached.flatten();
         let mut entered = None;
+        if let Some(cover) = &surface.cover {
+            let fresh = buffer.as_ref().map(|buffer| {
+                let pixels: &Pixels = buffer.data().expect("shared memory");
+                (pixels.size, surface.scale)
+            });
+            let shown = surface.picture.as_ref().filter(|_| !clears);
+            let picture = fresh.or(shown.map(|shown| (shown.size, surface.scale)));
+            let size = picture.map(|((width, height), scale)| {
+                let own = (width / scale, height / scale);
+                surface.destination.unwrap_or(own)
+            });
+            if let Some(error) = cover.broken_by(size) {
+                let answered = cover.answered;
+                let said = format!("{size:?} after the answer to {answered:?}");
+                return cover.object.post_error(error, said);
+            }
+            if surface.picture.is_none() {
+                entered = Some(cover.screen);
+            }
+        }
         if let Some(role) = &mut surface.role {
             let (left, right) = (Anchor::Left, Anchor::Right);
             let (top, bottom) = (Anchor::Top, Anchor::Bottom);
@@ -1216,6 +1325,7 @@ offer!(
     WpCursorShapeManagerV1,
     XdgActivationV1,
     ZxdgDecorationManagerV1,
+    ExtSessionLockManagerV1,
 );
 
 /// Answers the requests of an object, for which `$desk`, `$object`, `$request`,
@@ -1407,6 +1517,98 @@ requests!(
         }
     }
 );
+requests!(
+    ExtSessionLockManagerV1,
+    (),
+    ext_session_lock_manager_v1,
+    |desk, _, request, _, init| {
+        if let ext_session_lock_manager_v1::Request::Lock { id } = request {
+            desk.locks.push(Lock {
+                object: init.init(id, ()),
+                requests: Vec::new(),
+                granted: false,
+            });
+            if !desk.holds_locks {
+                desk.grant(desk.locks.len() - 1);
+            }
+        }
+    }
+);
+requests!(
+    ExtSessionLockV1,
+    (),
+    ext_session_lock_v1,
+    |desk, object, request, _, init| {
+        use ext_session_lock_v1::{Error, Request};
+        let each = |lock: &Lock| lock.object == *object;
+        let at = desk.locks.iter().position(each).expect("a lock");
+        match request {
+            Request::Destroy => {
+                desk.locks[at].requests.push("destroy");
+                if desk.locks[at].granted {
+                    object.post_error(Error::InvalidDestroy, "the session is locked");
+                }
+            }
+            Request::UnlockAndDestroy => {
+                desk.locks[at].requests.push("unlock_and_destroy");
+                if !desk.locks[at].granted {
+                    object.post_error(Error::InvalidUnlock, "the session is not locked");
+                }
+            }
+            Request::GetLockSurface {
+                id,
+                surface,
+                output,
+            } => {
+                let cover = init.init(id, surface.clone());
+                let screen: &&'static str = output.data().expect("a monitor");
+                if desk.covers().any(|one| {
+                    let cover = one.cover.as_ref().expect("it covers a monitor");
+                    cover.object.is_alive() && cover.screen == *screen
+                }) {
+                    let error = Error::DuplicateOutput;
+                    return object.post_error(error, "a monitor has one surface");
+                }
+                let mut monitors = desk.monitors.iter();
+                let monitor = monitors.find(|one| one.screen.name == *screen);
+                let logical = monitor.map(|one| one.screen.logical);
+                desk.serial += 1;
+                let (serial, silent) = (desk.serial, desk.silent);
+                let mut cover = Cover {
+                    object: cover,
+                    screen,
+                    told: Vec::new(),
+                    answered: None,
+                };
+                if let Some(size) = logical.filter(|_| !silent) {
+                    cover.configure(serial, size);
+                }
+                let surface = desk.surface(&surface);
+                surface.trace.push(format!("get_lock_surface {screen}"));
+                surface.cover = Some(cover);
+            }
+            _ => {}
+        }
+    }
+);
+requests!(
+    ExtSessionLockSurfaceV1,
+    WlSurface,
+    ext_session_lock_surface_v1,
+    |desk, object, request, surface, _| {
+        if let ext_session_lock_surface_v1::Request::AckConfigure { serial } = request {
+            let surface = desk.surface(surface);
+            surface.trace.push(String::from("ack_configure"));
+            let cover = surface.cover.as_mut().expect("it covers a monitor");
+            let at = cover.told.iter().position(|(told, _)| *told == serial);
+            let Some(at) = at else {
+                let error = ext_session_lock_surface_v1::Error::InvalidSerial;
+                return object.post_error(error, "an answer to nothing");
+            };
+            cover.answered = cover.told.drain(..=at).next_back().map(|(_, size)| size);
+        }
+    }
+);
 requests!(WlKeyboard, usize, wl_keyboard, |_, _, request, _, _| {
     let _ = request;
 });
@@ -1468,6 +1670,7 @@ requests!(
                 role: None,
                 popup: None,
                 toplevel: None,
+                cover: None,
                 alive: true,
                 attached: None,
                 damage: Vec::new(),

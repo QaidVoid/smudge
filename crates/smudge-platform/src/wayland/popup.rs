@@ -147,24 +147,23 @@ impl Popup {
         let parent = self.parent()?;
         let popups = parent.shell.popups.as_ref()?;
         parent.with_role(|role| {
+            let (layer, above) = match role {
+                Role::Layer { object, .. } => (Some(object), None),
+                Role::Popup { object, .. } | Role::Toplevel { object, .. } => (None, Some(object)),
+                Role::Lock(_) => return None,
+            };
             let object = popups.get_xdg_surface(surface, queue, key);
             let rules = self.rules(popups, &parent, queue);
-            let popup = match role {
-                Role::Layer { object: layer, .. } => {
-                    let popup = object.get_popup(None, &rules, queue, key);
-                    layer.get_popup(&popup);
-                    popup
-                }
-                Role::Popup { object: parent, .. } | Role::Toplevel { object: parent, .. } => {
-                    object.get_popup(Some(parent), &rules, queue, key)
-                }
-            };
+            let popup = object.get_popup(above, &rules, queue, key);
+            if let Some(layer) = layer {
+                layer.get_popup(&popup);
+            }
             rules.destroy();
             if self.is_menu() {
                 self.grab(&popup, &parent);
             }
-            Role::Popup { object, popup }
-        })
+            Some(Role::Popup { object, popup })
+        })?
     }
 
     /// Goes to `place` with a content that wants `size` at `scale` now, for the
@@ -326,9 +325,7 @@ impl Shell {
         window: &Rc<Shown>,
         position: Option<Point>,
     ) -> Option<Rc<Shown>> {
-        let mut menus = self.menus.borrow_mut();
-        menus.retain(|menu| menu.upgrade().is_some_and(|menu| menu.is_open()));
-        let menu = menus.last()?.upgrade()?;
+        let menu = self.last_menu()?;
         let mut below = Some(Rc::clone(window));
         while let Some(window) = below {
             if Rc::ptr_eq(&window, &menu) {
@@ -339,6 +336,13 @@ impl Shell {
         let popup = menu.popup.as_ref()?;
         let hit = position.is_some_and(|position| popup.hangs_off(window, position));
         (!hit).then_some(menu)
+    }
+
+    /// Returns the menu that opened last, if one is open.
+    pub(super) fn last_menu(&self) -> Option<Rc<Shown>> {
+        let mut menus = self.menus.borrow_mut();
+        menus.retain(|menu| menu.upgrade().is_some_and(|menu| menu.is_open()));
+        menus.last()?.upgrade()
     }
 }
 

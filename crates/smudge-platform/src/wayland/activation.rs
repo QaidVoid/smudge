@@ -176,7 +176,8 @@ impl Asked {
 impl Shell {
     /// Asks for the window that has `surface` to come to the front, with the press
     /// that the app handles right now. Without one the compositor may refuse.
-    /// Returns whether the compositor can be asked.
+    /// Returns whether the compositor is asked, which it is not for a window behind
+    /// the lock of the session.
     pub(super) fn bring_to_front(&self, surface: WlSurface) -> bool {
         self.activate(surface, self.handled_press())
     }
@@ -189,7 +190,8 @@ impl Shell {
     }
 
     fn activate(&self, surface: WlSurface, press: Option<Press>) -> bool {
-        let Some(activation) = &self.activation else {
+        let activation = self.activation.as_ref().filter(|_| !self.is_locked());
+        let Some(activation) = activation else {
             return false;
         };
         let object = activation.get_activation_token(&self.queue, ());

@@ -15,7 +15,7 @@ use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
     self, ChangeCause, ContentHint, ContentPurpose, ZwpTextInputV3,
 };
 
-use super::{Run, Shell, State};
+use super::{Run, Shell, State, pointer};
 use crate::backend::{Backend, BackendEvent};
 use crate::driver::{Driver, Pane};
 use crate::secret::is_secret;
@@ -382,17 +382,20 @@ fn newest(driver: &mut Driver, surface: SurfaceId) -> Option<EditorKey> {
     app.editor_key(surface)
 }
 
-/// Looks at the field that has the focus on `surface`.
-fn look(driver: &mut Driver, surface: SurfaceId) -> Option<Look> {
+/// Looks at the field that has the focus on `surface`. On one that `covers` a
+/// monitor of the locked session no input method gets what somebody types in a
+/// secret field, so there is none to look at.
+fn look(driver: &mut Driver, surface: SurfaceId, covers: bool) -> Option<Look> {
     let key = newest(driver, surface)?;
     let app = driver.app.surface_mut(surface)?;
     let (area, purpose) = (app.ime_area()?, app.ime_purpose());
     let field = app.focused_editor(key)?;
-    Some(Look {
+    let secret = is_secret(&field, purpose);
+    (!(covers && secret)).then(|| Look {
         key,
         area,
         purpose,
-        secret: is_secret(&field, purpose),
+        secret,
         multiline: field.is_multiline(),
     })
 }
@@ -445,6 +448,7 @@ impl Run {
     ) {
         let over = all[at].over;
         let now = over
+            .filter(|window| self.state.0.hearing(*window).is_some())
             .and_then(|window| surface_of(driver, window))
             .and_then(|surface| newest(driver, surface));
         let commits = all[at].commits;
@@ -521,9 +525,9 @@ impl Run {
             let Some(over) = one.over else {
                 continue;
             };
-            let surface = surface_of(driver, over);
-            if let Some(surface) = surface
-                && let Some(now) = look(driver, surface)
+            if let Some(window) = self.state.0.hearing(over)
+                && let Some(surface) = surface_of(driver, over)
+                && let Some(now) = look(driver, surface, window.guard.is_some())
             {
                 one.tell(driver, now);
             } else {
@@ -620,7 +624,7 @@ impl Dispatch<ZwpTextInputV3, u32> for State {
             }
             _ => return,
         };
-        seats.hear_said(*global, said);
+        seats.hear_said(pointer::Said::TextInput(*global, said));
     }
 }
 

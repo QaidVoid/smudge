@@ -8,7 +8,7 @@
 //! connection that this module does not reach.
 //!
 //! [`request_token`] and [`pass_token`] let a program that such an app starts
-//! come to the front.
+//! come to the front, and [`lock`] locks the session.
 //!
 //! The types come from [`wayland_client`] in version 0.31, which this module
 //! exports. Crates with protocols, such as `wayland-protocols` in version 0.32,
@@ -88,6 +88,7 @@ use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_shm::{self, Format, WlShm};
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle};
+use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::{
     self, WpCursorShapeManagerV1,
 };
@@ -116,8 +117,9 @@ use web_time::Instant;
 use self::activation::Asked;
 use self::cursor::Theme;
 use self::events::Listeners;
+use self::lock::SessionLock;
 use self::outputs::Outputs;
-use self::pointer::{Heard, Press, Seats};
+use self::pointer::{Heard, Press, Said, Seats};
 use self::popup::{POPUPS, Popup};
 use self::toplevel::{Offered, Toplevel};
 use self::window::{News, Shown};
@@ -135,6 +137,7 @@ mod data;
 mod events;
 mod icon;
 mod keyboard;
+pub mod lock;
 mod outputs;
 mod pointer;
 mod popup;
@@ -190,6 +193,8 @@ pub(crate) struct Shell {
     shapes: Option<WpCursorShapeManagerV1>,
     /// Missing where no program gets a token.
     activation: Option<XdgActivationV1>,
+    /// Missing where no app can lock the session.
+    lock: Option<SessionLock>,
     /// The cursors to show where they have none.
     theme: RefCell<Theme>,
     outputs: RefCell<Outputs>,
@@ -366,6 +371,7 @@ impl Prepared {
         let popups: Option<XdgWmBase> = globals.bind(&queue, POPUPS, ()).ok();
         let activation: Option<XdgActivationV1> = globals.bind(&queue, 1..=1, ()).ok();
         let text_inputs: Option<ZwpTextInputManagerV3> = globals.bind(&queue, 1..=1, ()).ok();
+        let locks: Option<ExtSessionLockManagerV1> = globals.bind(&queue, 1..=1, ()).ok();
         let mut capabilities = vec![
             Capability::SeveralWindows,
             Capability::LayerShell,
@@ -379,6 +385,7 @@ impl Prepared {
             (Capability::DialogParent, popups.is_some()),
             (Capability::Activate, activation.is_some()),
             (Capability::InputMethod, text_inputs.is_some()),
+            (Capability::SessionLock, locks.is_some()),
         ];
         capabilities.extend(offered.iter().filter(|(_, is)| *is).map(|(one, _)| *one));
         let bell = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)
@@ -405,6 +412,7 @@ impl Prepared {
             output_details: globals.bind(&queue, 1..=3, ()).ok(),
             shapes: globals.bind(&queue, 1..=1, ()).ok(),
             activation,
+            lock: locks.map(SessionLock::new),
             theme: RefCell::default(),
             outputs: RefCell::default(),
             text_inputs,
@@ -463,7 +471,7 @@ impl Prepared {
         let mut events = self.events;
         let mut state = State(Rc::clone(&self.shell));
         events::running(&self.shell);
-        let window = LayerWindow::new(&self.shell, &self.setup.options.window, None, None);
+        let window = LayerWindow::new(&self.shell, &self.setup.options.window, None, None, None);
         let surface = if self.setup.options.window.visible {
             Some(show_first(&window, &mut events, &mut state, hold)?)
         } else {
@@ -598,6 +606,7 @@ impl Run {
             }
             self.tell_news(driver);
             self.hand_over_input(driver);
+            self.follow_lock(driver);
             data::tell(&self.state.0, driver);
             while !driver.closing()
                 && let Ok(event) = self.posted.try_recv()
@@ -654,6 +663,9 @@ impl Run {
         let changed = shell.outputs.borrow_mut().take_changed();
         let moved = shell.moved.take();
         if changed {
+            if let Some(lock) = &shell.lock {
+                lock.look();
+            }
             self.each(driver, |_, _, window| window.follow_outputs());
         }
         if changed || moved {
@@ -704,13 +716,16 @@ impl Run {
             seats.take_said()
         };
         let mut handed = 0;
-        for (at, global, said) in said {
+        for (at, said) in said {
             if driver.closing() {
                 break;
             }
             let later = inputs.split_off(at - handed);
             self.hand_over(driver, &mut inputs);
-            self.hear_text_input(driver, global, said);
+            match said {
+                Said::TextInput(global, said) => self.hear_text_input(driver, global, said),
+                Said::Lock(answer) => self.hear_lock(driver, answer),
+            }
             inputs = later;
             handed = at;
         }
@@ -735,7 +750,7 @@ impl Run {
         {
             self.open_windows(driver);
             let key = first.window;
-            let Some(window) = self.state.0.window(key) else {
+            let Some(window) = self.state.0.hearing(key) else {
                 continue;
             };
             if let InputEvent::PointerDown { position, .. } = first.input {
@@ -801,18 +816,23 @@ impl Run {
         while !driver.closing()
             && let Some(menu) = self.state.0.menu_in_the_way(window, position)
         {
-            menu.hide();
-            let mut opening = self.opening.iter();
-            let at = opening.position(|(_, window)| Rc::ptr_eq(&window.0, &menu));
-            let opening = at.map(|at| self.opening.remove(at).0);
-            let mut panes = driver.panes.iter();
-            let pane = panes.find(|pane| match &pane.backend {
-                Backend::Layer(window) => Rc::ptr_eq(&window.0, &menu),
-                _ => false,
-            });
-            if let Some(surface) = opening.or(pane.map(|pane| pane.id)) {
-                driver.event(surface, BackendEvent::Closed);
-            }
+            self.close_menu(driver, &menu);
+        }
+    }
+
+    /// Closes `menu` and tells the app.
+    fn close_menu(&mut self, driver: &mut Driver, menu: &Rc<Shown>) {
+        menu.hide();
+        let mut opening = self.opening.iter();
+        let at = opening.position(|(_, window)| Rc::ptr_eq(&window.0, menu));
+        let opening = at.map(|at| self.opening.remove(at).0);
+        let mut panes = driver.panes.iter();
+        let pane = panes.find(|pane| match &pane.backend {
+            Backend::Layer(window) => Rc::ptr_eq(&window.0, menu),
+            _ => false,
+        });
+        if let Some(surface) = opening.or(pane.map(|pane| pane.id)) {
+            driver.event(surface, BackendEvent::Closed);
         }
     }
 
@@ -888,13 +908,24 @@ impl Run {
             let attributes = wanted.attributes.clone();
             let mut popup = None;
             if let SurfaceRole::Popup(place) = attributes.role {
+                if place.grab && self.state.0.is_locked() {
+                    driver.refused(
+                        surface,
+                        SurfaceError::Refused,
+                        &"no menu opens while the session is locked",
+                    );
+                    told = true;
+                    continue;
+                }
                 let parent = window_of(driver, opener);
-                let parent = parent.filter(|parent| parent.is_open() && !parent.is_taken());
+                let parent = parent.filter(|parent| {
+                    parent.is_open() && !parent.is_taken() && parent.guard.is_none()
+                });
                 let Some(parent) = parent else {
                     driver.refused(
                         surface,
                         SurfaceError::Refused,
-                        &"a popup needs a window that shows",
+                        &"a popup needs a window that shows and does not lock the session",
                     );
                     told = true;
                     continue;
@@ -911,7 +942,9 @@ impl Run {
             }
             let toplevel = matches!(attributes.role, SurfaceRole::Toplevel(_))
                 .then(|| Toplevel::new(&attributes, window_of(driver, opener).as_ref()));
-            let window = LayerWindow::new(&self.state.0, &attributes, popup, toplevel);
+            let lock = self.state.0.lock.as_ref();
+            let guard = lock.and_then(|lock| lock.guard(surface));
+            let window = LayerWindow::new(&self.state.0, &attributes, popup, toplevel, guard);
             if attributes.visible {
                 window.0.open();
                 self.opening.push((surface, window));
@@ -995,7 +1028,9 @@ impl Run {
         };
         let repeat = self.state.0.seats.borrow_mut().next_repeat();
         let token = self.state.0.next_token();
-        let until = until.into_iter().chain(repeat).chain(token).min();
+        let lock = self.state.0.lock.as_ref().and_then(SessionLock::next);
+        let until = until.into_iter().chain(repeat).chain(token).chain(lock);
+        let until = until.min();
         let left = until.map(|until| until.saturating_duration_since(Instant::now()));
         let left = if busy.get() {
             Some(Duration::ZERO)
