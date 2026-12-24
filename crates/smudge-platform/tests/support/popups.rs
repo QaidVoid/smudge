@@ -177,7 +177,7 @@ fn start(compositor: &Scripted) -> Client {
 }
 
 /// Returns where the popup numbered `at` goes, once there is one.
-fn rules(compositor: &Scripted, at: usize) -> Rules {
+pub(crate) fn rules(compositor: &Scripted, at: usize) -> Rules {
     compositor.wait("no popup", move |desk| {
         let popup = desk.surfaces.get(at)?.popup.as_ref()?;
         Some(popup.rules.clone())
@@ -585,12 +585,12 @@ fn no_popup_opens_where_the_compositor_has_none() -> Result<(), String> {
 }
 
 /// Presses or releases the primary button with `serial`.
-fn button(serial: u32, state: ButtonState) -> impl Fn(&WlPointer, &WlSurface) {
+pub(crate) fn button(serial: u32, state: ButtonState) -> impl Fn(&WlPointer, &WlSurface) {
     move |pointer, _| pointer.button(serial, 0, 0x110, state)
 }
 
 /// Presses or releases the key that Linux numbers `code` with `serial`.
-fn key(serial: u32, code: u32, state: KeyState) -> impl Fn(&WlKeyboard, &WlSurface) {
+pub(crate) fn key(serial: u32, code: u32, state: KeyState) -> impl Fn(&WlKeyboard, &WlSurface) {
     move |keyboard, _| keyboard.key(serial, 0, code, state)
 }
 

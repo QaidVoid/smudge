@@ -207,6 +207,11 @@ impl Shown {
             self.closed.set(true);
             return;
         };
+        if self.is_passed() {
+            let nothing = shell.compositor.create_region(queue, ());
+            surface.set_input_region(Some(&nothing));
+            nothing.destroy();
+        }
         let outputs = shell.outputs.borrow();
         let parent = self.popup.as_ref().and_then(Popup::parent);
         let viewport = shell.viewporter.as_ref();
@@ -546,6 +551,11 @@ impl Shown {
         ]
     }
 
+    /// Returns whether the pointer goes through the window.
+    fn is_passed(&self) -> bool {
+        self.popup.as_ref().is_some_and(|popup| popup.is_passed)
+    }
+
     /// Tells the compositor what of the window is not shadow, if some of it is.
     /// The rest counts for no place and takes no clicks.
     fn tell_frame(&self, objects: &Objects) {
@@ -558,6 +568,9 @@ impl Shown {
         }
         let [x, y, width, height] = frame.map(|length| length as i32);
         object.set_window_geometry(x, y, width.max(1), height.max(1));
+        if self.is_passed() {
+            return;
+        }
         let region = self.shell.compositor.create_region(&self.shell.queue, ());
         region.add(x, y, width, height);
         objects.surface.set_input_region(Some(&region));

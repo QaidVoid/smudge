@@ -34,6 +34,11 @@ pub(super) struct Popup {
     wanted: Cell<(u32, u32)>,
     /// The size that the compositor gives with its next `configure`.
     given: Cell<(u32, u32)>,
+    /// Its corner beside the parent that the compositor told last, both without
+    /// their shadow, until the app hears of it.
+    put: Cell<Option<(i32, i32)>>,
+    /// Whether the pointer goes through it, as through a tooltip.
+    pub(super) is_passed: bool,
     /// What somebody pressed to open it, until it opens.
     press: Cell<Option<Press>>,
     /// Whether it asked for the pointer and the keyboard.
@@ -42,14 +47,23 @@ pub(super) struct Popup {
 
 impl Popup {
     /// Describes a popup at `place` beside `parent`, for a content that wants
-    /// `size` in this `room`. It opens on the press at hand, if there is one.
-    pub(super) fn new(place: PopupPlace, parent: &Rc<Shown>, room: Size, size: Size) -> Popup {
+    /// `size` in this `room`. It opens on the press at hand, if there is one. The
+    /// pointer goes through one that `is_passed`.
+    pub(super) fn new(
+        place: PopupPlace,
+        parent: &Rc<Shown>,
+        room: Size,
+        size: Size,
+        is_passed: bool,
+    ) -> Popup {
         Popup {
             place: Cell::new(place),
             parent: Rc::downgrade(parent),
             room: Cell::new(room),
             wanted: Cell::new(whole(without(size, place.shadow), parent.scale())),
             given: Cell::default(),
+            put: Cell::default(),
+            is_passed,
             press: Cell::new(parent.shell.press()),
             grabs: Cell::default(),
         }
@@ -98,6 +112,18 @@ impl Popup {
     /// Returns the window that it belongs to, while that is there.
     pub(super) fn parent(&self) -> Option<Rc<Shown>> {
         self.parent.upgrade()
+    }
+
+    /// Returns the corner of its surface on that of its parent, if the compositor
+    /// told it since the last call.
+    pub(super) fn take_position(&self) -> Option<Point> {
+        let [left, top, ..] = self.parent()?.frame();
+        let shadow = self.shadow();
+        let (x, y) = self.put.take()?;
+        Some(Point {
+            x: x as f32 + left as f32 - shadow.left as f32,
+            y: y as f32 + top as f32 - shadow.top as f32,
+        })
     }
 
     /// Returns the shadow at each edge in whole logical pixels.
@@ -375,8 +401,14 @@ impl Dispatch<XdgPopup, u64> for State {
             return;
         };
         match event {
-            xdg_popup::Event::Configure { width, height, .. } => {
+            xdg_popup::Event::Configure {
+                x,
+                y,
+                width,
+                height,
+            } => {
                 if let Some(popup) = &window.popup {
+                    popup.put.set(Some((x, y)));
                     popup.given.set((width.max(0) as u32, height.max(0) as u32));
                 }
             }

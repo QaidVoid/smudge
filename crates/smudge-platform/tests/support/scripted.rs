@@ -311,6 +311,8 @@ pub(crate) struct Desk {
     pub(crate) keeps_buffers: bool,
     /// Whether a new layer surface gets no size.
     pub(crate) silent: bool,
+    /// Where the next popup goes, as its corner beside that of its parent.
+    pub(crate) puts: (i32, i32),
     /// Whether the next layer surface that gets a popup closes right before that.
     pub(crate) snatches: bool,
     /// The monitor for a surface that names none, instead of the first one.
@@ -367,6 +369,7 @@ pub(crate) struct Surface {
     /// Where the client said that nothing shows through, in logical pixels.
     opaque: Option<[i32; 4]>,
     /// Where the client said that it takes clicks, if it takes them not everywhere.
+    /// An empty rectangle means nowhere.
     pub(crate) clickable: Option<[i32; 4]>,
     fraction: Option<WpFractionalScaleV1>,
     /// What it shows.
@@ -446,6 +449,8 @@ pub(crate) struct Popup {
     pub(crate) framed: Option<[i32; 4]>,
     /// Where it goes, as the client said last.
     pub(crate) rules: Rules,
+    /// The corner that the client hears of, beside that of the parent.
+    put: (i32, i32),
     /// The number of the seat and the serial with which it asked for the pointer and
     /// the keyboard, if it did.
     pub(crate) grab: Option<(usize, u32)>,
@@ -501,6 +506,7 @@ impl Desk {
             holds_frames: false,
             keeps_buffers: false,
             silent: false,
+            puts: (0, 0),
             snatches: false,
             chooses: None,
             gone: Vec::new(),
@@ -609,6 +615,14 @@ impl Desk {
     pub(crate) fn dismiss(&mut self, at: usize) {
         let popup = self.surfaces[at].popup.as_ref().expect("a popup");
         popup.object.popup_done();
+    }
+
+    /// Moves the popup numbered `at` to this corner beside that of its parent.
+    pub(crate) fn move_popup(&mut self, at: usize, put: (i32, i32)) {
+        self.serial += 1;
+        let popup = self.surfaces[at].popup.as_mut().expect("a popup");
+        popup.put = put;
+        popup.configure(self.serial);
     }
 
     /// Tells the layer surface or the popup numbered `at` another size.
@@ -911,7 +925,8 @@ impl Popup {
         let (width, height) = self.rules.size;
         self.told.push((serial, (width, height)));
         self.settled = false;
-        self.object.configure(0, 0, width, height);
+        let (x, y) = self.put;
+        self.object.configure(x, y, width, height);
         self.shell.configure(serial);
     }
 }
@@ -1322,9 +1337,10 @@ requests!(
                 });
             }
             wl_surface::Request::SetInputRegion { region } => {
-                surface.clickable = region.and_then(|region| {
+                surface.clickable = region.map(|region| {
                     let area: &Area = region.data().expect("a region");
-                    *area.lock().expect("nothing panicked")
+                    let area = *area.lock().expect("nothing panicked");
+                    area.unwrap_or_default()
                 });
             }
             wl_surface::Request::Frame { callback } => {
@@ -1576,6 +1592,7 @@ requests!(
                     parent,
                     framed: None,
                     rules: rules(&positioner),
+                    put: desk.puts,
                     grab: None,
                     told: Vec::new(),
                     answered: None,

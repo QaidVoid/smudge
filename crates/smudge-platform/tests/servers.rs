@@ -30,6 +30,9 @@ mod scripted;
 #[cfg(target_os = "linux")]
 #[path = "support/server.rs"]
 mod server;
+#[cfg(target_os = "linux")]
+#[path = "support/widgets.rs"]
+mod widgets;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
@@ -160,6 +163,7 @@ mod linux {
             .chain(crate::keys::CHECKS)
             .chain(crate::input_methods::CHECKS)
             .chain(crate::popups::CHECKS)
+            .chain(crate::widgets::CHECKS)
             .chain(crate::activation::CHECKS);
         let count = checks.clone().count();
         for (name, check) in checks {
@@ -283,6 +287,7 @@ mod linux {
             ended
                 .or_else(|| crate::input_methods::client(name))
                 .or_else(|| crate::popups::client(name))
+                .or_else(|| crate::widgets::client(name))
                 .or_else(|| crate::activation::client(name))
         };
         if let Some(ended) = shell() {

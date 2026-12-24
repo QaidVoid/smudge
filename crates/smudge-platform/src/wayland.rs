@@ -804,6 +804,7 @@ impl Run {
             match news {
                 News::Configured(size, scale) => {
                     if let Some(wanted) = driver.take_wanted_for(surface) {
+                        tell_position(driver, surface, &window.0);
                         let info = window.0.info(size, scale, self.hold);
                         driver.opened(wanted, Backend::Layer(window), Some(info));
                     }
@@ -837,9 +838,10 @@ impl Run {
                 }
                 let room = self.state.0.outputs.borrow().room(parent.on());
                 let app = driver.app.surface_mut(surface);
+                let is_passed = app.as_ref().is_some_and(|app| !app.takes_pointer());
                 let wants = app.and_then(|mut app| app.wanted_popup(room));
                 let (place, size) = wants.unwrap_or((place, Size::default()));
-                popup = Some(Popup::new(place, &parent, room, size));
+                popup = Some(Popup::new(place, &parent, room, size, is_passed));
             }
             let window = LayerWindow::new(&self.state.0, &attributes, popup);
             if attributes.visible {
@@ -873,9 +875,11 @@ impl Run {
     fn follow_contents(&mut self, driver: &mut Driver) {
         let shell = Rc::clone(&self.state.0);
         self.each(driver, |driver, surface, window| {
-            if window.is_shown_popup()
-                && let Some(mut app) = driver.app.surface_mut(surface)
-            {
+            if !window.is_shown_popup() {
+                return;
+            }
+            tell_position(driver, surface, window);
+            if let Some(mut app) = driver.app.surface_mut(surface) {
                 let room = shell.outputs.borrow().room(window.on());
                 if app.take_wanted_change() | window.change_room(room)
                     && let Some(wants) = app.wanted_popup(room)
@@ -954,6 +958,17 @@ impl Run {
         }
         let _ = rustix::io::read(&self.bell, &mut [0; 8]);
         Ok(())
+    }
+}
+
+/// Tells the app where the compositor put `window`, which shows `surface`, if that
+/// is news.
+fn tell_position(driver: &mut Driver, surface: SurfaceId, window: &Shown) {
+    let position = window.popup.as_ref().and_then(Popup::take_position);
+    if let Some(position) = position
+        && let Some(mut app) = driver.app.surface_mut(surface)
+    {
+        app.set_popup_position(position);
     }
 }
 

@@ -1220,7 +1220,7 @@ impl Pane {
     /// incremental update sends the whole tree.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     pub(super) fn update_a11y(&mut self, app: &mut App, app_woke: bool, before_wait: bool) {
-        if self.presenter.is_none() || self.backend.asks_for_a11y() {
+        if self.presenter.is_none() || self.backend.asks_for_a11y() || app.shows_overlay() {
             return;
         }
         match self.delivery.work(
@@ -1264,7 +1264,7 @@ impl Pane {
         app: &mut App,
         anew: bool,
     ) -> Option<accesskit::TreeUpdate> {
-        if self.presenter.is_none() || !self.rendered {
+        if self.presenter.is_none() || !self.rendered || app.shows_overlay() {
             return None;
         }
         if anew || !self.delivery.is_active() {
