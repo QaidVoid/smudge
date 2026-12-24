@@ -219,8 +219,11 @@ pub struct Embedded {
 }
 
 impl Embedded {
-    /// Creates an app whose first surface asks for `attributes` and shows what
-    /// `build` returns.
+    /// Creates an app whose first surface asks for the
+    /// [`window`](WindowOptions::window) of `options` and shows what `build`
+    /// returns. [`WindowAttributes`] alone suit too. Of the other options only
+    /// the [`languages`](WindowOptions::languages) count, because the host
+    /// decides about the rest.
     ///
     /// `now` is the host's clock, which is `Instant::now` for most. A host that
     /// pauses its app or replays a recording gives a clock that does so. One
@@ -239,9 +242,14 @@ impl Embedded {
     pub fn new<E: IntoElement + 'static>(
         now: impl Fn() -> Instant + 'static,
         capabilities: impl IntoIterator<Item = Capability>,
-        attributes: WindowAttributes,
+        options: impl Into<WindowOptions>,
         build: impl FnOnce() -> E + 'static,
     ) -> Embedded {
+        let WindowOptions {
+            window: attributes,
+            languages,
+            ..
+        } = options.into();
         let capabilities = std::iter::once(Capability::Toplevel).chain(capabilities);
         let host = Rc::new(Host::new(capabilities.collect()));
         let clock = VirtualClock::new(now());
@@ -250,6 +258,7 @@ impl Embedded {
         let setup = Setup {
             options: WindowOptions {
                 window: attributes.clone(),
+                languages,
                 run_until: RunUntil::Quit,
                 ..WindowOptions::default()
             },

@@ -203,6 +203,10 @@ pub(crate) struct SharedBook {
     pub(crate) outputs: Option<RwSignal<Vec<Output>>>,
     /// How large the person wants text to be.
     pub(crate) text_scale: Option<RwSignal<TextScale>>,
+    /// What the person chose in the system.
+    pub(crate) locale: Option<RwSignal<Locale>>,
+    /// The language that the app shows.
+    pub(crate) language: Option<RwSignal<Option<String>>>,
     /// The commands queued since the windowing layer last took them.
     pub(crate) commands: Vec<(SurfaceId, WindowCommand)>,
     /// The surfaces that wait to be built.
@@ -235,6 +239,8 @@ impl SharedBook {
             outputs: Some(root.with(|| RwSignal::new(Vec::new()))),
             activity: Some(root.with(|| RwSignal::new(Activity::Active))),
             text_scale: Some(root.with(|| RwSignal::new(TextScale::default()))),
+            locale: Some(root.with(|| RwSignal::new(Locale::default()))),
+            language: Some(root.with(|| RwSignal::new(None))),
             ..SharedBook::default()
         }
     }

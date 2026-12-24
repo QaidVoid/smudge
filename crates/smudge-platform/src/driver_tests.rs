@@ -15,7 +15,7 @@ use smudge_core::geometry::{Color, PixelRect, Point, Size};
 use smudge_core::image::Image;
 use smudge_core::input::{InputEvent, Pointer, PointerButton, PointerId};
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
-use smudge_core::style::{pct, px};
+use smudge_core::style::{WritingDirection, pct, px};
 use smudge_core::theme::ColorValue;
 use smudge_core::timer;
 use smudge_core::widget::panel;
@@ -669,6 +669,25 @@ fn a_window_can_be_minimized_and_asked_for_its_menu() {
             "Command(ShowMenu(Point { x: 0.0, y: 0.0 }))",
         ]
     );
+}
+
+#[test]
+fn the_first_build_reads_the_language_and_the_direction_that_the_options_lead_to() {
+    let mut system = FakeLoop::new();
+    let built = Rc::new(RefCell::new(None));
+    let noted = Rc::clone(&built);
+    let options = WindowOptions::default().languages(["ar"]);
+    let mut driver = system.start_with(
+        options,
+        move || {
+            noted.replace(Some((window::language(), window::writing_direction())));
+            panel()
+        },
+        |_| {},
+    );
+    system.create(&mut driver, 120, 80, 1.0);
+    let arabic = (Some(String::from("ar")), WritingDirection::RightToLeft);
+    assert_eq!(built.take(), Some(arabic));
 }
 
 #[test]

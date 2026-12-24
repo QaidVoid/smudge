@@ -984,7 +984,8 @@ fn sort_arrow(direction: impl Fn() -> Option<SortDirection> + 'static) -> Elemen
 }
 
 /// Builds the strip at a header cell's inline end edge that drags the column's
-/// width, never below `min_width`.
+/// width, never below `min_width`. Each move adds to the width that the pointer
+/// asks for, so a drag goes on from there when the direction changes.
 fn resize_strip(
     index: usize,
     widths: &RwSignal<Vec<f32>>,
@@ -993,7 +994,7 @@ fn resize_strip(
 ) -> Element<Panel> {
     let declared = columns[index].width;
     let min_width = columns[index].min_width;
-    let start: Rc<Cell<Option<f32>>> = Rc::new(Cell::new(None));
+    let start: Rc<Cell<Option<(f32, f32)>>> = Rc::new(Cell::new(None));
     let down_start = Rc::clone(&start);
     let drag_widths = widths.clone();
     let down_widths = widths.clone();
@@ -1028,19 +1029,19 @@ fn resize_strip(
             if event.button != PointerButton::Primary {
                 return Handled::No;
             }
-            down_start.set(Some(
-                down_widths.read(|all| requested_width(all, index, declared)),
-            ));
+            let width = down_widths.read(|all| requested_width(all, index, declared));
+            down_start.set(Some((width, 0.0)));
             Handled::Yes
         })
         .on_drag_delta(move |step| match step {
             Drag::Moved(delta) => {
-                if let Some(width) = start.get() {
-                    let dx = match direction.get() {
-                        WritingDirection::LeftToRight => delta.x,
-                        WritingDirection::RightToLeft => -delta.x,
+                if let Some((width, last)) = start.get() {
+                    let wanted = match direction.get() {
+                        WritingDirection::LeftToRight => width + (delta.x - last),
+                        WritingDirection::RightToLeft => width - (delta.x - last),
                     };
-                    let next = (width + dx).max(min_width);
+                    start.set(Some((wanted, delta.x)));
+                    let next = wanted.max(min_width);
                     drag_widths.update(|all| {
                         if let Some(slot) = all.get_mut(index) {
                             *slot = next;

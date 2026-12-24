@@ -395,7 +395,7 @@ impl DeferredWakes {
     /// Stores a changed value and invalidates readers immediately, leaving
     /// their redraw callbacks for the end of the batch.
     #[cfg_attr(feature = "devtools", track_caller)]
-    pub(crate) fn set<T: Copy + PartialEq>(&mut self, signal: &RwSignal<T>, value: T) {
+    pub(crate) fn set<T: PartialEq>(&mut self, signal: &RwSignal<T>, value: T) {
         let mut stored = signal.data.value.borrow_mut();
         if *stored != value {
             *stored = value;

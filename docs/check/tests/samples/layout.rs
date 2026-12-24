@@ -86,6 +86,28 @@ fn grid_form() {
 }
 
 #[test]
+fn languages_of_the_app() {
+    use smudge::commands;
+    use smudge::prelude::*;
+
+    fn greeting() -> String {
+        match commands::language().as_deref() {
+            Some("ar") => "مرحبا",
+            Some("fr") => "Bonjour",
+            _ => "Hello",
+        }
+        .into()
+    }
+
+    fn main() -> Result<(), PlatformError> {
+        run(
+            WindowOptions::new("Hello", Size::new(320.0, 160.0)).languages(["en", "ar", "fr"]),
+            || column().padding(px(16.0)).child(label(greeting)),
+        )
+    }
+}
+
+#[test]
 fn right_to_left_interfaces() {
     use smudge::prelude::*;
 

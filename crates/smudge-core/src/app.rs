@@ -22,13 +22,13 @@ use crate::geometry::{Color, PixelRect, Point, Rect, Size};
 use crate::input::{EventTime, InputEvent, Modifiers, Pointer, PointerKind};
 use crate::paint::{DisplayList, ExternalTable};
 use crate::reactive::runtime::Scope;
-use crate::reactive::{self, DeferredWakes, Owner, RenderEffect};
+use crate::reactive::{self, DeferredWakes, Owner, Read, RenderEffect};
 use crate::semantics::{A11yChanges, Announcement, SemanticsNode};
 use crate::style::WritingDirection;
 use crate::theme::{ColorScheme, ColorValue, Theme};
 use crate::timer::{self, Clock, TimerBook};
 use crate::tree::{WidgetId, WidgetTree};
-use crate::window::SurfaceId;
+use crate::window::{SurfaceId, locale};
 
 mod editor;
 #[cfg(not(target_arch = "wasm32"))]
@@ -224,6 +224,11 @@ pub struct App {
     /// Whether the system asks for reduced motion, as the windowing layer
     /// last reported it.
     reduced_motion_system: bool,
+    /// The languages that the app has texts in.
+    languages: Vec<String>,
+    /// Whether the app itself set the writing direction, which wins over the
+    /// one of its language.
+    direction_app: bool,
     /// The owner of the root surface, whichever surface is lent. The theme
     /// bindings and everything [`App::configure`] creates live under it,
     /// across every remount.
@@ -370,6 +375,8 @@ impl App {
             hooks,
             reduced_motion_app: None,
             reduced_motion_system: false,
+            languages: Vec::new(),
+            direction_app: false,
             clipboard: None,
             #[cfg(not(target_arch = "wasm32"))]
             any_closed: false,
@@ -934,7 +941,11 @@ impl App {
     }
 
     /// Sets the application's writing direction for the next layout. It
-    /// defaults to left to right. Subtrees can set their own direction with
+    /// defaults to the direction of the language that
+    /// [`App::set_languages`] chooses, and to left to right without one. A
+    /// direction set here stays, whatever the language is.
+    ///
+    /// Subtrees can set their own direction with
     /// [`Element::writing_direction`](crate::element::Element::writing_direction).
     /// Bindings can read the application default via
     /// [`window::writing_direction`](crate::window::writing_direction).
@@ -961,12 +972,100 @@ impl App {
     /// app.set_writing_direction(WritingDirection::RightToLeft);
     /// ```
     pub fn set_writing_direction(&mut self, direction: WritingDirection) {
+        self.direction_app = true;
+        DeferredWakes::run(|writes| self.apply_writing_direction(writes, direction));
+    }
+
+    fn apply_writing_direction(&mut self, writes: &mut DeferredWakes, direction: WritingDirection) {
         self.each_surface(|surface| {
-            DeferredWakes::run(|writes| {
-                writes.set(&surface.window.borrow().direction, direction);
-                surface.tree.set_writing_direction(direction);
-            });
+            writes.set(&surface.window.borrow().direction, direction);
+            surface.tree.set_writing_direction(direction);
         });
+    }
+
+    /// Names the languages that the app has texts in, as BCP 47 tags, with the
+    /// one to fall back to first.
+    ///
+    /// The app shows the first of the person's languages that is among them,
+    /// which [`window::language`](crate::window::language) returns. A tag
+    /// without a region serves every region, and one with a region serves the
+    /// others where nothing fits better. Another script does not count as the
+    /// same language, so `zh-Hans` is not shown to a person who reads `zh-TW`.
+    ///
+    /// When the language is written from right to left, the whole app is
+    /// mirrored, also when the person changes the language while it runs. An app
+    /// that names no languages is laid out from left to right in every language.
+    ///
+    /// The windowing layer calls this before it builds the first view, with the
+    /// languages that the app was started with. A later call replaces them.
+    ///
+    /// # Panics
+    ///
+    /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use smudge_core::app::{App, AppConfig, RepaintMode};
+    /// use smudge_core::geometry::{Color, Size};
+    /// use smudge_core::widget::panel;
+    ///
+    /// let config = AppConfig {
+    ///     viewport: Size { width: 320.0, height: 240.0 },
+    ///     scale: 1.0,
+    ///     clear_color: Color::WHITE.into(),
+    ///     repaint: RepaintMode::Damage,
+    /// };
+    /// let mut app = App::new(config, panel);
+    /// app.set_languages(["en", "ar", "pt-BR"]);
+    /// ```
+    pub fn set_languages(&mut self, languages: impl IntoIterator<Item = impl Into<String>>) {
+        self.languages = languages.into_iter().map(Into::into).collect();
+        DeferredWakes::run(|writes| self.refresh_language(writes));
+    }
+
+    /// Reports the languages and the formats that the person chose in the
+    /// system, which [`window::locale`](crate::window::locale()) returns.
+    ///
+    /// The windowing layer calls it at start and whenever the setting changes.
+    /// The language that the app shows follows, as [`App::set_languages`] says.
+    ///
+    /// # Panics
+    ///
+    /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
+    pub fn set_system_locale(&mut self, locale: crate::window::Locale) {
+        let known = self.shared.borrow().locale.clone();
+        let same = known
+            .as_ref()
+            .is_some_and(|known| known.read(|known| *known == locale));
+        if same {
+            return;
+        }
+        DeferredWakes::run(|writes| {
+            if let Some(known) = known {
+                writes.set(&known, locale);
+            }
+            self.refresh_language(writes);
+        });
+    }
+
+    fn refresh_language(&mut self, writes: &mut DeferredWakes) {
+        let (locale, shown) = {
+            let shared = self.shared.borrow();
+            (shared.locale.clone(), shared.language.clone())
+        };
+        let (Some(locale), Some(shown)) = (locale, shown) else {
+            return;
+        };
+        let language =
+            locale.read(|locale| locale::choose(&self.languages, &locale.languages).cloned());
+        let direction = language
+            .as_deref()
+            .map_or(WritingDirection::LeftToRight, locale::direction);
+        writes.set(&shown, language);
+        if !self.direction_app {
+            self.apply_writing_direction(writes, direction);
+        }
     }
 
     /// Makes springs show every new value at once, or move again, and

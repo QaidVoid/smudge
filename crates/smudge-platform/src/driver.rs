@@ -745,6 +745,7 @@ impl Driver {
             app.set_capabilities(backend.capabilities().iter().copied());
             app.set_window_title(options.window.title.clone());
             app.set_role(&options.window.role);
+            app.set_languages(&options.languages);
             app.set_outputs(outputs.clone());
             if let Some(surface) = &surface {
                 app.set_output(surface.output);

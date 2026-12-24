@@ -29,7 +29,7 @@ fn view(state: &State) -> AnyElement {
 
 fn main() -> Result<(), PlatformError> {
     run_view(
-        WindowOptions::new("Counter", Size::new(320.0, 160.0)),
+        WindowOptions::new("Counter", Size::new(320.0, 160.0)).languages(["en"]),
         State {
             count: RwSignal::new(0),
         },

@@ -98,6 +98,7 @@ use crate::tree::WidgetTree;
 
 mod attributes;
 mod layer;
+pub(crate) mod locale;
 mod outputs;
 mod popup;
 mod shared;
@@ -106,6 +107,7 @@ pub use attributes::{
     Capability, SurfaceError, SurfaceRole, SurfaceState, ToplevelKind, WindowAttributes,
 };
 pub use layer::{ExclusiveZone, KeyboardInteractivity, LayerAttributes, ShellLayer, update_layer};
+pub use locale::{Locale, language, locale};
 pub use outputs::{Output, OutputId, output, outputs, set_output};
 pub(crate) use outputs::{refresh_rate, report_output, report_outputs};
 pub use popup::{PopupAlign, PopupPlace, PopupSide};
@@ -762,10 +764,10 @@ pub fn scale() -> f32 {
 }
 
 /// Reads the running application's default writing direction, set with
-/// [`App::set_writing_direction`](crate::App::set_writing_direction).
-/// A binding that reads it reruns when that default changes. It does not
-/// reflect subtree overrides. Outside a live application it returns
-/// [`WritingDirection::LeftToRight`].
+/// [`App::set_writing_direction`](crate::App::set_writing_direction) or by the
+/// language that the app shows. A binding that reads it reruns when that
+/// default changes. It does not reflect subtree overrides. Outside a live
+/// application it returns [`WritingDirection::LeftToRight`].
 ///
 /// ```
 /// use smudge_core::{style::WritingDirection, window};

@@ -106,6 +106,15 @@ pub struct WindowOptions {
     /// and shows what is behind it. Tokens resolve in the root of the window; a
     /// translucent token is reported and drawn opaque.
     pub window: WindowAttributes,
+    /// The languages that the app has texts in, as BCP 47 tags, with the one to
+    /// fall back to first.
+    ///
+    /// The app shows the first of the person's languages that is among them.
+    /// [`window::language`](smudge_core::window::language) returns it from the
+    /// first build on, and the app is mirrored when it is written from right to
+    /// left. [`App::set_languages`] has the details, and replaces them while
+    /// the app runs. Without any, the app is laid out from left to right.
+    pub languages: Vec<String>,
     /// How much of the surface each frame repaints.
     pub repaint: RepaintMode,
     /// Whether every present tints the pixels the frame repainted.
@@ -213,6 +222,20 @@ impl WindowOptions {
     pub fn new(title: impl Into<String>, size: Size) -> Self {
         WindowAttributes::new().title(title).size(size).into()
     }
+
+    /// Sets [`languages`](Self::languages), the ones that the app has texts in.
+    ///
+    /// ```
+    /// use smudge_core::geometry::Size;
+    /// use smudge_platform::WindowOptions;
+    ///
+    /// let options = WindowOptions::new("Notes", Size::new(480.0, 320.0)).languages(["en", "ar"]);
+    /// assert_eq!(options.languages, ["en", "ar"]);
+    /// ```
+    pub fn languages(mut self, languages: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.languages = languages.into_iter().map(Into::into).collect();
+        self
+    }
 }
 
 impl From<WindowAttributes> for WindowOptions {
@@ -228,6 +251,7 @@ impl Default for WindowOptions {
     fn default() -> Self {
         WindowOptions {
             window: WindowAttributes::default(),
+            languages: Vec::new(),
             repaint: RepaintMode::Damage,
             show_damage: false,
             renderer: RendererChoice::default(),
@@ -246,6 +270,7 @@ impl std::fmt::Debug for WindowOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WindowOptions")
             .field("window", &self.window)
+            .field("languages", &self.languages)
             .field("repaint", &self.repaint)
             .field("show_damage", &self.show_damage)
             .field("renderer", &self.renderer)

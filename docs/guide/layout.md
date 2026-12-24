@@ -120,7 +120,32 @@ A track is `Px`, `Fr`, `Auto`, `MinContent`, `MaxContent`, or a `MinMax` pair of
 
 ## Right-to-left interfaces
 
-Left to right is the default. Set the application's writing direction in the `run_with` configuration closure to lay out a right-to-left interface without reversing the order of your children. In that direction, rows and grid columns begin on the right, and horizontal `Start` and `End` mean the right and left edges. Vertical order does not change.
+Left to right is the default. An app with texts in several languages names them in its options, the one to fall back to first. Smudge shows the first of the person's languages that is among them, and mirrors the whole app when that language is written from right to left. `commands::language()` tells your texts which one it is:
+
+```rust
+use smudge::commands;
+use smudge::prelude::*;
+
+fn greeting() -> String {
+    match commands::language().as_deref() {
+        Some("ar") => "مرحبا",
+        Some("fr") => "Bonjour",
+        _ => "Hello",
+    }
+    .into()
+}
+
+fn main() -> Result<(), PlatformError> {
+    run(
+        WindowOptions::new("Hello", Size::new(320.0, 160.0)).languages(["en", "ar", "fr"]),
+        || column().padding(px(16.0)).child(label(greeting)),
+    )
+}
+```
+
+When the person changes the language while the app runs, the texts and the direction follow, and fields, lists and dialogs keep their state. A split divider or a scroll bar that the person drags at that moment lets go of the pointer. An app that names no languages stays left to right, also on a system in Arabic, because its texts are not Arabic either. It can still read `commands::locale()`, which has the person's languages, the region whose formats dates and numbers take, and the choice of a 12 or 24 hour clock.
+
+To choose the direction yourself, call `app.set_writing_direction` in the last closure of `run_with`, as the next example does. It then stays, whatever the language is. `app.set_languages` in that closure replaces the languages of the options. In a right-to-left interface you do not reverse the order of your children. Rows and grid columns begin on the right, and horizontal `Start` and `End` mean the right and left edges. Vertical order does not change.
 
 A subtree inherits its parent's direction unless you set `.writing_direction(...)` on an element. This form keeps the email field left to right while its label and buttons follow the app:
 
