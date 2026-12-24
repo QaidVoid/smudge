@@ -14,6 +14,7 @@ use smudge_core::input::{
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{WritingDirection, px};
 use smudge_core::widget::panel;
+use smudge_core::window::Haptic;
 use smudge_test::Harness;
 use smudge_text::{
     CaretRange, Editor, TextAreaExt, TextInput, TextInputExt, TextStyle, select_all_by_touch,
@@ -300,6 +301,25 @@ fn a_tap_in_an_empty_field_shows_no_handle() {
         assert!(field.handles().is_empty());
         field.harness.type_text("a");
         assert_eq!(field.value.get(), "a");
+    }
+}
+
+#[test]
+fn a_finger_feels_a_long_press_in_a_field_once_and_a_double_tap_not() {
+    for area in [false, true] {
+        for text in ["one two", ""] {
+            let mut field = Field::new(area, text);
+            let point = Point { x: 50.0, y: 50.0 };
+            field.long_press(point);
+            let felt = field.harness.app().take_haptic();
+            assert_eq!(felt, Some(Haptic::LongPress), "{area} {text}");
+            field.go(moved(point, 30.0, 0.0));
+            field.up(moved(point, 30.0, 0.0));
+            field.wait();
+            field.tap(point);
+            field.tap(point);
+            assert_eq!(field.harness.app().take_haptic(), None, "{area} {text}");
+        }
     }
 }
 

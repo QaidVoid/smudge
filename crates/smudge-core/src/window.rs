@@ -41,7 +41,8 @@
 //! [`back_progress`] follows the gesture that leads to it.
 //!
 //! [`open_url`] opens a link in another app, [`inhibit_idle`] keeps the screen
-//! on, and [`limit_frame_rate`] lets a page draw fewer frames.
+//! on, [`limit_frame_rate`] lets a page draw fewer frames, and [`haptic`] lets a
+//! finger feel what happened.
 //!
 //! [`Cursor`] chooses the pointer's look over a node, set with the
 //! [`cursor`](crate::element::Element::cursor) builder. The cursor shows
@@ -83,8 +84,8 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use self::requests::{
-    FrameRateLimit, IdleInhibitor, OpenUrlError, UrlRequest, inhibit_idle, limit_frame_rate,
-    open_url,
+    FrameRateLimit, Haptic, IdleInhibitor, OpenUrlError, UrlRequest, haptic, inhibit_idle,
+    limit_frame_rate, open_url,
 };
 use crate::element::{AnyElement, IntoElement, UpdateQueue, WeakUpdateQueue};
 use crate::geometry::{Point, Size};
@@ -1042,6 +1043,7 @@ pub(crate) fn new_book(
             inhibiting: Rc::default(),
             frame_rates: Vec::new(),
             urls: Vec::new(),
+            haptic: Cell::new(None),
             root: root.clone(),
             pointer: Cell::default(),
             shown_title: Shown::new(String::new()),
@@ -1129,6 +1131,8 @@ pub(crate) struct WindowBook {
     frame_rates: Vec<Weak<f32>>,
     /// The links to open since the windowing layer last took them.
     urls: Vec<UrlRequest>,
+    /// The effect to play since the windowing layer last took one.
+    pub(crate) haptic: Cell<Option<Haptic>>,
     /// The owner of the surface.
     root: Owner,
     /// Where the pointer was last, in the window's logical pixels.

@@ -210,7 +210,8 @@ impl Phone {
         (let_it, self.follow(held))
     }
 
-    /// Does what the app asks of the clipboard, which holds `held` at first.
+    /// Does what the app asks of the clipboard, which holds `held` at first, and
+    /// passes over what a long press lets a finger feel.
     fn follow(&mut self, held: &str) -> Vec<Clip> {
         let mut clips = Vec::new();
         loop {
@@ -227,6 +228,7 @@ impl Phone {
                     clips.push(Clip::Took(text));
                     self.host.clipboard(1, 0, services::HAS_COPY, None);
                 }
+                services::LONG_PRESS => {}
                 _ => panic!("the app asked for service {service}"),
             }
         }

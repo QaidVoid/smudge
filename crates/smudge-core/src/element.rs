@@ -3626,6 +3626,10 @@ impl<W: Widget> Element<W> {
     /// On a node that also has [`keep_pointer_drag`](Self::keep_pointer_drag),
     /// the second tap of a double tap is a long press as soon as the finger
     /// comes down, so a drag can follow it at once.
+    ///
+    /// A finger that rested feels [`Haptic::LongPress`](crate::window::Haptic::LongPress)
+    /// where the system has such effects, or what the handler asks for with
+    /// [`window::haptic`](crate::window::haptic) instead.
     pub fn on_long_press(mut self, handler: impl FnMut(Point) + 'static) -> Self {
         let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
         watchers.long_press = Some(Box::new(crate::hot::wrap1_mut(handler)));

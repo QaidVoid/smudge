@@ -19,6 +19,7 @@ use crate::geometry::{Point, Rect};
 use crate::input::{
     GestureEvent, GesturePhase, Pointer, PointerButton, PointerId, PointerKind, TouchSelection,
 };
+use crate::window::{self, Haptic};
 
 use super::interaction::{Handlers, Interaction, past_slop};
 use super::{PointerPresence, WidgetId, WidgetTree};
@@ -693,7 +694,7 @@ impl WidgetTree {
             contact.presses = true;
             contact.rests = !again;
             if again {
-                self.long_press(new);
+                self.long_press(new, false);
             }
             if self.touch.contacts[new].hold == Hold::Waiting
                 && self.pan_target(new, &scrolls).is_none()
@@ -975,7 +976,7 @@ impl WidgetTree {
             if now.saturating_duration_since(began) >= self.touch.long_press() {
                 self.touch.contacts[at].rests = false;
                 let _origin = self.editor_origin(EditorOrigin::User);
-                self.long_press(at);
+                self.long_press(at, true);
             }
         }
         self.ask_by_finger(None);
@@ -985,7 +986,10 @@ impl WidgetTree {
     /// long press or a context menu, or starts the press of a node that can
     /// be dragged. A node with a context menu that can be dragged is pressed
     /// first, and the menu waits until the finger is lifted without a drag.
-    fn long_press(&mut self, at: usize) {
+    ///
+    /// The finger feels it once something takes it, unless it is the second tap
+    /// of a double tap and has not `rested`.
+    fn long_press(&mut self, at: usize, rested: bool) {
         if !self.lands(at) {
             self.end_tap(at);
             return;
@@ -1029,6 +1033,9 @@ impl WidgetTree {
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
+        if rested && !menu {
+            owner.with(|| window::haptic(Haptic::LongPress));
+        }
         if selects {
             self.claim_press(id, position);
         }
@@ -1089,10 +1096,14 @@ impl WidgetTree {
         })
     }
 
-    /// Asks for the context menu of what the finger at `at` came down on.
+    /// Asks for the context menu of what the finger at `at` came down on, and
+    /// lets the finger feel it.
     fn open_menu(&mut self, at: usize, position: Point) {
         let [.., held] = self.touch.contacts[at].reach;
         self.dismiss_outside(position);
+        if let Some(owner) = held.and_then(|id| self.owner(id)) {
+            owner.with(|| window::haptic(Haptic::LongPress));
+        }
         self.run_context_menu(held, position);
     }
 

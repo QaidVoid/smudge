@@ -7,12 +7,12 @@ use smudge_core::element::IntoElement;
 use smudge_core::input::{ClipboardAction, Handled};
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 use smudge_core::widget::panel;
-use smudge_core::window::{self, Cursor, OpenUrlError, ResizeEdge};
+use smudge_core::window::{self, Cursor, Haptic, OpenUrlError, ResizeEdge};
 use smudge_platform::WindowOptions;
 
 use super::{
-    COPY, COPY_SECRET, CUT, CUT_SECRET, HAS_COPY, HAS_TEXT, Host, LONGEST, OPEN, READ, WANTS_COPY,
-    WANTS_CUT, WANTS_PASTE,
+    CONFIRM, COPY, COPY_SECRET, CUT, CUT_SECRET, HAS_COPY, HAS_TEXT, Host, LONG_PRESS, LONGEST,
+    OPEN, READ, REJECT, TICK, WANTS_COPY, WANTS_CUT, WANTS_PASTE,
 };
 use crate::motion::Motion;
 use crate::{run, wire};
@@ -33,6 +33,8 @@ struct Android {
     links: Vec<String>,
     /// Whether an app takes them.
     opens: bool,
+    /// The effects it was asked for.
+    effects: Vec<i32>,
 }
 
 /// The phone, whose Java side answers the host as `Services.java` does.
@@ -117,6 +119,7 @@ impl Phone {
                     self.android.links.push(text);
                     self.host.opened(self.android.opens);
                 }
+                TICK | LONG_PRESS | CONFIRM | REJECT => self.android.effects.push(service),
                 _ => panic!("the host asked for nothing"),
             }
         }
@@ -366,6 +369,27 @@ fn what_an_ended_app_left_does_not_reach_the_clipboard_later() {
 }
 
 #[test]
+fn a_finger_feels_each_effect_at_once_and_none_that_a_gone_view_left() {
+    let (mut phone, _) = reader();
+    for haptic in [
+        Haptic::Tick,
+        Haptic::LongPress,
+        Haptic::Confirm,
+        Haptic::Reject,
+    ] {
+        phone.app(|| window::haptic(haptic));
+    }
+    let effects = std::mem::take(&mut phone.android.effects);
+    assert_eq!(effects, [TICK, LONG_PRESS, CONFIRM, REJECT]);
+    phone.host.destroyed(1, false);
+    phone.app(|| window::haptic(Haptic::Tick));
+    phone.host.create(2, 200, 100, 2.0);
+    phone.host.started(2);
+    phone.follow();
+    assert_eq!(phone.android.effects, []);
+}
+
+#[test]
 fn the_screen_stays_on_only_for_a_live_request_in_a_view_that_is_seen() {
     let (mut phone, _) = reader();
     assert!(!phone.asks(wire::SCREEN_ON));
@@ -445,7 +469,7 @@ fn java_and_rust_agree_on_every_service() {
             .collect()
     };
     let rust = numbers(RUST, "const ");
-    assert_eq!(rust.len(), 13, "a constant was added, or one is not read");
+    assert_eq!(rust.len(), 17, "a constant was added, or one is not read");
     assert_eq!(numbers(SERVICES, "static final int "), rust);
 }
 

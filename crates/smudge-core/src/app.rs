@@ -1330,6 +1330,12 @@ impl App {
         crate::window::requests::take_urls(&self.surface.window)
     }
 
+    /// Takes the effect that [`window::haptic`](crate::window::haptic) or a long
+    /// press asked for since the last call. The windowing layer plays it.
+    pub fn take_haptic(&mut self) -> Option<crate::window::Haptic> {
+        self.surface.window.borrow().haptic.take()
+    }
+
     /// Returns whether something in the surface asks to keep the screen on
     /// through [`window::inhibit_idle`](crate::window::inhibit_idle).
     pub fn idle_inhibited(&self) -> bool {

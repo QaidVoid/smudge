@@ -28,8 +28,8 @@
 # emulator too, the language of the app alone and the keyboard, and sets them
 # back also when it is interrupted.
 # With --services it checks the
-# clipboard, links and a screen that stays on, which runs only on an emulator,
-# and one without a mail app. With --reader it reads the app as a screen reader
+# clipboard, links, a screen that stays on and what a finger feels, which runs
+# only on an emulator, and one without a mail app, and takes a debug build. With --reader it reads the app as a screen reader
 # does and acts in it, which takes a debug build. With --menu it opens the menu over the fields of
 # the app and over an EditText with a finger, and compares when it opens, what
 # it holds and what each item does. It also selects text outside of a field, and

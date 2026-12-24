@@ -1,5 +1,6 @@
 //! What an application asks of the system beyond its window: to keep the
-//! screen on, to draw fewer frames and to open a link.
+//! screen on, to draw fewer frames, to open a link and to let a finger feel what
+//! happened.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -144,6 +145,50 @@ pub(crate) fn frame_rate_limit(book: &RefCell<WindowBook>) -> Option<f32> {
     let book = book.borrow();
     let live = book.frame_rates.iter().filter_map(Weak::upgrade);
     live.map(|limit| *limit).reduce(f32::min)
+}
+
+/// Lets the finger on the screen feel what happened, with an effect of the
+/// system.
+///
+/// The person decides in the settings of the device whether they want to feel
+/// anything and how strongly, and no app gets around that. Call this in the
+/// handler of the input that it answers. A device plays one effect at a time, so
+/// of several calls during one input the last one counts.
+///
+/// A long press needs no call. When it selects a word, opens a context menu or
+/// runs [`on_long_press`](crate::element::Element::on_long_press), the finger
+/// feels [`Haptic::LongPress`], and a call in that handler takes its place.
+///
+/// Only Android has effects so far, while the app is in sight. On every other
+/// system the call does nothing, and so it does with no application above the
+/// running code.
+///
+/// ```
+/// use smudge_core::widget::panel;
+/// use smudge_core::window::{self, Haptic};
+///
+/// let save = panel().on_press(|| window::haptic(Haptic::Confirm));
+/// ```
+pub fn haptic(effect: Haptic) {
+    if let Some((_, book)) = runtime::app_service(|root| &root.window_book) {
+        book.borrow().haptic.set(Some(effect));
+    }
+}
+
+/// What a finger feels through [`haptic`], named after what happened. How it
+/// feels is up to the device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Haptic {
+    /// A value moved on by one step, as in a picker. It is light, because many
+    /// can follow each other.
+    Tick,
+    /// A finger rested long enough to do something else than a tap.
+    LongPress,
+    /// Something succeeded, such as a payment.
+    Confirm,
+    /// Something failed or is not possible.
+    Reject,
 }
 
 /// Opens `url` in the app the person uses for it, and calls `done` once with

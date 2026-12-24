@@ -10,14 +10,14 @@ use smudge_core::app::App;
 use smudge_core::element::{Element, IntoElement, Layer, Placement, TOOLTIP_DELAY, for_each, show};
 use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::input::{
-    Drag, GestureEvent, GesturePhase, Handled, InputEvent, Pointer, PointerButton, PointerId,
+    Drag, GestureEvent, GesturePhase, Handled, InputEvent, Key, Pointer, PointerButton, PointerId,
     PointerKind,
 };
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Edges, Length, Overflow, px};
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
-use smudge_core::window::WindowAttributes;
+use smudge_core::window::{self, Haptic, WindowAttributes};
 use smudge_test::Harness;
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -490,6 +490,100 @@ fn a_long_press_opens_the_context_menu_and_presses_nothing() {
     harness.advance(Duration::from_millis(500));
     up(&mut harness, finger(1), at(50.0, 50.0));
     assert_eq!(lines(&log), ["down", "cancel", "menu 50"]);
+}
+
+/// Rests a finger for a second and lifts it, and returns what it felt while it
+/// rested and when it was lifted.
+fn felt(content: impl IntoElement) -> [Option<Haptic>; 2] {
+    let mut harness = harness(content);
+    down(&mut harness, finger(1), at(50.0, 50.0));
+    assert_eq!(harness.app().take_haptic(), None);
+    harness.advance(Duration::from_millis(500));
+    let rested = harness.app().take_haptic();
+    harness.advance(Duration::from_millis(500));
+    assert_eq!(harness.app().take_haptic(), None, "once for each press");
+    up(&mut harness, finger(1), at(50.0, 50.0));
+    [rested, harness.app().take_haptic()]
+}
+
+#[test]
+fn a_finger_feels_a_long_press_once_when_something_takes_it() {
+    let log = Log::default();
+    let press = Some(Haptic::LongPress);
+    let source = || target(&log).drag_source(|| 7_u32);
+    assert_eq!(felt(target(&log).on_long_press(|_| {})), [press, None]);
+    assert_eq!(felt(target(&log).on_context_menu(|_| {})), [press, None]);
+    let later = source().on_context_menu(|_| {});
+    assert_eq!(felt(later), [None, press], "the menu opens at the end");
+    assert_eq!(felt(target(&log)), [None, None]);
+    assert_eq!(felt(source()), [None, None]);
+    let off = target(&log).on_long_press(|_| {}).disabled(|| true);
+    assert_eq!(felt(off), [None, None]);
+}
+
+#[test]
+fn a_drag_that_a_rested_finger_starts_opens_no_menu_to_feel() {
+    let source = target(&Log::default()).drag_source(|| 7_u32);
+    let mut harness = harness(source.on_context_menu(|_| {}));
+    down(&mut harness, finger(1), at(50.0, 50.0));
+    harness.advance(Duration::from_millis(500));
+    moved(&mut harness, finger(1), at(50.0, 90.0));
+    up(&mut harness, finger(1), at(50.0, 90.0));
+    assert_eq!(harness.app().take_haptic(), None);
+}
+
+#[test]
+fn only_a_finger_on_the_screen_feels_a_long_press() {
+    let log = Log::default();
+    let menu = Rc::clone(&log);
+    let mut harness = harness(
+        panel()
+            .width(px(100.0))
+            .height(px(100.0))
+            .focusable()
+            .on_context_menu(move |_| say(&menu, "menu")),
+    );
+    harness.press_key(Key::Tab);
+    harness.press_key(Key::ContextMenu);
+    harness.event(InputEvent::PointerDown {
+        position: at(50.0, 50.0),
+        button: PointerButton::Secondary,
+        pointer: Pointer::MOUSE,
+    });
+    assert_eq!(lines(&log), ["menu", "menu"]);
+    harness.event(InputEvent::PointerUp {
+        position: at(50.0, 50.0),
+        button: PointerButton::Secondary,
+        pointer: Pointer::MOUSE,
+    });
+    harness.button_down(at(50.0, 50.0));
+    harness.advance(Duration::from_secs(1));
+    harness.button_up(at(50.0, 50.0));
+    let mut touchpad = finger(1);
+    touchpad.on_touchpad = true;
+    down(&mut harness, touchpad, at(50.0, 50.0));
+    harness.advance(Duration::from_secs(1));
+    up(&mut harness, touchpad, at(50.0, 50.0));
+    harness.event(InputEvent::PointerHandedOver {
+        position: at(50.0, 50.0),
+        pointer: finger(2),
+    });
+    harness.advance(Duration::from_secs(1));
+    up(&mut harness, finger(2), at(50.0, 50.0));
+    assert!(lines(&log).is_empty());
+    assert_eq!(harness.app().take_haptic(), None);
+}
+
+#[test]
+fn the_effect_that_a_long_press_asks_for_takes_the_place_of_its_own() {
+    let log = Log::default();
+    let refuses = target(&log).on_long_press(|_| {
+        window::haptic(Haptic::Tick);
+        window::haptic(Haptic::Reject);
+    });
+    assert_eq!(felt(refuses), [Some(Haptic::Reject), None]);
+    let refuses = target(&log).on_context_menu(|_| window::haptic(Haptic::Reject));
+    assert_eq!(felt(refuses), [Some(Haptic::Reject), None]);
 }
 
 #[test]
@@ -1562,6 +1656,7 @@ fn the_second_tap_of_a_double_tap_is_a_long_press_at_once() {
     harness.advance(Duration::from_millis(200));
     down(&mut harness, finger(1), at(50.0, 60.0));
     assert_eq!(lines(&log), ["down", "long 60"]);
+    assert_eq!(harness.app().take_haptic(), None, "no finger rested");
     moved(&mut harness, finger(1), at(50.0, 90.0));
     up(&mut harness, finger(1), at(50.0, 90.0));
     assert_eq!(

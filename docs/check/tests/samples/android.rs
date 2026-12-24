@@ -223,6 +223,18 @@ mod screen {
     }
 }
 
+mod effects {
+    use smudge::core::window::{self, Haptic};
+    use smudge::prelude::*;
+
+    fn save(store: impl Fn() -> bool + 'static) -> impl IntoElement {
+        button("Save").on_press(move || {
+            let effect = if store() { Haptic::Confirm } else { Haptic::Reject };
+            window::haptic(effect);
+        })
+    }
+}
+
 mod backup {
     use std::fs;
     use std::path::{Path, PathBuf};

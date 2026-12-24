@@ -25,6 +25,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.PointerIcon;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -563,6 +564,15 @@ public final class Hosted extends Instrumentation {
             tap(350, 500);
             Screen.await("the handler's field again", () -> manager.isActive(field));
             sendStringSync("b");
+            if (turn == 0) {
+                Effects effects = new Effects(this);
+                long down = SystemClock.uptimeMillis();
+                touch(down, MotionEvent.ACTION_DOWN, 350, 500);
+                SystemClock.sleep(ViewConfiguration.getLongPressTimeout() + 200);
+                touch(down, MotionEvent.ACTION_UP, 350, 500);
+                boolean once = effects.are("0 finished");
+                check("a finger feels the long press of the handler's field once", once);
+            }
         }
         CharSequence text = ((EditText) field).getText();
         check("the handler's field has " + text, text.toString().equals("bb"));

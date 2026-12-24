@@ -1004,6 +1004,31 @@ fn keep_on(measuring: RwSignal<bool>) {
 
 The request ends when the value is dropped. Here the effect owns the cell that holds it, so a page that closes never leaves the screen on. Every call is a request of its own, and the screen can go off once the last one has ended. A request also belongs to the window that shows the calling scope and holds only while that window is on the screen. It needs no permission and costs nothing in the background. On other systems the call does nothing yet.
 
+**What a finger feels.** `window::haptic` plays one of the phone's own effects, so a person notices something without looking at it:
+
+```rust
+use smudge::core::window::{self, Haptic};
+use smudge::prelude::*;
+
+fn save(store: impl Fn() -> bool + 'static) -> impl IntoElement {
+    button("Save").on_press(move || {
+        let effect = if store() { Haptic::Confirm } else { Haptic::Reject };
+        window::haptic(effect);
+    })
+}
+```
+
+| Effect | What it is for |
+|---|---|
+| `Haptic::Tick` | A value moves on by one step, as in a picker. |
+| `Haptic::LongPress` | A finger rested long enough. |
+| `Haptic::Confirm` | Something succeeded. |
+| `Haptic::Reject` | Something failed or is not possible. |
+
+A long press needs no call. The finger feels it when it selects a word, opens the menu of `on_context_menu` or runs `on_long_press`, and nothing when nothing takes it. In a handler of one of the two, a call of your own replaces that effect. The widgets play nothing else by themselves, so an app decides where an effect helps.
+
+The person decides in Android's settings whether they feel touches and how strongly. Android applies that by itself, and an app has no way around it. The effects need no permission. How they feel is up to the phone, and Android 10 has none of its own for `Confirm` and `Reject`, so there they feel like a key and like a long press. An effect belongs to what the finger does right now, so a call does nothing while the app is out of sight. On other systems it does nothing yet.
+
 ## Saving, sharing and opening files
 
 The person says where a file goes and which one the app gets, in screens of the system. No permission is needed for it. This page saves a table, sends it to another app and takes one back:

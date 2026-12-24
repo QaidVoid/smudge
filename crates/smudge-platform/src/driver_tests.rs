@@ -19,7 +19,7 @@ use smudge_core::style::{WritingDirection, pct, px};
 use smudge_core::theme::ColorValue;
 use smudge_core::timer;
 use smudge_core::widget::panel;
-use smudge_core::window::{self, Cursor, OpenUrlError, WindowAttributes};
+use smudge_core::window::{self, Cursor, Haptic, OpenUrlError, WindowAttributes};
 use smudge_text::{TextInputExt, TextSystem, text_input};
 
 use super::{DEFAULT_PERIOD, Driver};
@@ -337,6 +337,29 @@ fn a_link_opens_only_while_the_app_is_in_sight() {
     system.settle(&mut driver);
     assert_eq!(screen.requests.take(), ["OpenUrl(UrlRequest)"]);
     assert_eq!(answers.take(), [], "the window has yet to answer");
+}
+
+#[test]
+fn a_finger_feels_only_what_happens_while_the_app_is_in_sight() {
+    let mut system = FakeLoop::new();
+    let screen = Rc::clone(&system.screen);
+    let mut driver = system.start(panel, |_| {});
+    driver.app.configure(|_| window::haptic(Haptic::Tick));
+    system.settle(&mut driver);
+    system.create(&mut driver, 120, 80, 1.0);
+    let felt = || {
+        let mut requests = screen.requests.take();
+        requests.retain(|text| text.starts_with("Haptic"));
+        requests
+    };
+    assert_eq!(felt(), [""; 0], "it is not made up for later");
+    driver.app.configure(|_| {
+        window::haptic(Haptic::Tick);
+        window::haptic(Haptic::Confirm);
+    });
+    system.settle(&mut driver);
+    system.settle(&mut driver);
+    assert_eq!(felt(), ["Haptic(Confirm)"]);
 }
 
 #[test]

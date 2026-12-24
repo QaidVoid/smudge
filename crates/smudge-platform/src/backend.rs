@@ -58,7 +58,9 @@ use smudge_core::text::TextScale;
 use smudge_core::window::SurfaceId;
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::window::{BackProgress, Capability};
-use smudge_core::window::{Cursor, OutputId, UrlRequest, WindowCommand, WindowState as Geometry};
+use smudge_core::window::{
+    Cursor, Haptic, OutputId, UrlRequest, WindowCommand, WindowState as Geometry,
+};
 use web_time::Instant;
 
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
@@ -400,6 +402,12 @@ pub enum SurfaceRequest<'a> {
         expect(dead_code, reason = "a web page opens no links yet")
     )]
     OpenUrl(UrlRequest),
+    /// Let the finger on the screen feel this.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a web page has no such effects yet")
+    )]
+    Haptic(Haptic),
 }
 
 /// The window system an app runs on.

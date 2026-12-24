@@ -7,11 +7,13 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.PersistableBundle;
 import android.util.Log;
+import android.view.HapticFeedbackConstants;
 import java.nio.charset.StandardCharsets;
 
-/** What the app asks of Android besides its window: the clipboard and links. */
+/** What the app asks of Android besides its window: the clipboard, links and what a finger feels. */
 final class Services {
     static final int COPY = 1;
     static final int COPY_SECRET = 2;
@@ -27,6 +29,11 @@ final class Services {
     static final int HAS_TEXT = 11;
     static final int WANTS_ALL = 12;
     static final int CLOSED = 13;
+
+    static final int TICK = 14;
+    static final int LONG_PRESS = 15;
+    static final int CONFIRM = 16;
+    static final int REJECT = 17;
 
     /** How much is carried out before the thread gets to do something else. */
     private static final int BATCH = 64;
@@ -105,6 +112,12 @@ final class Services {
                 if (service == 0) {
                     return;
                 }
+                if (service >= TICK) {
+                    if (view != null) {
+                        view.performHapticFeedback(effect(service));
+                    }
+                    continue;
+                }
                 String text = StandardCharsets.UTF_8.decode(Native.serviceText()).toString();
                 if (service == OPEN) {
                     SmudgeView.follow(Native.opened(view != null && open(view.getContext(), text)));
@@ -125,6 +138,26 @@ final class Services {
             SmudgeView.turnSoon();
         } finally {
             running = false;
+        }
+    }
+
+    /**
+     * Returns Android's name for an effect. Before Android 11 there is none for success and failure,
+     * so those of a key and of a long press stand in.
+     */
+    private static int effect(int service) {
+        boolean named = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
+        switch (service) {
+            case TICK:
+                return HapticFeedbackConstants.CLOCK_TICK;
+            case CONFIRM:
+                return named
+                        ? HapticFeedbackConstants.CONFIRM
+                        : HapticFeedbackConstants.VIRTUAL_KEY;
+            case REJECT:
+                return named ? HapticFeedbackConstants.REJECT : HapticFeedbackConstants.LONG_PRESS;
+            default:
+                return HapticFeedbackConstants.LONG_PRESS;
         }
     }
 

@@ -8,6 +8,7 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.os.PersistableBundle;
@@ -21,11 +22,13 @@ import android.view.Window;
 import android.view.WindowManager;
 import java.io.BufferedReader;
 import java.io.FileReader;
+import java.lang.reflect.Method;
 import java.util.function.BooleanSupplier;
 
 /**
- * Copies and pastes with the scene of {@code src/services.rs}, opens links and lets the screen go
- * off. It writes to the clipboard and changes settings, so it refuses to run on a phone.
+ * Copies and pastes with the scene of {@code src/services.rs}, opens links, plays effects for a
+ * finger and lets the screen go off. It writes to the clipboard and changes settings, so it refuses
+ * to run on a phone.
  */
 public final class Services extends Instrumentation {
     private static final String TAG = "smudge-check";
@@ -59,6 +62,7 @@ public final class Services extends Instrumentation {
             texts();
             focus();
             links();
+            effects();
             screen();
             leave();
         } catch (Exception error) {
@@ -172,6 +176,47 @@ public final class Services extends Instrumentation {
         expect("Err(NoApp)", ask("open mailto:nobody@example.com"), "a link that no app takes");
         expect("Err(Scheme)", ask("open file:///sdcard"), "a link into the device");
         holds(activity.hasWindowFocus(), "the app is still in front");
+    }
+
+    /** The finger feels each effect, and nothing once the person wants none. */
+    private void effects() throws Exception {
+        boolean named = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
+        Class<?> library =
+                Class.forName("dev.smudge.Services", true, getTargetContext().getClassLoader());
+        Method effect = library.getDeclaredMethod("effect", int.class);
+        effect.setAccessible(true);
+        for (int[] pair :
+                new int[][] {{14, 4}, {15, 0}, {16, named ? 16 : 1}, {17, named ? 17 : 0}}) {
+            Object number = effect.invoke(null, pair[0]);
+            holds(number.equals(pair[1]), "Android's number for the effect " + pair[0]);
+        }
+        Effects effects = new Effects(this);
+        String[] settings = {"system haptic_feedback_enabled", "system haptic_feedback_intensity"};
+        String[] own = new String[2];
+        for (int at = 0; at < 2; at++) {
+            own[at] = shell("settings get " + settings[at]);
+        }
+        try {
+            for (boolean wants : new boolean[] {true, false}) {
+                if (!wants) {
+                    for (String setting : settings) {
+                        shell("settings put " + setting + " 0");
+                    }
+                }
+                String end = wants ? " finished" : " ignored_for_settings";
+                String[] calls = {"tick", "confirm", "reject"};
+                String[] numbers = {"4", "16", "17"};
+                for (int at = 0; at < 3; at++) {
+                    expect("done", ask("feel " + calls[at]), "the app goes on after the effect");
+                    String what = " feels " + calls[at] + " while the person wants it: " + wants;
+                    holds(effects.are(numbers[at] + end), "a finger" + what);
+                }
+            }
+        } finally {
+            for (int at = 0; at < 2; at++) {
+                restore(settings[at], own[at]);
+            }
+        }
     }
 
     private void screen() throws Exception {

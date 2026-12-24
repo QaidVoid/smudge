@@ -1079,8 +1079,8 @@ impl Pane {
     }
 
     /// Hands on what the app asks of the system beyond its window. Without a
-    /// surface nobody sees the app, so no link opens and the next surface hears
-    /// whether to keep the screen on.
+    /// surface nobody sees the app, so no link opens, no finger feels anything and
+    /// the next surface hears whether to keep the screen on.
     pub(super) fn apply_requests(&mut self, app: &mut App) {
         let shown = self.is_shown();
         for _ in 0..LINK_ROUNDS {
@@ -1095,6 +1095,9 @@ impl Pane {
                     link.answer(Err(OpenUrlError::Unavailable));
                 }
             }
+        }
+        if let Some(haptic) = app.take_haptic().filter(|_| shown) {
+            self.backend.request(SurfaceRequest::Haptic(haptic));
         }
         let inhibited = app.idle_inhibited();
         if shown && inhibited != self.idle_inhibited {

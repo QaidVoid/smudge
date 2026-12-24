@@ -1,5 +1,5 @@
-//! What the app asks of Android besides its window: the clipboard, links and a
-//! screen that stays on.
+//! What the app asks of Android besides its window: the clipboard, links, a
+//! screen that stays on and effects that a finger feels.
 //!
 //! Rust never calls Java, so it has no way to ask for the clipboard in the
 //! middle of a handler. An input that pastes waits here until Java has read
@@ -16,7 +16,7 @@ use smudge_core::app::App;
 use smudge_core::clipboard::Clipboard;
 use smudge_core::editor::EditorKey;
 use smudge_core::input::{ClipboardAction, InputEvent, TextTouch};
-use smudge_core::window::{Cursor, OpenUrlError, ResizeEdge, UrlRequest};
+use smudge_core::window::{Cursor, Haptic, OpenUrlError, ResizeEdge, UrlRequest};
 use smudge_platform::backend::{DriverHandle, ExternalEvent, SurfaceRequest};
 
 use super::Host;
@@ -33,6 +33,14 @@ pub(super) const CUT: i32 = 3;
 pub(super) const CUT_SECRET: i32 = 4;
 /// Open the text as a link, and call `opened`.
 const OPEN: i32 = 5;
+/// Let the finger feel one step of a value.
+const TICK: i32 = 14;
+/// Let the finger feel that it rested long enough.
+pub(super) const LONG_PRESS: i32 = 15;
+/// Let the finger feel that something succeeded.
+const CONFIRM: i32 = 16;
+/// Let the finger feel that something failed.
+const REJECT: i32 = 17;
 
 /// The person copies what is selected.
 pub(super) const WANTS_COPY: i32 = 6;
@@ -67,6 +75,8 @@ enum Service {
     },
     Open(UrlRequest),
     Read(Paste),
+    /// Which effect to play.
+    Haptic(i32),
 }
 
 /// An input that pastes, before the clipboard was read for it.
@@ -153,6 +163,16 @@ impl Services {
             SurfaceRequest::OpenUrl(request) if request.url().len() <= LONGEST => {
                 self.waiting.borrow_mut().push_back(Service::Open(request));
             }
+            SurfaceRequest::Haptic(haptic) => {
+                let kind = match haptic {
+                    Haptic::Tick => TICK,
+                    Haptic::LongPress => LONG_PRESS,
+                    Haptic::Confirm => CONFIRM,
+                    Haptic::Reject => REJECT,
+                    _ => return false,
+                };
+                self.waiting.borrow_mut().push_back(Service::Haptic(kind));
+            }
             _ => return false,
         }
         true
@@ -218,6 +238,7 @@ impl Services {
                 self.reading.replace(Some(paste));
                 (READ, String::new())
             }
+            Some(Service::Haptic(kind)) => (kind, String::new()),
         };
         self.text.replace(text);
         kind

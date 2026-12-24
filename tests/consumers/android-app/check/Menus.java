@@ -44,7 +44,8 @@ import java.util.TreeSet;
  * Opens the menu over the fields of {@code src/typing.rs} and over an {@link EditText} at the same
  * place, with a finger, and compares when it opens, what it holds and what each item does. Then it
  * opens it while the app calls Java code of its own, and over the text of {@code src/reading.rs}. It
- * writes to the clipboard, so it refuses to run on a phone.
+ * also compares what the finger feels, where Android tells. It writes to the clipboard, so it refuses
+ * to run on a phone.
  */
 public final class Menus extends Instrumentation {
     private static final String TAG = "smudge-check";
@@ -64,6 +65,7 @@ public final class Menus extends Instrumentation {
     private EditText edit;
     private ClipboardManager clipboard;
     private UiAutomation system;
+    private Effects effects;
     private float density;
     private String failure;
 
@@ -227,6 +229,7 @@ public final class Menus extends Instrumentation {
                 AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
                         | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
         system.setServiceInfo(info);
+        effects = new Effects(this);
         launch("typing");
         density = activity.getResources().getDisplayMetrics().density;
         clipboard = activity.getSystemService(ClipboardManager.class);
@@ -288,13 +291,15 @@ public final class Menus extends Instrumentation {
                     hold(HELD);
                     sides[at].begin(empty ? "" : TEXT);
                     SystemClock.sleep(400);
+                    effects.next();
                     gesture.getValue().run(sides[at]);
                     boolean comes =
                             at == 0
                                     ? edit.getSelectionStart() != edit.getSelectionEnd()
                                     : !found[0].startsWith("[]");
                     Map<String, Rect> menu = menu(comes ? 20000 : 1500);
-                    found[at] = known(menu) + " in " + sides[at].state();
+                    found[at] = known(menu) + " feeling " + effects.next();
+                    found[at] += " in " + sides[at].state();
                     if (at == 1) {
                         only(menu, name);
                         clear(menu, sides[at], name);
@@ -526,7 +531,9 @@ public final class Menus extends Instrumentation {
         float x = at[0] + 30 * density;
 
         hold(HELD);
+        effects.next();
         press(x, row(at, 3));
+        holds(effects.are("0 finished"), "the finger feels once that it selects a word");
         TreeSet<String> items = new TreeSet<>(menu().keySet());
         holds(
                 items.equals(new TreeSet<>(Arrays.asList(copy, all))),
@@ -570,6 +577,9 @@ public final class Menus extends Instrumentation {
             swipe(x, row(at, 6), row(at, 1));
         }
         holds(menu().isEmpty(), "a swipe over text opens no menu");
+        effects.next();
+        press(activity.getWindow().getDecorView().getWidth() - 20 * density, row(at, 6));
+        holds(effects.are(), "a finger beside the text feels nothing");
         float line = row(at, 5);
         press(x, line);
         for (int look = 0; look < 5 && menu().isEmpty(); look++) {

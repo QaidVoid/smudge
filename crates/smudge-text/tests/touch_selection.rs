@@ -17,6 +17,7 @@ use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{TextAlign, px};
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
+use smudge_core::window::Haptic;
 use smudge_test::Harness;
 use smudge_text::{
     CaretRange, Editor, InlineImage, LabelExt, SelectableExt, Span, SpanStyle, TextStyle,
@@ -189,6 +190,8 @@ fn on(key: usize, byte: usize) -> Point {
 fn a_long_press_selects_a_word_with_a_handle_at_each_end_and_the_menu_after_it() {
     let mut scene = Scene::labels();
     scene.long_press(on(0, 7));
+    let felt = scene.harness.app().take_haptic();
+    assert_eq!(felt, Some(Haptic::LongPress));
     assert_eq!(scene.touch(), TextTouch::Drags);
     assert_eq!(scene.copied().as_deref(), Some("brave"));
     scene.up(on(0, 7));
@@ -205,6 +208,7 @@ fn a_long_press_selects_a_word_with_a_handle_at_each_end_and_the_menu_after_it()
 fn a_long_press_beside_the_text_selects_nothing() {
     let mut scene = Scene::labels();
     scene.long_press(moved(at(0, 21), 30.0, 0.0));
+    assert_eq!(scene.harness.app().take_haptic(), None);
     assert_eq!((scene.touch(), scene.copied()), (TextTouch::Idle, None));
     assert!(scene.tips().is_empty());
 }
@@ -359,6 +363,7 @@ fn a_double_tap_selects_a_word() {
     assert_eq!(scene.copied(), None);
     scene.down(on(0, 8));
     assert_eq!(scene.copied().as_deref(), Some("brave"));
+    assert_eq!(scene.harness.app().take_haptic(), None);
     scene.go(on(0, 13));
     scene.up(on(0, 13));
     assert_eq!(scene.copied().as_deref(), Some("brave new"));

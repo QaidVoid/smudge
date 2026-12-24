@@ -10,7 +10,7 @@ use smudge::core::clipboard;
 use smudge::core::input::{ClipboardAction, Handled};
 use smudge::core::reactive::RenderEffect;
 use smudge::core::timer;
-use smudge::core::window;
+use smudge::core::window::{self, Haptic};
 use smudge::prelude::*;
 
 /// Opens the app.
@@ -64,6 +64,14 @@ fn obey(text: &str, awake: &RwSignal<bool>) {
         }
         Some(("secret", text)) => {
             clipboard::with(|clipboard| clipboard.try_set_sensitive(String::from(text)));
+        }
+        Some(("feel", effect)) => {
+            window::haptic(match effect {
+                "tick" => Haptic::Tick,
+                "confirm" => Haptic::Confirm,
+                _ => Haptic::Reject,
+            });
+            answer("done");
         }
         Some(("repeat", count)) => answer(&"x".repeat(number(count))),
         _ => answer(&format!("pasted {text}")),
