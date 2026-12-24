@@ -733,3 +733,20 @@ fn recoloring_an_editor_preserves_its_target_across_a_short_line() {
     editor.move_down();
     assert_eq!(editor.caret_range().caret, 19);
 }
+
+#[test]
+fn the_caret_after_a_tab_stands_where_the_text_goes_on() {
+    let caret = |text: &str, at: usize| {
+        let editor = editor_with(text);
+        editor.set_caret_range(crate::CaretRange::at(at));
+        editor
+            .cursor_geometry(1.0)
+            .expect("the editor has a caret")
+            .x0
+    };
+
+    let tabbed = caret("a\tb", 2);
+
+    assert!((tabbed - caret("a    b", 5)).abs() < 0.01);
+    assert!(tabbed > caret("a\tb", 1), "the tab has a width");
+}

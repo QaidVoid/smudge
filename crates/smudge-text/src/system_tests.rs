@@ -964,7 +964,14 @@ fn is_scanning() -> bool {
 #[test]
 fn text_in_the_default_font_waits_for_no_other_font() {
     assert!(start_while_scanning("covered", &[("First.ttf", REGULAR)]));
-    for text in ["", "Hello", "two\nlines", "Grüße,\ndéjà vu", "Привет"] {
+    for text in [
+        "",
+        "Hello",
+        "two\nlines",
+        "a\ttab",
+        "Grüße,\ndéjà vu",
+        "Привет",
+    ] {
         let layout = TextLayout::new(text, &TextStyle::default(), None);
         assert!(is_scanning(), "{text:?} waited");
         assert_eq!(first_font(&layout).is_some(), !text.is_empty(), "{text:?}");
@@ -993,11 +1000,10 @@ fn text_that_needs_another_font_waits_for_all_of_them() {
         let style = style.clone();
         Box::new(move || drop(TextLayout::new(text, &style, None))) as Box<dyn Fn()>
     };
-    let cases: [Case; 9] = [
+    let cases: [Case; 8] = [
         ("arabic", layout("Hello مرحبا", &plain)),
         ("emoji", layout("Done \u{1f389}", &plain)),
         ("presentation", layout("\u{a9}\u{fe0f}", &plain)),
-        ("tab", layout("Grüße\tvon", &plain)),
         ("monospace", layout("fn main()", &monospace)),
         ("named", layout("fn main()", &named)),
         (

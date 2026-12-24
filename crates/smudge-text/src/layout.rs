@@ -6,7 +6,7 @@
 //! rest of Smudge sees this wrapper, the font style types this crate
 //! re-exports, and, through the run iterator, parley's own public run types.
 
-use std::{collections::HashMap, ops::Range};
+use std::{borrow::Cow, collections::HashMap, ops::Range};
 
 use icu_segmenter::GraphemeClusterSegmenter;
 
@@ -266,6 +266,24 @@ impl TextLayout {
         direction: WritingDirection,
         system: &mut TextSystem,
     ) {
+        let shown = with_blank_controls(text);
+        self.shape_spaced(&shown, style, direction, system, &[]);
+        if matches!(shown, Cow::Owned(_)) {
+            let spacing = control_spacing(&mut self.layout, text);
+            self.shape_spaced(&shown, style, direction, system, &spacing);
+        }
+    }
+
+    /// Shapes `text` as [`TextLayout::shape`] does, with `spacing` added after
+    /// the spaces at its ranges.
+    fn shape_spaced(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        direction: WritingDirection,
+        system: &mut TextSystem,
+        spacing: &[(Range<usize>, f32)],
+    ) {
         // Layout units are logical pixels; scaling to a device happens in
         // the renderer, not here. Coordinates stay fractional so that a
         // renderer can quantize them itself.
@@ -288,6 +306,9 @@ impl TextLayout {
         builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
             style.line_height,
         )));
+        for (range, width) in spacing {
+            builder.push(StyleProperty::WordSpacing(*width), range.clone());
+        }
 
         builder.build_into(&mut self.layout, text);
     }
@@ -1282,6 +1303,72 @@ pub(crate) struct RichLayout {
     offsets: Vec<InlineOffsets>,
 }
 
+/// The width of a tab in spaces of its font.
+const TAB_SPACES: f32 = 4.0;
+
+/// How many ranges of word spacing one layout gets at most. The layout library
+/// panics at more than 65,535 styles, and a range inside a span takes two.
+const MAX_SPACINGS: usize = 16_384;
+
+/// Whether `c` is a control character that ends no line. A font without a glyph
+/// for it would draw the box of a missing glyph.
+fn is_blank_control(c: char) -> bool {
+    c.is_control() && !matches!(c, '\n' | '\r')
+}
+
+/// Returns `text` with a space of the same length in bytes in place of every
+/// control character that ends no line, so offsets stay valid.
+fn with_blank_controls(text: &str) -> Cow<'_, str> {
+    if !text.contains(is_blank_control) {
+        return text.into();
+    }
+    let blank = |c: char| match c {
+        c if !is_blank_control(c) => c,
+        c if c.is_ascii() => ' ',
+        _ => '\u{a0}',
+    };
+    text.chars().map(blank).collect()
+}
+
+/// Returns the word spacing that gives every control character of `text` its
+/// width, which is that of [`TAB_SPACES`] spaces for a tab and none for others.
+///
+/// Word spacing widens nothing but spaces, so neighbors of one width share a
+/// range when no space of the text lies between them. Past [`MAX_SPACINGS`]
+/// ranges, a control character keeps the width of one space.
+///
+/// `layout` holds the text of [`with_blank_controls`] without any spacing. Its
+/// lines start over.
+fn control_spacing<B: parley::Brush>(
+    layout: &mut parley::Layout<B>,
+    text: &str,
+) -> Vec<(Range<usize>, f32)> {
+    layout.break_all_lines(None);
+    let mut spacing: Vec<(Range<usize>, f32)> = Vec::new();
+    for line in layout.lines() {
+        for run in line.runs() {
+            for cluster in run.clusters() {
+                let at = cluster.text_range().start;
+                let Some(c) = text[at..].chars().next().filter(|c| is_blank_control(*c)) else {
+                    continue;
+                };
+                let spaces = if c == '\t' { TAB_SPACES } else { 0.0 };
+                spacing.push((at..at + c.len_utf8(), (spaces - 1.0) * cluster.advance()));
+            }
+        }
+    }
+    spacing.sort_unstable_by_key(|(range, _)| range.start);
+    spacing.dedup_by(|(next, width), (last, last_width)| {
+        let shared = width == last_width && !text[last.end..next.start].contains([' ', '\u{a0}']);
+        if shared {
+            last.end = next.end;
+        }
+        shared
+    });
+    spacing.truncate(MAX_SPACINGS);
+    spacing
+}
+
 /// The source and shaped byte ranges occupied by one inline image.
 #[derive(Clone)]
 struct InlineOffsets {
@@ -1293,7 +1380,7 @@ struct InlineOffsets {
 fn object_text<'a>(
     source: &'a str,
     spans: &[(Range<usize>, SpanFont)],
-) -> (std::borrow::Cow<'a, str>, Vec<InlineOffsets>) {
+) -> (Cow<'a, str>, Vec<InlineOffsets>) {
     if !spans.iter().any(|(_, font)| font.inline_box.is_some()) {
         return (source.into(), Vec::new());
     }
@@ -1344,87 +1431,97 @@ impl RichLayout {
         options: RichLayoutOptions<'_>,
     ) -> RichLayout {
         let (text, offsets) = object_text(text, spans);
+        let shown = with_blank_controls(&text);
         TextSystem::with(|system| {
-            system.check_fonts(&text, &base.family);
+            system.check_fonts(&shown, &base.family);
             if spans.iter().any(|(_, font)| font.monospace) {
                 system.finish_scan();
             }
             let family = system.fallback.stack(&base.family);
             if let Some(code_family) = options.code_family {
-                system.check_fonts(&text, code_family);
+                system.check_fonts(&shown, code_family);
             }
-            let mut builder =
-                system
-                    .rich_layouts
-                    .ranged_builder(&mut system.fonts, &text, 1.0, false);
-            if options.direction == WritingDirection::RightToLeft {
-                builder.set_base_direction(BaseDirection::Rtl);
-            }
-            if options.overflow_wrap_anywhere {
-                builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::Anywhere));
-            }
-            builder.push_default(StyleProperty::FontFamily(family));
-            builder.push_default(StyleProperty::FontSize(base.size));
-            builder.push_default(StyleProperty::FontWeight(base.weight));
-            if base.italic {
-                builder.push_default(StyleProperty::FontStyle(parley::FontStyle::Italic));
-            }
-            builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
-                base.line_height,
-            )));
-            let mut objects = offsets.iter();
-            for (index, (range, font)) in spans.iter().enumerate() {
-                let range = if font.inline_box.is_some() {
-                    objects
-                        .next()
-                        .expect("each image has a shaped range")
-                        .shaped
-                        .clone()
-                } else {
-                    let start = translate_offset(&offsets, range.start, false, true);
-                    start..start + range.len()
-                };
-                let brush = u32::try_from(index).unwrap_or(u32::MAX);
-                builder.push(StyleProperty::Brush(brush), range.clone());
-                if let Some(weight) = font.weight {
-                    builder.push(StyleProperty::FontWeight(weight), range.clone());
+            let mut build = |spacing: &[(Range<usize>, f32)]| {
+                let mut builder =
+                    system
+                        .rich_layouts
+                        .ranged_builder(&mut system.fonts, &shown, 1.0, false);
+                if options.direction == WritingDirection::RightToLeft {
+                    builder.set_base_direction(BaseDirection::Rtl);
                 }
-                if let Some(italic) = font.italic {
-                    let slant = if italic {
-                        parley::FontStyle::Italic
+                if options.overflow_wrap_anywhere {
+                    builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::Anywhere));
+                }
+                builder.push_default(StyleProperty::FontFamily(family.clone()));
+                builder.push_default(StyleProperty::FontSize(base.size));
+                builder.push_default(StyleProperty::FontWeight(base.weight));
+                if base.italic {
+                    builder.push_default(StyleProperty::FontStyle(parley::FontStyle::Italic));
+                }
+                builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
+                    base.line_height,
+                )));
+                let mut objects = offsets.iter();
+                for (index, (range, font)) in spans.iter().enumerate() {
+                    let range = if font.inline_box.is_some() {
+                        objects
+                            .next()
+                            .expect("each image has a shaped range")
+                            .shaped
+                            .clone()
                     } else {
-                        parley::FontStyle::Normal
+                        let start = translate_offset(&offsets, range.start, false, true);
+                        start..start + range.len()
                     };
-                    builder.push(StyleProperty::FontStyle(slant), range.clone());
-                }
-                if font.monospace {
-                    match options.code_family {
-                        Some(parley::FontFamily::List(names)) => {
-                            let family = parley::FontFamily::from(names.as_ref());
-                            builder.push(StyleProperty::FontFamily(family), range.clone());
+                    let brush = u32::try_from(index).unwrap_or(u32::MAX);
+                    builder.push(StyleProperty::Brush(brush), range.clone());
+                    if let Some(weight) = font.weight {
+                        builder.push(StyleProperty::FontWeight(weight), range.clone());
+                    }
+                    if let Some(italic) = font.italic {
+                        let slant = if italic {
+                            parley::FontStyle::Italic
+                        } else {
+                            parley::FontStyle::Normal
+                        };
+                        builder.push(StyleProperty::FontStyle(slant), range.clone());
+                    }
+                    if font.monospace {
+                        match options.code_family {
+                            Some(parley::FontFamily::List(names)) => {
+                                let family = parley::FontFamily::from(names.as_ref());
+                                builder.push(StyleProperty::FontFamily(family), range.clone());
+                            }
+                            Some(family) => builder
+                                .push(StyleProperty::FontFamily(family.clone()), range.clone()),
+                            None => builder.push(
+                                StyleProperty::FontFamily(parley::GenericFamily::Monospace.into()),
+                                range.clone(),
+                            ),
                         }
-                        Some(family) => {
-                            builder.push(StyleProperty::FontFamily(family.clone()), range.clone())
-                        }
-                        None => builder.push(
-                            StyleProperty::FontFamily(parley::GenericFamily::Monospace.into()),
-                            range.clone(),
-                        ),
+                    }
+                    if font.underline {
+                        builder.push(StyleProperty::Underline(true), range.clone());
+                    }
+                    if let Some(size) = font.size {
+                        builder.push(StyleProperty::FontSize(size), range.clone());
+                    }
+                    if let Some(size) = font.inline_box {
+                        let box_size = fitted(size, max_width);
+                        let descent = font.inline_descent * scale_of(size, box_size);
+                        push_inline_box(&mut builder, index, range.clone(), box_size, descent);
                     }
                 }
-                if font.underline {
-                    builder.push(StyleProperty::Underline(true), range.clone());
+                for (range, width) in spacing {
+                    builder.push(StyleProperty::WordSpacing(*width), range.clone());
                 }
-                if let Some(size) = font.size {
-                    builder.push(StyleProperty::FontSize(size), range.clone());
-                }
-                if let Some(size) = font.inline_box {
-                    let box_size = fitted(size, max_width);
-                    let descent = font.inline_descent * scale_of(size, box_size);
-                    push_inline_box(&mut builder, index, range.clone(), box_size, descent);
-                }
+                builder.build(&shown)
+            };
+            let mut layout = build(&[]);
+            if matches!(shown, Cow::Owned(_)) {
+                let spacing = control_spacing(&mut layout, &text);
+                layout = build(&spacing);
             }
-            let mut layout = builder.build(&text);
             break_natural(&mut layout, max_width);
             let boxed = spans
                 .iter()

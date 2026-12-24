@@ -1331,3 +1331,103 @@ fn an_italic_span_uses_the_negative_slant_axis() {
         "{coords:?}"
     );
 }
+
+#[test]
+fn a_tab_draws_nothing_and_is_four_spaces_wide() {
+    setup();
+    let style = TextStyle::default();
+    let of = |text: &str| TextLayout::new(text, &style, None);
+
+    let tabbed = of("a\tb\t\tc");
+
+    let spaced = of("a    b        c");
+    assert!(
+        (tabbed.size().width - spaced.size().width).abs() < 0.01,
+        "a tab takes the room of four spaces"
+    );
+    assert_eq!(tabbed.size().height, spaced.size().height);
+    assert!(
+        glyph_positions(&tabbed).iter().all(|(id, ..)| *id != 0),
+        "a tab draws no box"
+    );
+}
+
+#[test]
+fn control_characters_draw_nothing_and_take_no_room() {
+    setup();
+    let style = TextStyle::default();
+    let plain = TextLayout::new("ab", &style, None);
+
+    let controls = ('\0'..='\u{9f}').filter(|c| c.is_control() && !"\t\n\r".contains(*c));
+    for control in controls {
+        let layout = TextLayout::new(&format!("a{control}b"), &style, None);
+
+        assert!(
+            (layout.size().width - plain.size().width).abs() < 0.01,
+            "{control:?} takes no room"
+        );
+        assert_eq!(layout.size().height, plain.size().height, "{control:?}");
+        assert!(
+            glyph_positions(&layout).iter().all(|(id, ..)| *id != 0),
+            "{control:?} draws no box"
+        );
+    }
+}
+
+#[test]
+fn a_tab_in_rich_text_is_four_spaces_of_its_own_span_wide() {
+    setup();
+    let of = |text: &str, code: std::ops::Range<usize>| {
+        let mono = crate::layout::SpanFont {
+            monospace: true,
+            size: Some(20.0),
+            ..Default::default()
+        };
+        crate::layout::RichLayout::new(
+            text,
+            &TextStyle::default(),
+            &[(code, mono)],
+            None,
+            Default::default(),
+        )
+    };
+
+    let tabbed = of("a\tb\u{1}\tc", 3..6);
+
+    assert_eq!(tabbed.size(), of("a    b    c", 6..11).size());
+    let (runs, _) =
+        crate::glyphs::rich_glyph_runs(&tabbed, Point { x: 0.0, y: 0.0 }, &[Color::BLACK]);
+    assert!(
+        runs.iter()
+            .flat_map(|run| &run.glyphs)
+            .all(|glyph| glyph.id != 0)
+    );
+}
+
+#[test]
+fn a_text_with_very_many_tabs_lays_out() {
+    setup();
+    let style = TextStyle::default();
+    let text = "a \t".repeat(70_000);
+
+    let label = TextLayout::new(&text, &style, None);
+    let rich = crate::layout::RichLayout::new(
+        &text,
+        &style,
+        &[(0..text.len(), crate::layout::SpanFont::default())],
+        None,
+        Default::default(),
+    );
+
+    assert!(label.size().width > 0.0);
+    assert!(rich.size().width > 0.0);
+}
+
+#[test]
+fn a_space_between_tabs_keeps_its_own_width() {
+    setup();
+    let style = TextStyle::default();
+    let width = |text: &str| TextLayout::new(text, &style, None).size().width;
+
+    assert!((width("a\tb c\td\u{1}e\tf") - width("a    b c    de    f")).abs() < 0.01);
+}

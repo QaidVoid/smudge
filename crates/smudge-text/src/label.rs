@@ -513,6 +513,9 @@ impl Label {
 
 /// Creates a label that shows `text`. Its style name is `label`.
 ///
+/// A tab is as wide as four spaces and does not align to columns. Other control
+/// characters, except line breaks, show nothing and take no room.
+///
 /// A selectable label paints its highlight from `label::selection`.
 /// The text can be fixed or read from signals:
 ///
