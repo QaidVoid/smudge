@@ -237,6 +237,43 @@ fn menu_button() -> impl IntoElement {
 
 The menus, choice lists and tooltips of the widgets do not do this yet. They stay inside of the strip.
 
+## Starting programs
+
+A compositor may keep a new window in the background, so that no program takes the focus while somebody types. A launcher therefore passes a token on, which says that a person started the program. Ask for it in the handler of the click or the key, and start the program with the answer:
+
+```rust
+use std::process::Command;
+
+use smudge::window::wayland;
+
+fn editor_button() -> impl IntoElement {
+    button("Editor").on_press(|| {
+        wayland::request_token(Some("org.example.Editor"), |token| {
+            let mut editor = Command::new("example-editor");
+            wayland::pass_token(&mut editor, token.ok().as_deref());
+            if let Err(error) = editor.spawn() {
+                eprintln!("the editor does not start: {error}");
+            }
+        });
+        commands::close();
+    })
+}
+```
+
+- **The answer comes later,** and always once. It also comes when the launcher closed meanwhile, as here, so do not use a signal of the launcher in it. To quit after the start, call `commands::quit` in the answer and not beside the request.
+- **Start the program after an error too,** without a token, as `token.ok()` does here. On some compositors its window then opens behind the others or only asks for attention.
+
+| Error | When | What to do |
+|---|---|---|
+| `TokenError::NoPress` | Nobody clicked or typed, as in a timer. | Start the program without a token. |
+| `TokenError::Unsupported` | The compositor has no `xdg_activation_v1`, or the app has no layer surface as its first window. | Start the program without a token. |
+| `TokenError::Unanswered` | The compositor did not answer within a second, or the run ended before. | Start the program without a token. |
+
+- **Call `pass_token` for every program that the app starts,** also with `None`. The shell itself may have been started with a token, which stays in its environment, and a program that inherits it could take the focus with it. `pass_token` removes it from the command.
+- `Some("org.example.Editor")` is the app id of the windows that the program opens. Pass `None` where you do not know it.
+- `commands::supports(Capability::Activate)` tells whether the compositor has tokens. The code above needs no such check.
+- A window of the shell cannot ask for the front itself yet.
+
 ## Protocols of your own
 
 Smudge knows only the protocols it needs itself. A shell needs more, such as the list of open windows for a taskbar. `smudge::window::wayland` lets the app use them on the connection that Smudge has:

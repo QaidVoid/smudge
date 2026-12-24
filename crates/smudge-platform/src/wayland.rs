@@ -7,6 +7,9 @@
 //! [`on_events`] tells when to look into that queue. Any other app has a
 //! connection that this module does not reach.
 //!
+//! [`request_token`] and [`pass_token`] let a program that such an app starts
+//! come to the front.
+//!
 //! The types come from [`wayland_client`] in version 0.31, which this module
 //! exports. Crates with protocols, such as `wayland-protocols` in version 0.32,
 //! have to use the same one. A move to an incompatible version of it is a
@@ -92,6 +95,7 @@ use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_man
     self, WpFractionalScaleManagerV1,
 };
 use wayland_protocols::wp::viewporter::client::wp_viewporter::{self, WpViewporter};
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::{self, XdgActivationV1};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::{
     self, ZxdgOutputManagerV1,
@@ -99,6 +103,7 @@ use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::{
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::{self, ZwlrLayerShellV1};
 use web_time::Instant;
 
+use self::activation::Asked;
 use self::cursor::Theme;
 use self::events::Listeners;
 use self::outputs::Outputs;
@@ -112,6 +117,7 @@ use crate::error::{BackendError, PlatformError};
 use crate::renderer::RendererChoice;
 use crate::shm::OutgoingBuffer;
 
+mod activation;
 mod cursor;
 mod events;
 mod keyboard;
@@ -121,6 +127,7 @@ mod popup;
 mod present;
 mod window;
 
+pub use activation::{TokenError, pass_token, request_token};
 pub use events::{connection, on_events};
 pub(crate) use present::ShmPresenter;
 /// The types of the connection, in the version that it has.
@@ -156,12 +163,18 @@ pub(crate) struct Shell {
     output_details: Option<ZxdgOutputManagerV1>,
     /// Missing where cursors have no names.
     shapes: Option<WpCursorShapeManagerV1>,
+    /// Missing where no program gets a token.
+    activation: Option<XdgActivationV1>,
     /// The cursors to show where they have none.
     theme: RefCell<Theme>,
     outputs: RefCell<Outputs>,
     seats: RefCell<Seats>,
     /// The press whose input the app handles right now.
     press: RefCell<Option<Press>>,
+    /// The name of the window that it is in.
+    pressed: Cell<u64>,
+    /// The tokens that the compositor was asked for.
+    tokens: RefCell<Vec<Asked>>,
     /// The popups that a press elsewhere closes, in the order they opened.
     menus: RefCell<Vec<Weak<Shown>>>,
     /// The windows that are open, by the name in their events.
@@ -314,10 +327,13 @@ impl Prepared {
             viewporter,
             output_details: globals.bind(&queue, 1..=3, ()).ok(),
             shapes: globals.bind(&queue, 1..=1, ()).ok(),
+            activation: globals.bind(&queue, 1..=1, ()).ok(),
             theme: RefCell::default(),
             outputs: RefCell::default(),
             seats: RefCell::default(),
             press: RefCell::default(),
+            pressed: Cell::default(),
+            tokens: RefCell::default(),
             menus: RefCell::default(),
             windows: RefCell::default(),
             named: Cell::default(),
@@ -404,6 +420,7 @@ impl Prepared {
             let root = driver.root();
             driver.event(root, BackendEvent::ConnectionLost(error));
         }
+        activation::end(&run.state.0, &mut driver);
         let ended = driver.finish();
         drop(run);
         // The compositor takes the windows away once it hears that they went.
@@ -511,6 +528,7 @@ impl Run {
                 }
                 driver.service(event);
             }
+            activation::tell(&self.state.0, driver, self.heard);
             events::tell(&self.state.0);
             let mut ran = self.open_windows(driver);
             ran |= self.draw(driver);
@@ -651,6 +669,7 @@ impl Run {
                 driver.event(surface, BackendEvent::Input(together));
                 continue;
             }
+            self.state.0.pressed.set(key);
             self.state.0.press.replace(press);
             driver.event(surface, BackendEvent::Input(together));
             self.open_windows(driver);
@@ -836,7 +855,8 @@ impl Run {
             return Ok(());
         };
         let repeat = self.state.0.seats.borrow_mut().next_repeat();
-        let until = until.into_iter().chain(repeat).min();
+        let token = self.state.0.next_token();
+        let until = until.into_iter().chain(repeat).chain(token).min();
         let left = until.map(|until| until.saturating_duration_since(Instant::now()));
         let left = if busy.get() {
             Some(Duration::ZERO)
@@ -937,6 +957,7 @@ ignore!(
     ZwlrLayerShellV1 in zwlr_layer_shell_v1,
     WpCursorShapeManagerV1 in wp_cursor_shape_manager_v1,
     WpViewporter in wp_viewporter,
+    XdgActivationV1 in xdg_activation_v1,
     WpFractionalScaleManagerV1 in wp_fractional_scale_manager_v1,
     ZxdgOutputManagerV1 in zxdg_output_manager_v1,
 );

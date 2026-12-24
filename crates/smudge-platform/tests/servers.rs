@@ -10,6 +10,9 @@
 #![allow(clippy::print_stdout, reason = "the results are the output")]
 
 #[cfg(target_os = "linux")]
+#[path = "support/activation.rs"]
+mod activation;
+#[cfg(target_os = "linux")]
 #[path = "support/keys.rs"]
 mod keys;
 #[cfg(target_os = "linux")]
@@ -148,7 +151,8 @@ mod linux {
             .iter()
             .chain(crate::layers::CHECKS)
             .chain(crate::keys::CHECKS)
-            .chain(crate::popups::CHECKS);
+            .chain(crate::popups::CHECKS)
+            .chain(crate::activation::CHECKS);
         let count = checks.clone().count();
         for (name, check) in checks {
             let result = catch_unwind(AssertUnwindSafe(check));
@@ -268,7 +272,9 @@ mod linux {
         }
         let shell = || {
             let ended = crate::layers::client(name).or_else(|| crate::keys::client(name));
-            ended.or_else(|| crate::popups::client(name))
+            ended
+                .or_else(|| crate::popups::client(name))
+                .or_else(|| crate::activation::client(name))
         };
         if let Some(ended) = shell() {
             return ended;

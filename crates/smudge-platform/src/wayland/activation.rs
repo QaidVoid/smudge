@@ -1,0 +1,233 @@
+//! Tokens with which a program that the app starts comes to the front.
+
+use std::fmt;
+use std::process::Command;
+use std::time::Duration;
+
+use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_token_v1::{
+    self, XdgActivationTokenV1,
+};
+use web_time::Instant;
+
+use super::{Shell, State, events};
+use crate::driver::Driver;
+
+/// How long the compositor may take to answer.
+const PATIENCE: Duration = Duration::from_secs(1);
+
+/// The variable from which a program takes its token.
+const TOKEN: &str = "XDG_ACTIVATION_TOKEN";
+
+/// The variable from which it takes the older form of one.
+const STARTUP_ID: &str = "DESKTOP_STARTUP_ID";
+
+/// What the app does once it is known what became of its request.
+type Done = Box<dyn FnOnce(Result<String, TokenError>)>;
+
+/// Asks the compositor for a token with which another program may come to the
+/// front, and calls `done` once with the answer.
+///
+/// Compositors keep a program from taking the focus that nobody asked for. The
+/// token says that a person did, so call this in the handler of the click or the
+/// key that starts the program. It carries that press and the window it was in.
+/// `app_id` names the program to start, if it is known, as its windows do.
+///
+/// Start the program in `done`, with [`pass_token`], and start it after an error
+/// as well. It then opens without the focus on some compositors, which is better
+/// than a click without an effect.
+///
+/// `done` always runs, within about a second:
+///
+/// - [`TokenError::Unsupported`] and [`TokenError::NoPress`] are known at once,
+///   so it runs before this returns.
+/// - Otherwise it runs later, in the scope of the app's first window. Unlike the
+///   callbacks of other requests, it does so even when the scope that asked is
+///   gone, because a launcher closes with the click that starts the program.
+/// - When the run ends before the answer, it runs with
+///   [`TokenError::Unanswered`]. To quit after the start, quit in `done`.
+///
+/// [`supports`](smudge_core::window::supports) tells with
+/// [`Capability::Activate`](smudge_core::window::Capability::Activate) whether
+/// the compositor has tokens. Only an app with a [`connection`](super::connection)
+/// gets them.
+///
+/// ```no_run
+/// use std::process::Command;
+///
+/// use smudge_core::widget::panel;
+/// use smudge_platform::wayland;
+///
+/// let editor = panel().on_press(|| {
+///     wayland::request_token(Some("org.example.Editor"), |token| {
+///         let mut editor = Command::new("example-editor");
+///         wayland::pass_token(&mut editor, token.ok().as_deref());
+///         if let Err(error) = editor.spawn() {
+///             eprintln!("the editor does not start: {error}");
+///         }
+///     });
+/// });
+/// ```
+pub fn request_token(
+    app_id: Option<&str>,
+    done: impl FnOnce(Result<String, TokenError>) + 'static,
+) {
+    let asked = events::shell()
+        .ok_or(TokenError::Unsupported)
+        .and_then(|shell| Ok((shell.ask_token(app_id)?, shell)));
+    match asked {
+        Ok((object, shell)) => shell.tokens.borrow_mut().push(Asked {
+            object,
+            until: None,
+            token: None,
+            done: Box::new(done),
+        }),
+        Err(error) => done(Err(error)),
+    }
+}
+
+/// Lets the program that `command` starts have `token` and no other one.
+///
+/// A program finds its token in its environment, and so does every program that
+/// it starts, which could then take the focus with a token that was not meant for
+/// it. An app cannot remove the variable from its own environment while it runs
+/// without unsafe code. So call this for every program that the app starts, also
+/// with `None`, which removes the token that the app itself was started with.
+///
+/// ```
+/// use std::process::Command;
+///
+/// use smudge_platform::wayland;
+///
+/// let mut clock = Command::new("example-clock");
+/// wayland::pass_token(&mut clock, None);
+/// ```
+pub fn pass_token(command: &mut Command, token: Option<&str>) {
+    command.env_remove(STARTUP_ID);
+    match token {
+        Some(token) => command.env(TOKEN, token),
+        None => command.env_remove(TOKEN),
+    };
+}
+
+/// Why [`request_token`] got no token. The program can start without one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TokenError {
+    /// No click and no key was being handled, as in a timer, or its mouse or
+    /// keyboard is gone.
+    NoPress,
+    /// The compositor has no tokens, or the app runs on no
+    /// [`connection`](super::connection).
+    Unsupported,
+    /// The compositor did not answer within a second or before the run ended.
+    Unanswered,
+}
+
+impl fmt::Display for TokenError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            TokenError::NoPress => "only a click or a key gives a token",
+            TokenError::Unsupported => "the window system has no tokens",
+            TokenError::Unanswered => "the window system did not answer in time",
+        })
+    }
+}
+
+impl std::error::Error for TokenError {}
+
+/// A token that the compositor was asked for.
+pub(super) struct Asked {
+    object: XdgActivationTokenV1,
+    /// Until when to wait, which is known once the request is on its way.
+    until: Option<Instant>,
+    /// The answer, once it is there.
+    token: Option<String>,
+    done: Done,
+}
+
+impl Asked {
+    /// Tells the app what became of the token. An answer that is still to come
+    /// finds nobody anymore.
+    fn tell(self, driver: &mut Driver) {
+        self.object.destroy();
+        let answer = self.token.ok_or(TokenError::Unanswered);
+        driver.app.configure(|_| (self.done)(answer));
+    }
+}
+
+impl Shell {
+    /// Asks for a token with the press that the app handles right now.
+    fn ask_token(&self, app_id: Option<&str>) -> Result<XdgActivationTokenV1, TokenError> {
+        let activation = self.activation.as_ref().ok_or(TokenError::Unsupported)?;
+        let press = self.press.borrow();
+        let there = press
+            .as_ref()
+            .filter(|press| self.seats.borrow().has(&press.seat));
+        let press = there.ok_or(TokenError::NoPress)?;
+        let object = activation.get_activation_token(&self.queue, ());
+        object.set_serial(press.serial, &press.seat);
+        let window = self.window(self.pressed.get());
+        if let Some(surface) = window.and_then(|window| window.surface()) {
+            object.set_surface(&surface);
+        }
+        if let Some(app_id) = app_id {
+            // The protocol ends a text at its first zero byte.
+            object.set_app_id(app_id.replace('\0', ""));
+        }
+        object.commit();
+        Ok(object)
+    }
+
+    /// Returns when the wait for the first token ends. That of a new request
+    /// starts now, because it leaves only when the app sleeps.
+    pub(super) fn next_token(&self) -> Option<Instant> {
+        let mut tokens = self.tokens.borrow_mut();
+        let each = tokens.iter_mut();
+        each.map(|asked| *asked.until.get_or_insert_with(|| Instant::now() + PATIENCE))
+            .min()
+    }
+
+    fn take_token(&self, wanted: impl Fn(&Asked) -> bool) -> Option<Asked> {
+        let mut tokens = self.tokens.borrow_mut();
+        let at = tokens.iter().position(wanted)?;
+        Some(tokens.remove(at))
+    }
+}
+
+/// Hands over the tokens that came, and ends each wait that was over at `heard`,
+/// up to when the loop knows what the compositor said.
+pub(super) fn tell(shell: &Shell, driver: &mut Driver, heard: Instant) {
+    let over =
+        |asked: &Asked| asked.token.is_some() || asked.until.is_some_and(|until| until <= heard);
+    while !driver.closing()
+        && let Some(asked) = shell.take_token(over)
+    {
+        asked.tell(driver);
+    }
+}
+
+/// Ends every wait, because the run is over.
+pub(super) fn end(shell: &Shell, driver: &mut Driver) {
+    while let Some(asked) = shell.take_token(|_| true) {
+        asked.tell(driver);
+    }
+}
+
+impl Dispatch<XdgActivationTokenV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        object: &XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let mut tokens = state.0.tokens.borrow_mut();
+        if let xdg_activation_token_v1::Event::Done { token } = event
+            && let Some(asked) = tokens.iter_mut().find(|asked| asked.object == *object)
+        {
+            asked.token = Some(token);
+        }
+    }
+}

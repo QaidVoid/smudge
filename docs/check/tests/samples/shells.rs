@@ -178,6 +178,27 @@ fn start_hidden() {
 }
 
 #[cfg(target_os = "linux")]
+mod start_programs {
+    use super::*;
+    use std::process::Command;
+
+    use smudge::window::wayland;
+
+    fn editor_button() -> impl IntoElement {
+        button("Editor").on_press(|| {
+            wayland::request_token(Some("org.example.Editor"), |token| {
+                let mut editor = Command::new("example-editor");
+                wayland::pass_token(&mut editor, token.ok().as_deref());
+                if let Err(error) = editor.spawn() {
+                    eprintln!("the editor does not start: {error}");
+                }
+            });
+            commands::close();
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
 mod window_list {
     use std::cell::RefCell;
     use std::rc::Rc;

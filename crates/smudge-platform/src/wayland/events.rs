@@ -33,6 +33,11 @@ pub(super) fn running(shell: &Rc<Shell>) {
     RUNNING.set(Rc::downgrade(shell));
 }
 
+/// Returns what the app of this thread runs on.
+pub(super) fn shell() -> Option<Rc<Shell>> {
+    RUNNING.with_borrow(Weak::upgrade)
+}
+
 /// Returns the connection that the app of this thread runs on.
 ///
 /// The code that builds the first view can use it already. A new event queue
@@ -45,7 +50,7 @@ pub(super) fn running(shell: &Rc<Shell>) {
 /// Returns `None` for an app whose first window is not a layer surface, on
 /// other threads, and before and after the run.
 pub fn connection() -> Option<Connection> {
-    RUNNING.with_borrow(|shell| Some(shell.upgrade()?.connection.clone()))
+    Some(shell()?.connection.clone())
 }
 
 /// Calls `run` when events may have come, so that it dispatches an event queue

@@ -28,6 +28,10 @@ use wayland_protocols::wp::viewporter::server::{
     wp_viewport::{self, WpViewport},
     wp_viewporter::{self, WpViewporter},
 };
+use wayland_protocols::xdg::activation::v1::server::{
+    xdg_activation_token_v1::{self, XdgActivationTokenV1},
+    xdg_activation_v1::{self, XdgActivationV1},
+};
 use wayland_protocols::xdg::shell::server::{
     xdg_popup::{self, XdgPopup},
     xdg_positioner::{self, XdgPositioner},
@@ -91,6 +95,8 @@ pub(crate) struct Offer {
     pub(crate) popups: u32,
     /// Whether it scales by fractions, for which it stretches buffers.
     pub(crate) fractions: bool,
+    /// Whether it gives programs tokens for the focus.
+    pub(crate) tokens: bool,
     /// Whether it knows cursors by name.
     pub(crate) shapes: bool,
     /// The version of the surfaces. From 6 on they have whole scales of their own.
@@ -311,6 +317,10 @@ pub(crate) struct Desk {
     pub(crate) awake: bool,
     /// What the clients asked of the cursor.
     pub(crate) cursors: Vec<String>,
+    /// The tokens that the clients asked for.
+    pub(crate) tokens: Vec<Token>,
+    /// Whether a new one gets no answer.
+    pub(crate) holds_tokens: bool,
     /// The globals of the seats that are there.
     offered: Vec<GlobalId>,
     seats: Vec<WlSeat>,
@@ -403,6 +413,23 @@ pub(crate) struct Role {
     closed: bool,
 }
 
+/// A token and what a client said about it.
+pub(crate) struct Token {
+    object: XdgActivationTokenV1,
+    /// The number of the seat and the serial of the press.
+    pub(crate) press: Option<(usize, u32)>,
+    /// The number of the surface.
+    pub(crate) surface: Option<usize>,
+    pub(crate) app_id: Option<String>,
+}
+
+impl Token {
+    /// Returns whether the client still waits for it.
+    pub(crate) fn is_awaited(&self) -> bool {
+        self.object.is_alive()
+    }
+}
+
 /// The place of a popup.
 pub(crate) struct Popup {
     object: XdgPopup,
@@ -455,6 +482,9 @@ impl Desk {
             display.create_global::<Desk, WpViewporter, ()>(1, ());
             display.create_global::<Desk, WpFractionalScaleManagerV1, ()>(1, ());
         }
+        if offer.tokens {
+            display.create_global::<Desk, XdgActivationV1, ()>(1, ());
+        }
         let mut desk = Desk {
             display,
             monitors: Vec::new(),
@@ -467,6 +497,8 @@ impl Desk {
             gone: Vec::new(),
             awake: false,
             cursors: Vec::new(),
+            tokens: Vec::new(),
+            holds_tokens: false,
             offered,
             seats: Vec::new(),
             pointers: Vec::new(),
@@ -494,6 +526,11 @@ impl Desk {
             bound: Vec::new(),
             details: Vec::new(),
         });
+    }
+
+    /// Returns how many monitors are connected.
+    pub(crate) fn screens(&self) -> usize {
+        self.monitors.len()
     }
 
     /// Gives the monitor `name` another logical size.
@@ -653,6 +690,11 @@ impl Desk {
         event: impl Fn(&WlKeyboard, &WlSurface),
     ) {
         event(&self.keyboards[which], &self.surfaces[at].object);
+    }
+
+    /// Hands out the token numbered `at`.
+    pub(crate) fn hand_out(&mut self, at: usize) {
+        self.tokens[at].object.done(format!("token {at}"));
     }
 
     /// Returns how many keyboards clients ever asked for.
@@ -922,6 +964,7 @@ offer!(
     WpViewporter,
     WpFractionalScaleManagerV1,
     WpCursorShapeManagerV1,
+    XdgActivationV1,
 );
 
 /// Answers the requests of an object, for which `$desk`, `$object`, `$request`,
@@ -1069,6 +1112,44 @@ requests!(WlSeat, (), wl_seat, |desk, _, request, _, init| {
         _ => {}
     }
 });
+requests!(
+    XdgActivationV1,
+    (),
+    xdg_activation_v1,
+    |desk, _, request, _, init| {
+        if let xdg_activation_v1::Request::GetActivationToken { id } = request {
+            desk.tokens.push(Token {
+                object: init.init(id, ()),
+                press: None,
+                surface: None,
+                app_id: None,
+            });
+        }
+    }
+);
+requests!(
+    XdgActivationTokenV1,
+    (),
+    xdg_activation_token_v1,
+    |desk, object, request, _, _| {
+        use xdg_activation_token_v1::Request;
+        let each = |token: &Token| token.object == *object;
+        let at = desk.tokens.iter().position(each).expect("a token");
+        match request {
+            Request::SetSerial { serial, seat } => {
+                let seat = desk.seats.iter().position(|one| *one == seat);
+                desk.tokens[at].press = seat.map(|seat| (seat, serial));
+            }
+            Request::SetSurface { surface } => {
+                let mut surfaces = desk.surfaces.iter();
+                desk.tokens[at].surface = surfaces.position(|one| one.object == surface);
+            }
+            Request::SetAppId { app_id } => desk.tokens[at].app_id = Some(app_id),
+            Request::Commit if !desk.holds_tokens => desk.hand_out(at),
+            _ => {}
+        }
+    }
+);
 requests!(WlKeyboard, (), wl_keyboard, |_, _, request, _, _| {
     let _ = request;
 });

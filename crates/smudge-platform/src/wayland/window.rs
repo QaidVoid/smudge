@@ -744,6 +744,12 @@ impl Shown {
             .map(|objects| objects.key)
     }
 
+    /// Returns the surface of the window, while it has one.
+    pub(super) fn surface(&self) -> Option<WlSurface> {
+        let objects = self.objects.borrow();
+        objects.as_ref().map(|objects| objects.surface.clone())
+    }
+
     /// Returns whether the protocol objects are those called `key`.
     pub(super) fn is(&self, key: u64) -> bool {
         let objects = self.objects.borrow();
@@ -802,16 +808,17 @@ impl LayerWindow {
     /// Returns what the windows of this module can do.
     pub(crate) fn capabilities(&self) -> &'static [Capability] {
         const ALL: &[Capability] = &[
+            Capability::Activate,
             Capability::SeveralWindows,
             Capability::LayerShell,
             Capability::Hide,
             Capability::OutputPlacement,
             Capability::Popup,
         ];
-        match self.0.shell.popups {
-            Some(_) => ALL,
-            None => &ALL[..ALL.len() - 1],
-        }
+        let shell = &self.0.shell;
+        let first = usize::from(shell.activation.is_none());
+        let end = ALL.len() - usize::from(shell.popups.is_none());
+        &ALL[first..end]
     }
 
     /// Carries out `request`, and returns whether the window took it. A hidden
