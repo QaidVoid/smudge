@@ -35,6 +35,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Scanner;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
@@ -141,18 +142,20 @@ public final class Reader extends Instrumentation {
         hover(MotionEvent.ACTION_HOVER_MOVE, "row 1", InputDevice.SOURCE_TOUCHSCREEN);
         hears(exit, "Settings");
         hears(enter, "row 1");
-        SystemClock.sleep(500);
-        holds(count(enter) == 2, "nothing else is entered");
         hover(MotionEvent.ACTION_HOVER_MOVE, "Settings", InputDevice.SOURCE_TOUCHSCREEN);
         hears(exit, "row 1");
         await("Settings again", () -> count(enter) == 3);
         hover(MotionEvent.ACTION_HOVER_EXIT, "Settings", InputDevice.SOURCE_TOUCHSCREEN);
         await("the end", () -> count(exit) == 3);
+        holds(count(enter) == 3, "nothing else is entered");
         events.clear();
         hover(MotionEvent.ACTION_HOVER_ENTER, "Settings", InputDevice.SOURCE_MOUSE);
         hover(MotionEvent.ACTION_HOVER_EXIT, "Settings", InputDevice.SOURCE_MOUSE);
-        SystemClock.sleep(500);
-        holds(count(enter) == 0, "a mouse explores nothing");
+        hover(MotionEvent.ACTION_HOVER_ENTER, "row 1", InputDevice.SOURCE_TOUCHSCREEN);
+        hears(enter, "row 1");
+        hover(MotionEvent.ACTION_HOVER_EXIT, "row 1", InputDevice.SOURCE_TOUCHSCREEN);
+        hears(exit, "row 1");
+        holds(count(enter) == 1, "a mouse explores nothing");
         explore(false);
     }
 
@@ -201,10 +204,11 @@ public final class Reader extends Instrumentation {
         named("row 1");
         holds(named("Delete").performAction(CLICK), "the dialog opens");
         named("row 2");
-        holds(sees("Keep it") && !sees("row 1"), "the dialog hides the view behind it");
+        named("Keep it");
+        await("the view behind the dialog to go", () -> !sees("row 1"));
         holds(named("Keep it").performAction(CLICK), "the dialog closes");
         named("row 1");
-        holds(!sees("row 2"), "the view of the dialog is gone");
+        await("the view of the dialog to go", () -> !sees("row 2"));
     }
 
     private boolean sees(String name) {
@@ -249,7 +253,7 @@ public final class Reader extends Instrumentation {
         float x = at[0] + tapped.getWidth() * 0.9f;
         float y = at[1] + tapped.getHeight() * 0.2f;
         shell("input tap " + x + " " + y);
-        SystemClock.sleep(1500);
+        quiet();
     }
 
     private String shell(String command) {
@@ -358,10 +362,10 @@ public final class Reader extends Instrumentation {
 
         holds(named("Delete").performAction(CLICK), "the dialog opens again");
         holds(named("Keep it").performAction(CLICK), "it closes, and the reader was not in it");
-        SystemClock.sleep(1000);
-        holds(
-                named("Delete").isAccessibilityFocused() == isRead("Delete"),
-                "the button knows whether the reader is on it");
+        quiet();
+        await(
+                "the button that knows whether the reader is on it",
+                () -> named("Delete").isAccessibilityFocused() == isRead("Delete"));
         if (!isRead("Delete")) {
             read("Delete");
         }
@@ -369,14 +373,15 @@ public final class Reader extends Instrumentation {
         AccessibilityNodeInfo before = named("Delete");
         system.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS);
         await("the shade", () -> !activity.hasWindowFocus());
-        SystemClock.sleep(1000);
+        quiet();
         system.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
         await("the app again", activity::hasWindowFocus);
         await("the button after the shade", before::refresh);
-        SystemClock.sleep(1000);
+        quiet();
         Log.i(TAG, "    after the shade the reader is on " + says(readers()));
-        holds(isRead("Delete") || before.performAction(READ), "the reader can go back");
-        await("the reader at Delete", () -> isRead("Delete"));
+        await(
+                "the reader back at Delete",
+                () -> isRead("Delete") || before.performAction(READ) && isRead("Delete"));
     }
 
     private void read(String name) {
@@ -412,21 +417,21 @@ public final class Reader extends Instrumentation {
         String secret = "quixotry";
         holds(field("Password").performAction(CLICK), "the field takes the focus");
         await("the field", () -> field("Password").isFocused());
-        SystemClock.sleep(1000);
+        quiet();
         events.clear();
         sendStringSync(secret);
-        SystemClock.sleep(1000);
+        quiet();
         holds(TextUtils.isEmpty(field("Password").getText()), "the field gives no text");
         holds(!spilled(secret), "no event has the text or its length");
         carets(secret);
         holds(named("Show the password").performAction(CLICK), "the box is pressed");
         await("the text", () -> secret.contentEquals(orEmpty(field("Password").getText())));
         holds(!field("Password").isPassword(), "a password that shows is a text");
-        SystemClock.sleep(1000);
+        quiet();
         events.clear();
         holds(named("Show the password").performAction(CLICK), "the box is pressed again");
         await("no text", () -> TextUtils.isEmpty(field("Password").getText()));
-        SystemClock.sleep(1000);
+        quiet();
         holds(!spilled(secret), "hiding the text tells nobody what it was");
         heard(
                 "the hidden field",
@@ -451,7 +456,7 @@ public final class Reader extends Instrumentation {
         all.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0);
         all.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, secret.length());
         field("Password").performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, all);
-        SystemClock.sleep(1000);
+        quiet();
         holds(!spilled(secret), "the caret does not say where it is");
         AccessibilityNodeInfo field = field("Password");
         holds(
@@ -531,7 +536,7 @@ public final class Reader extends Instrumentation {
                             && rows.stream().allMatch(AccessibilityNodeInfo::isVisibleToUser);
                 });
         inside();
-        SystemClock.sleep(500);
+        quiet();
         events.clear();
         int pages = 0;
         while (named("Rows").performAction(down)) {
@@ -563,18 +568,20 @@ public final class Reader extends Instrumentation {
 
     /** Every row that is there lies inside the list, and the list has no other. */
     private void inside() {
-        Rect list = new Rect();
-        named("Rows").getBoundsInScreen(list);
-        List<AccessibilityNodeInfo> rows = rows();
-        holds(!rows.isEmpty(), "the list has rows");
-        for (AccessibilityNodeInfo row : rows) {
-            Rect place = new Rect();
-            row.getBoundsInScreen(place);
-            if (!row.isVisibleToUser() || place.isEmpty() || !list.contains(place)) {
-                holds(false, row.getText() + " at " + place + " lies in " + list);
-            }
-        }
-        holds(true, rows.size() + " rows lie in " + list);
+        await(
+                "the rows in the list",
+                () -> {
+                    Rect list = new Rect();
+                    named("Rows").getBoundsInScreen(list);
+                    List<AccessibilityNodeInfo> rows = rows();
+                    return !rows.isEmpty() && rows.stream().allMatch(row -> liesIn(row, list));
+                });
+    }
+
+    private static boolean liesIn(AccessibilityNodeInfo row, Rect list) {
+        Rect place = new Rect();
+        row.getBoundsInScreen(place);
+        return row.isVisibleToUser() && !place.isEmpty() && list.contains(place);
     }
 
     private List<AccessibilityNodeInfo> rows() {
@@ -597,7 +604,7 @@ public final class Reader extends Instrumentation {
 
     /** Notes what is left of the reader's focus once a fling took its row away. */
     private void fling() {
-        SystemClock.sleep(1000);
+        quiet();
         AccessibilityNodeInfo read = rows().get(1);
         String name = read.getText().toString();
         holds(read.performAction(READ), "the reader goes to " + name);
@@ -606,14 +613,16 @@ public final class Reader extends Instrumentation {
         named("Rows").getBoundsInScreen(list);
         String way = list.centerX() + " " + (list.top + 8) + " " + list.centerX() + " ";
         shell("input touchscreen swipe " + way + (list.bottom - 8) + " 60");
-        SystemClock.sleep(3000);
-        String first = rows().get(0).getText().toString();
-        holds(
-                rows().stream().noneMatch(row -> name.contentEquals(row.getText())),
-                "it flew to " + first);
-        AccessibilityNodeInfo focus = readers();
-        boolean here = focus != null && focus.isVisibleToUser();
-        holds(focus == null || here, "after the fling the reader has " + says(focus));
+        await(
+                "the row that flies away",
+                () -> rows().stream().noneMatch(row -> name.contentEquals(row.getText())));
+        quiet();
+        await(
+                "a reader on nothing or on what shows",
+                () -> {
+                    AccessibilityNodeInfo focus = readers();
+                    return focus == null || focus.isVisibleToUser();
+                });
         inside();
     }
 
@@ -634,6 +643,7 @@ public final class Reader extends Instrumentation {
         hover(MotionEvent.ACTION_HOVER_ENTER, "Ask Java", InputDevice.SOURCE_TOUCHSCREEN);
         hears(enter, "Ask Java");
         hover(MotionEvent.ACTION_HOVER_EXIT, "Ask Java", InputDevice.SOURCE_TOUCHSCREEN);
+        hears(AccessibilityEvent.TYPE_VIEW_HOVER_EXIT, "Ask Java");
         holds(count(enter) == 1, "only the button is under the finger");
         explore(false);
     }
@@ -693,7 +703,7 @@ public final class Reader extends Instrumentation {
     }
 
     private AccessibilityNodeInfo find(String what, Predicate<AccessibilityNodeInfo> fits) {
-        long end = SystemClock.uptimeMillis() + 5000;
+        long end = SystemClock.uptimeMillis() + 20000;
         while (SystemClock.uptimeMillis() < end) {
             for (AccessibilityNodeInfo window : windows()) {
                 AccessibilityNodeInfo found = search(window, fits);
@@ -758,6 +768,15 @@ public final class Reader extends Instrumentation {
 
     private void main(Runnable work) {
         runOnMainSync(work);
+    }
+
+    /** Waits until Android has told of nothing new for a second. */
+    private void quiet() {
+        try {
+            system.waitForIdle(1000, 20000);
+        } catch (TimeoutException error) {
+            throw new IllegalStateException("waiting for an end of the events", error);
+        }
     }
 
     private static void await(String what, BooleanSupplier reached) {

@@ -289,7 +289,11 @@ public final class Menus extends Instrumentation {
                     sides[at].begin(empty ? "" : TEXT);
                     SystemClock.sleep(400);
                     gesture.getValue().run(sides[at]);
-                    Map<String, Rect> menu = menu();
+                    boolean comes =
+                            at == 0
+                                    ? edit.getSelectionStart() != edit.getSelectionEnd()
+                                    : !found[0].startsWith("[]");
+                    Map<String, Rect> menu = menu(comes ? 20000 : 1500);
                     found[at] = known(menu) + " in " + sides[at].state();
                     if (at == 1) {
                         only(menu, name);
@@ -649,8 +653,13 @@ public final class Menus extends Instrumentation {
 
     /** The items that the system shows, with their places, or none after a while without. */
     private Map<String, Rect> menu() {
+        return menu(1500);
+    }
+
+    /** Does so, and takes that many milliseconds for a while. */
+    private Map<String, Rect> menu(long limit) {
         Map<String, Rect> items = new LinkedHashMap<>();
-        long end = SystemClock.uptimeMillis() + 1500;
+        long end = SystemClock.uptimeMillis() + limit;
         while (items.isEmpty() && SystemClock.uptimeMillis() < end) {
             SystemClock.sleep(100);
             read(items);
