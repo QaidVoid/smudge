@@ -540,7 +540,7 @@ fn open_window(
             restore_size.height.into(),
         ))
     };
-    let attributes = Window::default_attributes().with_title(options.title.clone());
+    let attributes = Window::default_attributes().with_title(without_zeros(&options.title));
     #[cfg(target_arch = "wasm32")]
     let sized_by_page = page_canvas.is_some();
     #[cfg(not(target_arch = "wasm32"))]
@@ -625,7 +625,7 @@ fn open_window(
         target_os = "openbsd"
     ))]
     let attributes = match options.app_id.clone() {
-        Some(app_id) => with_app_name(attributes, app_id),
+        Some(app_id) => with_app_name(attributes, without_zeros(&app_id)),
         None => attributes,
     };
     #[cfg(all(
@@ -968,7 +968,7 @@ impl WinitWindow {
                     show_x11(window, maximize);
                 }
             }
-            SurfaceRequest::Title(title) => window.set_title(title),
+            SurfaceRequest::Title(title) => window.set_title(&without_zeros(title)),
             SurfaceRequest::Icon(icon) => window.set_window_icon(icon.and_then(window_icon)),
             SurfaceRequest::Command(WindowCommand::Move) => return window.drag_window().is_ok(),
             SurfaceRequest::Command(WindowCommand::Resize(edge)) => {
@@ -1730,6 +1730,12 @@ fn with_app_name(attributes: WinitAttributes, app_id: String) -> WinitAttributes
         use winit::platform::x11::WindowAttributesExtX11 as _;
         attributes.with_name(app_id.clone(), app_id)
     }
+}
+
+/// Returns `text` without its zero bytes, at which the window systems end a name
+/// and the windowing library panics.
+fn without_zeros(text: &str) -> String {
+    text.replace('\0', "")
 }
 
 /// Returns whether a password field turns the input method off: always on

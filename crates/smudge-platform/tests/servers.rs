@@ -118,6 +118,10 @@ mod linux {
             a_wayland_window_opens_presents_and_closes,
         ),
         (
+            "a_window_drops_the_zero_bytes_of_its_names",
+            a_window_drops_the_zero_bytes_of_its_names,
+        ),
+        (
             "a_second_wayland_window_outlives_the_first",
             a_second_wayland_window_outlives_the_first,
         ),
@@ -305,6 +309,9 @@ mod linux {
             on_frame: Some(Rc::new(|_, _| println!("presented"))),
             ..WindowOptions::default()
         };
+        if name == "names" {
+            return names(options);
+        }
         if name == "windows" {
             return two_windows(options);
         }
@@ -360,6 +367,31 @@ mod linux {
             })
             .detach();
         });
+        ExitCode::from(u8::from(ended.is_err()))
+    }
+
+    /// Shows a window whose names have zero bytes, and which gets another title
+    /// after a second.
+    fn names(options: WindowOptions) -> ExitCode {
+        let title = |title: &str| format!("\0{title}\0");
+        let options = WindowOptions {
+            window: options
+                .window
+                .title(title(TITLE))
+                .app_id("dev.smudge\0.names"),
+            ..options
+        };
+        let ended = run_with(options, counter, move |_| {
+            timer::after(Duration::from_secs(1), move || {
+                window::set_title(title(SECOND));
+            });
+            let close = channel(|()| window::close());
+            thread::spawn(move || {
+                let _ = std::io::stdin().read(&mut [0]);
+                let _ = close.send(());
+            });
+        });
+        println!("{ended:?}");
         ExitCode::from(u8::from(ended.is_err()))
     }
 
@@ -422,6 +454,17 @@ mod linux {
         assert!(client.finish(), "the client ended with an error");
         let gone = wait_for(|| session.titles().is_empty().then_some(()));
         assert!(gone.is_some(), "the window is still there");
+        Ok(())
+    }
+
+    fn a_window_drops_the_zero_bytes_of_its_names() -> Result<(), String> {
+        let session = Wayland::start("names", UNION)?;
+        let client = Client::start(session.client(&this("names")));
+        for title in [TITLE, SECOND] {
+            let shown = || (session.titles() == [title]).then_some(());
+            assert!(wait_for(shown).is_some(), "no window called {title}");
+        }
+        assert!(client.finish(), "the client ended with an error");
         Ok(())
     }
 
