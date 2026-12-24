@@ -300,7 +300,8 @@ impl Drop for SurfaceMut<'_> {
 
 impl App {
     /// Returns the names of the app's surfaces. The root is always among
-    /// them, also while it has no window.
+    /// them, also while it has no window. While the app locks the session, the
+    /// surfaces that cover the monitors are among them too.
     pub fn surfaces(&self) -> impl Iterator<Item = SurfaceId> + '_ {
         std::iter::once(&self.surface)
             .chain(self.others.iter().map(|slot| &slot.surface))

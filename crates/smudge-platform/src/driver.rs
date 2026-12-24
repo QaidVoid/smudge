@@ -818,7 +818,9 @@ impl Driver {
                 && let Some(frame) = &options.client_frame
                 && !window.has_frames()
             {
-                app.set_client_frame(frame.clone());
+                let first = &options.window;
+                let is_ordinary = matches!(first.role, SurfaceRole::Toplevel(_));
+                app.set_client_frame(frame.clone(), is_ordinary && first.decorations);
             }
         });
         #[cfg(all(

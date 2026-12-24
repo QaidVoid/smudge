@@ -126,7 +126,7 @@ use self::pointer::{Heard, Press, Said, Seats};
 use self::popup::{POPUPS, Popup};
 use self::toplevel::{Offered, Toplevel};
 use self::window::{News, Shown};
-use crate::backend::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, Waker};
+use crate::backend::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker};
 use crate::color_scheme::Watch;
 use crate::driver::{Driver, FIRST_FRAME_HOLD, Setup, Wanted};
 use crate::error::{BackendError, PlatformError};
@@ -178,7 +178,8 @@ pub(crate) struct Shell {
     registry: WlRegistry,
     compositor: WlCompositor,
     shm: WlShm,
-    layers: ZwlrLayerShellV1,
+    /// Missing where the compositor has no surfaces for a desktop shell.
+    layers: Option<ZwlrLayerShellV1>,
     /// What the windows of this connection can do, without the window commands.
     capabilities: Vec<Capability>,
     /// What makes popups and ordinary windows. Missing where there are only surfaces
@@ -348,18 +349,32 @@ pub(crate) struct Prepared {
 
 /// Connects to the compositor of the session, to run `setup` there.
 ///
-/// Returns [`PlatformError::Unsupported`] where the session has none or it has
-/// no layers, and [`PlatformError::Renderer`] when `setup` asks for the GPU,
-/// which draws no layers.
+/// Returns [`PlatformError::Unsupported`] where it cannot show the first window,
+/// also where the session has no compositor for a layer surface, and
+/// [`PlatformError::Renderer`] when `setup` asks for the GPU, which draws nothing
+/// here.
 pub(crate) fn prepare(setup: Setup) -> Result<Prepared, PlatformError> {
+    let starts_with_layer = matches!(setup.options.window.role, SurfaceRole::Layer(_));
     if setup.renderer == RendererChoice::Gpu {
         return Err(PlatformError::Renderer(String::from(
-            "the GPU renderer cannot draw the surfaces of a desktop shell yet",
+            if starts_with_layer {
+                "the GPU renderer cannot draw the surfaces of a desktop shell yet"
+            } else {
+                "the GPU renderer cannot draw without the windowing library yet"
+            },
         )));
     }
     let named = |name: &&str| std::env::var_os(name).is_some();
     if !["WAYLAND_DISPLAY", "WAYLAND_SOCKET"].iter().any(named) {
-        return Err(PlatformError::Unsupported(Capability::LayerShell));
+        return Err(if starts_with_layer {
+            PlatformError::Unsupported(Capability::LayerShell)
+        } else {
+            BackendError::new(
+                "the window system could not be reached",
+                "the session has no Wayland compositor",
+            )
+            .into()
+        });
     }
     let connection = Connection::connect_to_env()
         .map_err(|error| BackendError::new("the compositor could not be reached", error))?;
@@ -373,24 +388,28 @@ impl Prepared {
             .map_err(|error| BackendError::new("the compositor did not answer", error))?;
         let (globals, mut events) = globals;
         let queue = events.handle();
-        let missing = PlatformError::Unsupported(Capability::LayerShell);
-        let Ok(layers) = globals.bind(&queue, LAYERS, ()) else {
-            return Err(missing);
-        };
+        let layers: Option<ZwlrLayerShellV1> = globals.bind(&queue, LAYERS, ()).ok();
+        let starts_with_layer = matches!(setup.options.window.role, SurfaceRole::Layer(_));
+        if starts_with_layer && layers.is_none() {
+            return Err(PlatformError::Unsupported(Capability::LayerShell));
+        }
         let lacks = |error| BackendError::new("the compositor lacks a part that draws", error);
         let viewporter: Option<WpViewporter> = globals.bind(&queue, 1..=1, ()).ok();
         let popups: Option<XdgWmBase> = globals.bind(&queue, POPUPS, ()).ok();
+        if !starts_with_layer && popups.is_none() {
+            return Err(PlatformError::Unsupported(Capability::Toplevel));
+        }
         let activation: Option<XdgActivationV1> = globals.bind(&queue, 1..=1, ()).ok();
         let text_inputs: Option<ZwpTextInputManagerV3> = globals.bind(&queue, 1..=1, ()).ok();
         let locks: Option<ExtSessionLockManagerV1> = globals.bind(&queue, 1..=1, ()).ok();
         let mut capabilities = vec![
             Capability::SeveralWindows,
-            Capability::LayerShell,
             Capability::Hide,
             Capability::InputRegion,
-            Capability::OutputPlacement,
         ];
         let offered = [
+            (Capability::LayerShell, layers.is_some()),
+            (Capability::OutputPlacement, starts_with_layer),
             (Capability::Popup, popups.is_some()),
             (Capability::Toplevel, popups.is_some()),
             (Capability::DialogParent, popups.is_some()),
@@ -484,9 +503,14 @@ impl Prepared {
         let mut events = self.events;
         let mut state = State(Rc::clone(&self.shell));
         events::running(&self.shell);
-        let window = LayerWindow::new(&self.shell, &self.setup.options.window, None, None, None);
-        let surface = if self.setup.options.window.visible {
-            Some(show_first(&window, &mut events, &mut state, hold)?)
+        let first = &self.setup.options.window;
+        let is_layer = matches!(first.role, SurfaceRole::Layer(_));
+        let toplevel = (!is_layer).then(|| Toplevel::new(first, None));
+        let mut window = LayerWindow::new(&self.shell, first, None, toplevel, None);
+        let surface = if first.visible {
+            let surface = show_first(&window, &mut events, &mut state, hold)?;
+            window.request(SurfaceRequest::Icon(first.icon.as_ref()));
+            Some(surface)
         } else {
             None
         };
@@ -955,10 +979,11 @@ impl Run {
                 let (place, size) = wants.unwrap_or((place, Size::default()));
                 popup = Some(Popup::new(place, &parent, room, size, is_passed));
             }
-            let toplevel = matches!(attributes.role, SurfaceRole::Toplevel(_))
-                .then(|| Toplevel::new(&attributes, window_of(driver, opener).as_ref()));
             let lock = self.state.0.lock.as_ref();
             let guard = lock.and_then(|lock| lock.guard(surface));
+            let is_ordinary = matches!(attributes.role, SurfaceRole::Toplevel(_));
+            let toplevel = (is_ordinary && guard.is_none())
+                .then(|| Toplevel::new(&attributes, window_of(driver, opener).as_ref()));
             let window = LayerWindow::new(&self.state.0, &attributes, popup, toplevel, guard);
             if attributes.visible {
                 window.0.open();

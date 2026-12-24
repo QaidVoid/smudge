@@ -16,6 +16,9 @@ mod activation;
 #[path = "support/data.rs"]
 mod data;
 #[cfg(target_os = "linux")]
+#[path = "support/first_windows.rs"]
+mod first_windows;
+#[cfg(target_os = "linux")]
 #[path = "support/input_methods.rs"]
 mod input_methods;
 #[cfg(target_os = "linux")]
@@ -68,6 +71,7 @@ mod linux {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::process::{Command, ExitCode};
     use std::rc::Rc;
+    use std::sync::atomic::Ordering;
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -84,7 +88,7 @@ mod linux {
     use smudge_text::label;
     use smudge_widgets::{button, column, row};
 
-    use crate::server::{Client, Wayland, private, private_dir, required, wait_for};
+    use crate::server::{Client, NATIVE, Wayland, private, private_dir, required, wait_for};
 
     /// The argument that makes this program a client.
     const CLIENT: &str = "--client";
@@ -142,6 +146,10 @@ mod linux {
             the_first_window_alone_uses_the_token_of_the_start,
         ),
         (
+            "the_first_x11_window_uses_the_token_of_the_start",
+            the_first_x11_window_uses_the_token_of_the_start,
+        ),
+        (
             "an_idle_wayland_window_sleeps",
             an_idle_wayland_window_sleeps,
         ),
@@ -167,8 +175,44 @@ mod linux {
         ),
     ];
 
+    /// The checks of other files that start a client with an ordinary window. They
+    /// and [`CHECKS`] run once more without the windowing library.
+    const WITH_WINDOWS: &[&str] = &[
+        "a_strip_docks_sleeps_and_takes_clicks",
+        "the_same_keys_mean_the_same_in_a_strip_and_in_a_window",
+        "an_overlay_takes_the_keyboard_and_closes_with_escape",
+        "a_menu_of_a_panel_takes_the_keys_and_gives_them_back",
+        "a_started_program_comes_to_the_front",
+    ];
+
+    /// The checks that say nothing about a window without the windowing library,
+    /// each with the reason.
+    const NOT_NATIVE: &[(&str, &str)] = &[
+        (
+            "a_child_gets_no_descriptor_but_the_standard_ones",
+            "it opens no window",
+        ),
+        (
+            "the_compositor_keeps_its_x_server_out_of_the_shared_directory",
+            "it opens no window",
+        ),
+        (
+            "the_first_x11_window_uses_the_token_of_the_start",
+            "it is about X11",
+        ),
+        (
+            "a_strip_beside_an_ordinary_window_is_refused",
+            "the strip opens, as a_strip_opens_beside_an_ordinary_first_window checks",
+        ),
+        (
+            "an_x11_window_opens_on_a_monitor_and_moves_to_another_one",
+            "it is about X11",
+        ),
+    ];
+
     /// Runs every check, one after the other, and fails when one of them does. Names
-    /// as the arguments pick the checks that contain one of them.
+    /// as the arguments pick the checks that contain one of them. Those of [`CHECKS`]
+    /// and [`WITH_WINDOWS`] run once more with `native` before their name.
     /// With [`CLIENT`] and a name as the arguments, the program is that client
     /// instead, which fails when its run does.
     pub(super) fn main() -> ExitCode {
@@ -188,34 +232,56 @@ mod linux {
             .chain(crate::input_methods::CHECKS)
             .chain(crate::popups::CHECKS)
             .chain(crate::toplevels::CHECKS)
+            .chain(crate::first_windows::CHECKS)
             .chain(crate::widgets::CHECKS)
             .chain(crate::activation::CHECKS)
             .chain(crate::data::CHECKS)
             .chain(crate::primary::CHECKS)
             .chain(crate::locks::CHECKS)
-            .chain(crate::touch::CHECKS)
-            .filter(|(name, _)| is_picked(name));
-        let count = checks.clone().count();
+            .chain(crate::touch::CHECKS);
+        let mut count = 0;
+        for (name, check) in checks.clone().filter(|(name, _)| is_picked(name)) {
+            count += 1;
+            failed += u32::from(!passes(name, check));
+        }
+        NATIVE.store(true, Ordering::Relaxed);
+        let mut applies = true;
         for (name, check) in checks {
-            let result = catch_unwind(AssertUnwindSafe(check));
-            match result {
-                Ok(Ok(())) => println!("test {name} ... ok"),
-                Ok(Err(reason)) if !required() => println!("test {name} ... skipped: {reason}"),
-                Ok(Err(reason)) => {
-                    failed += 1;
-                    println!("test {name} ... FAILED: {reason}");
-                }
-                Err(_) => {
-                    failed += 1;
-                    println!("test {name} ... FAILED");
-                }
+            let is_own = CHECKS.iter().any(|(own, _)| own == name);
+            let native = format!("native {name}");
+            if !(is_own || WITH_WINDOWS.contains(name)) || !is_picked(&native) {
+                continue;
+            }
+            if let Some((_, reason)) = NOT_NATIVE.iter().find(|(not, _)| not == name) {
+                println!("test {native} ... does not apply: {reason}");
+                applies = false;
+            } else {
+                count += 1;
+                failed += u32::from(!passes(&native, check));
             }
         }
         println!("{count} checks, {failed} failed");
-        if count == 0 {
+        if count == 0 && applies {
             println!("no check has a name with one of {names:?} in it");
         }
         ExitCode::from(u8::from(failed > 0))
+    }
+
+    /// Runs `check`, prints how it ended, and returns whether that is fine.
+    fn passes(name: &str, check: &Check) -> bool {
+        match catch_unwind(AssertUnwindSafe(check)) {
+            Ok(Ok(())) => println!("test {name} ... ok"),
+            Ok(Err(reason)) if !required() => println!("test {name} ... skipped: {reason}"),
+            Ok(Err(reason)) => {
+                println!("test {name} ... FAILED: {reason}");
+                return false;
+            }
+            Err(_) => {
+                println!("test {name} ... FAILED");
+                return false;
+            }
+        }
+        true
     }
 
     /// Returns this program as the client `name`.
@@ -535,7 +601,11 @@ mod linux {
             matches!(used[..], [one] if one.contains("\"a start\"")),
             "{used:#?}"
         );
+        Ok(())
+    }
 
+    fn the_first_x11_window_uses_the_token_of_the_start() -> Result<(), String> {
+        let session = Wayland::start("started-x11", UNION)?;
         let mut command = session.x11_client(&this("window"))?;
         command.env("DESKTOP_STARTUP_ID", "a start");
         let client = Client::start(command);

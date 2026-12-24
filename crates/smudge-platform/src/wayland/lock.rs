@@ -527,6 +527,9 @@ impl Run {
     /// Gives each monitor a surface that has none, and takes away those whose
     /// monitor is gone. Looks at the monitors only if the app or the compositor
     /// `asked` for that, or when one has waited long enough for another surface.
+    ///
+    /// The app opens such a surface as what the compositor has, a layer surface or
+    /// an ordinary window, since it would refuse to open anything else.
     fn cover(&mut self, driver: &mut Driver, lock: &SessionLock, asked: bool) {
         let heard = self.heard;
         let mut gone = Vec::new();
@@ -558,7 +561,12 @@ impl Run {
             let attributes = WindowAttributes::new()
                 .size(output.size)
                 .output(output.id)
-                .layer(LayerAttributes::new());
+                .decorations(false);
+            let attributes = if self.state.0.layers.is_some() {
+                attributes.layer(LayerAttributes::new())
+            } else {
+                attributes
+            };
             let (id, view) = (output.id, Rc::clone(&view));
             driver.app.configure(|_| {
                 let window = window::open(attributes, move || view(output));

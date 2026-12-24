@@ -313,7 +313,7 @@ fn a_window_on_each_monitor() {
 
 An id is good as long as the monitor is connected. To find the monitor again in the next run, save its `name`. On macOS the name is a model number, which two monitors of one kind share.
 
-On Wayland only a window that covers its screen can choose its monitor, and `commands::supports(Capability::OutputPlacement)` is `false` there. Some desktops take the wish only when the window opens. The web and Android list no monitors. [Known limits](/reference/limits) has what the window system does not tell.
+On Wayland an ordinary window can choose its monitor only when it covers the screen, and `commands::supports(Capability::OutputPlacement)` is `false` in an app that starts with one. A [layer surface](/guide/shells#where-a-surface-sits) chooses its monitor in any case. Some desktops take the wish only when the window opens. The web and Android list no monitors. [Known limits](/reference/limits) has what the window system does not tell.
 
 ## The two renderers
 

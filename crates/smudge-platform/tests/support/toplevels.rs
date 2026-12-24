@@ -26,6 +26,7 @@ use wayland_protocols::xdg::shell::server::xdg_toplevel::{State, WmCapabilities}
 use wayland_server::Resource;
 use wayland_server::protocol::wl_pointer::ButtonState;
 
+use crate::first_windows::tell_connection;
 use crate::keys::{self, A, KEYMAP, down, reports, send_keymap, up};
 use crate::layers::{
     PLAIN, WIDE, answers_a_new_size_with_its_own_picture, exit, listen_for, monitor, offer, said,
@@ -35,7 +36,7 @@ use crate::linux::{Check, this};
 use crate::popups::button;
 use crate::scripted::{Desk, Offer, Screen, Scripted, Token, Toplevel};
 use crate::server::screen::Picture;
-use crate::server::{Client, Wayland, wait_for};
+use crate::server::{BACKEND, Client, Wayland, wait_for};
 
 pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
@@ -249,6 +250,29 @@ fn start(compositor: &Scripted) -> Client {
     client
 }
 
+/// Starts a client on `compositor` that shows the window "plain", as its `first`
+/// one or beside a strip, and returns it with the number of the window. It draws
+/// a frame if it is `framed`.
+fn with_plain(compositor: &Scripted, framed: bool, first: bool) -> (Client, usize) {
+    if first {
+        let name = if framed { "first-framed" } else { "first" };
+        return (start_native(compositor, name), 0);
+    }
+    let name = if framed { "opens-framed" } else { "opens" };
+    let mut client = start_with(compositor, name, |_| {});
+    shown(compositor, 0);
+    client.say("open plain");
+    (client, 1)
+}
+
+/// Starts the client `name`, whose first window is an ordinary one, without the
+/// windowing library.
+pub(crate) fn start_native(compositor: &Scripted, name: &str) -> Client {
+    start_with(compositor, name, |command| {
+        command.env(BACKEND, "native");
+    })
+}
+
 /// Reads something of the window numbered `at`, which shows.
 fn read<T: Send + 'static>(
     compositor: &Scripted,
@@ -263,7 +287,7 @@ fn read<T: Send + 'static>(
 }
 
 /// Waits until the window numbered `at` shows a picture of `size`.
-fn wait_for_size(compositor: &Scripted, at: usize, size: (i32, i32)) {
+pub(crate) fn wait_for_size(compositor: &Scripted, at: usize, size: (i32, i32)) {
     compositor.wait(&format!("never {size:?}"), move |desk| {
         let picture = desk.surfaces.get(at)?.picture.as_ref()?;
         (picture.size == size).then_some(())
@@ -314,12 +338,16 @@ fn a_window_takes_the_size_that_the_compositor_gives() -> Result<(), String> {
 }
 
 fn a_window_answers_a_new_size_with_its_own_picture() -> Result<(), String> {
+    a_window_answers_a_new_size_with_its_own_picture_as(false)?;
+    a_window_answers_a_new_size_with_its_own_picture_as(true)
+}
+
+fn a_window_answers_a_new_size_with_its_own_picture_as(first: bool) -> Result<(), String> {
     let compositor = Scripted::start("told-twice", offer(&[PLAIN]));
-    let mut client = start(&compositor);
-    client.say("open plain");
-    shown(&compositor, 1);
+    let (mut client, at) = with_plain(&compositor, false, first);
+    shown(&compositor, at);
     settle(&compositor, &mut client);
-    answers_a_new_size_with_its_own_picture(&compositor, &mut client, 1, (300, 200));
+    answers_a_new_size_with_its_own_picture(&compositor, &mut client, at, (300, 200));
     assert!(client.finish());
     Ok(())
 }
@@ -549,6 +577,32 @@ fn asks(compositor: &Scripted, at: usize) {
     });
 }
 
+pub(crate) const RED: [u8; 4] = [0, 0, 255, 255];
+pub(crate) const BLUE: [u8; 4] = [255, 0, 0, 255];
+
+/// Returns what a compositor that prefers icons of 1 and 48 pixels gets of the icon
+/// that [`stripes`] makes of the two colors, at a scale of 2.
+pub(crate) fn striped(up: [u8; 4], down: [u8; 4]) -> Vec<(i32, i32, Vec<u8>)> {
+    let all = [up, up, down, down].map(|row| row.repeat(4)).concat();
+    let half = [up.repeat(2), down.repeat(2)].concat();
+    let mixed = [0, 1, 2, 3].map(|at| u8::max(up[at], down[at]).div_ceil(2));
+    let mixed = if up == down {
+        up
+    } else {
+        [mixed[0], mixed[1], mixed[2], 255]
+    };
+    vec![(4, 1, all), (1, 1, mixed.to_vec()), (2, 2, half)]
+}
+
+/// Waits until the window numbered `at` shows with `icon`.
+pub(crate) fn shows_icon(compositor: &Scripted, at: usize, icon: Vec<(i32, i32, Vec<u8>)>) {
+    compositor.wait("another icon", move |desk| {
+        let surface = desk.surfaces.get(at)?;
+        let window = surface.toplevel.as_ref()?;
+        (surface.picture.is_some() && window.icon == icon).then_some(())
+    });
+}
+
 fn a_window_shows_its_icon() -> Result<(), String> {
     let sharp = Screen {
         mode: (PLAIN.mode.0 * 2, PLAIN.mode.1 * 2),
@@ -562,27 +616,9 @@ fn a_window_shows_its_icon() -> Result<(), String> {
         },
     );
     let mut client = start(&compositor);
-    let (red, blue) = ([0, 0, 255, 255], [255, 0, 0, 255]);
-    let striped = |up: [u8; 4], down: [u8; 4]| {
-        let all = [up, up, down, down].map(|row| row.repeat(4)).concat();
-        let half = [up.repeat(2), down.repeat(2)].concat();
-        let mixed = [0, 1, 2, 3].map(|at| u8::max(up[at], down[at]).div_ceil(2));
-        let mixed = if up == down {
-            up
-        } else {
-            [mixed[0], mixed[1], mixed[2], 255]
-        };
-        vec![(4, 1, all), (1, 1, mixed.to_vec()), (2, 2, half)]
-    };
-    let shows = |at: usize, icon: Vec<(i32, i32, Vec<u8>)>| {
-        compositor.wait("another icon", move |desk| {
-            let surface = desk.surfaces.get(at)?;
-            let window = surface.toplevel.as_ref()?;
-            (surface.picture.is_some() && window.icon == icon).then_some(())
-        });
-    };
+    let shows = |at, icon| shows_icon(&compositor, at, icon);
     client.say("open icon");
-    shows(1, striped(red, red));
+    shows(1, striped(RED, RED));
     let first = shown(&compositor, 1);
     let last = [
         "set_icon",
@@ -594,12 +630,12 @@ fn a_window_shows_its_icon() -> Result<(), String> {
     assert_eq!(first[4..9], last, "its first picture brings the icon");
 
     client.say("icon icon red blue");
-    shows(1, striped(red, blue));
+    shows(1, striped(RED, BLUE));
     client.say("hide icon");
     gone(&compositor, 1);
     client.say("icon icon blue blue");
     client.say("show icon");
-    shows(2, striped(blue, blue));
+    shows(2, striped(BLUE, BLUE));
     client.say("icon icon none");
     shows(2, Vec::new());
     assert!(client.finish());
@@ -1189,12 +1225,16 @@ fn a_fixed_edge_does_not_resize_and_is_no_tiled_one() -> Result<(), String> {
 }
 
 fn a_window_that_nobody_sees_draws_nothing() -> Result<(), String> {
+    a_window_that_nobody_sees_draws_nothing_as(false)?;
+    a_window_that_nobody_sees_draws_nothing_as(true)
+}
+
+fn a_window_that_nobody_sees_draws_nothing_as(first: bool) -> Result<(), String> {
     let compositor = Scripted::start("suspended", offer(&[PLAIN]));
     compositor.with(|desk| desk.starts.1 = vec![State::Suspended]);
-    let mut client = start(&compositor);
-    client.say("open plain");
-    shown(&compositor, 1);
-    let presents = |desk: &mut Desk| desk.surfaces[1].presents.len();
+    let (mut client, at) = with_plain(&compositor, false, first);
+    shown(&compositor, at);
+    let presents = move |desk: &mut Desk| desk.surfaces[at].presents.len();
     settle(&compositor, &mut client);
     let before = compositor.with(presents);
     client.say("paint plain");
@@ -1204,37 +1244,43 @@ fn a_window_that_nobody_sees_draws_nothing() -> Result<(), String> {
         after, before,
         "it shows a frame already, and nobody sees another"
     );
-    compositor.with(|desk| desk.tell(1, (0, 0), &[]));
+    compositor.with(move |desk| desk.tell(at, (0, 0), &[]));
     compositor.wait("the frame is lost", move |desk| {
-        (desk.surfaces[1].presents.len() > before).then_some(())
+        (desk.surfaces[at].presents.len() > before).then_some(())
     });
     assert!(client.finish());
     Ok(())
 }
 
 fn a_window_that_nobody_sees_keeps_its_picture_until_the_newest_size() -> Result<(), String> {
+    a_window_that_nobody_sees_keeps_its_picture_until_the_newest_size_as(false)?;
+    a_window_that_nobody_sees_keeps_its_picture_until_the_newest_size_as(true)
+}
+
+fn a_window_that_nobody_sees_keeps_its_picture_until_the_newest_size_as(
+    first: bool,
+) -> Result<(), String> {
     let compositor = Scripted::start("unseen", offer(&[PLAIN]));
     compositor.with(|desk| desk.starts.1 = vec![State::Suspended]);
-    let mut client = start(&compositor);
-    client.say("open plain");
-    shown(&compositor, 1);
+    let (mut client, at) = with_plain(&compositor, false, first);
+    shown(&compositor, at);
     settle(&compositor, &mut client);
-    compositor.with(|desk| desk.surfaces[1].trace.clear());
+    compositor.with(move |desk| desk.surfaces[at].trace.clear());
     let unseen = [State::Maximized, State::Suspended];
     for size in [(400, 300), (500, 400), (500, 400)] {
-        compositor.with(move |desk| desk.tell(1, size, &unseen));
+        compositor.with(move |desk| desk.tell(at, size, &unseen));
         settle(&compositor, &mut client);
     }
-    compositor.with(|desk| {
+    compositor.with(move |desk| {
         let commits = |one: &String| one == "commit" || one.starts_with("attach");
-        let trace = &desk.surfaces[1].trace;
+        let trace = &desk.surfaces[at].trace;
         assert!(!trace.iter().any(commits), "{trace:#?}");
-        desk.tell(1, (500, 400), &[State::Maximized]);
+        desk.tell(at, (500, 400), &[State::Maximized]);
     });
-    wait_for_size(&compositor, 1, (500, 400));
+    wait_for_size(&compositor, at, (500, 400));
     settle(&compositor, &mut client);
-    compositor.with(|desk| {
-        let mut trace = desk.surfaces[1].trace.clone();
+    compositor.with(move |desk| {
+        let mut trace = desk.surfaces[at].trace.clone();
         let last = trace.iter().rposition(|one| one == "ack_configure");
         let after = trace.split_off(last.expect("it answers"));
         let pictures = after.iter().filter(|one| one.starts_with("attach"));
@@ -1263,7 +1309,7 @@ fn a_window_that_covers_a_monitor_goes_to_another_one() -> Result<(), String> {
 }
 
 /// Returns the blue, green and red of the first pixel of the window numbered `at`.
-fn corner(compositor: &Scripted, at: usize) -> [u8; 3] {
+pub(crate) fn corner(compositor: &Scripted, at: usize) -> [u8; 3] {
     shown(compositor, at);
     compositor.with(move |desk| {
         let picture = desk.surfaces[at].picture.as_ref();
@@ -1304,19 +1350,21 @@ fn a_resize_gives_the_pixels_of_a_window_that_starts_so() -> Result<(), String> 
         decorations: false,
         ..offer(&[screen])
     };
-    for scale in [120, 150, 240] {
+    for (scale, first) in [120, 150, 240]
+        .map(|scale| [(scale, false), (scale, true)])
+        .concat()
+    {
         let compositor = Scripted::start("resized", bare(PLAIN));
-        let mut client = start_with(&compositor, "opens-framed", |_| {});
-        client.say("open plain");
-        shown(&compositor, 1);
-        compositor.with(move |desk| desk.rescale(1, scale));
+        let (mut client, at) = with_plain(&compositor, true, first);
+        shown(&compositor, at);
+        compositor.with(move |desk| desk.rescale(at, scale));
         for size in [(320, 240), (201, 111), (500, 403), (320, 240)] {
             let whole = |length: i32| (length * scale as i32 + 60) / 120;
             let pixels = (whole(size.0), whole(size.1));
-            compositor.with(move |desk| desk.tell(1, size, &[]));
-            wait_for_size(&compositor, 1, pixels);
+            compositor.with(move |desk| desk.tell(at, size, &[]));
+            wait_for_size(&compositor, at, pixels);
             settle(&compositor, &mut client);
-            let changed = compositor.with(|desk| desk.surfaces[1].picture.clone());
+            let changed = compositor.with(move |desk| desk.surfaces[at].picture.clone());
 
             let screen = Screen {
                 mode: (whole(800), whole(600)),
@@ -1324,11 +1372,10 @@ fn a_resize_gives_the_pixels_of_a_window_that_starts_so() -> Result<(), String> 
             };
             let fresh = Scripted::start("fresh", bare(screen));
             fresh.with(move |desk| desk.starts.0 = size);
-            let mut other = start_with(&fresh, "opens-framed", |_| {});
-            other.say("open plain");
-            wait_for_size(&fresh, 1, pixels);
+            let (mut other, _) = with_plain(&fresh, true, first);
+            wait_for_size(&fresh, at, pixels);
             settle(&fresh, &mut other);
-            let anew = fresh.with(|desk| desk.surfaces[1].picture.clone());
+            let anew = fresh.with(move |desk| desk.surfaces[at].picture.clone());
             assert!(changed == anew, "another picture of {size:?} at {scale}");
             assert!(other.finish());
         }
@@ -1428,7 +1475,7 @@ fn tokens(compositor: &Scripted) -> Vec<Named> {
 }
 
 /// Returns the tokens with which a surface of `compositor` asked for the front.
-fn fronts(compositor: &Scripted) -> Vec<(String, Option<usize>)> {
+pub(crate) fn fronts(compositor: &Scripted) -> Vec<(String, Option<usize>)> {
     compositor.with(|desk| desk.fronts.clone())
 }
 
@@ -1641,11 +1688,23 @@ fn a_window_is_the_same_maximized_later_or_at_once() -> Result<(), String> {
         ("zwlr_screencopy_manager_v1", 1),
     ];
     let session = Wayland::start("maximizes", &needs)?;
-    for scale in [1.0, 1.25, 2.0] {
+    for (scale, first) in [1.0, 1.25, 2.0]
+        .map(|scale| [(scale, false), (scale, true)])
+        .concat()
+    {
         session.arrange((1280, 720), scale);
         let show = |name: &str| {
-            let mut client = Client::start(session.client(&this("opens")));
-            client.say(&format!("open {name}"));
+            let program = match (first, name) {
+                (false, _) => "opens",
+                (true, "plain") => "first",
+                (true, _) => "first-maximized",
+            };
+            let mut command = session.client(&this(program));
+            command.env(BACKEND, "native");
+            let mut client = Client::start(command);
+            if !first {
+                client.say(&format!("open {name}"));
+            }
             if name == "plain" {
                 let (before, there) = client.until(|line| line.starts_with("plain on "));
                 assert!(there.is_some(), "{before:#?}");
@@ -1665,13 +1724,16 @@ fn a_window_is_the_same_maximized_later_or_at_once() -> Result<(), String> {
             picture
         };
         let (later, at_once) = (show("plain"), show("maximized"));
-        assert!(later == at_once, "another picture at {scale}");
+        assert!(
+            later == at_once,
+            "another picture at {scale}, first: {first}"
+        );
     }
     Ok(())
 }
 
 /// Returns what the monitors show once it stays the same for a while.
-fn still(session: &Wayland) -> Vec<Picture> {
+pub(crate) fn still(session: &Wayland) -> Vec<Picture> {
     let mut last = Vec::new();
     let mut same = 0;
     let found = wait_for(|| {
@@ -1706,10 +1768,14 @@ thread_local! {
     static SCOPES: RefCell<HashMap<String, Owner>> = RefCell::default();
     /// The color of each window, by its name.
     static COLORS: RefCell<HashMap<String, RwSignal<Color>>> = RefCell::default();
+    /// How wide the box in the corner of each window is.
+    static DOTS: RefCell<HashMap<String, RwSignal<f32>>> = RefCell::default();
     /// Events, and what to do when each of them happens.
     static ARMED: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
     /// The windows that opened, by their names.
     static WINDOWS: RefCell<HashMap<String, WindowHandle>> = RefCell::default();
+    /// The name of the first window.
+    static ROOT: Cell<&'static str> = const { Cell::new("strip") };
 }
 
 /// Runs `act` in the window `name`.
@@ -1736,6 +1802,7 @@ fn attributes(name: &str) -> WindowAttributes {
         .size(Size::new(300.0, 200.0));
     let (least, most) = (Size::new(200.0, 100.0), Size::new(600.0, 500.0));
     match name {
+        "strip" => strip(),
         "bare" => plain.decorations(false),
         "icon" => plain.icon(stripes("red", "red")),
         "fixed" => plain.resizable(false),
@@ -1788,6 +1855,8 @@ fn content(name: String) -> impl IntoElement {
     });
     let color = RwSignal::new(Color::rgb(0, 0, 255));
     COLORS.with_borrow_mut(|all| all.insert(types.clone(), color.clone()));
+    let dot = RwSignal::new(0.0);
+    DOTS.with_borrow_mut(|all| all.insert(types.clone(), dot.clone()));
     let (clicks, rested) = (types.clone(), types.clone());
     let drags = Rc::new(Cell::new(false));
     let (pressed, released) = (Rc::clone(&drags), Rc::clone(&drags));
@@ -1795,6 +1864,12 @@ fn content(name: String) -> impl IntoElement {
         .width(pct(100.0))
         .height(pct(100.0))
         .background(move || color.get().into())
+        .child(
+            panel()
+                .width(move || px(dot.get()))
+                .height(px(15.0))
+                .background(Color::rgb(0, 255, 0)),
+        )
         .on_pointer_down(move |at| {
             println!("{touched} down {} {}", at.x, at.y);
             pressed.set(true);
@@ -1872,7 +1947,7 @@ fn open(name: &str, from: &str) {
         window::open(attributes(name), move || content(build))
     });
     WINDOWS.with_borrow_mut(|all| all.insert(own.clone(), handle.clone()));
-    within("strip", || {
+    within(ROOT.get(), || {
         RenderEffect::new(move || {
             let state = handle.state();
             if state.is_over() {
@@ -1891,7 +1966,7 @@ fn size(width: &str, height: &str) -> Size {
 /// Does what `line` says, and returns whether it is known.
 fn follow(line: &str) -> bool {
     match line.split(' ').collect::<Vec<_>>()[..] {
-        ["open", name] => open(name, "strip"),
+        ["open", name] => open(name, ROOT.get()),
         ["open", name, from] => open(name, from),
         ["title", name, title] => within(name, || window::set_title(title)),
         ["take", name, output] => within(name, || window::set_output(monitor(output))),
@@ -1915,7 +1990,7 @@ fn follow(line: &str) -> bool {
         ["focus", name] => WINDOWS.with_borrow(|all| all[name].focus()),
         ["later", ..] => {
             let then = line["later ".len()..].to_owned();
-            within("strip", || {
+            within(ROOT.get(), || {
                 after(Duration::from_millis(1), move || {
                     println!("later");
                     follow(&then);
@@ -1950,6 +2025,11 @@ fn follow(line: &str) -> bool {
         }
         ["most", name, "none"] => within(name, || window::set_max_size(None)),
         ["paint", name] => COLORS.with_borrow(|all| all[name].set(Color::rgb(255, 0, 0))),
+        ["dot", name] => DOTS.with_borrow(|all| all[name].set(25.0)),
+        ["shade", name, green] => {
+            let green = green.parse().expect("a shade");
+            COLORS.with_borrow(|all| all[name].set(Color::rgb(0, green, 0)));
+        }
         ["on", event, ..] => {
             let then = line.splitn(3, ' ').nth(2).expect("a deed");
             ARMED.with_borrow_mut(|armed| armed.push((event.to_owned(), then.to_owned())));
@@ -1960,7 +2040,7 @@ fn follow(line: &str) -> bool {
 }
 
 /// Puts a green bar with a box at its end above `content`.
-fn frame(content: AnyElement) -> AnyElement {
+pub(crate) fn frame(content: AnyElement) -> AnyElement {
     let white = Color::rgb(255, 255, 255);
     let bar = panel()
         .row()
@@ -1979,28 +2059,38 @@ fn frame(content: AnyElement) -> AnyElement {
 
 /// Runs the client `name`, if it is one of this file.
 pub(crate) fn client(name: &str) -> Option<ExitCode> {
-    let run_until = match name {
-        "opens" | "opens-framed" | "opens-usual" => RunUntil::FirstWindowCloses,
-        "opens-last" => RunUntil::LastWindowCloses,
+    ROOT.set(match name {
+        "opens" | "opens-framed" | "opens-last" | "opens-usual" => "strip",
+        "first" | "first-framed" | "first-hidden" | "first-hidden-last" => "plain",
+        "first-bare-framed" => "bare",
+        "first-maximized" => "maximized",
+        "first-icon" => "icon",
         _ => return None,
-    };
+    });
     let client_frame: Option<ClientFrame> = match name {
-        "opens-framed" => Some(Rc::new(frame)),
         "opens-usual" => Some(Rc::new(|content| window_frame(content).into_any())),
+        _ if name.ends_with("-framed") => Some(Rc::new(frame)),
         _ => None,
     };
     let options = WindowOptions {
-        window: strip(),
-        run_until,
+        window: attributes(ROOT.get()).visible(!name.contains("hidden")),
+        run_until: if name.ends_with("-last") {
+            RunUntil::LastWindowCloses
+        } else {
+            RunUntil::FirstWindowCloses
+        },
         client_frame,
         ..WindowOptions::default()
     };
-    let build = || {
-        assert_eq!(
-            window::supports(Capability::Toplevel),
-            window::supports(Capability::Popup)
-        );
-        content(String::from("strip"))
+    let tells = name == "first";
+    let build = move || {
+        if tells {
+            tell_connection();
+        } else {
+            let popups = window::supports(Capability::Popup);
+            assert_eq!(window::supports(Capability::Toplevel), popups);
+        }
+        content(String::from(ROOT.get()))
     };
     Some(exit(run_with(options, build, |_| listen_for(follow))))
 }

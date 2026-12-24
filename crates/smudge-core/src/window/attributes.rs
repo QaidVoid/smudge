@@ -302,6 +302,10 @@ pub enum Capability {
     /// Showing the window system's own menu for a window.
     WindowMenu,
     /// Choosing the monitor of a window that does not cover its screen.
+    ///
+    /// On Wayland it is there for an app whose first window is a layer surface,
+    /// and its layer surfaces choose their monitor. An ordinary window there
+    /// still chooses only when it covers the screen.
     OutputPlacement,
     /// Showing a popup that extends past its window.
     Popup,

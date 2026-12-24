@@ -19,7 +19,7 @@ use web_time::Instant;
 use crate::editor::EditorOrigin;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::element::AnyElement;
-use crate::element::{IntoElement, mount_app_root};
+use crate::element::IntoElement;
 use crate::geometry::{Color, PixelRect, Point, Rect, Size};
 use crate::input::{EventTime, Handled, InputEvent, Key, Modifiers, Pointer, PointerKind};
 use crate::paint::{DisplayList, ExternalTable};
@@ -235,6 +235,9 @@ pub struct App {
     /// What draws the frame of an ordinary window where nobody else does.
     #[cfg(not(target_arch = "wasm32"))]
     client_frame: Option<Rc<dyn Fn(AnyElement) -> AnyElement>>,
+    /// Whether the first window has that frame too.
+    #[cfg(not(target_arch = "wasm32"))]
+    frames_first: bool,
     /// Whether the app itself set the writing direction, which wins over the
     /// one of its language.
     direction_app: bool,
@@ -387,6 +390,8 @@ impl App {
             languages: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             client_frame: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            frames_first: false,
             direction_app: false,
             clipboard: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -395,8 +400,21 @@ impl App {
             flushes: 0,
         };
         prepare(&mut app);
-        app.surface.mount(build);
+        app.mount_root(build);
         app
+    }
+
+    /// Mounts what `build` returns as the content of the first window, in the
+    /// frame that the app draws for it.
+    fn mount_root<E: IntoElement>(&mut self, build: impl FnOnce() -> E) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.frames_first
+            && let Some(frame) = self.client_frame.clone()
+        {
+            self.surface.mount(|| frame(build().into_any()));
+            return;
+        }
+        self.surface.mount(build);
     }
 
     /// Runs `setup` with the app under its root owner, which lives for as
@@ -594,12 +612,7 @@ impl App {
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]
             let _mounting =
                 crate::reactive::carry::Mounting::enter(self.surface.build_owner.data());
-            mount_app_root(
-                build,
-                &mut self.surface.tree,
-                &self.surface.queue,
-                &self.surface.build_owner,
-            );
+            self.mount_root(build);
             self.surface.queue.apply(&mut self.surface.tree, false);
         }
         self.surface.tree.finish_kept_moves();

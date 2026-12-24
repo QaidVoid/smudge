@@ -17,7 +17,7 @@ use smudge_core::semantics::Role;
 use smudge_core::style::{WritingDirection, px};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::ColorScheme;
-use smudge_core::timer::{self, VirtualClock};
+use smudge_core::timer::{self, Clock, VirtualClock};
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window::{
     self, Capability, LayerAttributes, PopupPlace, ShellLayer, SurfaceError, SurfaceId,
@@ -1243,10 +1243,13 @@ fn a_frame_goes_around_ordinary_windows_that_want_one() {
     ]);
     let framed = Rc::new(Cell::new(0));
     let count = Rc::clone(&framed);
-    app.set_client_frame(Rc::new(move |content| {
-        count.set(count.get() + 1);
-        content
-    }));
+    app.set_client_frame(
+        Rc::new(move |content| {
+            count.set(count.get() + 1);
+            content
+        }),
+        false,
+    );
     let popup = PopupPlace::new(Rect::from_origin_size(
         Point { x: 0.0, y: 0.0 },
         Size::new(10.0, 10.0),
@@ -1262,5 +1265,22 @@ fn a_frame_goes_around_ordinary_windows_that_want_one() {
         let window = app.open_surface(attributes, panel);
         assert!(!window.state().is_over(), "it opens");
         assert_eq!(framed.get(), wanted);
+    }
+}
+
+#[test]
+fn the_frame_of_the_first_window_stays_when_the_app_is_built_again() {
+    for first in [false, true] {
+        let framed = Rc::new(Cell::new(0));
+        let count = Rc::clone(&framed);
+        let frame = Rc::new(move |content| {
+            count.set(count.get() + 1);
+            content
+        });
+        let prepare = |app: &mut App| app.set_client_frame(frame, first);
+        let mut app = App::prepared(config(), Clock::system(), prepare, panel);
+        assert_eq!(framed.get(), u32::from(first));
+        let _ = app.remount(panel);
+        assert_eq!(framed.get(), 2 * u32::from(first));
     }
 }

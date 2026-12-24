@@ -24,6 +24,8 @@ use crate::backend::{PlatformEvent, Waker};
 use crate::desktop_theme::Locations;
 #[cfg(all(feature = "window", not(target_os = "android")))]
 use crate::driver::{FrameScript, Setup};
+#[cfg(all(feature = "window", target_os = "linux"))]
+use crate::error::BackendError;
 #[cfg(all(feature = "window", not(target_os = "android")))]
 use crate::error::PlatformError;
 use crate::present::{PresentStats, PresentStatsHandle};
@@ -680,7 +682,8 @@ pub fn run_view_with<S: 'static>(
 enum Prepared {
     /// The loop of the windowing library, for ordinary windows.
     Winit(Box<winit::Prepared>),
-    /// The loop for the surfaces of a desktop shell.
+    /// The loop for the surfaces of a desktop shell, and for ordinary windows
+    /// where [`wants_native`] says so.
     #[cfg(target_os = "linux")]
     Layer(Box<crate::wayland::Prepared>),
 }
@@ -690,7 +693,7 @@ impl Prepared {
     /// Creates the event loop that runs `setup`.
     fn new(setup: Setup) -> Result<Prepared, PlatformError> {
         #[cfg(target_os = "linux")]
-        if matches!(setup.options.window.role, SurfaceRole::Layer(_)) {
+        if wants_native()? || matches!(setup.options.window.role, SurfaceRole::Layer(_)) {
             return crate::wayland::prepare(setup).map(|layer| Prepared::Layer(Box::new(layer)));
         }
         winit::prepare(setup).map(|prepared| Prepared::Winit(Box::new(prepared)))
@@ -712,6 +715,30 @@ impl Prepared {
             #[cfg(target_os = "linux")]
             Prepared::Layer(prepared) => prepared.run(),
         }
+    }
+}
+
+/// The environment variable that lets an app with an ordinary first window run
+/// without the windowing library.
+#[cfg(all(feature = "window", target_os = "linux"))]
+const BACKEND_ENVIRONMENT: &str = "SMUDGE_BACKEND";
+
+/// Returns whether ordinary windows open on a Wayland connection of this crate.
+/// An unset or empty [`BACKEND_ENVIRONMENT`] leaves them to the windowing library.
+///
+/// # Errors
+///
+/// Returns [`PlatformError::Backend`] when the variable holds an unknown value.
+#[cfg(all(feature = "window", target_os = "linux"))]
+fn wants_native() -> Result<bool, PlatformError> {
+    match std::env::var(BACKEND_ENVIRONMENT).ok().as_deref() {
+        None | Some("") => Ok(false),
+        Some("native") => Ok(true),
+        Some(value) => Err(BackendError::new(
+            "the window system could not be chosen",
+            format!("{BACKEND_ENVIRONMENT} is set to {value:?}; expected native"),
+        )
+        .into()),
     }
 }
 

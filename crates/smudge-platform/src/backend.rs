@@ -428,7 +428,8 @@ pub(crate) enum Backend {
         not(any(target_arch = "wasm32", target_os = "android"))
     ))]
     Embedded(embedded::EmbeddedWindow),
-    /// A surface of a desktop shell on Wayland.
+    /// A surface of a desktop shell or an ordinary window on Wayland, without the
+    /// windowing library.
     #[cfg(all(feature = "window", target_os = "linux"))]
     Layer(crate::wayland::LayerWindow),
     /// A window in memory.

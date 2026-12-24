@@ -35,7 +35,7 @@ use crate::layers::{
 };
 use crate::linux::{Check, this};
 use crate::scripted::{Desk, Offer, Rate, Scripted, Surface};
-use crate::server::{Client, Wayland, wait_for};
+use crate::server::{BACKEND, Client, Wayland, wait_for};
 
 /// A keymap with an English and a Russian layout.
 pub(crate) const KEYMAP: &str = include_str!("keymap.xkb");
@@ -669,11 +669,16 @@ fn two_keyboards_type_into_the_same_strip() -> Result<(), String> {
 }
 
 fn a_text_field_takes_what_is_typed_and_only_its_caret_blinks() -> Result<(), String> {
+    a_text_field_takes_what_is_typed_in("field")?;
+    a_text_field_takes_what_is_typed_in("field-window")
+}
+
+fn a_text_field_takes_what_is_typed_in(name: &str) -> Result<(), String> {
     let compositor = Scripted::start("field", offer(&[PLAIN]));
     send_keymap(&compositor, KEYMAP);
     let compose = compositor.write("compose", COMPOSE.as_bytes());
-    let mut client = start_with(&compositor, "field", |command| {
-        command.env("XCOMPOSEFILE", compose);
+    let mut client = start_with(&compositor, name, |command| {
+        command.env("XCOMPOSEFILE", compose).env(BACKEND, "native");
     });
     shown(&compositor, 0);
     settle(&compositor, &mut client);
@@ -1343,7 +1348,7 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
             };
             run_with(overlay(), build, listens)
         }
-        "field" => {
+        "field" | "field-window" => {
             let text = RwSignal::new(String::new());
             let typed = text.clone();
             let build = move || {
@@ -1352,7 +1357,12 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
                     .width(pct(100.0))
                     .child(text_input(text).width(px(200.0)).autofocus())
             };
-            run_with(overlay(), build, listens)
+            let window = WindowAttributes::new().size(Size::new(300.0, 100.0));
+            run_with(
+                if name == "field" { overlay() } else { window },
+                build,
+                listens,
+            )
         }
         "overlay" => {
             let build = move || {

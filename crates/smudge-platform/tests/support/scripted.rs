@@ -341,6 +341,8 @@ fn serve(
 pub(crate) struct Desk {
     /// Creates the objects that the compositor makes for its clients.
     pub(crate) display: DisplayHandle,
+    /// How many connections ever asked for windows.
+    pub(crate) windowing: usize,
     monitors: Vec<Monitor>,
     /// Every surface that a client ever made.
     pub(crate) surfaces: Vec<Surface>,
@@ -683,6 +685,7 @@ impl Desk {
             surfaces: Vec::new(),
             holds_frames: false,
             keeps_buffers: false,
+            windowing: 0,
             silent: false,
             puts: (0, 0),
             starts: ((0, 0), Vec::new()),
@@ -1426,13 +1429,14 @@ macro_rules! requests {
 
 impl GlobalDispatch<XdgWmBase, ()> for Desk {
     fn bind(
-        _: &mut Desk,
+        desk: &mut Desk,
         _: &DisplayHandle,
         _: &Client,
         new: New<XdgWmBase>,
         (): &(),
         init: &mut DataInit<'_, Desk>,
     ) {
+        desk.windowing += 1;
         init.init(new, ()).ping(PING);
     }
 }
@@ -2197,8 +2201,9 @@ requests!(
                 width,
                 height,
             } => {
-                let popup = desk.surface(surface).popup.as_mut().expect("a popup");
-                popup.framed = Some([x, y, width, height]);
+                if let Some(popup) = &mut desk.surface(surface).popup {
+                    popup.framed = Some([x, y, width, height]);
+                }
             }
             _ => {}
         }

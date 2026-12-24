@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::Write;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -38,7 +39,7 @@ use crate::linux::{Check, busy_ticks, this};
 use crate::scripted::{Desk, Offer, Scripted, Surface};
 use crate::server::screen::Picture;
 use crate::server::{Client, Wayland, wait_for};
-use crate::toplevels::gone;
+use crate::toplevels::{corner, frame, gone, start_native};
 
 pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
@@ -189,6 +190,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_compositor_without_locks_says_so",
         a_compositor_without_locks_says_so,
+    ),
+    (
+        "an_app_with_an_ordinary_first_window_locks_the_session",
+        an_app_with_an_ordinary_first_window_locks_the_session,
     ),
     (
         "a_locked_session_shows_only_the_lock",
@@ -1447,6 +1452,87 @@ fn a_compositor_without_locks_says_so() -> Result<(), String> {
     Ok(())
 }
 
+fn an_app_with_an_ordinary_first_window_locks_the_session() -> Result<(), String> {
+    for layers in [true, false] {
+        let bare = Offer {
+            layers,
+            decorations: false,
+            ..offer(&[PLAIN, WIDE])
+        };
+        let compositor = Scripted::start("window-locks", bare);
+        send_keymap(&compositor, KEYMAP);
+        let mut client = start_native(&compositor, "window-locker");
+        assert_eq!(corner(&compositor, 0), [0, 255, 0], "the app draws a frame");
+        lock_with(&mut client);
+        assert_eq!(covered(&compositor, 2), ["PLAIN-1", "WIDE-1"]);
+        client.say("commands PLAIN-1");
+        settle(&compositor, &mut client);
+        covers_look(&compositor, [(800, 600), (1280, 720)]);
+        compositor.with(|desk| desk.resize(cover_on(desk, "PLAIN-1"), (900, 700)));
+        covers_look(&compositor, [(900, 700), (1280, 720)]);
+        compositor.with(|desk| {
+            let at = cover_on(desk, "PLAIN-1");
+            desk.type_at(at, enter(Q));
+            desk.type_at(at, key(A, KeyState::Pressed));
+        });
+        skip_to(&client, "PLAIN-1 types a while Locked");
+        client.say("close root");
+        settle(&compositor, &mut client);
+        assert!(!client.has_ended(), "it ends while the session is locked");
+        assert_eq!(ends(&compositor, 0), [""; 0]);
+        covered(&compositor, 2);
+        client.say("unlock");
+        skip_to(&client, "ended");
+        assert_eq!(ends(&compositor, 0), ["unlock_and_destroy"]);
+
+        let compositor = Scripted::start(
+            "window-stays",
+            Offer {
+                layers,
+                ..offer(&[PLAIN])
+            },
+        );
+        let mut client = start_native(&compositor, "hidden-window-locker");
+        lock_with(&mut client);
+        covered(&compositor, 1);
+        client.say("unlock");
+        skip_to(&client, "Unlocked");
+        settle(&compositor, &mut client);
+        assert!(!client.has_ended(), "a cover is no window of the app");
+        assert!(client.finish());
+    }
+
+    let offer = Offer {
+        locks: false,
+        ..offer(&[PLAIN])
+    };
+    let compositor = Scripted::start("window-cannot", offer);
+    let mut client = start_native(&compositor, "window-locker");
+    shown(&compositor, 0);
+    client.say("lock");
+    skip_to(&client, "lock: Err(Unsupported)");
+    settle(&compositor, &mut client);
+    assert!(compositor.with(|desk| desk.surfaces[0].alive));
+    assert!(client.finish());
+    Ok(())
+}
+
+/// Waits until the covers have these sizes, and nothing but their own color.
+fn covers_look(compositor: &Scripted, sizes: [(i32, i32); 2]) {
+    compositor.wait("other covers", move |desk| {
+        let pictures: Vec<_> = desk
+            .covers()
+            .filter_map(|one| one.picture.as_ref())
+            .collect();
+        let shows = pictures.iter().map(|one| one.shows);
+        let plain = pictures.iter().all(|one| {
+            let (pixels, _) = one.pixels.as_chunks::<4>();
+            pixels.iter().all(|pixel| pixel[..3] == COVER)
+        });
+        (plain && shows.eq(sizes.map(Some))).then_some(())
+    });
+}
+
 /// What the compositor needs for a lock.
 const NEEDS: &[(&str, u32)] = &[
     ("zwlr_layer_shell_v1", 4),
@@ -1815,12 +1901,18 @@ fn follow(line: &str) -> bool {
 pub(crate) fn client(name: &str) -> Option<ExitCode> {
     let run_until = match name {
         "locker" | "clear-locker" | "secret-locker" | "early-locker" => RunUntil::Quit,
-        "first-locker" => RunUntil::FirstWindowCloses,
-        "last-locker" | "hidden-locker" => RunUntil::LastWindowCloses,
+        "first-locker" | "window-locker" => RunUntil::FirstWindowCloses,
+        "last-locker" | "hidden-locker" | "hidden-window-locker" => RunUntil::LastWindowCloses,
         _ => return None,
     };
     let options = if matches!(name, "first-locker" | "last-locker" | "early-locker") {
         strip().into()
+    } else if let "window-locker" | "hidden-window-locker" = name {
+        let window = WindowAttributes::new().size(Size::new(300.0, 200.0));
+        WindowOptions {
+            client_frame: Some(Rc::new(frame)),
+            ..window.visible(name == "window-locker").into()
+        }
     } else {
         hidden(RendererChoice::Cpu)
     };

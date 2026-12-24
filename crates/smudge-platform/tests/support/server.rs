@@ -17,6 +17,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -503,6 +504,13 @@ fn start_bus(dir: &Path) -> Result<Server, String> {
     }
 }
 
+/// The variable that lets an app with an ordinary first window run without the
+/// windowing library.
+pub(crate) const BACKEND: &str = "SMUDGE_BACKEND";
+
+/// Whether [`private`] sets [`BACKEND`] for every program.
+pub(crate) static NATIVE: AtomicBool = AtomicBool::new(false);
+
 /// Returns `program` with its arguments as a command that gets
 /// nothing of the caller's environment and descriptors, and its own place for
 /// everything it would look for in a session.
@@ -526,6 +534,9 @@ pub(crate) fn private(program: &Command, dir: &Path) -> Command {
             format!("unix:path={}", dir.join("bus").display()),
         )
         .stdin(Stdio::null());
+    if NATIVE.load(Ordering::Relaxed) {
+        command.env(BACKEND, "native");
+    }
     command
 }
 

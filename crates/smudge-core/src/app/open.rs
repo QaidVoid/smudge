@@ -50,9 +50,13 @@ impl App {
     /// Puts `frame` around the content of every ordinary window that opens from
     /// now on and wants decorations. The windowing layer calls this where the
     /// window system draws none.
+    ///
+    /// `first` says whether the first window is such a window. It has the frame
+    /// when this is called in the setup of [`App::prepared`].
     #[doc(hidden)]
-    pub fn set_client_frame(&mut self, frame: Rc<dyn Fn(AnyElement) -> AnyElement>) {
+    pub fn set_client_frame(&mut self, frame: Rc<dyn Fn(AnyElement) -> AnyElement>, first: bool) {
         self.client_frame = Some(frame);
+        self.frames_first = first;
     }
 
     /// Adds the surface `id`, which shares the services and the look of the

@@ -18,6 +18,10 @@ Apps see only `run` and its options. The parts that [another crate's window](#a-
 
 `Backend` is an enum with one variant for each backend in the build. Desktop and web windows share the winit backend. One variant holds a window that another crate provides. Test builds add a window system in memory, which runs on a virtual clock.
 
+On Linux, the first window chooses the backend of the run. A layer surface starts the Wayland backend of `smudge-platform` itself, in `wayland.rs`, and an ordinary window starts winit. With `SMUDGE_BACKEND=native` in the environment, an ordinary first window starts the Wayland backend too, and the app can then open layer surfaces beside it. An unset or empty variable changes nothing, and any other value ends the run with an error, as an unknown value of `SMUDGE_RENDERER` does. Only the chosen backend connects to the window system. Without a Wayland session, `native` fails and does not fall back.
+
+The variable is for work on this backend. An ordinary first window still lacks some parts there: screen readers, the GPU renderer, the native handles that `with_window_handles` lends, pointer lock, tablets, and a frame where neither the compositor nor the app draws one.
+
 Everything in the left column that belongs to one window lives in a `Pane`, in `driver/pane.rs`: the presenter, the pacing, the accessibility tree and the devtools overlay. The driver keeps the panes of the open windows in a list, and [several windows](#several-windows) says how it runs them.
 
 ## What crosses the seam
@@ -322,6 +326,8 @@ The compositor is labwc 0.20.3, whose files a script unpacks from a pinned conta
 export SMUDGE_LABWC=$(crates/smudge-platform/tests/support/labwc.sh target/labwc)
 SMUDGE_REQUIRE_SERVERS=1 cargo test -p smudge-platform --all-features --test servers
 ```
+
+Each check of an ordinary window runs twice, once on winit and once with `SMUDGE_BACKEND=native`, where its name begins with `native`. A check that says nothing about that backend is listed in `NOT_NATIVE` with the reason, which the run prints.
 
 One compositor has to offer everything the checks name. The two that were compared, each with two outputs in memory, advertise:
 

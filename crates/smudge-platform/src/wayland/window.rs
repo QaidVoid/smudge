@@ -264,7 +264,7 @@ impl Shown {
                 let output = output.and_then(|output| outputs.handle(output));
                 toplevel.show(shell, &surface, output, key)
             }
-            (None, None, None) => Some(self.show_layer(&surface, key)),
+            (None, None, None) => self.show_layer(&surface, key),
         };
         let Some(role) = role else {
             surface.destroy();
@@ -326,13 +326,13 @@ impl Shown {
         self.popup.is_none() && self.toplevel.is_none() && self.guard.is_none()
     }
 
-    /// Makes `surface` one of a desktop shell.
-    fn show_layer(&self, surface: &WlSurface, key: u64) -> Role {
+    /// Makes `surface` one of a desktop shell, if the compositor has them.
+    fn show_layer(&self, surface: &WlSurface, key: u64) -> Option<Role> {
         let shell = &self.shell;
         let layer = self.layer.borrow();
         let outputs = shell.outputs.borrow();
         let output = self.output.get();
-        let object = shell.layers.get_layer_surface(
+        let object = shell.layers.as_ref()?.get_layer_surface(
             surface,
             output.and_then(|output| outputs.handle(output)),
             level(layer.layer),
@@ -341,10 +341,10 @@ impl Shown {
             &shell.queue,
             key,
         );
-        Role::Layer {
+        Some(Role::Layer {
             object,
             namespace: layer.namespace.clone(),
-        }
+        })
     }
 
     /// Takes the window off the screen, after those that belong to it, which
