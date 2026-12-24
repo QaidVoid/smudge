@@ -11,8 +11,8 @@ version.workspace = true
 futures-executor = "0.3.34"
 png = { version = "0.18.1", default-features = false }
 skrifa = "0.49.0"
-smudge-core = { version = "0.6.0", path = "../smudge-core", default-features = false }
-smudge-cpu = { version = "0.6.0", path = "../smudge-cpu" }
+smudge-core = { version = "0.7.0", path = "../smudge-core", default-features = false }
+smudge-cpu = { version = "0.7.0", path = "../smudge-cpu" }
 vello = { version = "=0.12.0", default-features = false, features = ["wgpu"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "metal", "dx12", "wgsl"] }
 
