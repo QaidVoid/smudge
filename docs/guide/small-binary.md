@@ -36,6 +36,29 @@ strip = true
 
 On the `lists` example (see [Measured sizes](#measured-sizes)), these settings took the stripped binary from 15,072,160 to 8,699,072 bytes.
 
+### Android
+
+The app that `cargo smudge android new` makes builds for size as well, except for the crates that run for every frame:
+
+```toml
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[profile.release.package]
+smudge-android.opt-level = 3
+smudge-core.opt-level = 3
+smudge-cpu.opt-level = 3
+smudge-text.opt-level = 3
+taffy.opt-level = 3
+```
+
+This took its `arm64` library from 4,360,880 to 4,055,248 bytes, compared with `opt-level = 3` for everything and measured on 2026-12-24. A frame takes nearly as many instructions as before: four scenes changed by less than 2 percent, counted on the desktop. With `opt-level = "s"` for every crate, a list of text rows took 74 percent more.
+
+An app that you already have can take the same lines. In a workspace they belong in the `Cargo.toml` at its root, because cargo reads profiles only there. The desktop build of the app uses them too.
+
 ### WebAssembly
 
 On the web, use the same profile with `strip = "debuginfo"` in place of `strip = true`, then run `wasm-opt` on the module that `wasm-bindgen` generates:
@@ -114,7 +137,7 @@ With this manifest, `cargo build --release` builds the defaults, `--no-default-f
 
 The accessibility projection that screen readers read. Without it, the build drops the stack that talks to the platform's accessibility APIs. The feature costs 3,896,808 bytes on the default release profile and 1,539,992 on the size profile, the largest single opt-out. What is lost: a screen reader can no longer see, read or operate the interface. Keyboard navigation still works, without narration. Leave it off only where no assistive tool will ever connect, such as a dedicated appliance build.
 
-On Android it costs less: 428,952 bytes in the arm64 library of the app that `cargo smudge android new` makes, measured on 2026-12-24 in its release build.
+On Android it costs less: 348,744 bytes in the arm64 library of the app that `cargo smudge android new` makes, measured on 2026-12-24 in its release build.
 
 ### `bundled-fonts`
 
@@ -138,7 +161,7 @@ The first family the application registers becomes the font of the sans serif, s
 
 Grid layout: the `grid` container, `Display::Grid`, and `display: grid` in stylesheets. Without it, code that uses them does not compile, and a stylesheet that names it is reported. Rows, columns, wrapping, block layout and everything else stay. The `markdown` feature brings grid layout along, because its tables need it.
 
-An app that `cargo smudge android new` makes leaves it out, and its `Cargo.toml` says how to turn it on.
+An app that `cargo smudge android new` makes leaves it out, which takes 160,248 bytes from its `arm64` library, measured on 2026-12-24 with the [profile it gets](#android). Its `Cargo.toml` says how to turn it on.
 
 In Smudge 0.6 and before, grid layout was always on.
 

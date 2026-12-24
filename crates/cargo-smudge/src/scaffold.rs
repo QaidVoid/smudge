@@ -32,9 +32,22 @@ const ANDROID_GRID: &str =
     "# Grid layout is left out to keep the app small. Add \"grid\" to the features to use it.\n";
 
 /// The profile an app for Android appends to its manifest, which makes a
-/// release small.
-const ANDROID_PROFILE: &str =
-    "[profile.release]\nlto = \"fat\"\ncodegen-units = 1\npanic = \"abort\"\n";
+/// release small. The crates that lay out, draw and send each frame are built
+/// for speed.
+const ANDROID_PROFILE: &str = r#"[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+# These crates run for every frame, so they are built for speed.
+[profile.release.package]
+smudge-android.opt-level = 3
+smudge-core.opt-level = 3
+smudge-cpu.opt-level = 3
+smudge-text.opt-level = 3
+taffy.opt-level = 3
+"#;
 
 /// The environment variable that makes the commands write the smudge
 /// dependency themselves instead of running `cargo add`, as [`make`]

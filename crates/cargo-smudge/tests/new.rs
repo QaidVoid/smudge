@@ -65,9 +65,9 @@ fn smudge(dir: &Path, args: &[&str]) -> Output {
         .expect("cargo smudge could not start")
 }
 
-/// Checks the package in `dir` offline against this workspace's crates,
-/// and answers cargo's output.
-fn check(dir: &Path) -> Output {
+/// Checks the package in `dir` offline against this workspace's crates, in
+/// this profile, and answers cargo's output.
+fn check(dir: &Path, profile: &str) -> Output {
     let _check = CHECK.lock().unwrap_or_else(|lock| lock.into_inner());
     std::fs::copy(repository().join("Cargo.lock"), dir.join("Cargo.lock"))
         .expect("the workspace's lockfile could not be copied");
@@ -81,6 +81,8 @@ fn check(dir: &Path) -> Output {
         .args([
             "check",
             "--offline",
+            "--profile",
+            profile,
             "--config",
             &format!(
                 "patch.crates-io.smudge.path={:?}",
@@ -120,7 +122,7 @@ fn assert_template(dir: &Path) {
         include_str!("../template/main.rs"),
         "the main is not the template"
     );
-    let output = check(dir);
+    let output = check(dir, "dev");
     assert_ok(&output, "cargo check");
     // Cargo closes the warnings of each package with a line that names it.
     let errors = String::from_utf8_lossy(&output.stderr);
@@ -192,18 +194,24 @@ fn android_new_makes_an_app_that_checks_on_the_desktop() {
         "\"system-fonts\"",
         "id = \"com.example.my_app\"",
         "lto = \"fat\"",
+        "opt-level = \"s\"",
         "to use it.\nsmudge = ",
+        "smudge-core.opt-level = 3",
         "[lib]\nname = \"my_app_lib\"",
     ] {
         assert!(manifest.contains(part), "{part} is not in:\n{manifest}");
     }
     assert!(dir.join("android/res/mipmap-anydpi/icon.xml").is_file());
-    let output = check(&dir);
+    let output = check(&dir, "release");
     assert_ok(&output, "cargo check");
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(
         !errors.contains("warning: `my-app`"),
         "the template warns:\n{errors}"
+    );
+    assert!(
+        !errors.contains("did not match any packages"),
+        "the profile names a crate the app does not have:\n{errors}"
     );
 }
 
