@@ -1346,6 +1346,9 @@ impl RichLayout {
         let (text, offsets) = object_text(text, spans);
         TextSystem::with(|system| {
             system.check_fonts(&text, &base.family);
+            if spans.iter().any(|(_, font)| font.monospace) {
+                system.finish_scan();
+            }
             let family = system.fallback.stack(&base.family);
             if let Some(code_family) = options.code_family {
                 system.check_fonts(&text, code_family);

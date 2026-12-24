@@ -114,6 +114,14 @@ pub(crate) fn ordered_family_names(fonts: &mut parley::FontContext) -> Vec<Strin
     names
 }
 
+/// Whether the face at `index` of the font file `data` maps all of `chars`.
+pub(crate) fn face_maps(data: &[u8], index: u32, mut chars: impl Iterator<Item = char>) -> bool {
+    skrifa::FontRef::from_index(data, index).is_ok_and(|face| {
+        let charmap = skrifa::MetadataProvider::charmap(&face);
+        chars.all(|c| charmap.map(c).is_some())
+    })
+}
+
 /// Whether the default face of the family named `name` maps `c`.
 fn maps(name: &str, c: char, fonts: &mut parley::FontContext) -> bool {
     let Some(family) = fonts.collection.family_by_name(name) else {
@@ -125,6 +133,5 @@ fn maps(name: &str, c: char, fonts: &mut parley::FontContext) -> bool {
     let Some(blob) = font.load(Some(&mut fonts.source_cache)) else {
         return false;
     };
-    skrifa::FontRef::from_index(blob.as_ref(), font.index())
-        .is_ok_and(|face| skrifa::MetadataProvider::charmap(&face).map(c).is_some())
+    face_maps(blob.as_ref(), font.index(), std::iter::once(c))
 }

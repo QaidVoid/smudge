@@ -911,3 +911,166 @@ fn a_symbol_from_another_font_leaves_later_text_in_the_sans_serif_font() {
     assert_ne!(symbol, before, "the arrow needs the other font");
     assert_eq!(font("word"), before);
 }
+
+/// Installs a system that starts with the faces `files` holds, by name and
+/// contents, and reads the bundled ones on a thread. Answers whether it did.
+#[cfg(feature = "bundled-fonts")]
+fn start_while_scanning(name: &str, files: &[(&str, &[u8])]) -> bool {
+    let dir = std::env::temp_dir().join(format!("smudge-scan-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder for the fonts");
+    for (name, data) in files {
+        std::fs::write(dir.join(name), data).expect("a font file");
+    }
+    let system = TextSystem::while_scanning(&dir, "First", &["Noto Sans"], || {
+        TextSystem::bundled_only().fonts
+    });
+    let started = system.is_some();
+    if let Some(system) = system {
+        assert!(system.scan.is_some());
+        system.install();
+        SCAN_FONTS.set(Some(Fonts(dir)));
+    } else {
+        std::fs::remove_dir_all(&dir).expect("the folder for the fonts");
+    }
+    started
+}
+
+/// The folder of a test's fonts, removed when the test's thread ends.
+#[cfg(feature = "bundled-fonts")]
+struct Fonts(std::path::PathBuf);
+
+#[cfg(feature = "bundled-fonts")]
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(feature = "bundled-fonts")]
+thread_local! {
+    static SCAN_FONTS: std::cell::RefCell<Option<Fonts>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(feature = "bundled-fonts")]
+const REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.ttf");
+
+/// Whether the installed system is still reading fonts on its thread.
+#[cfg(feature = "bundled-fonts")]
+fn is_scanning() -> bool {
+    TextSystem::with(|system| system.scan.is_some())
+}
+
+#[cfg(feature = "bundled-fonts")]
+#[test]
+fn text_in_the_default_font_waits_for_no_other_font() {
+    assert!(start_while_scanning("covered", &[("First.ttf", REGULAR)]));
+    for text in ["", "Hello", "two\nlines", "Grüße,\ndéjà vu", "Привет"] {
+        let layout = TextLayout::new(text, &TextStyle::default(), None);
+        assert!(is_scanning(), "{text:?} waited");
+        assert_eq!(first_font(&layout).is_some(), !text.is_empty(), "{text:?}");
+    }
+}
+
+/// The name of a case and what it does.
+#[cfg(feature = "bundled-fonts")]
+type Case = (&'static str, Box<dyn Fn()>);
+
+#[cfg(feature = "bundled-fonts")]
+#[test]
+fn text_that_needs_another_font_waits_for_all_of_them() {
+    use crate::layout::{RichLayout, RichLayoutOptions, SpanFont};
+
+    let plain = TextStyle::default();
+    let monospace = TextStyle {
+        family: GenericFamily::Monospace.into(),
+        ..TextStyle::default()
+    };
+    let named = TextStyle {
+        family: FontFamily::named("Noto Sans Mono"),
+        ..TextStyle::default()
+    };
+    let layout = |text: &'static str, style: &TextStyle| {
+        let style = style.clone();
+        Box::new(move || drop(TextLayout::new(text, &style, None))) as Box<dyn Fn()>
+    };
+    let cases: [Case; 9] = [
+        ("arabic", layout("Hello مرحبا", &plain)),
+        ("emoji", layout("Done \u{1f389}", &plain)),
+        ("presentation", layout("\u{a9}\u{fe0f}", &plain)),
+        ("tab", layout("Grüße\tvon", &plain)),
+        ("monospace", layout("fn main()", &monospace)),
+        ("named", layout("fn main()", &named)),
+        (
+            "span",
+            Box::new(move || {
+                let code = SpanFont {
+                    monospace: true,
+                    ..SpanFont::default()
+                };
+                let options = RichLayoutOptions::default();
+                drop(RichLayout::new(
+                    "a b",
+                    &plain,
+                    &[(0..1, code)],
+                    None,
+                    options,
+                ));
+            }),
+        ),
+        (
+            "register",
+            Box::new(|| {
+                let register = |system: &mut TextSystem| system.register_font(REGULAR);
+                TextSystem::with(register).expect("the font registers");
+            }),
+        ),
+        (
+            "prefer",
+            Box::new(|| {
+                let sans = GenericFamily::SansSerif;
+                let prefer = |system: &mut TextSystem| system.prefer_family(sans, "Noto Sans Mono");
+                TextSystem::with(prefer).expect("the family is there once all are read");
+            }),
+        ),
+    ];
+    for (name, case) in cases {
+        assert!(start_while_scanning(name, &[("First.ttf", REGULAR)]));
+        case();
+        assert!(!is_scanning(), "{name} did not wait");
+    }
+    assert!(start_while_scanning("names", &[("First.ttf", REGULAR)]));
+    assert!(TextSystem::family_names().contains(&String::from("Noto Sans Mono")));
+}
+
+#[cfg(feature = "bundled-fonts")]
+#[test]
+fn every_font_is_read_at_once_without_a_usable_default_font() {
+    assert!(!start_while_scanning("missing", &[]));
+    assert!(!start_while_scanning("other", &[("Second.ttf", REGULAR)]));
+    assert!(!start_while_scanning(
+        "damaged",
+        &[("First.ttf", b"no font")]
+    ));
+    assert!(!start_while_scanning(
+        "cut",
+        &[("First.ttf", &REGULAR[..400])]
+    ));
+    let both = [("First.ttf", REGULAR), ("NotoSans-Regular.ttf", REGULAR)];
+    assert!(!start_while_scanning("named-first", &both));
+}
+
+#[cfg(feature = "bundled-fonts")]
+#[test]
+fn a_character_that_one_face_lacks_waits_for_every_font() {
+    let italic = include_bytes!("../assets/fonts/NotoSans-Italic.ttf");
+    let faces: [(&str, &[u8]); 2] = [("First.ttf", REGULAR), ("First-Italic.ttf", italic)];
+    assert!(start_while_scanning("faces", &faces));
+    let style = TextStyle {
+        italic: true,
+        ..TextStyle::default()
+    };
+    let _ = TextLayout::new("10 \u{20ac}", &style, None);
+    assert!(is_scanning(), "both faces have the euro sign");
+    let _ = TextLayout::new("10 \u{20c0}", &style, None);
+    assert!(!is_scanning(), "only the upright face has the som sign");
+}

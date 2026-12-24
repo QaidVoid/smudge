@@ -171,6 +171,8 @@ smudge = { version = "0.6", default-features = false, features = ["window", "a11
 
 Add `"grid"` when the app uses [grid layout](./layout#grid-layout). Emoji then draw in color, with the emoji font that Android itself uses, also after Android has updated it.
 
+The app starts with the phone's default font, Roboto, and reads the other fonts on a thread of its own meanwhile. A text that needs one of them, such as an emoji, an Arabic word or code, waits until they are read. That is noticeable at most in the first moment after the start. Registering a font waits for them too. On a phone without Roboto the app reads all fonts first.
+
 ## Calling Android code
 
 An app calls Java code of its own through a bridge, without unsafe code on either side. Write a public class that implements `dev.smudge.SmudgeHandler`, in the folder that the key `java` names. This one reads the light sensor:

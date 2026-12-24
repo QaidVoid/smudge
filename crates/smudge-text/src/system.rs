@@ -14,6 +14,7 @@
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::HashSet,
+    thread::JoinHandle,
 };
 
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
@@ -26,6 +27,9 @@ use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 pub struct TextSystem {
     /// The registered fonts and the queries against them.
     pub(crate) fonts: parley::FontContext,
+    /// The search for the fonts of the system, while `fonts` holds only its
+    /// default font.
+    scan: Option<JoinHandle<parley::FontContext>>,
     /// Scratch space reused across layouts.
     pub(crate) layouts: parley::LayoutContext<()>,
     /// Scratch space reused across rich layouts, whose brush is the index of
@@ -63,11 +67,17 @@ impl TextSystem {
         let source_cache =
             fontique::SourceCache::new(fontique::SourceCacheOptions { shared: false });
 
+        TextSystem::of(parley::FontContext {
+            collection,
+            source_cache,
+        })
+    }
+
+    /// Creates a system that sees `fonts`.
+    fn of(fonts: parley::FontContext) -> TextSystem {
         TextSystem {
-            fonts: parley::FontContext {
-                collection,
-                source_cache,
-            },
+            fonts,
+            scan: None,
             layouts: parley::LayoutContext::new(),
             rich_layouts: parley::LayoutContext::new(),
             fallback: crate::fallback::CharFallback::default(),
@@ -85,16 +95,114 @@ impl TextSystem {
     /// platforms. Without it this behaves like [`TextSystem::bundled_only`].
     /// Without `bundled-fonts`, text depends entirely on the faces the host
     /// has and the fonts the app registers.
+    ///
+    /// Android has hundreds of font files, and reading them all takes a good
+    /// part of the start of a small app. Without `bundled-fonts`, the system
+    /// therefore starts there with the default font alone and reads the
+    /// others on a thread of its own. The first text that needs one of them
+    /// waits until they are read, so every text draws in the same font as
+    /// without the thread.
     pub fn with_system_fonts() -> TextSystem {
-        let mut system = TextSystem {
-            fonts: parley::FontContext::default(),
-            layouts: parley::LayoutContext::new(),
-            rich_layouts: parley::LayoutContext::new(),
-            fallback: crate::fallback::CharFallback::default(),
-            has_fonts: false,
-            warned_empty: false,
-            warned_families: HashSet::new(),
+        #[cfg(all(
+            target_os = "android",
+            feature = "system-fonts",
+            not(feature = "bundled-fonts")
+        ))]
+        {
+            let root = std::env::var_os("ANDROID_ROOT").unwrap_or_else(|| "/system".into());
+            let fonts = std::path::Path::new(&root).join("fonts");
+            if let Some(system) =
+                TextSystem::while_scanning(&fonts, "Roboto", &["Roboto Flex", "Roboto"], || {
+                    TextSystem::with_all_system_fonts().fonts
+                })
+            {
+                return system;
+            }
+        }
+        TextSystem::with_all_system_fonts()
+    }
+
+    /// Creates a system that starts with the fonts in the folder `fonts` whose
+    /// file names start with `files`, and runs `all` on a thread for the rest.
+    /// Sans serif text uses those of `families` that are there, in this order.
+    ///
+    /// Answers `None` when none of them is there or the folder has the font
+    /// that text in the default style names first, and when no thread starts.
+    #[cfg(any(
+        all(test, feature = "bundled-fonts"),
+        all(
+            target_os = "android",
+            feature = "system-fonts",
+            not(feature = "bundled-fonts")
+        )
+    ))]
+    fn while_scanning(
+        fonts: &std::path::Path,
+        files: &str,
+        families: &[&str],
+        all: fn() -> parley::FontContext,
+    ) -> Option<TextSystem> {
+        let mut paths = Vec::new();
+        for entry in std::fs::read_dir(fonts).ok()?.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(files) {
+                paths.push(entry.path());
+            } else if name.starts_with("NotoSans-") || name.starts_with("NotoSans[") {
+                return None;
+            }
+        }
+        let mut system = TextSystem::empty();
+        let collection = &mut system.fonts.collection;
+        collection.load_fonts_from_paths(&paths);
+        let found: Vec<_> = families
+            .iter()
+            .filter_map(|name| collection.family_id(name))
+            .collect();
+        if found.is_empty() {
+            return None;
+        }
+        collection.set_generic_families(fontique::GenericFamily::SansSerif, found.into_iter());
+        let scan = std::thread::Builder::new().name(String::from("fonts"));
+        system.scan = Some(scan.spawn(all).ok()?);
+        Some(system)
+    }
+
+    /// Waits for the fonts of the system, if they are still being read.
+    pub(crate) fn finish_scan(&mut self) {
+        if let Some(scan) = self.scan.take() {
+            self.fonts = scan
+                .join()
+                .unwrap_or_else(|_| TextSystem::with_all_system_fonts().fonts);
+        }
+    }
+
+    /// Whether every face of the default font has a glyph for each character
+    /// of `text`, so that no other font can draw a part of it. A text of
+    /// ASCII alone is never looked up in the other fonts anyway.
+    fn default_font_covers(&mut self, text: &str) -> bool {
+        if text.is_ascii() {
+            return true;
+        }
+        let collection = &mut self.fonts.collection;
+        let sans = collection
+            .generic_families(fontique::GenericFamily::SansSerif)
+            .next();
+        let Some(family) = sans.and_then(|id| collection.family(id)) else {
+            return false;
         };
+        let drawn = || text.chars().filter(|c| *c != '\n');
+        family.fonts().iter().all(|font| {
+            let blob = font.load(Some(&mut self.fonts.source_cache));
+            blob.is_some_and(|blob| {
+                crate::fallback::face_maps(blob.as_ref(), font.index(), drawn())
+            })
+        })
+    }
+
+    /// Creates a system once every font of the host is read.
+    fn with_all_system_fonts() -> TextSystem {
+        let mut system = TextSystem::of(parley::FontContext::default());
         system.register_bundled_fonts();
         #[cfg(all(target_os = "android", feature = "system-fonts"))]
         {
@@ -140,6 +248,11 @@ impl TextSystem {
     pub(crate) fn check_fonts(&mut self, text: &str, family: &parley::FontFamily<'_>) {
         if text.is_empty() {
             return;
+        }
+        if self.scan.is_some()
+            && !(crate::style::is_default_family(family) && self.default_font_covers(text))
+        {
+            self.finish_scan();
         }
         if !self.has_fonts && !self.warned_empty {
             self.has_fonts = self.fonts.collection.family_names().next().is_some();
@@ -257,6 +370,7 @@ impl TextSystem {
         let _ = Self::font_generation();
         let _ = CATALOG_INSTALL_REVISION.with(RwSignal::get);
         let mut names: Vec<String> = Self::with(|system| {
+            system.finish_scan();
             system
                 .fonts
                 .collection
@@ -329,6 +443,7 @@ impl TextSystem {
         &mut self,
         data: impl AsRef<[u8]> + Send + Sync + 'static,
     ) -> Result<Vec<String>, FontError> {
+        self.finish_scan();
         let blob = fontique::Blob::new(std::sync::Arc::new(data));
         let collection = &mut self.fonts.collection;
         let mut registered = collection.register_fonts(blob, None);
@@ -369,6 +484,7 @@ impl TextSystem {
         generic: crate::GenericFamily,
         family: &str,
     ) -> Result<(), FontError> {
+        self.finish_scan();
         let collection = &mut self.fonts.collection;
         let id = collection
             .family_id(family)
