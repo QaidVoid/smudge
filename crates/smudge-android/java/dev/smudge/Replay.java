@@ -16,6 +16,7 @@ import android.graphics.RectF;
 import android.graphics.RenderNode;
 import android.graphics.Shader;
 import android.graphics.SweepGradient;
+import android.os.Build;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
@@ -824,7 +825,7 @@ final class Replay {
     /** Draws parts of a bitmap and returns the place of the floats after them. */
     private int parts(Canvas canvas, Paint paint, int at, int from) {
         paint.setShader(shaders[ints[at]]);
-        paint.setColor(ints[at + 1]);
+        paint.setColor(tint(canvas, ints[at + 1]));
         int count = ints[at + 2];
         int length = 8 * count;
         System.arraycopy(floats, from, POINTS, 0, length);
@@ -846,22 +847,34 @@ final class Replay {
     }
 
     /**
+     * Returns the color that a paint needs to draw a bitmap in this one. The GPU drawing of Android
+     * 10 and 11 does not multiply the color with its alpha when the bitmap has alpha alone, and so
+     * adds it to what lies below. A bitmap with colors of its own takes only the alpha.
+     */
+    private static int tint(Canvas canvas, int color) {
+        int alpha = Color.alpha(color);
+        if (alpha == 255
+                || Build.VERSION.SDK_INT > Build.VERSION_CODES.R
+                || !canvas.isHardwareAccelerated()) {
+            return color;
+        }
+        return Color.argb(
+                alpha,
+                Math.round(Color.red(color) * alpha / 255f),
+                Math.round(Color.green(color) * alpha / 255f),
+                Math.round(Color.blue(color) * alpha / 255f));
+    }
+
+    /**
      * Stretches a bitmap over the rounded rectangle at {@code from}. The canvas moves and not the
-     * shader, so an image that scrolls keeps its shader. A tint that lets something show through
-     * draws opaque into a layer, because Android 10 adds it as if its color were opaque.
+     * shader, so an image that scrolls keeps its shader.
      */
     private void image(Canvas canvas, int at, int from) {
-        int color = ints[at + 1];
         float width = floats[from + 2] - floats[from];
         float height = floats[from + 3] - floats[from + 1];
         images.setShader(imageShader(ints[at + 2], ints[at], even(width), even(height)));
-        images.setColor(color | 0xff000000);
-        if (Color.alpha(color) == 255) {
-            canvas.save();
-        } else {
-            around(from);
-            canvas.saveLayerAlpha(outer, Color.alpha(color));
-        }
+        images.setColor(tint(canvas, ints[at + 1]));
+        canvas.save();
         canvas.translate(floats[from], floats[from + 1]);
         float radius = floats[from + 4];
         if (radius == floats[from + 5]

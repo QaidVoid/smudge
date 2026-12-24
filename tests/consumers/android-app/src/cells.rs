@@ -158,6 +158,7 @@ pub(crate) fn cells(scale: f32, window: (f32, f32)) -> Vec<Cell> {
     cells.extend(pictures(scale));
     cells.extend(paths(scale));
     cells.extend(gradients());
+    cells.extend(tints(scale));
     for (name, limit, build) in [
         ("the scene list", LIST, list as fn() -> AnyElement),
         ("the scene form", path(45, 220), form),
@@ -758,6 +759,56 @@ fn gradients() -> Vec<Cell> {
             let (line, trail) = wave(start);
             PathPaint::stroked(line, Stroke::new(5.0, trail).with_blur(9.0))
         }),
+    ]
+}
+
+/// Text and shadows in a translucent red, whose alpha a renderer can miss where
+/// black hides it. The last cell has enough operations for a part that Android
+/// keeps.
+fn tints(scale: f32) -> Vec<Cell> {
+    const LIGHT: Color = Color::rgb(247, 242, 233);
+    const DARK: Color = Color::rgb(24, 26, 32);
+    let glows = move |name, limit, ground, places: &'static [f32]| {
+        cell(name, limit, move || {
+            drawing(move |rect| {
+                let whole = |value: f32| (value * scale).round() / scale;
+                let at = rect(14.0, 12.0, 86.0, 56.0);
+                let at = Rect::new(whole(at.x0), whole(at.y0), whole(at.x1), whole(at.y1));
+                let glow = |x: &f32| PaintOp::Shadow {
+                    rect: rect(x - 8.0, 26.0, x + 8.0, 42.0),
+                    radius: 8.0,
+                    blur: 16.0,
+                    color: Color::rgba(200, 30, 40, 150),
+                };
+                let ground = fill(at, Corners::ZERO, ground);
+                std::iter::once(ground)
+                    .chain(places.iter().map(glow))
+                    .collect()
+            })
+        })
+    };
+    let text = Cell {
+        name: "text, red",
+        limit: Limit::Text,
+        size: (176.0, 40.0),
+        build: Box::new(|| {
+            panel()
+                .absolute()
+                .inset(at(GAP + 0.3, GAP + 0.4))
+                .child(label("Hamburg 0123").text_color(Color::rgba(200, 30, 40, 150)))
+                .into_any()
+        }),
+    };
+    vec![
+        text,
+        glows("shadow, red on light", Limit::Shadow, LIGHT, &[50.0]),
+        glows("shadow, red on dark", SHAPE, DARK, &[50.0]),
+        glows(
+            "shadows, red in a part",
+            Limit::Shadow,
+            LIGHT,
+            &[24.0, 37.0, 50.0, 63.0, 76.0],
+        ),
     ]
 }
 
