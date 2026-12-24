@@ -199,11 +199,12 @@ pub(crate) fn touch(quads: &[Quad]) -> bool {
         (0..2).all(|axis| one[axis].max(other[axis]) < one[axis + 2].min(other[axis + 2]))
     };
     let touches = |one: &Quad, other: &Quad| {
-        meet(one.edges, other.edges)
-            && one.gaps.areas(one.edges).any(|area| {
-                let mut areas = other.gaps.areas(other.edges);
-                areas.any(|other| meet(area, other))
-            })
+        let ([left, top, right, bottom], edges) = (one.edges, other.edges);
+        let near = (left < edges[2]) & (edges[0] < right) & (top < edges[3]) & (edges[1] < bottom);
+        near && one.gaps.areas(one.edges).any(|area| {
+            let mut areas = other.gaps.areas(other.edges);
+            areas.any(|other| meet(area, other))
+        })
     };
     let mut pairs = quads.iter().enumerate();
     quads.len() > COMPARED
