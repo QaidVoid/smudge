@@ -263,7 +263,7 @@ fn a_window_comes_back_from_maximized_to_its_size() -> Result<(), String> {
 }
 
 fn a_window_that_starts_maximized_comes_back_to_its_size() -> Result<(), String> {
-    let compositor = Scripted::start("starts-maximized", offer(&[PLAIN]));
+    let compositor = Scripted::start("starts-max", offer(&[PLAIN]));
     compositor.with(|desk| desk.starts = ((800, 600), vec![State::Maximized]));
     let mut client = start(&compositor);
     client.say("open maximized");
