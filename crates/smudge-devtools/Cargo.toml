@@ -11,7 +11,7 @@ version.workspace = true
 workspace = true
 
 [dependencies]
-smudge-core = { version = "0.6.0", path = "../smudge-core", features = ["devtools"] }
+smudge-core = { version = "0.6.0", path = "../smudge-core", features = ["devtools"], default-features = false }
 smudge-text = { version = "0.6.0", path = "../smudge-text", default-features = false }
 smudge-widgets = { version = "0.6.0", path = "../smudge-widgets", default-features = false }
 

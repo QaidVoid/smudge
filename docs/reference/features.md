@@ -11,6 +11,7 @@
 | `embed` | no | Runs an application inside a host program that brings the clock, the input and the pixels, through `smudge::embed`. Does not need `window`, and without it the build links no window system. It has no effect on the web and on Android. See [Inside another program](/guide/embedding). |
 | `bundled-fonts` | yes | Embeds Noto Sans in regular, bold, italic and bold italic, and Noto Sans Mono, so text never depends on the machine. Forwarded to the same feature of `smudge-text` and `smudge-widgets`. On wasm this and `app-fonts` are the font sources. |
 | `app-fonts` | no | Counts the fonts the application registers with `TextSystem::register_font` as its font source, so it can leave out `bundled-fonts` and `system-fonts`. Adds no code. Text draws nothing until a font is registered. Forwarded to the same feature of `smudge-text`. |
+| `grid` | yes | [Grid layout](/guide/layout#grid-layout): the `grid` container, `Display::Grid`, and `display: grid` in stylesheets. Forwarded to the same feature of `smudge-widgets` and `smudge-core`. In 0.6 and before it was always on, so a build that lists features after `default-features = false` must now name `grid` to use it. |
 | `gpu` | no | The GPU renderer and its window path, with the Vulkan, Metal and DX12 backends. Implies `window`. Windows still start on the CPU renderer unless `WindowOptions::renderer` or `SMUDGE_RENDERER` asks for `Auto` or `Gpu`. New in 0.3: before, `Auto` was the default with this feature. |
 | `complex-scripts` | no | Word and line break dictionaries for Chinese, Japanese, Thai, Lao, Khmer and Burmese. About 3 MB per binary and about 5 percent slower layout of other text. |
 | `system-fonts` | no | Also finds the fonts installed on the machine, on Linux, FreeBSD, Windows, Android and Apple platforms. The same feature of `smudge-text`, forwarded, so applications can turn it on without adding `smudge-text` themselves. |
@@ -38,6 +39,7 @@ smudge = { version = "0.2", features = ["gpu"] }
 |---|---|---|
 | `bundled-fonts` | yes | Embeds the fonts, as the same feature of `smudge-text` does, so widgets that lay out text find a font even when no other dependency provides one. |
 | `app-fonts` | no | Counts the fonts the application registers as its font source, as the same feature of `smudge-text` does. |
+| `grid` | yes | The `grid` container, and grid layout in the core crate. |
 | `serde` | no | Implements `Serialize` and `Deserialize` for `DockLayout` and its saved parts. |
 | `hot-reload` | no | Turns on hot reload in the core crate, which carries the values of the signals a build created across a hot patch, a keyed list's measured heights among them. The `smudge` feature of the same name turns this on. See [Hot reload](/guide/hot-reload). |
 

@@ -7,6 +7,8 @@
 //! press Tab once, so the focused specimen the example would reach holds
 //! the real keyboard focus in its snapshot.
 
+#![cfg(feature = "grid")]
+
 #[path = "../examples/gallery/view.rs"]
 mod view;
 

@@ -19,3 +19,16 @@ fn dock_layout_serializes_through_the_facade() -> Result<(), Box<dyn std::error:
     assert_eq!(restored, layout);
     Ok(())
 }
+
+#[cfg(test)]
+#[test]
+fn a_stylesheet_with_grid_layout_names_the_missing_feature() {
+    let sheet = smudge::core::stylesheet::Stylesheet::parse("app.css", "panel { display: grid; }");
+    let [diagnostic] = sheet.diagnostics() else {
+        panic!("one diagnostic: {:?}", sheet.diagnostics());
+    };
+    assert!(
+        diagnostic.message.contains("needs the `grid` cargo feature"),
+        "{diagnostic:?}"
+    );
+}

@@ -106,6 +106,16 @@ if printf '%s\n' "$headless_deps" | grep -Eq '^serde(_core|_derive)? v'; then
     exit 1
 fi
 
+echo 'consumer: grid layout is left out unless the app names it'
+for target in x86_64-unknown-linux-gnu aarch64-linux-android wasm32-unknown-unknown; do
+    grid_features="$(cd headless && cargo tree --edges normal,features --prefix none --target "$target" \
+        --features smudge/window,smudge/a11y,smudge/devtools,smudge/image,smudge/system-fonts)"
+    if printf '%s\n' "$grid_features" | grep -Eq '^(smudge-core|smudge-widgets) feature "grid"'; then
+        echo "a crate of smudge turns grid layout on by itself on $target" >&2
+        exit 1
+    fi
+done
+
 echo 'consumer: an app in a host program links no window system'
 ( cd headless && RUSTFLAGS="-D warnings" cargo check -q --features smudge/embed )
 embed_deps="$(cd headless && cargo tree --edges normal --prefix none --features smudge/embed)"

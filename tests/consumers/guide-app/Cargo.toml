@@ -13,9 +13,10 @@ publish = false
 smudge = { path = "../../../crates/smudge", default-features = false, features = ["window"] }
 
 [features]
-default = ["a11y", "bundled-fonts"]
+default = ["a11y", "bundled-fonts", "grid"]
 a11y = ["smudge/a11y"]
 bundled-fonts = ["smudge/bundled-fonts"]
+grid = ["smudge/grid"]
 system-fonts = ["smudge/system-fonts"]
 app-fonts = ["smudge/app-fonts"]
 

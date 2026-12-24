@@ -5,7 +5,9 @@
 //! flow, and for the stack, how its children are placed.
 
 use smudge_core::element::Element;
-use smudge_core::style::{Display, Edges, LayoutProps, Length, Track};
+#[cfg(feature = "grid")]
+use smudge_core::style::{Display, Track};
+use smudge_core::style::{Edges, LayoutProps, Length};
 use smudge_core::widget::{Panel, panel};
 
 /// Creates a container that lays its children out horizontally in writing order.
@@ -48,6 +50,9 @@ pub fn column() -> Element<Panel> {
 /// [`Element::column_span`] or [`Element::row_span`] widens it. The gap
 /// between tracks starts at zero; [`Element::gap`] sets it.
 ///
+/// It needs the `grid` cargo feature, which is on by default. An app that
+/// turns the default features off names it.
+///
 /// ```
 /// use smudge_core::style::Track;
 /// use smudge_widgets::{button, grid};
@@ -60,6 +65,7 @@ pub fn column() -> Element<Panel> {
 ///     .child(button("Cancel"))
 ///     .child(button("Save"));
 /// ```
+#[cfg(feature = "grid")]
 #[track_caller]
 pub fn grid(columns: impl IntoIterator<Item = Track>) -> Element<Panel> {
     panel()

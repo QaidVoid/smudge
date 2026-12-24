@@ -58,7 +58,9 @@ pub use button::{ButtonExt, button};
 pub use canvas::{Canvas, CanvasExt, Painter, canvas};
 pub use collapsible::collapsible;
 pub use color_picker::color_picker;
-pub use containers::{column, grid, row, spacer, stack};
+#[cfg(feature = "grid")]
+pub use containers::grid;
+pub use containers::{column, row, spacer, stack};
 pub use controls::{
     NumberField, Progress, RadioGroup, RangeSlider, SliderArea, Spinner, checkbox, number_field,
     progress, radio_group, range_slider, slider, spinner, switch,

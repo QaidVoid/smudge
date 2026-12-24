@@ -11,7 +11,7 @@ version.workspace = true
 workspace = true
 
 [dependencies]
-smudge-core = { version = "0.6.0", path = "../smudge-core" }
+smudge-core = { version = "0.6.0", path = "../smudge-core", default-features = false }
 smudge-devtools = { version = "0.6.0", path = "../smudge-devtools", default-features = false, optional = true }
 smudge-gpu = { version = "0.6.0", path = "../smudge-gpu", optional = true }
 smudge-image = { version = "0.6.0", path = "../smudge-image", default-features = false, features = ["png"], optional = true }
@@ -21,7 +21,7 @@ smudge-text = { version = "0.6.0", path = "../smudge-text", default-features = f
 smudge-widgets = { version = "0.6.0", path = "../smudge-widgets", default-features = false }
 
 [features]
-default = ["window", "a11y", "bundled-fonts"]
+default = ["window", "a11y", "bundled-fonts", "grid"]
 # Windowing, input and presentation through the platform crate, and through
 # the Android crate on that system.
 window = ["dep:smudge-platform", "smudge-platform/window", "dep:smudge-android"]
@@ -32,6 +32,8 @@ a11y = ["window", "smudge-platform/a11y", "smudge-android/a11y"]
 # Running an app inside a host program that draws its surfaces, through the
 # `embed` module. It has no effect on the web and on Android.
 embed = ["dep:smudge-platform", "smudge-platform/embed"]
+# Grid layout and the `grid` container.
+grid = ["smudge-core/grid", "smudge-widgets/grid"]
 # Embeds the fonts in the text crate's assets, so text layout never depends
 # on the host. Forwards to the same feature on the widgets crate. On wasm
 # this and `app-fonts` are the only font sources.
@@ -95,7 +97,7 @@ required-features = ["window"]
 
 [[example]]
 name = "data_views"
-required-features = ["window"]
+required-features = ["window", "grid"]
 
 [[example]]
 name = "editor"
@@ -146,11 +148,11 @@ test = true
 
 [[example]]
 name = "gallery"
-required-features = ["window"]
+required-features = ["window", "grid"]
 
 [[example]]
 name = "themes"
-required-features = ["window"]
+required-features = ["window", "grid"]
 test = true
 
 [[example]]

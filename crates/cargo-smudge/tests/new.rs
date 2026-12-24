@@ -192,6 +192,7 @@ fn android_new_makes_an_app_that_checks_on_the_desktop() {
         "\"system-fonts\"",
         "id = \"com.example.my_app\"",
         "lto = \"fat\"",
+        "to use it.\nsmudge = ",
         "[lib]\nname = \"my_app_lib\"",
     ] {
         assert!(manifest.contains(part), "{part} is not in:\n{manifest}");

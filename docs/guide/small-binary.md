@@ -56,7 +56,7 @@ These are the sizes of the repository's `web_boxes` example with the size profil
 
 ## The opt-out features
 
-Besides `window`, two features are on by default, and both exist mostly so an application can leave them out. They first ship in Smudge 0.3. The feature set lives in the application's dependency on `smudge`, because a command line flag can turn a dependency's features on but cannot turn its default features off. The four configurations are:
+Besides `window`, three features are on by default, and they exist mostly so an application can leave them out: `a11y`, `bundled-fonts` and [`grid`](#grid). The feature set lives in the application's dependency on `smudge`, because a command line flag can turn a dependency's features on but cannot turn its default features off. These are the configurations with and without the first two:
 
 ```toml
 # The defaults.
@@ -78,6 +78,8 @@ smudge = { version = "0.3", default-features = false, features = ["window", "a11
 smudge = { version = "0.3", default-features = false, features = ["window", "system-fonts"] }
 ```
 
+Only the first of them has grid layout. Add `"grid"` to the features of another one when the application uses it.
+
 An application that ships its own fonts can use them as its only source, with `app-fonts` in place of `system-fonts` in either of the last two, as [`app-fonts`](#app-fonts) describes:
 
 ```toml
@@ -98,14 +100,15 @@ An application that wants these switchable at build time forwards the features t
 smudge = { version = "0.3", default-features = false, features = ["window"] }
 
 [features]
-default = ["a11y", "bundled-fonts"]
+default = ["a11y", "bundled-fonts", "grid"]
 a11y = ["smudge/a11y"]
 bundled-fonts = ["smudge/bundled-fonts"]
+grid = ["smudge/grid"]
 system-fonts = ["smudge/system-fonts"]
 app-fonts = ["smudge/app-fonts"]
 ```
 
-With this manifest, `cargo build --release` builds the defaults, `--no-default-features --features bundled-fonts` turns only `a11y` off, `--no-default-features --features system-fonts` turns both off and finds the machine's fonts instead, and `--no-default-features --features app-fonts` turns both off and draws with the fonts the application registers. A plain `--no-default-features` leaves no font source, so it fails to build on purpose: nothing could draw text.
+With this manifest, `cargo build --release` builds the defaults, `--no-default-features --features bundled-fonts` leaves out `a11y`, `--no-default-features --features system-fonts` leaves out both and finds the machine's fonts instead, and `--no-default-features --features app-fonts` leaves out both and draws with the fonts the application registers. Each of these also leaves out `grid`, unless the command names it. A plain `--no-default-features` leaves no font source, so it fails to build on purpose: nothing could draw text.
 
 ### `a11y`
 
@@ -131,9 +134,17 @@ Makes the fonts the application registers itself, as [Text and input](./text-and
 
 The first family the application registers becomes the font of the sans serif, system UI and monospace families, so text in the default style and monospace text draw in it without naming it. Text draws nothing until a font is registered, so register the fonts before the window opens. If non-empty text is laid out first, Smudge warns once on stderr (native) or in the browser console (web), naming `TextSystem::register_font` and pointing to the Fonts guide. The devtools Inspector lists the available families in its Text section. What is lost: the bundled faces' coverage. Characters the application's fonts have no glyph for draw as missing.
 
+### `grid`
+
+Grid layout: the `grid` container, `Display::Grid`, and `display: grid` in stylesheets. Without it, code that uses them does not compile, and a stylesheet that names it is reported. Rows, columns, wrapping, block layout and everything else stay. The `markdown` feature brings grid layout along, because its tables need it.
+
+An app that `cargo smudge android new` makes leaves it out, and its `Cargo.toml` says how to turn it on.
+
+In Smudge 0.6 and before, grid layout was always on.
+
 ## Measured sizes
 
-The numbers above are stripped release binaries of the repository's `lists` example, drawn by the CPU renderer and built as an application of its own that depends on `smudge`. They were measured on 2026-12-22 for `x86_64-unknown-linux-gnu`, with Rust 1.100.1 (`20ddd0171`) and the mold 2.40.4 linker.
+The numbers above are stripped release binaries of the repository's `lists` example, drawn by the CPU renderer and built as an application of its own that depends on `smudge`. They were measured on 2026-12-22 for `x86_64-unknown-linux-gnu`, with Rust 1.100.1 (`20ddd0171`) and the mold 2.40.4 linker. Every row has grid layout, which could not be left out then.
 
 | Feature set | Flags | Default release profile | Size profile |
 |---|---|---:|---:|

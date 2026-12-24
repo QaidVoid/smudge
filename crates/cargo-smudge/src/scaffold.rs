@@ -26,6 +26,11 @@ const ANDROID_ICON: &str = include_str!("../template/android/icon.xml");
 /// defaults, with the fonts of the system in place of bundled ones.
 const ANDROID_SMUDGE: [&str; 3] = ["window", "a11y", "system-fonts"];
 
+/// What the manifest of an app for Android says above its dependency on
+/// smudge.
+const ANDROID_GRID: &str =
+    "# Grid layout is left out to keep the app small. Add \"grid\" to the features to use it.\n";
+
 /// The profile an app for Android appends to its manifest, which makes a
 /// release small.
 const ANDROID_PROFILE: &str =
@@ -283,6 +288,10 @@ fn finish(dir: &Path, kind: &Kind) -> Result<(), String> {
     let name = package_name(&manifest)?;
     let workspace = workspace_of(dir);
     let library = format!("{}_lib", name.replace('-', "_"));
+    let text = std::fs::read_to_string(&manifest)
+        .map_err(|error| format!("{}: {error}", manifest.display()))?;
+    let text = text.replacen("\nsmudge = ", &format!("\n{ANDROID_GRID}smudge = "), 1);
+    write(&manifest, &text)?;
     append(&manifest, &android_table(&name, &library))?;
     match workspace {
         None => append(&manifest, &format!("\n{ANDROID_PROFILE}"))?,

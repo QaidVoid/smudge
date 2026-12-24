@@ -118,6 +118,8 @@ let form = grid([Track::Px(110.0), Track::Fr(1.0)])
 
 A track is `Px`, `Fr`, `Auto`, `MinContent`, `MaxContent`, or a `MinMax` pair of two of them. A child spans cells with `column_span` and `row_span`, and rows a template does not name size to their content. The guide's [data views](./data-views) page has the full story.
 
+Grid layout is the `grid` feature of `smudge`, which is on by default. An app that turns the default features off, as [Shipping a small binary](./small-binary#grid) describes, names `grid` among its features. Without it `grid` and `Display::Grid` do not exist, so code that uses them does not compile.
+
 ## Right-to-left interfaces
 
 Left to right is the default. An app with texts in several languages names them in its options, the one to fall back to first. Smudge shows the first of the person's languages that is among them, and mirrors the whole app when that language is written from right to left. `commands::language()` tells your texts which one it is:

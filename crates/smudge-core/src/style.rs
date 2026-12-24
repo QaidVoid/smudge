@@ -377,8 +377,8 @@ pub enum Display {
     Block,
     /// Children are laid out in the rows and columns the node's
     /// [`LayoutProps::grid_columns`] and [`LayoutProps::grid_rows`] name.
-    /// With the core's `grid` cargo feature off, a grid lays out as a flex
-    /// row and the grid properties have no effect.
+    /// It needs the `grid` cargo feature, which is on by default.
+    #[cfg(feature = "grid")]
     Grid,
 }
 
@@ -781,12 +781,8 @@ impl LayoutProps {
             (true, _) => taffy::Display::None,
             (false, Display::Flex) => taffy::Display::Flex,
             (false, Display::Block) => taffy::Display::Block,
-            // Without taffy's grid algorithm a grid falls back to the
-            // algorithm a flex row gives, and the grid properties stay unset.
             #[cfg(feature = "grid")]
             (false, Display::Grid) => taffy::Display::Grid,
-            #[cfg(not(feature = "grid"))]
-            (false, Display::Grid) => taffy::Display::Flex,
         };
         style.direction = match direction {
             WritingDirection::LeftToRight => taffy::Direction::Ltr,

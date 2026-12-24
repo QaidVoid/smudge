@@ -759,10 +759,15 @@ fn parse_non_global(prop: &Property, input: &str) -> Result<Values, String> {
             if input.eq_ignore_ascii_case("none") {
                 return Err("display: none is unsupported; use Element::hidden".into());
             }
+            #[cfg(not(feature = "grid"))]
+            if input.eq_ignore_ascii_case("grid") {
+                return Err("display: grid needs the `grid` cargo feature".into());
+            }
             V::Display(keyword(
                 input,
                 &[
                     ("flex", LayoutDisplay::Flex),
+                    #[cfg(feature = "grid")]
                     ("grid", LayoutDisplay::Grid),
                     ("block", LayoutDisplay::Block),
                 ],

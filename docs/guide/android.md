@@ -169,7 +169,7 @@ The app brings Smudge's own fonts by default, which have no emoji and cover few 
 smudge = { version = "0.6", default-features = false, features = ["window", "a11y", "system-fonts"] }
 ```
 
-Emoji then draw in color, with the emoji font that Android itself uses, also after Android has updated it.
+Add `"grid"` when the app uses [grid layout](./layout#grid-layout). Emoji then draw in color, with the emoji font that Android itself uses, also after Android has updated it.
 
 ## Calling Android code
 

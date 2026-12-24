@@ -37,6 +37,7 @@
 //! # fn actions() -> Element<Panel> { row().child(save()) }
 //! # fn form() -> Element<Panel> { column().child(actions()) }
 //! # fn overlay() -> Element<Panel> { stack().child(form()) }
+//! # #[cfg(feature = "grid")]
 //! # fn fields() -> Element<Panel> {
 //! #     grid([Track::MinMax(TrackSize::Px(80.0), TrackSize::Auto), Track::Fr(1.0)])
 //! # }
@@ -135,10 +136,13 @@ pub use smudge_widgets::{
     ButtonExt, Canvas, CanvasExt, Column, Field, FieldExt, ImageExt, ImageView, Modal, Painter,
     Progress, RadioGroup, RangeSlider, ScrollAxis, ScrollExt, ScrollView, Spinner, Split, SplitExt,
     TableView, ToastKind, Toasts, TreeView, button, canvas, collapsible, color_picker, column,
-    field, grid, hyperlink, image, modal, progress, radio_group, range_slider, row, scroll,
-    separator, spacer, spinner, split, stack, table, toast_host, tree_view, virtual_list,
-    virtual_list_keyed, virtual_list_keyed_revealing,
+    field, hyperlink, image, modal, progress, radio_group, range_slider, row, scroll, separator,
+    spacer, spinner, split, stack, table, toast_host, tree_view, virtual_list, virtual_list_keyed,
+    virtual_list_keyed_revealing,
 };
+
+#[cfg(feature = "grid")]
+pub use smudge_widgets::grid;
 
 #[cfg(feature = "window")]
 pub use crate::window::{run, run_view, run_view_with, run_with};
