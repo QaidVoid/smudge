@@ -116,6 +116,19 @@ fn open_launcher() -> WindowHandle {
     })
 }
 
+use smudge::widgets::{menu, menu_item, submenu};
+
+fn session_menu() -> impl IntoElement {
+    menu("Session", || {
+        vec![
+            menu_item("Lock", || {}),
+            submenu("Power", || {
+                vec![menu_item("Restart", || {}), menu_item("Shut down", || {})]
+            }),
+        ]
+    })
+}
+
 use smudge::core::window::{PopupPlace, SurfaceRole};
 
 fn menu_button() -> impl IntoElement {
@@ -135,37 +148,58 @@ fn menu_button() -> impl IntoElement {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn the_button_of_a_menu_closes_it_again() {
+mod menus {
     use smudge::core::input::{InputEvent, PointerButton};
-    use smudge::core::window::Capability;
+    use smudge::core::window::{Capability, SurfaceId};
     use smudge::embed::{Embedded, HostRequest, PixelFormat, PixelTarget};
+    use smudge::prelude::*;
 
-    let several = [Capability::SeveralWindows, Capability::Popup];
-    let now = std::time::Instant::now;
-    let mut app = Embedded::new(now, several, WindowAttributes::new(), menu_button);
-    let strip = app.surfaces().next().expect("an app starts with one surface");
-    app.configure(strip, Size::new(80.0, 40.0), 1.0);
-    let mut pixels = vec![0; 80 * 40 * 4];
-    let mut target = PixelTarget {
-        pixels: &mut pixels,
-        width: 80,
-        height: 40,
-        stride: 80 * 4,
-        format: PixelFormat::Xrgb8888,
-        age: 0,
-    };
-    app.render_cpu(strip, &mut target).expect("the target fits");
-    app.take_requests();
-    let at = Point { x: 20.0, y: 12.0 };
-    for opens in [true, false, true] {
-        app.handle_event(strip, InputEvent::pointer_down(at, PointerButton::Primary));
-        app.handle_event(strip, InputEvent::pointer_up(at, PointerButton::Primary));
-        let requests = app.take_requests();
-        let opened = |one: &HostRequest| matches!(one, HostRequest::OpenSurface { .. });
-        let closed = |one: &HostRequest| matches!(one, HostRequest::CloseSurface(_));
-        assert_eq!(requests.iter().any(opened), opens);
-        assert_eq!(requests.iter().any(closed), !opens);
+    /// Shows `view` in a strip of 80 by 40 of a host with popups.
+    fn strip<E: IntoElement + 'static>(view: fn() -> E) -> (Embedded, SurfaceId) {
+        let several = [Capability::SeveralWindows, Capability::Popup];
+        let now = std::time::Instant::now;
+        let mut app = Embedded::new(now, several, WindowAttributes::new(), view);
+        let strip = app.surfaces().next().expect("an app starts with one surface");
+        app.configure(strip, Size::new(80.0, 40.0), 1.0);
+        (app, strip)
+    }
+
+    fn draw(app: &mut Embedded, strip: SurfaceId) {
+        let mut pixels = vec![0; 80 * 40 * 4];
+        let mut target = PixelTarget {
+            pixels: &mut pixels,
+            width: 80,
+            height: 40,
+            stride: 80 * 4,
+            format: PixelFormat::Xrgb8888,
+            age: 0,
+        };
+        app.render_cpu(strip, &mut target).expect("the target fits");
+    }
+
+    /// Clicks the button of a menu three times, which opens it, closes it and
+    /// opens it again.
+    fn click_through<E: IntoElement + 'static>(view: fn() -> E) {
+        let (mut app, strip) = strip(view);
+        draw(&mut app, strip);
+        app.take_requests();
+        let at = Point { x: 20.0, y: 12.0 };
+        for opens in [true, false, true] {
+            app.handle_event(strip, InputEvent::pointer_down(at, PointerButton::Primary));
+            app.handle_event(strip, InputEvent::pointer_up(at, PointerButton::Primary));
+            draw(&mut app, strip);
+            let requests = app.take_requests();
+            let opened = |one: &HostRequest| matches!(one, HostRequest::OpenSurface { .. });
+            let closed = |one: &HostRequest| matches!(one, HostRequest::CloseSurface(_));
+            assert_eq!(requests.iter().any(opened), opens);
+            assert_eq!(requests.iter().any(closed), !opens);
+        }
+    }
+
+    #[test]
+    fn the_button_of_a_menu_closes_it_again() {
+        click_through(super::menu_button);
+        click_through(super::session_menu);
     }
 }
 

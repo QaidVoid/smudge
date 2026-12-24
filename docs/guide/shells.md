@@ -207,7 +207,28 @@ Input methods compose text in the fields of a surface where the compositor has `
 
 ## Menus and other popups
 
-A menu is larger than the strip it belongs to, so it is a window of its own beside it. The code that runs in the strip opens it with the role `Popup` and names what it hangs off, in the logical pixels of the strip:
+A menu is larger than the strip it belongs to. `menu`, `dropdown`, `tooltip` and every other [overlay](/guide/widgets#popups-and-overlays) that does not fit show beside the strip by themselves, so a bar needs no code for it:
+
+```rust
+use smudge::widgets::{menu, menu_item, submenu};
+
+fn session_menu() -> impl IntoElement {
+    menu("Session", || {
+        vec![
+            menu_item("Lock", || {}),
+            submenu("Power", || {
+                vec![menu_item("Restart", || {}), menu_item("Shut down", || {})]
+            }),
+        ]
+    })
+}
+```
+
+They look the same, and they open and close the same way. The rules for a [popup of your own](#popups-of-your-own) hold for them too, but their buttons need no handle, because a second press closes the menu.
+
+### Popups of your own
+
+An app can open such a window itself, for content that is no overlay. The code that runs in the strip opens it with the role `Popup` and names what it hangs off, in the logical pixels of the strip:
 
 ```rust
 use smudge::core::window::{PopupPlace, SurfaceRole};
@@ -236,8 +257,6 @@ fn menu_button() -> impl IntoElement {
 - **A menu in a menu** opens in the same way from the code of the first one. Each closes before the one it hangs off. A menu that closes takes every popup along that opened after it, also one that hangs off something else.
 - **Without `grab`** it is a tooltip, which takes nothing and stays until the app closes it.
 - The handle that `commands::open` returns reads `Closed` after each of these ends. A popup beside a hidden window fails with `SurfaceError::Refused`, and one on a compositor without `xdg-shell` with `SurfaceError::Unsupported(Capability::Popup)`.
-
-The menus, choice lists and tooltips of the widgets do not do this yet. They stay inside of the strip.
 
 ## Starting programs
 
@@ -460,5 +479,4 @@ fn taskbar() -> Element<Panel> {
 - **Only the CPU renderer draws them.** Asking for the GPU renderer ends the run with an error before the first window opens. A small change is cheap, but one that repaints a whole monitor in every frame is expensive.
 - **Nothing blurs what is behind them.** A translucent surface shows it sharp.
 - **Screen readers do not see them.**
-- **Menus of the widgets are cut off at the edge of a strip.** `menu`, `dropdown` and tooltips stay inside of their surface. Open a popup [of your own](#menus-and-other-popups) instead.
 - **The size stays as it was opened,** except that of a popup. Only the compositor changes it.

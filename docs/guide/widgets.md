@@ -649,6 +649,8 @@ let picker = button("Colors")
 
 `Placement::Below` and `Placement::Above` open against the node's rectangle with their left edges on the node's left edge. `Placement::BelowEnd` and `Placement::AboveEnd` put their end edges on the node's end edge instead, as a menu at the end of a toolbar opens: the right edge when the node writes left to right and the left edge when it writes right to left. `Placement::After` opens to its right, as a submenu does, and `Placement::At(point)` at a point inside it, as a context menu opens at the pointer. An overlay flips to the other side where the window has no room, shifts to stay inside the window, and follows its node as a scroll moves it.
 
+On the surfaces of a [desktop shell](/guide/shells#menus-and-other-popups), and in a [host program](/guide/embedding#menus-and-other-popups) that shows popups, an overlay in the popups' or the tooltips' layer that does not fit into its window shows beside it instead, in a surface of its own. Then the monitor takes the place of the window in everything that this page says about the room of an overlay. An overlay decides this when it opens, and again only when its window becomes smaller. One that is open beside its window stays there when the window grows, so an open menu never jumps, and it is measured at the scale of its window. Its shadow is part of that surface and takes no clicks. In an ordinary window, on the web and on Android every overlay stays inside.
+
 Its size comes from its content, so a long one can be taller than the window. Make the top element a scroll view, and the overlay is never taller than the room it has:
 
 ```rust
@@ -792,7 +794,7 @@ The keyboard reaches the action: Tab moves to the toasts' action buttons after t
 
 A toast of a kind shows what it reports in its colors: `show_kind(ToastKind::Error, "The export failed")` draws a border in the error color on a tint of it, and `show_kind_for` sets its time too. `Success`, `Info`, `Warning` and `Error` each take their own colors from the theme, in light and in dark. An error is spoken at once, as `show_urgent` does, and the other kinds politely. The reader hears the message alone, so word each message for what it reports, since its colors say nothing to a reader.
 
-Every popup, menu, tooltip, dialog and toast draws in a layer of its own kind: the app's popups and then its tooltips, then each dialog in the order it opened, with what opens from inside it above it, then the toasts. A popup, floating panel or tooltip opened from inside a toast is placed from that toast's current position and drawn above it. Losing the window's input focus closes popups and tooltips, and leaves dialogs and toasts open.
+Every popup, menu, tooltip, dialog and toast draws in a layer of its own kind: the app's popups and then its tooltips, then each dialog in the order it opened, with what opens from inside it above it, then the toasts. A popup, floating panel or tooltip opened from inside a toast is placed from that toast's current position and drawn above it. Losing the window's input focus closes popups and tooltips, and leaves dialogs and toasts open. A menu beside the window has the focus in its place, so it stays open.
 
 ## Separators and hyperlinks
 
