@@ -139,15 +139,17 @@ impl WidgetTree {
     /// loses it first, and its own handler does not run: a disabled button
     /// must not activate from the keyboard. The key still bubbles from it to
     /// the ancestors that can hear it, so shortcuts above it keep working.
-    pub(crate) fn key(&mut self, event: &KeyEvent) {
+    ///
+    /// Returns whether a handler or the window itself acted on the key.
+    pub(crate) fn key(&mut self, event: &KeyEvent) -> Handled {
         let order = GestureOrder::now();
         if event.pressed && event.key == Key::Escape && self.release_pointer_lock() {
-            return;
+            return Handled::Yes;
         }
         // A drag in the air ends before Escape can reach the overlays, so
         // cancelling a drag never dismisses one underneath it.
         if event.pressed && event.key == Key::Escape && self.cancel_dnd() {
-            return;
+            return Handled::Yes;
         }
         // A node that lost the focus by becoming disabled or hidden still
         // anchors the next key, so shortcuts above it keep working. The key
@@ -183,13 +185,13 @@ impl WidgetTree {
             }
         };
         if !event.pressed {
-            return;
+            return handled;
         }
         if handled != Handled::Yes && self.context_menu_key(event) {
-            return;
+            return Handled::Yes;
         }
         if handled != Handled::Yes && self.dismiss_on_escape(event) {
-            return;
+            return Handled::Yes;
         }
         match event.key {
             Key::Tab => {
@@ -197,11 +199,13 @@ impl WidgetTree {
                 if handled != Handled::Yes {
                     self.move_focus(event.modifiers.shift, order);
                 }
+                Handled::Yes
             }
             Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown => {
                 self.set_keyboard_nav(true);
+                handled
             }
-            _ => {}
+            _ => handled,
         }
     }
 

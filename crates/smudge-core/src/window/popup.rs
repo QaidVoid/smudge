@@ -42,6 +42,9 @@ pub struct PopupPlace {
     pub direction: Option<WritingDirection>,
     /// Whether the popup wants the pointer and the keyboard until it closes,
     /// as a menu does and a tooltip does not.
+    ///
+    /// A press of Escape that nothing in such a popup takes closes it, and so
+    /// does a press outside of it and of what it belongs to.
     pub grab: bool,
 }
 

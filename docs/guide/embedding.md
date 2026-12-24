@@ -226,7 +226,7 @@ A popup that does not fit on its side goes to the other one, then it moves along
 
 `wanted_size` works for every surface, and before its first `configure`. It draws nothing, but it lays the surface out, a second time when the content wraps, and a third time when the root element has a padding or a margin in percent. What the surface shows stays as it is. Until the first `configure` a popup measures its text at the scale of the surface that opens it. The same question is cheap until something changes the size. `HostRequest::WantedSize` says once when that may be so, and the host asks again.
 
-When the user presses outside of a popup with a grab, the host closes it with `close_surface`.
+When the user presses outside of a popup with a grab, the host closes it with `close_surface`. Smudge handles Escape itself when nothing in the popup takes the key. A popup that the app opened closes, and the host gets `HostRequest::CloseSurface`. One that the host opened with `open_surface` belongs to the host, which gets `HostRequest::Window` with `WindowCommand::Close` instead and answers with `close_surface`.
 
 ### One app or several
 

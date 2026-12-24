@@ -19,7 +19,7 @@ use web_time::Instant;
 use crate::editor::EditorOrigin;
 use crate::element::{IntoElement, mount_app_root};
 use crate::geometry::{Color, PixelRect, Point, Rect, Size};
-use crate::input::{EventTime, InputEvent, Modifiers, Pointer, PointerKind};
+use crate::input::{EventTime, Handled, InputEvent, Key, Modifiers, Pointer, PointerKind};
 use crate::paint::{DisplayList, ExternalTable};
 use crate::reactive::runtime::Scope;
 use crate::reactive::{self, DeferredWakes, Owner, Read, RenderEffect};
@@ -1862,8 +1862,11 @@ impl App {
             InputEvent::Wheel { delta } => self.surface.tree.wheel(delta),
             InputEvent::Key(key) => {
                 self.surface.tree.modifiers = key.modifiers;
-                self.surface.tree.key(&key);
+                let handled = self.surface.tree.key(&key);
                 self.surface.modifiers = key.modifiers;
+                if handled == Handled::No && key.pressed && !key.repeat && key.key == Key::Escape {
+                    crate::window::close_menu(&self.surface.window.borrow());
+                }
             }
             InputEvent::ModifiersChanged(modifiers) => {
                 self.surface.modifiers = modifiers;

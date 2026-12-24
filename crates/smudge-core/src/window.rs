@@ -991,10 +991,20 @@ pub(crate) fn take_title(book: &Rc<RefCell<WindowBook>>) -> Option<String> {
 
 /// Notes the `role` that the window system gives the surface.
 pub(crate) fn report_role(book: &RefCell<WindowBook>, role: &SurfaceRole) {
-    book.borrow_mut().layer = match role {
+    let mut book = book.borrow_mut();
+    book.layer = match role {
         SurfaceRole::Layer(layer) => Some(layer.clone()),
         _ => None,
     };
+    book.menu = matches!(role, SurfaceRole::Popup(place) if place.grab);
+}
+
+/// Asks for the end of the surface, if it is a popup with a grab.
+pub(crate) fn close_menu(book: &WindowBook) {
+    if book.menu {
+        let mut shared = book.shared.borrow_mut();
+        shared.commands.push((book.id, WindowCommand::Close));
+    }
 }
 
 /// Takes the icon set since the windowing layer last looked, if any.
@@ -1028,6 +1038,7 @@ pub(crate) fn new_book(
             title: None,
             icon: None,
             layer: None,
+            menu: false,
             inhibiting: Rc::default(),
             frame_rates: Vec::new(),
             urls: Vec::new(),
@@ -1110,6 +1121,8 @@ pub(crate) struct WindowBook {
     icon: Option<Option<Image>>,
     /// How the surface of a desktop shell sits, with what is still queued.
     layer: Option<LayerAttributes>,
+    /// Whether the surface is a popup with a grab.
+    menu: bool,
     /// Shared with every live request to keep the screen on.
     inhibiting: Rc<()>,
     /// The live limits of the frame rate, among some that have ended.

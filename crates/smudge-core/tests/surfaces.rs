@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use smudge_core::animation::Spring;
 use smudge_core::app::{App, AppConfig, RepaintMode};
-use smudge_core::element::{Element, for_each, show};
-use smudge_core::geometry::{Color, PixelRect, Point, Size};
+use smudge_core::element::{Element, Placement, for_each, show};
+use smudge_core::geometry::{Color, PixelRect, Point, Rect, Size};
 use smudge_core::input::{
     GesturePhase, Handled, InputEvent, Key, KeyEvent, Modifiers, Pointer, PointerButton, PointerId,
 };
@@ -20,9 +20,9 @@ use smudge_core::theme::ColorScheme;
 use smudge_core::timer::{self, VirtualClock};
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window::{
-    self, Capability, LayerAttributes, ShellLayer, SurfaceError, SurfaceId, SurfaceRole,
-    SurfaceState, ToplevelKind, WindowAttributes, WindowChange, WindowCommand, WindowHandle,
-    WindowState,
+    self, Capability, LayerAttributes, PopupPlace, ShellLayer, SurfaceError, SurfaceId,
+    SurfaceRole, SurfaceState, ToplevelKind, WindowAttributes, WindowChange, WindowCommand,
+    WindowHandle, WindowState,
 };
 use web_time::Instant;
 
@@ -1014,6 +1014,53 @@ fn a_change_of_the_layer_starts_from_the_last_one() {
         panel()
     });
     assert_eq!(taken(&mut app), changed.map(|layer| (other.id(), layer)));
+}
+
+#[test]
+fn escape_closes_a_popup_with_a_grab_unless_something_in_it_takes_the_key() {
+    let mut app = App::new(config(), panel);
+    app.set_capabilities([Capability::SeveralWindows, Capability::Popup]);
+    let place = PopupPlace::new(Rect::new(8.0, 4.0, 48.0, 24.0));
+    let popup = |place| small().role(SurfaceRole::Popup(place));
+    let takes = RwSignal::new(false);
+    let open = RwSignal::new(false);
+    let (key, inner) = (takes.clone(), open.clone());
+    let tooltip = app.open_surface(popup(place), panel);
+    let menu = app.open_surface(popup(place.grab(true)), move || {
+        let below = panel().overlay(inner, Placement::Below, panel);
+        let item = panel()
+            .focusable()
+            .autofocus()
+            .on_key(move |_| if key.get() { Handled::Yes } else { Handled::No });
+        panel().child(below).child(item)
+    });
+    let mut closed_by = |surface: SurfaceId, key: Key, pressed: bool, repeat: bool| {
+        let mut lent = app.surface_mut(surface).expect("the surface is open");
+        lent.frame();
+        lent.handle_event(InputEvent::Key(KeyEvent {
+            key,
+            pressed,
+            repeat,
+            modifiers: Modifiers::default(),
+            text: None,
+        }));
+        drop(lent);
+        app.take_window_commands()
+    };
+    assert_eq!(closed_by(tooltip.id(), Key::Escape, true, false), []);
+    assert_eq!(closed_by(menu.id(), Key::Enter, true, false), []);
+    assert_eq!(closed_by(menu.id(), Key::Escape, false, false), []);
+    assert_eq!(closed_by(menu.id(), Key::Escape, true, true), []);
+    takes.set(true);
+    assert_eq!(closed_by(menu.id(), Key::Escape, true, false), []);
+    takes.set(false);
+    open.set(true);
+    assert_eq!(closed_by(menu.id(), Key::Escape, true, false), []);
+    assert!(!open.get(), "what is open in it closes first");
+    assert_eq!(
+        closed_by(menu.id(), Key::Escape, true, false),
+        [(menu.id(), WindowCommand::Close)]
+    );
 }
 
 #[test]
