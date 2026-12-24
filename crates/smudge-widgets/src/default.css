@@ -302,6 +302,7 @@ dropdown > mark {
 }
 
 listbox {
+    max-height: 100%;
     padding: var(--space-small);
     margin: 2px;
 }
@@ -350,6 +351,7 @@ menu-title:expanded {
 }
 
 menu {
+    max-height: 100%;
     padding: var(--space-small);
     min-width: 160px;
     background: var(--surface);

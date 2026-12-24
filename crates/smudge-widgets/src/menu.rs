@@ -8,7 +8,8 @@
 //! closes it. Those arrows are Right and Left in left-to-right menus and
 //! Left and Right in right-to-left menus. Escape closes
 //! the menu that is open, and in a menu bar Left and Right move to the
-//! next menu. A press outside closes every menu.
+//! next menu. A press outside closes every menu. A menu that is taller than
+//! the window scrolls, and Page Up and Page Down move by what it shows.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -24,6 +25,7 @@ use smudge_text::label;
 
 use crate::containers::{column, row};
 use crate::marks::{Shape, mark};
+use crate::scroll::{ScrollView, scroll};
 
 /// What choosing a menu item does.
 #[derive(Clone)]
@@ -187,10 +189,18 @@ fn focusable_now(item: &MenuItem) -> bool {
 }
 
 /// Builds the menu of `items`, at `level` among the menus open together.
-fn menu_panel(items: Vec<MenuItem>, level: Level) -> Element<Panel> {
+fn menu_panel(items: Vec<MenuItem>, level: Level) -> Element<ScrollView> {
     let siblings: Rc<RefCell<Vec<RwSignal<bool>>>> = Rc::new(RefCell::new(Vec::new()));
     let (own, bar) = (level.own.clone(), level.bar.clone());
-    let mut menu = column()
+    // The first item that can take the focus takes it as the menu opens.
+    let first = items.iter().position(focusable_now);
+    let entries = items
+        .into_iter()
+        .enumerate()
+        .fold(column(), |entries, (index, item)| {
+            entries.child(entry(item, &level, &siblings, first == Some(index)))
+        });
+    scroll(entries)
         .style_name("menu")
         .role(Role::Menu)
         .trap_focus()
@@ -214,13 +224,7 @@ fn menu_panel(items: Vec<MenuItem>, level: Level) -> Element<Panel> {
                 }
                 _ => Handled::No,
             }
-        });
-    // The first item that can take the focus takes it as the menu opens.
-    let first = items.iter().position(focusable_now);
-    for (index, item) in items.into_iter().enumerate() {
-        menu = menu.child(entry(item, &level, &siblings, first == Some(index)));
-    }
-    menu
+        })
 }
 
 /// Builds one entry of a menu: an item, or a separator. The first entry

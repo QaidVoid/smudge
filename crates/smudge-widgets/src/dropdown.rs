@@ -3,7 +3,8 @@
 
 use std::rc::Rc;
 
-use smudge_core::element::{Element, Placement};
+use smudge_core::element::{Element, Placement, RevealOrder};
+use smudge_core::geometry::Rect;
 use smudge_core::input::{Handled, Key};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
@@ -13,6 +14,7 @@ use smudge_text::label;
 
 use crate::containers::{column, row};
 use crate::marks::{Shape, mark};
+use crate::scroll::{ScrollView, scroll};
 
 pub use smudge_text::TooltipExt;
 
@@ -24,16 +26,23 @@ struct Watch;
 /// `choices` returns, and opens the list below it to pick another.
 ///
 /// A press, Enter, Space or Down opens the list, with the picked choice
-/// focused. Up and Down walk the list, a letter goes to the next choice
+/// focused and in the middle of the list where it can be. Up, Down, Page Up,
+/// Page Down, Home and End walk the list, a letter goes to the next choice
 /// that starts with it, Enter or a press picks one, which writes its index
 /// to `selected` and closes the list, and Escape or a press outside closes
 /// it unchanged. `choices` runs whenever the field shows, so the list
 /// follows the app's state, and a list that changes while open closes. An
 /// index past the list shows nothing, and an empty list does not open.
 ///
+/// The list takes the side of the field with more room and scrolls when it
+/// does not fit there. It covers the field in a window where neither side has
+/// room for some rows.
+///
 /// The `dropdown` field contains a `label` and a `mark`. It matches
 /// `:expanded` while the popup is open. The popup is a `listbox` with
-/// one `option` per choice. The picked option matches `:selected`.
+/// one `option` per choice, and a scroll view as [`scroll`](crate::scroll())
+/// describes. Its `max-height` of 100% is the room it has. The picked option
+/// matches `:selected`.
 ///
 /// Screen readers hear a combo box whose value is the picked choice, and a
 /// list box of options, the picked one selected. Give the field a name with
@@ -112,26 +121,23 @@ pub fn dropdown(
         .overlay(open, Placement::Below, list)
 }
 
-/// Builds the open list of `choices`, the one `selected` picks focused.
+/// Builds the open list of `choices`, the one `selected` picks focused and in
+/// the middle of the list.
 fn options(
     choices: Vec<String>,
     selected: RwSignal<usize>,
     open: RwSignal<bool>,
-) -> Element<Panel> {
+) -> Element<ScrollView> {
     // The picked choice takes the focus, or the first one when the index
     // names none.
     let count = choices.len();
     let picked = Some(selected.get())
         .filter(|picked| *picked < count)
         .unwrap_or(0);
-    choices.into_iter().enumerate().fold(
-        column()
-            .style_name("listbox")
-            .role(Role::ListBox)
-            .accessible_set_size(count)
-            .trap_focus()
-            .navigate_with_arrows(Direction::Column),
-        |list, (index, choice)| {
+    let list = choices
+        .into_iter()
+        .enumerate()
+        .fold(column(), |list, (index, choice)| {
             let (choose, close, state) = (selected.clone(), open.clone(), selected.clone());
             let mut option = row()
                 .style_name("option")
@@ -147,9 +153,34 @@ fn options(
                 })
                 .child(label(choice));
             if index == picked {
-                option = option.autofocus();
+                option = centered(option.autofocus());
             }
             list.child(option)
-        },
-    )
+        });
+    scroll(list)
+        .style_name("listbox")
+        .role(Role::ListBox)
+        .accessible_set_size(count)
+        .trap_focus()
+        .navigate_with_arrows(Direction::Column)
+}
+
+/// Scrolls `option` to the middle of its list when it takes the focus for the
+/// first time.
+fn centered(option: Element<Panel>) -> Element<Panel> {
+    let shown = RwSignal::new(None::<RevealOrder>);
+    let focused = shown.clone();
+    option
+        .on_focus(move |inside| {
+            if inside && focused.read(Option::is_none) {
+                focused.set(Some(RevealOrder::now()));
+            }
+        })
+        .reveal_measured(move || {
+            let order = shown.get()?;
+            Some((order, |_: &Panel, view: f32| {
+                view.is_finite()
+                    .then(|| Rect::new(0.0, -view * 0.5, 1.0, view * 0.5))
+            }))
+        })
 }

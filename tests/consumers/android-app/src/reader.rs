@@ -1,5 +1,5 @@
 //! What a screen reader meets in an app: names, fields, a password, a list that
-//! builds its rows as it scrolls, a dialog with a link, a choice, views of Android, and a
+//! builds its rows as it scrolls, a dialog with a link, a long list of choices, views of Android, and a
 //! handler that calls Java.
 
 use smudge::core::semantics::Role;
@@ -79,16 +79,17 @@ fn controls(open: RwSignal<bool>) -> Element<Panel> {
                 .accessible_label("Password"),
         )
         .child(checkbox("Show the password", shown))
-        .child(
-            dropdown(
-                || ["Small", "Large"].map(String::from).to_vec(),
-                RwSignal::new(0),
-            )
-            .accessible_label("Size"),
-        )
+        .child(dropdown(sizes, RwSignal::new(0)).accessible_label("Size"))
         .child(button("Delete").on_press(move || open.set(true)))
         .child(button("Ask Java").on_press(move || asked.set(ask())))
         .child(label(move || answer.get()))
+}
+
+/// More choices than the screen has room for.
+fn sizes() -> Vec<String> {
+    let numbered = (3..=24).map(|size| format!("Size {size}"));
+    let named = ["Small", "Large"].map(String::from);
+    named.into_iter().chain(numbered).collect()
 }
 
 fn rows() -> Element<ScrollView> {

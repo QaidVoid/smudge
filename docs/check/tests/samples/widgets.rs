@@ -427,6 +427,18 @@ fn overlay_sample() {
 }
 
 #[test]
+fn overlay_room_sample() {
+    use smudge::core::element::Placement;
+
+    let open = RwSignal::new(true);
+    let picker = button("Font").overlay(open, Placement::Below, || {
+        scroll(column().children((0..200).map(|size| label(format!("Size {size}")))))
+            .max_height(pct(100.0))
+            .background(ColorToken::SURFACE)
+    });
+}
+
+#[test]
 fn menus_sample() {
     use smudge::widgets::{
         ContextMenuExt, menu_bar, menu_check_item, menu_item, menu_separator, submenu,

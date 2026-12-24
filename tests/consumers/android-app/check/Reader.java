@@ -92,6 +92,7 @@ public final class Reader extends Instrumentation {
             edits();
             presses();
             returns();
+            tall();
             explores();
             behind();
             passwords();
@@ -336,7 +337,7 @@ public final class Reader extends Instrumentation {
         AccessibilityNodeInfo.CollectionItemInfo place = large.getCollectionItemInfo();
         holds(place != null && place.getRowIndex() == 1, "the second choice says its place");
         AccessibilityNodeInfo.CollectionInfo size = large.getParent().getCollectionInfo();
-        holds(size != null && size.getRowCount() == 2, "the list says its size");
+        holds(size != null && size.getRowCount() == 24, "the list says its size");
         read("Large");
         holds(named("Large").performAction(CLICK), "the choice is taken");
         await("the way back from the list", () -> isRead("Size"));
@@ -382,6 +383,77 @@ public final class Reader extends Instrumentation {
         await(
                 "the reader back at Delete",
                 () -> isRead("Delete") || before.performAction(READ) && isRead("Delete"));
+    }
+
+    /** A list with more choices than fit scrolls to both ends, for a reader and for a finger. */
+    private void tall() {
+        Rect screen = new Rect();
+        main(() -> view.getWindowVisibleDisplayFrame(screen));
+        holds(named("Size").performAction(AccessibilityNodeInfo.ACTION_EXPAND), "the list opens");
+        await("a choice that shows", () -> inList("Large"));
+        Rect place = list();
+        holds(screen.contains(place), "the list at " + place + " is inside " + screen);
+        holds(!inList("Size 24"), "its end is out of sight");
+        turn(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, "Size 24");
+        turn(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, "Small");
+        for (int at = 0; at < 20 && !inList("Size 24"); at++) {
+            int middle = place.centerX();
+            int far = place.height() / 4;
+            shell(
+                    String.format(
+                            "input swipe %d %d %d %d 200",
+                            middle, place.centerY() + far, middle, place.centerY() - far));
+            SystemClock.sleep(500);
+        }
+        holds(inList("Size 24"), "a finger reaches the end");
+        SystemClock.sleep(1000);
+        Rect last = new Rect();
+        search(choices(), node -> says(node, "Size 24")).getBoundsInScreen(last);
+        shell("input tap " + last.centerX() + " " + last.centerY());
+        await(
+                "the choice of the finger",
+                () -> "Size 24".contentEquals(orEmpty(named("Size").getText())));
+        holds(named("Size").performAction(AccessibilityNodeInfo.ACTION_EXPAND), "it opens again");
+        await("the choice in the list", () -> inList("Size 24"));
+        holds(
+                named("Size").performAction(AccessibilityNodeInfo.ACTION_COLLAPSE),
+                "the list closes");
+    }
+
+    /** Scrolls the open list by pages until it ends, and has {@code last} in sight there. */
+    private void turn(int way, String last) {
+        int pages = 0;
+        while (pages < 20 && choices().performAction(way)) {
+            pages++;
+            SystemClock.sleep(300);
+        }
+        holds(pages > 0 && pages < 20, "the list ends after " + pages + " pages");
+        await(last + " in sight", () -> inList(last));
+    }
+
+    private AccessibilityNodeInfo choices() {
+        return find(
+                "the open list",
+                node ->
+                        node.getCollectionInfo() != null
+                                && node.getCollectionInfo().getRowCount() == 24);
+    }
+
+    private Rect list() {
+        Rect place = new Rect();
+        choices().getBoundsInScreen(place);
+        return place;
+    }
+
+    /** Whether all of a choice shows in the open list. */
+    private boolean inList(String name) {
+        AccessibilityNodeInfo choice = search(choices(), node -> says(node, name));
+        if (choice == null) {
+            return false;
+        }
+        Rect place = new Rect();
+        choice.getBoundsInScreen(place);
+        return choice.isVisibleToUser() && place.height() > 0 && list().contains(place);
     }
 
     private void read(String name) {

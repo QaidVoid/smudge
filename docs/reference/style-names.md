@@ -51,7 +51,7 @@ the app root. Use `.indeterminate` for an unknown progress value.
 | `number-field`, `number-editor` | Numeric field and editor region containing a `text-input` | |
 | `number-divider`, `number-steppers`, `number-stepper` | Separator, stepper pair and each button with a mark | `.up` and `.down` on the buttons |
 | `dropdown` | Current option label and a mark | `:expanded` when open |
-| `listbox`, `option` | Dropdown popup and option rows | `:selected` on the chosen option |
+| `listbox`, `option` | Dropdown popup, a scroll view, and the option rows in its content | `:selected` on the chosen option |
 | `color-picker`, `color-swatch` | Color control and swatch | `:expanded` on the open control |
 | `color-popup` | Editor with a color square, sliders and a text input | `slider.hue`, `slider.alpha` and `text-input.hex` |
 | `color-square`, `color-gradient`, `color-marker` | Picking area, gradient and marker | |
@@ -67,7 +67,7 @@ as other sliders. Scope their rules under `color-popup`.
 | `collapsible`, `collapsible-header`, `disclosure`, `collapsible-content` | Foldable group, header, triangle and body | `:expanded` on the header |
 | `backdrop`, `dialog` | Modal cover and dialog content | `dialog` is a slot on the supplied content itself. Its own name still matches |
 | `menu-bar`, `menu-title` | Menu bar and top-level trigger | `:expanded` on the open trigger |
-| `menu`, `menu-item`, `menu-separator` | Popup, individual row and divider | `:checked` on a checked item and `:expanded` on an open submenu item |
+| `menu`, `menu-item`, `menu-separator` | Popup, a scroll view, and the rows and dividers in its content | `:checked` on a checked item and `:expanded` on an open submenu item |
 | `menu-check-space`, `menu-shortcut`, `menu-arrow` | Reserved check space, shortcut and submenu arrow | A check uses `mark` |
 | `tabs`, `tab-list`, `tab`, `tab-panel` | Container, tab strip, choice and content | `:selected` on the chosen tab |
 

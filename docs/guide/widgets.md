@@ -647,7 +647,20 @@ let picker = button("Colors")
     });
 ```
 
-`Placement::Below` and `Placement::Above` open against the node's rectangle with their left edges on the node's left edge. `Placement::BelowEnd` and `Placement::AboveEnd` put their end edges on the node's end edge instead, as a menu at the end of a toolbar opens: the right edge when the node writes left to right and the left edge when it writes right to left. `Placement::After` opens to its right, as a submenu does, and `Placement::At(point)` at a point inside it, as a context menu opens at the pointer. An overlay flips to the other side where the window has no room, shifts to stay inside the window, and follows its node as a scroll moves it. Its size comes from its content alone.
+`Placement::Below` and `Placement::Above` open against the node's rectangle with their left edges on the node's left edge. `Placement::BelowEnd` and `Placement::AboveEnd` put their end edges on the node's end edge instead, as a menu at the end of a toolbar opens: the right edge when the node writes left to right and the left edge when it writes right to left. `Placement::After` opens to its right, as a submenu does, and `Placement::At(point)` at a point inside it, as a context menu opens at the pointer. An overlay flips to the other side where the window has no room, shifts to stay inside the window, and follows its node as a scroll moves it.
+
+Its size comes from its content, so a long list can be taller than the window. A `max_height` in percent on the top element is a share of the room the overlay has, and a scroll view shows the rest:
+
+```rust
+let open = RwSignal::new(true);
+let picker = button("Font").overlay(open, Placement::Below, || {
+    scroll(column().children((0..200).map(|size| label(format!("Size {size}")))))
+        .max_height(pct(100.0))
+        .background(ColorToken::SURFACE)
+});
+```
+
+The room is the window without the system's bars and the on-screen keyboard. For an overlay above or below its node it is the larger of the two sides. The other placements have the whole height, and so does an overlay that does not fit when neither side has 120 logical pixels. It then covers its node.
 
 Escape and a press outside the overlay write `false` to `open`, so it closes. A press on the node an overlay opens against is not outside it, so the button above closes its popup with its own press. A press over an overlay reaches the overlay and never the window under it, and keys inside it that it leaves alone bubble on to the node that opened it and that node's ancestors, so the shortcuts around it keep working. An overlay in the dialog layer is the exception: its root ends the walk, so nothing behind it hears a key, as [Keys in overlays](/guide/text-and-input#keys-in-overlays) explains. An overlay that takes the keyboard calls `trap_focus()`, and `autofocus()` on the node that should take the focus first: Tab then stays inside it, and the focus goes back to the node that opened it when it closes, or where it was when that node cannot take the focus.
 
@@ -683,7 +696,9 @@ let canvas_area = panel()
 
 The keyboard walks every menu: Up and Down step through the items, a letter goes to the next item that starts with it, Enter and Space choose, and Escape closes the menu that is open. The forward arrow opens a submenu and the backward arrow closes it. These are Right and Left in left-to-right menus and Left and Right in right-to-left menus. In a menu bar the horizontal arrows move between titles in their visual order. Popup placement itself stays physical. A context menu also opens with the menu key, or Shift+F10, at the top left of the focused node. Screen readers hear the menu bar, menu, menu item and checked item roles, a lone `menu` as a button, and whether each title or submenu is open.
 
-Under them is `navigate_with_arrows(direction)`, which any container can use, so the arrow keys move the focus among the focusable nodes inside it, as a list or a toolbar does.
+A menu that is taller than the window scrolls, and Page Up and Page Down move by what it shows. A submenu opens beside its item wherever that scrolled to.
+
+Under them is `navigate_with_arrows(direction)`, which any container can use, so the arrow keys move the focus among the focusable nodes inside it, as a list or a toolbar does. In a column that scrolls it answers Page Up and Page Down, too.
 
 ## Tooltips and dropdowns
 
@@ -706,7 +721,13 @@ let picker = row()
     .child(button("Clear").tooltip_text("Clear the canvas"));
 ```
 
-A press, Enter, Space or Down opens the list on the picked choice, or on the first one when `selected` names none. Up and Down walk it, a letter goes to the next choice that starts with it, and Enter or a press picks one and closes the list, while Escape or a press outside closes it unchanged. An empty list does not open, and a list whose choices change while it is open closes. A screen reader hears a combo box whose value is the picked choice, and whether its list is open.
+A press, Enter, Space or Down opens the list on the picked choice, or on the first one when `selected` names none. The picked choice is in the middle of a list that scrolls. Up, Down, Page Up, Page Down, Home and End walk it, a letter goes to the next choice that starts with it, and Enter or a press picks one and closes the list, while Escape or a press outside closes it unchanged. An empty list does not open, and a list whose choices change while it is open closes. A screen reader hears a combo box whose value is the picked choice, and whether its list is open.
+
+A list with more choices than fit scrolls on the side of the field that has more room. To keep it shorter, give it another limit in your stylesheet:
+
+```css
+listbox { max-height: 320px; }
+```
 
 ## Dialogs and toasts
 
