@@ -1701,6 +1701,7 @@ impl WidgetTree {
                 placement: opening.placement,
                 open: opening.open,
                 origin: Point::default(),
+                room: None,
                 passes_pointer: opening.passes_pointer,
                 marks: opening.marks,
                 layer: opening.layer,

@@ -1916,6 +1916,9 @@ impl<W: Widget> Element<W> {
     }
 
     /// Sets the upper bound of the height. This takes part in layout.
+    ///
+    /// On the top node of an overlay a percentage is a share of the room that
+    /// the overlay has, as [`Placement`] describes.
     pub fn max_height(self, height: impl Into<Value<Length>>) -> Self {
         self.layout_value(Prop::MaxHeight, height, |layout, height| {
             layout.max_height = height
@@ -4460,7 +4463,8 @@ impl<W: Widget> Element<W> {
     /// wrapping at both ends. In a right-to-left row, Left goes to the next
     /// node and Right to the one before it. Home and End go to the first and
     /// the last, and a letter goes to the next node whose accessible name
-    /// starts with it.
+    /// starts with it. In a column inside a scroll view, or one that is a
+    /// scroll view, Page Up and Page Down go as far as the view shows at once.
     /// Disabled and hidden nodes are passed over. Only the nearest such node
     /// around the focus moves it, so a nested one keeps its keys and the one
     /// around it never steps into it. Inside an overlay the node takes these

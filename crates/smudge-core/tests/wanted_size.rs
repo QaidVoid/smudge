@@ -11,7 +11,7 @@ use smudge_core::input::{InputEvent, Pointer};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::RwSignal;
 use smudge_core::reactive::prelude::*;
-use smudge_core::style::{Direction, Edges, em, pct, px};
+use smudge_core::style::{Direction, Edges, Overflow, em, pct, px};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::text::TextScale;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Widget, panel};
@@ -496,4 +496,31 @@ impl Widget for Inside {
     }
 
     fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+}
+
+#[test]
+fn a_limit_in_percent_is_a_share_of_the_room_however_often_it_is_asked() {
+    let room = Size::new(500.0, 300.0);
+    for (limit, height) in [(100.0, 300.0), (50.0, 150.0)] {
+        let rows = RwSignal::new(40);
+        let list = rows.clone();
+        let mut app = app(move || {
+            panel()
+                .column()
+                .max_height(pct(limit))
+                .overflow(Overflow::Scroll)
+                .child(
+                    panel()
+                        .shrink(0.0)
+                        .width(px(80.0))
+                        .height(move || px(list.get() as f32 * 20.0)),
+                )
+        });
+        app.frame();
+        assert_eq!(app.wanted_size(room), Size::new(80.0, height));
+        app.set_viewport(Size::new(80.0, height), 1.0);
+        rows.set(41);
+        app.frame();
+        assert_eq!(app.wanted_size(room), Size::new(80.0, height), "{limit}");
+    }
 }

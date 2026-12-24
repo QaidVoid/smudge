@@ -1559,8 +1559,9 @@ impl WidgetTree {
     /// Up and Left to the previous. Left and Right swap in a right-to-left
     /// container. Both modes wrap at the ends. Home and End go to the first
     /// and last, and a letter goes to the next node whose accessible name
-    /// starts with it. With the focus outside the
-    /// container, as on the node that opened a menu, the first step goes to
+    /// starts with it. Page Up and Page Down step through a column by what the
+    /// scroll view that `container` is or lies in shows. With the focus outside
+    /// the container, as on the node that opened a menu, the first step goes to
     /// the first node or the last. Disabled and hidden nodes are passed
     /// over, and so are the overlays the container's content opened. An
     /// [`on_arrow_focus`](crate::element::Element::on_arrow_focus) handler
@@ -1613,6 +1614,9 @@ impl WidgetTree {
             },
             Key::Home => Some(0),
             Key::End => Some(last),
+            Key::PageUp | Key::PageDown if nav == ArrowNav::Axis(Direction::Column) => {
+                at.and_then(|at| self.page_from(container, &order, at, event.key == Key::PageDown))
+            }
             Key::Character(text)
                 if !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta =>
             {
@@ -1652,6 +1656,42 @@ impl WidgetTree {
         self.set_keyboard_nav(true);
         self.user_moved_focus(activation);
         self.request_focus_point(landing, activation)
+    }
+
+    /// Returns the last of `order` that the scroll view which `container` is or
+    /// lies in can show together with the one at `at`, after it with `forward`
+    /// and before it otherwise. It is the one beside it where the view shows no
+    /// more, and `None` without such a view.
+    fn page_from(
+        &self,
+        container: WidgetId,
+        order: &[FocusPoint],
+        at: usize,
+        forward: bool,
+    ) -> Option<usize> {
+        let page = std::iter::successors(Some(container), |&id| self.pointer_parent(id))
+            .map(|id| &self.nodes[id])
+            .find(|node| node.handlers.on_reveal.is_some())?
+            .content
+            .height();
+        let from = self.focus_rect(order[at])?;
+        let shown = |to: usize| {
+            self.focus_rect(order[to])
+                .is_some_and(|to| to.y1.max(from.y1) - to.y0.min(from.y0) <= page)
+        };
+        let last = order.len() - 1;
+        Some(if forward {
+            (at + 1..=last)
+                .take_while(|&to| shown(to))
+                .last()
+                .unwrap_or((at + 1).min(last))
+        } else {
+            (0..at)
+                .rev()
+                .take_while(|&to| shown(to))
+                .last()
+                .unwrap_or(at.saturating_sub(1))
+        })
     }
 
     /// Returns where the focus goes when the trap at `node` ends: the node

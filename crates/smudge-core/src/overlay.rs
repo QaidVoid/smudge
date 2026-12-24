@@ -10,10 +10,11 @@
 use crate::geometry::{Point, Rect, Size};
 use crate::input::{Key, KeyEvent, PointerKind};
 use crate::reactive::{RwSignal, prelude::*};
-use crate::style::{Edges, WritingDirection};
+use crate::style::{Edges, Length, WritingDirection};
 use crate::widget::Widget;
 use crate::window::KeyboardMove;
 
+use super::layout::{Place, limited};
 use super::{FocusPoint, WidgetId, WidgetTree};
 
 /// Where an overlay goes, relative to the node it belongs to.
@@ -25,6 +26,14 @@ use super::{FocusPoint, WidgetId, WidgetTree};
 /// [`window::safe_area`](crate::window::safe_area) and
 /// [`window::keyboard_inset`](crate::window::keyboard_inset) tell, counts as
 /// outside the window for every placement but [`Cover`](Self::Cover).
+///
+/// An overlay is as tall as its content, unless its top node has a
+/// [`max_height`](crate::element::Element::max_height) in percent. That is a
+/// share of the room it has: beside the node, on the side with more of it, for
+/// the placements above and below, and in the whole window for the others. When
+/// neither side has 120 logical pixels, an overlay that does not fit there has
+/// the whole window too, and may cover the node. With a limit of 100 percent a
+/// long list stays inside the window, and a scroll view shows the rest of it.
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Placement {
@@ -110,6 +119,20 @@ impl Placement {
                 | Placement::TopLeft
                 | Placement::Window(_)
         )
+    }
+
+    /// Returns the height that an overlay placed this way against `anchor` has
+    /// inside a window of the height `window`.
+    fn room(self, anchor: Rect, window: f32) -> f32 {
+        let (top, bottom) = match self {
+            Placement::Below | Placement::Above | Placement::BelowEnd | Placement::AboveEnd => {
+                (anchor.y0, anchor.y1)
+            }
+            Placement::BelowRect(rect) => (anchor.y0 + rect.y0, anchor.y0 + rect.y1),
+            _ => return window,
+        };
+        let beside = top.max(window - bottom).min(window);
+        if beside < LEAST_ROOM { window } else { beside }
     }
 
     /// Returns the top left corner of an overlay of `size` placed this way
@@ -212,6 +235,10 @@ pub(crate) struct Opening {
 /// so a finger can still take hold of it, in logical pixels.
 const MARK_ROOM: f32 = 24.0;
 
+/// The least room beside a node that an overlay shrinks into, about three
+/// rows of a list, in logical pixels.
+const LEAST_ROOM: f32 = 120.0;
+
 /// Where an overlay sorts, as [`Overlay::order`] describes.
 type OverlayOrder = (u64, u8, u64, u64);
 
@@ -226,6 +253,9 @@ pub(crate) struct Overlay {
     pub(crate) open: RwSignal<bool>,
     /// The top left corner it was last placed at, in window coordinates.
     pub(crate) origin: Point,
+    /// The height that a limit in percent on its top node is a share of, once
+    /// it was placed.
+    pub(crate) room: Option<f32>,
     /// Whether the pointer passes through it to what lies under it, as it
     /// does through a tooltip.
     pub(crate) passes_pointer: bool,
@@ -414,6 +444,8 @@ impl WidgetTree {
                 .get(host)
                 .map(|node| (node.rect, node.resolved_direction))
                 .unwrap_or_default();
+            let free = self.uncovered(window);
+            self.fit_overlay(at, anchor, free, all);
             // The layout root's location already holds its margin, so the
             // overlay is placed as its margin box.
             let layout = &self.nodes[root].layout;
@@ -423,7 +455,6 @@ impl WidgetTree {
                     layout.size.height + layout.margin.top + layout.margin.bottom,
                 ),
             };
-            let free = self.uncovered(window);
             let origin = match placement {
                 Placement::Cover => Point::default(),
                 placement => {
@@ -472,6 +503,52 @@ impl WidgetTree {
             changed |= self.update_overlay(root, origin, window, hidden);
         }
         changed
+    }
+
+    /// Gives the overlay at `at` the room it has beside `anchor` in `free`, when
+    /// a limit of its height is a share of that. Lays the overlay out again
+    /// where the room changes its height, during a layout pass (`now`), or asks
+    /// for a pass. A focused node inside it that shows stays in view.
+    fn fit_overlay(&mut self, at: usize, anchor: Rect, free: Rect, now: bool) {
+        let overlay = &self.overlays[at];
+        let root = overlay.root;
+        let node = &self.nodes[root];
+        let Length::Percent(share) = node.resolved.layout.max_height else {
+            return;
+        };
+        if overlay.placement == Placement::Cover {
+            return;
+        }
+        let around = node.layout.margin.top + node.layout.margin.bottom;
+        let anchor = anchor.translated(Point {
+            x: -free.x0,
+            y: -free.y0,
+        });
+        let room = overlay.placement.room(anchor, free.height()) - around;
+        let room = (room * self.scale).floor().max(0.0) / self.scale;
+        let height = node.layout.size.height;
+        let before = self.overlays[at].room.replace(room);
+        let limit = |room: f32| room * share / 100.0;
+        let was_limited = before.is_some_and(|before| height + 1.0 > limit(before));
+        if before == Some(room) || (!was_limited && height <= limit(room)) {
+            return;
+        }
+        if self.focused().is_some_and(|id| {
+            let node = &self.nodes[id];
+            self.is_within(id, root)
+                && !node.rect.intersect(node.clip).is_empty()
+                && !self.is_scrolled_by_touch(id)
+        }) && !self.measured_reveal_pending()
+        {
+            self.reveal_focus = true;
+            self.reveal_pending = true;
+        }
+        if now {
+            self.run_engine(root, limited(room));
+            self.round_child(root, Place::default());
+        } else {
+            self.layout_dirty = true;
+        }
     }
 
     /// Returns the part of `area` that no bar of the system and no keyboard

@@ -39,6 +39,14 @@ fn definite(size: Size) -> TaffySize<TaffySpace> {
     }
 }
 
+/// The space of an overlay whose limit in percent is a share of `room`.
+pub(super) fn limited(room: f32) -> TaffySize<TaffySpace> {
+    TaffySize {
+        height: TaffySpace::Definite(room),
+        ..CONTENT_SIZED
+    }
+}
+
 /// Converts the engine's space variant to the type a widget's measure sees.
 fn from_engine(space: TaffySpace) -> AvailableSpace {
     match space {
@@ -661,7 +669,7 @@ impl WidgetTree {
     }
 
     /// Rounds `id` where the engine put it in a parent that starts at `parent`.
-    fn round_child(&mut self, id: WidgetId, parent: Place) {
+    pub(super) fn round_child(&mut self, id: WidgetId, parent: Place) {
         let location = self.engine_layout(id).location;
         self.round_subtree(id, parent.plus(location.x, location.y), parent);
     }
@@ -963,7 +971,7 @@ impl WidgetTree {
                 let space = if overlay.placement == Placement::Cover {
                     available
                 } else {
-                    CONTENT_SIZED
+                    overlay.room.map_or(CONTENT_SIZED, limited)
                 };
                 tree.run_engine(overlay.root, space);
             }
@@ -978,6 +986,7 @@ impl WidgetTree {
         let clip = Rect::new(0.0, 0.0, viewport.width, viewport.height);
         let rects_changed =
             self.update_subtree(root, Point::default(), clip, false, Shift::default());
+        let rects_changed = self.place_overlays(true) || rects_changed;
         let settled: Vec<WidgetId> = self
             .nodes
             .iter_mut()
@@ -986,7 +995,6 @@ impl WidgetTree {
         for id in settled {
             self.mark(id, Dirty::Paint);
         }
-        let rects_changed = self.place_overlays(true) || rects_changed;
 
         self.layout_dirty = false;
         let mut revealing = Vec::new();
@@ -1042,14 +1050,18 @@ impl WidgetTree {
 
     /// Returns the size with its margin that the root takes in a window of the
     /// width `window`, or for its content alone, in whole pixels that hold all
-    /// of it.
-    fn content_size(&mut self, root: WidgetId, window: Option<f32>) -> Size {
+    /// of it. A limit of its height in percent is a share of `room`.
+    fn content_size(&mut self, root: WidgetId, window: Option<f32>, room: f32) -> Size {
         let node = self.nodes[root].taffy;
         self.set_engine_style(node, self.node_taffy_style(root));
         let width = window.map_or(CONTENT_SIZED.width, TaffySpace::Definite);
+        let limit = self.nodes[root].resolved.layout.max_height;
         let space = TaffySize {
             width,
-            ..CONTENT_SIZED
+            height: match limit {
+                Length::Percent(_) => TaffySpace::Definite(room),
+                _ => CONTENT_SIZED.height,
+            },
         };
         self.run_beside_covered(|tree| tree.run_engine(root, space));
         let layout = self.taffy.unrounded_layout(node);
@@ -1068,7 +1080,7 @@ impl WidgetTree {
     /// insets here and the widget is offered the content box on every axis. Its
     /// result is used only for an axis the style leaves open, but the engine
     /// calls it on the final pass regardless.
-    fn run_engine(&mut self, id: WidgetId, space: TaffySize<TaffySpace>) {
+    pub(super) fn run_engine(&mut self, id: WidgetId, space: TaffySize<TaffySpace>) {
         let WidgetTree {
             nodes,
             taffy,
@@ -1155,7 +1167,7 @@ impl WidgetTree {
             }
         }
         let layout = self.nodes[root].resolved.layout.clone();
-        let mut size = self.fit_root(root, room.width);
+        let mut size = self.fit_root(root, room);
         size.width = size.width.min(room.width).max(0.0);
         size.height = size.height.min(room.height).max(0.0);
 
@@ -1174,12 +1186,13 @@ impl WidgetTree {
     /// A padding or a margin that is a share of the width of the window makes
     /// the window wider, and its share with it. Without that share the content
     /// is as wide as the rest of the window, which tells the width of both. A
-    /// limit of the root can take some of that back.
-    fn fit_root(&mut self, root: WidgetId, room: f32) -> Size {
+    /// limit of the root can take some of that back, and one of its height in
+    /// percent is a share of the room.
+    fn fit_root(&mut self, root: WidgetId, room: Size) -> Size {
         let layout = &mut self.nodes[root].resolved.layout;
         (layout.width, layout.height) = self.root_size;
         let (padding, margin) = (layout.padding, layout.margin);
-        let mut size = self.content_size(root, None);
+        let mut size = self.content_size(root, None, room.height);
 
         let style = self.node_taffy_style(root);
         let spacing = |window: f32| {
@@ -1207,18 +1220,18 @@ impl WidgetTree {
                 };
                 resolved.layout.padding = padding.map(part);
                 resolved.layout.margin = margin.map(part);
-                self.content_size(root, None).width
+                self.content_size(root, None, room.height).width
             } else {
-                room
+                room.width
             };
         }
-        if has_shares || size.width > room {
-            let window = size.width.min(room);
+        if has_shares || size.width > room.width {
+            let window = size.width.min(room.width);
             let (_, around) = spacing(window);
             let layout = &mut self.nodes[root].resolved.layout;
             (layout.padding, layout.margin) = (padding, margin);
             layout.width = Length::px((window - around.left - around.right).max(0.0));
-            size = self.content_size(root, Some(window));
+            size = self.content_size(root, Some(window), room.height);
         }
         size
     }
@@ -1788,7 +1801,7 @@ fn inset(rect: Rect, edges: taffy::Rect<f32>) -> Rect {
 /// one box is the same number as the start of the next. Inside a row of a
 /// pinning column it counts from the top of the row, whose own place is exact.
 #[derive(Copy, Clone, Default)]
-struct Place {
+pub(super) struct Place {
     x: f32,
     /// The top of the innermost row of a pinning column around the place, or
     /// zero outside of one.

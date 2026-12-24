@@ -932,3 +932,57 @@ fn a_handle_at_the_bottom_of_the_window_stays_in_reach() {
     assert!(popup_at(&harness, 30, 178));
     assert!(!popup_at(&harness, 30, 170));
 }
+
+/// The rectangle of the popup that a 20 pixel high opener shows in a window of
+/// 100 by 400, `top` down in it, whose content is 600 high.
+fn limited(placement: Placement, top: f32, limit: Length) -> Rect {
+    const TALL: Color = Color::rgb(10, 20, 200);
+    let mut harness = Harness::new(100.0, 400.0, 1.0, move || {
+        panel().child(
+            panel()
+                .absolute()
+                .inset(at(0.0, top))
+                .width(px(20.0))
+                .height(px(20.0))
+                .overlay(RwSignal::new(true), placement, move || {
+                    panel()
+                        .column()
+                        .width(px(40.0))
+                        .margin(px(2.0))
+                        .max_height(limit)
+                        .overflow(Overflow::Scroll)
+                        .background(TALL)
+                        .child(panel().height(px(600.0)).shrink(0.0))
+                }),
+        )
+    });
+    harness.frame();
+    harness.assert_matches_full_repaint();
+    let mut found = None;
+    harness.app().visit_nodes(|_, _, rect| {
+        if rect.width() == 40.0 {
+            found.get_or_insert(rect);
+        }
+    });
+    found.expect("the popup shows")
+}
+
+#[test]
+fn a_limit_in_percent_is_a_share_of_the_room_beside_the_node() {
+    let full = Length::Percent(100.0);
+    let below = limited(Placement::Below, 100.0, full);
+    assert_eq!((below.y0, below.y1), (122.0, 398.0));
+    let above = limited(Placement::Below, 300.0, full);
+    assert_eq!((above.y0, above.y1), (2.0, 298.0), "the larger side");
+    let half = limited(Placement::Below, 100.0, Length::Percent(50.0));
+    assert_eq!((half.y0, half.y1), (122.0, 260.0));
+    let aside = limited(Placement::After, 300.0, full);
+    assert_eq!((aside.y0, aside.y1), (2.0, 398.0), "the whole window");
+}
+
+#[test]
+fn a_popup_without_a_limit_in_percent_is_as_tall_as_its_content() {
+    for limit in [Length::Auto, px(700.0)] {
+        assert_eq!(limited(Placement::Below, 100.0, limit).height(), 600.0);
+    }
+}
