@@ -362,6 +362,33 @@ fn notes_button() -> impl IntoElement {
 - **It counts as open.** With `RunUntil::LastWindowCloses` an app whose windows are all hidden runs on, with nothing on the screen to click. Close the window in place of hiding it, or end the run with `commands::quit`, unless something else shows it again.
 - `commands::supports(Capability::Hide)` tells whether a window can hide. Where it cannot, the command does nothing, and a warning says so once.
 
+### Letting clicks through
+
+A surface can be larger than what it shows, such as a bar with a gap in its middle or notes that lie over the whole screen. `commands::set_input_region` names the parts that take clicks, and everywhere else the pointer, a finger or a pen reaches what is behind. This bar takes clicks at both ends:
+
+```rust
+fn bar_with_a_gap() -> impl IntoElement {
+    RenderEffect::new(|| {
+        let Size { width, height } = commands::size();
+        let ends = vec![
+            Rect::new(0.0, 0.0, 300.0, height),
+            Rect::new(width - 300.0, 0.0, width, height),
+        ];
+        commands::set_input_region(Some(ends));
+    });
+    row()
+        .width(pct(100.0))
+        .child(label("Workspaces").width(px(300.0)))
+        .child(panel().grow(1.0))
+        .child(label("12:30").width(px(300.0)))
+}
+```
+
+- The parts are in the logical pixels of the window. They stay until the next call, so follow the size and the content in an effect, as here.
+- An empty list lets every click through, and `None` takes clicks in the whole window again.
+- What the surface draws stays the same. The shadow of a popup takes no clicks in any case.
+- It works for layer surfaces, popups and ordinary windows of an app that starts with a layer surface. Everywhere else `commands::supports(Capability::InputRegion)` is `false`, and the command does nothing but warn once.
+
 ### A frame that the app draws
 
 Some compositors draw no frames. There, an ordinary window gets the one of `WindowOptions::client_frame`, and none without that option:

@@ -89,6 +89,14 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         a_window_covers_the_screen_and_comes_back,
     ),
     (
+        "a_window_takes_clicks_where_the_app_says",
+        a_window_takes_clicks_where_the_app_says,
+    ),
+    (
+        "a_click_goes_through_to_the_window_behind",
+        a_click_goes_through_to_the_window_behind,
+    ),
+    (
         "a_hidden_window_comes_back_as_the_app_left_it",
         a_hidden_window_comes_back_as_the_app_left_it,
     ),
@@ -532,6 +540,70 @@ fn asks(compositor: &Scripted, at: usize) {
         let trace = &desk.surfaces.get(at)?.trace;
         trace.contains(&String::from("commit")).then_some(())
     });
+}
+
+fn a_window_takes_clicks_where_the_app_says() -> Result<(), String> {
+    let compositor = Scripted::start("clicks", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    let takes = |at: usize, parts: Option<Vec<[i32; 4]>>| {
+        let wanted = parts.clone();
+        compositor.wait(&format!("never {parts:?}"), move |desk| {
+            let surface = desk.surfaces.get(at)?;
+            (surface.picture.is_some() && surface.clickable == wanted).then_some(())
+        });
+    };
+    takes(0, None);
+    client.say("clicks strip 0,0,100,32 700.5,0.5,799.5,31.5 5,5,5,9");
+    let ends = vec![[0, 0, 100, 32], [700, 0, 100, 32]];
+    takes(0, Some(ends));
+    client.say("clicks strip");
+    takes(0, Some(Vec::new()));
+    client.say("clicks strip all");
+    takes(0, None);
+
+    compositor.with(|desk| desk.silent = true);
+    client.say("open plain");
+    asks(&compositor, 1);
+    client.say("clicks plain 0,0,50,20");
+    settle(&compositor, &mut client);
+    compositor.with(|desk| {
+        desk.silent = false;
+        desk.tell(1, (0, 0), &[]);
+    });
+    takes(1, Some(vec![[0, 0, 50, 20]]));
+    client.say("hide plain");
+    gone(&compositor, 1);
+    client.say("show plain");
+    takes(2, Some(vec![[0, 0, 50, 20]]));
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_click_goes_through_to_the_window_behind() -> Result<(), String> {
+    let needs = [("zwlr_layer_shell_v1", 4), ("xdg_wm_base", 2)];
+    let session = Wayland::start("behind", &needs)?;
+    let mut client = Client::start(session.client(&this("opens")));
+    let click = |client: &mut Client, wanted: &str| {
+        still(&session);
+        session.click(640, 376);
+        let (before, clicked) = client.until(|line| line == wanted);
+        assert!(clicked.is_some(), "no {wanted} in {before:#?}");
+    };
+    client.say("open maximized");
+    typed(&client, "maximized focused true");
+    client.say("open plain");
+    typed(&client, "plain focused true");
+    click(&mut client, "plain clicked");
+    client.say("clicks plain 0,0,10,10");
+    client.say("title plain Through");
+    let titles = wait_for(|| {
+        let titles = session.titles();
+        titles.iter().any(|title| title == "Through").then_some(())
+    });
+    assert!(titles.is_some(), "the title stays");
+    click(&mut client, "maximized clicked");
+    assert!(client.finish());
+    Ok(())
 }
 
 fn a_hidden_window_comes_back_as_the_app_left_it() -> Result<(), String> {
@@ -1737,6 +1809,16 @@ fn follow(line: &str) -> bool {
             });
         }
         ["minimize", name] => within(name, window::minimize),
+        ["clicks", name, "all"] => within(name, || window::set_input_region(None)),
+        ["clicks", name, ref parts @ ..] => {
+            let parts = parts.iter().map(|part| {
+                let mut edges = part.split(',').map(|edge| edge.parse().expect("an edge"));
+                let mut edge = || edges.next().expect("four edges");
+                Rect::new(edge(), edge(), edge(), edge())
+            });
+            let parts = parts.collect();
+            within(name, || window::set_input_region(Some(parts)));
+        }
         ["hide", name] => within(name, || window::set_visible(false)),
         ["show", name] => within(name, || window::set_visible(true)),
         ["cover", name, covers] => within(name, || window::set_fullscreen(covers == "true")),

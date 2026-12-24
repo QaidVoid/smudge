@@ -184,6 +184,7 @@ A window without decorations needs a way to be moved, resized and closed. [`wind
 | `toggle_maximize()` | Maximize the window, or restore it. |
 | `minimize()` | Minimize the window. |
 | `set_visible(visible)` | Take the window off the screen, or show it again. Only an app of [layer surfaces](/guide/shells#hiding-a-window) can do so. |
+| `set_input_region(parts)` | Take clicks only in parts of the window and let the others through. Only an app of [layer surfaces](/guide/shells#letting-clicks-through) can do so. |
 | `set_size(size)` | Ask for another size of the content, in logical pixels. |
 | `set_min_size(size)`, `set_max_size(size)` | Change how far the user can resize the window, or lift the limit with `None`. |
 | `set_fullscreen(fullscreen)` | Let the window cover its screen, or give it back its place. |

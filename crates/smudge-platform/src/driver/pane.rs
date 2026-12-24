@@ -1038,6 +1038,7 @@ impl Pane {
             WindowCommand::MoveTo(_)
                 | WindowCommand::SetLayer(_)
                 | WindowCommand::SetVisible(_)
+                | WindowCommand::SetInputRegion(_)
                 | WindowCommand::SetSize(_)
                 | WindowCommand::SetMinSize(_)
                 | WindowCommand::SetMaxSize(_)
@@ -1071,6 +1072,7 @@ impl Pane {
             }
             WindowCommand::Focus
             | WindowCommand::Minimize
+            | WindowCommand::SetInputRegion(_)
             | WindowCommand::SetSize(_)
             | WindowCommand::SetMinSize(_)
             | WindowCommand::SetMaxSize(_)

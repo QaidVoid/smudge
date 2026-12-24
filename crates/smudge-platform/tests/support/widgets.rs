@@ -128,13 +128,16 @@ fn first_row(compositor: &Scripted, at: usize, count: usize) -> (f64, f64, f64) 
     (f64::from(left) + 20.0, f64::from(top) + row * 0.5, row)
 }
 
+/// The parts of a surface that take clicks.
+type Clicks = Vec<[i32; 4]>;
+
 /// Returns the press that the popup numbered `at` asked for the keyboard with, and
 /// the part of it that takes clicks.
-fn grabbed(compositor: &Scripted, at: usize) -> (Option<(usize, u32)>, Option<[i32; 4]>) {
+fn grabbed(compositor: &Scripted, at: usize) -> (Option<(usize, u32)>, Option<Clicks>) {
     compositor.with(move |desk| {
         let surface = &desk.surfaces[at];
         let popup = surface.popup.as_ref().expect("a popup");
-        (popup.grab, surface.clickable)
+        (popup.grab, surface.clickable.clone())
     })
 }
 
@@ -153,7 +156,7 @@ fn a_menu_that_does_not_fit_leaves_its_strip() -> Result<(), String> {
     shown(&compositor, 1);
     let (grab, clickable) = grabbed(&compositor, 1);
     assert_eq!(grab, Some((0, 21)));
-    assert_ne!(clickable, Some([0; 4]), "it takes clicks");
+    assert_ne!(clickable, Some(Vec::new()), "it takes clicks");
 
     let (x, y, row) = first_row(&compositor, 1, 2);
     click(&compositor, 1, x, y + row);
@@ -184,7 +187,7 @@ fn a_menu_and_its_strip_repaint_only_themselves() -> Result<(), String> {
     let before = compositor.with(move |desk| counts(desk));
     assert_eq!(before[1], 1, "the menu paints once to open");
     let (_, clickable) = grabbed(&compositor, 1);
-    let menu = Some([8, 8, 120, 90]);
+    let menu = Some(vec![[8, 8, 120, 90]]);
     assert_eq!(clickable, menu, "its shadow takes no clicks");
     compositor.with(|desk| desk.point(1, |pointer, surface| pointer.enter(20, surface, 9.0, 45.0)));
     compositor.wait("no lit row", move |desk| {
@@ -324,7 +327,7 @@ fn a_tooltip_leaves_its_strip_and_takes_no_clicks() -> Result<(), String> {
     compositor
         .with(|desk| desk.point(0, |pointer, surface| pointer.enter(20, surface, 310.0, 9.0)));
     shown(&compositor, 1);
-    assert_eq!(grabbed(&compositor, 1), (None, Some([0; 4])));
+    assert_eq!(grabbed(&compositor, 1), (None, Some(Vec::new())));
     compositor.with(|desk| desk.point(0, |pointer, surface| pointer.leave(21, surface)));
     popups(&compositor, 0);
     settle(&compositor, &mut client);

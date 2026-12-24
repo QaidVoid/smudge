@@ -684,6 +684,12 @@ pub(crate) struct Wanted {
         expect(dead_code, reason = "no backend there opens a second window")
     )]
     pub(crate) attributes: Box<WindowAttributes>,
+    /// The last command for the parts that take clicks, which no attribute names.
+    #[cfg_attr(
+        not(all(any(feature = "window", feature = "embed"), not(target_os = "android"))),
+        expect(dead_code, reason = "no backend there opens a second window")
+    )]
+    pub(crate) region: Option<WindowCommand>,
 }
 
 /// The options of the run that hold for every window.
@@ -1321,6 +1327,10 @@ impl Driver {
                         .iter()
                         .position(|wanted| wanted.surface == surface) =>
                 {
+                    if matches!(command, WindowCommand::SetInputRegion(_)) {
+                        self.wanted[at].region = Some(command);
+                        continue;
+                    }
                     if !opens_so(&mut self.wanted[at].attributes, &command) {
                         continue;
                     }
@@ -1429,6 +1439,7 @@ impl Driver {
                         surface,
                         parent,
                         attributes,
+                        region: None,
                     });
                 }
                 WindowChange::Closed(surface) => self.end(surface, SurfaceState::Closed),
@@ -1556,6 +1567,9 @@ impl Driver {
             );
             if let Some(info) = info {
                 pane.surface_event(&mut app, BackendEvent::SurfaceCreated(info))?;
+            }
+            if let Some(region) = wanted.region {
+                pane.apply_command(&mut app, region);
             }
             Ok::<Pane, PlatformError>(pane)
         });

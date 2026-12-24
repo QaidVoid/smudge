@@ -328,7 +328,9 @@ fn the_shadow_of_a_popup_is_no_part_of_its_place() -> Result<(), String> {
         let surface = &desk.surfaces[at];
         let popup = surface.popup.as_ref().expect("a popup");
         let picture = surface.picture.as_ref().expect("a picture");
-        (popup.framed, surface.clickable, picture.size)
+        let clicks = surface.clickable.as_ref();
+        let clicks = clicks.and_then(|parts| parts.first().copied());
+        (popup.framed, clicks, picture.size)
     };
     let own = Some([8, 4, 100, 60]);
     let first = compositor.with(move |desk| told(desk, 1));
@@ -338,6 +340,11 @@ fn the_shadow_of_a_popup_is_no_part_of_its_place() -> Result<(), String> {
     let own = Some([8, 4, 120, 80]);
     compositor.wait("the larger popup and its picture", move |desk| {
         (told(desk, 1) == (own, own, (136, 96))).then_some(())
+    });
+    client.say("narrow menu 0 0 60 40");
+    let part = Some([8, 4, 52, 36]);
+    compositor.wait("the shadow takes clicks", move |desk| {
+        (told(desk, 1) == (own, part, (136, 96))).then_some(())
     });
 
     client.say("open more menu after 8 4 128 24 80 40");
@@ -1480,6 +1487,12 @@ fn follow(line: &str) -> bool {
                     }
                 });
             });
+        }
+        ["narrow", name, ref edges @ ..] => {
+            let edge = |at: usize| edges[at].parse().expect("a number");
+            let part = Rect::new(edge(0), edge(1), edge(2), edge(3));
+            let scope = OPENED.with_borrow(|all| all[name].scope.clone());
+            scope.with(|| window::set_input_region(Some(vec![part])));
         }
         ["size", name, width, height] => {
             let size = OPENED.with_borrow(|all| all[name].size.clone());

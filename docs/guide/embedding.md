@@ -150,7 +150,7 @@ Work can also arrive from another thread, through a channel of the app. `set_wak
 
 `HostRequest::Window` carries what the app asks of its window, such as a move that starts with the press the app handles now. `set_window_state` reports what became of it, for example that the surface is maximized. The title, the icon and the cursor have requests of their own. A cursor belongs to its surface: the host remembers the last one of each, and shows that of the surface the pointer is over. The host decides what each one means, and it can ignore them.
 
-A wish for another size arrives as `WindowCommand::SetSize`, and the host answers with `configure`. A command can also arrive before the host configured the surface. Then it says how the surface should open and counts more than the attributes. `SetVisible`, `SetFullscreen`, `Minimize` and `ShowMenu` come only to a host that named the capability for them.
+A wish for another size arrives as `WindowCommand::SetSize`, and the host answers with `configure`. A command can also arrive before the host configured the surface. Then it says how the surface should open and counts more than the attributes. `SetVisible`, `SetInputRegion`, `SetFullscreen`, `Minimize` and `ShowMenu` come only to a host that named the capability for them.
 
 ### The look and other settings
 

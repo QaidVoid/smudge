@@ -88,7 +88,7 @@ pub use self::requests::{
     limit_frame_rate, open_url,
 };
 use crate::element::{AnyElement, IntoElement, UpdateQueue, WeakUpdateQueue};
-use crate::geometry::{Point, Size};
+use crate::geometry::{Point, Rect, Size};
 use crate::image::Image;
 use crate::reactive::{DeferredWakes, Owner, RwSignal, prelude::*, runtime};
 use crate::style::{Edges, WritingDirection};
@@ -183,6 +183,9 @@ pub enum WindowCommand {
     Minimize,
     /// Show the window, or take it off the screen without closing it.
     SetVisible(bool),
+    /// Take clicks only in these parts of the window, in its logical pixels, or in
+    /// all of it.
+    SetInputRegion(Option<Vec<Rect>>),
     /// Give the content of the window this size in logical pixels.
     SetSize(Size),
     /// Let the user make the content no smaller than this, or as small as they
@@ -530,6 +533,39 @@ pub fn set_fullscreen(fullscreen: bool) {
 /// With no application above the running code the call does nothing.
 pub fn set_visible(visible: bool) {
     queue_supported(Capability::Hide, WindowCommand::SetVisible(visible));
+}
+
+/// Lets the window take clicks only in the parts `region`, in its logical pixels.
+/// Everywhere else the pointer, a finger and a pen reach what is behind the window.
+/// `None` takes clicks in all of it again, as a window does at first, and no part at
+/// all lets every click through.
+///
+/// It is for a surface that is larger than what it shows, such as a bar with a gap in
+/// its middle or a note over the whole screen. The region stays until the next call,
+/// so call it again when the content moves, for example in an effect. It does not
+/// change what the window draws. The shadow around a popup takes no clicks, whatever
+/// the region says.
+///
+/// Where [`supports`] denies [`Capability::InputRegion`], the call does nothing but
+/// warn, once in a run. Only a desktop shell on Wayland has it. With no application
+/// above the running code the call does nothing.
+///
+/// ```
+/// use smudge_core::geometry::Rect;
+/// use smudge_core::window;
+///
+/// // A bar of 1280 pixels takes clicks at both ends.
+/// let ends = vec![
+///     Rect::new(0.0, 0.0, 300.0, 32.0),
+///     Rect::new(980.0, 0.0, 1280.0, 32.0),
+/// ];
+/// window::set_input_region(Some(ends));
+/// ```
+pub fn set_input_region(region: Option<Vec<Rect>>) {
+    queue_supported(
+        Capability::InputRegion,
+        WindowCommand::SetInputRegion(region),
+    );
 }
 
 /// Lets the user resize the window, or not.

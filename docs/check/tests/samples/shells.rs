@@ -165,6 +165,22 @@ fn settings_button() -> impl IntoElement {
     })
 }
 
+fn bar_with_a_gap() -> impl IntoElement {
+    RenderEffect::new(|| {
+        let Size { width, height } = commands::size();
+        let ends = vec![
+            Rect::new(0.0, 0.0, 300.0, height),
+            Rect::new(width - 300.0, 0.0, width, height),
+        ];
+        commands::set_input_region(Some(ends));
+    });
+    row()
+        .width(pct(100.0))
+        .child(label("Workspaces").width(px(300.0)))
+        .child(panel().grow(1.0))
+        .child(label("12:30").width(px(300.0)))
+}
+
 fn notes_button() -> impl IntoElement {
     let last = RwSignal::new(None::<WindowHandle>);
     let shows = RwSignal::new(true);

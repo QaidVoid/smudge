@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
-use smudge_core::geometry::{PixelRect, Size};
+use smudge_core::geometry::{PixelRect, Point, Rect, Size};
 use smudge_core::input::InputEvent;
 use smudge_core::style::Edges;
 use smudge_core::window::{
@@ -190,6 +190,8 @@ pub(crate) struct Shown {
     /// The popups that belong to it and to its popups. A popup keeps none
     /// itself.
     stack: RefCell<Vec<Stacked>>,
+    /// The parts that take clicks, in logical pixels, if not all of it does.
+    region: RefCell<Option<Vec<Rect>>>,
     /// How it sits as a surface of a desktop shell.
     layer: RefCell<LayerAttributes>,
     /// The size that the app asked for.
@@ -260,10 +262,8 @@ impl Shown {
             self.closed.set(true);
             return;
         };
-        if self.is_passed() {
-            let nothing = shell.compositor.create_region(queue, ());
-            surface.set_input_region(Some(&nothing));
-            nothing.destroy();
+        if self.is_passed() || self.region.borrow().is_some() {
+            self.tell_region(&surface);
         }
         let outputs = shell.outputs.borrow();
         let parent = self.popup.as_ref().and_then(Popup::parent);
@@ -697,13 +697,42 @@ impl Shown {
         }
         let [x, y, width, height] = frame.map(|length| length as i32);
         object.set_window_geometry(x, y, width.max(1), height.max(1));
-        if self.is_passed() {
+        self.tell_region(&objects.surface);
+    }
+
+    /// Tells the compositor which part of the window with `surface` takes clicks,
+    /// where not all of it does. The shadow never takes any.
+    fn tell_region(&self, surface: &WlSurface) {
+        let region = self.region.borrow();
+        let has_shadow = self.shadow() != Edges::all(0);
+        if region.is_none() && !has_shadow && !self.is_passed() {
+            surface.set_input_region(None);
             return;
         }
-        let region = self.shell.compositor.create_region(&self.shell.queue, ());
-        region.add(x, y, width, height);
-        objects.surface.set_input_region(Some(&region));
-        region.destroy();
+        let shell = &self.shell;
+        let object = shell.compositor.create_region(&shell.queue, ());
+        let [x, y, width, height] = self.frame().map(|length| length as f32);
+        let frame = Rect::from_origin_size(Point { x, y }, Size::new(width, height));
+        let add = |part: Rect| {
+            let part = if has_shadow {
+                part.intersect(frame)
+            } else {
+                part
+            };
+            let (left, top) = (part.x0.floor() as i32, part.y0.floor() as i32);
+            let (right, bottom) = (part.x1.ceil() as i32, part.y1.ceil() as i32);
+            if right > left && bottom > top {
+                let (width, height) = (right.saturating_sub(left), bottom.saturating_sub(top));
+                object.add(left, top, width, height);
+            }
+        };
+        match &*region {
+            _ if self.is_passed() => {}
+            Some(parts) => parts.iter().copied().for_each(add),
+            None => add(frame),
+        }
+        surface.set_input_region(Some(&object));
+        object.destroy();
     }
 
     /// Returns the scale in steps of 1/[`SCALE_STEPS`].
@@ -974,6 +1003,7 @@ impl LayerWindow {
             popup,
             toplevel,
             stack: RefCell::default(),
+            region: RefCell::default(),
             layer: RefCell::new(layer),
             size: attributes.size,
             output: Cell::new(attributes.output.filter(|_| covers)),
@@ -1019,6 +1049,13 @@ impl LayerWindow {
                 if shown.popup.is_none() =>
             {
                 shown.visible.set(visible);
+            }
+            SurfaceRequest::Command(WindowCommand::SetInputRegion(region)) => {
+                shown.region.replace(region);
+                if let Some(objects) = shown.objects.borrow().as_ref() {
+                    shown.tell_region(&objects.surface);
+                    objects.surface.commit();
+                }
             }
             SurfaceRequest::Command(WindowCommand::Focus) if shown.toplevel.is_some() => {
                 let surface = shown.surface();

@@ -395,9 +395,10 @@ pub(crate) struct Surface {
     scale: i32,
     /// Where the client said that nothing shows through, in logical pixels.
     opaque: Option<[i32; 4]>,
-    /// Where the client said that it takes clicks, if it takes them not everywhere.
-    /// An empty rectangle means nowhere.
-    pub(crate) clickable: Option<[i32; 4]>,
+    /// Where the client said that it takes clicks, if it takes them not everywhere,
+    /// and what the next commit makes of that.
+    pub(crate) clickable: Option<Vec<[i32; 4]>>,
+    clicks: Option<Option<Vec<[i32; 4]>>>,
     fraction: Option<WpFractionalScaleV1>,
     /// What it shows.
     pub(crate) picture: Option<Picture>,
@@ -926,6 +927,9 @@ impl Desk {
         let sizes: Vec<Screen> = self.monitors.iter().map(|one| one.screen).collect();
         let surface = self.surface(object);
         surface.trace.push(String::from("commit"));
+        if let Some(clicks) = surface.clicks.take() {
+            surface.clickable = clicks;
+        }
         let frame = surface.frame.take();
         let damage = std::mem::take(&mut surface.damage);
         let attached = surface.attached.take();
@@ -1134,8 +1138,8 @@ struct Pixels {
     format: wl_shm::Format,
 }
 
-/// The rectangle that a client gave to a region, if it did.
-type Area = Mutex<Option<[i32; 4]>>;
+/// The rectangles that a client gave to a region.
+type Area = Mutex<Vec<[i32; 4]>>;
 
 /// The memory that a client shares, and how much of it the client named.
 struct Pool {
@@ -1297,7 +1301,7 @@ requests!(WlRegion, Area, wl_region, |_, _, request, area, _| {
     } = request
     {
         let mut area = area.lock().expect("nothing panicked");
-        *area = Some([x, y, width, height]);
+        area.push([x, y, width, height]);
     }
 });
 requests!(WlCallback, (), wl_callback, |_, _, request, _, _| {
@@ -1444,6 +1448,7 @@ requests!(
                 destination: None,
                 opaque: None,
                 clickable: None,
+                clicks: None,
                 scale: 1,
                 fraction: None,
                 picture: None,
@@ -1535,15 +1540,15 @@ requests!(
             wl_surface::Request::SetOpaqueRegion { region } => {
                 surface.opaque = region.and_then(|region| {
                     let area: &Area = region.data().expect("a region");
-                    *area.lock().expect("nothing panicked")
+                    area.lock().expect("nothing panicked").first().copied()
                 });
             }
             wl_surface::Request::SetInputRegion { region } => {
-                surface.clickable = region.map(|region| {
+                let area = region.map(|region| {
                     let area: &Area = region.data().expect("a region");
-                    let area = *area.lock().expect("nothing panicked");
-                    area.unwrap_or_default()
+                    area.lock().expect("nothing panicked").clone()
                 });
+                surface.clicks = Some(area);
             }
             wl_surface::Request::Frame { callback } => {
                 surface.trace.push(String::from("frame"));

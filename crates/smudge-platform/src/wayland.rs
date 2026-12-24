@@ -361,6 +361,7 @@ impl Prepared {
             Capability::SeveralWindows,
             Capability::LayerShell,
             Capability::Hide,
+            Capability::InputRegion,
             Capability::OutputPlacement,
         ];
         let offered = [

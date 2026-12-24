@@ -919,6 +919,28 @@ fn the_host_hears_how_a_window_should_open_before_and_after_it_gave_a_size() {
 }
 
 #[test]
+fn the_host_hears_once_where_a_window_takes_clicks() {
+    let capabilities = [Capability::SeveralWindows, Capability::InputRegion];
+    let mut app = Embedded::new(Instant::now, capabilities, attributes(), panel);
+    shown(&mut app, 1.0);
+    let second = open(&mut app, || {
+        window::set_input_region(Some(Vec::new()));
+        panel()
+    })
+    .id();
+    app.advance();
+    app.configure(second, SIZE, 1.0);
+    let heard = |one: &HostRequest| {
+        matches!(one, HostRequest::Window(surface, WindowCommand::SetInputRegion(Some(parts)))
+            if *surface == second && parts.is_empty())
+    };
+    assert_eq!(
+        app.take_requests().iter().filter(|one| heard(one)).count(),
+        1
+    );
+}
+
+#[test]
 fn a_frame_that_closes_its_own_surface_draws_nothing_to_show() {
     let closes = RwSignal::new(false);
     let read = closes.clone();
