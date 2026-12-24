@@ -8,8 +8,8 @@ use smudge_core::editor::EditorEdit;
 use smudge_core::element::{Element, IntoElement, Layer, Placement};
 use smudge_core::geometry::{Point, Rect};
 use smudge_core::input::{
-    ClipboardAction, ImePurpose, InputEvent, Key, Modifiers, Pointer, PointerButton, PointerId,
-    TextTouch,
+    ClipboardAction, Handled, ImePurpose, InputEvent, Key, Modifiers, Pointer, PointerButton,
+    PointerId, TextTouch,
 };
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{WritingDirection, px};
@@ -319,6 +319,44 @@ fn a_finger_feels_a_long_press_in_a_field_once_and_a_double_tap_not() {
             field.tap(point);
             field.tap(point);
             assert_eq!(field.harness.app().take_haptic(), None, "{area} {text}");
+        }
+    }
+}
+
+#[test]
+fn a_finger_stays_one_in_a_field_whose_buttons_the_app_hears() {
+    for area in [false, true] {
+        let mut own = Field::new(area, TEXTS[0]);
+        let bound = own.value.clone();
+        own.harness = Harness::new(WINDOW.0, WINDOW.1, 1.0, move || {
+            let (width, height) = (px(FIELD.width()), px(FIELD.height()));
+            let field = if area {
+                text_area(bound.clone())
+                    .width(width)
+                    .height(height)
+                    .on_button_down(|_| Handled::No)
+                    .into_any()
+            } else {
+                text_input(bound.clone())
+                    .width(width)
+                    .height(height)
+                    .on_button_down(|_| Handled::No)
+                    .into_any()
+            };
+            panel().padding(px(FIELD.x0)).child(field)
+        });
+        own.harness.settle();
+        for mut field in [Field::new(area, TEXTS[0]), own] {
+            let (from, to) = (field.at(1), field.at(4));
+            field.down(from);
+            field.go(to);
+            field.up(to);
+            let (start, end) = field.selection();
+            assert_eq!(start, end, "a drag of a finger selects nothing");
+            field.wait();
+            field.tap(from);
+            assert_eq!(field.selection(), (1, 1));
+            assert_eq!(field.handles().len(), 1, "a tap leaves a handle");
         }
     }
 }

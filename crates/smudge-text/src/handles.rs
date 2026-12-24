@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use smudge_core::element::Element;
 use smudge_core::geometry::{Corners, Point, Rect};
-use smudge_core::input::{Drag, Handled, PointerKind, TextTouch, event_time, finger_drag};
+use smudge_core::input::{Drag, Handled, TextTouch, by_finger, event_time, finger_drag};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Edges, Length, px};
@@ -104,8 +104,6 @@ pub(crate) enum Look {
 
 /// What an editing widget keeps to be edited by touch.
 pub(crate) struct Handles {
-    /// Whether a finger made the last press.
-    finger: Cell<bool>,
     /// Whether a long press or a double tap selects everything.
     pub(crate) whole: Cell<bool>,
     /// Where a finger pressed that may still tap, relative to the widget.
@@ -325,7 +323,6 @@ impl Pull {
 impl Handles {
     pub(crate) fn new() -> Handles {
         Handles {
-            finger: Cell::new(false),
             whole: Cell::new(false),
             press: Cell::new(None),
             tapped: Cell::new(None),
@@ -352,8 +349,9 @@ impl Handles {
     /// Takes a press of a finger, which places the caret only once it is
     /// lifted, and returns whether it was one.
     pub(crate) fn take_press(&self, position: Point) -> bool {
-        self.press.set(self.finger.get().then_some(position));
-        self.finger.get()
+        let finger = by_finger();
+        self.press.set(finger.then_some(position));
+        finger
     }
 
     /// Returns what a platform follows. The menu waits while a finger drags
@@ -494,11 +492,7 @@ pub(crate) fn by_touch<W: Widget>(field: Element<W>, chrome: &Rc<InputChrome>) -
     let (room, pan) = (Rc::clone(chrome), Rc::clone(chrome));
     let (touched, hung) = (Rc::clone(chrome), Rc::clone(chrome));
     field
-        .on_button_down(move |event| {
-            let finger = event.pointer.kind == PointerKind::Touch;
-            press.handles.finger.set(finger);
-            handle_button(&press, event)
-        })
+        .on_button_down(move |event| handle_button(&press, event))
         .on_long_press(move |position| long_press(&long, position))
         .on_drag(move |step| {
             drag(&moves, step);
