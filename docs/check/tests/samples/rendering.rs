@@ -118,6 +118,22 @@ fn cover_the_screen() {
     let full = button("Full screen").on_press(|| commands::set_fullscreen(!commands::fullscreen()));
 }
 
+mod hiding {
+    use std::time::Duration;
+
+    use smudge::commands;
+    use smudge::core::timer;
+    use smudge::core::window::Capability;
+
+    fn remind_later() {
+        if !commands::supports(Capability::Hide) {
+            return commands::minimize();
+        }
+        commands::set_visible(false);
+        timer::after(Duration::from_secs(600), || commands::set_visible(true));
+    }
+}
+
 fn start_move() {
     use smudge::commands::start_move;
     

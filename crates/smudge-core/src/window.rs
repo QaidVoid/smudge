@@ -529,10 +529,8 @@ pub fn set_fullscreen(fullscreen: bool) {
 
 /// Takes the window off the screen, or shows it again as it was.
 ///
-/// This works where [`supports`] has [`Capability::Hide`], which today is a desktop
-/// shell on Wayland, whose first surface is a layer surface. An app of ordinary
-/// windows alone has it on no system yet. There the call does nothing but warn, once
-/// in a run.
+/// This works where [`supports`] has [`Capability::Hide`]. Elsewhere the call does
+/// nothing but warn, once in a run.
 ///
 /// A hidden window keeps what it holds. Its effects and timers run, and it draws
 /// nothing. The popups beside it close, and its dialogs stay. It comes back with the
@@ -543,9 +541,9 @@ pub fn set_fullscreen(fullscreen: bool) {
 /// where it is. A popup cannot hide, so close it.
 ///
 /// Nobody can press a button in a hidden window, so show it from another one with
-/// [`WindowHandle::set_visible`]. It counts as open. A run that lasts until the last
-/// window closes goes on with nothing on the screen, so leave the person a way back,
-/// or [`close`] the window or [`quit`] in place of hiding it.
+/// [`WindowHandle::set_visible`], or from a timer. It counts as open. A run that lasts
+/// until the last window closes goes on with nothing on the screen, so leave the
+/// person a way back, or [`close`] the window or [`quit`] in place of hiding it.
 ///
 /// With no application above the running code the call does nothing.
 pub fn set_visible(visible: bool) {

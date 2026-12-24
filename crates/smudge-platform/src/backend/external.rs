@@ -253,7 +253,7 @@ impl DriverHandle {
         window: Rc<dyn ExternalWindow>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<DriverHandle, PlatformError> {
-        require_ordinary(&setup.options.window)?;
+        require_ordinary(&setup.options.window, false)?;
         let (post, posted) = channel();
         let waker = Waker::new(move |event| {
             if post.send(event).is_ok() {

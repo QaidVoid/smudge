@@ -796,14 +796,18 @@ impl Backend {
     /// Returns whether the window keeps where it belongs while it has no
     /// surface.
     pub(crate) fn keeps_its_place(&self) -> bool {
-        #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
-        if let Backend::Fake(window) = self {
-            return window.capabilities().contains(&Capability::Hide);
+        match self {
+            #[cfg(all(
+                feature = "window",
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ))]
+            Backend::Winit(window) => window.capabilities().contains(&Capability::Hide),
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(_) => true,
+            #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
+            Backend::Fake(window) => window.capabilities().contains(&Capability::Hide),
+            _ => false,
         }
-        #[cfg(all(feature = "window", target_os = "linux"))]
-        return matches!(self, Backend::Layer(_));
-        #[cfg(not(all(feature = "window", target_os = "linux")))]
-        false
     }
 
     /// Returns whether the window system is known to hold the next frame back.

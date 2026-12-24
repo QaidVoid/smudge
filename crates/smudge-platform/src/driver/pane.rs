@@ -62,7 +62,7 @@ pub(crate) struct Pane {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) unseen: bool,
     /// The last reported geometry, including the size before maximization.
-    pub(super) geometry: Geometry,
+    pub(crate) geometry: Geometry,
     /// The renderer and presentation path the frames go through, while the
     /// window has a surface.
     pub(super) presenter: Option<Presenter>,

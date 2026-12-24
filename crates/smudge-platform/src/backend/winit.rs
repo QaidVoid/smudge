@@ -144,7 +144,7 @@ pub(crate) struct Prepared {
 
 /// Creates the event loop that runs `setup`.
 pub(crate) fn prepare(setup: Setup) -> Result<Prepared, PlatformError> {
-    require_ordinary(&setup.options.window)?;
+    require_ordinary(&setup.options.window, !cfg!(target_arch = "wasm32"))?;
     #[cfg(target_arch = "wasm32")]
     let canvas = setup
         .options
@@ -156,6 +156,22 @@ pub(crate) fn prepare(setup: Setup) -> Result<Prepared, PlatformError> {
     let event_loop = EventLoop::<PlatformEvent>::with_user_event()
         .build()
         .map_err(|error| BackendError::new("the event loop could not be created", error))?;
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    {
+        use winit::platform::wayland::EventLoopExtWayland as _;
+        if !setup.options.window.visible && event_loop.is_wayland() {
+            return Err(PlatformError::Unsupported(Capability::Hide));
+        }
+    }
     let proxy = event_loop.create_proxy();
     Ok(Prepared {
         setup,
@@ -186,6 +202,17 @@ impl Prepared {
             monitors: Rc::default(),
             #[cfg(not(target_arch = "wasm32"))]
             monitors_may_change: false,
+            #[cfg(all(
+                unix,
+                not(any(
+                    target_os = "redox",
+                    target_family = "wasm",
+                    target_os = "android",
+                    target_os = "ios",
+                    target_os = "macos"
+                ))
+            ))]
+            hold: None,
             error: None,
             waker: self.waker,
             #[cfg(all(
@@ -264,6 +291,19 @@ struct Platform {
     /// monitors or the one a window is on.
     #[cfg(not(target_arch = "wasm32"))]
     monitors_may_change: bool,
+    /// Until when a first frame waits for the desktop's first appearance report,
+    /// as long as that has not come.
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    hold: Option<Instant>,
     /// Why the window could not be opened.
     error: Option<PlatformError>,
     /// Posts to the event loop.
@@ -302,7 +342,9 @@ impl Platform {
                 target_os = "macos"
             ))
         ))]
-        let hold = Some(Instant::now() + FIRST_FRAME_HOLD);
+        {
+            self.hold = Some(Instant::now() + FIRST_FRAME_HOLD);
+        }
         #[cfg_attr(
             not(all(
                 unix,
@@ -333,7 +375,7 @@ impl Platform {
                     target_os = "macos"
                 ))
             ))]
-            hold,
+            self.hold,
             #[cfg(all(
                 unix,
                 not(any(
@@ -377,7 +419,7 @@ impl Platform {
             Backend::Winit(window),
             self.waker.clone(),
             outputs,
-            Some(surface),
+            surface,
         )
     }
 
@@ -405,7 +447,7 @@ impl Platform {
                         target_os = "macos"
                     ))
                 ))]
-                driver.hold(),
+                self.hold,
                 #[cfg(all(
                     unix,
                     not(any(
@@ -425,7 +467,7 @@ impl Platform {
             match opened {
                 Ok((window, surface)) => {
                     report_monitors(driver, &self.monitors);
-                    driver.opened(wanted, Backend::Winit(window), Some(surface));
+                    driver.opened(wanted, Backend::Winit(window), surface);
                 }
                 Err(error) => driver.refused(wanted.surface, SurfaceError::Refused, &error),
             }
@@ -433,6 +475,52 @@ impl Platform {
         if driver.closing() {
             event_loop.exit();
         }
+    }
+
+    /// Hides and shows the windows that the app turned since the last time, and
+    /// returns whether there were any.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn turn_windows(&mut self) -> bool {
+        let Some(driver) = self.driver.as_mut().filter(|driver| !driver.closing()) else {
+            return false;
+        };
+        let mut turned = Vec::new();
+        driver.each(|pane, _| {
+            if pane.backend.winit().turns() {
+                turned.push(pane.id);
+            }
+        });
+        for &surface in &turned {
+            let shown = driver.on(surface, |pane, _| {
+                let geometry = pane.geometry;
+                let window = pane.backend.winit();
+                window.visible.then(|| {
+                    window.show(
+                        geometry,
+                        #[cfg(all(
+                            unix,
+                            not(any(
+                                target_os = "redox",
+                                target_family = "wasm",
+                                target_os = "android",
+                                target_os = "ios",
+                                target_os = "macos"
+                            ))
+                        ))]
+                        self.hold,
+                    )
+                })
+            });
+            match shown {
+                Some(Some(info)) => driver.event(surface, BackendEvent::SurfaceCreated(info)),
+                Some(None) => {
+                    driver.event(surface, BackendEvent::SurfaceLost);
+                    driver.on(surface, |pane, _| pane.backend.winit().hide());
+                }
+                None => {}
+            }
+        }
+        !turned.is_empty()
     }
 }
 
@@ -479,7 +567,7 @@ pub(crate) fn is_first_start() -> bool {
 /// Its first frame waits until `hold` for the desktop's first appearance
 /// report. With a `token` it may come to the front. On Windows a dialog stays
 /// above its `owner`, and on the web the window draws into the page's
-/// `page_canvas` when there is one.
+/// `page_canvas` when there is one. A window that starts hidden has no surface yet.
 fn open_window(
     event_loop: &ActiveEventLoop,
     options: &WindowAttributes,
@@ -509,7 +597,7 @@ fn open_window(
     token: Option<winit::window::ActivationToken>,
     #[cfg(target_os = "windows")] owner: Option<isize>,
     #[cfg(target_arch = "wasm32")] page_canvas: Option<web_sys::HtmlCanvasElement>,
-) -> Result<(WinitWindow, SurfaceInfo), PlatformError> {
+) -> Result<(WinitWindow, Option<SurfaceInfo>), PlatformError> {
     let display = event_loop
         .display_handle()
         .ok()
@@ -560,13 +648,12 @@ fn open_window(
             f64::from(options.size.height),
         ))
     };
+    let fullscreen = (options.fullscreen && !cfg!(target_arch = "wasm32"))
+        .then_some(Fullscreen::Borderless(monitor));
     let attributes = attributes
         .with_decorations(options.decorations)
         .with_resizable(options.resizable)
-        .with_fullscreen(
-            (options.fullscreen && !cfg!(target_arch = "wasm32"))
-                .then_some(Fullscreen::Borderless(monitor)),
-        )
+        .with_fullscreen(fullscreen.clone().filter(|_| options.visible))
         .with_maximized(wayland && options.maximized)
         .with_window_icon(options.icon.as_ref().and_then(window_icon))
         // The accessibility adapter must be attached before the window is
@@ -691,56 +778,9 @@ fn open_window(
     {
         window.set_outer_position(position);
     }
-    let mut geometry = observe_size(
-        Geometry::default().with_size(restore_size),
-        window.inner_size().into(),
-        window.scale_factor() as f32,
-        window.is_maximized(),
-    );
-    let maximize = options.maximized && !wayland && !cfg!(target_arch = "wasm32");
-    // Attach accessibility before maximizing on Windows, where the
-    // maximize call can itself show the window. X11 maximizes only a
-    // mapped window, and shows the window once it is known whether its
-    // first frame is held.
-    if maximize && !x11 {
-        window.set_maximized(true);
-    }
-    #[cfg(all(
-        unix,
-        not(any(
-            target_os = "redox",
-            target_family = "wasm",
-            target_os = "android",
-            target_os = "ios",
-            target_os = "macos"
-        ))
-    ))]
-    let held = hold.is_some();
-    #[cfg(all(
-        unix,
-        not(any(
-            target_os = "redox",
-            target_family = "wasm",
-            target_os = "android",
-            target_os = "ios",
-            target_os = "macos"
-        ))
-    ))]
-    if x11 && !held {
-        show_x11(&window, maximize);
-    }
-    if !x11 {
-        window.set_visible(true);
-    }
-    geometry.maximized = window.is_maximized();
-    geometry.fullscreen = window.fullscreen().is_some();
+    let mut geometry = Geometry::default().with_size(restore_size);
     geometry.resizable = options.resizable;
-    let scale = window.scale_factor() as f32;
-    let physical = window.inner_size();
-    geometry.position = window_position(&window, scale);
-    #[cfg(not(target_arch = "wasm32"))]
-    follow_monitors(monitors, window.available_monitors());
-    let window = WinitWindow {
+    let mut window = WinitWindow {
         #[cfg(not(target_arch = "wasm32"))]
         monitors: Rc::clone(monitors),
         #[cfg(not(target_arch = "wasm32"))]
@@ -770,7 +810,14 @@ fn open_window(
                 target_os = "macos"
             ))
         ))]
-        show_after_hold: (x11 && held).then_some(maximize),
+        show_after_hold: None,
+        x11,
+        #[cfg(not(target_arch = "wasm32"))]
+        visible: options.visible,
+        hidden: Some(Box::new(Hidden {
+            maximized: options.maximized && !wayland && !cfg!(target_arch = "wasm32"),
+            fullscreen,
+        })),
         #[cfg(not(target_arch = "wasm32"))]
         resized: false,
         translator: EventTranslator::new().with_touch_echo(x11),
@@ -780,28 +827,29 @@ fn open_window(
         reader_generation,
         window,
     };
-    let surface = SurfaceInfo {
-        size: physical.into(),
-        scale,
-        geometry,
-        #[cfg(not(target_arch = "wasm32"))]
-        output: window.output(),
-        #[cfg(target_arch = "wasm32")]
-        output: None,
-        ime_off_for_passwords: ime_off_for_passwords(event_loop),
-        #[cfg(all(
-            unix,
-            not(any(
-                target_os = "redox",
-                target_family = "wasm",
-                target_os = "android",
-                target_os = "ios",
-                target_os = "macos"
-            ))
-        ))]
-        first_frame_hold: hold,
-    };
+    let surface = options.visible.then(|| {
+        window.show(
+            geometry,
+            #[cfg(all(
+                unix,
+                not(any(
+                    target_os = "redox",
+                    target_family = "wasm",
+                    target_os = "android",
+                    target_os = "ios",
+                    target_os = "macos"
+                ))
+            ))]
+            hold,
+        )
+    });
     Ok((window, surface))
+}
+
+/// How a hidden window is when it shows next.
+struct Hidden {
+    maximized: bool,
+    fullscreen: Option<Fullscreen>,
 }
 
 /// A window of the windowing library and what belongs to it alone.
@@ -844,6 +892,13 @@ pub(crate) struct WinitWindow {
         ))
     ))]
     show_after_hold: Option<bool>,
+    /// Whether this is a window of X11.
+    x11: bool,
+    /// Whether the app wants the window to show.
+    #[cfg(not(target_arch = "wasm32"))]
+    visible: bool,
+    /// How the window shows next, while it is off the screen.
+    hidden: Option<Box<Hidden>>,
     /// Whether the window took a new size at once, which no event tells.
     #[cfg(not(target_arch = "wasm32"))]
     resized: bool,
@@ -910,6 +965,165 @@ fn content_size(size: Size) -> Option<LogicalSize<f64>> {
 }
 
 impl WinitWindow {
+    /// Returns whether the app hid the window or showed it again and the window
+    /// system has not heard of it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn turns(&self) -> bool {
+        self.visible == self.hidden.is_some()
+    }
+
+    /// Takes the window off the screen, after its surface is gone.
+    ///
+    /// A window manager of X11 forgets the state of a window that it lets go. It
+    /// hears first that the window gives that up, so that the size underneath
+    /// comes back as well.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn hide(&mut self) {
+        for request in [
+            SurfaceRequest::PointerLock(false),
+            SurfaceRequest::CursorVisible(true),
+            SurfaceRequest::Cursor(Cursor::Default),
+            SurfaceRequest::ImeAllowed(false),
+            SurfaceRequest::ImePurpose(ImePurpose::Normal),
+        ] {
+            self.request(request);
+        }
+        let window = &self.window;
+        let fullscreen = window.fullscreen();
+        let is_maximized = window.is_maximized();
+        if self.x11 {
+            if fullscreen.is_some() {
+                window.set_fullscreen(None);
+            }
+            if is_maximized {
+                window.set_maximized(false);
+            }
+        }
+        window.set_visible(false);
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        let is_maximized = self.show_after_hold.take().unwrap_or(is_maximized);
+        self.hidden = Some(Box::new(Hidden {
+            maximized: is_maximized,
+            fullscreen,
+        }));
+    }
+
+    /// Shows the window as it was left, or as the app wants it by now, and
+    /// returns its surface. `geometry` is the last one the app knows.
+    ///
+    /// On X11 the window waits for the end of the `hold` on its first frame.
+    fn show(
+        &mut self,
+        geometry: Geometry,
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        hold: Option<Instant>,
+    ) -> SurfaceInfo {
+        let next = self.hidden.take();
+        let maximize = next.as_ref().is_some_and(|next| next.maximized);
+        let window = &self.window;
+        let mut geometry = observe_size(
+            geometry,
+            window.inner_size().into(),
+            window.scale_factor() as f32,
+            window.is_maximized(),
+        );
+        if let Some(next) = next
+            && next.fullscreen != window.fullscreen()
+        {
+            window.set_fullscreen(next.fullscreen);
+        }
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        if self.x11 {
+            if hold.is_some() {
+                self.show_after_hold = Some(maximize);
+            } else {
+                show_x11(window, maximize);
+            }
+        }
+        // X11 maximizes only a mapped window. On Windows the call can itself
+        // show the window.
+        if !self.x11 {
+            if maximize {
+                window.set_maximized(true);
+            }
+            window.set_visible(true);
+        }
+        geometry.maximized = window.is_maximized();
+        geometry.fullscreen = window.fullscreen().is_some();
+        let scale = window.scale_factor() as f32;
+        geometry.position = window_position(window, scale);
+        #[cfg(not(target_arch = "wasm32"))]
+        follow_monitors(&self.monitors, window.available_monitors());
+        SurfaceInfo {
+            size: window.inner_size().into(),
+            scale,
+            geometry,
+            #[cfg(not(target_arch = "wasm32"))]
+            output: self.output(),
+            #[cfg(target_arch = "wasm32")]
+            output: None,
+            // Neither takes the purpose of the text, and both still combine dead
+            // keys without the input method. macOS does so only through it.
+            ime_off_for_passwords: self.x11 || cfg!(target_os = "windows"),
+            #[cfg(all(
+                unix,
+                not(any(
+                    target_os = "redox",
+                    target_family = "wasm",
+                    target_os = "android",
+                    target_os = "ios",
+                    target_os = "macos"
+                ))
+            ))]
+            first_frame_hold: hold,
+        }
+    }
+
+    /// Returns whether the window covers a screen, or does so when it shows next.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn is_fullscreen(&self) -> bool {
+        match &self.hidden {
+            Some(next) => next.fullscreen.is_some(),
+            None => self.window.fullscreen().is_some(),
+        }
+    }
+
+    /// Lets the window cover a screen or not, at the latest when it shows next.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn cover(&mut self, fullscreen: Option<Fullscreen>) {
+        match &mut self.hidden {
+            Some(next) => next.fullscreen = fullscreen,
+            None => self.window.set_fullscreen(fullscreen),
+        }
+    }
+
     /// Returns what is not known to be missing on this window system.
     ///
     /// A Wayland compositor announces which window actions it lacks, but the
@@ -930,6 +1144,7 @@ impl WinitWindow {
                 Capability::WindowMenu,
                 Capability::OutputPlacement,
                 Capability::InputMethod,
+                Capability::Hide,
             ]
         } else if matches!(handle, Ok(RawWindowHandle::Wayland(_))) {
             &[
@@ -950,6 +1165,7 @@ impl WinitWindow {
                 Capability::Fullscreen,
                 Capability::OutputPlacement,
                 Capability::InputMethod,
+                Capability::Hide,
             ]
         }
     }
@@ -979,15 +1195,15 @@ impl WinitWindow {
 
     /// Moves the window to a monitor, and returns whether that is there.
     #[cfg(not(target_arch = "wasm32"))]
-    fn move_to(&self, output: OutputId) -> bool {
+    fn move_to(&mut self, output: OutputId) -> bool {
         follow_monitors(&self.monitors, self.window.available_monitors());
-        let monitors = self.monitors.borrow();
+        let shared = Rc::clone(&self.monitors);
+        let monitors = shared.borrow();
         let Some((handle, monitor)) = monitors.find(output) else {
             return false;
         };
-        if self.window.fullscreen().is_some() {
-            let covers = Fullscreen::Borderless(Some(handle.clone()));
-            self.window.set_fullscreen(Some(covers));
+        if self.is_fullscreen() {
+            self.cover(Some(Fullscreen::Borderless(Some(handle.clone()))));
         } else {
             let size = self.window.outer_size();
             let place = monitor.middle(size.to_logical(self.window.scale_factor()));
@@ -1011,7 +1227,9 @@ impl WinitWindow {
                 ))
             ))]
             SurfaceRequest::Show => {
-                if let Some(maximize) = self.show_after_hold.take() {
+                if self.visible
+                    && let Some(maximize) = self.show_after_hold.take()
+                {
                     show_x11(window, maximize);
                 }
             }
@@ -1043,7 +1261,13 @@ impl WinitWindow {
             }
             #[cfg(not(target_arch = "wasm32"))]
             SurfaceRequest::Command(WindowCommand::SetFullscreen(fullscreen)) => {
-                window.set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
+                self.cover(fullscreen.then_some(Fullscreen::Borderless(None)));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            SurfaceRequest::Command(WindowCommand::SetVisible(visible))
+                if self.capabilities().contains(&Capability::Hide) =>
+            {
+                self.visible = visible;
             }
             #[cfg(not(target_arch = "wasm32"))]
             SurfaceRequest::Command(WindowCommand::SetResizable(resizable)) => {
@@ -1202,6 +1426,19 @@ impl ApplicationHandler<PlatformEvent> for Platform {
             }
             return;
         };
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        if matches!(event, PlatformEvent::AppearanceChanged(_)) {
+            self.hold = None;
+        }
         driver.service(event);
         self.follow(event_loop);
     }
@@ -1237,6 +1474,19 @@ impl ApplicationHandler<PlatformEvent> for Platform {
         // because it reacts to moves, resizes and focus changes itself.
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         backend.adapter.process_event(&backend.window, &event);
+        // What still arrives for a hidden window changes only the state of the
+        // keyboard.
+        if backend.hidden.is_some()
+            && !matches!(
+                event,
+                WindowEvent::CloseRequested | WindowEvent::Destroyed | WindowEvent::ThemeChanged(_)
+            )
+        {
+            let ignored = backend.translator.window_event(&event, scale);
+            backend.translator.recycle(ignored);
+            backend.translator.flush();
+            return;
+        }
         let window = &backend.window;
         let event = match event {
             WindowEvent::CloseRequested | WindowEvent::Destroyed => BackendEvent::Closed,
@@ -1351,11 +1601,18 @@ impl ApplicationHandler<PlatformEvent> for Platform {
             follow_monitors(&self.monitors, event_loop.available_monitors());
             report_monitors(driver, &self.monitors);
         }
-        event_loop.set_control_flow(match driver.turn() {
+        let until = driver.turn();
+        self.follow(event_loop);
+        #[cfg(not(target_arch = "wasm32"))]
+        let until = if self.turn_windows() {
+            Some(Instant::now())
+        } else {
+            until
+        };
+        event_loop.set_control_flow(match until {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
         });
-        self.follow(event_loop);
     }
 
     /// Ends the app while the event loop is still there. The cleanup of the app can
@@ -1827,44 +2084,6 @@ fn with_app_name(attributes: WinitAttributes, app_id: String) -> WinitAttributes
 /// and the windowing library panics.
 fn without_zeros(text: &str) -> String {
     text.replace('\0', "")
-}
-
-/// Returns whether a password field turns the input method off: always on
-/// Windows, which ignores the purpose of the text and still combines dead
-/// keys without the input method.
-#[cfg(target_os = "windows")]
-fn ime_off_for_passwords(_event_loop: &ActiveEventLoop) -> bool {
-    true
-}
-
-/// Returns whether a password field turns the input method off: under X11,
-/// which ignores the purpose of the text and still combines dead keys
-/// without the input method, and not under Wayland, which takes the purpose.
-#[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-))]
-fn ime_off_for_passwords(event_loop: &ActiveEventLoop) -> bool {
-    use winit::platform::x11::ActiveEventLoopExtX11 as _;
-    event_loop.is_x11()
-}
-
-/// Returns whether a password field turns the input method off: never on
-/// the other platforms, such as macOS, which combines dead keys only
-/// through the input method, or the web, which has none.
-#[cfg(not(any(
-    target_os = "windows",
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-)))]
-fn ime_off_for_passwords(_event_loop: &ActiveEventLoop) -> bool {
-    false
 }
 
 /// Returns how far apart to start the frames of an app that keeps itself

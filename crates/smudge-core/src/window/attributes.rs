@@ -44,14 +44,14 @@ pub struct WindowAttributes {
     /// [`fullscreen`](Self::fullscreen) follows it. One that is gone counts as
     /// left out.
     pub output: Option<OutputId>,
-    /// Whether the window ever shows, which is the default. A window that does
-    /// not still runs its effects and timers, and can open others.
+    /// Whether the window shows from the start, which is the default. A window that
+    /// does not still runs its effects and timers, and can open others.
     /// [`set_visible`](super::set_visible) shows it later.
     ///
-    /// It is for the first window of an app whose windows all come and go, such
-    /// as a desktop shell with a panel on each monitor. It needs
-    /// [`Capability::Hide`]. A host program that draws the surfaces of an app
-    /// reads the wish itself.
+    /// It is for a window that shows once there is something to see, and for the
+    /// first window of an app whose windows all come and go, such as a desktop
+    /// shell with a panel on each monitor. It needs [`Capability::Hide`]. A host
+    /// program that draws the surfaces of an app reads the wish itself.
     pub visible: bool,
     /// Whether the window starts maximized. The web ignores it.
     pub maximized: bool,
@@ -348,7 +348,10 @@ pub enum Capability {
     /// compositor that offers them, if its first window is one, also one that
     /// is not [`visible`](WindowAttributes::visible).
     LayerShell,
-    /// Keeping a window from showing.
+    /// Taking a window off the screen and showing it again.
+    ///
+    /// X11, Windows and macOS have it. On Wayland an app has it if its first
+    /// window is a layer surface.
     Hide,
     /// Letting clicks through parts of a window.
     InputRegion,

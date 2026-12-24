@@ -528,12 +528,16 @@ fn placed(
 }
 
 /// Refuses a first `window` that a backend cannot show, which is that of a
-/// desktop shell, a popup, for want of a parent, and one that stays hidden.
-pub(crate) fn require_ordinary(window: &WindowAttributes) -> Result<(), PlatformError> {
+/// desktop shell, a popup, for want of a parent, and one that starts hidden unless
+/// the backend `hides` windows.
+pub(crate) fn require_ordinary(
+    window: &WindowAttributes,
+    hides: bool,
+) -> Result<(), PlatformError> {
     let missing = match window.role {
         SurfaceRole::Layer(_) => Capability::LayerShell,
         SurfaceRole::Popup(_) => Capability::Popup,
-        _ if !window.visible => Capability::Hide,
+        _ if !window.visible && !hides => Capability::Hide,
         _ => return Ok(()),
     };
     Err(PlatformError::Unsupported(missing))
@@ -2053,24 +2057,6 @@ impl Driver {
     pub(crate) fn pointer_lock(&self) -> Option<SurfaceId> {
         let mut panes = self.panes.iter();
         panes.find(|pane| pane.pointer_locked).map(|pane| pane.id)
-    }
-
-    /// Returns until when the first frames wait for the desktop's first
-    /// appearance report, which a window that opens meanwhile waits for too.
-    #[cfg(all(
-        feature = "window",
-        unix,
-        not(any(
-            target_os = "redox",
-            target_family = "wasm",
-            target_os = "android",
-            target_os = "ios",
-            target_os = "macos"
-        ))
-    ))]
-    #[cfg(all(feature = "window", not(target_os = "android")))]
-    pub(crate) fn hold(&self) -> Option<Instant> {
-        self.panes.iter().find_map(|pane| pane.first_frame_hold)
     }
 
     /// Asks for a frame of every window.

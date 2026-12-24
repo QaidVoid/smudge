@@ -336,7 +336,7 @@ fn settings_button() -> impl IntoElement {
 
 ### Hiding a window
 
-An app that starts with a layer surface can take its windows and layer surfaces off the screen and show them again, and an app of ordinary windows alone cannot do so on any system yet. This button shows and hides a window with notes:
+An app that starts with a layer surface can take its windows and layer surfaces off the screen and show them again. For an app of ordinary windows see [Hiding a window](/guide/rendering#hiding-a-window). This button shows and hides a window with notes:
 
 ```rust
 fn notes_button() -> impl IntoElement {

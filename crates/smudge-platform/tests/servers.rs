@@ -22,6 +22,9 @@ mod data;
 #[path = "support/first_windows.rs"]
 mod first_windows;
 #[cfg(target_os = "linux")]
+#[path = "support/hiding.rs"]
+mod hiding;
+#[cfg(target_os = "linux")]
 #[path = "support/input_methods.rs"]
 mod input_methods;
 #[cfg(target_os = "linux")]
@@ -248,6 +251,7 @@ mod linux {
             .chain(crate::toplevels::CHECKS)
             .chain(crate::first_windows::CHECKS)
             .chain(crate::blur::CHECKS)
+            .chain(crate::hiding::CHECKS)
             .chain(crate::widgets::CHECKS)
             .chain(crate::activation::CHECKS)
             .chain(crate::data::CHECKS)
@@ -427,8 +431,8 @@ mod linux {
         if name == "windows" {
             return two_windows(options);
         }
-        if name == "animates-window" {
-            return animates();
+        if name == "animates-window" || name == "animates-and-hides" {
+            return animates(name == "animates-and-hides");
         }
         let fullscreen = name == "covers";
         let options = WindowOptions {
@@ -455,8 +459,9 @@ mod linux {
     }
 
     /// Moves a box in every frame, and prints every 100 milliseconds how many
-    /// frames came since the last time.
-    fn animates() -> ExitCode {
+    /// frames came since the last time. One that `hides` does so between the 10th
+    /// and the 30th time.
+    fn animates(hides: bool) -> ExitCode {
         let left = RwSignal::new(0.0);
         let shown = left.clone();
         let build = move || {
@@ -476,6 +481,9 @@ mod linux {
             timer::every(Duration::from_millis(100), move || {
                 count += 1;
                 println!("{count} {}", frames.replace(0));
+                if hides && (count == 10 || count == 30) {
+                    window::set_visible(count == 30);
+                }
             })
             .detach();
         });

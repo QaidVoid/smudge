@@ -51,7 +51,7 @@ run_with(options, build, |app| {
 | `clear_color` | The color behind everything. It defaults to `ColorToken::WINDOW`, which follows the root's `--window` property. A translucent literal fails before an ordinary window opens, so use `transparent` there. The [surfaces of a desktop shell](/guide/shells#where-a-surface-sits) and popups take one and show what is behind them. If a token resolves to a translucent color, the app draws it opaque and reports a diagnostic once per distinct value. |
 | `transparent` | Whether what is behind an ordinary window shows where its content leaves room or is translucent. Defaults to `false`. See [below](#transparent-windows). |
 | `output` | The monitor the window opens on, an `OutputId` from `commands::outputs()`. |
-| `visible` | Whether the window shows. Defaults to `true`. Only an app of [layer surfaces](/guide/shells#hiding-a-window) can keep a window hidden, which `supports(Capability::Hide)` tells. |
+| `visible` | Whether the window shows from the start. Defaults to `true`. A window that starts [hidden](#hiding-a-window) needs `Capability::Hide`. |
 | `role` | What the window is for, an ordinary window by default. |
 
 `WindowOptions` hold the settings of the run, with the attributes of its first window in the field `window`:
@@ -145,7 +145,7 @@ Every window belongs to the same app, on the same thread. Signals, timers, style
 | `id()` | The `SurfaceId` that names the window. |
 | `state()` | `Opening`, `Open`, `Closed`, or `Failed` with the reason. A binding or an effect that reads it reruns when it changes. |
 | `close()` | Closes the window. |
-| `set_visible(visible)` | Takes the window off the screen, or shows it again, in an app of [layer surfaces](/guide/shells#hiding-a-window). |
+| `set_visible(visible)` | Takes the window off the screen, or [shows it again](#hiding-a-window). |
 | `focus()` | Asks the window system to bring the window to the front. It can decline, so call it in the handler of the click or the key that asks for the window. On Wayland, only the ordinary windows of [a desktop shell](shells.md#ordinary-windows) can ask. |
 
 A window belongs to the code that opened it. It closes when the owner of that code is cleaned up, for example because the widget whose handler opened it went away, and a window that itself opened others closes them with it. Dropping the handle closes nothing.
@@ -214,7 +214,7 @@ A window without decorations needs a way to be moved, resized and closed. [`wind
 | `start_resize(edge)` | Start an interactive resize from an edge or corner. |
 | `toggle_maximize()` | Maximize the window, or restore it. |
 | `minimize()` | Minimize the window. |
-| `set_visible(visible)` | Take the window off the screen, or show it again. Only an app of [layer surfaces](/guide/shells#hiding-a-window) can do so. |
+| `set_visible(visible)` | Take the window off the screen, or [show it again](#hiding-a-window). |
 | `set_input_region(parts)` | Take clicks only in parts of the window and let the others through. Only an app of [layer surfaces](/guide/shells#letting-clicks-through) can do so. |
 | `set_background_blur(region)` | Blur what is behind the window or behind parts of it. Only an app of [layer surfaces](/guide/shells#blurring-what-is-behind) can do so, on a compositor that blurs. |
 | `set_size(size)` | Ask for another size of the content, in logical pixels. |
@@ -271,6 +271,36 @@ let link = label("Open the docs")
 ```
 
 The cursor of the deepest enabled node under the pointer that sets one wins, and the platform default applies when none does. Setting a cursor does not change where a press lands: a press on a node that only sets a cursor reaches the nearest ancestor with a handler. `Cursor::Resize(edge)` names the direction a handle would resize in, with an edge from `smudge::commands::ResizeEdge`, so an edge handle shows the same look the window system uses for that edge. `Cursor::Hidden` shows no cursor over the node.
+
+### Hiding a window
+
+`set_visible(false)` takes the window off the screen and out of the list of windows, and `set_visible(true)` brings it back. This reminder goes away for ten minutes:
+
+```rust
+use std::time::Duration;
+
+use smudge::commands;
+use smudge::core::timer;
+use smudge::core::window::Capability;
+
+fn remind_later() {
+    if !commands::supports(Capability::Hide) {
+        return commands::minimize();
+    }
+    commands::set_visible(false);
+    timer::after(Duration::from_secs(600), || commands::set_visible(true));
+}
+```
+
+- **`commands::supports(Capability::Hide)` tells whether a window can hide.** It can on X11, Windows and macOS. On Wayland only an app that starts with a [layer surface](/guide/shells#hiding-a-window) can, and the web and Android have no other place for the window. There the command does nothing, and a warning says so once.
+- **A hidden window goes on.** It keeps its content, and its effects and timers run, but it draws nothing and hears of no input.
+- **It comes back with what the app changed in the meantime,** with its size and its title, and maximized or over the whole screen where it was. It lets go of the keys and the buttons that were down.
+- **The window system places it.** Windows and macOS keep the place. On X11 that is up to the window manager, which can put the window somewhere else.
+- **Its dialogs stay.** Hide them too where they make no sense alone.
+- **It counts as open.** With `RunUntil::LastWindowCloses` an app whose windows are all hidden runs on, with nothing on the screen to click. Let a timer, another window or a message from outside show it again, or close it in place of hiding it.
+- **A window can start hidden,** with `WindowAttributes::visible(false)`, also the first one. Without the capability a first window ends the run with `PlatformError::Unsupported`, and a later one fails with `SurfaceError::Unsupported`.
+
+This is tested on Linux. On Windows and macOS nobody has tried it yet.
 
 ### An icon from SVG
 

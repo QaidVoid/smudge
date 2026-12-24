@@ -124,7 +124,6 @@ fn a_first_window_that_the_system_cannot_show_fails_before_any_window_opens() {
     let place = PopupPlace::new(Rect::new(0.0, 0.0, 10.0, 10.0));
     let popup = attributes().role(SurfaceRole::Popup(place));
     for (window, missing) in [
-        (attributes().visible(false), Capability::Hide),
         (panel_of_a_shell.clone(), Capability::LayerShell),
         (panel_of_a_shell.visible(false), Capability::LayerShell),
         (popup.clone(), Capability::Popup),

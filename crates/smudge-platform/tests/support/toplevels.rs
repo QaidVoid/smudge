@@ -20,7 +20,7 @@ use smudge_core::window::{
     self, Capability, KeyboardInteractivity, PopupPlace, ResizeEdge, SurfaceRole, ToplevelKind,
     WindowAttributes, WindowHandle,
 };
-use smudge_platform::{ClientFrame, RunUntil, WindowOptions, run_with};
+use smudge_platform::{ClientFrame, RunUntil, WindowOptions, run_with, wayland};
 use smudge_widgets::window_frame;
 use wayland_protocols::xdg::shell::server::xdg_toplevel::{State, WmCapabilities};
 use wayland_server::Resource;
@@ -1385,7 +1385,7 @@ fn a_resize_gives_the_pixels_of_a_window_that_starts_so() -> Result<(), String> 
 }
 
 /// Returns the lines about the focus and the keys up to and with `last`.
-fn typed(client: &Client, last: &str) -> Vec<String> {
+pub(crate) fn typed(client: &Client, last: &str) -> Vec<String> {
     let (mut lines, found) = client.until(|line| line == last);
     lines.push(found.unwrap_or_else(|| panic!("no {last} in {lines:#?}")));
     lines.retain(|line| line.contains(" focused ") || line.contains(" key "));
@@ -2061,7 +2061,7 @@ pub(crate) fn frame(content: AnyElement) -> AnyElement {
 pub(crate) fn client(name: &str) -> Option<ExitCode> {
     ROOT.set(match name {
         "opens" | "opens-framed" | "opens-last" | "opens-usual" => "strip",
-        "first" | "first-framed" | "first-hidden" | "first-hidden-last" => "plain",
+        "first" | "first-framed" | "first-hidden" | "first-hidden-last" | "first-hides" => "plain",
         "first-bare-framed" => "bare",
         "first-maximized" => "maximized",
         "first-icon" => "icon",
@@ -2083,10 +2083,14 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
         ..WindowOptions::default()
     };
     let tells = name == "first";
+    let hides = name == "first-hides";
     let build = move || {
+        if hides {
+            window::set_visible(false);
+        }
         if tells {
             tell_connection();
-        } else {
+        } else if wayland::connection().is_some() {
             let popups = window::supports(Capability::Popup);
             assert_eq!(window::supports(Capability::Toplevel), popups);
         }
