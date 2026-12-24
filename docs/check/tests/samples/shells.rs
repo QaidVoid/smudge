@@ -317,6 +317,70 @@ mod start_programs {
 }
 
 #[cfg(target_os = "linux")]
+mod lock_screen {
+    use super::*;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    use smudge::core::channel::channel;
+    use smudge::core::input::{Handled, Key};
+    use smudge::window::wayland::lock::{self, LockError, LockState};
+
+    fn lock_session() -> Result<(), LockError> {
+        let password = RwSignal::new(String::new());
+        let checks = RwSignal::new(false);
+        let (typed, checking) = (password.clone(), checks.clone());
+        let checked = channel(move |right: bool| {
+            typed.set(String::new());
+            checking.set(false);
+            if right && lock::unlock().is_ok() {
+                commands::quit();
+            }
+        });
+        let check = move |password: String| {
+            if lock::state() == LockState::Locked && !checks.get() {
+                checks.set(true);
+                let checked = checked.clone();
+                std::thread::spawn(move || checked.send(is_right(&password)));
+            }
+        };
+        lock::lock(move |_monitor| {
+            let (entered, check) = (password.clone(), check.clone());
+            column()
+                .width(pct(100.0))
+                .height(pct(100.0))
+                .align_items(Align::Center)
+                .justify_content(Justify::Center)
+                .child(
+                    text_input(password.clone())
+                        .password(|| true)
+                        .accessible_label("Password")
+                        .width(px(280.0))
+                        .autofocus()
+                        .on_key_first(move |event| {
+                            if event.pressed && !event.repeat && event.key == Key::Enter {
+                                check(entered.get());
+                                return Handled::Yes;
+                            }
+                            Handled::No
+                        }),
+                )
+        })
+    }
+
+    /// Asks a program of the system, which reads the password from its input.
+    fn is_right(password: &str) -> bool {
+        let helper = Command::new("example-password-check").stdin(Stdio::piped()).spawn();
+        let Ok(mut helper) = helper else {
+            return false;
+        };
+        let input = helper.stdin.take();
+        let sent = input.is_some_and(|mut input| input.write_all(password.as_bytes()).is_ok());
+        helper.wait().is_ok_and(|status| status.success()) && sent
+    }
+}
+
+#[cfg(target_os = "linux")]
 mod window_list {
     use std::cell::RefCell;
     use std::rc::Rc;

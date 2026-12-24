@@ -4,7 +4,7 @@
 
 The protocol is `zwlr_layer_shell_v1` in version 4 or newer. X11, macOS, Windows, the web and Android have no such surfaces here.
 
-A surface that covers the whole monitor does not lock the session. When the program ends, everything behind it is open again.
+A surface that covers the whole monitor does not lock the session. When the program ends, everything behind it is open again. A lock screen [asks for the lock](#locking-the-session) instead.
 
 ## Starting without a window
 
@@ -418,6 +418,95 @@ Copy and paste work in the text fields of a surface without code of your own, an
 - **Elsewhere the surface needs the keyboard,** because the compositor takes a copy only from the program that has it. A button on a strip that never gets the keyboard cannot copy there, and `try_set` returns `false`.
 
 Files drop onto strips, popups and ordinary windows. See [File drops](./drag-and-drop#file-drops).
+
+## Locking the session
+
+On a lock screen nothing but the app shows, and nobody else gets a key, until the app lets somebody in. `smudge::window::wayland::lock` asks the compositor for that through `ext_session_lock_v1`. Smudge shows a surface on every monitor, and the app draws it and decides who comes in:
+
+```rust
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use smudge::core::channel::channel;
+use smudge::core::input::{Handled, Key};
+use smudge::window::wayland::lock::{self, LockError, LockState};
+
+fn lock_session() -> Result<(), LockError> {
+    let password = RwSignal::new(String::new());
+    let checks = RwSignal::new(false);
+    let (typed, checking) = (password.clone(), checks.clone());
+    let checked = channel(move |right: bool| {
+        typed.set(String::new());
+        checking.set(false);
+        if right && lock::unlock().is_ok() {
+            commands::quit();
+        }
+    });
+    let check = move |password: String| {
+        if lock::state() == LockState::Locked && !checks.get() {
+            checks.set(true);
+            let checked = checked.clone();
+            std::thread::spawn(move || checked.send(is_right(&password)));
+        }
+    };
+    lock::lock(move |_monitor| {
+        let (entered, check) = (password.clone(), check.clone());
+        column()
+            .width(pct(100.0))
+            .height(pct(100.0))
+            .align_items(Align::Center)
+            .justify_content(Justify::Center)
+            .child(
+                text_input(password.clone())
+                    .password(|| true)
+                    .accessible_label("Password")
+                    .width(px(280.0))
+                    .autofocus()
+                    .on_key_first(move |event| {
+                        if event.pressed && !event.repeat && event.key == Key::Enter {
+                            check(entered.get());
+                            return Handled::Yes;
+                        }
+                        Handled::No
+                    }),
+            )
+    })
+}
+
+/// Asks a program of the system, which reads the password from its input.
+fn is_right(password: &str) -> bool {
+    let helper = Command::new("example-password-check").stdin(Stdio::piped()).spawn();
+    let Ok(mut helper) = helper else {
+        return false;
+    };
+    let input = helper.stdin.take();
+    let sent = input.is_some_and(|mut input| input.write_all(password.as_bytes()).is_ok());
+    helper.wait().is_ok_and(|status| status.success()) && sent
+}
+```
+
+Call `lock_session` in the build closure of a [hidden first window](#starting-without-a-window), and end the app when it returns an error.
+
+- **Ask `lock::state()` before the app takes a password,** as here. The desktop can still show until it is `LockState::Locked`. `lock::unlock` fails before that, and a lock that was asked for cannot be taken back.
+- **The app unlocks the session only with `lock::unlock`.** The compositor can also end the lock on its own, and the state is `LockState::Ended` then. `commands::close` and the other window commands do nothing on a surface of the lock. After `commands::quit`, or when the window closes with which the run would end, the app goes on until the lock is over.
+- **After a crash the session stays locked,** and nobody can type a password anymore. Make the lock screen a program of its own, and let a service manager start it again when it fails. Most compositors let the new one take the lock over. Try that with yours before you depend on it, and know how to get in from another console.
+- **Let the machine sleep only once the state is `LockState::Locked`.** Otherwise the desktop shows for a moment when it wakes up.
+- **Check the password in another program,** which gets it through its standard input and never as an argument, because every program can read those. Treat everything but a clear yes as a wrong password. Stop a helper that does not answer after a few seconds, or nobody can try again.
+- The closure runs once for each monitor, and again for one that comes later. The surfaces share the signals of the app, so here every monitor shows what somebody types on one.
+- A surface of the lock is always opaque, and no popup opens beside it. Show a message or a menu inside of it. No other menu of the app opens until the session is unlocked.
+- No input method hears of a password field on the lock, so nobody can compose text in one. Other fields work as in any window.
+- Open menus of the app close with the lock, and a key or a button that was held down does nothing on the other side. The other windows of the app take no dropped files and do not come to the front while the session is locked.
+
+| State | Meaning |
+|---|---|
+| `LockState::Unlocked` | The app holds no lock. |
+| `LockState::Locking` | The compositor has not answered yet. |
+| `LockState::Locked` | Only the app shows. |
+| `LockState::Unlocking` | The app unlocked the session, and the compositor has not confirmed it. |
+| `LockState::Refused` | The app did not get the lock. Most likely another program has it. |
+| `LockState::Ended` | The compositor ended the lock on its own. |
+
+`commands::supports(Capability::SessionLock)` tells whether the compositor has the protocol. Without it, `lock::lock` returns `LockError::Unsupported`. Smudge has no lock on other systems. While you work on a lock screen, start it in a nested compositor and not in your own session.
 
 ## Protocols of your own
 
