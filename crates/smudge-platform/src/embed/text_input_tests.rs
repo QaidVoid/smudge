@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use proptest::prelude::*;
-use smudge_core::element::{AnyElement, IntoElement};
+use smudge_core::element::{AnyElement, IntoElement, Placement};
 use smudge_core::geometry::{Rect, Size};
 use smudge_core::input::{ImePurpose, InputEvent, Key, KeyEvent, Modifiers};
 use smudge_core::reactive::{RenderEffect, RwSignal, prelude::*};
@@ -341,6 +341,43 @@ fn a_frame_that_moves_the_caret_tells_its_new_place() {
     let after = desk.heard().pop().flatten().expect("the caret moved");
     assert_eq!(after.area.y0, before.area.y0 + 20.0);
     assert_eq!(after.key, before.key);
+}
+
+#[test]
+fn a_host_writes_into_a_field_in_a_menu() {
+    let (open, written) = (RwSignal::new(false), value("a"));
+    let (shown, text_of) = (open.clone(), written.clone());
+    let mut desk = Desk::new(move || {
+        let menu = move || {
+            let row = panel().width(px(100.0)).height(px(90.0));
+            let field = text_input(text_of.clone()).autofocus();
+            panel().column().child(row).child(field)
+        };
+        let button = panel().width(px(60.0)).height(px(30.0));
+        panel().child(button.overlay(shown, Placement::Below, menu))
+    });
+    open.set(true);
+    desk.app.advance();
+    desk.draw(desk.window);
+    let menu = desk.app.surfaces().last().expect("the menu is a surface");
+    let room = Size::new(1000.0, 1000.0);
+    let (_, size) = desk.app.wanted_popup(menu, room).expect("it is a popup");
+    desk.app.configure(menu, size, 1.0);
+    desk.draw(menu);
+    desk.app.set_focus(Some(menu));
+
+    let told = desk.told();
+    let Some((surface, Some(field))) = told.last() else {
+        panic!("the field is told: {told:?}");
+    };
+    assert_eq!(*surface, menu);
+    let area = field.area;
+    assert!(area.y0 >= 90.0 && area.y1 < size.height + 1.0, "{area:?}");
+    let key = desk.app.compose(field.key, commit(" word"));
+    let key = key.expect("the field stays");
+    desk.app.advance();
+    assert_eq!(written.get(), "a word");
+    assert!(desk.app.compose(key, preedit("go")).is_some());
 }
 
 #[test]

@@ -64,7 +64,7 @@ use smudge_core::app::App;
 use smudge_core::clipboard::Clipboard;
 use smudge_core::editor::EditorKey;
 use smudge_core::element::IntoElement;
-use smudge_core::geometry::Size;
+use smudge_core::geometry::{Point, Size};
 use smudge_core::image::Image;
 use smudge_core::input::InputEvent;
 use smudge_core::timer::VirtualClock;
@@ -528,6 +528,23 @@ impl Embedded {
     pub fn wanted_popup(&mut self, surface: SurfaceId, room: Size) -> Option<(PopupPlace, Size)> {
         self.tell_time();
         self.ask_wanted(surface, |app| app.wanted_popup(room))?
+    }
+
+    /// Tells a popup where the host put it, which is its top left corner on the
+    /// surface it goes beside, in logical pixels. The corner is that of the whole
+    /// surface with its shadow, as [`PopupPlace::place`] returns it.
+    ///
+    /// The app needs it for a drag that begins on the window and goes on over a
+    /// menu that shows beside it, because the host sends all of that drag to the
+    /// window. A host that never calls this has working menus all the same. The
+    /// app then takes the place that a menu gets where there is room on every
+    /// side, so only such a drag misses when the menu had to go elsewhere.
+    pub fn set_popup_position(&mut self, surface: SurfaceId, position: Point) {
+        self.tell_time();
+        if let Some(mut app) = self.driver.app.surface_mut(surface) {
+            app.set_popup_position(position);
+        }
+        self.catch_up();
     }
 
     /// Asks the content of an open surface what it wants, and tells the host when

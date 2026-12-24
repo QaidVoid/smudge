@@ -239,6 +239,7 @@ mod popups {
         let (place, size) = app.wanted_popup(popup, output)?;
         let area = place.place(size, room);
         app.configure(popup, Size::new(area.width(), area.height()), 1.0);
+        app.set_popup_position(popup, area.origin());
         Some(area)
     }
 

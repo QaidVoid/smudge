@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use smudge_core::channel::channel;
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
-use smudge_core::element::{Element, IntoElement};
+use smudge_core::element::{Element, IntoElement, Placement};
 use smudge_core::geometry::{Color, PixelRect, Point, Rect, Size};
 use smudge_core::input::{Handled, InputEvent, KeyEvent, Modifiers, Pointer, PointerButton};
 use smudge_core::paint::PaintOp;
@@ -1835,4 +1835,190 @@ fn a_surface_keeps_the_monitor_its_host_reported_before_it_shows() {
     app.configure(window.id(), SIZE, 1.0);
     show(&mut app, window.id());
     assert_eq!(on.take(), Some(monitor));
+}
+
+/// The app of a bar with a menu that is higher than the bar.
+struct Menu {
+    app: Embedded,
+    bar: SurfaceId,
+    open: RwSignal<bool>,
+    /// How often its entry was pressed.
+    pressed: RwSignal<usize>,
+    /// Whether a drag that began on the bar came to the entry.
+    entered: RwSignal<bool>,
+}
+
+/// The color of the menu.
+const RED: [u8; 4] = [255, 0, 0, 255];
+
+fn with_menu(capabilities: impl IntoIterator<Item = Capability> + 'static) -> Menu {
+    let (open, pressed) = (RwSignal::new(false), RwSignal::new(0));
+    let entered = RwSignal::new(false);
+    let (is_open, count, over) = (open.clone(), pressed.clone(), entered.clone());
+    let mut app = Embedded::new(Instant::now, capabilities, attributes(), move || {
+        let menu = move || {
+            let (count, over) = (count.clone(), over.clone());
+            let entry = panel().width(px(30.0)).height(px(60.0));
+            let entry = entry.background(Color::rgb(255, 0, 0)).focusable();
+            entry
+                .role(smudge_core::semantics::Role::MenuItem)
+                .accessible_label("Close")
+                .on_press(move || count.update(|count| *count += 1))
+                .on_drag_over(move |_| over.set(true))
+        };
+        let button = panel().width(px(20.0)).height(px(20.0)).on_press(|| ());
+        panel().child(button.overlay(is_open, Placement::Below, menu))
+    });
+    let bar = shown(&mut app, 1.0);
+    show(&mut app, bar);
+    Menu {
+        app,
+        bar,
+        open,
+        pressed,
+        entered,
+    }
+}
+
+impl Menu {
+    /// Opens the menu and returns its surface, which the host shows below the bar.
+    fn open(&mut self) -> SurfaceId {
+        let open = self.open.clone();
+        self.app.with_app(|_| open.set(true));
+        show(&mut self.app, self.bar);
+        let requests = self.app.take_requests();
+        let mut opened = requests.iter().filter_map(|request| match request {
+            HostRequest::OpenSurface {
+                surface,
+                parent,
+                attributes,
+            } => Some((*surface, *parent, attributes.role.clone())),
+            _ => None,
+        });
+        let (menu, parent, role) = opened.next().expect("the menu is a surface");
+        assert_eq!(parent, Some(self.bar));
+        assert!(matches!(role, SurfaceRole::Popup(place) if place.grab));
+        let (place, size) = self.app.wanted_popup(menu, ROOM).expect("it is a popup");
+        assert_eq!(place.anchor, Rect::new(0.0, 0.0, 20.0, 20.0));
+        assert_eq!(size, Size::new(30.0, 60.0));
+        self.app.configure(menu, size, 1.0);
+        menu
+    }
+}
+
+const POPUPS: [Capability; 2] = [Capability::SeveralWindows, Capability::Popup];
+
+#[test]
+fn a_menu_that_does_not_fit_is_a_popup_of_the_host() {
+    let mut bar = with_menu(POPUPS);
+    let menu = bar.open();
+    let pixels = show(&mut bar.app, menu);
+    assert_eq!(pixels[..4], RED);
+    click(&mut bar.app, menu, Point { x: 10.0, y: 50.0 });
+    assert_eq!(bar.pressed.get(), 1);
+
+    bar.open.set(false);
+    bar.app.advance();
+    show(&mut bar.app, bar.bar);
+    let requests = bar.app.take_requests();
+    let mut requests = requests.iter();
+    assert!(requests.any(|one| matches!(one, HostRequest::CloseSurface(id) if *id == menu)));
+}
+
+#[test]
+fn a_menu_that_the_host_closes_opens_again() {
+    let mut bar = with_menu(POPUPS);
+    let first = bar.open();
+    bar.app.close_surface(first);
+    assert!(!bar.open.get(), "the app knows that it is closed");
+    show(&mut bar.app, bar.bar);
+    bar.app.take_requests();
+    let second = bar.open();
+    assert_ne!(first, second);
+    assert_eq!(show(&mut bar.app, second)[..4], RED);
+}
+
+#[test]
+fn a_menu_that_the_host_refuses_shows_in_its_window() {
+    let mut bar = with_menu(POPUPS);
+    bar.open.set(true);
+    bar.app.advance();
+    show(&mut bar.app, bar.bar);
+    let menu = bar.app.surfaces().last().expect("the menu is a surface");
+    bar.app
+        .refuse_surface(menu, SurfaceError::Unsupported(Capability::Popup));
+    let pixels = show(&mut bar.app, bar.bar);
+    assert_eq!(pixels[..4], RED);
+    assert!(bar.open.get());
+}
+
+#[test]
+fn a_menu_stays_in_the_window_of_a_host_without_popups() {
+    let mut bar = with_menu([Capability::SeveralWindows]);
+    bar.open.set(true);
+    bar.app.advance();
+    let pixels = show(&mut bar.app, bar.bar);
+    assert_eq!(pixels[..4], RED);
+    assert!(bar.app.take_requests().is_empty());
+}
+
+#[test]
+fn a_drag_finds_the_menu_where_the_host_put_it() {
+    let mut bar = with_menu(POPUPS);
+    let menu = bar.open();
+    show(&mut bar.app, menu);
+    let drag = |bar: &mut Menu, y: f32| {
+        let position = Point { x: 10.0, y };
+        let pointer = Pointer::MOUSE;
+        let moved = InputEvent::PointerMoved { position, pointer };
+        bar.entered.set(false);
+        bar.app.handle_event(bar.bar, moved);
+        bar.entered.get()
+    };
+    bar.app.handle_event(bar.bar, press());
+    assert!(drag(&mut bar, 50.0), "it hangs below the bar at first");
+    bar.app.set_popup_position(menu, Point { x: 0.0, y: -60.0 });
+    assert!(!drag(&mut bar, 50.0), "nothing is there any more");
+    assert!(drag(&mut bar, -30.0));
+}
+
+#[test]
+fn the_keyboard_goes_to_a_menu_and_back() {
+    let mut bar = with_menu(POPUPS);
+    bar.app.set_focus(Some(bar.bar));
+    let menu = bar.open();
+    show(&mut bar.app, menu);
+    bar.app.set_focus(Some(menu));
+    assert!(bar.open.get(), "the app kept the keyboard");
+    let escape = key_from_keysym(0xff1b, None).expect("the keysym names a key");
+    let key = KeyEvent {
+        key: escape,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::default(),
+        text: None,
+    };
+    bar.app.handle_event(menu, InputEvent::Key(key));
+    assert!(!bar.open.get());
+    show(&mut bar.app, bar.bar);
+    assert!(bar.app.surfaces().all(|open| open != menu));
+    bar.app.set_focus(Some(bar.bar));
+    assert!(bar.app.with_app(|_| window::focused()));
+}
+
+#[cfg(feature = "a11y")]
+#[test]
+fn a_menu_is_heard_in_the_tree_of_its_window() {
+    let mut bar = with_menu(POPUPS);
+    bar.app.accessibility(bar.bar).expect("the whole tree");
+    let menu = bar.open();
+    show(&mut bar.app, menu);
+    assert!(
+        bar.app.accessibility(menu).is_none(),
+        "it has no other tree"
+    );
+    show(&mut bar.app, bar.bar);
+    let update = bar.app.accessibility(bar.bar).expect("the menu opened");
+    let mut nodes = update.nodes.iter();
+    assert!(nodes.any(|(_, node)| node.label() == Some("Close")));
 }

@@ -214,6 +214,7 @@ fn place_popup(app: &mut Embedded, popup: SurfaceId, room: Rect) -> Option<Rect>
     let (place, size) = app.wanted_popup(popup, output)?;
     let area = place.place(size, room);
     app.configure(popup, Size::new(area.width(), area.height()), 1.0);
+    app.set_popup_position(popup, area.origin());
     Some(area)
 }
 ```
@@ -223,6 +224,14 @@ A popup that does not fit on its side goes to the other one, then it moves along
 `wanted_popup` answers before the first `configure`, and `wanted_size` does the same for every surface. The question draws nothing, but it lays the surface out, a second time when the content wraps, and a third time when the root element has a padding or a margin in percent. What the surface shows stays as it is. Until the first `configure` a popup measures its text at the scale of the surface that opens it. The same question is cheap until something changes the size. `HostRequest::WantedSize` says once when that may be so, and the host asks again and places the popup anew.
 
 When the user presses outside of a popup with a grab, the host closes it with `close_surface`. Smudge handles Escape itself when nothing in the popup takes the key. A popup that the app opened closes, and the host gets `HostRequest::CloseSurface`. One that the host opened with `open_surface` belongs to the host, which gets `HostRequest::Window` with `WindowCommand::Close` instead and answers with `close_surface`.
+
+The menus, dropdowns and tooltips of the widgets become such popups by themselves when they do not fit into their window, so a title bar of 28 pixels can have a whole menu. One that fits stays inside. The host treats them like any other popup, and a few things are good to know:
+
+- **Its place.** The user can press a menu button, keep it down and let go on an entry. The host sends all of that to the surface that was pressed, and the app finds the entry by the place that `set_popup_position` told. In a host that never calls it, every menu still opens, takes clicks and keys, and closes. Only such a drag misses, and only when the menu is not where it goes with room on every side.
+- **The keyboard.** A menu asks for a grab. The host gives it the focus with `set_focus` and sends the keys there. When the menu closes, the host gives the focus back to the window, and the app puts it on the node that had it. Between the two calls the app waits for a tenth of a second before it takes the keyboard for lost and closes the menu.
+- **Tooltips.** They ask for no grab, and the pointer goes through them. `App::takes_pointer` returns `false` for the surface of one, and the host leaves its pixels out when it looks for what is below the pointer.
+- **Refusing one.** After `refuse_surface` the menu shows inside of its window, cut at the edge.
+- **Accessibility.** The menu is part of the tree of its window, and `accessibility` returns nothing for its own surface.
 
 ### One app or several
 
