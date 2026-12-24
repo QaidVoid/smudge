@@ -122,7 +122,7 @@ python3 -m http.server 8000
 
 ## Browser smoke tests
 
-On pushes to `main` and pull requests targeting it, a CI job runs four tests in headless Firefox and in headless Chromium:
+On pushes to `main` and pull requests targeting it, a CI job runs five tests in headless Firefox and in headless Chromium:
 
 | Test | What it checks |
 |---|---|
@@ -130,6 +130,7 @@ On pushes to `main` and pull requests targeting it, a CI job runs four tests in 
 | `theme` | A canvas that follows the color scheme starts in dark mode, and repaints with the light theme and clear color when the simulated preference changes. |
 | `files` | A synthetic file dropped on a canvas zone arrives with its bytes, and a drop outside a zone does not open the file in the page. |
 | `cascade` | A stylesheet styles the first frame, and a change to it repaints the canvas. |
+| `language` | The app starts in the languages of the browser and mirrors when they change. |
 
 The browser tests are separate from the workspace gates, which never build them or start a browser. `tests/gates.sh` checks that the crates and this guide's samples compile for the web. With `--changed`, it does so only when the change reaches one of those crates or the documentation, or needs every gate. To run the tests locally, follow the [browser test instructions](https://github.com/QaidVoid/smudge/tree/main/tests/web#browser-smoke-tests), which have the driver setup and the command.
 

@@ -1,4 +1,4 @@
-//! Browser accent and contrast reports for the app's window.
+//! Browser accent, contrast and language reports for the app's window.
 
 use smudge_core::geometry::Color;
 
@@ -9,7 +9,7 @@ use crate::web_clipboard::Listener;
 #[cfg(target_arch = "wasm32")]
 use smudge_core::app::App;
 
-/// Sets both preferences before the first frame, and whether the device is
+/// Sets the accent and the contrast before the first frame, and whether the device is
 /// one for fingers. Each listener stands on its own so a missing media query
 /// never prevents an accent refresh.
 #[cfg(target_arch = "wasm32")]
@@ -23,7 +23,7 @@ pub(crate) fn watch(app: &mut App, waker: &Waker) -> Vec<Listener> {
     {
         app.point_by_finger();
     }
-    let mut listeners = Vec::with_capacity(3);
+    let mut listeners = Vec::with_capacity(4);
     if let Ok(Some(query)) = window.match_media("(prefers-contrast: more)") {
         app.set_system_contrast(query.matches());
         let report = waker.clone();
@@ -37,6 +37,12 @@ pub(crate) fn watch(app: &mut App, waker: &Waker) -> Vec<Listener> {
     let focus = waker.clone();
     if let Ok(listener) = Listener::new(window.as_ref(), "focus", false, move |_| {
         focus.post(PlatformEvent::RefreshAccent);
+    }) {
+        listeners.push(listener);
+    }
+    let languages = waker.clone();
+    if let Ok(listener) = Listener::new(window.as_ref(), "languagechange", false, move |_| {
+        languages.post(PlatformEvent::LanguagesChanged);
     }) {
         listeners.push(listener);
     }

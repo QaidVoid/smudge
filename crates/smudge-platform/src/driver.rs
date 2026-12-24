@@ -750,6 +750,14 @@ impl Driver {
             if let Some(surface) = &surface {
                 app.set_output(surface.output);
             }
+            #[cfg(any(
+                target_arch = "wasm32",
+                all(
+                    unix,
+                    not(any(target_os = "android", target_os = "ios", target_os = "macos"))
+                )
+            ))]
+            app.set_system_locale(crate::locale::system());
             #[cfg(not(target_arch = "wasm32"))]
             backend.prepare(app);
         });
@@ -1630,6 +1638,11 @@ impl Driver {
             #[cfg(target_arch = "wasm32")]
             PlatformEvent::RefreshAccent => {
                 self.app.set_system_accent(web_appearance::accent());
+                self.redraw_if_needed();
+            }
+            #[cfg(target_arch = "wasm32")]
+            PlatformEvent::LanguagesChanged => {
+                self.app.set_system_locale(crate::locale::system());
                 self.redraw_if_needed();
             }
             #[cfg(target_arch = "wasm32")]

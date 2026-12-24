@@ -148,6 +148,14 @@ mod wayland_data_device;
 #[cfg(all(feature = "hot-reload", target_os = "linux"))]
 #[allow(unsafe_code)]
 mod hot;
+#[cfg(any(
+    target_arch = "wasm32",
+    all(
+        unix,
+        not(any(target_os = "android", target_os = "ios", target_os = "macos"))
+    )
+))]
+mod locale;
 pub mod notify;
 pub mod permissions;
 #[cfg_attr(

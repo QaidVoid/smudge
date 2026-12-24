@@ -164,6 +164,9 @@ pub(crate) enum PlatformEvent {
     /// The browser can have a different accent after focus or visibility returns.
     #[cfg(target_arch = "wasm32")]
     RefreshAccent,
+    /// The person changed the languages of the browser.
+    #[cfg(target_arch = "wasm32")]
+    LanguagesChanged,
     /// The page's contrast media query changed.
     #[cfg(target_arch = "wasm32")]
     ContrastChanged(bool),

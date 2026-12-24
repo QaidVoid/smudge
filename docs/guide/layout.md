@@ -145,6 +145,8 @@ fn main() -> Result<(), PlatformError> {
 
 When the person changes the language while the app runs, the texts and the direction follow, and fields, lists and dialogs keep their state. A split divider or a scroll bar that the person drags at that moment lets go of the pointer. An app that names no languages stays left to right, also on a system in Arabic, because its texts are not Arabic either. It can still read `commands::locale()`, which has the person's languages, the region whose formats dates and numbers take, and the choice of a 12 or 24 hour clock.
 
+The languages come from the settings of Android, for the whole system or for the one app, and from those of the browser. On Linux they come from the variables `LANGUAGE`, `LC_ALL`, `LC_MESSAGES` and `LANG`, and the formats from `LC_ALL`, `LC_TIME` and `LANG`, as they are when the app starts. To see your app in Arabic there, start it with `LC_ALL=ar_EG.UTF-8`. Windows and macOS tell no languages yet, so an app shows the first one it names.
+
 To choose the direction yourself, call `app.set_writing_direction` in the last closure of `run_with`, as the next example does. It then stays, whatever the language is. `app.set_languages` in that closure replaces the languages of the options. In a right-to-left interface you do not reverse the order of your children. Rows and grid columns begin on the right, and horizontal `Start` and `End` mean the right and left edges. Vertical order does not change.
 
 A subtree inherits its parent's direction unless you set `.writing_direction(...)` on an element. This form keeps the email field left to right while its label and buttons follow the app:

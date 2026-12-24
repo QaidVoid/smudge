@@ -671,6 +671,46 @@ fn a_window_can_be_minimized_and_asked_for_its_menu() {
     );
 }
 
+#[cfg(all(
+    unix,
+    not(any(target_os = "android", target_os = "ios", target_os = "macos"))
+))]
+#[test]
+fn the_first_build_knows_the_languages_of_the_environment() {
+    if std::env::var_os("SMUDGE_TEST_LANGUAGES").is_none() {
+        let name = "driver::tests::the_first_build_knows_the_languages_of_the_environment";
+        let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args(["--exact", name])
+            .env("SMUDGE_TEST_LANGUAGES", "1")
+            .env("LC_ALL", "ar_EG.UTF-8")
+            .env_remove("LANGUAGE")
+            .output()
+            .expect("the test runs again");
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains("1 passed"),
+            "{said}"
+        );
+        return;
+    }
+    let mut system = FakeLoop::new();
+    let built = Rc::new(RefCell::new(None));
+    let noted = Rc::clone(&built);
+    let options = WindowOptions::default().languages(["en", "ar"]);
+    let mut driver = system.start_with(
+        options,
+        move || {
+            noted.replace(Some((window::locale().languages, window::language())));
+            panel()
+        },
+        |_| {},
+    );
+    system.create(&mut driver, 120, 80, 1.0);
+    let (person, shown) = built.take().expect("the view was built");
+    assert_eq!(person, ["ar-EG"]);
+    assert_eq!(shown.as_deref(), Some("ar"));
+}
+
 #[test]
 fn the_first_build_reads_the_language_and_the_direction_that_the_options_lead_to() {
     let mut system = FakeLoop::new();
