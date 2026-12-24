@@ -28,7 +28,7 @@ use crate::style::WritingDirection;
 use crate::theme::{ColorScheme, ColorValue, Theme};
 use crate::timer::{self, Clock, TimerBook};
 use crate::tree::{WidgetId, WidgetTree};
-use crate::window::{SurfaceId, locale};
+use crate::window::{PopupPlace, SurfaceId, locale};
 
 mod editor;
 #[cfg(not(target_arch = "wasm32"))]
@@ -2188,8 +2188,28 @@ impl App {
         self.surface.tree.wanted_size(room, &late)
     }
 
-    /// Returns whether [`App::wanted_size`] may have another answer than the
-    /// last time. It says so once, and then not until the next question.
+    /// Returns where a popup goes now, and the size that its content would like
+    /// to have in this `room`. A surface that is no popup returns `None`.
+    ///
+    /// The shadow of the place is part of the size, and comes on top of the
+    /// room. Everything else is as with [`App::wanted_size`].
+    ///
+    /// # Panics
+    ///
+    /// Panics like [`App::wanted_size`].
+    pub fn wanted_popup(&mut self, room: Size) -> Option<(PopupPlace, Size)> {
+        let place = self.surface.place?;
+        let shadow = place.shadow;
+        let size = self.wanted_size(Size {
+            width: room.width + shadow.left + shadow.right,
+            height: room.height + shadow.top + shadow.bottom,
+        });
+        Some((place, size))
+    }
+
+    /// Returns whether [`App::wanted_size`] or [`App::wanted_popup`] may have
+    /// another answer than the last time. It says so once, and then not until the
+    /// next question.
     ///
     /// This runs the effects that wait, but no layout. A windowing layer asks
     /// it after it handed events over and after a frame.

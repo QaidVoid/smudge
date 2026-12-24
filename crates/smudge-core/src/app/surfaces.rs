@@ -18,7 +18,7 @@ use crate::reactive::Owner;
 #[cfg(feature = "devtools")]
 use crate::reactive::runtime::Scope;
 use crate::tree::WidgetTree;
-use crate::window::{self, SharedBook, SurfaceId, WindowBook};
+use crate::window::{self, PopupPlace, SharedBook, SurfaceId, WindowBook};
 
 /// One tree of the app and everything that belongs to it alone.
 pub(super) struct Surface {
@@ -54,6 +54,8 @@ pub(super) struct Surface {
     /// The surface that takes no input while this one, a modal dialog, is
     /// there.
     pub(super) blocks: Option<SurfaceId>,
+    /// Where a popup goes beside the surface that opened it.
+    pub(super) place: Option<PopupPlace>,
     /// Whether the surface closed while one was lent, so it goes when the
     /// loan ends.
     pub(super) closed: bool,
@@ -127,6 +129,7 @@ impl Surface {
             #[cfg(not(target_arch = "wasm32"))]
             unseen_since: None,
             blocks: None,
+            place: None,
             closed: false,
             #[cfg(feature = "devtools")]
             inspector: std::rc::Weak::new(),

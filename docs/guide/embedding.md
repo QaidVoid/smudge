@@ -202,29 +202,25 @@ commands::open(WindowAttributes::new().role(SurfaceRole::Popup(place)), || {
 
 `PopupSide` and `PopupAlign` put the popup above or beside that rectangle, or line it up with the other edge. They follow the writing direction, as the menus inside a window do. `grab` says that the popup wants the pointer and the keyboard until it closes.
 
-The host gets `HostRequest::OpenSurface` with the role in the attributes and with the parent. `wanted_size` returns the size that the content would like to have, and `PopupPlace::place` finds the place. The room is what the output covers, in the coordinates of the parent:
+The host gets `HostRequest::OpenSurface` with the role in the attributes and with the parent. `wanted_popup` returns where the popup goes and the size that its content would like to have, and `PopupPlace::place` finds the area. The room is what the output covers, in the coordinates of the parent:
 
 ```rust
-use smudge::core::window::{PopupPlace, SurfaceId};
+use smudge::core::window::SurfaceId;
 use smudge::embed::Embedded;
 use smudge::prelude::*;
 
-fn place_popup(
-    app: &mut Embedded,
-    popup: SurfaceId,
-    place: PopupPlace,
-    room: Rect,
-) -> Option<Rect> {
-    let size = app.wanted_size(popup, Size::new(room.width(), room.height()))?;
+fn place_popup(app: &mut Embedded, popup: SurfaceId, room: Rect) -> Option<Rect> {
+    let output = Size::new(room.width(), room.height());
+    let (place, size) = app.wanted_popup(popup, output)?;
     let area = place.place(size, room);
     app.configure(popup, Size::new(area.width(), area.height()), 1.0);
     Some(area)
 }
 ```
 
-A popup that does not fit on its side goes to the other one, then it moves along, and one that is larger than the room gets the size of the room. A host with rules of its own reads the fields of `PopupPlace` instead.
+A popup that does not fit on its side goes to the other one, then it moves along, and one that is larger than the room gets the size of the room. A host with rules of its own reads the fields of `PopupPlace` instead. `shadow` is the part of the size at each edge that is only shadow. It may lie outside of the room, and a click there belongs to what is below.
 
-`wanted_size` works for every surface, and before its first `configure`. It draws nothing, but it lays the surface out, a second time when the content wraps, and a third time when the root element has a padding or a margin in percent. What the surface shows stays as it is. Until the first `configure` a popup measures its text at the scale of the surface that opens it. The same question is cheap until something changes the size. `HostRequest::WantedSize` says once when that may be so, and the host asks again.
+`wanted_popup` answers before the first `configure`, and `wanted_size` does the same for every surface. The question draws nothing, but it lays the surface out, a second time when the content wraps, and a third time when the root element has a padding or a margin in percent. What the surface shows stays as it is. Until the first `configure` a popup measures its text at the scale of the surface that opens it. The same question is cheap until something changes the size. `HostRequest::WantedSize` says once when that may be so, and the host asks again and places the popup anew.
 
 When the user presses outside of a popup with a grab, the host closes it with `close_surface`. Smudge handles Escape itself when nothing in the popup takes the key. A popup that the app opened closes, and the host gets `HostRequest::CloseSurface`. One that the host opened with `open_surface` belongs to the host, which gets `HostRequest::Window` with `WindowCommand::Close` instead and answers with `close_surface`.
 

@@ -71,7 +71,7 @@ use std::time::Duration;
 
 use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 use rustix::io::Errno;
-use smudge_core::geometry::Point;
+use smudge_core::geometry::{Point, Size};
 use smudge_core::input::InputEvent;
 use smudge_core::window::{Capability, SurfaceError, SurfaceId, SurfaceRole};
 use wayland_client::backend::WaylandError;
@@ -759,9 +759,10 @@ impl Run {
                     self.close_menus(driver, &parent, None);
                 }
                 let room = self.state.0.outputs.borrow().room(parent.on());
-                let size = driver.app.surface_mut(surface);
-                let size = size.map(|mut app| app.wanted_size(room));
-                popup = Some(Popup::new(place, &parent, room, size.unwrap_or_default()));
+                let app = driver.app.surface_mut(surface);
+                let wants = app.and_then(|mut app| app.wanted_popup(room));
+                let (place, size) = wants.unwrap_or((place, Size::default()));
+                popup = Some(Popup::new(place, &parent, room, size));
             }
             let window = LayerWindow::new(&self.state.0, &attributes, popup);
             if attributes.visible {
@@ -799,8 +800,10 @@ impl Run {
                 && let Some(mut app) = driver.app.surface_mut(surface)
             {
                 let room = shell.outputs.borrow().room(window.on());
-                if app.take_wanted_change() | window.change_room(room) {
-                    window.follow_content(app.wanted_size(room));
+                if app.take_wanted_change() | window.change_room(room)
+                    && let Some(wants) = app.wanted_popup(room)
+                {
+                    window.follow_content(wants);
                 }
             }
         });

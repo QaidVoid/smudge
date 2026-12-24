@@ -1634,6 +1634,25 @@ fn a_surface_is_measured_before_it_has_a_size_and_says_when_that_changes() {
 }
 
 #[test]
+fn a_popup_says_where_it_goes_together_with_its_size() {
+    let capabilities = [Capability::SeveralWindows, Capability::Popup];
+    let mut app = Embedded::new(Instant::now, capabilities, attributes(), panel);
+    let main = app.surfaces().next().expect("there is always a first one");
+    let place = PopupPlace::new(Rect::new(8.0, 4.0, 48.0, 28.0)).shadow(Edges::all(8.0));
+    let role = attributes().role(SurfaceRole::Popup(place));
+    let tall = || ((), panel().width(px(76.0)).height(px(900.0)));
+    let opened = app.open_surface(role, tall);
+    let (menu, ()) = opened.expect("the host shows popups");
+    let wanted = app.wanted_popup(menu.id(), ROOM);
+    let size = Size::new(76.0, 416.0);
+    let turned = place.direction(WritingDirection::LeftToRight);
+    assert_eq!(wanted, Some((turned, size)), "the shadow needs no room");
+    assert_eq!(app.wanted_popup(main, ROOM), None);
+    app.close_surface(menu.id());
+    assert_eq!(app.wanted_popup(menu.id(), ROOM), None);
+}
+
+#[test]
 fn another_scale_asks_the_host_to_measure_again() {
     let mut app = embed(panel);
     let (menu, ..) = growing(&mut app);

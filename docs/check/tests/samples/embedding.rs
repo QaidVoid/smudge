@@ -230,17 +230,13 @@ fn open_a_popup() {
 }
 
 mod popups {
-    use smudge::core::window::{PopupPlace, SurfaceId};
+    use smudge::core::window::SurfaceId;
     use smudge::embed::Embedded;
     use smudge::prelude::*;
 
-    fn place_popup(
-        app: &mut Embedded,
-        popup: SurfaceId,
-        place: PopupPlace,
-        room: Rect,
-    ) -> Option<Rect> {
-        let size = app.wanted_size(popup, Size::new(room.width(), room.height()))?;
+    fn place_popup(app: &mut Embedded, popup: SurfaceId, room: Rect) -> Option<Rect> {
+        let output = Size::new(room.width(), room.height());
+        let (place, size) = app.wanted_popup(popup, output)?;
         let area = place.place(size, room);
         app.configure(popup, Size::new(area.width(), area.height()), 1.0);
         Some(area)
@@ -248,17 +244,18 @@ mod popups {
 
     #[test]
     fn a_popup_gets_the_size_of_its_content_and_goes_above_at_the_bottom() {
-        use smudge::core::window::Capability;
+        use smudge::core::window::{Capability, PopupPlace, SurfaceRole};
 
-        let several = [Capability::SeveralWindows];
+        let several = [Capability::SeveralWindows, Capability::Popup];
         let now = std::time::Instant::now;
         let mut app = Embedded::new(now, several, WindowAttributes::new(), || label("Host"));
         let items = || ((), panel().size(Size::new(90.0, 50.0)));
-        let opened = app.open_surface(WindowAttributes::new(), items);
-        let (popup, ()) = opened.expect("the host shows several surfaces");
         let place = PopupPlace::new(Rect::new(8.0, 4.0, 48.0, 28.0));
+        let attributes = WindowAttributes::new().role(SurfaceRole::Popup(place));
+        let opened = app.open_surface(attributes, items);
+        let (popup, ()) = opened.expect("the host shows several surfaces");
         let room = Rect::new(-20.0, -400.0, 300.0, 60.0);
-        let area = place_popup(&mut app, popup.id(), place, room);
+        let area = place_popup(&mut app, popup.id(), room);
         assert_eq!(area, Some(Rect::new(8.0, -46.0, 98.0, 4.0)));
         assert_eq!(app.pixel_size(popup.id()), Some((90, 50)));
     }

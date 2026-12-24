@@ -9,7 +9,7 @@ use smudge_core::input::InputEvent;
 use smudge_core::style::Edges;
 use smudge_core::window::{
     Capability, Cursor, ExclusiveZone, KeyboardInteractivity as Keyboard, LayerAttributes,
-    OutputId, ShellLayer, SurfaceRole, WindowAttributes, WindowCommand,
+    OutputId, PopupPlace, ShellLayer, SurfaceRole, WindowAttributes, WindowCommand,
 };
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_callback::{self, WlCallback};
@@ -576,12 +576,12 @@ impl Shown {
         popup.is_some_and(|popup| popup.room.replace(room) != room)
     }
 
-    /// Makes a popup as large as a content that wants `size` now.
-    pub(super) fn follow_content(&self, size: Size) {
+    /// Makes a popup go where the app `wants` it now.
+    pub(super) fn follow_content(&self, wants: (PopupPlace, Size)) {
         let popup = self.popup.as_ref();
         self.with_role(|role| {
             if let (Some(own), Role::Popup { popup, .. }) = (popup, role) {
-                own.follow(popup, size, self.scale.get(), &self.shell.queue);
+                own.follow(popup, wants, self.scale.get(), &self.shell.queue);
             }
         });
     }

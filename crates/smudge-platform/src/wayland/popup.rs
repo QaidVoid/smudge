@@ -26,7 +26,7 @@ pub(super) const POPUPS: std::ops::RangeInclusive<u32> = 1..=7;
 
 /// What a window is that belongs to another one.
 pub(super) struct Popup {
-    place: PopupPlace,
+    place: Cell<PopupPlace>,
     parent: Weak<Shown>,
     /// The room on its monitor that its content was measured for.
     pub(super) room: Cell<Size>,
@@ -45,7 +45,7 @@ impl Popup {
     /// `size` in this `room`. It opens on the press at hand, if there is one.
     pub(super) fn new(place: PopupPlace, parent: &Rc<Shown>, room: Size, size: Size) -> Popup {
         Popup {
-            place,
+            place: Cell::new(place),
             parent: Rc::downgrade(parent),
             room: Cell::new(room),
             wanted: Cell::new(whole(without(size, place.shadow), parent.scale())),
@@ -57,13 +57,13 @@ impl Popup {
 
     /// Returns whether the popup is a menu, which a press elsewhere closes.
     pub(super) fn is_menu(&self) -> bool {
-        self.place.grab
+        self.place.get().grab
     }
 
     /// Returns whether a press on `window` at `position` hits what the popup
     /// hangs off.
     fn hangs_off(&self, window: &Shown, position: Point) -> bool {
-        self.place.anchor.contains(position) && std::ptr::eq(self.parent.as_ptr(), window)
+        self.place.get().anchor.contains(position) && std::ptr::eq(self.parent.as_ptr(), window)
     }
 
     /// Asks for the pointer and the keyboard with the press that opened `popup`
@@ -102,7 +102,7 @@ impl Popup {
 
     /// Returns the shadow at each edge in whole logical pixels.
     pub(super) fn shadow(&self) -> Edges<u32> {
-        edges(self.place.shadow)
+        edges(self.place.get().shadow)
     }
 
     /// Returns the size in logical pixels that its content wants, without the
@@ -141,17 +141,22 @@ impl Popup {
         })
     }
 
-    /// Follows a content that wants `size` at `scale` now, for the window whose
-    /// protocol object is `popup`. An older compositor cannot change the size.
+    /// Goes to `place` with a content that wants `size` at `scale` now, for the
+    /// window whose protocol object is `popup`. An older compositor cannot change
+    /// either.
     pub(super) fn follow(
         &self,
         popup: &XdgPopup,
-        size: Size,
+        (place, size): (PopupPlace, Size),
         scale: u32,
         queue: &QueueHandle<State>,
     ) {
-        let size = whole(without(size, self.place.shadow), scale);
-        if self.wanted.replace(size) == size || popup.version() < xdg_popup::REQ_REPOSITION_SINCE {
+        if popup.version() < xdg_popup::REQ_REPOSITION_SINCE {
+            return;
+        }
+        let size = whole(without(size, place.shadow), scale);
+        let moved = self.place.replace(place) != place;
+        if self.wanted.replace(size) == size && !moved {
             return;
         }
         let Some(parent) = self.parent() else {
@@ -176,13 +181,14 @@ impl Popup {
         let (width, height) = self.wanted.get();
         rules.set_size(width as i32, height as i32);
         let [left, top, width, height] = parent.frame();
-        let anchor = self.place.anchor.translated(Point {
+        let place = self.place.get();
+        let anchor = place.anchor.translated(Point {
             x: -(left as f32),
             y: -(top as f32),
         });
         let [x, y, width, height] = within(anchor, (width, height));
         rules.set_anchor_rect(x, y, width, height);
-        let (anchor, gravity, adjustment) = sides(&self.place);
+        let (anchor, gravity, adjustment) = sides(&place);
         rules.set_anchor(anchor);
         rules.set_gravity(gravity);
         rules.set_constraint_adjustment(adjustment);

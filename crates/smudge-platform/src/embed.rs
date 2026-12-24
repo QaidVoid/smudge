@@ -69,8 +69,8 @@ use smudge_core::image::Image;
 use smudge_core::input::InputEvent;
 use smudge_core::timer::VirtualClock;
 use smudge_core::window::{
-    Capability, Cursor, SurfaceError, SurfaceId, SurfaceState, WindowAttributes, WindowCommand,
-    WindowHandle, WindowState,
+    Capability, Cursor, PopupPlace, SurfaceError, SurfaceId, SurfaceState, WindowAttributes,
+    WindowCommand, WindowHandle, WindowState,
 };
 use smudge_cpu::PixelRenderer;
 
@@ -500,14 +500,47 @@ impl Embedded {
     /// ```
     pub fn wanted_size(&mut self, surface: SurfaceId, room: Size) -> Option<Size> {
         self.tell_time();
+        self.ask_wanted(surface, |app| app.wanted_size(room))
+    }
+
+    /// Returns where a popup goes beside its parent and the size that its content
+    /// would like to have there, or `None` for a surface that is closed or no
+    /// popup.
+    ///
+    /// `room` is as large as what [`PopupPlace::place`] gets. The answer can
+    /// change as that of [`wanted_size`](Self::wanted_size) does, and
+    /// [`HostRequest::WantedSize`] says so too.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use smudge_core::geometry::{Rect, Size};
+    /// use smudge_core::window::SurfaceId;
+    /// use smudge_platform::embed::Embedded;
+    ///
+    /// /// Returns the area of `menu` in the coordinates of its parent.
+    /// fn place(app: &mut Embedded, menu: SurfaceId, output: Rect) -> Option<Rect> {
+    ///     let room = Size::new(output.width(), output.height());
+    ///     let (place, size) = app.wanted_popup(menu, room)?;
+    ///     Some(place.place(size, output))
+    /// }
+    /// ```
+    pub fn wanted_popup(&mut self, surface: SurfaceId, room: Size) -> Option<(PopupPlace, Size)> {
+        self.tell_time();
+        self.ask_wanted(surface, |app| app.wanted_popup(room))?
+    }
+
+    /// Asks the content of an open surface what it wants, and tells the host when
+    /// that changes.
+    fn ask_wanted<T>(&mut self, surface: SurfaceId, ask: impl FnOnce(&mut App) -> T) -> Option<T> {
         let is_open = |app: &Embedded| app.surfaces().any(|open| open == surface);
         if !is_open(self) {
             return None;
         }
-        let size = self.driver.app.surface_mut(surface)?.wanted_size(room);
+        let answer = ask(&mut *self.driver.app.surface_mut(surface)?);
         self.host.measured(surface);
         self.catch_up();
-        is_open(self).then_some(size)
+        is_open(self).then_some(answer)
     }
 
     /// Tells a surface the state of the window it stands for, such as that of

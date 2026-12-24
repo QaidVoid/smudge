@@ -84,6 +84,9 @@ impl App {
         );
         crate::window::show_title(&surface.window, attributes.title.clone());
         crate::window::report_role(&surface.window, &attributes.role);
+        if let SurfaceRole::Popup(place) = attributes.role {
+            surface.place = Some(place);
+        }
         surface.mount(build);
         if attributes.role == SurfaceRole::Toplevel(ToplevelKind::Dialog { modal: true })
             && let Some(mut parent) = self.surface_mut(parent)
