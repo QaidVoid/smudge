@@ -104,6 +104,21 @@ fn read_gives_up_on_a_writer_that_never_writes() {
 }
 
 #[test]
+fn a_program_that_never_ends_its_text_is_given_up_although_it_keeps_sending() {
+    let (reader, mut writer) = std::io::pipe().expect("a pipe");
+    let sends = std::thread::spawn(move || {
+        let since = Instant::now();
+        while since.elapsed() < Duration::from_secs(5) && writer.write_all(b"x").is_ok() {
+            std::thread::sleep(SHORT / 10);
+        }
+    });
+    let since = Instant::now();
+    assert_eq!(read_to_end(reader, SHORT, READ_LIMIT), None);
+    assert!(since.elapsed() < Duration::from_secs(3));
+    sends.join().expect("the writer ends");
+}
+
+#[test]
 fn copy_serves_its_text_and_closes_the_pipe() {
     let (reader, writer) = std::io::pipe().expect("a pipe opens");
     serve(Arc::from("copied text"), OwnedFd::from(writer));

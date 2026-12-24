@@ -153,7 +153,9 @@ When two seats write in one window, the composed text belongs to the one that co
 
 A window of the windowing library does not tell when the shared socket has news for that queue. A thread reads the socket there. The backend for layer surfaces reads its socket itself, in the one place where its loop sleeps, and the thread follows only the pipes of drags. It sleeps while there are none. An event that something else reads, such as a roundtrip of the app, rings the bell of the loop.
 
-A copy waits until the compositor offers the app its own text back, and a paste until the other program closed its end of the pipe. Each takes a second at most, and the loop reads no socket in that time, so the wait reads it. The events for the windows stay in their queue until the wait is over, and keep their order. The wait reads only what is there already, because a thread of the app may be about to read the socket as well, and the library lets both read only together.
+A paste into a field reads the pipe in a thread of its own, and the text comes back as a message. The thread ends after a second without a byte, and after ten seconds in any case. The field keeps its pastes in a queue, so a slow program cannot change their order.
+
+A copy waits until the compositor offers the app its own text back, and `Clipboard::get` until the other program closed its end of the pipe. Each takes a second at most, and the loop reads no socket in that time, so the wait reads it. The events for the windows stay in their queue until the wait is over, and keep their order. The wait reads only what is there already, because a thread of the app may be about to read the socket as well, and the library lets both read only together.
 
 Each seat has a clipboard of its own on this route. While the app handles a press, the backend for layer surfaces names the seat of that press, so a key pastes what the same person copied. At any other time, and in windows of the windowing library, the seat that typed last counts.
 

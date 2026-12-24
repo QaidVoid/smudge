@@ -8,6 +8,7 @@
 //! its paste rule and its measurement.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::ops::{Range, RangeInclusive};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -123,6 +124,16 @@ pub(crate) struct InputChrome {
     pub(crate) hold: RwSignal<Option<Rc<HoldSlot>>>,
     /// What a finger does to the text, and the handles it leaves.
     pub(crate) handles: Handles,
+    /// The pastes whose text did not come yet, in the order the person asked for
+    /// them.
+    pub(crate) pastes: RefCell<VecDeque<Rc<Waiting>>>,
+}
+
+/// A paste that waits for its text, or for that of an earlier one.
+#[derive(Default)]
+pub(crate) struct Waiting {
+    /// What came for it. The inner `None` stands for no text.
+    text: RefCell<Option<Option<String>>>,
 }
 
 /// What answers the end of a hold, installed by the input: it places the
@@ -215,6 +226,7 @@ impl InputChrome {
             selection: RefCell::new(Vec::new()),
             hold: RwSignal::new(None),
             handles: Handles::new(),
+            pastes: RefCell::default(),
         }
     }
 
@@ -901,7 +913,7 @@ pub(crate) fn apply_move(chrome: &InputChrome, extend: bool, by_word: bool, dire
 }
 
 /// Applies a clipboard action to the editor, leaving failed cuts untouched.
-pub(crate) fn handle_clipboard(chrome: &InputChrome, action: ClipboardAction) -> Handled {
+pub(crate) fn handle_clipboard(chrome: &Rc<InputChrome>, action: ClipboardAction) -> Handled {
     if chrome.holds_press() {
         return Handled::No;
     }
@@ -937,14 +949,37 @@ pub(crate) fn handle_clipboard(chrome: &InputChrome, action: ClipboardAction) ->
             }
         }
         ClipboardAction::Paste => {
-            if let Some(text) = clipboard::with(|slot| slot.get()).flatten() {
-                chrome.editor.paste(&text);
-                chrome.touched();
-                copied(false);
-            }
+            let paste = Rc::new(Waiting::default());
+            chrome.pastes.borrow_mut().push_back(Rc::clone(&paste));
+            let chrome = Rc::downgrade(chrome);
+            clipboard::read(move |text| {
+                paste.text.replace(Some(text));
+                if let Some(chrome) = chrome.upgrade() {
+                    put_in(&chrome);
+                }
+            });
         }
     }
     Handled::Yes
+}
+
+/// Pastes the texts that came, up to the first one that is still on its way.
+fn put_in(chrome: &InputChrome) {
+    loop {
+        let text = {
+            let mut pastes = chrome.pastes.borrow_mut();
+            let Some(text) = pastes.front().and_then(|paste| paste.text.take()) else {
+                return;
+            };
+            pastes.pop_front();
+            text
+        };
+        if let Some(text) = text {
+            chrome.editor.paste(&text);
+            chrome.touched();
+            copied(false);
+        }
+    }
 }
 
 /// Applies an outside write to the bound signal of an editing widget.

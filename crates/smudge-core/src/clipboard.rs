@@ -19,6 +19,7 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
+use crate::channel::{self, UiSender};
 use crate::reactive::runtime;
 
 /// The clipboard text is copied and pasted through.
@@ -29,6 +30,16 @@ pub trait Clipboard {
     /// Returns the text on the clipboard, or `None` when it holds none or
     /// cannot be read.
     fn get(&mut self) -> Option<String>;
+
+    /// Starts to read the text on the clipboard, as [`read`] does for the
+    /// widgets of an app.
+    ///
+    /// A clipboard that has to wait for another program returns
+    /// [`Reading::Waits`], so the app goes on meanwhile. The default reads the
+    /// text at once with [`get`](Self::get).
+    fn read(&mut self) -> Reading {
+        Reading::Done(self.get())
+    }
 
     /// Puts `text` on the clipboard, replacing what it held.
     ///
@@ -85,6 +96,24 @@ pub trait Clipboard {
     }
 }
 
+/// What a clipboard answers to [`Clipboard::read`].
+pub enum Reading {
+    /// The text, or `None` when there is none.
+    Done(Option<String>),
+    /// The text comes later. The function starts to wait for it and returns at
+    /// once. It sends one answer, which is `None` when no text comes.
+    Waits(Box<dyn FnOnce(UiSender<Option<String>>)>),
+}
+
+impl std::fmt::Debug for Reading {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.pad(match self {
+            Reading::Done(_) => "Done",
+            Reading::Waits(_) => "Waits",
+        })
+    }
+}
+
 /// A clipboard that keeps its text in memory.
 ///
 /// A test installs one through
@@ -133,6 +162,48 @@ pub fn with<R>(f: impl FnOnce(&mut dyn Clipboard) -> R) -> Option<R> {
     Some(f(&mut **slot))
 }
 
+/// Reads the text on the clipboard of the app without waiting for the program
+/// that copied it, and hands it to `done`.
+///
+/// `done` gets `None` when there is no text, or when it does not come in time. On
+/// Wayland a program has ten seconds for the whole text, and one second from each
+/// part to the next.
+/// It runs before this function returns if the text is there already. Else it
+/// runs in a later frame, in the owner that calls this function, such as the
+/// element whose handler runs. When that owner goes first, `done` never runs.
+///
+/// Two reads can end in another order than they began, because each one waits for
+/// its own program.
+///
+/// # Examples
+///
+/// ```no_run
+/// use smudge_core::clipboard;
+/// use smudge_core::reactive::RwSignal;
+/// use smudge_core::reactive::prelude::*;
+/// use smudge_core::widget::panel;
+///
+/// let shown = RwSignal::new(String::new());
+/// panel().on_press(move || {
+///     let shown = shown.clone();
+///     clipboard::read(move |text| shown.set(text.unwrap_or_default()));
+/// });
+/// ```
+pub fn read(done: impl FnOnce(Option<String>) + 'static) {
+    match with(|clipboard| clipboard.read()) {
+        None => done(None),
+        Some(Reading::Done(text)) => done(text),
+        Some(Reading::Waits(start)) => {
+            let mut done = Some(done);
+            start(channel::channel(move |text| {
+                if let Some(done) = done.take() {
+                    done(text);
+                }
+            }));
+        }
+    }
+}
+
 /// The shared slot one app's clipboard lives in, held strongly by the app and
 /// weakly by every owner of its tree.
 pub(crate) type Slot = Rc<RefCell<Box<dyn Clipboard>>>;
@@ -147,6 +218,7 @@ pub(crate) type WeakSlot = Weak<RefCell<Box<dyn Clipboard>>>;
 pub(crate) fn install(clipboard: Box<dyn Clipboard>) -> Slot {
     Rc::new(RefCell::new(clipboard))
 }
+
 #[cfg(test)]
 #[path = "clipboard_tests.rs"]
 mod tests;

@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use smudge_core::clipboard::Clipboard;
+use smudge_core::clipboard::{Clipboard, Reading};
 use smudge_core::dropped_file::DroppedFile;
 use smudge_core::geometry::Point;
 use smudge_core::input::InputEvent;
@@ -42,8 +42,8 @@ use wayland_client::{
 use winit::event_loop::OwnedDisplayHandle;
 
 use crate::clipboard::{
-    BestMime, READ_LIMIT as TEXT_LIMIT, READ_TIMEOUT as TEXT_TIMEOUT, SECRET_MIME, TEXT_MIMES,
-    decode, flush_within, offered, read_to_end_with, serve_as,
+    Asked, BestMime, READ_LIMIT as TEXT_LIMIT, READ_TIMEOUT as TEXT_TIMEOUT, SECRET_MIME,
+    TEXT_MIMES, flush_within, offered, read_later, read_to_end_with, serve_as, text_of,
 };
 
 mod drag_reader;
@@ -265,28 +265,34 @@ impl Client {
         self.dispatch()
     }
 
-    /// Reads the active seat's text, without waiting on our own selection source.
-    /// Services requests to our other seats' clipboard sources while waiting
-    /// for EOF. Drag events remain queued for the window to dispatch.
-    fn paste(&mut self) -> Option<String> {
+    /// Asks for the active seat's text, without a pipe for our own selection source.
+    fn ask(&mut self) -> Option<Asked> {
         if !self.dispatch() {
             return None;
         }
         self.state.settle_copies();
         let (offer, mime) = match self.state.focused_seat()?.paste_request()? {
-            PasteRequest::Local(text) => return Some(text.to_string()),
+            PasteRequest::Local(text) => return Some(Asked::Own(text.to_string())),
             PasteRequest::Offer { offer, mime } => (offer, mime),
         };
         let (reader, writer) = std::io::pipe().ok()?;
         offer.receive(mime, writer.as_fd());
         drop(writer);
+        flush_within(&self.connection, TEXT_TIMEOUT).then_some(Asked::Pipe(reader))
+    }
+
+    /// Reads the active seat's text. Services requests to our other seats'
+    /// clipboard sources while waiting for EOF. Drag events remain queued for the
+    /// window to dispatch.
+    fn paste(&mut self) -> Option<String> {
         let deadline = Instant::now() + TEXT_TIMEOUT;
-        if !flush_within(&self.connection, TEXT_TIMEOUT) {
-            return None;
-        }
+        let reader = match self.ask()? {
+            Asked::Own(text) => return Some(text),
+            Asked::Pipe(reader) => reader,
+        };
         let left = deadline.checked_duration_since(Instant::now())?;
-        let bytes = read_to_end_with(reader, left, TEXT_LIMIT, Some(|| self.dispatch_waiting()));
-        bytes.filter(|bytes| !bytes.is_empty()).map(decode)
+        let dispatch = Some(|| self.dispatch_waiting());
+        text_of(read_to_end_with(reader, left, TEXT_LIMIT, dispatch))
     }
 
     /// Publishes fresh text on the last keyboard seat using its latest serial.
@@ -351,6 +357,11 @@ struct CoreClipboard(Weak<RefCell<Client>>);
 impl Clipboard for CoreClipboard {
     fn get(&mut self) -> Option<String> {
         self.0.upgrade()?.try_borrow_mut().ok()?.paste()
+    }
+
+    fn read(&mut self) -> Reading {
+        let client = self.0.upgrade();
+        read_later(client.and_then(|client| client.try_borrow_mut().ok()?.ask()))
     }
 
     fn set(&mut self, text: String) {

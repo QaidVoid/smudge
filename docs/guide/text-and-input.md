@@ -408,6 +408,10 @@ Copy, cut and paste use the system clipboard on the desktop. Wayland uses the co
 
 A single-line input flattens line breaks into spaces, so multi-line clipboard content, an input method commit or a write to the signal stays one line, and the input writes that line back to the signal. A paste into a text area keeps the breaks.
 
+A field does not wait for the text of a paste. On Wayland another program sends it, which can take a moment. The field works meanwhile, and the text goes to the caret, or replaces the selection, once it is there. Several pastes keep their order. A field that was switched off or removed in the meantime takes no text, and the paste ends without a text when the other program sends nothing for a second or is not done after ten.
+
+In your own handlers, `smudge::core::clipboard::read` does the same and calls you with the text. `clipboard::with(|clipboard| clipboard.get())` returns it directly, and stops the app for up to a second when the other program does not answer.
+
 Two calls of `Clipboard` differ between the systems. `try_set_sensitive` copies a secret and asks the system not to show or keep it, and `has_text` tells whether there is text to paste:
 
 | System | What the mark of a secret does | How `has_text` finds out |

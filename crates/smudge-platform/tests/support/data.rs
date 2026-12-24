@@ -96,6 +96,14 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         keys_wait_for_a_paste_and_count_then,
     ),
     (
+        "an_app_goes_on_while_a_program_sends_its_text",
+        an_app_goes_on_while_a_program_sends_its_text,
+    ),
+    (
+        "a_program_that_stops_sending_ends_a_paste_that_nobody_waits_for",
+        a_program_that_stops_sending_ends_a_paste_that_nobody_waits_for,
+    ),
+    (
         "each_seat_has_a_clipboard_of_its_own",
         each_seat_has_a_clipboard_of_its_own,
     ),
@@ -682,6 +690,35 @@ fn keys_wait_for_a_paste_and_count_then() -> Result<(), String> {
     Ok(())
 }
 
+fn an_app_goes_on_while_a_program_sends_its_text() -> Result<(), String> {
+    let (compositor, mut client) = holding("goes-on");
+    client.say("read");
+    let mut writer = pipe(&compositor);
+    for part in ["sl", "ow"] {
+        writer.write_all(part.as_bytes()).expect("the app reads");
+        settle(&compositor, &mut client);
+    }
+    assert_eq!(ask(&mut client, "copy own"), "copied true");
+    assert_eq!(ask(&mut client, "read"), "read own", "it needs no pipe");
+    drop(writer);
+    assert_says(&client, &["read slow"]);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_program_that_stops_sending_ends_a_paste_that_nobody_waits_for() -> Result<(), String> {
+    let (compositor, mut client) = holding("half-way");
+    let since = Instant::now();
+    client.say("read");
+    let mut writer = pipe(&compositor);
+    writer.write_all(b"half").expect("the app reads");
+    assert_says(&client, &["read nothing"]);
+    assert!(since.elapsed() < MOST, "{:?}", since.elapsed());
+    assert!(writer.write_all(b"rest").is_err(), "the app let go of it");
+    assert!(client.finish());
+    Ok(())
+}
+
 fn each_seat_has_a_clipboard_of_its_own() -> Result<(), String> {
     let compositor = compositor("seats", 2);
     let mut client = app(&compositor, 0);
@@ -776,6 +813,7 @@ fn two_apps_share_text_on_a_real_compositor() -> Result<(), String> {
         line.filter(|line| line == "pasted ある日")
     });
     assert!(pasted.is_some(), "the text does not arrive");
+    assert_eq!(ask(&mut other, "read"), "read ある日");
     assert!(other.finish() && one.finish());
     Ok(())
 }
@@ -1154,6 +1192,9 @@ fn copies(line: &str) -> bool {
             ON_KEY.set(Some(line.to_owned()));
         }
         "follow" => follow_beside(),
+        "read" => clipboard::read(|text| {
+            println!("read {}", text.as_deref().unwrap_or("nothing"));
+        }),
         _ => return false,
     }
     true

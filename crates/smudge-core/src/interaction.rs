@@ -1394,6 +1394,8 @@ impl WidgetTree {
         self.set_bit(id, Interaction::DISABLED, disabled);
         self.push_a11y(id);
         if disabled {
+            let node = &mut self.nodes[id];
+            node.owner.with(|| node.widget.switched_off());
             let previous = self.recheck_eligibility_clip;
             self.recheck_eligibility_clip |= changed;
             self.drop_invalid_focus();

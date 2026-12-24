@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
-use smudge_core::clipboard::Clipboard;
+use smudge_core::clipboard::{Clipboard, Reading};
 use wayland_client::backend::WaylandError;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_callback, wl_registry, wl_seat};
@@ -57,6 +57,10 @@ pub(crate) const SECRET_MIME: &str = "x-kde-passwordManagerHint";
 /// Both block the UI thread, so a compositor or an application that never
 /// answers costs at most this long.
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How long a paste that the app does not wait for may take. A program that sends
+/// nothing for [`READ_TIMEOUT`] ends it earlier.
+const LATER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The size of each read from the pipe a paste receives its text through.
 const READ_CHUNK: usize = 16 * 1024;
@@ -153,8 +157,9 @@ impl WaylandClipboard {
     }
 }
 
-impl Clipboard for WaylandClipboard {
-    fn get(&mut self) -> Option<String> {
+impl WaylandClipboard {
+    /// Asks for the text of the first seat that has some.
+    fn ask(&self) -> Option<Asked> {
         if !self.alive.load(Ordering::Acquire) {
             return None;
         }
@@ -164,7 +169,7 @@ impl Clipboard for WaylandClipboard {
                 .iter()
                 .find(|seat| seat.source.is_some() || seat.offer.is_some())?;
             if let Some(source) = &seat.source {
-                return source.text().map(String::from);
+                return source.text().map(|text| Asked::Own(text.into()));
             }
             let offer = seat.offer.as_ref()?;
             let mime = offer.best_mime()?;
@@ -175,13 +180,56 @@ impl Clipboard for WaylandClipboard {
         // The request carries its own duplicate of the write end, so with
         // ours dropped the pipe ends when the copying application closes its
         // copy.
-        let deadline = Instant::now() + READ_TIMEOUT;
-        if !flush_within(&self.connection, READ_TIMEOUT) {
-            return None;
+        flush_within(&self.connection, READ_TIMEOUT).then_some(Asked::Pipe(reader))
+    }
+}
+
+/// The answer to a paste.
+pub(crate) enum Asked {
+    /// The text that this app copied.
+    Own(String),
+    /// The pipe that another program writes its text into.
+    Pipe(PipeReader),
+}
+
+/// Follows the pipe of a paste in a thread of its own, so the app goes on.
+pub(crate) fn read_later(asked: Option<Asked>) -> Reading {
+    let pipe = match asked {
+        None => return Reading::Done(None),
+        Some(Asked::Own(text)) => return Reading::Done(Some(text)),
+        Some(Asked::Pipe(pipe)) => pipe,
+    };
+    Reading::Waits(Box::new(move |answer| {
+        let sender = answer.clone();
+        let thread = std::thread::Builder::new().name("smudge-paste".into());
+        let reads = thread.spawn(move || {
+            let _ = sender.send(text_of(read_to_end(pipe, LATER_TIMEOUT, READ_LIMIT)));
+        });
+        if reads.is_err() {
+            let _ = answer.send(None);
         }
-        let left = deadline.checked_duration_since(Instant::now())?;
-        let bytes = read_to_end(reader, left, READ_LIMIT)?;
-        (!bytes.is_empty()).then(|| decode(bytes))
+    }))
+}
+
+/// Returns the text that a program sent. A program that sent nothing has none.
+pub(crate) fn text_of(bytes: Option<Vec<u8>>) -> Option<String> {
+    bytes.filter(|bytes| !bytes.is_empty()).map(decode)
+}
+
+impl Clipboard for WaylandClipboard {
+    fn get(&mut self) -> Option<String> {
+        let deadline = Instant::now() + READ_TIMEOUT;
+        match self.ask()? {
+            Asked::Own(text) => Some(text),
+            Asked::Pipe(pipe) => {
+                let left = deadline.checked_duration_since(Instant::now())?;
+                text_of(read_to_end(pipe, left, READ_LIMIT))
+            }
+        }
+    }
+
+    fn read(&mut self) -> Reading {
+        read_later(self.ask())
     }
 
     fn set(&mut self, text: String) {
@@ -299,7 +347,8 @@ pub(crate) fn flush_within(connection: &Connection, timeout: Duration) -> bool {
 /// Reads `pipe` until the writer closes it.
 ///
 /// Returns `None` when the writer neither finishes nor closes the pipe
-/// within `timeout`, or when reading fails.
+/// within `timeout`, when it writes nothing for [`READ_TIMEOUT`], or when
+/// reading fails.
 fn read_to_end(pipe: PipeReader, timeout: Duration, limit: usize) -> Option<Vec<u8>> {
     read_to_end_with(pipe, timeout, limit, None::<fn() -> bool>)
 }
@@ -325,7 +374,7 @@ pub(crate) fn read_to_end_with(
                 .checked_duration_since(Instant::now())?
                 .min(Duration::from_millis(10))
         } else {
-            left
+            left.min(READ_TIMEOUT)
         };
         let left = Timespec::try_from(left).ok()?;
         let mut fds = [PollFd::new(&pipe, PollFlags::IN)];

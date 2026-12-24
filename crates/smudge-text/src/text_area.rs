@@ -165,6 +165,10 @@ impl Widget for TextArea {
         self.chrome.layout(rect, content);
     }
 
+    fn switched_off(&mut self) {
+        self.chrome.pastes.borrow_mut().clear();
+    }
+
     fn writing_direction_changed(&mut self, direction: WritingDirection) {
         if self.chrome.set_direction(direction) {
             self.placeholder.get_mut().invalidate_style();

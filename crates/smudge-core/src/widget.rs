@@ -192,6 +192,11 @@ pub trait Widget: Any + type_name::TypeName {
     /// paint data here. The default does nothing.
     fn writing_direction_changed(&mut self, _direction: WritingDirection) {}
 
+    /// Tells the widget that it was switched off with
+    /// [`Element::disabled`](crate::element::Element::disabled), so it can give
+    /// up what it still waits for. The default does nothing.
+    fn switched_off(&mut self) {}
+
     /// Receives the computed text style at mount and whenever it changes,
     /// including the sampled color of a running transition. A change during
     /// mounting can replace the initial inherited values before layout.
