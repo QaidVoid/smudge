@@ -18,6 +18,7 @@ pixels = ["dep:smudge-cpu"]
 [package.metadata.smudge.android]
 id = "dev.smudge.consumer"
 label = "Smudge shapes"
+languages = ["en", "ar"]
 permissions = [
     "android.permission.CAMERA",
     "android.permission.RECORD_AUDIO",

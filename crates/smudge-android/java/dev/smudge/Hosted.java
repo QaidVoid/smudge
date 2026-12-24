@@ -57,6 +57,9 @@ final class Hosted {
     /** Whether the picture draws it. */
     private boolean draws;
 
+    /** Whether the app has it in a part that it reads from right to left. */
+    private boolean mirrored;
+
     /**
      * The width at which the app wants to know how high the view is, or zero, and what the view said
      * there in this activity, or -1.
@@ -118,15 +121,23 @@ final class Hosted {
     }
 
     /**
-     * Takes the place of a view from a picture, with its edges, whether it is drawn and the width at
-     * which it says how high it is, or zero.
+     * Takes the place of a view from a picture, with its edges, whether it is drawn, the width at
+     * which it says how high it is, or zero, and whether it is mirrored.
      */
     static void place(
-            int number, int left, int top, int right, int bottom, boolean draws, int width) {
+            int number,
+            int left,
+            int top,
+            int right,
+            int bottom,
+            boolean draws,
+            int width,
+            boolean mirrored) {
         Hosted hosted = at(number);
         hosted.ask(width);
         hosted.place.set(left, top, right, bottom);
         hosted.draws = draws;
+        hosted.mirrored = mirrored;
         hosted.seen = picture;
     }
 
@@ -211,6 +222,8 @@ final class Hosted {
     }
 
     private void show() {
+        frame.setLayoutDirection(
+                mirrored ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
         boolean asks = asked != 0 && told < 0;
         if (asks || frame.getWidth() != place.width() || frame.getHeight() != place.height()) {
             layout();

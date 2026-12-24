@@ -707,6 +707,7 @@ fn seven() -> Rc<dyn Any> {
     Rc::new(Place {
         source: Rc::new(Source::new(7)),
         width: 0,
+        mirrored: false,
     })
 }
 
@@ -722,7 +723,7 @@ fn a_hosted_view_is_drawn_between_what_comes_before_and_after_it() {
     });
     let drawn = [wire::RECT, RED_ARGB, wire::HOSTED, 7, wire::RECT, RED_ARGB];
     assert_eq!(ints[..6], drawn);
-    assert_eq!(ints[6..], [wire::PLACE, 7, 10, 20, 60, 50, 1, 0]);
+    assert_eq!(ints[6..], [wire::PLACE, 7, 10, 20, 60, 50, 1, 0, 0]);
     assert!(!hides);
 }
 
@@ -749,7 +750,7 @@ fn a_hosted_view_outside_of_its_clip_keeps_its_place_and_is_not_drawn() {
         list.push_op(view(SLOT, Corners::ZERO));
         list.pop_clip();
     });
-    assert_eq!(ints, [wire::PLACE, 7, 10, 20, 60, 50, 0, 0]);
+    assert_eq!(ints, [wire::PLACE, 7, 10, 20, 60, 50, 0, 0, 0]);
     assert!(!hides);
 }
 
@@ -765,11 +766,11 @@ fn a_view_in_two_places_takes_the_first_where_it_can_be_drawn() {
             }
         });
         let drawn = ints.iter().filter(|int| **int == wire::HOSTED).count();
-        (drawn, ints[ints.len() - 8..].to_vec())
+        (drawn, ints[ints.len() - 9..].to_vec())
     };
-    assert_eq!(placed(0), (1, vec![wire::PLACE, 7, 0, 0, 5, 5, 1, 0]));
-    assert_eq!(placed(1), (1, vec![wire::PLACE, 7, 10, 0, 15, 5, 1, 0]));
-    assert_eq!(placed(3), (0, vec![wire::PLACE, 7, 0, 0, 5, 5, 0, 0]));
+    assert_eq!(placed(0), (1, vec![wire::PLACE, 7, 0, 0, 5, 5, 1, 0, 0]));
+    assert_eq!(placed(1), (1, vec![wire::PLACE, 7, 10, 0, 15, 5, 1, 0, 0]));
+    assert_eq!(placed(3), (0, vec![wire::PLACE, 7, 0, 0, 5, 5, 0, 0, 0]));
 }
 
 #[test]
@@ -789,7 +790,7 @@ fn a_clip_around_a_hosted_view_opens_no_layer_and_cuts_whole_pixels() {
     assert_eq!(clipped(false)[..2], [wire::CLIP_PART, 1]);
     let hosts = clipped(true);
     assert_eq!(hosts[..2], [wire::CLIP_PART, 2]);
-    let list = &hosts[..hosts.len() - 8];
+    let list = &hosts[..hosts.len() - 9];
     let ends = list.iter().filter(|int| **int == wire::RESTORE).count();
     assert_eq!(ends, 1);
 }
@@ -801,7 +802,7 @@ fn a_hosted_view_hides_only_while_it_is_faded_or_rounded() {
             build(list, view(SLOT, Corners::all(radius)));
         });
         assert_eq!(ints.contains(&wire::HOSTED), !hides);
-        assert_eq!(ints[ints.len() - 2], i32::from(!hides));
+        assert_eq!(ints[ints.len() - 3], i32::from(!hides));
         hides
     };
     let faded = |opacity: f32| {
@@ -846,7 +847,7 @@ fn views_in_rows(place: f32, moved: i32) -> [[i32; 2]; 2] {
             list.pop_offset();
         });
         let record = &ints[ints.len() - 8..];
-        [record[3], record[5]]
+        [record[2], record[4]]
     })
 }
 
@@ -870,6 +871,7 @@ fn a_hosted_view_without_a_height_has_its_place_and_width_but_is_not_drawn() {
         let source = Rc::new(Place {
             source: Rc::new(Source::new(7)),
             width: 50,
+            mirrored: true,
         });
         let flat = Rect::new(10.0, top, 60.0, top);
         let (ints, _) = with_external(source, 1.0, |list, view| {
@@ -878,8 +880,8 @@ fn a_hosted_view_without_a_height_has_its_place_and_width_but_is_not_drawn() {
             list.pop_clip();
         });
         assert!(!ints.contains(&wire::HOSTED));
-        ints[ints.len() - 7..].to_vec()
+        ints[ints.len() - 8..].to_vec()
     };
-    assert_eq!(place(20.0), [7, 10, 20, 60, 20, 0, 50]);
-    assert_eq!(place(40.0), [7, 10, 40, 60, 40, 0, 50]);
+    assert_eq!(place(20.0), [7, 10, 20, 60, 20, 0, 50, 1]);
+    assert_eq!(place(40.0), [7, 10, 40, 60, 40, 0, 50, 1]);
 }

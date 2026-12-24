@@ -14,7 +14,7 @@ use smudge_core::image::Image;
 use smudge_core::paint::PaintOp;
 use smudge_core::path::{Path, PathPaint};
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
-use smudge_core::style::{Direction, Edges, pct, px};
+use smudge_core::style::{Direction, Edges, WritingDirection, pct, px};
 use smudge_core::text::{TextRole, TextScale, text_scale};
 use smudge_core::timer;
 use smudge_core::widget::{PaintCx, Widget, panel};
@@ -1311,6 +1311,117 @@ fn a_main_without_an_app_says_so_and_finishes_the_activity() {
     host.create(1, 0, 0, 2.0);
     assert_eq!(LOG.take(), ["main returned without running an app"]);
     assert_eq!(header(&host, wire::REQUESTS), wire::FINISH);
+}
+
+/// The language, the direction, the formats, and whether the clock counts 24
+/// hours.
+type Spoken = (
+    Option<String>,
+    WritingDirection,
+    Option<String>,
+    Option<bool>,
+);
+
+/// A phone with an app that has texts in `languages` and notes what it reads.
+fn speaking(languages: &'static [&'static str]) -> (Host, Rc<RefCell<Vec<Spoken>>>) {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let noted = Rc::clone(&seen);
+    let main = move || {
+        let noted = Rc::clone(&noted);
+        let view = move || {
+            RenderEffect::new(move || {
+                let window::Locale {
+                    formats, hours_24, ..
+                } = window::locale();
+                let shown = (window::language(), window::writing_direction());
+                noted
+                    .borrow_mut()
+                    .push((shown.0, shown.1, formats, hours_24));
+            });
+            panel()
+        };
+        let options = WindowOptions::default().languages(languages.iter().copied());
+        run::run(options, view).expect("the options are sound");
+    };
+    (Host::new(main, log).expect("a pair of sockets"), seen)
+}
+
+#[test]
+fn an_app_follows_the_languages_of_the_person_from_its_start_on() {
+    use WritingDirection::{LeftToRight, RightToLeft};
+
+    let (mut host, seen) = speaking(&["en", "ar"]);
+    let spoken = |language: &str, direction, formats: Option<&str>, hours_24| {
+        let language = Some(String::from(language));
+        (
+            language,
+            direction,
+            formats.map(String::from),
+            Some(hours_24),
+        )
+    };
+    let mirrored = |host: &Host| header(host, wire::REQUESTS) & wire::MIRRORED != 0;
+    host.locale("fr-FR,ar-EG,en-US", "fr-CA", true, None);
+    host.create(1, 200, 100, 2.0);
+    let arabic = spoken("ar", RightToLeft, Some("fr-CA"), true);
+    assert_eq!(*seen.borrow(), [arabic], "the first build knows them");
+    assert!(mirrored(&host));
+    host.started(1);
+    host.frame(1, 0);
+
+    seen.borrow_mut().clear();
+    host.locale("fr-FR,ar-EG,en-US", "fr-CA", true, None);
+    assert!(seen.borrow().is_empty(), "nothing changed");
+    host.locale("en-US-u-fw-mon", "en-US", false, None);
+    assert_ne!(host.requests() & wire::FRAME, 0);
+    host.frame(1, 1);
+    let english = spoken("en", LeftToRight, Some("en-US"), false);
+    assert_eq!(seen.take(), [english]);
+    assert!(!mirrored(&host));
+
+    host.locale("ar-EG", "ar-EG", false, None);
+    host.stopped(1);
+    host.destroyed(1, true);
+    seen.borrow_mut().clear();
+    host.create(2, 200, 100, 2.0);
+    let last = |seen: &RefCell<Vec<Spoken>>| seen.borrow().last().cloned();
+    let arabic = spoken("ar", RightToLeft, Some("ar-EG"), false);
+    assert_eq!(last(&seen), Some(arabic));
+    host.started(2);
+    host.locale("", "", false, None);
+    host.frame(2, 2);
+    assert_eq!(last(&seen), Some(spoken("en", LeftToRight, None, false)));
+}
+
+#[test]
+fn a_debug_build_says_when_the_package_lists_other_languages() {
+    let cases: [(&[&str], Option<&str>, bool); 11] = [
+        (&["en", "ar"], Some("ar,EN"), false),
+        (&["en", "ar"], Some("en"), true),
+        (&["en", "ar"], Some("en,ar,fr"), true),
+        (&["en", "ar"], Some(""), true),
+        (&["en", "ar"], None, false),
+        (&["pt_BR", "iw"], Some("pt-BR,he"), false),
+        (&["pt-BR", "he"], Some("pt-PT,he"), true),
+        (&["en"], Some(""), false),
+        (&["en"], Some("ar"), true),
+        (&[], Some(""), false),
+        (&[], Some("en,ar"), true),
+    ];
+    for (named, listed, differ) in cases {
+        let (mut host, _) = speaking(named);
+        LOG.take();
+        host.locale("en-US", "en-US", true, listed.map(String::from));
+        host.create(1, 200, 100, 2.0);
+        host.locale("en-US", "en-US", true, listed.map(String::from));
+        let log = LOG.take();
+        assert_eq!(
+            log.len(),
+            usize::from(differ),
+            "{named:?} {listed:?}: {log:?}"
+        );
+        assert!(log.iter().all(|line| line.contains(&named.join(", "))));
+    }
 }
 
 #[test]

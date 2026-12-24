@@ -52,6 +52,7 @@ final class Replay {
     static final int DARK_ICONS = 65536;
     static final int DARK_ICONS_BELOW = 131072;
     static final int TELL = 262144;
+    static final int MIRRORED = 524288;
 
     static final int CLEAR = 1;
     static final int RECT = 2;
@@ -340,7 +341,7 @@ final class Replay {
                     at = gradient(number, at);
                     break;
                 case PLACE:
-                    if (at + 6 > end) {
+                    if (at + 7 > end) {
                         return false;
                     }
                     Hosted.place(
@@ -350,8 +351,9 @@ final class Replay {
                             ints[at + 2],
                             ints[at + 3],
                             ints[at + 4] != 0,
-                            ints[at + 5]);
-                    at += 6;
+                            ints[at + 5],
+                            ints[at + 6] != 0);
+                    at += 7;
                     break;
                 case KEEP:
                     if (!keep(number, at, end)) {

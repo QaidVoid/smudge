@@ -3,9 +3,9 @@
 # they found.
 # Usage: run.sh SERIAL [--pixels | --scroll SECONDS | --cards SECONDS |
 # --idle SECONDS | --motion SECONDS | --chart SECONDS | --around | --hands |
-# --looks | --services | --reader | --menu | --typing COUNT | --edits | --quiet |
-# --bridge | --permissions | --files | --hosted | --step | --surfaces |
-# --tenth SECONDS] [--release].
+# --looks | --language | --services | --reader | --menu | --typing COUNT |
+# --edits | --quiet | --bridge | --permissions | --files | --hosted | --step |
+# --surfaces | --tenth SECONDS] [--release].
 # The tools come from ANDROID_HOME and JAVA_HOME, as for `cargo smudge android
 # build`. With --pixels it compares pages of cells with the CPU renderer. An
 # emulator has to keep its own density for that, because the one of Android 10
@@ -24,6 +24,9 @@
 # icons that the app asks for. With --looks it changes the dark
 # theme, the animations and the contrast of the system while the app runs, and
 # sets them to Android's own values at the end, which runs only on an emulator.
+# With --language it changes the languages and the clock of the system, on an
+# emulator too, the language of the app alone and the keyboard, and sets them
+# back also when it is interrupted.
 # With --services it checks the
 # clipboard, links and a screen that stays on, which runs only on an emulator,
 # and one without a mail app. With --reader it reads the app as a screen reader
@@ -86,6 +89,10 @@ case "${1:-}" in
         ;;
     --looks)
         check=.Looks
+        shift
+        ;;
+    --language)
+        check=.Language
         shift
         ;;
     --hands)
@@ -166,6 +173,10 @@ if [ "$check" = .Permissions ] && [ -z "$qemu" ]; then
     echo 'the check of permissions runs only on an emulator' >&2
     exit 1
 fi
+if [ "$check" = .Language ] && [ -z "$qemu" ]; then
+    echo 'the check of the language changes the one of the system, so it runs only on an emulator' >&2
+    exit 1
+fi
 if [ "$check" = .Looks ] && [ -z "$qemu" ]; then
     echo 'the check of looks changes settings of the system, so it runs only on an emulator' >&2
     exit 1
@@ -197,6 +208,28 @@ if [ "$extras" = '-e quiet 1' ]; then
     trap '"$adb" -s "$serial" shell ime reset >/dev/null' EXIT
     "$adb" -s "$serial" shell ime enable "$keys"
     "$adb" -s "$serial" shell ime set "$keys"
+fi
+if [ "$check" = .Language ]; then
+    speak() {
+        checks="$("$adb" -s "$serial" shell pm path dev.smudge.consumer.check | tr -d '\r')"
+        "$adb" -s "$serial" shell "CLASSPATH=${checks#package:} app_process / dev.smudge.consumer.check.Speak ${1:-}"
+    }
+    spoken="$(speak | tr -d '\r')"
+    clock="$("$adb" -s "$serial" shell settings get system time_12_24 | tr -d '\r')"
+    keyboard="$("$adb" -s "$serial" shell settings get secure default_input_method | tr -d '\r')"
+    app=dev.smudge.consumer
+    alone="$("$adb" -s "$serial" shell "cmd locale get-app-locales $app --user 0" 2>/dev/null | tr -d '\r' | sed -n 's/.*\[\(.*\)\].*/\1/p')"
+    before() {
+        speak "$spoken"
+        "$adb" -s "$serial" shell ime set "$keyboard" >/dev/null
+        "$adb" -s "$serial" shell "cmd locale set-app-locales $app --user 0 --locales $alone" >/dev/null 2>&1 || true
+        case "$clock" in
+            null) "$adb" -s "$serial" shell settings delete system time_12_24 ;;
+            *) "$adb" -s "$serial" shell settings put system time_12_24 "$clock" ;;
+        esac
+    }
+    trap before EXIT
+    trap 'exit 1' HUP INT TERM
 fi
 # An emulator with Android 10 lets only root switch the dark theme.
 if [ "$check" = .Looks ] && [ "$("$adb" -s "$serial" shell getprop ro.build.version.sdk | tr -d '\r')" = 29 ]; then

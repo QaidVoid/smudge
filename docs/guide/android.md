@@ -911,6 +911,24 @@ background = { light = "#f6f7f9", dark = "#14161a" }
 
 **The bars of the system** lie over the app, and their icons are dark or light after what the app draws there. Each bar goes by itself, so a dark header gets light icons while the bar at the bottom keeps dark ones. What counts is the last plain rectangle that covers the whole bar, such as the background of the root, a header or the shade behind a dialog, blended over what lies below it. Without one it is the window color. Content that scrolls does not count, and neither does a photo or a gradient behind a bar, so put a header with a plain color over a photo that would hide the icons.
 
+## Languages
+
+An app shows the first of the person's languages that it has texts in, and mirrors when that one is written from right to left. The app names its languages in its options, as [Right-to-left interfaces](/guide/layout#right-to-left-interfaces) shows. A change in the settings of Android reaches the app while it runs, and what the person has typed, selected and scrolled to stays.
+
+From Android 13 on, the person can also choose a language for one app alone. Android offers that only for an app whose package says which languages it has, so name them in `Cargo.toml` too:
+
+```toml
+[package.metadata.smudge.android]
+id = "com.example.myapp"
+languages = ["en", "ar"]
+```
+
+**Both lists have to be the same.** Android offers the languages of the package, and the app shows only those that it names itself. A debug build on Android 13 or later compares the two when the app starts, and writes a line to the log when they differ. It does not notice a list that the app changes later.
+
+`commands::locale()` has the person's languages in order. Its `hours_24` says whether they chose a clock of 24 hours, and a change of that counts once the person comes back to the app. Its `formats` is the language and the region whose formats Android itself uses for dates and numbers.
+
+Views of Android in the app are mirrored with the part of the app around them, also when the system reads the other way. The menu of Android over a selection is in the language of the system, or in the one that the person chose for the app, and has the direction of that.
+
 ## The size of text
 
 People choose the size of text in Android's settings, and every font size in the app follows it, whether a builder, a stylesheet or a span of a rich text names it. A change of the setting lays the text out again while the app runs. Lengths in `em` grow with the text, and lengths in pixels stay, so give a box that holds text a height that can grow.

@@ -16,9 +16,9 @@ use smudge_core::app::{App, FrameOutput};
 use smudge_core::clipboard::Clipboard;
 use smudge_core::geometry::{Point, Rect};
 use smudge_core::input::{PointerKind, TextTouch};
-use smudge_core::style::Edges;
+use smudge_core::style::{Edges, WritingDirection};
 use smudge_core::text::TextScale;
-use smudge_core::window::{BackEdge, BackProgress, Cursor};
+use smudge_core::window::{BackEdge, BackProgress, Cursor, Locale};
 use smudge_platform::PlatformError;
 use smudge_platform::backend::{
     DriverHandle, ExternalEvent, ExternalPresenter, ExternalWindow, Outcome, SurfaceRequest,
@@ -84,6 +84,9 @@ pub(crate) struct Host {
     told: bool,
     /// Whether the log says that a hosted view does not show.
     told_hidden: bool,
+    /// The languages that the package of a debug build lists, until they are
+    /// compared with the ones that the app names.
+    listed: Option<String>,
     /// The state of the selection outside of a field that Java last ticked for.
     selection: Option<u64>,
     /// The same moment on the clocks of Rust and of Java. Taking it once keeps
@@ -128,6 +131,7 @@ impl Host {
             light: Cell::default(),
             covered: Cell::default(),
             appearance: Cell::default(),
+            locale: RefCell::default(),
             called: Cell::new(false),
             refresh_rate: Cell::default(),
             services: Rc::default(),
@@ -158,6 +162,7 @@ impl Host {
             log,
             told: false,
             told_hidden: false,
+            listed: None,
             selection: None,
             clock: None,
             woken,
@@ -275,6 +280,36 @@ impl Host {
                     appearance.report(app.app());
                 }
                 host.follow_changes();
+            }
+            host.turn();
+        })
+    }
+
+    /// Takes the person's languages, joined with commas, the one whose formats
+    /// dates and numbers take, and whether their clock counts 24 hours, also
+    /// before the app starts. `listed` has the languages that the package of a
+    /// debug build lists, joined in the same way.
+    pub(crate) fn locale(
+        &mut self,
+        languages: &str,
+        formats: &str,
+        hours_24: bool,
+        listed: Option<String>,
+    ) -> i32 {
+        self.call(|host| {
+            let mut locale = Locale::default();
+            locale.languages = tags(languages).map(String::from).collect();
+            locale.formats = tags(formats).next().map(String::from);
+            locale.hours_24 = Some(hours_24);
+            if *host.canvas.locale.borrow() != locale {
+                host.canvas.locale.replace(locale.clone());
+                if let Some(app) = &mut host.app {
+                    app.app().set_system_locale(locale);
+                }
+                host.follow_changes();
+            }
+            if host.app.is_none() {
+                host.listed = listed;
             }
             host.turn();
         })
@@ -675,9 +710,32 @@ impl Host {
                 app.app().point_by_finger();
                 app.app().mark_pieces();
                 self.keyboard.watch(app.app());
+                self.compare_languages(app.app().languages());
                 self.app = Some(app);
             }
             Err(error) => (self.log)(&format!("the app could not start: {error}")),
+        }
+    }
+
+    /// Tells the log when the package lists other languages than `named`, the
+    /// ones of the app. An app with one language needs no list.
+    fn compare_languages(&mut self, named: &[String]) {
+        let Some(listed) = self.listed.take() else {
+            return;
+        };
+        let same = |tag: &str, other: &str| plain(tag) == plain(other);
+        let missing = named
+            .iter()
+            .any(|name| !tags(&listed).any(|tag| same(tag, name)));
+        let unknown = tags(&listed).any(|tag| !named.iter().any(|name| same(tag, name)));
+        if unknown || missing && (named.len() > 1 || !listed.is_empty()) {
+            (self.log)(&format!(
+                "the package lists the languages [{}] and the app names [{}]. Android offers \
+                 the person those of the package, so make the languages in \
+                 [package.metadata.smudge.android] the same",
+                tags(&listed).collect::<Vec<_>>().join(", "),
+                named.join(", ")
+            ));
         }
     }
 
@@ -818,6 +876,10 @@ impl Host {
         }
         if self.app.as_ref().is_some_and(DriverHandle::takes_back) {
             requests |= wire::BACK;
+        }
+        let direction = self.app.as_mut().map(|app| app.app().writing_direction());
+        if direction == Some(WritingDirection::RightToLeft) {
+            requests |= wire::MIRRORED;
         }
         if self.canvas.services.wait() {
             requests |= wire::SERVICES;
@@ -972,6 +1034,8 @@ struct Canvas {
     covered: Cell<[f32; 2]>,
     /// What Android's settings say about the look of apps.
     appearance: Cell<Appearance>,
+    /// The languages and the clock that the person chose.
+    locale: RefCell<Locale>,
     /// Whether a call from Java runs.
     called: Cell<bool>,
     /// How often the display refreshes in a second, once Java told.
@@ -988,6 +1052,25 @@ struct Canvas {
 /// interrupts is repeated.
 fn ring(mut wake: impl Write) {
     while matches!(wake.write(&[1]), Err(error) if error.kind() == io::ErrorKind::Interrupted) {}
+}
+
+/// The language tags in a list that Java joined with commas.
+fn tags(list: &str) -> impl Iterator<Item = &str> {
+    list.split(',').filter(|tag| !tag.is_empty())
+}
+
+/// The tag as Android writes it, in small letters. Android knows three languages
+/// by an old code too.
+fn plain(tag: &str) -> String {
+    let tag = tag.to_ascii_lowercase().replace('_', "-");
+    let (language, rest) = tag.split_at(tag.find('-').unwrap_or(tag.len()));
+    let language = match language {
+        "in" => "id",
+        "iw" => "he",
+        "ji" => "yi",
+        now => now,
+    };
+    format!("{language}{rest}")
 }
 
 /// The window of the app, which only notes what the driver asks for.
@@ -1008,6 +1091,7 @@ impl ExternalWindow for Window {
 
     fn prepare(&self, app: &mut App) {
         self.0.appearance.get().report(app);
+        app.set_system_locale(self.0.locale.borrow().clone());
         self.0.restored.give(app);
     }
 

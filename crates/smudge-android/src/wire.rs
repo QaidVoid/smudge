@@ -23,6 +23,7 @@
 //! | `insets` | view, left, top, right, bottom, keyboard, ahead | What the system's bars and the cutout cover at each edge of the view, and how far the keyboard reaches from its bottom, in pixels. When it is ahead, the keyboard is still on its way there, and only the edges count |
 //! | `fontScale` | twelve sizes | What the sizes of `TextScale::SAMPLED` are on this device with the person's text size, in logical pixels |
 //! | `appearance` | dark, contrast, reduced motion, accent | What Android's settings say about the look of apps. The accent is a color, or zero without one. Java calls it before `create` too, so that the first frame fits |
+//! | `locale` | languages, formats, 24 hours, listed | The person's languages in order, as tags with commas between them, the tag whose formats dates and numbers take, and whether their clock counts 24 hours. In a debug build from Android 13 on, the last one has the languages that the package lists, and otherwise it is null. Java calls it before `create` too |
 //! | `backMoves` | view, progress, edge | The back gesture has come this far, from 0 to 1, from the left edge (0), the right one (1) or none |
 //! | `backStops` | view | The person let go of the back gesture |
 //! | `back` | view | The person asked to go back while the last answer had [`BACK`] |
@@ -184,7 +185,7 @@
 use std::ffi::CStr;
 
 /// The native methods, by name and signature.
-pub(crate) const METHODS: [(&CStr, &CStr); 43] = [
+pub(crate) const METHODS: [(&CStr, &CStr); 44] = [
     (c"wakes", c"(J)I"),
     (c"create", c"(IIIF)I"),
     (c"restore", c"(Ljava/lang/String;Ljava/lang/String;[B[I)Z"),
@@ -196,6 +197,10 @@ pub(crate) const METHODS: [(&CStr, &CStr); 43] = [
     (c"insets", c"(IIIIIIZ)I"),
     (c"fontScale", c"(FFFFFFFFFFFF)I"),
     (c"appearance", c"(ZZZI)I"),
+    (
+        c"locale",
+        c"(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;)I",
+    ),
     (c"backMoves", c"(IFI)I"),
     (c"backStops", c"(I)I"),
     (c"back", c"(I)I"),
@@ -349,6 +354,8 @@ pub(crate) const LIMITED: i32 = 32768;
 pub(crate) const DARK_ICONS: i32 = 65536;
 /// The same for the bar at the bottom.
 pub(crate) const DARK_ICONS_BELOW: i32 = 131072;
+/// The app is laid out from right to left, so the view is too.
+pub(crate) const MIRRORED: i32 = 524288;
 /// Call `tell`, because a screen reader has something to hear.
 #[cfg(feature = "a11y")]
 pub(crate) const TELL: i32 = 262144;
@@ -531,7 +538,7 @@ pub(crate) const PATH_FREE: i32 = 5;
 /// that a picture leaves out leaves the window. Integers: its number, its four
 /// edges in whole pixels, one while the picture draws it or else zero, and
 /// the width at which Java asks the view for its height and tells `viewHeight`,
-/// or zero.
+/// or zero, and one for a view that is laid out from right to left or else zero.
 pub(crate) const PLACE: i32 = 6;
 /// Makes a gradient. Integers: its number, which no path has at the time, where
 /// its floats start, one for a linear shape, two for a radial and three for a

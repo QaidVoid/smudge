@@ -7,7 +7,7 @@ use smudge_core::element::Element;
 use smudge_core::geometry::{Corners, Rect, Size};
 use smudge_core::paint::{External, PaintOp};
 use smudge_core::reactive::{Owner, RwSignal, WeakOwner, prelude::*};
-use smudge_core::style::Length;
+use smudge_core::style::{Length, WritingDirection};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Panel, Widget};
 
@@ -252,6 +252,7 @@ impl Widget for HostedSlot {
         let place: Rc<dyn Any> = Rc::new(Place {
             source: Rc::clone(&self.source),
             width,
+            mirrored: cx.writing_direction == WritingDirection::RightToLeft,
         });
         let content = External::new(number as u64, 0, None, Some(place));
         out.push(PaintOp::External {
@@ -282,6 +283,9 @@ impl Widget for HostedSlot {
 /// something around it is faded, and where it has rounded corners or lies in an
 /// area that cuts round corners, the view does not show, and the element shows
 /// its background. A debug build says so in the log once.
+///
+/// The view gets the writing direction of the element, so in a mirrored part of
+/// the app it is mirrored too, whatever the language of the system is.
 ///
 /// A view shows in one place. When several elements have the same one, the first
 /// that can show it does.

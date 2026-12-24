@@ -113,6 +113,7 @@ pub unsafe fn load<E: Display>(
         insets as *mut c_void,
         font_scale as *mut c_void,
         appearance as *mut c_void,
+        locale as *mut c_void,
         back_moves as *mut c_void,
         back_stops as *mut c_void,
         back as *mut c_void,
@@ -361,6 +362,28 @@ extern "system" fn appearance(
         accent: (accent != 0).then_some(Color::rgb(r, g, b)),
     };
     with(|host| host.appearance(appearance))
+}
+
+extern "system" fn locale(
+    env: *mut JNIEnv,
+    _: jclass,
+    languages: jstring,
+    formats: jstring,
+    hours_24: jboolean,
+    listed: jstring,
+) -> jint {
+    // SAFETY: Java passes the environment of this thread, two live strings and
+    // one that is live or null.
+    let [languages, formats, listed] = unsafe {
+        [
+            Some(units(env, languages)),
+            Some(units(env, formats)),
+            (!listed.is_null()).then(|| units(env, listed)),
+        ]
+    }
+    .map(|text| text.map(|text| String::from_utf16_lossy(&text)));
+    let [languages, formats] = [languages, formats].map(Option::unwrap_or_default);
+    with(|host| host.locale(&languages, &formats, hours_24, listed))
 }
 
 extern "system" fn back_moves(

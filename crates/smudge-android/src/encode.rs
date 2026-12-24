@@ -84,7 +84,7 @@ pub(crate) struct Encoder {
     /// The pixels that the waiting glyphs can change.
     waiting: PixelRect,
     /// The integers of [`wire::PLACE`] for each hosted view.
-    places: Vec<[i32; 7]>,
+    places: Vec<[i32; 8]>,
     /// Whether a hosted view is left out because of what is around it.
     hides: bool,
     pieces: Pieces,
@@ -241,6 +241,8 @@ pub(crate) struct Place {
     /// The width in pixels at which the view says how high it is, or zero when
     /// the layout knows.
     pub(crate) width: i32,
+    /// Whether the element reads from right to left.
+    pub(crate) mirrored: bool,
 }
 
 /// A view that Java draws.
@@ -1027,7 +1029,17 @@ impl Encoder {
         let [left, top, right, bottom] = edges.map(|edge| (edge + 0.01).round() as i32);
         let bottom = if high == rect { bottom } else { top };
         let draws = i32::from(shown.is_some());
-        let place = [number, left, top, right, bottom, draws, place.width];
+        let mirrored = i32::from(place.mirrored);
+        let place = [
+            number,
+            left,
+            top,
+            right,
+            bottom,
+            draws,
+            place.width,
+            mirrored,
+        ];
         match placed {
             None => self.places.push(place),
             Some(at) if shown.is_some() => self.places[at] = place,

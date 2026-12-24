@@ -1059,6 +1059,28 @@ fn a_window_without_the_focus_keeps_the_word_and_the_connection() {
 }
 
 #[test]
+fn a_change_of_the_language_keeps_the_word_and_the_connection() {
+    let (mut phone, value, connection) = Phone::typing("hello ", false);
+    phone
+        .host
+        .app
+        .as_mut()
+        .expect("the app runs")
+        .app()
+        .set_languages(["en", "ar"]);
+    phone.write(connection, wire::COMPOSE, "wor", 1);
+    phone.refresh();
+    phone.host.locale("ar-EG,en-US", "ar-EG", true, None);
+    phone.write(connection, wire::COMPOSE, "world", 1);
+    phone.refresh();
+    assert_eq!(value.get(), "hello world");
+    assert_eq!(phone.told(), [11, 11, 6, 11]);
+    phone.write(connection, wire::COMMIT, "word", 1);
+    phone.refresh();
+    assert_eq!(value.get(), "hello word");
+}
+
+#[test]
 fn a_new_view_goes_on_with_the_same_field() {
     let (mut phone, value, old) = Phone::typing("", false);
     phone.write(old, wire::COMMIT, "one ", 1);

@@ -15,7 +15,9 @@
 //! that a screen reader reads. With `restores` a page comes back after Android
 //! ended the process. With `form` the form is there for typing, and with
 //! `typing` it has a field for each kind of text. With `reading` a list has
-//! text to select. The variable names the scene for a person too, who opens the
+//! text to select. `check/Language.java` changes the language of the system for
+//! `language`, which has texts in Arabic, and `untranslated`, which has none.
+//! The variable names the scene for a person too, who opens the
 //! app from the launcher, when it is set while the app is built.
 #![forbid(unsafe_code)]
 
@@ -25,6 +27,7 @@ mod around;
 mod chart;
 mod files;
 mod form;
+mod language;
 mod motion;
 mod notes;
 mod reader;
@@ -74,6 +77,8 @@ pub fn main() -> Result<(), PlatformError> {
         Some("reading") => run(options, reading::view),
         Some("around") => around::run_bars(options),
         Some("looks") => run(WindowOptions::default(), looks),
+        Some("language") => run(options.languages(["en", "ar"]), language::view),
+        Some("untranslated") => run(options, language::view),
         Some("dialog") => around::run_dialog(options),
         Some("bands") => run(options, bands),
         Some("services") => services::run(options),

@@ -1,6 +1,8 @@
 package dev.smudge;
 
+import android.app.LocaleConfig;
 import android.app.UiModeManager;
+import android.content.pm.ApplicationInfo;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.graphics.Canvas;
@@ -9,8 +11,10 @@ import android.graphics.Rect;
 import android.graphics.Region;
 import android.os.Build;
 import android.os.Handler;
+import android.os.LocaleList;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.format.DateFormat;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Choreographer;
@@ -34,6 +38,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * The view that shows the app.
@@ -209,6 +214,7 @@ final class SmudgeView extends ViewGroup
         density = density();
         Handlers.attach(activity, resumed);
         tellAppearance();
+        tellLocale();
         follow(Native.create(number, getWidth(), getHeight(), density));
         tellFontScale();
         tellInsets(getRootWindowInsets(), false);
@@ -268,6 +274,7 @@ final class SmudgeView extends ViewGroup
         if (current == this) {
             Handlers.resume(resumed);
             tellAppearance();
+            tellLocale();
         }
         follow(Native.paused(number, paused));
     }
@@ -487,6 +494,8 @@ final class SmudgeView extends ViewGroup
         input.answer(requests);
         menu.answer(requests);
         keepScreenOn((requests & Replay.SCREEN_ON) != 0);
+        setLayoutDirection(
+                (requests & Replay.MIRRORED) != 0 ? LAYOUT_DIRECTION_RTL : LAYOUT_DIRECTION_LTR);
         limited = (requests & Replay.LIMITED) != 0;
         if (limited && fast) {
             hurry(false);
@@ -690,6 +699,7 @@ final class SmudgeView extends ViewGroup
         if (current == this) {
             tellFontScale();
             tellAppearance();
+            tellLocale();
         }
         resized();
         tellLongPress();
@@ -884,6 +894,24 @@ final class SmudgeView extends ViewGroup
                         : 0;
         boolean dark = night == Configuration.UI_MODE_NIGHT_YES;
         follow(Native.appearance(dark, contrast, speed == 0, accent));
+    }
+
+    /**
+     * Tells the languages in the order of the person. The configuration of the activity can have
+     * them in another order, after the languages that a Java library brings.
+     */
+    private void tellLocale() {
+        String listed = null;
+        int flags = activity.getApplicationInfo().flags;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && (flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            LocaleList languages = new LocaleConfig(activity).getSupportedLocales();
+            listed = languages == null ? "" : languages.toLanguageTags();
+        }
+        boolean hours24 = DateFormat.is24HourFormat(activity);
+        String languages = LocaleList.getDefault().toLanguageTags();
+        String formats = Locale.getDefault(Locale.Category.FORMAT).toLanguageTag();
+        follow(Native.locale(languages, formats, hours24, listed));
     }
 
     /**

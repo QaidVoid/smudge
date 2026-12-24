@@ -186,8 +186,8 @@ impl Java {
                     at += 6;
                 }
                 wire::PLACE => {
-                    self.hosted.push(ints[at - 1..at + 6].to_vec());
-                    at += 6;
+                    self.hosted.push(ints[at - 1..at + 7].to_vec());
+                    at += 7;
                 }
                 wire::DROP => drop(self.parts.remove(&number).expect("a part to drop")),
                 _ => panic!("unknown change {change}"),
@@ -664,7 +664,11 @@ impl Widget for Content {
         }
         if let Some(number) = self.view {
             let source = Rc::new(Source::new(number));
-            let place = Rc::new(Place { source, width: 0 });
+            let place = Rc::new(Place {
+                source,
+                width: 0,
+                mirrored: false,
+            });
             out.push(PaintOp::External {
                 rect: Rect::new(x0 + 5.0, y0 + 4.0, x1 - 9.0, y1 - 4.0),
                 radius: Corners::ZERO,

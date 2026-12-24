@@ -94,7 +94,8 @@ impl Phone {
                             )),
                     )
             };
-            run::run(WindowOptions::default(), build).expect("the options are sound");
+            run::run(WindowOptions::default().languages(["en", "ar"]), build)
+                .expect("the options are sound");
         };
         let log = |line: &str| LOG.with_borrow_mut(|log| log.push(String::from(line)));
         let mut host = Host::new(main, log).expect("a pair of sockets");
@@ -124,7 +125,7 @@ impl Phone {
     fn places(&self) -> Vec<Vec<i32>> {
         let ints = self.host.integers();
         let records = &ints[ints[wire::BITMAPS] as usize..ints[wire::INTS] as usize];
-        records.chunks(8).map(<[i32]>::to_vec).collect()
+        records.chunks(9).map(<[i32]>::to_vec).collect()
     }
 
     /// The widths at which the app wants to know how high its view is.
@@ -161,13 +162,26 @@ fn an_element_that_goes_and_comes_back_keeps_its_view() {
     let [(VIEW, number)] = phone.wishes()[..] else {
         panic!("Java hears of one view");
     };
-    let place = vec![wire::PLACE, number, 0, 0, 100, 40, 1, 0];
+    let place = vec![wire::PLACE, number, 0, 0, 100, 40, 1, 0, 0];
     assert_eq!(phone.places(), std::slice::from_ref(&place));
     phone.change(|app| app.shown.set(false));
     assert!(phone.places().is_empty());
     phone.change(|app| app.shown.set(true));
     assert_eq!(phone.places(), [place]);
     assert!(phone.wishes().is_empty());
+}
+
+#[test]
+fn a_view_is_mirrored_with_the_app_around_it() {
+    let mut phone = Phone::new();
+    let mut speak = |languages: &str| {
+        phone.host.locale(languages, languages, true, None);
+        phone.frame();
+        phone.places()[0][2..].to_vec()
+    };
+    assert_eq!(speak("en-US"), [0, 0, 100, 40, 1, 0, 0]);
+    assert_eq!(speak("ar-EG"), [100, 0, 200, 40, 1, 0, 1]);
+    assert_eq!(speak("en-US"), [0, 0, 100, 40, 1, 0, 0]);
 }
 
 #[test]
@@ -233,7 +247,7 @@ fn a_view_without_a_height_gets_the_one_it_asks_for_and_keeps_its_room() {
     };
     assert_eq!(says(&mut phone, 60).1, 40, "a height of the app counts");
     phone.change(|app| app.height.set(Length::Auto));
-    assert_eq!(phone.places()[0][2..], [0, 0, 100, 60, 1, 100]);
+    assert_eq!(phone.places()[0][2..], [0, 0, 100, 60, 1, 100, 0]);
     assert_eq!(says(&mut phone, 90), (true, 90));
     assert_eq!(says(&mut phone, 90), (false, 90));
     assert_eq!(says(&mut phone, 91), (true, 92), "no row is cut off");
@@ -286,7 +300,7 @@ fn an_element_right_after_the_part_in_sight_asks_for_its_height() {
     assert_eq!(phone.asked(), [100]);
     phone.host.view_height(number, 100, 60);
     phone.change(|app| app.above.set(px(40.0)));
-    assert_eq!(phone.places()[0][2..], [0, 80, 100, 140, 1, 100]);
+    assert_eq!(phone.places()[0][2..], [0, 80, 100, 140, 1, 100, 0]);
 }
 
 #[test]
@@ -305,7 +319,7 @@ fn an_element_alone_in_a_card_that_cuts_asks_for_its_height() {
     assert_eq!(phone.asked(), [100]);
     phone.host.view_height(number, 100, 60);
     phone.frame();
-    assert_eq!(phone.places()[0][2..], [0, 0, 100, 60, 1, 100]);
+    assert_eq!(phone.places()[0][2..], [0, 0, 100, 60, 1, 100, 0]);
     phone.host.view_height(number, 100, 0);
     phone.frame();
     phone.change(|app| app.width.set(px(80.0)));

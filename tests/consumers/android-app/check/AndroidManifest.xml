@@ -37,6 +37,9 @@
         android:name="dev.smudge.consumer.check.Race"
         android:targetPackage="dev.smudge.consumer" />
     <instrumentation
+        android:name="dev.smudge.consumer.check.Language"
+        android:targetPackage="dev.smudge.consumer" />
+    <instrumentation
         android:name="dev.smudge.consumer.check.Looks"
         android:targetPackage="dev.smudge.consumer" />
     <instrumentation

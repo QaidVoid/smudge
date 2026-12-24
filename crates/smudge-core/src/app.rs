@@ -976,6 +976,12 @@ impl App {
         DeferredWakes::run(|writes| self.apply_writing_direction(writes, direction));
     }
 
+    /// Returns the direction that the app is laid out in, without a subscription.
+    #[doc(hidden)]
+    pub fn writing_direction(&self) -> WritingDirection {
+        self.surface.tree.default_writing_direction()
+    }
+
     fn apply_writing_direction(&mut self, writes: &mut DeferredWakes, direction: WritingDirection) {
         self.each_surface(|surface| {
             writes.set(&surface.window.borrow().direction, direction);
@@ -1022,6 +1028,11 @@ impl App {
     pub fn set_languages(&mut self, languages: impl IntoIterator<Item = impl Into<String>>) {
         self.languages = languages.into_iter().map(Into::into).collect();
         DeferredWakes::run(|writes| self.refresh_language(writes));
+    }
+
+    /// Returns the languages that [`App::set_languages`] last named.
+    pub fn languages(&self) -> &[String] {
+        &self.languages
     }
 
     /// Reports the languages and the formats that the person chose in the

@@ -2527,6 +2527,11 @@ impl WidgetTree {
         }
     }
 
+    /// Returns the direction of the app, which subtrees can override.
+    pub(crate) fn default_writing_direction(&self) -> WritingDirection {
+        self.writing_direction
+    }
+
     /// Updates the app default and resolves the mounted tree against it.
     pub(crate) fn set_writing_direction(&mut self, direction: WritingDirection) {
         if self.writing_direction == direction {

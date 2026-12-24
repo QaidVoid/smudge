@@ -31,6 +31,8 @@ final class Native {
 
     static native int appearance(boolean dark, boolean contrast, boolean reducedMotion, int accent);
 
+    static native int locale(String languages, String formats, boolean hours24, String listed);
+
     static native int backMoves(int view, float progress, int edge);
 
     static native int backStops(int view);
