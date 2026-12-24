@@ -636,7 +636,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-smudge"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "gimli",
  "libc",
@@ -1000,7 +1000,7 @@ dependencies = [
 
 [[package]]
 name = "docs-check"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3304,7 +3304,7 @@ dependencies = [
 
 [[package]]
 name = "smudge"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "insta",
  "rfd",
@@ -3325,7 +3325,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-a11y"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -3337,7 +3337,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-ads"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "smudge-android",
  "smudge-core",
@@ -3346,7 +3346,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-android"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "accesskit_android",
  "jni-sys 0.4.1",
@@ -3362,7 +3362,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-bench"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "smudge-core",
  "smudge-cpu",
@@ -3375,7 +3375,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "criterion",
  "insta",
@@ -3393,7 +3393,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-cpu"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytemuck",
  "insta",
@@ -3407,7 +3407,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-devtools"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "smudge-core",
  "smudge-test",
@@ -3417,7 +3417,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-gpu"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "futures-executor",
  "parley",
@@ -3436,7 +3436,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-image"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "gif",
  "image-webp",
@@ -3452,7 +3452,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-markdown"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "insta",
  "proptest",
@@ -3470,7 +3470,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-platform"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -3508,7 +3508,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-test"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "insta",
  "proptest",
@@ -3521,7 +3521,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-text"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "criterion",
  "crop",
@@ -3539,7 +3539,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-widgets"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "insta",
  "proptest",
