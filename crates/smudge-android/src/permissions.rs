@@ -37,8 +37,9 @@ const EXPLAIN: u8 = 8;
 const SETTINGS: u8 = 16;
 /// The person cannot dismiss the dialog of this Android version.
 const STAYS: u8 = 32;
-/// The answer came sooner than a person can give one.
-const SOON: u8 = 64;
+/// Android advised to explain the request once, and the app has not had the
+/// permission since. So the person said no at least once.
+const NOTED: u8 = 64;
 
 /// Returns what the person has said about `permission`, as a signal that
 /// follows it.
@@ -101,12 +102,12 @@ pub fn state(permission: Permission) -> ReadSignal<PermissionState> {
 /// # Limits
 ///
 /// Android answers a dialog that was dismissed and a request that it refused
-/// without a dialog in the same way. Only the time tells them apart. An answer
-/// within 0.4 seconds counts as refused, and a later one as dismissed. The first
-/// refusal can take longer, because Android starts a process for the dialog, and
-/// is [`PermissionState::Cancelled`] then. The next request finds that process
-/// running and is refused in time. On Android 10, where nobody can dismiss the
-/// dialog, every refusal is recognized.
+/// without a dialog in the same way. Smudge tells them apart by a note that the
+/// person said no before, which it keeps on the phone and outside of backups.
+/// One case stays wrong. When a person refused for good, chooses to be asked
+/// every time in the settings, and then dismisses the dialog, the answer is
+/// `Denied { can_ask_again: false }`, although a dialog can come again. So an app
+/// may ask again whenever the person presses the button for it.
 pub fn request(permission: Permission, on_result: impl FnOnce(PermissionState) + 'static) {
     let Some((permissions, owner)) = Permissions::here() else {
         return on_result(PermissionState::Cancelled);
@@ -304,7 +305,7 @@ impl Permissions {
             (true, false) => FOR_GOOD,
             (false, true) => UNKNOWN,
             (true, true) if facts & STAYS != 0 => UNKNOWN,
-            (false, false) if facts & (STAYS | SOON) != 0 => FOR_GOOD,
+            (false, false) if facts & (STAYS | NOTED) != 0 => FOR_GOOD,
             _ => PermissionState::Cancelled,
         }
     }

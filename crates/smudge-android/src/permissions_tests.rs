@@ -7,7 +7,7 @@ use smudge_core::window;
 use smudge_platform::permissions::{Permission, PermissionState};
 
 use super::{
-    ANSWERED, DECLARED, ENDED, EXPLAIN, GRANTED, LOOKED, POLICY, SETTINGS, SOON, STAYS,
+    ANSWERED, DECLARED, ENDED, EXPLAIN, GRANTED, LOOKED, NOTED, POLICY, SETTINGS, STAYS,
     open_settings, request, state,
 };
 use crate::bridge::Reply;
@@ -167,10 +167,10 @@ fn what_android_knew_before_and_after_the_dialog_tells_the_answer() {
         ),
         (0, EXPLAIN, AGAIN, AGAIN),
         (EXPLAIN, 0, FOR_GOOD, FOR_GOOD),
-        (0, SOON, FOR_GOOD, FOR_GOOD),
+        (0, NOTED, FOR_GOOD, FOR_GOOD),
         (0, 0, cancelled, AGAIN),
         (EXPLAIN, EXPLAIN, cancelled, AGAIN),
-        (EXPLAIN, EXPLAIN | SOON, cancelled, AGAIN),
+        (EXPLAIN, EXPLAIN | NOTED, cancelled, AGAIN),
         (STAYS, STAYS, FOR_GOOD, FOR_GOOD),
         (EXPLAIN | STAYS, EXPLAIN | STAYS, AGAIN, AGAIN),
     ] {
@@ -204,7 +204,7 @@ fn a_last_no_holds_through_a_pause_and_not_through_the_background() {
     let mut android = Android::new();
     let state = android.follows(Permission::Camera);
     android.asks(Permission::Camera);
-    android.ends(ANSWERED, CAMERA, DECLARED | SOON);
+    android.ends(ANSWERED, CAMERA, DECLARED | NOTED);
     android.facts.insert(CAMERA, DECLARED);
     android.returns();
     assert_eq!(state.get(), FOR_GOOD, "each dialog pauses the app");
@@ -215,7 +215,7 @@ fn a_last_no_holds_through_a_pause_and_not_through_the_background() {
     assert_eq!(state.get(), AGAIN);
 
     android.asks(Permission::Camera);
-    android.ends(ANSWERED, CAMERA, DECLARED | SOON);
+    android.ends(ANSWERED, CAMERA, DECLARED | NOTED);
     assert_eq!(state.get(), FOR_GOOD);
     android.facts.insert(CAMERA, DECLARED);
     android.app(open_settings);

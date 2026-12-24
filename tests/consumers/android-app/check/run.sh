@@ -328,6 +328,14 @@ if [ "$check" = .Permissions ]; then
         passed=no
     fi
     run -e part after || passed=no
+    if [ "$("$adb" -s "$serial" shell getprop ro.build.version.sdk | tr -d '\r')" -ge 30 ]; then
+        place=android.permission.ACCESS_COARSE_LOCATION
+        "$adb" -s "$serial" shell pm grant "$app" "$place"
+        run -e part granted || passed=no
+        "$adb" -s "$serial" shell pm revoke "$app" "$place"
+        "$adb" -s "$serial" shell pm clear-permission-flags "$app" "$place" user-set user-fixed
+        run -e part forgets || passed=no
+    fi
 fi
 # Ends the app at one point of a save, until it has met that point.
 ends() {

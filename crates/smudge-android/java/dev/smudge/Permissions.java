@@ -10,9 +10,10 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
+import java.io.File;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -35,10 +36,10 @@ public final class Permissions implements SmudgeHandler {
     static final int EXPLAIN = 8;
     static final int SETTINGS = 16;
     static final int STAYS = 32;
-    static final int SOON = 64;
+    static final int NOTED = 64;
 
-    /** Android refuses without a dialog in less time than a person needs to read one and leave. */
-    private static final long GLANCE = 400;
+    /** The start of the names of the files that say what the person refused. */
+    private static final String NOTE = "dev.smudge.refused.";
 
     private static final String CODE = "dev.smudge.permission";
 
@@ -54,7 +55,6 @@ public final class Permissions implements SmudgeHandler {
     private int asking;
 
     private String wanted;
-    private long since;
 
     /** Where the dialog came from, or null while Android makes that activity anew. */
     private Activity asker;
@@ -72,7 +72,7 @@ public final class Permissions implements SmudgeHandler {
     public void onCreate(Activity activity, SmudgeSender sender) {
         app = sender;
         if (asking != 0 && asker == null) {
-            end(activity, ENDED, 0);
+            end(activity, ENDED);
         }
     }
 
@@ -86,12 +86,11 @@ public final class Permissions implements SmudgeHandler {
             activity.startActivity(
                     new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, page));
         } else if (method.equals("look")) {
-            send(activity, number, LOOKED, 0, names);
+            send(activity, number, LOOKED, names);
         } else {
             asking = number;
             wanted = names;
             asker = activity;
-            since = SystemClock.uptimeMillis();
             code++;
             activity.requestPermissions(together(names), code);
         }
@@ -106,8 +105,7 @@ public final class Permissions implements SmudgeHandler {
                 || (names.length > 0 && !names[0].equals(split(open.wanted)[0]))) {
             return;
         }
-        boolean soon = SystemClock.uptimeMillis() - open.since < GLANCE;
-        open.end(activity, answers.length > 0 ? ANSWERED : ENDED, soon ? SOON : 0);
+        open.end(activity, answers.length > 0 ? ANSWERED : ENDED);
     }
 
     /** Lets the next object of this activity find the request that it made. */
@@ -127,7 +125,7 @@ public final class Permissions implements SmudgeHandler {
         if (state != null && state.getInt(CODE) == code) {
             open.asker = activity;
         } else {
-            open.end(activity, ENDED, 0);
+            open.end(activity, ENDED);
         }
     }
 
@@ -143,7 +141,7 @@ public final class Permissions implements SmudgeHandler {
         }
         boolean waits = activity.isChangingConfigurations() || Handlers.isWith(activity);
         if (activity.isFinishing() || !waits) {
-            open.end(activity, ENDED, 0);
+            open.end(activity, ENDED);
         } else {
             open.asker = null;
         }
@@ -153,16 +151,16 @@ public final class Permissions implements SmudgeHandler {
         return current != null && current.asking != 0 ? current : null;
     }
 
-    private void end(Activity activity, int kind, int more) {
+    private void end(Activity activity, int kind) {
         int number = asking;
         asking = 0;
         asker = null;
-        send(activity, number, kind, more, wanted);
+        send(activity, number, kind, wanted);
     }
 
-    private void send(Activity activity, int number, int kind, int more, String names) {
+    private void send(Activity activity, int number, int kind, String names) {
         byte[] text = names.getBytes(StandardCharsets.UTF_8);
-        int facts = more | facts(activity, split(names), number != 0 && kind == LOOKED);
+        int facts = facts(activity, split(names), number != 0 && kind == LOOKED);
         ByteBuffer message = ByteBuffer.allocate(6 + text.length);
         message.putInt(number).put((byte) kind).put((byte) facts).put(text);
         app.event(message.array());
@@ -207,7 +205,29 @@ public final class Permissions implements SmudgeHandler {
         if (activity.shouldShowRequestPermissionRationale(name)) {
             facts |= EXPLAIN;
         }
+        if (noted(activity, name, facts)) {
+            facts |= NOTED;
+        }
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.R ? facts | STAYS : facts;
+    }
+
+    /**
+     * Returns whether the person has refused a permission since the app had it last, and keeps that
+     * for the next start. Android tells it only until the denial that is the last one. A note that
+     * cannot be written or read counts as none.
+     */
+    private static boolean noted(Activity activity, String name, int facts) {
+        File note = new File(activity.getNoBackupFilesDir(), NOTE + name);
+        if ((facts & GRANTED) != 0) {
+            note.delete();
+        } else if ((facts & EXPLAIN) != 0) {
+            try {
+                note.createNewFile();
+            } catch (IOException | SecurityException error) {
+                return false;
+            }
+        }
+        return note.exists();
     }
 
     /** Returns whether the manifest has a permission. */

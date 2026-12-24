@@ -34,8 +34,10 @@ import java.util.regex.Pattern;
  * may do, so it refuses to run on a phone.
  *
  * <p>Android ends the process of an app that loses a permission, and this runs in that process. So
- * {@code run.sh} starts it three times: to ask, to leave answers behind for the next start, and to
- * read them there. Before the last one it takes a permission from the app while that runs.
+ * {@code run.sh} starts it several times: to ask, to leave answers behind for the next start, and to
+ * read them there. Before that one it takes a permission from the app while that runs. At the end it
+ * gives the app a permission that was refused for good, and takes it back as Android does with an app
+ * that nobody opens.
  */
 public final class Permissions extends Instrumentation {
     private static final String TAG = "smudge-check";
@@ -46,9 +48,6 @@ public final class Permissions extends Instrumentation {
 
     /** How long a person looks at a dialog at least, in milliseconds. */
     private static final int A_LOOK = 700;
-
-    /** Within this time an answer counts as a refusal and not as a dialog that was dismissed. */
-    private static final int IN_TIME = 400;
 
     private static final String[] ALLOW = {
         "permission_allow_foreground_only_button", "permission_allow_button"
@@ -111,6 +110,12 @@ public final class Permissions extends Instrumentation {
                     break;
                 case "after":
                     after();
+                    break;
+                case "granted":
+                    granted();
+                    break;
+                case "forgets":
+                    forgets();
                     break;
                 default:
                     lacks();
@@ -447,36 +452,33 @@ public final class Permissions extends Instrumentation {
     }
 
     /**
-     * Asks for what Android refuses without a dialog. The first answer is late when the process of
-     * the dialog has to start, and looks like a dialog that was dismissed. On a slow machine so can
-     * the ones after it, until one is in time.
+     * Asks for what Android refuses without a dialog. The answer is late here, because the process
+     * of the dialog has to start.
      */
     private void refused() throws Exception {
         for (int time = 0; time < 2; time++) {
             shell("am force-stop com.android.permissioncontroller");
             SystemClock.sleep(A_LOOK);
-            refusal("cold");
-            boolean known = false;
-            for (int warm = 0; warm < 20 && !known; warm++) {
-                known = refusal("warm");
-            }
-            holds(known, "a refusal is known as one");
+            tell("ask location");
+            await("a late refusal", () -> reports().contains("location got " + FOR_GOOD));
+            focus();
         }
     }
 
-    /** Returns whether the answer tells that Android refused, which an answer in time has to. */
-    private boolean refusal(String process) throws Exception {
-        long asked = SystemClock.uptimeMillis();
+    /** Lets the app see a permission that it got while it did not run. */
+    private void granted() throws Exception {
+        tell("follow location");
+        await("a permission from the settings", () -> reports().contains("location is Granted"));
+    }
+
+    /** Dismisses the dialog for a permission that the app had after a last denial. */
+    private void forgets() throws Exception {
         tell("ask location");
-        await("an answer", () -> reports().toString().contains("location got "));
-        long took = SystemClock.uptimeMillis() - asked;
-        boolean refused = reports().contains("location got " + FOR_GOOD);
-        boolean dismissed = reports().contains("location got Cancelled");
-        holds(
-                refused || dismissed && took >= IN_TIME,
-                "a refusal, " + process + " after " + took + " ms: " + reports());
-        focus();
-        return refused;
+        dialog("the dialog for a permission that Android took back", DENY);
+        SystemClock.sleep(A_LOOK);
+        seen.clear();
+        shell("input keyevent KEYCODE_BACK");
+        saw("a dialog that says nothing about the denials before", "location got Cancelled");
     }
 
     private void after() throws Exception {
