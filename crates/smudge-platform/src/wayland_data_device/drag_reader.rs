@@ -2,16 +2,17 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind, PipeReader, Read, Write};
+use std::net::Shutdown;
 use std::os::fd::BorrowedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 
-use super::{READ_CHUNK, READ_LIMIT, READ_POLL, paths_from_uri_list};
+use super::{READ_CHUNK, READ_LIMIT, paths_from_uri_list};
 
 /// Identifies a transfer independently from its seat and the next drag there.
 pub(super) type ReadId = u64;
@@ -101,8 +102,14 @@ impl Transfers {
         }
     }
 
-    /// Wakes the poll for queued work or clean shutdown. If the buffer is
-    /// full it already contains a wake byte.
+    /// Ends every wait of the reader, the present one and those to come, so it finds
+    /// that it should stop.
+    pub(super) fn end(&self) {
+        let _ = self.signal.shutdown(Shutdown::Write);
+    }
+
+    /// Wakes the poll for queued work. If the buffer is full it already contains a
+    /// wake byte.
     pub(super) fn wake(&self) {
         loop {
             match (&self.signal).write(&[0]) {
@@ -164,12 +171,14 @@ impl ReadJob {
 
 impl Reader {
     /// Polls the shared display, command wake socket, and all ongoing reads.
-    /// The caller holds Wayland's read guard only for this bounded polling
-    /// turn and reads the display only when flagged ready.
+    /// The caller holds Wayland's read guard only for this polling turn and reads
+    /// the display only when flagged ready. The turn ends after `most`, if there is
+    /// a limit.
     pub(super) fn poll(
         &mut self,
         display: Option<BorrowedFd<'_>>,
         watch_write: bool,
+        most: Option<Duration>,
     ) -> Result<Readiness, Errno> {
         let mut replies = self.commands();
         let now = Instant::now();
@@ -180,10 +189,9 @@ impl Reader {
                 job.deadline
                     .map(|deadline| deadline.saturating_duration_since(now))
             })
-            .min()
-            .unwrap_or(READ_POLL)
-            .min(READ_POLL);
-        let timeout = Timespec::try_from(wait).expect("drag poll duration fits");
+            .chain(most)
+            .min();
+        let timeout = wait.map(|wait| Timespec::try_from(wait).expect("drag poll duration fits"));
         let mut fds = vec![PollFd::new(&self.signal, PollFlags::IN)];
         if let Some(fd) = &display {
             let interest = if watch_write {
@@ -199,7 +207,7 @@ impl Reader {
                 .values()
                 .map(|job| PollFd::new(&job.pipe, PollFlags::IN)),
         );
-        match poll(&mut fds, Some(&timeout)) {
+        match poll(&mut fds, timeout.as_ref()) {
             Ok(_) | Err(Errno::INTR) => {}
             Err(error) => return Err(error),
         }

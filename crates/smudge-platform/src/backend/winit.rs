@@ -83,7 +83,7 @@ use crate::renderer::RendererChoice;
         target_os = "macos"
     ))
 ))]
-use crate::wayland_data_device::{SurfaceAddress, WaylandDataDevice};
+use crate::wayland_data_device::WaylandDataDevice;
 
 #[cfg(target_arch = "wasm32")]
 mod web;
@@ -1038,10 +1038,10 @@ impl WinitWindow {
             target_os = "macos"
         ))
     ))]
-    pub(super) fn wayland_surface(&self) -> Option<SurfaceAddress> {
+    pub(super) fn wayland_surface(&self) -> Option<usize> {
         match self.window.window_handle().ok()?.as_raw() {
             winit::raw_window_handle::RawWindowHandle::Wayland(handle) => {
-                Some(handle.surface.as_ptr() as SurfaceAddress)
+                Some(handle.surface.as_ptr() as usize)
             }
             _ => None,
         }
@@ -1249,12 +1249,14 @@ impl ApplicationHandler<PlatformEvent> for Platform {
             ))
         ))]
         if let Some(device) = &self.data_device {
-            let inputs = device.poll(|address| {
-                let surface = window_at(driver, address);
+            let inputs = device.poll(|surface| {
+                let surface =
+                    window_at(driver, wayland_client::Proxy::id(surface).as_ptr() as usize);
                 let wants =
                     surface.and_then(|surface| driver.on(surface, |_, app| app.wants_file_hover()));
                 (surface, wants == Some(true))
             });
+            device.conclude(|surface| driver.on(surface, |_, _| ()).is_some());
             for (surface, input) in inputs {
                 driver.on(surface, |pane, app| pane.input(app, input));
             }
@@ -1300,7 +1302,7 @@ fn report_monitors(driver: &mut Driver, monitors: &SharedMonitors) {
         target_os = "macos"
     ))
 ))]
-fn window_at(driver: &Driver, address: SurfaceAddress) -> Option<SurfaceId> {
+fn window_at(driver: &Driver, address: usize) -> Option<SurfaceId> {
     let mut panes = driver.panes.iter();
     panes
         .find(|pane| pane.backend.wayland_surface() == Some(address))

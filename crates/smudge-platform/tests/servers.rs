@@ -13,6 +13,9 @@
 #[path = "support/activation.rs"]
 mod activation;
 #[cfg(target_os = "linux")]
+#[path = "support/data.rs"]
+mod data;
+#[cfg(target_os = "linux")]
 #[path = "support/input_methods.rs"]
 mod input_methods;
 #[cfg(target_os = "linux")]
@@ -172,7 +175,8 @@ mod linux {
             .chain(crate::popups::CHECKS)
             .chain(crate::toplevels::CHECKS)
             .chain(crate::widgets::CHECKS)
-            .chain(crate::activation::CHECKS);
+            .chain(crate::activation::CHECKS)
+            .chain(crate::data::CHECKS);
         let count = checks.clone().count();
         for (name, check) in checks {
             let result = catch_unwind(AssertUnwindSafe(check));
@@ -298,6 +302,7 @@ mod linux {
                 .or_else(|| crate::toplevels::client(name))
                 .or_else(|| crate::widgets::client(name))
                 .or_else(|| crate::activation::client(name))
+                .or_else(|| crate::data::client(name))
         };
         if let Some(ended) = shell() {
             return ended;

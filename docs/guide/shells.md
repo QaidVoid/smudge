@@ -351,6 +351,15 @@ let options = WindowOptions {
 - A dialog with `modal: true` also blocks the frame of its parent, so nobody moves or closes the parent meanwhile.
 - Whether the compositor draws frames is known when the app starts. One that can, but leaves the frame of a window to the app, does not get this one.
 
+## Clipboard and dropped files
+
+Copy and paste work in the text fields of a surface without code of your own, and through `smudge::core::clipboard::with` in your handlers.
+
+- **Where the compositor has a data control protocol,** the app reaches the clipboard at any time.
+- **Elsewhere the surface needs the keyboard,** because the compositor takes a copy only from the program that has it. A button on a strip that never gets the keyboard cannot copy there, and `try_set` returns `false`.
+
+Files drop onto strips, popups and ordinary windows. See [File drops](./drag-and-drop#file-drops).
+
 ## Protocols of your own
 
 Smudge knows only the protocols it needs itself. A shell needs more, such as the list of open windows for a taskbar. `smudge::window::wayland` lets the app use them on the connection that Smudge has:

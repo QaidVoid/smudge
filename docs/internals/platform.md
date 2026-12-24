@@ -147,6 +147,18 @@ An answer names the commit that the input method knew. The last eight commits ke
 
 When two seats write in one window, the composed text belongs to the one that composed last, and the text input of the other one starts again. What that one answers before is dropped.
 
+## The clipboard and drops on Wayland
+
+`wayland_data_device.rs` holds the clipboard and the file drags of a connection, for both backends on Wayland. It has an event queue of its own, and a second object for each seat, which tells it the serials that a copy needs.
+
+A window of the windowing library does not tell when the shared socket has news for that queue. A thread reads the socket there. The backend for layer surfaces reads its socket itself, in the one place where its loop sleeps, and the thread follows only the pipes of drags. It sleeps while there are none. An event that something else reads, such as a roundtrip of the app, rings the bell of the loop.
+
+A copy waits until the compositor offers the app its own text back, and a paste until the other program closed its end of the pipe. Each takes a second at most, and the loop reads no socket in that time, so the wait reads it. The events for the windows stay in their queue until the wait is over, and keep their order. The wait reads only what is there already, because a thread of the app may be about to read the socket as well, and the library lets both read only together.
+
+Each seat has a clipboard of its own on this route. While the app handles a press, the backend for layer surfaces names the seat of that press, so a key pastes what the same person copied. At any other time, and in windows of the windowing library, the seat that typed last counts.
+
+What the other program sends is not trusted. A paste ends at 64 MiB and a list of files at 1 MiB. A list has a second from the drop on, and the app goes on meanwhile. A program that ends before it sent anything pastes nothing. The program that the files come from hears that they arrived only if their window is still there, because it may delete files that it believes to have been moved.
+
 ## The Android window
 
 `smudge-android` provides the window on Android through that contract. The Java side has these parts. `SmudgeActivity` loads the app's library and forwards the lifecycle. `SmudgeView` covers the whole window, draws and keeps the time. `Replay` turns a picture into calls on a `Canvas`, `Motion` hands the events of touch, pens and mice over, `Services` reaches the clipboard and other apps, `Handlers` runs the Java code that the app calls, and `Native` declares the native methods.

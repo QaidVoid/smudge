@@ -25,7 +25,7 @@ use wayland_client::{ConnectError, Connection, Dispatch, Proxy, QueueHandle, WEn
 
 use super::{
     CopyText, DragOffer, DragState, OfferTypes, PasteRequest, PendingCopy, PendingSource,
-    READ_LIMIT, Seat, State, paths_from_uri_list,
+    READ_LIMIT, READ_POLL, Seat, State, paths_from_uri_list,
 };
 
 fn simulate_drag(files: bool) -> Option<impl FnMut(wl_data_device::Event) -> Vec<InputEvent>> {
@@ -243,7 +243,11 @@ fn read_test_pipe(pipe: std::io::PipeReader) -> Option<Vec<PathBuf>> {
     transfers
         .read(pipe, Some(Instant::now() + super::READ_TIMEOUT))
         .expect("read request");
-    while !reader.poll(None, false).expect("poll pipe").transfers {}
+    while !reader
+        .poll(None, false, Some(READ_POLL))
+        .expect("poll pipe")
+        .transfers
+    {}
     transfers
         .take_ready()
         .0
@@ -968,7 +972,7 @@ fn start_hover(
 fn pump_drag_result(reader: &mut super::Reader) {
     for _ in 0..8 {
         if reader
-            .poll(None, false)
+            .poll(None, false, Some(READ_POLL))
             .expect("poll private pipe")
             .transfers
         {
@@ -1170,7 +1174,7 @@ fn drag_pipe_and_display_readiness_share_the_same_poll() {
         .expect("begin receive");
     write_short_uri(writer);
     let initial = reader
-        .poll(Some(display.as_fd()), false)
+        .poll(Some(display.as_fd()), false, Some(READ_POLL))
         .expect("poll both");
     assert!(initial.display);
     pump_drag_result(&mut reader);
@@ -1195,7 +1199,7 @@ fn hovering_past_the_drop_budget_does_not_expire_the_single_receive() {
     while Instant::now() < past_hover_budget {
         assert!(
             !reader
-                .poll(None, false)
+                .poll(None, false, Some(READ_POLL))
                 .expect("poll a still-hovering pipe")
                 .transfers,
             "hover elapsed must not expire a receive before release"
@@ -1293,4 +1297,19 @@ fn files_that_arrive_late_stay_with_the_window_they_were_dropped_on() {
         state.events.as_slice(),
         [(over, InputEvent::FileDropped { .. })] if *over == dropped_on
     ));
+}
+
+#[test]
+fn a_reader_that_ends_waits_for_nothing_even_after_it_took_the_news() {
+    let (transfers, mut reader) = super::Transfers::pair().expect("transfer link");
+    transfers.end();
+    reader
+        .poll(None, false, Some(Duration::ZERO))
+        .expect("the reader polls");
+    let since = Instant::now();
+    let most = Duration::from_secs(5);
+    reader
+        .poll(None, false, Some(most))
+        .expect("the reader polls");
+    assert!(since.elapsed() < most, "the thread would never end");
 }

@@ -57,6 +57,7 @@ use wayland_server::protocol::{
     wl_buffer::{self, WlBuffer},
     wl_callback::{self, WlCallback},
     wl_compositor::{self, WlCompositor},
+    wl_data_device_manager::WlDataDeviceManager,
     wl_keyboard::{self, KeymapFormat, WlKeyboard},
     wl_output::{self, WlOutput},
     wl_pointer::{self, WlPointer},
@@ -71,6 +72,7 @@ use wayland_server::{
     Resource,
 };
 
+use crate::data::Data;
 use crate::input_methods::TextInput;
 use crate::server::{PATIENCE, private, private_dir, wait_for};
 
@@ -110,6 +112,8 @@ pub(crate) struct Offer {
     pub(crate) shapes: bool,
     /// Whether it has input methods.
     pub(crate) text_inputs: bool,
+    /// The version of what carries the clipboard and drags, or 0 where nothing does.
+    pub(crate) data: u32,
     /// The version of the surfaces. From 6 on they have whole scales of their own.
     pub(crate) surfaces: u32,
     /// The version of the seat, whose mouse and keyboard are there from the start.
@@ -308,7 +312,8 @@ fn serve(
 
 /// What the compositor holds.
 pub(crate) struct Desk {
-    display: DisplayHandle,
+    /// Creates the objects that the compositor makes for its clients.
+    pub(crate) display: DisplayHandle,
     monitors: Vec<Monitor>,
     /// Every surface that a client ever made.
     pub(crate) surfaces: Vec<Surface>,
@@ -340,6 +345,8 @@ pub(crate) struct Desk {
     pub(crate) holds_tokens: bool,
     /// What the clients asked of their text inputs.
     pub(crate) text_inputs: Vec<TextInput>,
+    /// The clipboards and the drags.
+    pub(crate) data: Data,
     /// The globals of the seats that are there.
     offered: Vec<GlobalId>,
     seats: Vec<WlSeat>,
@@ -518,10 +525,13 @@ impl Desk {
         display.create_global::<Desk, WlCompositor, ()>(offer.surfaces, ());
         display.create_global::<Desk, WlShm, ()>(1, ());
         display.create_global::<Desk, ZxdgOutputManagerV1, ()>(3, ());
-        let seat = |_| display.create_global::<Desk, WlSeat, ()>(offer.seat, ());
-        let offered = (0..offer.seats).map(seat).collect();
+        let seat = |at| display.create_global::<Desk, WlSeat, usize>(offer.seat, at);
+        let offered = (0..offer.seats as usize).map(seat).collect();
         if offer.shapes {
             display.create_global::<Desk, WpCursorShapeManagerV1, ()>(1, ());
+        }
+        if offer.data > 0 {
+            display.create_global::<Desk, WlDataDeviceManager, ()>(offer.data, ());
         }
         if offer.text_inputs {
             display.create_global::<Desk, ZwpTextInputManagerV3, ()>(1, ());
@@ -565,6 +575,7 @@ impl Desk {
             tokens: Vec::new(),
             holds_tokens: false,
             text_inputs: Vec::new(),
+            data: Data::default(),
             offered,
             seats: Vec::new(),
             pointers: Vec::new(),
@@ -791,6 +802,21 @@ impl Desk {
         event: impl Fn(&WlKeyboard, &WlSurface),
     ) {
         event(&self.keyboards[which], &self.surfaces[at].object);
+    }
+
+    /// Does what [`Desk::type_at`] does with the keyboards of the seat numbered
+    /// `seat` alone. A client can have several of them.
+    pub(crate) fn type_from(
+        &mut self,
+        seat: usize,
+        at: usize,
+        event: impl Fn(&WlKeyboard, &WlSurface),
+    ) {
+        self.type_at(at, |keyboard, surface| {
+            if keyboard.data::<usize>() == Some(&seat) {
+                event(keyboard, surface);
+            }
+        });
     }
 
     /// Hands out the token numbered `at`.
@@ -1193,16 +1219,16 @@ impl GlobalDispatch<WlShm, ()> for Desk {
     }
 }
 
-impl GlobalDispatch<WlSeat, ()> for Desk {
+impl GlobalDispatch<WlSeat, usize> for Desk {
     fn bind(
         desk: &mut Desk,
         _: &DisplayHandle,
         _: &Client,
         new: New<WlSeat>,
-        (): &(),
+        at: &usize,
         init: &mut DataInit<'_, Desk>,
     ) {
-        let seat = init.init(new, ());
+        let seat = init.init(new, *at);
         seat.capabilities(Capability::Pointer | Capability::Keyboard);
         desk.seats.push(seat);
     }
@@ -1275,11 +1301,11 @@ requests!(
     }
 );
 
-requests!(WlSeat, (), wl_seat, |desk, _, request, _, init| {
+requests!(WlSeat, usize, wl_seat, |desk, _, request, at, init| {
     match request {
         wl_seat::Request::GetPointer { id } => desk.pointers.push(init.init(id, ())),
         wl_seat::Request::GetKeyboard { id } => {
-            let keyboard = init.init(id, ());
+            let keyboard = init.init(id, *at);
             if let Some(keymap) = &desk.keymap {
                 keymap.send(&keyboard);
             }
@@ -1327,7 +1353,7 @@ requests!(
         }
     }
 );
-requests!(WlKeyboard, (), wl_keyboard, |_, _, request, _, _| {
+requests!(WlKeyboard, usize, wl_keyboard, |_, _, request, _, _| {
     let _ = request;
 });
 requests!(WlPointer, (), wl_pointer, |desk, _, request, _, _| {

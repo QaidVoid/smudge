@@ -933,7 +933,7 @@ impl Backend {
             target_os = "macos"
         ))
     ))]
-    pub(crate) fn wayland_surface(&self) -> Option<crate::wayland_data_device::SurfaceAddress> {
+    pub(crate) fn wayland_surface(&self) -> Option<usize> {
         match *self {
             Backend::Winit(ref window) => window.wayland_surface(),
             _ => None,

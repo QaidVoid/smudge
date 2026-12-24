@@ -180,7 +180,8 @@ impl Clipboard for WaylandClipboard {
             return None;
         }
         let left = deadline.checked_duration_since(Instant::now())?;
-        read_to_end(reader, left, READ_LIMIT).map(decode)
+        let bytes = read_to_end(reader, left, READ_LIMIT)?;
+        (!bytes.is_empty()).then(|| decode(bytes))
     }
 
     fn set(&mut self, text: String) {

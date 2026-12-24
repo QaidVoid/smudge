@@ -123,9 +123,11 @@ use crate::driver::{Driver, FIRST_FRAME_HOLD, Setup, Wanted};
 use crate::error::{BackendError, PlatformError};
 use crate::renderer::RendererChoice;
 use crate::shm::OutgoingBuffer;
+use crate::wayland_data_device::WaylandDataDevice;
 
 mod activation;
 mod cursor;
+mod data;
 mod events;
 mod keyboard;
 mod outputs;
@@ -185,6 +187,8 @@ pub(crate) struct Shell {
     /// Missing where the compositor has no input methods.
     text_inputs: Option<ZwpTextInputManagerV3>,
     seats: RefCell<Seats>,
+    /// The clipboard and the drops. Missing where the compositor has none.
+    data: Option<WaylandDataDevice>,
     /// The press whose input the app handles right now.
     press: RefCell<Option<Press>>,
     /// The name of the window that it is in.
@@ -367,6 +371,10 @@ impl Prepared {
             (Capability::InputMethod, text_inputs.is_some()),
         ];
         capabilities.extend(offered.iter().filter(|(_, is)| *is).map(|(one, _)| *one));
+        let bell = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)
+            .map_err(|error| BackendError::new("the event loop could not be created", error))?;
+        let bell = Arc::new(bell);
+        let ringer = Arc::new(Ringer(Arc::downgrade(&bell)));
         let shell = Rc::new(Shell {
             connection: connection.clone(),
             listeners: RefCell::default(),
@@ -389,6 +397,7 @@ impl Prepared {
             outputs: RefCell::default(),
             text_inputs,
             seats: RefCell::default(),
+            data: WaylandDataDevice::on(connection.clone(), ringer.clone().into()),
             press: RefCell::default(),
             pressed: Cell::default(),
             kept: RefCell::default(),
@@ -412,11 +421,7 @@ impl Prepared {
             .roundtrip(&mut State(Rc::clone(&shell)))
             .map_err(broken)?;
 
-        let bell = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)
-            .map_err(|error| BackendError::new("the event loop could not be created", error))?;
-        let bell = Arc::new(bell);
         let (post, posted) = channel();
-        let ringer = Ringer(Arc::downgrade(&bell));
         let waker = Waker::new(move |event| {
             if post.send(event).is_ok() {
                 ringer.ring();
@@ -581,6 +586,7 @@ impl Run {
             }
             self.tell_news(driver);
             self.hand_over_input(driver);
+            data::tell(&self.state.0, driver);
             while !driver.closing()
                 && let Ok(event) = self.posted.try_recv()
             {
@@ -753,8 +759,16 @@ impl Run {
                 continue;
             }
             self.state.0.pressed.set(key);
+            let seat = press.as_ref().and_then(|press| press.seat.data().copied());
+            let act_for = |seat| {
+                if let Some(data) = &self.state.0.data {
+                    data.act_for(seat);
+                }
+            };
+            act_for(seat);
             self.state.0.press.replace(press);
             driver.event(surface, BackendEvent::Input(together));
+            act_for(None);
             self.open_windows(driver);
             let press = self.state.0.press.take();
             let kept = press

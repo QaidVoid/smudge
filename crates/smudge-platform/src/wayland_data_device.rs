@@ -1,8 +1,10 @@
 //! The window's Wayland data devices, for clipboard text and file drags.
 //!
 //! These events reach the client that owns the focused surface or the surface
-//! under a drag. Adopt winit's display and keep our own queue on it. One reader
-//! follows the shared socket and wakes the main loop when our queue has work.
+//! under a drag. So the devices live on the connection of the windows, with a
+//! queue of their own. On winit's display a thread reads the socket and wakes the
+//! main loop when that queue has work. The native backend reads its socket itself,
+//! and the thread only follows the pipes of drags there.
 //! Protocol dispatch does not run app callbacks; the window delivers any drag
 //! events after releasing its borrow of this client.
 
@@ -17,10 +19,12 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll, Waker};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use smudge_core::clipboard::Clipboard;
 use smudge_core::dropped_file::DroppedFile;
 use smudge_core::geometry::Point;
@@ -30,7 +34,7 @@ use wayland_client::backend::{Backend, WaylandError};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{
     wl_callback, wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source,
-    wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_touch,
+    wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_surface, wl_touch,
 };
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, event_created_child,
@@ -69,10 +73,6 @@ const MANAGER_VERSION: u32 = 3;
 /// The latest seat version we need, with release for the seat and its inputs.
 const SEAT_VERSION: u32 = 5;
 
-/// Names a surface of this client as its native window handle does, by the
-/// address of its protocol object. Zero names none.
-pub(crate) type SurfaceAddress = usize;
-
 /// The app's data-device client. Nothing is bound on other displays.
 #[derive(Clone)]
 pub(crate) struct WaylandDataDevice(Rc<RefCell<Client>>);
@@ -91,6 +91,24 @@ impl WaylandDataDevice {
         // objects are dropped. The foreign backend does not close winit's display.
         let backend = unsafe { Backend::from_foreign_display(foreign.cast()) };
         let connection = Connection::from_backend(backend);
+        Self::start(connection, wake, None, Some(display))
+    }
+
+    /// Opens the device client on the `connection` of a loop that reads the socket
+    /// itself and sleeps until `bell` wakes it.
+    pub(crate) fn on(connection: Connection, bell: Waker) -> Option<Self> {
+        let ring = bell.clone();
+        Self::start(connection, move || ring.wake_by_ref(), Some(bell), None)
+    }
+
+    /// Opens the device client on `connection`. The thread follows the socket too,
+    /// unless there is a `bell`.
+    fn start(
+        connection: Connection,
+        wake: impl Fn() + Send + Sync + 'static,
+        bell: Option<Waker>,
+        display: Option<OwnedDisplayHandle>,
+    ) -> Option<Self> {
         let (globals, queue) = registry_queue_init::<State>(&connection).ok()?;
         let handle = queue.handle();
         let manager = globals.bind(&handle, 1..=MANAGER_VERSION, ()).ok()?;
@@ -108,11 +126,13 @@ impl WaylandDataDevice {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let reader = {
-            let connection = connection.clone();
+            let connection = bell.is_none().then(|| connection.clone());
             let stop = Arc::clone(&stop);
-            std::thread::Builder::new()
-                .name("smudge-data-device".into())
-                .spawn(move || read_socket(connection, wake, stop, drag_reader))
+            let thread = std::thread::Builder::new().name("smudge-data-device".into());
+            thread.spawn(move || match connection {
+                Some(connection) => read_socket(connection, wake, stop, drag_reader),
+                None => read_pipes(wake, stop, drag_reader),
+            })
         };
         let Ok(reader) = reader else {
             state.release_all();
@@ -123,6 +143,7 @@ impl WaylandDataDevice {
             connection,
             queue,
             state,
+            bell,
             stop,
             reader: Some(reader),
             _display: display,
@@ -138,12 +159,12 @@ impl WaylandDataDevice {
     /// Dispatches pending protocol events and consumes the drag events, each
     /// with the surface it is for.
     ///
-    /// `target` names the surface at an address a drag enters and tells
-    /// whether it wants the files before the drop. The answer holds for the
-    /// whole drag, because a later window can get the address of a closed one.
+    /// `target` names the surface that a drag enters and tells whether it wants
+    /// the files before the drop. The answer holds for the whole drag, because a
+    /// later window can get the address of a closed one.
     pub(crate) fn poll(
         &self,
-        target: impl FnMut(SurfaceAddress) -> (Option<SurfaceId>, bool),
+        target: impl FnMut(&wl_surface::WlSurface) -> (Option<SurfaceId>, bool),
     ) -> Vec<(SurfaceId, InputEvent)> {
         let mut client = self.0.borrow_mut();
         client.dispatch();
@@ -159,33 +180,89 @@ impl WaylandDataDevice {
             .filter_map(|(surface, event)| Some((surface?, event)))
             .collect()
     }
+
+    /// Tells the programs whose files the last [`poll`](Self::poll) dropped that
+    /// they arrived, if the surface `is_there`. A program may delete a file that it
+    /// believes to have been moved, so one that reached no surface did not arrive.
+    pub(crate) fn conclude(&self, mut is_there: impl FnMut(SurfaceId) -> bool) {
+        let mut client = self.0.borrow_mut();
+        if client.state.dropped.is_empty() {
+            return;
+        }
+        for (surface, offer) in client.state.dropped.drain(..) {
+            if offer.version() >= 3 && surface.is_some_and(&mut is_there) {
+                offer.finish();
+            }
+            offer.destroy();
+        }
+        let _ = client.connection.flush();
+    }
+
+    /// Lets the clipboard act for the seat whose global is `seat`, as long as it has
+    /// the keyboard, while the app handles what somebody pressed there. Without one,
+    /// it acts for the seat that typed last.
+    pub(crate) fn act_for(&self, seat: Option<u32>) {
+        self.0.borrow_mut().state.acting = seat;
+    }
 }
 
 /// Owns the queue and its reader while the event loop lives.
 struct Client {
-    /// Shares the connection the windowing library owns.
+    /// Shares the connection of the windows.
     connection: Connection,
-    /// Receives our data and input events alongside winit's queue.
+    /// Receives our data and input events alongside the queue of the windows.
     queue: EventQueue<State>,
     /// Dispatch state, accessed only on the main thread.
     state: State,
-    /// Set before joining the shared socket reader.
+    /// What wakes the loop that reads the socket itself, if there is one. No
+    /// thread reads it then.
+    bell: Option<Waker>,
+    /// Set before joining the thread.
     stop: Arc<AtomicBool>,
     /// Joined before releasing the protocol objects or the display.
     reader: Option<JoinHandle<()>>,
-    /// Last field: owns the foreign display until the other fields are dropped.
-    _display: OwnedDisplayHandle,
+    /// Last field: owns a foreign display until the other fields are dropped.
+    _display: Option<OwnedDisplayHandle>,
 }
 
 impl Client {
-    /// Dispatches the events already read from the display without waiting.
+    /// Dispatches the events already read from the display without waiting. The
+    /// bell rings for each that anything but the loop reads later.
     fn dispatch(&mut self) -> bool {
-        if self.queue.dispatch_pending(&mut self.state).is_ok() {
-            true
-        } else {
+        let works = match &self.bell {
+            Some(bell) => {
+                let mut context = Context::from_waker(bell);
+                let done = self
+                    .queue
+                    .poll_dispatch_pending(&mut context, &mut self.state);
+                !matches!(done, Poll::Ready(Err(_)))
+            }
+            None => self.queue.dispatch_pending(&mut self.state).is_ok(),
+        };
+        if !works {
             self.state.release_all();
-            false
         }
+        works
+    }
+
+    /// Does what [`dispatch`](Self::dispatch) does while the app waits for an
+    /// answer, so the loop that reads the socket cannot do that.
+    fn dispatch_waiting(&mut self) -> bool {
+        if self.bell.is_some()
+            && let Some(guard) = self.queue.prepare_read()
+            && has_bytes(&guard.connection_fd())
+        {
+            match guard.read() {
+                Err(WaylandError::Io(error))
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+                Err(_) => {
+                    self.state.release_all();
+                    return false;
+                }
+                Ok(_) => {}
+            }
+        }
+        self.dispatch()
     }
 
     /// Reads the active seat's text, without waiting on our own selection source.
@@ -208,7 +285,8 @@ impl Client {
             return None;
         }
         let left = deadline.checked_duration_since(Instant::now())?;
-        read_to_end_with(reader, left, TEXT_LIMIT, Some(|| self.dispatch())).map(decode)
+        let bytes = read_to_end_with(reader, left, TEXT_LIMIT, Some(|| self.dispatch_waiting()));
+        bytes.filter(|bytes| !bytes.is_empty()).map(decode)
     }
 
     /// Publishes fresh text on the last keyboard seat using its latest serial.
@@ -230,7 +308,7 @@ impl Client {
         let mut synced = false;
         if flush_within(&self.connection, TEXT_TIMEOUT) {
             while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-                if !self.dispatch() {
+                if !self.dispatch_waiting() {
                     break;
                 }
                 if copy.barrier.load(Ordering::Relaxed) {
@@ -246,11 +324,18 @@ impl Client {
     }
 }
 
+/// Returns whether `socket` has something to read. Reading without that would wait
+/// for every other thread that is about to read it.
+fn has_bytes(socket: &impl AsFd) -> bool {
+    let mut fds = [PollFd::new(socket, PollFlags::IN)];
+    poll(&mut fds, Some(&Timespec::default())).is_ok_and(|ready| ready > 0)
+}
+
 impl Drop for Client {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(transfers) = &self.state.transfers {
-            transfers.wake();
+            transfers.end();
         }
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
@@ -321,6 +406,7 @@ fn read_socket(
         let ready = match reader.poll(
             guard.as_ref().map(|guard| guard.connection_fd()),
             watch_write,
+            Some(READ_POLL),
         ) {
             Ok(ready) => ready,
             Err(error) => {
@@ -357,6 +443,25 @@ fn read_socket(
     wake();
 }
 
+/// Follows the drag pipes alone, and sleeps while there are none.
+fn read_pipes(wake: impl Fn(), stop: Arc<AtomicBool>, mut reader: Reader) {
+    while !stop.load(Ordering::Relaxed) {
+        match reader.poll(None, false, None) {
+            Ok(ready) if ready.transfers => wake(),
+            Ok(_) => {}
+            Err(error) => {
+                smudge_core::diagnostics::warn(&format!(
+                    "the Wayland drop reader stopped: {error}"
+                ));
+                break;
+            }
+        }
+    }
+    reader.fail_all();
+    drop(reader);
+    wake();
+}
+
 /// The state the window's data and input devices reach.
 #[derive(Default)]
 struct State {
@@ -366,6 +471,8 @@ struct State {
     seats: BTreeMap<u32, Seat>,
     /// The most recent seat to deliver keyboard focus or a key.
     keyboard_seat: Option<u32>,
+    /// The seat of the press that the app handles right now, if it is known.
+    acting: Option<u32>,
     /// Drag events wait here until the window is ready to take its input.
     drags: Vec<(u32, wl_data_device::Event)>,
     /// The reader-thread link for URI transfer requests and completions.
@@ -381,6 +488,9 @@ struct State {
     /// Drag input for the windows to dispatch outside the queue borrow. What
     /// names no surface was over none of the app's windows.
     events: Vec<(Option<SurfaceId>, InputEvent)>,
+    /// The offers whose files were dropped, each with the surface they are for,
+    /// until it is known whether that is still there.
+    dropped: Vec<(Option<SurfaceId>, wl_data_offer::WlDataOffer)>,
 }
 
 impl State {
@@ -444,11 +554,18 @@ impl State {
         }
     }
 
-    /// The last keyboard seat, only while our client still has keyboard focus.
+    /// The seat that the clipboard acts for, only while our client still has its
+    /// keyboard focus.
     fn focused_seat(&self) -> Option<&Seat> {
         self.seats
-            .get(&self.keyboard_seat?)
+            .get(&self.clipboard_seat()?)
             .filter(|seat| seat.focused)
+    }
+
+    /// The seat of the press that the app handles, or else the last keyboard seat.
+    fn clipboard_seat(&self) -> Option<u32> {
+        let has_keys = |name: &u32| self.seats.get(name).is_some_and(|seat| seat.focused);
+        self.acting.filter(has_keys).or(self.keyboard_seat)
     }
 
     /// Records an input serial in event order, including across wraparound.
@@ -491,7 +608,7 @@ impl State {
         secret: bool,
         queue: &QueueHandle<Self>,
     ) -> Option<PendingCopy> {
-        let name = self.keyboard_seat?;
+        let name = self.clipboard_seat()?;
         let manager = self.manager.as_ref()?;
         let seat = self.seats.get_mut(&name).filter(|seat| seat.focused)?;
         let serial = seat.serial?;
@@ -542,7 +659,10 @@ impl State {
     }
 
     /// Handles queued drags. Starting a receive just hands off a pipe.
-    fn dispatch_drags(&mut self, target: impl FnMut(SurfaceAddress) -> (Option<SurfaceId>, bool)) {
+    fn dispatch_drags(
+        &mut self,
+        target: impl FnMut(&wl_surface::WlSurface) -> (Option<SurfaceId>, bool),
+    ) {
         self.dispatch_drag_events(target, request_files);
     }
 
@@ -550,7 +670,7 @@ impl State {
     /// supply private pipes without a compositor.
     fn dispatch_drag_events(
         &mut self,
-        mut target: impl FnMut(SurfaceAddress) -> (Option<SurfaceId>, bool),
+        mut target: impl FnMut(&wl_surface::WlSurface) -> (Option<SurfaceId>, bool),
         mut request: impl FnMut(
             &mut Transfers,
             &wl_data_offer::WlDataOffer,
@@ -587,6 +707,8 @@ impl State {
                 );
             }
             let surface = seat.drag.surface;
+            let dropped = seat.drag.dropped.take();
+            self.dropped.extend(dropped.map(|offer| (surface, offer)));
             self.publish_drag_events(name, surface, events);
         }
     }
@@ -619,15 +741,11 @@ impl State {
     fn complete_transfer(&mut self, completion: Completion) {
         let Completion { id, paths } = completion;
         if let Some(drop) = self.drops.remove(&id) {
-            let event = finish_drop(
-                drop.offer,
-                paths
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(DroppedFile::from_path)
-                    .collect(),
-                drop.position,
-            );
+            let files = paths.unwrap_or_default();
+            let files = files.into_iter().map(DroppedFile::from_path).collect();
+            let (event, offer) = finish_drop(drop.offer, files, drop.position);
+            self.dropped
+                .extend(offer.map(|offer| (drop.surface, offer)));
             if !matches!(event, InputEvent::FileHoverCancelled)
                 || self
                     .seats
@@ -1279,6 +1397,9 @@ struct DragState {
     offer: Option<DragOffer>,
     /// The pointer position in the window.
     position: Point,
+    /// The offer of a drop whose files were known before it, until the state takes
+    /// it.
+    dropped: Option<wl_data_offer::WlDataOffer>,
 }
 
 impl DragState {
@@ -1344,7 +1465,7 @@ impl DragState {
     fn event(
         &mut self,
         event: wl_data_device::Event,
-        target: &mut impl FnMut(SurfaceAddress) -> (Option<SurfaceId>, bool),
+        target: &mut impl FnMut(&wl_surface::WlSurface) -> (Option<SurfaceId>, bool),
         transfers: Option<&mut Transfers>,
         request: &mut impl FnMut(
             &mut Transfers,
@@ -1361,7 +1482,7 @@ impl DragState {
                 y,
                 id,
             } => {
-                let (surface, wants_hover) = target(surface.id().as_ptr() as SurfaceAddress);
+                let (surface, wants_hover) = target(&surface);
                 self.surface = surface;
                 self.position = Point {
                     x: x as f32,
@@ -1403,7 +1524,9 @@ impl DragState {
                     let deadline = Instant::now() + READ_TIMEOUT;
                     match drag.paths {
                         DragPaths::Ready(paths) => {
-                            events.push(finish_drop(drag.offer, paths, self.position))
+                            let (event, offer) = finish_drop(drag.offer, paths, self.position);
+                            events.push(event);
+                            self.dropped = offer;
                         }
                         DragPaths::Reading(id) => {
                             if let Some(link) = transfers {
@@ -1417,7 +1540,7 @@ impl DragState {
                             {
                                 return Some((id, drag.offer));
                             }
-                            events.push(finish_drop(drag.offer, Vec::new(), self.position));
+                            events.push(finish_drop(drag.offer, Vec::new(), self.position).0);
                         }
                     }
                 }
@@ -1440,22 +1563,18 @@ fn request_files(
     Some(id)
 }
 
-/// Concludes the offer only after reading the drop and never reports empties.
+/// Returns what the surface hears of a drop, and the offer when it has files, so it
+/// can be concluded. An offer without files is destroyed.
 fn finish_drop(
     offer: wl_data_offer::WlDataOffer,
     files: Vec<DroppedFile>,
     position: Point,
-) -> InputEvent {
-    let event = if files.is_empty() {
-        InputEvent::FileHoverCancelled
-    } else {
-        if offer.version() >= 3 {
-            offer.finish();
-        }
-        InputEvent::FileDropped { files, position }
-    };
-    offer.destroy();
-    event
+) -> (InputEvent, Option<wl_data_offer::WlDataOffer>) {
+    if files.is_empty() {
+        offer.destroy();
+        return (InputEvent::FileHoverCancelled, None);
+    }
+    (InputEvent::FileDropped { files, position }, Some(offer))
 }
 
 /// Parses the paths of a `text/uri-list`, the type a file manager offers.

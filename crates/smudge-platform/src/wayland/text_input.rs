@@ -17,7 +17,7 @@ use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
 
 use super::{Run, Shell, State};
 use crate::backend::{Backend, BackendEvent};
-use crate::driver::Driver;
+use crate::driver::{Driver, Pane};
 use crate::secret::is_secret;
 
 /// The most bytes of text that the protocol lets a client send.
@@ -354,14 +354,23 @@ fn purpose(purpose: ImePurpose) -> ContentPurpose {
 /// Returns the surface of the app that the window called `key` shows, while the
 /// app gets the keys that are typed there.
 fn surface_of(driver: &Driver, key: u64) -> Option<SurfaceId> {
-    let mut panes = driver.panes.iter().filter(|pane| pane.is_shown());
-    let pane = panes.find(|pane| match &pane.backend {
-        Backend::Layer(window) => window.0.is(key),
-        _ => false,
-    });
+    let pane = pane_of(driver, key);
     #[cfg(feature = "_devtools")]
     let pane = pane.filter(|pane| !pane.devtools.has_keys());
     pane.map(|pane| pane.id)
+}
+
+/// Returns the surface of the app that the window called `key` shows.
+pub(super) fn shown_by(driver: &Driver, key: u64) -> Option<SurfaceId> {
+    pane_of(driver, key).map(|pane| pane.id)
+}
+
+fn pane_of(driver: &Driver, key: u64) -> Option<&Pane> {
+    let mut panes = driver.panes.iter().filter(|pane| pane.is_shown());
+    panes.find(|pane| match &pane.backend {
+        Backend::Layer(window) => window.0.is(key),
+        _ => false,
+    })
 }
 
 /// Returns the state of the field that has the focus on `surface`, with all that

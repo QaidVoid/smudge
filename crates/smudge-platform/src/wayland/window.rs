@@ -40,6 +40,7 @@ use crate::color_scheme::Watch;
 use crate::driver::usable;
 use crate::error::PlatformError;
 use crate::present::Presenter;
+use crate::wayland_data_device::WaylandDataDevice;
 
 /// How many keys wait for the first frame of a window. Those that come after them
 /// are dropped, so that what is typed keeps its order.
@@ -1010,7 +1011,8 @@ impl LayerWindow {
 
     /// Opens the system's clipboard, or one in memory when there is none.
     pub(crate) fn clipboard(&self) -> Box<dyn Clipboard> {
-        crate::clipboard::open(|| None).unwrap_or_else(|| Box::new(MemoryClipboard::default()))
+        let core = || self.0.shell.data.as_ref().map(WaylandDataDevice::clipboard);
+        crate::clipboard::open(core).unwrap_or_else(|| Box::new(MemoryClipboard::default()))
     }
 }
 
