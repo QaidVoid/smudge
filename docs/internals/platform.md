@@ -169,7 +169,7 @@ What the other program sends is not trusted. A paste ends at 64 MiB and a list o
 
 `smudge-android` provides the window on Android through that contract. The Java side has these parts. `SmudgeActivity` loads the app's library and forwards the lifecycle. `SmudgeView` covers the whole window, draws and keeps the time. `Replay` turns a picture into calls on a `Canvas`, `Motion` hands the events of touch, pens and mice over, `Services` reaches the clipboard and other apps, `Handlers` runs the Java code that the app calls, and `Native` declares the native methods.
 
-**One thread runs the app.** The app, the driver, the encoder and the Java code that the app calls run on Android's UI thread, and Smudge starts no other. Android's render thread turns the recorded canvas into pixels.
+**One thread runs the app.** The app, the driver, the encoder and the Java code that the app calls run on Android's UI thread. Smudge starts two others, which only carry what the app prints to Android's log. Android's render thread turns the recorded canvas into pixels.
 
 **Only Java calls Rust.** A native method does its work, writes what the app wants from Android into a header, and returns. Java then reads the header and carries it out. It asks the choreographer for a frame or takes that back, sets one delayed message for the next deadline, or finishes the activity. No native method ever calls Java, so no call can find the driver busy with another one.
 

@@ -3351,6 +3351,7 @@ dependencies = [
  "accesskit_android",
  "jni-sys 0.4.1",
  "proptest",
+ "rustix 1.1.5",
  "smudge-core",
  "smudge-cpu",
  "smudge-platform",

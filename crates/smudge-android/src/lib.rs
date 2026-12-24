@@ -45,6 +45,8 @@ mod pictures;
 #[cfg(any(target_os = "android", all(test, unix)))]
 mod pieces;
 #[cfg(any(target_os = "android", all(test, unix)))]
+mod prints;
+#[cfg(any(target_os = "android", all(test, unix)))]
 mod run;
 #[cfg(any(target_os = "android", all(test, unix)))]
 mod wire;

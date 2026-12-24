@@ -1249,8 +1249,10 @@ Raise the [`version-code`](#set-up-an-app-you-have) with every release. Google P
 
 ## When it does not start
 
-An error that `main` returns, and the message of a panic, go to Android's log under the tag `smudge`. `cargo smudge android run` prints them, and this shows them for an app that is installed already:
+What the app prints with `println!` and `eprintln!`, an error that `main` returns, and the message of a panic go to Android's log under the tag `smudge`. `cargo smudge android run` prints them, and this shows them for an app that is installed already:
 
 ```sh
 adb logcat -s smudge
 ```
+
+A line of `println!` is there as information (`I`) and one of `eprintln!` as a warning (`W`). They show once the line ends. A long line comes in parts of 4000 bytes, and Android drops lines when an app prints thousands at once. A release build writes them too, and everybody who connects the phone to a computer can read them, so print nothing that belongs to the person. From the message of a panic, a release build leaves out what the app put together at run time.

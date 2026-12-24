@@ -24,11 +24,16 @@ use crate::host::appearance::Appearance;
 use crate::host::keyboard::{Call, characters};
 use crate::host::{self, Host, saved};
 use crate::motion::{Motion, newest};
-use crate::run;
-use crate::wire;
+use crate::{prints, run, wire};
 
 #[cfg(feature = "a11y")]
 mod reader;
+
+/// Android's priority of a line in the log that is good to know.
+const INFO: c_int = 4;
+
+/// Android's priority of a warning in the log.
+const WARN: c_int = 5;
 
 /// Android's priority of an error in the log.
 const ERROR: c_int = 6;
@@ -87,6 +92,10 @@ pub unsafe fn load<E: Display>(
         let all = cfg!(debug_assertions);
         log(&host::describe_panic(&place, panic.payload(), all));
     }));
+    let printed = prints::follow(|line| log_as(INFO, line), |line| log_as(WARN, line));
+    if let Err(error) = printed {
+        log(&format!("the log lacks what the app prints: {error}"));
+    }
     let host = Host::new(
         move || {
             if let Err(error) = main() {
@@ -188,9 +197,14 @@ pub unsafe fn load<E: Display>(
 
 /// Writes `text` to Android's log as an error of the tag `smudge`.
 fn log(text: &str) {
+    log_as(ERROR, text);
+}
+
+/// Writes `text` to Android's log with `priority` and the tag `smudge`.
+fn log_as(priority: c_int, text: &str) {
     let text = CString::new(text.replace('\0', " ")).unwrap_or_default();
     // SAFETY: both texts end with a zero and live until the call returns.
-    unsafe { __android_log_write(ERROR, c"smudge".as_ptr(), text.as_ptr()) };
+    unsafe { __android_log_write(priority, c"smudge".as_ptr(), text.as_ptr()) };
 }
 
 /// Runs `call` with the host of this thread.
