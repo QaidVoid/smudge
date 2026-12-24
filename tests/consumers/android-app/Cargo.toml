@@ -6,8 +6,8 @@ version = "0.1.0"
 publish = false
 
 [dependencies]
-smudge = { version = "0.6.0", path = "../../../crates/smudge", default-features = false, features = ["window", "a11y", "system-fonts", "markdown"] }
-smudge-cpu = { version = "0.6.0", path = "../../../crates/smudge-cpu", optional = true }
+smudge = { path = "../../../crates/smudge", default-features = false, features = ["window", "a11y", "system-fonts", "markdown"] }
+smudge-cpu = { path = "../../../crates/smudge-cpu", optional = true }
 
 [features]
 default = ["pixels"]

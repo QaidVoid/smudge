@@ -9,7 +9,7 @@ publish = false
 [workspace]
 
 [dependencies]
-smudge = { version = "0.6.0", path = "../../../crates/smudge" }
+smudge = { path = "../../../crates/smudge" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wayland-protocols-wlr = { version = "0.3.12", default-features = false, features = ["client"] }
