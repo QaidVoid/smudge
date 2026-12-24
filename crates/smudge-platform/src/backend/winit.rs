@@ -1357,6 +1357,16 @@ impl ApplicationHandler<PlatformEvent> for Platform {
         });
         self.follow(event_loop);
     }
+
+    /// Ends the app while the event loop is still there. The cleanup of the app can
+    /// ask a window for a redraw, for which the windowing library panics later on
+    /// X11.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(driver) = self.driver.take_if(|driver| driver.closing()) {
+            self.error = driver.finish().err();
+        }
+    }
 }
 
 /// Tells the app the monitors, and each window the one it is on.

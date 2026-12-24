@@ -176,6 +176,10 @@ mod linux {
             an_x11_window_opens_on_a_monitor_and_moves_to_another_one,
         ),
         (
+            "an_x11_app_ends_without_an_error_while_a_second_window_is_open",
+            an_x11_app_ends_without_an_error_while_a_second_window_is_open,
+        ),
+        (
             "timers_go_on_while_an_animated_wayland_window_is_covered",
             timers_go_on_while_an_animated_wayland_window_is_covered,
         ),
@@ -212,6 +216,10 @@ mod linux {
         ),
         (
             "an_x11_window_opens_on_a_monitor_and_moves_to_another_one",
+            "it is about X11",
+        ),
+        (
+            "an_x11_app_ends_without_an_error_while_a_second_window_is_open",
             "it is about X11",
         ),
     ];
@@ -731,6 +739,17 @@ mod linux {
             assert_eq!(first.as_deref(), Some(wanted));
             before = wanted;
         }
+        assert!(client.finish(), "the client ended with an error");
+        Ok(())
+    }
+
+    fn an_x11_app_ends_without_an_error_while_a_second_window_is_open() -> Result<(), String> {
+        let session = Wayland::start("ends", UNION)?;
+        let mut client = Client::start(session.x11_client(&this("first"))?);
+        client.say("open dialog plain");
+        let both = wait_for(|| (session.titles().len() == 2).then_some(()));
+        assert!(both.is_some(), "a window is missing");
+        client.say("close plain");
         assert!(client.finish(), "the client ended with an error");
         Ok(())
     }
