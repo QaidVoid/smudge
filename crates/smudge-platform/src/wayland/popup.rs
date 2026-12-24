@@ -5,7 +5,7 @@ use std::rc::{Rc, Weak};
 
 use smudge_core::diagnostics::warn;
 use smudge_core::geometry::{Point, Rect, Size};
-use smudge_core::style::WritingDirection;
+use smudge_core::style::{Edges, WritingDirection};
 use smudge_core::window::{PopupAlign, PopupPlace, PopupSide};
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
@@ -30,7 +30,7 @@ pub(super) struct Popup {
     parent: Weak<Shown>,
     /// The room on its monitor that its content was measured for.
     pub(super) room: Cell<Size>,
-    /// The size in logical pixels that its content wants.
+    /// The size in logical pixels that its content wants, without the shadow.
     wanted: Cell<(u32, u32)>,
     /// The size that the compositor gives with its next `configure`.
     given: Cell<(u32, u32)>,
@@ -48,7 +48,7 @@ impl Popup {
             place,
             parent: Rc::downgrade(parent),
             room: Cell::new(room),
-            wanted: Cell::new(whole(size, parent.scale())),
+            wanted: Cell::new(whole(without(size, place.shadow), parent.scale())),
             given: Cell::default(),
             press: Cell::new(parent.shell.press.borrow().clone()),
             grabs: Cell::default(),
@@ -100,7 +100,13 @@ impl Popup {
         self.parent.upgrade()
     }
 
-    /// Returns the size in logical pixels that its content wants.
+    /// Returns the shadow at each edge in whole logical pixels.
+    pub(super) fn shadow(&self) -> Edges<u32> {
+        edges(self.place.shadow)
+    }
+
+    /// Returns the size in logical pixels that its content wants, without the
+    /// shadow.
     pub(super) fn wanted(&self) -> (u32, u32) {
         self.wanted.get()
     }
@@ -116,7 +122,7 @@ impl Popup {
         let popups = parent.shell.popups.as_ref()?;
         parent.with_role(|role| {
             let object = popups.get_xdg_surface(surface, queue, key);
-            let rules = self.rules(popups, parent.logical(), queue);
+            let rules = self.rules(popups, &parent, queue);
             let popup = match role {
                 Role::Layer { object: layer, .. } => {
                     let popup = object.get_popup(None, &rules, queue, key);
@@ -144,7 +150,7 @@ impl Popup {
         scale: u32,
         queue: &QueueHandle<State>,
     ) {
-        let size = whole(size, scale);
+        let size = whole(without(size, self.place.shadow), scale);
         if self.wanted.replace(size) == size || popup.version() < xdg_popup::REQ_REPOSITION_SINCE {
             return;
         }
@@ -152,23 +158,29 @@ impl Popup {
             return;
         };
         if let Some(popups) = &parent.shell.popups {
-            let rules = self.rules(popups, parent.logical(), queue);
+            let rules = self.rules(popups, &parent, queue);
             popup.reposition(&rules, 0);
             rules.destroy();
         }
     }
 
-    /// Says where the popup goes beside a parent of the size `room`.
+    /// Says where the popup goes beside `parent`. The protocol counts from the
+    /// corner of the parent without its shadow.
     fn rules(
         &self,
         popups: &XdgWmBase,
-        room: (u32, u32),
+        parent: &Shown,
         queue: &QueueHandle<State>,
     ) -> XdgPositioner {
         let rules = popups.create_positioner(queue, ());
         let (width, height) = self.wanted.get();
         rules.set_size(width as i32, height as i32);
-        let [x, y, width, height] = within(self.place.anchor, room);
+        let [left, top, width, height] = parent.frame();
+        let anchor = self.place.anchor.translated(Point {
+            x: -(left as f32),
+            y: -(top as f32),
+        });
+        let [x, y, width, height] = within(anchor, (width, height));
         rules.set_anchor_rect(x, y, width, height);
         let (anchor, gravity, adjustment) = sides(&self.place);
         rules.set_anchor(anchor);
@@ -178,6 +190,26 @@ impl Popup {
             rules.set_reactive();
         }
         rules
+    }
+}
+
+/// Returns `shadow` in whole pixels.
+fn edges(shadow: Edges<f32>) -> Edges<u32> {
+    let whole = |length: f32| length.ceil().clamp(0.0, i16::MAX.into()) as u32;
+    Edges {
+        top: whole(shadow.top),
+        right: whole(shadow.right),
+        bottom: whole(shadow.bottom),
+        left: whole(shadow.left),
+    }
+}
+
+/// Returns `size` without the `shadow` that is part of it.
+fn without(size: Size, shadow: Edges<f32>) -> Size {
+    let shadow = edges(shadow);
+    Size {
+        width: size.width - (shadow.left + shadow.right) as f32,
+        height: size.height - (shadow.top + shadow.bottom) as f32,
     }
 }
 

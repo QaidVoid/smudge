@@ -11,7 +11,7 @@ use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Rect, Size};
 use smudge_core::input::{Handled, Key};
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
-use smudge_core::style::{WritingDirection, pct, px};
+use smudge_core::style::{Edges, WritingDirection, pct, px};
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window::{
     self, Capability, PopupAlign, PopupPlace, PopupSide, SurfaceRole, WindowAttributes,
@@ -47,6 +47,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_popup_is_as_large_as_its_content",
         a_popup_is_as_large_as_its_content,
+    ),
+    (
+        "the_shadow_of_a_popup_is_no_part_of_its_place",
+        the_shadow_of_a_popup_is_no_part_of_its_place,
     ),
     (
         "popups_close_from_the_top_down",
@@ -294,6 +298,41 @@ fn a_popup_is_as_large_as_its_content() -> Result<(), String> {
         assert_eq!(rules(&compositor, 1).size, size, "no monitor has more room");
         assert!(client.finish());
     }
+    Ok(())
+}
+
+fn the_shadow_of_a_popup_is_no_part_of_its_place() -> Result<(), String> {
+    let compositor = Scripted::start("shadow", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open menu root below shaded 10 4 40 20 116 76");
+    let found = rules(&compositor, 1);
+    assert_eq!(found.size, (100, 60));
+    assert_eq!(found.anchor, [10, 4, 30, 16]);
+    shown(&compositor, 1);
+    let told = |desk: &Desk, at: usize| {
+        let surface = &desk.surfaces[at];
+        let popup = surface.popup.as_ref().expect("a popup");
+        let picture = surface.picture.as_ref().expect("a picture");
+        (popup.framed, surface.clickable, picture.size)
+    };
+    let own = Some([8, 4, 100, 60]);
+    let first = compositor.with(move |desk| told(desk, 1));
+    assert_eq!(first, (own, own, (116, 76)));
+    client.say("size menu 136 96");
+    settle(&compositor, &mut client);
+    let own = Some([8, 4, 120, 80]);
+    compositor.wait("the larger popup and its picture", move |desk| {
+        (told(desk, 1) == (own, own, (136, 96))).then_some(())
+    });
+
+    client.say("open more menu after 8 4 128 24 80 40");
+    let beside = rules(&compositor, 2);
+    assert_eq!(
+        beside.anchor,
+        [0, 0, 120, 20],
+        "it counts without the shadow"
+    );
+    assert!(client.finish());
     Ok(())
 }
 
@@ -560,6 +599,14 @@ fn close_menu(compositor: &Scripted, client: &mut Client) {
     compositor.wait("the menu stays", gone);
     said(compositor, client);
 }
+
+/// The shadow of a popup that is "shaded".
+const SHADOW: Edges<f32> = Edges {
+    top: 4.0,
+    right: 8.0,
+    bottom: 11.5,
+    left: 8.0,
+};
 
 const MENU: &str = "open menu root below 10 4 40 20 100 60 grab";
 const MORE: &str = "open more menu after 0 0 100 20 80 40 grab";
@@ -1251,6 +1298,7 @@ fn open(words: &[&str]) {
             "before" => place.side(PopupSide::Before),
             "end" => place.align(PopupAlign::End),
             "left" => place.direction(WritingDirection::RightToLeft),
+            "shaded" => place.shadow(SHADOW),
             other => panic!("no place is {other}"),
         };
     }

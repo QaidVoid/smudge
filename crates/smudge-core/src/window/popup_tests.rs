@@ -111,3 +111,28 @@ fn a_popup_stays_in_a_room_that_starts_far_away() {
     let popup = place.place(Size::new(20.0, 20.0), room);
     assert!(popup.x0 >= room.x0 && popup.x1 <= room.x1, "{popup:?}");
 }
+
+proptest! {
+    #[test]
+    fn a_shadow_needs_no_room_and_moves_nothing(
+        (x, y) in (-80i32..380, -40i32..300),
+        (width, height) in (1i32..500, 1i32..400),
+        shadow in [0i32..20, 0i32..20, 0i32..20, 0i32..20],
+        direction in directions(),
+    ) {
+        let [x, y] = [x, y].map(|at| at as f32);
+        let [top, right, bottom, left] = shadow.map(|length| length as f32);
+        let place = PopupPlace::new(Rect::new(x, y, x + 40.0, y + 20.0)).direction(direction);
+        let (width, height) = (width as f32, height as f32);
+        let plain = place.place(Size::new(width, height), ROOM);
+        let size = Size::new(width + left + right, height + top + bottom);
+        let shaded = place.shadow(Edges { top, right, bottom, left }).place(size, ROOM);
+        let around = Rect::new(
+            plain.x0 - left,
+            plain.y0 - top,
+            plain.x1 + right,
+            plain.y1 + bottom,
+        );
+        prop_assert_eq!(shaded, around);
+    }
+}

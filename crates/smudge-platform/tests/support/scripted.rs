@@ -350,6 +350,8 @@ pub(crate) struct Surface {
     scale: i32,
     /// Where the client said that nothing shows through, in logical pixels.
     opaque: Option<[i32; 4]>,
+    /// Where the client said that it takes clicks, if it takes them not everywhere.
+    pub(crate) clickable: Option<[i32; 4]>,
     fraction: Option<WpFractionalScaleV1>,
     /// What it shows.
     pub(crate) picture: Option<Picture>,
@@ -407,6 +409,8 @@ pub(crate) struct Popup {
     shell: XdgSurface,
     /// The surface it belongs to, once that is known.
     parent: Option<WlSurface>,
+    /// The part of it that counts for its place, if the client named one.
+    pub(crate) framed: Option<[i32; 4]>,
     /// Where it goes, as the client said last.
     pub(crate) rules: Rules,
     /// The number of the seat and the serial with which it asked for the pointer and
@@ -801,7 +805,8 @@ impl Desk {
                 .destination
                 .unwrap_or((width / surface.scale, height / surface.scale));
             if let Some(popup) = &surface.popup {
-                let shown = Some((wide, high));
+                let framed = popup.framed.map(|[_, _, width, height]| (width, height));
+                let shown = framed.or(Some((wide, high)));
                 assert_eq!(shown, popup.answered, "a size that nobody agreed to");
             }
             let covers = |[x, y, width, height]: [i32; 4]| {
@@ -1130,6 +1135,7 @@ requests!(
                 frame: None,
                 destination: None,
                 opaque: None,
+                clickable: None,
                 scale: 1,
                 fraction: None,
                 picture: None,
@@ -1220,6 +1226,12 @@ requests!(
             wl_surface::Request::SetBufferScale { scale } => surface.scale = scale,
             wl_surface::Request::SetOpaqueRegion { region } => {
                 surface.opaque = region.and_then(|region| {
+                    let area: &Area = region.data().expect("a region");
+                    *area.lock().expect("nothing panicked")
+                });
+            }
+            wl_surface::Request::SetInputRegion { region } => {
+                surface.clickable = region.and_then(|region| {
                     let area: &Area = region.data().expect("a region");
                     *area.lock().expect("nothing panicked")
                 });
@@ -1471,6 +1483,7 @@ requests!(
                     object: init.init(id, ()),
                     shell: object,
                     parent,
+                    framed: None,
                     rules: rules(&positioner),
                     grab: None,
                     told: Vec::new(),
@@ -1491,6 +1504,15 @@ requests!(
                     return object.post_error(error, "an answer to nothing");
                 };
                 popup.answered = popup.told.drain(..=at).next_back().map(|(_, size)| size);
+            }
+            xdg_surface::Request::SetWindowGeometry {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let popup = desk.surface(surface).popup.as_mut().expect("a popup");
+                popup.framed = Some([x, y, width, height]);
             }
             _ => {}
         }

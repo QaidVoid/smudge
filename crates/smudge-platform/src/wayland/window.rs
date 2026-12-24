@@ -79,6 +79,8 @@ struct Objects {
     opaque: Cell<bool>,
     viewport: Option<WpViewport>,
     fractional: Option<WpFractionalScaleV1>,
+    /// The part without the shadow that the compositor knows, once it was told.
+    framed: Cell<Option<[u32; 4]>>,
     /// Whether it has shown a frame.
     drawn: Cell<bool>,
     /// The keys that wait for the first frame, until the app hears of them.
@@ -224,6 +226,7 @@ impl Shown {
             surface,
             role,
             opaque: Cell::new(false),
+            framed: Cell::default(),
             drawn: Cell::new(false),
             early: RefCell::new(Some(Vec::new())),
             viewport,
@@ -448,7 +451,11 @@ impl Shown {
                 None => (own(self.size.width), own(self.size.height)),
             };
             let or = |given: u32, own: u32| if given == 0 { own } else { given };
-            let size = (or(size.0, own.0), or(size.1, own.1));
+            let shadow = self.shadow();
+            let size = (
+                or(size.0, own.0) + shadow.left + shadow.right,
+                or(size.1, own.1) + shadow.top + shadow.bottom,
+            );
             let resized = self.logical.replace(size) != size;
             if let Some(objects) = self.objects.borrow().as_ref() {
                 objects.role.acknowledge(serial);
@@ -521,9 +528,40 @@ impl Shown {
         self.objects.borrow().is_some()
     }
 
-    /// Returns the size in logical pixels.
-    pub(super) fn logical(&self) -> (u32, u32) {
-        self.logical.get()
+    /// Returns the shadow at each edge in logical pixels.
+    fn shadow(&self) -> Edges<u32> {
+        let popup = self.popup.as_ref();
+        popup.map_or(Edges::all(0), Popup::shadow)
+    }
+
+    /// Returns the corner and the size of what is not shadow, in logical pixels.
+    pub(super) fn frame(&self) -> [u32; 4] {
+        let shadow = self.shadow();
+        let (width, height) = self.logical.get();
+        [
+            shadow.left,
+            shadow.top,
+            width.saturating_sub(shadow.left + shadow.right),
+            height.saturating_sub(shadow.top + shadow.bottom),
+        ]
+    }
+
+    /// Tells the compositor what of the window is not shadow, if some of it is.
+    /// The rest counts for no place and takes no clicks.
+    fn tell_frame(&self, objects: &Objects) {
+        let Role::Popup { object, .. } = &objects.role else {
+            return;
+        };
+        let frame = self.frame();
+        if self.shadow() == Edges::all(0) || objects.framed.replace(Some(frame)) == Some(frame) {
+            return;
+        }
+        let [x, y, width, height] = frame.map(|length| length as i32);
+        object.set_window_geometry(x, y, width.max(1), height.max(1));
+        let region = self.shell.compositor.create_region(&self.shell.queue, ());
+        region.add(x, y, width, height);
+        objects.surface.set_input_region(Some(&region));
+        region.destroy();
     }
 
     /// Returns the scale in steps of 1/[`SCALE_STEPS`].
@@ -612,16 +650,17 @@ impl Shown {
     pub(super) fn present(&self, buffer: &WlBuffer, changed: &[PixelRect], opaque: bool) {
         self.await_next_frame();
         let objects = self.objects.borrow();
-        let Some(Objects {
+        let Some(objects) = objects.as_ref() else {
+            return;
+        };
+        self.tell_frame(objects);
+        let Objects {
             surface,
             viewport,
             opaque: known,
             drawn,
             ..
-        }) = objects.as_ref()
-        else {
-            return;
-        };
+        } = objects;
         if let Some(viewport) = viewport {
             let (width, height) = self.logical.get();
             viewport.set_destination(width as i32, height as i32);
