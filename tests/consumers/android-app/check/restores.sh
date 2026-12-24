@@ -35,9 +35,30 @@ if [ $# -lt 2 ]; then
     ( cd "$here/.." && SMUDGE_SCENE=restores CARGO_TARGET_DIR="$target/consumers" "$target/debug/cargo-smudge" smudge android build --target x86_64 )
 fi
 
+# Waits up to so many seconds until a command succeeds.
+await() {
+    tries="$1"
+    what="$2"
+    shift 2
+    until "$@"; do
+        tries=$((tries - 1))
+        [ "$tries" -gt 0 ] || fail "$what"
+        sleep 1
+    done
+}
 told() { device shell run-as "$app" cat cache/told 2>/dev/null | tr -d '\r'; }
 process() { device shell pidof "$app" | tr -d '\r'; }
 files() { device shell run-as "$app" ls no_backup/smudge-state 2>/dev/null | tr -d '\r'; }
+is_shown() { device shell dumpsys window | grep -q "mCurrentFocus=.* $app/"; }
+# Android has the state of each activity of the app once all have stopped.
+is_stopped() {
+    device shell dumpsys activity activities | tr -d '\r' |
+        awk -v app=" $app/" '/\* Hist / { mine = index($0, app) } mine && / state=/ && !/ state=(STOPPED|DESTROYED)/ { runs = 1 } END { exit runs }'
+}
+has_ended() {
+    device shell am kill "$app"
+    [ -z "$(process)" ]
+}
 # Opens the app as its icon does.
 open_app() {
     device shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
@@ -50,22 +71,18 @@ opens() {
     tries=0
     until [ -n "$(told)" ]; do
         tries=$((tries + 1))
-        [ "$tries" -lt 30 ] || fail "the app says nothing where it should $1: $2"
+        [ "$tries" -lt 60 ] || fail "the app says nothing where it should $1: $2"
         sleep 1
     done
     [ "$(told)" = "restore-check: $1" ] || fail "$2: $(told)"
     echo "ok $2"
 }
 hides() {
-    sleep 1
+    await 60 'the app does not show' is_shown
     device shell input keyevent KEYCODE_HOME
-    sleep 3
+    await 60 'the app does not stop' is_stopped
 }
-is_ended() {
-    device shell am kill "$app"
-    sleep 1
-    [ -z "$(process)" ] || fail 'the process goes on'
-}
+is_ended() { await 60 'the process goes on' has_ended; }
 
 setting="$(device shell settings get global always_finish_activities | tr -d '\r')"
 restore_setting() {
@@ -100,6 +117,7 @@ before="$(process)"
 [ -n "$before" ] || fail 'the process ended without a reason'
 device shell run-as "$app" rm cache/told
 open_app
+await 60 'the app does not show' is_shown
 sleep 3
 [ "$(process)" = "$before" ] || fail 'another process shows the app'
 [ -z "$(told)" ] || fail 'the app started anew'
@@ -111,13 +129,16 @@ restore_setting
 
 hides
 is_ended
+# Android 10 still lists the task without an activity in it.
+has_no_activity() { ! device shell am stack list | grep -q "topActivity=ComponentInfo{$app/"; }
+has_no_files() { [ -z "$(files)" ]; }
 task="$(device shell am stack list | tr -d '\r' |
     awk -v app="$app/" '/^[A-Za-z]*(Stack|Task) id=/ { sub(/.* id=/, ""); id = $1 } index($0, "taskId=") && index($0, app) { print id; exit }')"
 [ -n "$task" ] || fail 'the app has no task'
 [ -n "$(files)" ] || fail 'the large state has no file'
 device shell am stack remove "$task"
-sleep 1
+await 60 'the activity stays' has_no_activity
 opens fresh 'the person has removed the app, which starts afresh'
-[ -z "$(files)" ] || fail "a removed app leaves $(files)"
+await 60 'a removed app leaves its file' has_no_files
 echo 'ok the file of the removed app is gone'
 echo RESTORES_PASSED

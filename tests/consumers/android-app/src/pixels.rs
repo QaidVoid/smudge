@@ -189,10 +189,10 @@ fn take(name: &str) -> Option<Vec<u8>> {
 }
 
 /// Writes a file for the check, which appears whole.
-fn answer(name: &str, text: &str) {
+fn answer(name: &str, content: impl AsRef<[u8]>) {
     let path = Path::new(DIR).join(name);
     let part = path.with_extension("part");
-    let written = fs::write(&part, text).and_then(|()| fs::rename(part, path));
+    let written = fs::write(&part, content).and_then(|()| fs::rename(part, path));
     written.expect("the app can write its own files");
 }
 
@@ -399,6 +399,9 @@ fn compare(number: usize, surface: Surface, drawn: Drawn, copy: &[u8]) -> String
         };
         let name = cell.name;
         let _ = writeln!(lines, "{verdict} {name}: {found}");
+    }
+    if lines.contains("FAILED ") {
+        answer("wanted", &wanted);
     }
     lines.push_str(if pages.next().is_some() {
         "more\n"

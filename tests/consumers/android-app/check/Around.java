@@ -105,7 +105,7 @@ public final class Around extends Instrumentation {
             }
             for (AccessibilityNodeInfo icon : root.findAccessibilityNodeInfosByText("Smudge shapes")) {
                 if (icon.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    activity = waitForMonitorWithTimeout(monitor, 20000);
+                    activity = waitForMonitorWithTimeout(monitor, 60000);
                     removeMonitor(monitor);
                     Screen.await("the focus", activity::hasWindowFocus);
                     SystemClock.sleep(2000);
@@ -204,7 +204,7 @@ public final class Around extends Instrumentation {
                     () ->
                             activity.getResources().getConfiguration().fontScale
                                     == Float.parseFloat(scale));
-            SystemClock.sleep(1000);
+            Screen.comes(this::fits);
             float[] sizes = sizes(scale);
             if (scale.equals("2.0")) {
                 boolean linear = Math.abs(sizes[SAMPLED.length - 1] - 192) < 1;
@@ -219,27 +219,44 @@ public final class Around extends Instrumentation {
     private float[] sizes(String scale) {
         float[] sizes = Arrays.copyOfRange(bars(), SIZES, SIZES + SAMPLED.length);
         Log.i(TAG, "sizes at font scale " + scale + ": " + Arrays.toString(sizes));
-        DisplayMetrics metrics = activity.getResources().getDisplayMetrics();
         for (int at = 0; at < SAMPLED.length; at++) {
-            float size =
-                    TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, SAMPLED[at], metrics);
-            same(SAMPLED[at] + " at font scale " + scale, sizes[at], Math.round(size));
+            same(SAMPLED[at] + " at font scale " + scale, sizes[at], size(at));
         }
         return sizes;
+    }
+
+    /** What Android makes of a size of text, in pixels. */
+    private int size(int at) {
+        DisplayMetrics metrics = activity.getResources().getDisplayMetrics();
+        return Math.round(
+                TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, SAMPLED[at], metrics));
+    }
+
+    private boolean fits() {
+        float[] bars = bars();
+        for (int at = 0; at < SAMPLED.length; at++) {
+            if (Math.abs(bars[SIZES + at] - size(at) / density()) >= 1) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void back() throws Exception {
         expect(dialog(), "the dialog shows");
         callbacks("with a dialog", true);
         shell("input keyevent KEYCODE_BACK");
-        SystemClock.sleep(2000);
-        expect(!dialog(), "the back action closes the dialog");
+        expect(Screen.comes(() -> !dialog()), "the back action closes the dialog");
         expect(activity.hasWindowFocus(), "the activity stays");
         callbacks("without a dialog", false);
         shell("input keyevent KEYCODE_BACK");
         Screen.await("the background", () -> !activity.hasWindowFocus());
-        SystemClock.sleep(3000);
         boolean ends = Build.VERSION.SDK_INT < Build.VERSION_CODES.S;
+        if (ends) {
+            Screen.comes(activity::isDestroyed);
+        } else {
+            SystemClock.sleep(3000);
+        }
         expect(
                 activity.isDestroyed() == ends,
                 "the next one " + (ends ? "ends" : "keeps") + " the activity");

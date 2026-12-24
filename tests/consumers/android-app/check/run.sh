@@ -5,7 +5,10 @@
 # --idle SECONDS | --motion SECONDS | --chart SECONDS | --around | --hands |
 # --looks | --language | --services | --reader | --menu | --typing COUNT |
 # --edits | --quiet | --bridge | --permissions | --files | --hosted | --slots |
-# --step | --surfaces | --tenth SECONDS] [--release].
+# --step | --surfaces | --tenth SECONDS] [--release | --built].
+# run.sh --build only builds both for an emulator, which needs no device, and a
+# run with --built takes what is there. A check that does not end in its time
+# has failed, and the run stops with it.
 # The tools come from ANDROID_HOME and JAVA_HOME, as for `cargo smudge android
 # build`. With --pixels it compares pages of cells with the CPU renderer. An
 # emulator has to keep its own density for that, because the one of Android 10
@@ -57,39 +60,46 @@
 # tenth row and counts the refreshes that it misses, for a phone with a release
 # build. Otherwise it checks the life of the app and turns the screen, which
 # suits an emulator.
-# Nothing else runs these checks, also not tests/gates.sh. After a change to how
-# or when SmudgeView draws, run the script without an option too, besides the
-# option that belongs to the change. After one to how the frames or the views of
-# Android come to the screen, run it with --step as well.
+# tests/gates.sh runs none. After a change to how or when SmudgeView draws, run
+# the script without an option too, besides the option that belongs to the
+# change. After one to how the frames or the views of Android come to the
+# screen, run it with --step as well.
 set -eu
 serial="$1"
 shift
 check=.Check
 extras=
+limit=600
 case "${1:-}" in
     --pixels)
         extras='-e pixels 1'
+        limit=480
         shift
         ;;
     --scroll)
         extras="-e scroll $2"
+        limit=$(($2 + 240))
         shift 2
         ;;
     --cards)
         extras="-e cards 1 -e scroll $2"
+        limit=$(($2 + 240))
         shift 2
         ;;
     --idle | --motion | --chart)
         check=.Pace
         extras="-e scene ${1#--} -e seconds $2"
+        limit=$(($2 + 240))
         shift 2
         ;;
     --around)
         check=.Around
+        limit=240
         shift
         ;;
     --looks)
         check=.Looks
+        limit=360
         shift
         ;;
     --language)
@@ -98,14 +108,17 @@ case "${1:-}" in
         ;;
     --hands)
         check=.Hands
+        limit=240
         shift
         ;;
     --services)
         check=.Services
+        limit=480
         shift
         ;;
     --reader)
         check=.Reader
+        limit=480
         shift
         ;;
     --menu)
@@ -125,34 +138,41 @@ case "${1:-}" in
     --quiet)
         check=.Typing
         extras='-e quiet 1'
+        limit=120
         shift
         ;;
     --bridge)
         check=.Bridge
+        limit=360
         shift
         ;;
     --permissions)
         check=.Permissions
         extras='-e part asks'
+        limit=480
         shift
         ;;
     --files)
         check=.Exports
+        limit=180
         shift
         ;;
     --step | --surfaces)
         check=.Step
         extras="-e scene ${1#--} -e seconds 12"
+        limit=240
         shift
         ;;
     --tenth)
         check=.Step
         extras="-e scene tenth -e seconds $2"
+        limit=$(($2 + 240))
         echo "Unlock the phone, leave it alone for $2 seconds once the list moves, and watch whether each narrow blue bar and the wide blue field beside it move as one piece."
         shift 2
         ;;
     --hosted)
         check=.Hosted
+        limit=600
         shift
         ;;
     --slots)
@@ -167,6 +187,26 @@ tools="$(printf '%s\n' "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
 platform="$ANDROID_HOME/platforms/android-36/android.jar"
 adb="$ANDROID_HOME/platform-tools/adb"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
+work="$target/android-check"
+build() {
+    cargo build -q --manifest-path "$root/Cargo.toml" -p cargo-smudge
+    cp "$root/Cargo.lock" "$here/../Cargo.lock"
+    ( cd "$here/.." && CARGO_TARGET_DIR="$target" "${CARGO_TARGET_DIR:-$root/target}/debug/cargo-smudge" smudge android build --target "$abi" "$@" )
+    rm -rf "$work"
+    mkdir -p "$work/classes"
+    "$tools/aapt2" compile -o "$work/res.zip" --dir "$here/res"
+    "$tools/aapt2" link -o "$work/raw.apk" -I "$platform" --manifest "$here/AndroidManifest.xml" "$work/res.zip"
+    "$JAVA_HOME/bin/javac" --release 17 -Xlint:all -Werror -cp "$platform" -d "$work/classes" "$here"/*.java
+    find "$work/classes" -name '*.class' -exec "$JAVA_HOME/bin/java" -cp "$tools/lib/d8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$platform" --output "$work" {} +
+    "$JAVA_HOME/bin/jar" --update --no-manifest --file "$work/raw.apk" -C "$work" classes.dex
+    "$tools/zipalign" -f 4 "$work/raw.apk" "$work/aligned.apk"
+    "$JAVA_HOME/bin/java" -jar "$tools/lib/apksigner.jar" sign --ks "$data/cargo-smudge/debug.keystore" --ks-pass pass:android --out "$work/check.apk" "$work/aligned.apk"
+}
+if [ "$serial" = --build ]; then
+    abi=x86_64
+    build
+    exit
+fi
 profile=debug
 [ "${1:-}" = --release ] && profile=release
 if [ "$check" = .Exports ] && [ "$profile" = release ]; then
@@ -191,21 +231,7 @@ case "$("$adb" -s "$serial" shell getprop ro.product.cpu.abi | tr -d '\r')" in
     *) abi=arm64-v8a ;;
 esac
 
-cargo build -q --manifest-path "$root/Cargo.toml" -p cargo-smudge
-cp "$root/Cargo.lock" "$here/../Cargo.lock"
-( cd "$here/.." && CARGO_TARGET_DIR="$target" "${CARGO_TARGET_DIR:-$root/target}/debug/cargo-smudge" smudge android build --target "$abi" "$@" )
-
-work="$target/android-check"
-rm -rf "$work"
-mkdir -p "$work/classes"
-"$tools/aapt2" compile -o "$work/res.zip" --dir "$here/res"
-"$tools/aapt2" link -o "$work/raw.apk" -I "$platform" --manifest "$here/AndroidManifest.xml" "$work/res.zip"
-"$JAVA_HOME/bin/javac" --release 17 -Xlint:all -Werror -cp "$platform" -d "$work/classes" "$here"/*.java
-find "$work/classes" -name '*.class' -exec "$JAVA_HOME/bin/java" -cp "$tools/lib/d8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$platform" --output "$work" {} +
-"$JAVA_HOME/bin/jar" --update --no-manifest --file "$work/raw.apk" -C "$work" classes.dex
-"$tools/zipalign" -f 4 "$work/raw.apk" "$work/aligned.apk"
-"$JAVA_HOME/bin/java" -jar "$tools/lib/apksigner.jar" sign --ks "$data/cargo-smudge/debug.keystore" --ks-pass pass:android --out "$work/check.apk" "$work/aligned.apk"
-
+[ "${1:-}" = --built ] || build "$@"
 "$adb" -s "$serial" install -r "$target/android/$profile/consumer-android-app.apk" >/dev/null
 "$adb" -s "$serial" install -r "$work/check.apk" >/dev/null
 if [ "$extras" = '-e quiet 1' ]; then
@@ -236,31 +262,68 @@ if [ "$check" = .Language ]; then
     trap before EXIT
     trap 'exit 1' HUP INT TERM
 fi
+# Waits up to so many seconds until a command succeeds.
+await() {
+    tries="$1"
+    shift
+    until "$@"; do
+        tries=$((tries - 1))
+        [ "$tries" -gt 0 ] || return 1
+        sleep 1
+    done
+}
+is_root() { [ "$("$adb" -s "$serial" shell id -u 2>/dev/null | tr -d '\r')" = 0 ]; }
 # An emulator with Android 10 lets only root switch the dark theme.
 if [ "$check" = .Looks ] && [ "$("$adb" -s "$serial" shell getprop ro.build.version.sdk | tr -d '\r')" = 29 ]; then
     "$adb" -s "$serial" root
-    sleep 3
-    "$adb" -s "$serial" wait-for-device
+    await 60 is_root
+fi
+# A dialog that stays open would keep every later check from the screen.
+if [ "$check" = .Permissions ]; then
+    trap '"$adb" -s "$serial" shell am force-stop com.android.permissioncontroller' EXIT
 fi
 since="$("$adb" -s "$serial" shell "date +'%m-%d %H:%M:%S.000'" | tr -d '\r')"
+told() { "$adb" -s "$serial" logcat -d -T "$since" -s smudge-check:V smudge:V; }
 run() {
-    "$adb" -s "$serial" shell am instrument -w "$@" "dev.smudge.consumer.check/$check" | tee "$work/result"
+    "$adb" -s "$serial" shell timeout "$limit" am instrument -w "$@" "dev.smudge.consumer.check/$check" | tee "$work/result"
+    if ! grep -q 'INSTRUMENTATION_CODE' "$work/result"; then
+        echo "FAILED: the check did not end in $limit seconds"
+        "$adb" -s "$serial" shell am force-stop dev.smudge.consumer
+        told
+        exit 1
+    fi
     grep -q 'result=PASSED' "$work/result"
 }
 passed=yes
-[ "$check" = .Permissions ] && "$adb" -s "$serial" shell pm clear dev.smudge.consumer >/dev/null
+has_no_task() { ! "$adb" -s "$serial" shell dumpsys activity activities | grep -q 'A=[0-9:]*dev.smudge.consumer'; }
+# Clears the data of the app and waits until its task is gone. When a page of
+# the settings lies in that task, this takes longer than a second, and Android
+# then ends whatever process the app has.
+clear() {
+    "$adb" -s "$serial" shell pm clear dev.smudge.consumer >/dev/null
+    if ! await 30 has_no_task; then
+        echo 'the task of the app outlives its data'
+        passed=no
+    fi
+}
+[ "$check" != .Permissions ] || clear
 run $extras || passed=no
 if [ "$check" = .Permissions ]; then
     app=dev.smudge.consumer
-    "$adb" -s "$serial" shell pm clear "$app" >/dev/null
+    clear
     run -e part once || passed=no
-    sleep 20
+    has_microphone() { "$adb" -s "$serial" shell dumpsys package "$app" | grep -q 'RECORD_AUDIO: granted=true'; }
+    lost_microphone() { ! has_microphone; }
+    if ! await 120 lost_microphone; then
+        echo 'what was allowed once does not end'
+        passed=no
+    fi
     "$adb" -s "$serial" shell pm grant "$app" android.permission.CAMERA
     "$adb" -s "$serial" shell am start -W -n "$app/dev.smudge.SmudgeActivity" >/dev/null
     "$adb" -s "$serial" shell pidof "$app" >/dev/null || passed=no
     "$adb" -s "$serial" shell pm revoke "$app" android.permission.CAMERA
-    sleep 2
-    if "$adb" -s "$serial" shell pidof "$app"; then
+    has_ended() { ! "$adb" -s "$serial" shell pidof "$app"; }
+    if ! await 30 has_ended; then
         echo 'the app outlived a permission that it lost'
         passed=no
     fi
@@ -285,7 +348,7 @@ if [ "$check" = .Exports ]; then
         run -e point "$point" -e part later || passed=no
     done
 fi
-"$adb" -s "$serial" logcat -d -T "$since" -s smudge-check:V smudge:V
+told
 [ "$passed" = yes ]
 if [ "$extras" = '-e quiet 1' ]; then
     "$adb" -s "$serial" logcat -d -T "$since" -b all >"$work/log"

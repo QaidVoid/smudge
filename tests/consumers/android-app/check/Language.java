@@ -24,6 +24,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Arrays;
 import java.util.Scanner;
 
 /**
@@ -196,13 +197,17 @@ public final class Language extends Instrumentation {
         touch(MotionEvent.ACTION_DOWN, x, FIELD);
         SystemClock.sleep(900);
         touch(MotionEvent.ACTION_UP, x, FIELD);
-        SystemClock.sleep(1500);
-        Rect cut = item(activity.getString(android.R.string.cut));
-        Rect copy = item(activity.getString(android.R.string.copy));
-        boolean both = cut != null && copy != null;
+        Rect[] items = new Rect[2];
+        boolean both =
+                Screen.comes(
+                        () -> {
+                            items[0] = item(activity.getString(android.R.string.cut));
+                            items[1] = item(activity.getString(android.R.string.copy));
+                            return items[0] != null && items[1] != null;
+                        });
         expect(
-                both && (cut.left > copy.left) == mirrored,
-                "the menu begins where its language does, " + cut + ", " + copy);
+                both && (items[0].left > items[1].left) == mirrored,
+                "the menu begins where its language does, " + Arrays.toString(items));
         touch(MotionEvent.ACTION_DOWN, x, FIELD);
         touch(MotionEvent.ACTION_UP, x, FIELD);
         SystemClock.sleep(1000);

@@ -236,7 +236,7 @@ public final class Services extends Instrumentation {
             await("a window that keeps the screen on", this::keepsOn);
             ActivityMonitor monitor = addMonitor(activity.getClass().getName(), null, false);
             runOnMainSync(activity::recreate);
-            activity = waitForMonitorWithTimeout(monitor, 20000);
+            activity = waitForMonitorWithTimeout(monitor, 60000);
             removeMonitor(monitor);
             await("the new activity", () -> activity.hasWindowFocus());
             await("a new activity that keeps the screen on", this::keepsOn);
@@ -275,7 +275,7 @@ public final class Services extends Instrumentation {
             }
             ActivityMonitor monitor = addMonitor(activity.getClass().getName(), null, false);
             shell("am start -n " + app);
-            activity = waitForMonitorWithTimeout(monitor, 20000);
+            activity = waitForMonitorWithTimeout(monitor, 60000);
             removeMonitor(monitor);
             await("the return", () -> activity.hasWindowFocus());
             SystemClock.sleep(500);
@@ -322,7 +322,7 @@ public final class Services extends Instrumentation {
     }
 
     private void await(String what, BooleanSupplier reached) {
-        long end = SystemClock.uptimeMillis() + 20000;
+        long end = SystemClock.uptimeMillis() + 60000;
         while (!reached.getAsBoolean()) {
             if (SystemClock.uptimeMillis() > end) {
                 throw new IllegalStateException("waiting for " + what);

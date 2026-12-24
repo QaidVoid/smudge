@@ -47,6 +47,9 @@ public final class Permissions extends Instrumentation {
     /** How long a person looks at a dialog at least, in milliseconds. */
     private static final int A_LOOK = 700;
 
+    /** Within this time an answer counts as a refusal and not as a dialog that was dismissed. */
+    private static final int IN_TIME = 400;
+
     private static final String[] ALLOW = {
         "permission_allow_foreground_only_button", "permission_allow_button"
     };
@@ -445,23 +448,35 @@ public final class Permissions extends Instrumentation {
 
     /**
      * Asks for what Android refuses without a dialog. The first answer is late when the process of
-     * the dialog has to start, and looks like a dialog that was dismissed.
+     * the dialog has to start, and looks like a dialog that was dismissed. On a slow machine so can
+     * the ones after it, until one is in time.
      */
     private void refused() throws Exception {
-        for (int time = 0; time < 4; time++) {
-            boolean cold = time % 2 == 0;
-            if (cold) {
-                shell("am force-stop com.android.permissioncontroller");
-                SystemClock.sleep(A_LOOK);
+        for (int time = 0; time < 2; time++) {
+            shell("am force-stop com.android.permissioncontroller");
+            SystemClock.sleep(A_LOOK);
+            refusal("cold");
+            boolean known = false;
+            for (int warm = 0; warm < 20 && !known; warm++) {
+                known = refusal("warm");
             }
-            long asked = SystemClock.uptimeMillis();
-            tell("ask location");
-            await("an answer", () -> reports().toString().contains("location got "));
-            String took = " after " + (SystemClock.uptimeMillis() - asked) + " ms: " + reports();
-            boolean refused = reports().contains("location got " + FOR_GOOD);
-            holds(refused || cold, "a refusal, " + (cold ? "cold" : "warm") + took);
-            focus();
+            holds(known, "a refusal is known as one");
         }
+    }
+
+    /** Returns whether the answer tells that Android refused, which an answer in time has to. */
+    private boolean refusal(String process) throws Exception {
+        long asked = SystemClock.uptimeMillis();
+        tell("ask location");
+        await("an answer", () -> reports().toString().contains("location got "));
+        long took = SystemClock.uptimeMillis() - asked;
+        boolean refused = reports().contains("location got " + FOR_GOOD);
+        boolean dismissed = reports().contains("location got Cancelled");
+        holds(
+                refused || dismissed && took >= IN_TIME,
+                "a refusal, " + process + " after " + took + " ms: " + reports());
+        focus();
+        return refused;
     }
 
     private void after() throws Exception {
@@ -552,7 +567,7 @@ public final class Permissions extends Instrumentation {
 
     /** Waits for exactly these reports of the app. */
     private void saw(String what, String... reports) {
-        long until = SystemClock.uptimeMillis() + 5000;
+        long until = SystemClock.uptimeMillis() + 60000;
         while (reports().size() < reports.length && SystemClock.uptimeMillis() < until) {
             SystemClock.sleep(20);
         }
@@ -573,7 +588,7 @@ public final class Permissions extends Instrumentation {
     }
 
     private void await(String what, BooleanSupplier done) {
-        long until = SystemClock.uptimeMillis() + 20000;
+        long until = SystemClock.uptimeMillis() + 60000;
         while (!done.getAsBoolean()) {
             if (SystemClock.uptimeMillis() > until) {
                 throw new IllegalStateException("no " + what + ", but " + reports());

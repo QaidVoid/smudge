@@ -759,17 +759,25 @@ public final class Menus extends Instrumentation {
         touch(down, MotionEvent.ACTION_UP, x, y);
     }
 
-    /** Taps twice. Where a busy machine is too late for the second tap, it starts anew. */
+    /**
+     * Taps twice, and anew only when a busy machine took longer for it than a double tap may take.
+     * Android 10 counts until a field handles the second touch, and later versions count until that
+     * touch was made. They also want the first one to be short.
+     */
     private void twice(float x, float y) {
-        long up;
+        int limit = ViewConfiguration.getDoubleTapTimeout();
+        long took;
         do {
-            SystemClock.sleep(ViewConfiguration.getDoubleTapTimeout());
+            SystemClock.sleep(limit);
             long down = touch(0, MotionEvent.ACTION_DOWN, x, y);
-            up = SystemClock.uptimeMillis();
+            long up = SystemClock.uptimeMillis();
             touch(down, MotionEvent.ACTION_UP, x, y);
             SystemClock.sleep(60);
-        } while (SystemClock.uptimeMillis() - up > ViewConfiguration.getDoubleTapTimeout());
-        tap(x, y);
+            long second = touch(0, MotionEvent.ACTION_DOWN, x, y);
+            took = Math.max(up - down, SystemClock.uptimeMillis() - up);
+            touch(second, MotionEvent.ACTION_UP, x, y);
+            Log.i(TAG, "    a double tap took " + took + " ms of " + limit);
+        } while (took > limit);
     }
 
     private void press(float x, float y) {

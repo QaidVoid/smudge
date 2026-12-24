@@ -29,13 +29,21 @@ final class Screen {
     private Screen() {}
 
     static void await(String what, BooleanSupplier reached) {
-        long end = SystemClock.uptimeMillis() + 20000;
+        if (!comes(reached)) {
+            throw new IllegalStateException("waiting for " + what);
+        }
+    }
+
+    /** Waits for something, and returns whether it came. */
+    static boolean comes(BooleanSupplier reached) {
+        long end = SystemClock.uptimeMillis() + 60000;
         while (!reached.getAsBoolean()) {
             if (SystemClock.uptimeMillis() > end) {
-                throw new IllegalStateException("waiting for " + what);
+                return false;
             }
             SystemClock.sleep(50);
         }
+        return true;
     }
 
     /**

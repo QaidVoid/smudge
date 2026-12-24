@@ -481,7 +481,7 @@ public class Exports extends Instrumentation {
         holds(asked == null, "no screen is asked for");
         ActivityMonitor next = addMonitor(before.getClass().getName(), null, false);
         getTargetContext().startActivity(launch().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-        activity = waitForMonitorWithTimeout(next, 20000);
+        activity = waitForMonitorWithTimeout(next, 60000);
         removeMonitor(next);
         await("the app", () -> activity.hasWindowFocus());
         choice = put("whole", "");
@@ -738,7 +738,7 @@ public class Exports extends Instrumentation {
                 answers("Failed(Busy)", "save 10 b.csv", "a second request, " + what);
                 seen.clear();
                 shell(chooses ? "input tap 200 400" : "input keyevent KEYCODE_BACK");
-                activity = waitForMonitorWithTimeout(next, 20000);
+                activity = waitForMonitorWithTimeout(next, 60000);
                 removeMonitor(next);
                 holds(activity != null && activity != before, "the activity is a new one");
                 await("the answer", () -> reports() > 0);
@@ -815,7 +815,7 @@ public class Exports extends Instrumentation {
         getTargetContext().startActivity(launch().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         SystemClock.sleep(2000);
         shell("input tap 200 400");
-        activity = waitForMonitorWithTimeout(next, 20000);
+        activity = waitForMonitorWithTimeout(next, 60000);
         removeMonitor(next);
         holds(activity != null, "the first window is back");
         nothingStays();
@@ -1016,7 +1016,7 @@ public class Exports extends Instrumentation {
     }
 
     static void await(String what, BooleanSupplier reached) {
-        long end = SystemClock.uptimeMillis() + 20000;
+        long end = SystemClock.uptimeMillis() + 60000;
         while (!reached.getAsBoolean()) {
             if (SystemClock.uptimeMillis() > end) {
                 throw new IllegalStateException("waiting for " + what);

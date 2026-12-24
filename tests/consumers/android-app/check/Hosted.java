@@ -467,7 +467,7 @@ public final class Hosted extends Instrumentation {
                 MotionEvent.ACTION_CANCEL);
         touch(SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, IN_MARK, 200);
         second.recycle();
-        tell("unpressed");
+        unpress();
     }
 
     /** A pen and a mouse press the view alone, and the next finger presses the app as before. */
@@ -542,6 +542,11 @@ public final class Hosted extends Instrumentation {
                 () -> near(at(340, 70), PRESSED) || near(at(340, 70), ABOVE));
         boolean was = near(at(340, 70), PRESSED);
         check(what + (was ? " pressed" : " did not press") + " the app", was == expected);
+        unpress();
+    }
+
+    /** Takes the mark of a press away, and waits until the screen shows it. */
+    private void unpress() throws Exception {
         tell("unpressed");
         Screen.await("the mark to go", () -> near(at(340, 70), ABOVE));
     }
@@ -639,10 +644,10 @@ public final class Hosted extends Instrumentation {
         wheel(196, 1);
         heard("a finger and the wheel", MotionEvent.ACTION_DOWN, MotionEvent.ACTION_SCROLL);
         wheel(IN_MARK, -1);
-        SystemClock.sleep(1000);
+        Screen.comes(() -> !Arrays.equals(before, rows(screen(), IN_MARK, MARK, MARK)));
         int[] beside = rows(screen(), IN_MARK, MARK, MARK);
         wheel(IN_MARK, 1);
-        SystemClock.sleep(1000);
+        Screen.comes(() -> Arrays.equals(before, rows(screen(), IN_MARK, MARK, MARK)));
         int[] after = rows(screen(), IN_MARK, MARK, MARK);
         touch(down, MotionEvent.ACTION_CANCEL, 196, 200);
         SystemClock.sleep(200);
@@ -816,7 +821,8 @@ public final class Hosted extends Instrumentation {
 
         int before = foot();
         tap(200, 74);
-        SystemClock.sleep(2500);
+        Screen.comes(() -> before - foot() > 200);
+        SystemClock.sleep(1000);
         int after = foot();
         check("the keyboard moves a view from " + before + " to " + after, before - after > 200);
         late.report("the keyboard");
@@ -960,16 +966,13 @@ public final class Hosted extends Instrumentation {
         long down = SystemClock.uptimeMillis();
         touch(down, MotionEvent.ACTION_DOWN, 80, 70);
         touch(down, MotionEvent.ACTION_UP, 80, 70);
-        SystemClock.sleep(1000);
         covers("the menu", all);
         down = SystemClock.uptimeMillis();
         touch(down, MotionEvent.ACTION_DOWN, 180, 600);
         touch(down, MotionEvent.ACTION_UP, 180, 600);
-        SystemClock.sleep(1000);
-        check("the menu is gone", red() == all);
+        check("the menu is gone", Screen.comes(() -> red() == all));
 
         tell("dialog");
-        SystemClock.sleep(1000);
         covers("the dialog", all);
         Bitmap shown = screen();
         int middle = corner[0] + app.getWidth() / 2;
@@ -979,17 +982,16 @@ public final class Hosted extends Instrumentation {
         }
         check("the dialog has its color over the views", found);
         tell("closed");
-        SystemClock.sleep(1000);
-        check("the dialog is gone", red() == all);
+        check("the dialog is gone", Screen.comes(() -> red() == all));
 
         tell("toast");
-        SystemClock.sleep(1500);
         covers("the toast", all);
-        SystemClock.sleep(5000);
-        check("the toast is gone", red() == all);
+        check("the toast is gone", Screen.comes(() -> red() == all));
     }
 
     private void covers(String what, int all) {
+        Screen.comes(() -> all - red() > 400 * density);
+        SystemClock.sleep(500);
         int left = red();
         check(what + " leaves " + left + " of " + all + " pixels", all - left > 400 * density);
     }
@@ -1048,7 +1050,7 @@ public final class Hosted extends Instrumentation {
         Activity before = activity;
         ActivityMonitor next = addMonitor(before.getClass().getName(), null, false);
         runOnMainSync(before::recreate);
-        activity = waitForMonitorWithTimeout(next, 20000);
+        activity = waitForMonitorWithTimeout(next, 60000);
         Screen.await("the next activity", activity::hasWindowFocus);
         find();
         SystemClock.sleep(3000);

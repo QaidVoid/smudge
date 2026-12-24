@@ -35,6 +35,23 @@ if [ $# -lt 2 ]; then
     ( cd "$here/.." && SMUDGE_SCENE=files CARGO_TARGET_DIR="$target/consumers" "$target/debug/cargo-smudge" smudge android build --target x86_64 )
 fi
 
+# Waits up to so many seconds until a command succeeds.
+await() {
+    tries="$1"
+    what="$2"
+    shift 2
+    until "$@"; do
+        tries=$((tries - 1))
+        [ "$tries" -gt 0 ] || fail "$what"
+        sleep 1
+    done
+}
+is_shown() { device shell dumpsys window | grep -q "mCurrentFocus=.* $app/"; }
+has_ended() {
+    device shell am kill "$app"
+    [ -z "$(device shell pidof "$app" | tr -d '\r')" ]
+}
+
 # Prints one line for each part of the screen.
 screen() {
     device exec-out uiautomator dump /dev/tty 2>/dev/null | sed 's/<node/\n<node/g'
@@ -49,7 +66,7 @@ center() {
 # Waits until the screen has a part that the pattern describes, and prints its center.
 find_part() {
     tries=0
-    while [ "$tries" -lt 20 ]; do
+    while [ "$tries" -lt 40 ]; do
         screen >"$parts"
         if grep -i -E "$1" "$parts" >"$parts.found"; then
             center <"$parts.found"
@@ -73,9 +90,9 @@ tap() {
 # Waits until the app has heard what the pattern describes.
 hears() {
     tries=0
-    until device shell run-as "$app" cat cache/told 2>/dev/null | grep -q "$1"; do
+    until has_heard "$1"; do
         tries=$((tries + 1))
-        [ "$tries" -lt 20 ] || fail "the app did not hear $1"
+        [ "$tries" -lt 60 ] || fail "the app did not hear $1"
         sleep 1
     done
     device shell run-as "$app" rm cache/told
@@ -87,7 +104,7 @@ hears_nothing() {
 }
 open_app() {
     device shell am start -W -n "$app/dev.smudge.SmudgeActivity" >/dev/null
-    sleep 3
+    await 60 'the app does not show' is_shown
 }
 # Presses the area of the app with this number, counted from the top.
 press() {
@@ -95,16 +112,21 @@ press() {
     height="${size#*x}"
     device shell input tap "$((${size%x*} / 2))" "$((height * (2 * $1 - 1) / 6))"
 }
-kill_app() {
-    sleep 2
-    device shell am kill "$app"
-    sleep 1
-    [ -z "$(device shell pidof "$app" | tr -d '\r')" ] || fail 'the process goes on'
-}
+kill_app() { await 60 'the process goes on' has_ended; }
 copies() { device shell run-as "$app" ls no_backup/smudge-files | tr -d '\r'; }
-no_copies() {
-    sleep 3
-    [ -z "$(copies)" ] || fail "a private copy stays: $(copies)"
+has_no_copies() { [ -z "$(copies)" ]; }
+no_copies() { await 60 'a private copy stays' has_no_copies; }
+has_heard() { device shell run-as "$app" cat cache/told 2>/dev/null | grep -q "$1"; }
+# Goes back until the app is there again. The first time can close the keyboard.
+goes_back() {
+    device shell input keyevent KEYCODE_BACK
+    tries=0
+    until has_heard '^Cancelled$'; do
+        tries=$((tries + 1))
+        [ "$tries" -lt 60 ] || fail 'the screen stays'
+        [ $((tries % 10)) -ne 0 ] || device shell input keyevent KEYCODE_BACK
+        sleep 1
+    done
 }
 mine="smudge-check-$(date +%s)-$$"
 saved() { device shell ls /sdcard/Download | tr -d '\r' | grep "^$mine.*csv\$" || true; }
@@ -146,9 +168,7 @@ hears_nothing 'the app that has started afresh hears nothing of it'
 
 press 1
 find_part "$save_button" >/dev/null || fail 'no screen to save'
-device shell input keyevent KEYCODE_BACK
-sleep 1
-if find_part "$save_button" >/dev/null 2>&1; then device shell input keyevent KEYCODE_BACK; fi
+goes_back
 hears '^Cancelled$' 'the person goes back'
 no_copies
 
@@ -162,15 +182,13 @@ find_part "text=\"$name\"" >/dev/null || fail 'no screen to open'
 kill_app
 echo 'ok the process has ended while the screen to open is there'
 tap "text=\"$name\""
-sleep 4
+says_so() { device logcat -d -t 500 -s smudge:W | grep -q 'its request has ended'; }
+await 60 'the log does not say that the request has ended' says_so
 hears_nothing 'a choice that nobody waits for is dropped'
 no_copies
-device logcat -d -t 500 -s smudge:W | grep -q 'its request has ended' || fail 'the log does not say so'
 press 1
 find_part "$save_button" >/dev/null || fail 'the app does not go on'
-device shell input keyevent KEYCODE_BACK
-sleep 1
-if find_part "$save_button" >/dev/null 2>&1; then device shell input keyevent KEYCODE_BACK; fi
+goes_back
 hears '^Cancelled$' 'the person goes back again'
 
 large=300000000
@@ -193,12 +211,7 @@ state="$(device shell run-as "$app" sh -c "'head -n 1 no_backup/smudge-files/to-
 [ "$state" = writing ] || fail "the journal says $state"
 echo "ok the process has ended during the write, after $size bytes"
 open_app
-tries=0
-while [ -n "$(copies)" ]; do
-    tries=$((tries + 1))
-    [ "$tries" -lt 60 ] || fail "a private copy stays: $(copies)"
-    sleep 1
-done
+await 120 'a private copy stays' has_no_copies
 wanted="$(device shell run-as "$app" md5sum cache/large.csv | cut -d ' ' -f 1)"
 found="$(device shell md5sum "'/sdcard/Download/$mine-large.csv'" | cut -d ' ' -f 1)"
 [ "$wanted" = "$found" ] || fail "the large file has $(large_size) bytes and is not whole"

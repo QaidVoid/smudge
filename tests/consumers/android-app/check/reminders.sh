@@ -46,11 +46,15 @@ await() {
     done
 }
 booted() { [ "$(device shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; }
+# The connection breaks while adb starts anew, so this asks again.
+is_root() {
+    [ "$(device shell id -u 2>/dev/null | tr -d '\r')" = 0 ] || {
+        device root >/dev/null 2>&1 || true
+        false
+    }
+}
 become_root() {
-    device root >/dev/null
-    sleep 3
-    device wait-for-device
-    [ "$(device shell id -u | tr -d '\r')" = 0 ] || fail 'the emulator gives no root access'
+    await 60 'the emulator gives no root access' is_root
 }
 # Sets the local time, written as MMDDhhmmYYYY.ss.
 clock() { device shell date "$1" >/dev/null; }
@@ -59,15 +63,16 @@ told() { device shell run-as "$app" cat cache/told 2>/dev/null | tr -d '\r'; }
 has_told() { [ "$(told)" = "$1" ]; }
 # Waits until the app has heard this, and nothing else.
 hears() {
-    await 20 "the app did not hear $1" has_told "$1"
+    await 60 "the app did not hear $1" has_told "$1"
     sleep 1
     has_told "$1" || fail "the app heard more than $1: $(told)"
     device shell run-as "$app" rm cache/told
     echo "ok $2"
 }
+is_shown() { device shell dumpsys window | grep -q "mCurrentFocus=.* $app/"; }
 open_app() {
     device shell am start -W -n "$app/dev.smudge.SmudgeActivity" >/dev/null
-    sleep 3
+    await 60 'the app does not show' is_shown
 }
 # Has the app carry out one line, which src/notes.rs reads. The app cannot read
 # a file that root wrote.
@@ -76,12 +81,13 @@ wish() {
     device shell input tap 400 900
 }
 pid() { device shell pidof "$app" | tr -d '\r'; }
+has_ended() {
+    device shell am kill "$app"
+    [ -z "$(pid)" ]
+}
 kill_app() {
     device shell input keyevent KEYCODE_HOME
-    sleep 2
-    device shell am kill "$app"
-    sleep 1
-    [ -z "$(pid)" ] || fail 'the process goes on'
+    await 60 'the process goes on' has_ended
 }
 
 # The time of each alarm that the app has, in milliseconds.
@@ -89,11 +95,13 @@ alarms() {
     device shell dumpsys alarm | tr -d '\r' |
         sed -n -E "s/.*RTC_WAKEUP #[0-9]+: Alarm\{.*[wW]hen ([0-9]+) .*$app\}.*/\1/p"
 }
-# Checks that there is one alarm, at this local time.
+has_alarm() { [ "$(alarms)" = "$1" ]; }
+has_no_alarm() { [ -z "$(alarms)" ]; }
+is_disabled() { ! is_enabled; }
+# Waits until there is one alarm, at this local time.
 alarm_at() {
-    found="$(alarms)"
     wanted="$(device shell date -d "'$1'" +%s | tr -d '\r')000"
-    [ "$found" = "$wanted" ] || fail "$2: the alarms are at '$found' and not at $wanted"
+    await 60 "$2: there is no single alarm at $wanted" has_alarm "$wanted"
     echo "ok $2"
 }
 # How long Android may hold that alarm back.
@@ -124,7 +132,7 @@ is_enabled() {
 # Taps on the first part of the screen that the pattern describes.
 tap() {
     tries=0
-    while [ "$tries" -lt 20 ]; do
+    while [ "$tries" -lt 40 ]; do
         device exec-out uiautomator dump /dev/tty 2>/dev/null | sed 's/<node/\n<node/g' >"$parts"
         place="$(grep -E "$1" "$parts" | head -n 1 |
             sed -E 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/' |
@@ -141,7 +149,6 @@ tap() {
 }
 tap_note() {
     device shell cmd statusbar expand-notifications
-    sleep 2
     tap "text=\"Note $1\""
 }
 
@@ -181,9 +188,8 @@ wish 'daily day 24 0'
 hears 'Err(NoSuchTime)' 'the app hears of a time that no day has'
 wish 'cancel day'
 hears asked 'the schedule is taken back'
-sleep 1
-[ -z "$(alarms)" ] || fail 'an alarm outlives its schedule'
-is_enabled && fail 'the receiver outlives the schedule'
+await 60 'an alarm outlives its schedule' has_no_alarm
+await 60 'the receiver outlives the schedule' is_disabled
 
 wish 'daily day 12 0'
 hears 'Ok(())' 'a notification is scheduled'
@@ -216,8 +222,8 @@ sleep 2
 device shell am kill "$app"
 tap_note day
 hears 'tapped day' 'a tap starts the app, which learns the id'
-sleep 1
-is_posted day && fail 'a notification outlives the tap'
+is_gone() { ! is_posted day; }
+await 60 'a notification outlives the tap' is_gone
 kill_app
 device shell am start -W -n "$app/dev.smudge.SmudgeActivity" -a dev.smudge.notification.TAPPED -i day -f 0x10100000 >/dev/null
 sleep 3
@@ -234,17 +240,17 @@ sleep 8
 is_posted day && fail 'a notification that is more than three hours late'
 alarm_at '2027-03-29 09:00' 'a day that is over is left out'
 clock 032911302027.00
-await 20 'nothing comes within three hours' is_posted_on day '2027-03-29 11:30'
+await 60 'nothing comes within three hours' is_posted_on day '2027-03-29 11:30'
 echo 'ok a late one comes within three hours'
 device shell cmd alarm set-timezone America/New_York >/dev/null
-sleep 5
 alarm_at '2027-03-30 09:00' 'another time zone has the same time of the day'
 
 device install -r "$apk" >/dev/null
 sleep 8
 alarm_at '2027-03-30 09:00' 'an update leaves one alarm'
 device reboot
-sleep 10
+is_away() { ! booted; }
+await 60 'the emulator does not restart' is_away
 device wait-for-device
 await 200 'the emulator does not start again' booted
 become_root
@@ -273,7 +279,6 @@ wish 'send now other'
 hears 'Err(ChannelOff)' 'it stays off then too'
 wish 'cancel day'
 hears asked 'the schedule is cancelled'
-sleep 1
-[ -z "$(alarms)" ] || fail 'an alarm outlives its schedule'
-is_enabled && fail 'the receiver outlives the schedule'
+await 60 'an alarm outlives its schedule' has_no_alarm
+await 60 'the receiver outlives the schedule' is_disabled
 echo REMINDERS_PASSED

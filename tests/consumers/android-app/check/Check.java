@@ -27,14 +27,18 @@ import android.view.ViewGroup;
 import android.view.ViewGroup.LayoutParams;
 import android.view.Window.OnFrameMetricsAvailableListener;
 import android.view.WindowManager;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Scanner;
@@ -47,7 +51,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * each other and beside each other, in one that Android made anew, and closed and opened. On an
  * emulator the system also takes a finger away for its back gesture. With the argument
  * {@code pixels} it compares pages of cells with the CPU renderer instead, for which
- * {@code src/pixels.rs} is the app's side. With the argument {@code scroll} it measures a list that
+ * {@code src/pixels.rs} is the app's side. A page with a cell that differs stays as two
+ * pictures in the app's folder {@code pictures}. With the argument {@code scroll} it measures a list that
  * scrolls for that many seconds, of cards with the argument {@code cards} and of text without. It
  * runs in the app's process.
  */
@@ -319,7 +324,35 @@ public final class Check extends Instrumentation {
             boolean same = lines[line].startsWith("ok ");
             expect(same, prefix + lines[line].substring(lines[line].indexOf(' ') + 1));
         }
+        if (folder.has("wanted")) {
+            byte[] wanted = folder.take("wanted");
+            byte[] apart = bytes.array();
+            keep(shown, "window");
+            for (int at = 0; at < apart.length; at++) {
+                boolean opaque = at % 4 == 3;
+                int by = Math.abs((apart[at] & 255) - (wanted[at] & 255));
+                apart[at] = (byte) (opaque ? 255 : Math.min(4 * by, 255));
+            }
+            shown.copyPixelsFromBuffer(ByteBuffer.wrap(wanted));
+            keep(shown, "wanted");
+            shown.copyPixelsFromBuffer(ByteBuffer.wrap(apart));
+            keep(shown, "difference");
+            pictures++;
+        }
         return lines[lines.length - 1].equals("more");
+    }
+
+    /** How many pages were kept as pictures because a cell of them differs. */
+    private int pictures;
+
+    /** Writes a picture into the app's folder {@code pictures}, for a person to look at. */
+    private void keep(Bitmap picture, String what) throws IOException {
+        File all = new File(getTargetContext().getFilesDir(), "pictures");
+        Files.createDirectories(all.toPath());
+        File file = new File(all, pictures + "-" + what + ".png");
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            picture.compress(Bitmap.CompressFormat.PNG, 100, out);
+        }
     }
 
     /**
@@ -501,15 +534,16 @@ public final class Check extends Instrumentation {
     /**
      * Starts the back gesture of the system at the edge and lets go of it there again. The system
      * takes the finger away from the app, which must not count as a press. Only an emulator is
-     * switched to gestures for this, and back at the end.
+     * switched to gestures for this, and back at the end. A slow one does not take the first
+     * fingers, because it still changes its bar or because the finger took too long.
      */
     private void swipeBack() throws Exception {
-        String bars = "com.android.internal.systemui.navbar.";
-        String gestures = bars + "gestural";
+        String ways = "com.android.internal.systemui.navbar.";
+        String gestures = ways + "gestural";
         String change = "cmd overlay enable-exclusive --category ";
         String back = "cmd overlay disable " + gestures;
         for (String overlay : shell("cmd overlay list").split("\n")) {
-            if (overlay.startsWith("[x] " + bars)) {
+            if (overlay.startsWith("[x] " + ways)) {
                 back = change + overlay.substring(4).trim();
             }
         }
@@ -519,7 +553,7 @@ public final class Check extends Instrumentation {
             activity = newest;
             Screen.await("the focus with gestures", () -> activity.hasWindowFocus());
             View view = view();
-            List<Integer> heard = new ArrayList<>();
+            List<Integer> heard = Collections.synchronizedList(new ArrayList<>());
             runOnMainSync(
                     () ->
                             view.setOnTouchListener(
@@ -527,27 +561,36 @@ public final class Check extends Instrumentation {
                                         heard.add(event.getActionMasked());
                                         return false;
                                     }));
-            int before = bar(Screen.copy(activity));
-            float y = view.getHeight() / 2f;
-            long down = SystemClock.uptimeMillis();
-            inject(down, MotionEvent.ACTION_DOWN, 2, y);
-            for (int step = 1; step <= 20; step++) {
-                SystemClock.sleep(20);
-                inject(down, MotionEvent.ACTION_MOVE, 2 + Math.min(step, 20 - step) * 25, y);
-            }
-            inject(down, MotionEvent.ACTION_UP, 2, y);
-            SystemClock.sleep(1500);
-            int after = bar(Screen.copy(activity));
+            int[] bars = new int[2];
             boolean taken =
-                    heard.contains(MotionEvent.ACTION_CANCEL)
-                            && !heard.contains(MotionEvent.ACTION_UP);
+                    Screen.comes(
+                            () -> {
+                                heard.clear();
+                                bars[0] = bar(Screen.copy(activity));
+                                swipe(view.getHeight() / 2f);
+                                bars[1] = bar(Screen.copy(activity));
+                                return heard.contains(MotionEvent.ACTION_CANCEL)
+                                        && !heard.contains(MotionEvent.ACTION_UP);
+                            });
             expect(taken, "the system takes a finger that swipes back: " + heard);
-            expect(after < before + PRESS, "and it presses nothing: " + before + " to " + after);
+            expect(bars[1] < bars[0] + PRESS, "and it presses nothing: " + Arrays.toString(bars));
             expect(activity.hasWindowFocus(), "the gesture was let go of");
             touch(activity, activity);
         } finally {
             shell(back);
         }
+    }
+
+    /** Moves a finger from the left edge and back to it. */
+    private void swipe(float y) {
+        long down = SystemClock.uptimeMillis();
+        inject(down, MotionEvent.ACTION_DOWN, 2, y);
+        for (int step = 1; step <= 20; step++) {
+            SystemClock.sleep(20);
+            inject(down, MotionEvent.ACTION_MOVE, 2 + Math.min(step, 20 - step) * 25, y);
+        }
+        inject(down, MotionEvent.ACTION_UP, 2, y);
+        SystemClock.sleep(1500);
     }
 
     private void inject(long down, int action, float x, float y) {
@@ -697,13 +740,15 @@ public final class Check extends Instrumentation {
 
     private void showsIn(Activity shown, Activity still, String which) throws Exception {
         expect(goesOn(shown), "the app shows in " + which);
-        expect(!goesOn(still), "the app shows in no other than " + which);
+        int before = bar(Screen.copy(still));
+        SystemClock.sleep(2500);
+        boolean stands = bar(Screen.copy(still)) <= before;
+        expect(stands, "the app shows in no other than " + which);
     }
 
     private boolean goesOn(Activity seen) throws Exception {
         int before = bar(Screen.copy(seen));
-        SystemClock.sleep(2500);
-        return bar(Screen.copy(seen)) > before;
+        return Screen.comes(() -> bar(Screen.copy(seen)) > before);
     }
 
     /** Touches one of two activities, which presses what is there whichever showed the app. */
@@ -713,7 +758,7 @@ public final class Check extends Instrumentation {
         int[] at = new int[2];
         view.getLocationOnScreen(at);
         shell("input tap " + (at[0] + view.getWidth() / 2) + " " + (at[1] + view.getHeight() / 2));
-        SystemClock.sleep(1500);
+        Screen.comes(() -> bar(Screen.copy(touched)) >= before + PRESS);
         int after = bar(Screen.copy(touched));
         expect(after >= before + PRESS, "a touch presses: from " + before + " to " + after);
     }

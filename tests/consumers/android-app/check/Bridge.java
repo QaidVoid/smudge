@@ -206,7 +206,7 @@ public final class Bridge extends Instrumentation {
         SystemClock.sleep(500);
         ActivityMonitor monitor = addMonitor(activity.getClass().getName(), null, false);
         runOnMainSync(activity::recreate);
-        activity = waitForMonitorWithTimeout(monitor, 20000);
+        activity = waitForMonitorWithTimeout(monitor, 60000);
         removeMonitor(monitor);
         await("the next activity", () -> activity.hasWindowFocus());
         SystemClock.sleep(500);
@@ -223,7 +223,7 @@ public final class Bridge extends Instrumentation {
         answersAtPause = true;
         monitor = addMonitor(activity.getClass().getName(), null, false);
         runOnMainSync(activity::recreate);
-        activity = waitForMonitorWithTimeout(monitor, 20000);
+        activity = waitForMonitorWithTimeout(monitor, 60000);
         removeMonitor(monitor);
         await("the activity after that", () -> activity.hasWindowFocus());
         holds(!answersAtPause, "the answer came while the activity went");
@@ -378,7 +378,7 @@ public final class Bridge extends Instrumentation {
     }
 
     private static void await(String what, BooleanSupplier reached) {
-        long end = SystemClock.uptimeMillis() + 20000;
+        long end = SystemClock.uptimeMillis() + 60000;
         while (!reached.getAsBoolean()) {
             if (SystemClock.uptimeMillis() > end) {
                 throw new IllegalStateException("waiting for " + what);

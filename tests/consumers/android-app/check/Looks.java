@@ -94,13 +94,11 @@ public final class Looks extends Instrumentation {
 
         expect(square(STILL) == Color.BLACK, "the app moves");
         shell("settings put " + SPEED + " 0");
-        SystemClock.sleep(1500);
-        expect(square(STILL) == Color.WHITE, "it stands still without animations");
+        expect(Screen.comes(() -> square(STILL) == Color.WHITE), "it stands still without animations");
         int[] bars = lightBars();
         expect(bars[0] == 0 && bars[1] != 0, "only the bar on the dark header has light icons");
         shell("settings put " + SPEED + " 1");
-        SystemClock.sleep(1500);
-        expect(square(STILL) == Color.BLACK, "it moves again");
+        expect(Screen.comes(() -> square(STILL) == Color.BLACK), "it moves again");
 
         accent();
         contrast();
@@ -129,9 +127,9 @@ public final class Looks extends Instrumentation {
                     shows.dispatchTouchEvent(up);
                 });
         darken(two[1], true);
-        expect(square(DARK) == Color.WHITE, "a dark window that has the app counts");
+        expect(Screen.comes(() -> square(DARK) == Color.WHITE), "a dark window that has the app counts");
         darken(two[1], false);
-        expect(square(DARK) == Color.BLACK, "it is light again");
+        expect(Screen.comes(() -> square(DARK) == Color.BLACK), "it is light again");
         darken(two[0], true);
         expect(square(DARK) == Color.BLACK, "a dark window without the app changes nothing");
         end(two[1]);
@@ -181,9 +179,12 @@ public final class Looks extends Instrumentation {
     /** Compares the app, the icons of the bars, and the color that the window begins in. */
     private void scheme(boolean dark, String when) {
         String which = (dark ? "dark " : "light ") + when;
-        expect((square(DARK) == Color.WHITE) == dark, "the app is " + which);
+        Screen.await("the dark theme or the light one", () -> newest.hasWindowFocus());
+        activity = newest;
+        expect(Screen.comes(() -> (square(DARK) == Color.WHITE) == dark), "the app is " + which);
         int window = dark ? NIGHT : Color.WHITE;
-        expect(square(WINDOW) == window, "the window is " + which);
+        expect(Screen.comes(() -> square(WINDOW) == window), "the window is " + which);
+        Screen.comes(() -> lightBars()[0] != 0 == !dark && lightBars()[1] != 0 == !dark);
         int[] bars = lightBars();
         expect((bars[0] != 0) == !dark, "the icons at the top are right for " + which);
         expect((bars[1] != 0) == !dark, "the icons at the bottom are right for " + which);
@@ -233,9 +234,9 @@ public final class Looks extends Instrumentation {
         Screen.await(
                 "another palette",
                 () -> newest.getColor(android.R.color.system_accent1_500) != before);
-        SystemClock.sleep(3000);
         activity = newest;
         int after = activity.getColor(android.R.color.system_accent1_500);
+        Screen.comes(() -> square(ACCENT) == after);
         String colors = Integer.toHexString(square(ACCENT)) + ", " + Integer.toHexString(after);
         expect(square(ACCENT) == after, "the accent follows another palette: " + colors);
     }
@@ -246,19 +247,15 @@ public final class Looks extends Instrumentation {
         }
         int before = square(BORDER);
         shell("settings put " + CONTRAST + " 1.0");
-        SystemClock.sleep(3000);
-        activity = newest;
-        int more = square(BORDER);
-        expect(more != before, "more contrast changes the palette");
+        expect(Screen.comes(() -> square(BORDER) != before), "more contrast changes the palette");
         shell("input keyevent KEYCODE_HOME");
         SystemClock.sleep(3000);
         shell("settings put " + CONTRAST + " 0.0");
         SystemClock.sleep(1000);
         shell("am start -n " + activity.getComponentName().flattenToString());
         Screen.await("the app again", activity::hasWindowFocus);
-        SystemClock.sleep(1500);
         activity = newest;
-        expect(square(BORDER) == before, "less contrast counts after the app was away");
+        expect(Screen.comes(() -> square(BORDER) == before), "less contrast counts after the app was away");
     }
 
     /** Reads the color of a square, or of the window beside them. */

@@ -45,12 +45,21 @@ final class Folder {
         return read("ready");
     }
 
+    boolean has(String name) {
+        return new File(folder, name).exists();
+    }
+
     /** Waits for a file of the app, and returns its text. */
     String read(String name) throws Exception {
+        return new String(take(name), StandardCharsets.UTF_8);
+    }
+
+    /** Waits for a file of the app, and returns what it holds. */
+    byte[] take(String name) throws Exception {
         File file = new File(folder, name);
         Screen.await("the app's " + name, file::exists);
-        String text = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+        byte[] bytes = Files.readAllBytes(file.toPath());
         Files.delete(file.toPath());
-        return text;
+        return bytes;
     }
 }
