@@ -245,8 +245,8 @@ impl Seats {
         }
     }
 
-    /// Takes the pointers, the keyboards and the fingers from the windows that `loses` names,
-    /// which hear that they went.
+    /// Takes the pointers, the keyboards and the fingers from the windows that
+    /// `loses` names, which hear that they went.
     pub(super) fn take_from(&mut self, loses: impl Fn(u64) -> bool) {
         for at in 0..self.seats.len() {
             let seat = &self.seats[at];

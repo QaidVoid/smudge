@@ -131,6 +131,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         a_key_that_was_held_before_the_lock_is_let_go,
     ),
     (
+        "a_pointer_that_leaves_right_behind_the_answer_hovers_nothing",
+        a_pointer_that_leaves_right_behind_the_answer_hovers_nothing,
+    ),
+    (
         "a_press_right_before_the_lock_opens_no_menu",
         a_press_right_before_the_lock_opens_no_menu,
     ),
@@ -985,6 +989,29 @@ fn press(desk: &mut Desk, at: usize) {
     });
 }
 
+fn a_pointer_that_leaves_right_behind_the_answer_hovers_nothing() -> Result<(), String> {
+    let compositor = Scripted::start("hovers", offer(&[PLAIN]));
+    compositor.with(|desk| desk.holds_locks = true);
+    let mut client = start(&compositor, "last-locker");
+    shown(&compositor, 0);
+    client.say("lock");
+    covered(&compositor, 1);
+    settle(&compositor, &mut client);
+    compositor.with(|desk| {
+        press(desk, 0);
+        desk.grant(0);
+        desk.point(0, |pointer, surface| pointer.leave(22, surface));
+    });
+    let (heard, locked) = client.until(|line| line == "Locked");
+    assert!(locked.is_some(), "no lock after {heard:#?}");
+    for ended in ["root cancelled", "root hovered false"] {
+        assert!(heard.iter().any(|line| line == ended), "{heard:#?}");
+    }
+    client.say("unlock");
+    assert!(client.finish());
+    Ok(())
+}
+
 fn a_press_right_before_the_lock_opens_no_menu() -> Result<(), String> {
     let compositor = Scripted::start("late", offer(&[PLAIN]));
     compositor.with(|desk| desk.holds_locks = true);
@@ -1588,7 +1615,7 @@ fn hears(name: &str) -> Element<Panel> {
     });
     let (down, cancelled, types) = (name.to_owned(), name.to_owned(), name.to_owned());
     let (moved, hovered, dropped) = (name.to_owned(), name.to_owned(), name.to_owned());
-    let pinched = name.to_owned();
+    let (pinched, entered) = (name.to_owned(), name.to_owned());
     panel()
         .width(pct(100.0))
         .height(pct(100.0))
@@ -1606,6 +1633,7 @@ fn hears(name: &str) -> Element<Panel> {
                 None => {}
             }
         })
+        .on_hover(move |hovered| println!("{entered} hovered {hovered}"))
         .on_pointer_move(move |_| println!("{moved} moved"))
         .on_pointer_cancel(move || {
             println!("{cancelled} cancelled");

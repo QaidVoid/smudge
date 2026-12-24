@@ -473,8 +473,10 @@ impl Run {
 
     /// Takes the pointer, the keyboard, the focus and the dragged files from the
     /// other windows of the app, so that what is held there is let go, what opened
-    /// inside of them closes, and no press there counts for a menu later. The menus
-    /// close last, because the app can open one in answer to the rest.
+    /// inside of them closes, and no press there counts for a menu later. They hear
+    /// the end of everything here, because what the compositor says of it later is
+    /// dropped. The menus close last, because the app can open one in answer to the
+    /// rest.
     fn take_desktop_away(&mut self, driver: &mut Driver) {
         let shell = Rc::clone(&self.state.0);
         let below = |key| {
@@ -493,6 +495,7 @@ impl Run {
                 let away = vec![
                     InputEvent::WindowFocus(false),
                     InputEvent::FileHoverCancelled,
+                    InputEvent::pointer_left(),
                     InputEvent::Pinch {
                         phase: GesturePhase::Cancelled,
                         scale: 1.0,
