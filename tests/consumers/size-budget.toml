@@ -10,9 +10,9 @@
 # Measured with Rust 1.100.1, NDK 28.2.13676358 and SDK build tools 36.1.0.
 
 [android-library]
-bytes = 4070960
+bytes = 4141664
 growth_percent = 2
 
 [android-download]
-bytes = 2180353
+bytes = 2224196
 growth_percent = 2
