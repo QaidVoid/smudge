@@ -1,16 +1,20 @@
-//! Tokens with which a program that the app starts comes to the front.
+//! Tokens with which a program that the app starts, or a window of the app itself,
+//! comes to the front.
 
 use std::fmt;
 use std::process::Command;
 use std::time::Duration;
 
+use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_token_v1::{
     self, XdgActivationTokenV1,
 };
 use web_time::Instant;
 
+use super::pointer::Press;
 use super::{Shell, State, events};
+use crate::backend::winit::is_first_start;
 use crate::driver::Driver;
 
 /// How long the compositor may take to answer.
@@ -76,12 +80,7 @@ pub fn request_token(
         .ok_or(TokenError::Unsupported)
         .and_then(|shell| Ok((shell.ask_token(app_id)?, shell)));
     match asked {
-        Ok((object, shell)) => shell.tokens.borrow_mut().push(Asked {
-            object,
-            until: None,
-            token: None,
-            done: Box::new(done),
-        }),
+        Ok((object, shell)) => shell.wait_for(object, Use::Program(Box::new(done))),
         Err(error) => done(Err(error)),
     }
 }
@@ -143,34 +142,96 @@ pub(super) struct Asked {
     until: Option<Instant>,
     /// The answer, once it is there.
     token: Option<String>,
-    done: Done,
+    used: Use,
+}
+
+/// What a token is for.
+enum Use {
+    /// A program that the app starts.
+    Program(Done),
+    /// The window of the app that has this surface. The connection sends no request
+    /// that names a surface that is gone, so a closed window asks for nothing.
+    Window(WlSurface),
 }
 
 impl Asked {
-    /// Tells the app what became of the token. An answer that is still to come
-    /// finds nobody anymore.
-    fn tell(self, driver: &mut Driver) {
+    /// Uses the token, or tells the app that there is none. An answer that is still
+    /// to come finds nobody anymore.
+    fn finish(self, shell: &Shell, driver: &mut Driver) {
         self.object.destroy();
-        let answer = self.token.ok_or(TokenError::Unanswered);
-        driver.app.configure(|_| (self.done)(answer));
+        match self.used {
+            Use::Program(done) => {
+                let answer = self.token.ok_or(TokenError::Unanswered);
+                driver.app.configure(|_| done(answer));
+            }
+            Use::Window(surface) => {
+                if let (Some(token), Some(activation)) = (self.token, &shell.activation) {
+                    activation.activate(token, &surface);
+                }
+            }
+        }
     }
 }
 
 impl Shell {
-    /// Asks for a token with the press that the app handles right now.
-    fn ask_token(&self, app_id: Option<&str>) -> Result<XdgActivationTokenV1, TokenError> {
-        let activation = self.activation.as_ref().ok_or(TokenError::Unsupported)?;
-        let press = self.press.borrow();
-        let there = press
-            .as_ref()
-            .filter(|press| self.seats.borrow().has(&press.seat));
-        let press = there.ok_or(TokenError::NoPress)?;
+    /// Asks for the window that has `surface` to come to the front, with the press
+    /// that the app handles right now. Without one the compositor may refuse.
+    /// Returns whether the compositor can be asked.
+    pub(super) fn bring_to_front(&self, surface: WlSurface) -> bool {
+        let Some(activation) = &self.activation else {
+            return false;
+        };
         let object = activation.get_activation_token(&self.queue, ());
+        if let Some(press) = self.handled_press() {
+            self.name_press(&object, &press);
+        }
+        object.commit();
+        self.wait_for(object, Use::Window(surface));
+        true
+    }
+
+    /// Lets the window that has `surface` come to the front with the token that the
+    /// app was started with, unless another window had it.
+    pub(super) fn use_start_token(&self, surface: &WlSurface) {
+        if let Some(activation) = &self.activation
+            && let Ok(token) = std::env::var(TOKEN)
+            && is_first_start()
+        {
+            activation.activate(token, surface);
+        }
+    }
+
+    fn wait_for(&self, object: XdgActivationTokenV1, used: Use) {
+        self.tokens.borrow_mut().push(Asked {
+            object,
+            until: None,
+            token: None,
+            used,
+        });
+    }
+
+    /// Returns the press that the app handles right now, while its seat is there.
+    fn handled_press(&self) -> Option<Press> {
+        let press = self.press.borrow().clone();
+        press.filter(|press| self.seats.borrow().has(&press.seat))
+    }
+
+    /// Lets `object` name `press` and the window that it was in.
+    fn name_press(&self, object: &XdgActivationTokenV1, press: &Press) {
         object.set_serial(press.serial, &press.seat);
         let window = self.window(self.pressed.get());
         if let Some(surface) = window.and_then(|window| window.surface()) {
             object.set_surface(&surface);
         }
+    }
+
+    /// Asks for a token for the program `app_id` with the press that the app handles
+    /// right now.
+    fn ask_token(&self, app_id: Option<&str>) -> Result<XdgActivationTokenV1, TokenError> {
+        let activation = self.activation.as_ref().ok_or(TokenError::Unsupported)?;
+        let press = self.handled_press().ok_or(TokenError::NoPress)?;
+        let object = activation.get_activation_token(&self.queue, ());
+        self.name_press(&object, &press);
         if let Some(app_id) = app_id {
             // The protocol ends a text at its first zero byte.
             object.set_app_id(app_id.replace('\0', ""));
@@ -195,7 +256,7 @@ impl Shell {
     }
 }
 
-/// Hands over the tokens that came, and ends each wait that was over at `heard`,
+/// Uses the tokens that came, and ends each wait that was over at `heard`,
 /// up to when the loop knows what the compositor said.
 pub(super) fn tell(shell: &Shell, driver: &mut Driver, heard: Instant) {
     let over =
@@ -203,14 +264,14 @@ pub(super) fn tell(shell: &Shell, driver: &mut Driver, heard: Instant) {
     while !driver.closing()
         && let Some(asked) = shell.take_token(over)
     {
-        asked.tell(driver);
+        asked.finish(shell, driver);
     }
 }
 
 /// Ends every wait, because the run is over.
 pub(super) fn end(shell: &Shell, driver: &mut Driver) {
     while let Some(asked) = shell.take_token(|_| true) {
-        asked.tell(driver);
+        asked.finish(shell, driver);
     }
 }
 

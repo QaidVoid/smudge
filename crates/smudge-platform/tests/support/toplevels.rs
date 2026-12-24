@@ -6,16 +6,18 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::time::Duration;
 
 use smudge_core::element::{AnyElement, IntoElement};
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::{Handled, Key};
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::style::{pct, px};
+use smudge_core::timer::after;
 use smudge_core::widget::panel;
 use smudge_core::window::{
     self, Capability, KeyboardInteractivity, PopupPlace, ResizeEdge, SurfaceRole, ToplevelKind,
-    WindowAttributes,
+    WindowAttributes, WindowHandle,
 };
 use smudge_platform::{ClientFrame, RunUntil, WindowOptions, run_with};
 use wayland_protocols::xdg::shell::server::xdg_toplevel::{State, WmCapabilities};
@@ -29,7 +31,7 @@ use crate::layers::{
 };
 use crate::linux::{Check, this};
 use crate::popups::button;
-use crate::scripted::{Desk, Offer, Screen, Scripted, Toplevel};
+use crate::scripted::{Desk, Offer, Screen, Scripted, Token, Toplevel};
 use crate::server::screen::Picture;
 use crate::server::{Client, Wayland, wait_for};
 
@@ -145,6 +147,30 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_panel_opens_a_window_and_types_into_it",
         a_panel_opens_a_window_and_types_into_it,
+    ),
+    (
+        "a_window_asks_for_the_front_with_its_own_press",
+        a_window_asks_for_the_front_with_its_own_press,
+    ),
+    (
+        "a_window_that_closed_asks_for_no_front",
+        a_window_that_closed_asks_for_no_front,
+    ),
+    (
+        "the_first_ordinary_window_uses_the_token_of_the_start",
+        the_first_ordinary_window_uses_the_token_of_the_start,
+    ),
+    (
+        "without_tokens_nothing_asks_for_the_front",
+        without_tokens_nothing_asks_for_the_front,
+    ),
+    (
+        "a_click_brings_a_covered_window_to_the_front",
+        a_click_brings_a_covered_window_to_the_front,
+    ),
+    (
+        "a_started_program_opens_over_the_window_of_another_app",
+        a_started_program_opens_over_the_window_of_another_app,
     ),
     (
         "a_window_is_the_same_maximized_later_or_at_once",
@@ -886,6 +912,194 @@ fn a_panel_opens_a_window_and_types_into_it() -> Result<(), String> {
     Ok(())
 }
 
+/// The seat and the serial of a press, and the number of the surface it was on.
+type Named = (Option<(usize, u32)>, Option<usize>);
+
+/// Returns what each token names that `compositor` was asked for.
+fn tokens(compositor: &Scripted) -> Vec<Named> {
+    compositor.with(|desk| {
+        let tokens = desk.tokens.iter().map(|one| (one.press, one.surface));
+        tokens.collect()
+    })
+}
+
+/// Returns the tokens with which a surface of `compositor` asked for the front.
+fn fronts(compositor: &Scripted) -> Vec<(String, Option<usize>)> {
+    compositor.with(|desk| desk.fronts.clone())
+}
+
+fn a_window_asks_for_the_front_with_its_own_press() -> Result<(), String> {
+    let compositor = Scripted::start("fronts", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    client.say("on up focus plain");
+    settle(&compositor, &mut client);
+    compositor.with(|desk| {
+        enter(desk, 0, 0);
+        desk.point_with(0, 0, button(21, ButtonState::Pressed));
+        desk.point_with(0, 0, button(22, ButtonState::Released));
+    });
+    settle(&compositor, &mut client);
+    let front = |number: usize| (format!("token {number}"), Some(1));
+    let press = (Some((0, 21)), Some(0));
+    assert_eq!(tokens(&compositor), [press]);
+    assert_eq!(fronts(&compositor), [front(0)]);
+    client.say("later focus plain");
+    let (before, later) = client.until(|line| line == "later");
+    assert!(later.is_some(), "{before:#?}");
+    settle(&compositor, &mut client);
+    let each = [press, (None, None)];
+    assert_eq!(tokens(&compositor), each, "a timer has no press");
+    assert_eq!(fronts(&compositor), [front(0), front(1)]);
+    let waits = compositor.with(|desk| desk.tokens.iter().any(Token::is_awaited));
+    assert!(!waits, "a used token is let go of");
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_window_that_closed_asks_for_no_front() -> Result<(), String> {
+    let compositor = Scripted::start("no-front", offer(&[PLAIN]));
+    compositor.with(|desk| desk.holds_tokens = true);
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    client.say("focus plain");
+    settle(&compositor, &mut client);
+    assert_eq!(tokens(&compositor), [(None, None)]);
+    client.say("close plain");
+    let (before, closed) = client.until(|line| line == "plain Closed");
+    assert!(closed.is_some(), "{before:#?}");
+    compositor.with(|desk| desk.hand_out(0));
+    settle(&compositor, &mut client);
+    assert_eq!(fronts(&compositor), []);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn the_first_ordinary_window_uses_the_token_of_the_start() -> Result<(), String> {
+    let compositor = Scripted::start("start-token", offer(&[PLAIN]));
+    let mut client = start_with(&compositor, "opens", |command| {
+        command.env("XDG_ACTIVATION_TOKEN", "of the start");
+    });
+    shown(&compositor, 0);
+    settle(&compositor, &mut client);
+    assert_eq!(fronts(&compositor), [], "the strip has no use for it");
+    for (at, name) in [(1, "plain"), (2, "bare")] {
+        client.say(&format!("open {name}"));
+        shown(&compositor, at);
+        settle(&compositor, &mut client);
+        let start = (String::from("of the start"), Some(1));
+        assert_eq!(fronts(&compositor), [start], "after {name}");
+    }
+    assert_eq!(tokens(&compositor), []);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn without_tokens_nothing_asks_for_the_front() -> Result<(), String> {
+    let none = Offer {
+        tokens: false,
+        ..offer(&[PLAIN])
+    };
+    let compositor = Scripted::start("no-tokens", none);
+    let mut client = start_with(&compositor, "opens", |command| {
+        command.env("XDG_ACTIVATION_TOKEN", "of the start");
+    });
+    shown(&compositor, 0);
+    client.say("open plain");
+    shown(&compositor, 1);
+    client.say("focus plain");
+    settle(&compositor, &mut client);
+    assert_eq!(fronts(&compositor), []);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_click_brings_a_covered_window_to_the_front() -> Result<(), String> {
+    let needs = [("zwlr_layer_shell_v1", 4), ("xdg_activation_v1", 1)];
+    let session = Wayland::start("covered", &needs)?;
+    let mut client = Client::start(session.client(&this("opens")));
+    client.say("open plain");
+    typed(&client, "plain focused true");
+    client.say("paint plain");
+    let red = |pixel| pixel == [0, 0, 255];
+    let is_seen = |pictures: &[Picture]| pictures.iter().any(|one| one.bounds(red).is_some());
+    let becomes = |seen: bool| {
+        let found = wait_for(|| (is_seen(&session.pictures()) == seen).then_some(()));
+        assert!(found.is_some(), "the window is seen: {}", !seen);
+    };
+    becomes(true);
+    let mut other = Client::start(session.client(&this("opens")));
+    other.say("open maximized");
+    typed(&other, "maximized focused true");
+    typed(&client, "plain focused false");
+    becomes(false);
+
+    client.say("later focus plain");
+    let (before, later) = client.until(|line| line == "later");
+    assert!(later.is_some(), "{before:#?}");
+    assert!(
+        !is_seen(&still(&session)),
+        "a timer brought it to the front"
+    );
+
+    client.say("on up focus plain");
+    client.say("hello");
+    let (lines, last) = client.until(|line| line == "hello");
+    assert!(last.is_some(), "{lines:#?}");
+    assert!(!lines.iter().any(|line| line == "plain focused true"));
+    session.click(20, 12);
+    typed(&client, "plain focused true");
+    becomes(true);
+    assert!(other.finish());
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_started_program_opens_over_the_window_of_another_app() -> Result<(), String> {
+    let needs = [("zwlr_layer_shell_v1", 4), ("xdg_activation_v1", 1)];
+    let session = Wayland::start("over", &needs)?;
+    let mut launcher = Client::start(session.client(&this("launcher")));
+    launcher.say("on up asks");
+    let shows = wait_for(|| {
+        let pictures = session.pictures();
+        let there = |one: &Picture| one.pixels[(12 * one.size.0 + 20) as usize] == [255; 3];
+        pictures.iter().all(there).then_some(())
+    });
+    assert!(shows.is_some(), "no launcher shows");
+    let mut other = Client::start(session.client(&this("opens")));
+    other.say("open maximized");
+    typed(&other, "maximized focused true");
+    session.click(20, 12);
+    let answered = |line: &str| {
+        let token = line.strip_prefix("up: Ok(\"")?;
+        token.strip_suffix("\")").map(String::from)
+    };
+    let (before, line) = launcher.until(|line| answered(line).is_some());
+    let token = line.as_deref().and_then(answered);
+    let token = token.unwrap_or_else(|| panic!("no token after {before:#?}"));
+
+    let mut started = session.client(&this("opens"));
+    started.env("XDG_ACTIVATION_TOKEN", token);
+    let mut started = Client::start(started);
+    started.say("open plain");
+    typed(&started, "plain focused true");
+    typed(&other, "maximized focused false");
+    started.say("paint plain");
+    let red = |pixel| pixel == [0, 0, 255];
+    let seen = wait_for(|| {
+        let pictures = session.pictures();
+        let found = pictures.iter().any(|one| one.bounds(red).is_some());
+        found.then_some(())
+    });
+    assert!(seen.is_some(), "the other window covers it");
+    assert!(started.finish());
+    assert!(other.finish());
+    assert!(launcher.finish());
+    Ok(())
+}
+
 fn a_window_is_the_same_maximized_later_or_at_once() -> Result<(), String> {
     let needs = [
         ("zwlr_layer_shell_v1", 4),
@@ -960,6 +1174,8 @@ thread_local! {
     static COLORS: RefCell<HashMap<String, RwSignal<Color>>> = RefCell::default();
     /// Events, and what to do when each of them happens.
     static ARMED: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    /// The windows that opened, by their names.
+    static WINDOWS: RefCell<HashMap<String, WindowHandle>> = RefCell::default();
 }
 
 /// Runs `act` in the window `name`.
@@ -1100,6 +1316,7 @@ fn open(name: &str, from: &str) {
     let handle = within(from, || {
         window::open(attributes(name), move || content(build))
     });
+    WINDOWS.with_borrow_mut(|all| all.insert(own.clone(), handle.clone()));
     within("strip", || {
         RenderEffect::new(move || {
             let state = handle.state();
@@ -1133,6 +1350,16 @@ fn follow(line: &str) -> bool {
         }
         ["menu", name] => within(name, window::show_menu),
         ["maximize", name] => within(name, window::toggle_maximize),
+        ["focus", name] => WINDOWS.with_borrow(|all| all[name].focus()),
+        ["later", ..] => {
+            let then = line["later ".len()..].to_owned();
+            within("strip", || {
+                after(Duration::from_millis(1), move || {
+                    println!("later");
+                    follow(&then);
+                });
+            });
+        }
         ["minimize", name] => within(name, window::minimize),
         ["paint", name] => COLORS.with_borrow(|all| all[name].set(Color::rgb(255, 0, 0))),
         ["on", event, ..] => {

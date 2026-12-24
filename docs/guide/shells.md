@@ -294,7 +294,7 @@ fn editor_button() -> impl IntoElement {
 - A program with ordinary windows that is written with Smudge gives the token to its first window by itself.
 - `Some("org.example.Editor")` is the app id of the windows that the program opens. Pass `None` where you do not know it.
 - `commands::supports(Capability::Activate)` tells whether the compositor has tokens. The code above needs no such check.
-- A window of the shell cannot ask for the front itself yet.
+- An ordinary window of the shell itself [asks for the front](#ordinary-windows) with its handle.
 
 ## Ordinary windows
 
@@ -304,8 +304,8 @@ A shell opens its settings like any other window, with `commands::open` and with
 fn settings_button() -> impl IntoElement {
     let last = RwSignal::new(None::<WindowHandle>);
     button("Settings").on_press(move || {
-        if last.get().is_some_and(|window| !window.state().is_over()) {
-            return;
+        if let Some(window) = last.get().filter(|window| !window.state().is_over()) {
+            return window.focus();
         }
         let attributes = WindowAttributes::new()
             .title("Settings")
@@ -326,6 +326,8 @@ fn settings_button() -> impl IntoElement {
 - **The compositor draws the frame** where it offers `zxdg_decoration_manager_v1`. With `decorations(false)` it draws none. A compositor that offers the protocol and still leaves the frame to the app shows the window without one, which a tiling window manager may want. On a compositor without the protocol, the app [draws the frame](#a-frame-that-the-app-draws).
 - **The window commands work as in any window.** `start_move`, `start_resize` and `show_menu` need something that is pressed, so call them in the handler of the press. Without one nothing happens, and a line on the standard error output says so. `commands::supports` tells whether the compositor maximizes, minimizes and has a menu, which a tiling window manager may not do.
 - **The compositor decides who has the keyboard after a window closed.** A strip with `KeyboardInteractivity::OnDemand` may get it only with the next click on it.
+- **`WindowHandle::focus` asks for the front,** as the button does here for settings that are open behind another window. Call it in the handler of the click or the key. The compositor hears of that press and decides. In a timer or a task there is no press, and many compositors then leave the window where it is. Without `xdg_activation_v1` nothing happens.
+- **The first ordinary window uses the token that the app was started with,** once.
 - **`commands::tiled()` names the edges that touch something,** such as another window or the edge of the screen. A header can leave out its round corners there.
 - **A window that nobody sees draws nothing** where the compositor says so, and shows the newest state once it is seen again.
 - Without `xdg-shell` in the compositor, the window fails with `SurfaceError::Unsupported(Capability::Toplevel)`.

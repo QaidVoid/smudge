@@ -117,7 +117,17 @@ impl WindowHandle {
         self.command(WindowCommand::Close);
     }
 
-    /// Asks for the window to get the input focus. The window system decides.
+    /// Asks for the window to come to the front with the input focus. The window
+    /// system decides.
+    ///
+    /// Many window systems keep a window from coming up that nobody asked for. So
+    /// call this in the handler of the click or the key that asks for the window. In
+    /// a timer or a task, the window may stay where it is, and some window systems
+    /// mark it in their task bar instead.
+    ///
+    /// It has no effect while the window does not show. On Wayland, only an ordinary
+    /// window of an app with [`Capability::Activate`](super::Capability::Activate)
+    /// can ask.
     pub fn focus(&self) {
         self.command(WindowCommand::Focus);
     }

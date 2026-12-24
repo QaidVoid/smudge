@@ -162,6 +162,7 @@ impl Toplevel {
             });
             decoration
         });
+        shell.use_start_token(surface);
         Some(Role::Toplevel {
             object,
             toplevel,

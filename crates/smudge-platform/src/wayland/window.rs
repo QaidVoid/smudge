@@ -923,6 +923,10 @@ impl LayerWindow {
             SurfaceRequest::Command(WindowCommand::SetLayer(layer)) if shown.is_layer() => {
                 shown.sit(layer);
             }
+            SurfaceRequest::Command(WindowCommand::Focus) if shown.toplevel.is_some() => {
+                let surface = shown.surface();
+                return surface.is_some_and(|surface| shown.shell.bring_to_front(surface));
+            }
             SurfaceRequest::Command(command) if shown.toplevel.is_some() => {
                 let objects = shown.objects.borrow();
                 let role = objects.as_ref().map(|objects| &objects.role);

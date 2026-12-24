@@ -309,10 +309,12 @@ pub enum Capability {
     /// one, a field takes what the keys type. The web composes text too, but
     /// [`supports`](super::supports) knows nothing of it there.
     InputMethod,
-    /// Giving a program that the app starts a token with which it comes to the
-    /// front. A Wayland compositor can offer it to an app whose first window has
-    /// the role [`SurfaceRole::Layer`]. It does not mean that a window of the app
-    /// can ask for the front itself, which none can yet.
+    /// Tokens for the front: a program that the app starts comes to the front with
+    /// one, and so does an ordinary window of the app that
+    /// [`WindowHandle::focus`](super::WindowHandle::focus) asks it for. A Wayland
+    /// compositor can offer them to an app whose first window has the role
+    /// [`SurfaceRole::Layer`]. Other window systems let a window ask for the front
+    /// without one.
     Activate,
 }
 
@@ -330,7 +332,7 @@ impl std::fmt::Display for Capability {
             Capability::LayerShell => "showing surfaces of a desktop shell",
             Capability::Hide => "hiding a window",
             Capability::InputMethod => "composing text with an input method",
-            Capability::Activate => "giving another program a token for the focus",
+            Capability::Activate => "bringing windows to the front with tokens",
         })
     }
 }

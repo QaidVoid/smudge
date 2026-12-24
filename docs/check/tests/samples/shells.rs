@@ -150,8 +150,8 @@ fn menu_button() -> impl IntoElement {
 fn settings_button() -> impl IntoElement {
     let last = RwSignal::new(None::<WindowHandle>);
     button("Settings").on_press(move || {
-        if last.get().is_some_and(|window| !window.state().is_over()) {
-            return;
+        if let Some(window) = last.get().filter(|window| !window.state().is_over()) {
+            return window.focus();
         }
         let attributes = WindowAttributes::new()
             .title("Settings")

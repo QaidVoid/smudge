@@ -114,7 +114,7 @@ Every window belongs to the same app, on the same thread. Signals, timers, style
 | `id()` | The `SurfaceId` that names the window. |
 | `state()` | `Opening`, `Open`, `Closed`, or `Failed` with the reason. A binding or an effect that reads it reruns when it changes. |
 | `close()` | Closes the window. |
-| `focus()` | Asks the window system to bring the window to the front. It can decline, and on Wayland nothing happens. |
+| `focus()` | Asks the window system to bring the window to the front. It can decline, so call it in the handler of the click or the key that asks for the window. On Wayland, only the ordinary windows of [a desktop shell](shells.md#ordinary-windows) can ask. |
 
 A window belongs to the code that opened it. It closes when the owner of that code is cleaned up, for example because the widget whose handler opened it went away, and a window that itself opened others closes them with it. Dropping the handle closes nothing.
 

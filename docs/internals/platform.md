@@ -96,6 +96,8 @@ A window opens in three steps:
 
 After every event the driver takes the wishes and the commands of the app in turn until both queues are empty. Only then does it decide whether the run ends for want of a window, so the order in which a handler opens and closes makes no difference.
 
+On Wayland, the first ordinary window uses the activation token that the app was started with. The token goes out before the window shows, because a compositor may use it to choose the place.
+
 A window that nothing can present to counts as refused. A later window whose resize or present fails ends as `Failed`, and the run goes on. The same error in the first window ends the run. A backend with one window leaves `SeveralWindows` out of its capabilities, so the wish fails in the core and never reaches it.
 
 The timers, the messages and the deadlines belong to the app, so one `turn` runs them once for all windows. It returns the earliest instant any window or timer needs. The tick callback runs with the frames of the first window only, so the other windows of an app that has one still sleep.

@@ -446,6 +446,24 @@ impl Platform {
 }
 
 /// Returns the token that somebody started the program with, the first time.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+fn start_token(event_loop: &ActiveEventLoop) -> Option<winit::window::ActivationToken> {
+    use winit::platform::startup_notify::EventLoopExtStartupNotify as _;
+    let token = event_loop.read_token_from_env()?;
+    is_first_start().then_some(token)
+}
+
+/// Returns whether nothing used the token yet that somebody started the program
+/// with, and counts it as used.
 ///
 /// It lets one window come to the front, so neither a later window nor a later
 /// run in the same process gets it.
@@ -459,12 +477,10 @@ impl Platform {
         target_os = "macos"
     ))
 ))]
-fn start_token(event_loop: &ActiveEventLoop) -> Option<winit::window::ActivationToken> {
+pub(crate) fn is_first_start() -> bool {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use winit::platform::startup_notify::EventLoopExtStartupNotify as _;
     static TAKEN: AtomicBool = AtomicBool::new(false);
-    let token = event_loop.read_token_from_env()?;
-    (!TAKEN.swap(true, Ordering::Relaxed)).then_some(token)
+    !TAKEN.swap(true, Ordering::Relaxed)
 }
 
 /// Opens a window with the attributes `options`.

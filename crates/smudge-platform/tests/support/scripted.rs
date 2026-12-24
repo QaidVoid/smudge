@@ -345,6 +345,9 @@ pub(crate) struct Desk {
     pub(crate) tokens: Vec<Token>,
     /// Whether a new one gets no answer.
     pub(crate) holds_tokens: bool,
+    /// The tokens with which clients asked for the front, each with the number of
+    /// the surface.
+    pub(crate) fronts: Vec<(String, Option<usize>)>,
     /// What the clients asked of their text inputs.
     pub(crate) text_inputs: Vec<TextInput>,
     /// The clipboards and the drags.
@@ -579,6 +582,7 @@ impl Desk {
             cursors: Vec::new(),
             tokens: Vec::new(),
             holds_tokens: false,
+            fronts: Vec::new(),
             text_inputs: Vec::new(),
             data: Data::default(),
             primary: Primary::default(),
@@ -1326,13 +1330,19 @@ requests!(
     (),
     xdg_activation_v1,
     |desk, _, request, _, init| {
-        if let xdg_activation_v1::Request::GetActivationToken { id } = request {
-            desk.tokens.push(Token {
+        match request {
+            xdg_activation_v1::Request::GetActivationToken { id } => desk.tokens.push(Token {
                 object: init.init(id, ()),
                 press: None,
                 surface: None,
                 app_id: None,
-            });
+            }),
+            xdg_activation_v1::Request::Activate { token, surface } => {
+                let mut surfaces = desk.surfaces.iter();
+                let at = surfaces.position(|one| one.object == surface);
+                desk.fronts.push((token, at));
+            }
+            _ => {}
         }
     }
 );
