@@ -614,6 +614,25 @@ mod linux {
         Ok(())
     }
 
+    /// Returns how often each thread of `process` went to sleep, by its number and
+    /// its name. The thread that reads the display for the clipboard is left out,
+    /// because it looks five times a second whether the window is still there.
+    fn sleeps(process: &str) -> BTreeMap<String, u64> {
+        let tasks = fs::read_dir(format!("{process}/task")).expect("the client runs");
+        let each = tasks.flatten().filter_map(|task| {
+            let name = fs::read_to_string(task.path().join("comm")).ok()?;
+            if name.trim() == "smudge-data-dev" {
+                return None;
+            }
+            let status = fs::read_to_string(task.path().join("status")).ok()?;
+            let mut lines = status.lines();
+            let count = lines.find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))?;
+            let thread = format!("{} {}", task.file_name().display(), name.trim());
+            Some((thread, count.trim().parse().ok()?))
+        });
+        each.collect()
+    }
+
     fn an_idle_wayland_window_sleeps() -> Result<(), String> {
         let session = Wayland::start("idle", UNION)?;
         let client = Client::start(session.client(&this("window")));
@@ -621,11 +640,16 @@ mod linux {
         thread::sleep(Duration::from_secs(1));
         let process = format!("/proc/{}", client.id());
         let (before, started) = (busy_ticks(&process), Instant::now());
+        let slept = sleeps(&process);
         thread::sleep(Duration::from_secs(10));
         let ticks = busy_ticks(&process) - before;
         let share = ticks as f64 / started.elapsed().as_secs_f64();
         println!("idle for ten seconds: {ticks} ticks, {share:.2} percent of a processor");
         assert!(share < 1.0);
+        for (thread, count) in sleeps(&process) {
+            let woke = count - slept.get(&thread).copied().unwrap_or(0);
+            assert!(woke < 10, "{thread} woke {woke} times");
+        }
         assert!(client.finish(), "the client ended with an error");
         Ok(())
     }
