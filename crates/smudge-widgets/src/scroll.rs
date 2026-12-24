@@ -255,9 +255,11 @@ struct ScrollChrome {
     kept: restored::Kept,
     /// The list that the view shows, if its place is a row.
     rows: RefCell<Option<Rc<dyn Rows>>>,
-    /// The visible height of the view, once the view has painted, reported to
+    /// The visible height of the view, once a frame has laid it out, reported to
     /// a virtual list that computes its rows from it.
     visible_height: RwSignal<Option<f32>>,
+    /// Whether the height waits for the end of the frame to be reported.
+    measures: Cell<bool>,
     /// Whether the scrollbars are away, because a finger points and scrolled
     /// nothing for a while.
     idle: RwSignal<bool>,
@@ -317,6 +319,28 @@ impl ScrollChrome {
         scroll();
         if place() != before {
             self.show_for_finger();
+        }
+    }
+
+    /// Reports the height of a list that this frame lays out and does not paint,
+    /// because it is scrolled out of sight. Its rows are mounted then, so the
+    /// keyboard and a screen reader reach them. A list that paints reports its
+    /// height there, and a height in between two layouts of a frame counts
+    /// nowhere.
+    fn measure_out_of_sight(self: &Rc<Self>) {
+        let laid_out = |chrome: &Self| {
+            let height = chrome.layout_range.read(|range| range.visible_height);
+            let height = height.map(finite);
+            height.filter(|_| chrome.visible_height.read(|known| *known != height))
+        };
+        if laid_out(self).is_some() && !self.measures.replace(true) {
+            let chrome = Rc::clone(self);
+            after(Duration::ZERO, move || {
+                chrome.measures.set(false);
+                if let Some(height) = laid_out(&chrome) {
+                    chrome.visible_height.set(Some(height));
+                }
+            });
         }
     }
 
@@ -491,6 +515,9 @@ impl Widget for ScrollView {
                 visible_height,
                 ..range
             });
+        }
+        if matches!(chrome.owner, ScrollContentOwner::List { .. }) {
+            chrome.measure_out_of_sight();
         }
         if matches!(self.chrome.owner, ScrollContentOwner::DockStrip) {
             self.chrome.publish_range();
@@ -731,8 +758,11 @@ pub(crate) fn scroll_with_layout_width(content: impl IntoElement) -> Element<Scr
 }
 
 /// Creates a view like [`scroll`] that reports the visible height of its
-/// content box to `visible_height` once it has painted, and again whenever
-/// that height changes.
+/// content box to `visible_height` once a frame has laid it out, and again
+/// whenever that height changes.
+///
+/// A view that is scrolled out of sight reports it too, so the rows of a list
+/// there are mounted and the keyboard and a screen reader reach them.
 ///
 /// The height is a measurement only the view has, because it follows the
 /// style and the layout around it, so the virtual list reads it from this
@@ -809,6 +839,7 @@ fn build_scroll(
         content_extent,
         viewport,
         visible_height,
+        measures: Cell::default(),
         idle: crate::signal(false),
         scrolled_at: Cell::default(),
         finger: Cell::default(),

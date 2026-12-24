@@ -9,12 +9,12 @@ use smudge_core::geometry::{Point, Rect};
 use smudge_core::input::{Handled, InputEvent, Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
-use smudge_core::style::{Align, px};
+use smudge_core::style::{Align, lh, px};
 use smudge_core::text::TextScale;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{TextSystem, label};
-use smudge_widgets::{Column, TableView, table};
+use smudge_widgets::{Column, TableView, scroll, table};
 
 const ROWS: u64 = 1000;
 
@@ -260,4 +260,64 @@ fn tab_comes_back_to_the_row_that_had_the_focus() {
     harness.press_key(Key::Tab);
     harness.settle();
     assert_eq!(focused(harness).map(|row| row.0), Some(200), "far away");
+}
+
+#[test]
+fn tab_reaches_a_table_below_the_edge_of_the_page() {
+    TextSystem::bundled_only().install();
+    let mut harness = Harness::new(320.0, 640.0, 1.0, || {
+        let rows: Rc<[u64]> = (0..ROWS).collect();
+        let nights = table(
+            [Column::new("Night", 180.0, 80.0, Align::Start, false)],
+            move || Rc::clone(&rows),
+            |row| *row,
+            |row, _| label(row.to_string()),
+        )
+        .selectable(false)
+        .height(px(240.0));
+        scroll(
+            panel()
+                .column()
+                .child(label("Sleep").focusable())
+                .child(panel().height(lh(30.0)).shrink(0.0))
+                .child(nights),
+        )
+        .height(px(640.0))
+    });
+    let twice = TextScale::sampled(TextScale::SAMPLED.map(|size| 2.0 * size));
+    harness.app().set_text_scale(twice);
+    harness.settle();
+    let place = with_role(&mut harness, Role::Table)[0].bounds;
+    assert!(
+        place.y0 > 640.0,
+        "the table starts out of view at {place:?}"
+    );
+
+    harness.press_key(Key::Tab);
+    harness.press_key(Key::Tab);
+    harness.settle();
+    let (row, place) = focused(&mut harness).expect("a row has the focus");
+    assert_eq!(row, 0);
+    assert!(place.y0 >= 0.0 && place.y1 <= 640.0, "{place:?}");
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn only_a_header_that_sorts_offers_a_press() {
+    let mut window = window(|table| table);
+    let harness = &mut window.harness;
+    let headers = with_role(harness, Role::ColumnHeader);
+    let pressable = headers.iter().map(|header| header.pressable);
+    assert_eq!(pressable.collect::<Vec<_>>(), [true, false]);
+
+    let edge = Point {
+        x: headers[1].bounds.x1 - 2.0,
+        y: 14.0,
+    };
+    harness.button_down(edge);
+    harness.move_to(Point { x: 278.0, ..edge });
+    harness.button_up(Point { x: 278.0, ..edge });
+    harness.settle();
+    let resized = with_role(harness, Role::ColumnHeader)[1].bounds;
+    assert_eq!(resized.width(), 100.0);
 }

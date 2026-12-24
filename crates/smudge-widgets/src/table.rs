@@ -953,7 +953,6 @@ fn header_cell(
     direction: &RwSignal<WritingDirection>,
 ) -> Element<Panel> {
     let column = &columns[index];
-    let sortable = column.sortable;
     let title = column.title.clone();
     let press_sort = sort.clone();
     let shown_sort = sort.clone();
@@ -969,11 +968,9 @@ fn header_cell(
                     .filter(|(at, _)| *at == index)
                     .map(|(_, way)| *way)
             })
-        })
-        .on_press(move || {
-            if !sortable {
-                return;
-            }
+        });
+    let slot = if column.sortable {
+        slot.on_press(move || {
             press_sort.update(|sorted| {
                 *sorted = if let Some((at, way)) = *sorted
                     && at == index
@@ -986,7 +983,10 @@ fn header_cell(
                     Some((index, SortDirection::Ascending))
                 };
             });
-        });
+        })
+    } else {
+        slot
+    };
     let face = cell_box(column.alignment)
         .style_name("table-header-cell")
         .child(

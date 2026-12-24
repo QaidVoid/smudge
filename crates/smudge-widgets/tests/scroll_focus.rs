@@ -5,15 +5,17 @@
 //! so their rectangles can be told apart, and tall spacers that take no focus
 //! sit between them, so a Tab lands on a row that is wholly out of view.
 
-use smudge_core::element::{Element, IntoElement, for_each};
+use std::rc::Rc;
+
+use smudge_core::element::{AnyElement, Element, IntoElement, for_each};
 use smudge_core::geometry::{Color, Point, Rect};
 use smudge_core::input::{InputEvent, Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::px;
 use smudge_core::widget::{Panel, Widget, panel};
 use smudge_test::Harness;
-
-use smudge_widgets::{ScrollExt, column, scroll};
+use smudge_text::TextSystem;
+use smudge_widgets::{ScrollExt, column, scroll, tree_view, virtual_column_keyed, virtual_list};
 
 /// A focusable row with a distinct height and fill.
 fn row(height: f32, color: Color) -> Element<Panel> {
@@ -662,5 +664,72 @@ fn autofocus_releases_a_new_pin_only_when_the_reveal_moves_up() {
                 assert_eq!(offset.get(), expected);
             }
         }
+    }
+}
+
+#[test]
+fn tab_reaches_the_rows_of_a_list_below_the_edge_of_the_page() {
+    use smudge_core::semantics::Role;
+
+    fn numbers() -> Rc<[u32]> {
+        (0..1000).collect()
+    }
+
+    TextSystem::bundled_only().install();
+    let builds: [fn() -> AnyElement; 3] = [
+        || {
+            virtual_list(
+                || 1000,
+                41.0,
+                |_| row(41.0, Color::BLACK).role(Role::Button),
+            )
+            .height(px(150.0))
+            .into_any()
+        },
+        || {
+            virtual_column_keyed(
+                numbers,
+                |id| *id,
+                41.0,
+                |_| row(41.0, Color::BLACK).role(Role::Button),
+            )
+            .height(px(150.0))
+            .into_any()
+        },
+        || {
+            tree_view(
+                numbers,
+                |_| Rc::from([]),
+                |id| *id,
+                41.0,
+                |_, _| spacer(41.0),
+            )
+            .height(px(150.0))
+            .into_any()
+        },
+    ];
+    for (at, build) in builds.into_iter().enumerate() {
+        let mut harness = Harness::new(320.0, 200.0, 1.0, move || {
+            let page = column()
+                .child(row(40.0, Color::WHITE))
+                .child(spacer(400.0))
+                .child(build());
+            scroll(page).height(px(200.0))
+        });
+        harness.settle();
+        let nodes = harness.app().semantics_nodes();
+        let rows = nodes.iter().filter(|node| node.position.is_some()).count();
+        assert!(rows <= 12, "list {at} mounts {rows} rows out of view");
+        tab(&mut harness, false);
+        tab(&mut harness, false);
+        harness.settle();
+        let nodes = harness.app().semantics_nodes();
+        let focus = nodes
+            .iter()
+            .find(|node| node.focused)
+            .unwrap_or_else(|| panic!("list {at} has the focus"));
+        let place = [focus.bounds.y0, focus.bounds.y1];
+        assert_eq!(place, [159.0, 200.0], "list {at}");
+        harness.assert_matches_full_repaint();
     }
 }
