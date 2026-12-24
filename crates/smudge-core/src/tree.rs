@@ -39,6 +39,9 @@ use crate::tree::display_list_pass::Pieces;
 use crate::variants::{Variants, resolve};
 use crate::widget::{AvailableSpace, MeasureInput, Widget};
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "beside.rs"]
+pub(crate) mod beside;
 #[path = "tree_cascade.rs"]
 mod cascade;
 #[path = "display_list_pass.rs"]
@@ -54,7 +57,9 @@ mod layout;
 #[path = "overlay.rs"]
 pub(crate) mod overlay;
 #[path = "paint_pass.rs"]
-mod paint_pass;
+pub(crate) mod paint_pass;
+#[path = "picture.rs"]
+pub(crate) mod picture;
 #[path = "retained.rs"]
 mod retained;
 #[path = "touch.rs"]
@@ -135,17 +140,17 @@ struct PaintedBounds {
     /// The paint shift the bounds are relative to, so damage can turn them
     /// back into window coordinates.
     shift: Shift,
+    /// What the node painted on.
+    canvas: picture::Canvas,
 }
 
 impl PaintedBounds {
-    /// Adds every pixel these bounds may have drawn to `damage`.
-    fn damage(&self, damage: &mut DamageAccumulator) {
-        damage.add_clipped(self.shift.rect(self.bounds), self.clip);
-        damage.add_clipped_inside(
-            self.shift.rect(self.inner),
-            self.clip,
-            self.shift.rect(self.inside),
-        );
+    /// Adds every pixel these bounds may have drawn to `damage`, moved by `by`.
+    fn damage(&self, damage: &mut DamageAccumulator, by: Point) {
+        let shown = |rect| self.shift.rect(rect).translated(by);
+        let clip = self.clip.translated(by);
+        damage.add_clipped(shown(self.bounds), clip);
+        damage.add_clipped_inside(shown(self.inner), clip, shown(self.inside));
     }
 
     /// Returns whether any of these bounds shows inside the clip.
@@ -295,6 +300,8 @@ struct Node {
     /// wraps the moved children in an offset scope instead of repainting
     /// them, and damage translates the bounds back with the shift.
     paint_shift: Shift,
+    /// What the node shows in, set by the same walk.
+    canvas: picture::Canvas,
     /// The node's rectangle in paint coordinates, `rect` translated by
     /// `paint_shift`.
     ///
@@ -1037,6 +1044,22 @@ pub(crate) struct WidgetTree {
     /// The overlays, in the order they draw, bottom first, as
     /// [`overlay::Layer`] orders them.
     overlays: Vec<overlay::Overlay>,
+    /// The overlays that show in surfaces of their own, each after the one that
+    /// it goes beside.
+    pub(crate) pictures: picture::Pictures,
+    /// Whether another surface is to open or to close.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) pictures_changed: bool,
+    /// The number of the picture that opened last.
+    #[cfg(not(target_arch = "wasm32"))]
+    canvases: std::num::NonZeroU16,
+    /// What there is beside the window, where overlays can show there.
+    #[cfg(not(target_arch = "wasm32"))]
+    beside: Option<beside::Beside>,
+    /// What the walk over the geometry is on.
+    walked: picture::Canvas,
+    /// What the pointer is on, or `None` while a press reaches everything.
+    pub(crate) pointer_on: Option<picture::Canvas>,
     /// How many overlays opened so far, which orders them within a layer.
     overlay_count: u64,
     /// Nodes that need painting, in the order they were first marked.
@@ -1348,6 +1371,15 @@ impl WidgetTree {
             writing_direction: WritingDirection::default(),
             retained: retained::Retained::default(),
             overlays: Vec::new(),
+            pictures: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            pictures_changed: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            canvases: std::num::NonZeroU16::MIN,
+            #[cfg(not(target_arch = "wasm32"))]
+            beside: None,
+            walked: picture::Canvas::WINDOW,
+            pointer_on: Some(picture::Canvas::WINDOW),
             overlay_count: 0,
             paint_queue: Vec::new(),
             externals: ExternalTable::default(),
@@ -1630,6 +1662,7 @@ impl WidgetTree {
             rect: Rect::default(),
             content: Rect::default(),
             paint_shift: Shift::default(),
+            canvas: picture::Canvas::WINDOW,
             paint_rect: Rect::default(),
             paint_content: Rect::default(),
             clip: Rect::default(),
@@ -1702,6 +1735,8 @@ impl WidgetTree {
                 open: opening.open,
                 origin: Point::default(),
                 room: None,
+                #[cfg(not(target_arch = "wasm32"))]
+                leaving: Default::default(),
                 passes_pointer: opening.passes_pointer,
                 marks: opening.marks,
                 layer: opening.layer,
@@ -1821,6 +1856,8 @@ impl WidgetTree {
         }
         self.overlays
             .retain(|overlay| !order.contains(&overlay.root));
+        #[cfg(not(target_arch = "wasm32"))]
+        self.drop_pictures(&order);
         let pending_hover_was_held = self.pending_press_hover.is_some() && self.holds_pointer();
         self.retain_drag_observer_origin(&order);
         self.end_holds_of(&order);

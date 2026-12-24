@@ -657,6 +657,11 @@ pub struct FocusedEditor<'a> {
 }
 
 impl<'a> FocusedEditor<'a> {
+    /// Returns the same editor under another name of its state.
+    pub(crate) fn named(self, key: EditorKey) -> FocusedEditor<'a> {
+        FocusedEditor { key, ..self }
+    }
+
     /// Returns the name of the state this shows.
     pub fn key(&self) -> EditorKey {
         self.key
@@ -844,7 +849,8 @@ impl<'a> FocusedEditor<'a> {
         self.state.offset_at(point).filter(|at| self.holds(at.byte))
     }
 
-    /// Returns where the editor lies on its surface.
+    /// Returns where the editor lies on the surface that shows it, which is that
+    /// of the menu for an editor in a menu beside its window.
     pub fn to_surface(&self) -> EditorTransform {
         self.book.transform.get()
     }

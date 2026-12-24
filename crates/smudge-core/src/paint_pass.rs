@@ -30,6 +30,7 @@ use crate::stylesheet::cascade::Parent;
 use crate::theme::ColorValue;
 use crate::widget::{PaintCx, PaintExternals, Widget};
 
+use super::picture::Damages;
 use super::{
     ClipFootprint, ClipRetest, Dirty, HoverRetarget, PaintedBounds, UnacknowledgedClip, WidgetId,
     WidgetTree, retain_inset_clip_outer,
@@ -231,6 +232,11 @@ impl WidgetTree {
         &mut self,
         damage: &mut DamageAccumulator,
     ) -> (u32, Option<LateClipRetest>) {
+        let mut pictures = std::mem::take(&mut self.pictures);
+        let mut damage = Damages {
+            window: damage,
+            pictures: &mut pictures,
+        };
         self.sample_text_transitions();
         self.projected_eligibility_clips.get_mut().clear();
         if !self.pending_clip_sources.is_empty() {
@@ -300,7 +306,7 @@ impl WidgetTree {
 
             let old = node.painted.take();
             if let Some(bounds) = old {
-                bounds.damage(damage);
+                damage.add(&bounds);
             }
 
             self.externals.repaint_widget(id);
@@ -581,19 +587,20 @@ impl WidgetTree {
                     inside,
                     clip: node.clip,
                     shift: node.paint_shift,
+                    canvas: node.canvas,
                 })
             };
             if let Some(bounds) = node.painted
                 && node.painted != old
             {
-                bounds.damage(damage);
+                damage.add(&bounds);
             }
             node.stalled = animating && !node.shows();
             if animating && !node.stalled {
                 self.animating.push(id);
             }
             node.dirty = Dirty::Clean;
-            painted += 1;
+            painted += damage.painted(node.canvas);
             self.redrawn(id);
         }
         queue.clear();
@@ -604,13 +611,15 @@ impl WidgetTree {
         // stay as they are, so every descendant's painted bounds are damage.
         let mut changed = std::mem::take(&mut self.subtree_changed);
         for root in changed.drain(..) {
-            self.damage_descendants(root, damage);
+            self.damage_descendants(root, &mut damage);
         }
         self.subtree_changed = changed;
 
         for bounds in self.pending_damage.drain(..) {
-            bounds.damage(damage);
+            damage.add(&bounds);
         }
+
+        self.pictures = pictures;
 
         let retest = if !self.pointer_inside() {
             None
@@ -655,7 +664,7 @@ impl WidgetTree {
 
 impl WidgetTree {
     /// Adds the painted bounds of every descendant of `root` to `damage`.
-    fn damage_descendants(&mut self, root: WidgetId, damage: &mut DamageAccumulator) {
+    fn damage_descendants(&mut self, root: WidgetId, damage: &mut Damages<'_>) {
         let mut walk = std::mem::take(&mut self.walk);
         walk.clear();
         if let Some(node) = self.nodes.get(root) {
@@ -666,7 +675,7 @@ impl WidgetTree {
                 continue;
             };
             if let Some(bounds) = node.painted {
-                bounds.damage(damage);
+                damage.add(&bounds);
             }
             walk.extend_from_slice(&node.children);
         }

@@ -345,3 +345,18 @@ fn without_areas_a_rect_outside_the_surface_is_still_no_damage() {
     damage.set_areas(false);
     assert!(damage.finish(1.0, 100, 100).is_empty());
 }
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn too_many_areas_become_the_whole_surface() {
+    let corners = [
+        Rect::new(1.0, 1.0, 2.0, 2.0),
+        Rect::new(80.0, 80.0, 90.0, 90.0),
+    ];
+    let mut damage = accumulate(&corners);
+    damage.limit(2);
+    assert_eq!(damage.finish(1.0, 100, 100).len(), 2);
+    let mut damage = accumulate(&corners);
+    damage.limit(1);
+    assert_eq!(damage.finish(1.0, 100, 100), [pixels(0, 0, 100, 100)]);
+}

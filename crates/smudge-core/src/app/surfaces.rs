@@ -6,6 +6,8 @@ use std::rc::Rc;
 
 use web_time::Instant;
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::pictures::{Holders, Shown};
 use super::{App, AppConfig, FrameStats};
 use crate::damage::DamageAccumulator;
 use crate::element::{IntoElement, UpdateQueue, mount_app_root};
@@ -56,6 +58,18 @@ pub(super) struct Surface {
     pub(super) blocks: Option<SurfaceId>,
     /// Where a popup goes beside the surface that opened it.
     pub(super) place: Option<PopupPlace>,
+    /// The overlay of another surface that this one shows instead of a tree of
+    /// its own.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) picture: Option<Shown>,
+    /// Which of the surfaces that show its tree have the keyboard and the
+    /// pointer.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) holders: Holders,
+    /// Whether a frame handed the damage out, so that the next one starts anew.
+    pub(super) damage_taken: bool,
+    /// Whether a node painted since the last frame of the window.
+    pub(super) painted: bool,
     /// Whether the surface closed while one was lent, so it goes when the
     /// loan ends.
     pub(super) closed: bool,
@@ -130,6 +144,12 @@ impl Surface {
             unseen_since: None,
             blocks: None,
             place: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            picture: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            holders: Holders::default(),
+            damage_taken: false,
+            painted: false,
             closed: false,
             #[cfg(feature = "devtools")]
             inspector: std::rc::Weak::new(),
@@ -334,10 +354,22 @@ impl App {
         }
     }
 
+    /// Returns the surface whose tree this one shows, which is itself.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn window(&self) -> &Surface {
+        &self.surface
+    }
+
+    /// Returns `area`, since the surface shows its own tree.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn typed_area(&self, area: crate::geometry::Rect) -> Option<crate::geometry::Rect> {
+        Some(area)
+    }
+
     /// Returns whether a modal dialog that this surface opened is still there,
     /// so the surface takes no input.
     pub fn is_inert(&self) -> bool {
-        self.is_blocked(self.surface.id)
+        self.is_blocked(self.window().id)
     }
 
     /// Returns whether a modal dialog that `surface` opened is still there.

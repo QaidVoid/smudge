@@ -14,7 +14,10 @@ use crate::style::{Edges, Length, WritingDirection};
 use crate::widget::Widget;
 use crate::window::KeyboardMove;
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::beside::Leaving;
 use super::layout::{CONTENT_SIZED, Place};
+use super::picture::Canvas;
 use super::{FocusPoint, WidgetId, WidgetTree};
 
 /// Where an overlay goes, relative to the node it belongs to.
@@ -35,6 +38,10 @@ use super::{FocusPoint, WidgetId, WidgetTree};
 /// node. A [`max_height`](crate::element::Element::max_height) in percent on any
 /// top node is a share of the same room, and one that cuts the overlay sends it
 /// to the side with more room.
+///
+/// An overlay that shows beside the window, as
+/// [`Element::overlay`](crate::element::Element::overlay) describes, has the
+/// monitor in the place of the window for all of this.
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Placement {
@@ -257,7 +264,7 @@ pub(crate) struct Opening {
 
 /// How much of what hangs under a mark stays inside the window at its bottom,
 /// so a finger can still take hold of it, in logical pixels.
-const MARK_ROOM: f32 = 24.0;
+pub(super) const MARK_ROOM: f32 = 24.0;
 
 /// The least room beside a node that an overlay shrinks into, about three
 /// rows of a list, in logical pixels.
@@ -280,6 +287,9 @@ pub(crate) struct Overlay {
     /// The height it has without its margin, in whole pixels, once it was
     /// placed.
     pub(crate) room: Option<f32>,
+    /// Whether it shows beside the window.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) leaving: Leaving,
     /// Whether the pointer passes through it to what lies under it, as it
     /// does through a tooltip.
     pub(crate) passes_pointer: bool,
@@ -304,7 +314,7 @@ pub(crate) struct Overlay {
 
 impl Overlay {
     /// Returns the rectangle of its host that it marks, if it does.
-    fn mark(&self) -> Option<Rect> {
+    pub(super) fn mark(&self) -> Option<Rect> {
         match self.placement {
             Placement::BelowRect(rect) if self.marks => Some(rect),
             _ => None,
@@ -395,6 +405,9 @@ impl WidgetTree {
         settled_clips: Option<super::interaction::SettledClipQuery<'_>>,
     ) -> Option<WidgetId> {
         for overlay in self.overlays.iter().rev() {
+            if !self.pointer_reaches(self.nodes[overlay.root].canvas) {
+                continue;
+            }
             let fading = self
                 .nodes
                 .get(overlay.root)
@@ -438,7 +451,8 @@ impl WidgetTree {
                 return None;
             }
         }
-        self.root.and_then(|root| {
+        let root = self.root.filter(|_| self.pointer_reaches(Canvas::WINDOW));
+        root.and_then(|root| {
             self.hit::<PROJECTED, PENDING, true>(
                 root,
                 position,
@@ -468,23 +482,22 @@ impl WidgetTree {
                 .get(host)
                 .map(|node| (node.rect, node.resolved_direction))
                 .unwrap_or_default();
-            let free = self.uncovered(window);
             if self.lost_its_opener(&self.overlays[at]) {
                 let open = self.overlays[at].open.clone();
                 if open.read(|open| *open) {
                     open.set(false);
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(moved) = self.place_beside(at, anchor, direction, all) {
+                changed |= moved;
+                continue;
+            }
+            let free = self.uncovered(window);
             let is_cut = self.fit_overlay(at, anchor, free, all);
             // The layout root's location already holds its margin, so the
             // overlay is placed as its margin box.
-            let layout = &self.nodes[root].layout;
-            let size = Size {
-                width: finite_length(layout.size.width + layout.margin.left + layout.margin.right),
-                height: finite_length(
-                    layout.size.height + layout.margin.top + layout.margin.bottom,
-                ),
-            };
+            let size = self.margin_box(root);
             let origin = match placement {
                 Placement::Cover => Point::default(),
                 placement => {
@@ -537,6 +550,15 @@ impl WidgetTree {
             changed |= self.update_overlay(root, origin, window, hidden);
         }
         changed
+    }
+
+    /// Returns the size of the overlay `root` with its margin.
+    pub(super) fn margin_box(&self, root: WidgetId) -> Size {
+        let layout = &self.nodes[root].layout;
+        Size {
+            width: finite_length(layout.size.width + layout.margin.left + layout.margin.right),
+            height: finite_length(layout.size.height + layout.margin.top + layout.margin.bottom),
+        }
     }
 
     /// Returns whether `overlay` is a popup beside a node of another popup, and
@@ -594,20 +616,13 @@ impl WidgetTree {
     /// returns whether that cuts it. Lays the overlay out again where the room
     /// changes its height, during a layout pass (`now`), or asks for a pass. A
     /// focused node inside it that shows stays in view.
-    fn fit_overlay(&mut self, at: usize, anchor: Rect, free: Rect, now: bool) -> bool {
+    pub(super) fn fit_overlay(&mut self, at: usize, anchor: Rect, free: Rect, now: bool) -> bool {
         let overlay = &self.overlays[at];
         if overlay.placement == Placement::Cover {
             return false;
         }
         let root = overlay.root;
-        let node = &self.nodes[root];
-        let around = node.layout.margin.top + node.layout.margin.bottom;
-        let anchor = anchor.translated(Point {
-            x: -free.x0,
-            y: -free.y0,
-        });
-        let room = overlay.placement.room(anchor, free.height()) - around;
-        let room = room.floor().max(0.0);
+        let room = self.overlay_room(at, anchor, free);
         let is_cut = |tree: &WidgetTree| {
             let height = tree.nodes[root].layout.size.height;
             tree.room_limit(root)
@@ -646,6 +661,19 @@ impl WidgetTree {
             self.layout_dirty = true;
         }
         is_cut(self)
+    }
+
+    /// Returns the height without its margin that the overlay at `at` can have
+    /// beside `anchor` in `free`.
+    pub(super) fn overlay_room(&self, at: usize, anchor: Rect, free: Rect) -> f32 {
+        let overlay = &self.overlays[at];
+        let margin = &self.nodes[overlay.root].layout.margin;
+        let anchor = anchor.translated(Point {
+            x: -free.x0,
+            y: -free.y0,
+        });
+        let room = overlay.placement.room(anchor, free.height()) - margin.top - margin.bottom;
+        room.floor().max(0.0)
     }
 
     /// Returns the part of `area` that no bar of the system and no keyboard
@@ -700,9 +728,12 @@ impl WidgetTree {
         }
     }
 
-    /// Places the overlay whose top node is `root` by `placement` from now
-    /// on, and moves it at once when that changes where it goes.
+    /// Places the overlay whose top node is `root`, which is open, by `placement`
+    /// from now on, and moves it at once when that changes where it goes. When the
+    /// window system closed its surface meanwhile, it gets another one.
     pub(crate) fn set_overlay_placement(&mut self, root: WidgetId, placement: Placement) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.reopen_picture(root);
         let Some(overlay) = self
             .overlays
             .iter_mut()
@@ -713,6 +744,8 @@ impl WidgetTree {
         if overlay.placement != placement {
             overlay.placement = placement;
             overlay.room = None;
+            #[cfg(not(target_arch = "wasm32"))]
+            self.reconsider_place(root);
             // Covering the window, or no longer covering it, changes the
             // size the root resolves to.
             self.re_resolve(root);
@@ -722,7 +755,7 @@ impl WidgetTree {
 
     /// Moves each overlay whose place changed, and tells what the pointer is
     /// over now.
-    fn move_overlays(&mut self) {
+    pub(super) fn move_overlays(&mut self) {
         if self.place_overlays(false) && self.pointer_inside() {
             if !self.holds_pointer() {
                 self.refresh_hover();
@@ -998,6 +1031,8 @@ impl WidgetTree {
                 continue;
             };
             self.overlays[at].order = self.overlay_order(host, layer, marks);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.reopen_picture(root);
         }
         self.restack_overlays();
         self.requeue_focus_first(top);

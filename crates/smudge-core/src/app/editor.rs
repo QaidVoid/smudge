@@ -64,6 +64,13 @@ impl App {
     /// }
     /// ```
     pub fn apply_updates(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(shown) = self.surface.picture {
+            if let Some(mut window) = self.visit(shown.window) {
+                window.apply_updates();
+            }
+            return;
+        }
         let mut flushed = false;
         for _ in 0..super::MAX_FLUSH_ROUNDS {
             if !self.flush_and_apply(true) {
@@ -80,8 +87,17 @@ impl App {
     /// Returns the key of the editor that has the focus on `surface`, or
     /// `None` when the app has no such surface or no editor there takes text,
     /// as while a modal dialog blocks the surface.
+    ///
+    /// An editor in a menu that shows beside its window has the focus on the
+    /// surface of the menu, once that one has the keyboard.
     pub fn editor_key(&self, surface: SurfaceId) -> Option<EditorKey> {
-        self.editing(surface)?.tree.editor_key(surface)
+        let window = self.editing(surface)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if !window.types_on(surface) {
+            return None;
+        }
+        let key = window.tree.editor_key(window.id)?;
+        Some(EditorKey { surface, ..key })
     }
 
     /// Returns the focused editor `key` names, or `None` when the editor has
@@ -89,8 +105,13 @@ impl App {
     /// an old key would describe another text. The key names its surface, so
     /// it finds the editor on every surface of the app.
     pub fn focused_editor(&self, key: EditorKey) -> Option<FocusedEditor<'_>> {
-        let surface = self.editing(key.surface)?;
-        surface.tree.focused_editor(key.surface, key)
+        let window = self.editing(key.surface)?;
+        let known = EditorKey {
+            surface: window.id,
+            ..key
+        };
+        let editor = window.tree.focused_editor(window.id, known)?;
+        Some(editor.named(key))
     }
 
     /// Returns the editor that follows the focused one in the order of the Tab
@@ -111,6 +132,10 @@ impl App {
             true => &self.surface,
             false => &self.others[self.place(id)?].surface,
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(shown) = surface.picture {
+            return self.editing(shown.window);
+        }
         let over = id != self.root_id && surface.is_over();
         (!over && !self.is_blocked(id)).then_some(surface)
     }
@@ -120,6 +145,6 @@ impl App {
     /// or the editor takes no such edit. An edit counts on the surface that
     /// got it, also when its key names another one.
     pub fn refused_editor_edits(&self) -> u64 {
-        self.surface.tree.refused_editor_edits
+        self.window().tree.refused_editor_edits
     }
 }

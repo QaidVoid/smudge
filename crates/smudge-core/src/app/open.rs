@@ -94,6 +94,17 @@ impl App {
             parent.let_go();
             surface.blocks = Some(parent.id());
         }
+        self.add_surface(surface, parent, attributes);
+    }
+
+    /// Adds `surface` and tells the windowing layer to open a window for it.
+    pub(super) fn add_surface(
+        &mut self,
+        surface: Surface,
+        parent: SurfaceId,
+        attributes: WindowAttributes,
+    ) {
+        let id = surface.id;
         let slot = Slot {
             id,
             surface: Box::new(surface),
@@ -110,7 +121,7 @@ impl App {
 
     /// Returns the scale of the surface `id`, or that of the first one when it
     /// is gone.
-    fn scale_of(&self, id: SurfaceId) -> f32 {
+    pub(super) fn scale_of(&self, id: SurfaceId) -> f32 {
         let other = self.place(id).filter(|_| id != self.surface.id);
         let surface = other.map_or(&self.surface, |at| &self.others[at].surface);
         surface.config.scale
@@ -140,12 +151,19 @@ impl App {
     /// [`window::open`](crate::window::open) fails without
     /// [`Capability::SeveralWindows`] among `capabilities`, or without the one
     /// that the role of the new window needs.
+    ///
+    /// When [`Capability::Popup`] goes, the overlays that show in surfaces of
+    /// their own go back into their windows with the next frame.
     pub fn set_capabilities(&mut self, capabilities: impl IntoIterator<Item = Capability>) {
         let signal = self.shared.borrow().capabilities.clone();
         let capabilities: Vec<_> = capabilities.into_iter().collect();
         if let Some(known) = signal
             && known.read(|known| *known != capabilities)
         {
+            #[cfg(not(target_arch = "wasm32"))]
+            if !capabilities.contains(&Capability::Popup) {
+                self.return_pictures();
+            }
             known.set(capabilities);
         }
     }
@@ -158,7 +176,10 @@ impl App {
     /// window at any time.
     pub fn has_window_requests(&self) -> bool {
         let shared = self.shared.borrow();
-        !shared.commands.is_empty() || !shared.requests.is_empty() || !shared.changes.is_empty()
+        !shared.commands.is_empty()
+            || !shared.requests.is_empty()
+            || !shared.changes.is_empty()
+            || self.pictures_changed()
     }
 
     /// Takes what happened to the app's surfaces since the last call: those
@@ -193,6 +214,7 @@ impl App {
                 request.build,
             );
         }
+        self.follow_pictures();
         std::mem::take(&mut self.shared.borrow_mut().changes)
     }
 
@@ -207,6 +229,9 @@ impl App {
     /// once and the rest waits for the end of the loan. The root surface is
     /// the exception: it keeps its tree, so its window can be shown again.
     pub fn set_surface_state(&mut self, surface: SurfaceId, state: SurfaceState) {
+        if state.is_over() {
+            self.end_pictures(surface, &state);
+        }
         let ends = state.is_over() && surface != self.root_id;
         let handle = self.shared.borrow().handle(surface);
         let mut request = None;

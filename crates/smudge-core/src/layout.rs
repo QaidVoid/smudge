@@ -19,6 +19,7 @@ use slotmap::SlotMap;
 
 use super::overlay::Placement;
 use super::paint_pass::inner_radii;
+use super::picture::Canvas;
 use super::{
     ClipCauses, ClipRetest, Dirty, HoverResponseChanges, HoverRetarget, Interaction,
     MeasuredBounds, Node, PaintedBounds, WidgetId, WidgetTree, retain_inset_clip_outer,
@@ -520,7 +521,10 @@ impl WidgetTree {
             .find(|overlay| overlay.root == id)
             .map(|overlay| overlay.origin);
         let (origin, clip, shift) = match (overlay, parent) {
-            (Some(origin), _) => (origin, window, Shift::default()),
+            (Some(origin), _) => {
+                let clip = self.canvas_area(self.nodes[id].canvas, window);
+                (origin, clip, Shift::default())
+            }
             (None, Some(parent)) => {
                 let frame = self.child_frame(parent);
                 let pins = self.nodes[parent].pin.is_some();
@@ -530,7 +534,9 @@ impl WidgetTree {
             (None, None) => (Point::default(), window, Shift::default()),
         };
         // A scroll moves the hosts of the overlays inside it, which follow.
+        self.walked = self.nodes[id].canvas;
         let moved = self.update_subtree(id, origin, clip, false, shift);
+        self.walked = Canvas::WINDOW;
         if self.place_overlays(false) || moved {
             // The subtree moved under a pointer that stays still, so the
             // hovered chain is rebuilt from the last pointer position, as the
@@ -932,6 +938,8 @@ impl WidgetTree {
         if !self.layout_dirty && !viewport_changed {
             return None;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.reconsider_leaving(viewport);
         self.viewport = Some(viewport);
 
         let Some(root) = self.root else {
@@ -1314,7 +1322,7 @@ impl WidgetTree {
 
         let node = self.nodes.get_mut(id).expect("the id is a live node");
         let moved = node.rect != rect || node.content != content;
-        let changed = moved || node.clip != clip;
+        let changed = moved || node.clip != clip || node.canvas != self.walked;
         let repaint = node.paint_rect != paint_rect
             || node.paint_content != paint_content
             || node.clip.is_empty() != clip.is_empty();
@@ -1329,6 +1337,7 @@ impl WidgetTree {
             let moved = PaintedBounds {
                 clip,
                 shift,
+                canvas: self.walked,
                 ..painted
             };
             node.painted = Some(moved);
@@ -1359,8 +1368,9 @@ impl WidgetTree {
         node.rect = rect;
         node.content = content;
         node.clip = clip;
+        node.canvas = self.walked;
         if self.focused.is_some_and(|focus| focus.id == id) {
-            self.editor_moved(content, clip);
+            self.editor_moved(content, clip, self.walked);
         }
         let node = self.nodes.get_mut(id).expect("the id is a live node");
         if clip.is_empty() {

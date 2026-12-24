@@ -4585,6 +4585,15 @@ impl<W: Widget> Element<W> {
     /// [`Placement::BottomRight`] or another corner it sits in that corner
     /// of the window.
     ///
+    /// Where the window system has popups, as
+    /// [`Capability::Popup`](crate::window::Capability::Popup) tells, a popup or
+    /// a tooltip beside the node that does not fit into the window shows in a
+    /// surface of its own, which can reach over the edge of the window. That is
+    /// decided when it opens, and again only when the window becomes smaller.
+    /// One that is open there stays there when the window grows, so it never
+    /// jumps. It is measured at the scale of the window and drawn at that of
+    /// its own surface. Everything else about it stays the same.
+    ///
     /// Escape, a press outside the overlay and the window losing the input
     /// focus write `false` to `open`, which closes it. A press on this node
     /// itself is not outside an overlay placed against it, so a button that

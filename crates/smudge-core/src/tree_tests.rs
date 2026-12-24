@@ -295,6 +295,7 @@ fn removing_a_painted_node_damages_its_painted_bounds() {
         inside: bounds,
         clip,
         shift: crate::paint::Shift::default(),
+        canvas: super::picture::Canvas::WINDOW,
     };
     tree.nodes[child].painted = Some(painted);
 

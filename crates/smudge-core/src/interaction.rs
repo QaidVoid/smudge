@@ -1300,6 +1300,11 @@ impl WidgetTree {
     /// lay out or paint, a focused node to scroll into view, or the pixels of
     /// a removed node to clear.
     pub(crate) fn has_pending_work(&self) -> bool {
+        self.has_shared_work() || !self.paint_queue.is_empty() || !self.pending_damage.is_empty()
+    }
+
+    /// Returns whether work waits that concerns the whole tree.
+    pub(super) fn has_shared_work(&self) -> bool {
         self.layout_dirty
             || ((self.hover_membership_dirty
                 || !self.hover_clip_roots.is_empty()
@@ -1310,8 +1315,6 @@ impl WidgetTree {
             || self.reveal_focus
             || self.has_reveal_request()
             || self.has_fresh_fling()
-            || !self.paint_queue.is_empty()
-            || !self.pending_damage.is_empty()
     }
 
     /// Installs the handlers a node was mounted with.

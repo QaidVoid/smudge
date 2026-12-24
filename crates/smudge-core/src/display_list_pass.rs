@@ -16,6 +16,7 @@ use crate::geometry::{Corners, Point};
 use crate::paint::{DisplayList, PaintOp};
 use crate::style::{Overflow, Position};
 
+use super::picture::Canvas;
 use super::{WidgetId, WidgetTree};
 
 /// The most items that the descendants of a node add to one piece. The rows of
@@ -123,7 +124,8 @@ impl WidgetTree {
         // Every overlay draws over the main tree, in the order they opened,
         // with no clip or offset around it.
         for overlay in &self.overlays {
-            if self.overlay_shown(overlay) {
+            let is_here = self.nodes[overlay.root].canvas == Canvas::WINDOW;
+            if is_here && self.overlay_shown(overlay) {
                 self.emit(overlay.root, list, pieces.as_mut());
             }
         }
@@ -157,7 +159,12 @@ impl WidgetTree {
     /// `pieces` when it can be one. Returns whether the subtree can be part of
     /// a piece. There are no pieces inside of one, and none at all until
     /// [`WidgetTree::mark_pieces`] runs.
-    fn emit(&self, id: WidgetId, list: &mut DisplayList, pieces: Option<&mut Pieces>) -> bool {
+    pub(super) fn emit(
+        &self,
+        id: WidgetId,
+        list: &mut DisplayList,
+        pieces: Option<&mut Pieces>,
+    ) -> bool {
         let Some(pieces) = pieces else {
             return self.emit_subtree(id, list, None);
         };

@@ -367,6 +367,12 @@ impl Touch {
         self.aside
     }
 
+    /// Returns whether a finger is on the screen.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn has_contacts(&self) -> bool {
+        !self.contacts.is_empty()
+    }
+
     fn find(&self, pointer: Pointer) -> Option<usize> {
         self.contacts
             .iter()
@@ -1323,6 +1329,11 @@ impl WidgetTree {
         let panned = std::mem::take(&mut self.touch.panned);
         let mut contacts = self.touch.contacts.iter();
         panned || contacts.any(|contact| matches!(contact.hold, Hold::Panning(_)))
+    }
+
+    /// Returns the nodes that a finger flung and that still scroll.
+    pub(super) fn flinging(&self) -> impl Iterator<Item = WidgetId> {
+        self.touch.flings.iter().map(|fling| fling.node)
     }
 
     pub(super) fn is_flinging(&self) -> bool {

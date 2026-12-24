@@ -109,6 +109,8 @@ pub use attributes::{
 };
 pub use layer::{ExclusiveZone, KeyboardInteractivity, LayerAttributes, ShellLayer, update_layer};
 pub use locale::{Locale, language, locale};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use outputs::output_size;
 pub use outputs::{Output, OutputId, output, outputs, set_output};
 pub(crate) use outputs::{refresh_rate, report_output, report_outputs};
 pub use popup::{PopupAlign, PopupPlace, PopupSide};

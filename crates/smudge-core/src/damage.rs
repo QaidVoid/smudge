@@ -101,6 +101,29 @@ impl DamageAccumulator {
         });
     }
 
+    /// Takes everything that `other` collected, which is empty then.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn append(&mut self, other: &mut DamageAccumulator) {
+        self.full |= other.full;
+        self.clipped.append(&mut other.clipped);
+        other.clear();
+    }
+
+    /// Marks the whole surface as damaged when there are more than `most`
+    /// rectangles, so that a surface which draws no frames collects no more.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn limit(&mut self, most: usize) {
+        if self.clipped.len() > most {
+            self.clipped.clear();
+            self.full = true;
+        }
+    }
+
+    /// Returns the rectangles of the last [`DamageAccumulator::finish`].
+    pub(crate) fn finished(&self) -> &[PixelRect] {
+        &self.out
+    }
+
     /// Marks the whole surface as damaged.
     ///
     /// This overrides the rectangles added around it: the finished damage is

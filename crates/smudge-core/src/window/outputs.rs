@@ -122,6 +122,12 @@ pub fn set_output(output: OutputId) {
     queue(WindowCommand::MoveTo(output));
 }
 
+/// Returns the size of the monitor that the window of `book` is on.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn output_size(book: &WindowBook) -> Option<Size> {
+    book.output.value.as_ref().map(|output| output.size)
+}
+
 /// Wakes the readers of the monitors when `outputs` are others.
 pub(crate) fn report_outputs(book: &RefCell<SharedBook>, outputs: Vec<Output>) {
     let known = book.borrow().outputs.clone();

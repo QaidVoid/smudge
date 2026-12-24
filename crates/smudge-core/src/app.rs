@@ -27,12 +27,16 @@ use crate::semantics::{A11yChanges, Announcement, SemanticsNode};
 use crate::style::WritingDirection;
 use crate::theme::{ColorScheme, ColorValue, Theme};
 use crate::timer::{self, Clock, TimerBook};
+use crate::tree::paint_pass::LateClipRetest;
+use crate::tree::picture::Canvas;
 use crate::tree::{WidgetId, WidgetTree};
 use crate::window::{PopupPlace, SurfaceId, locale};
 
 mod editor;
 #[cfg(not(target_arch = "wasm32"))]
 mod open;
+#[cfg(not(target_arch = "wasm32"))]
+mod pictures;
 mod surfaces;
 
 pub use crate::restore::{on_save_state, restored_state};
@@ -634,6 +638,10 @@ impl App {
                 self.surface.tree.set_scale(scale);
             });
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(shown) = self.surface.picture {
+            self.size_picture(shown, viewport);
+        }
     }
 
     /// Changes how much of the surface each frame repaints, and makes the next
@@ -1195,7 +1203,7 @@ impl App {
     /// A platform can use this before requesting a dropped file list during
     /// hover, since some sources materialize temporary files on first read.
     pub fn wants_file_hover(&self) -> bool {
-        self.surface.tree.wants_file_hover()
+        self.window().tree.wants_file_hover()
     }
 
     /// Whether anything still moves, so the next frame has motion to
@@ -1206,7 +1214,11 @@ impl App {
     /// A window keeps drawing paced frames while it is true, as it does for
     /// a tick, and goes idle once every motion has finished.
     pub fn is_animating(&self) -> bool {
-        self.surface.tree.is_animating()
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(shown) = self.surface.picture {
+            return self.window().tree.moves_on(shown.canvas);
+        }
+        self.surface.tree.moves_on(Canvas::WINDOW)
     }
 
     fn clear_value(&self, required: bool) -> (Color, Option<Color>) {
@@ -1284,6 +1296,13 @@ impl App {
     /// primary release that comes with no press held, before the next
     /// primary press, reaches no handler.
     pub fn release_press(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(shown) = self.surface.picture {
+            if let Some(mut window) = self.visit(shown.window) {
+                window.release_press();
+            }
+            return;
+        }
         self.surface.tree.release_press();
     }
 
@@ -1349,7 +1368,7 @@ impl App {
     /// The windowing layer keeps to it when it asks for the next frame of an app
     /// that draws frames on its own.
     pub fn frame_rate_limit(&self) -> Option<f32> {
-        crate::window::requests::frame_rate_limit(&self.surface.window)
+        crate::window::requests::frame_rate_limit(&self.window().window)
     }
 
     /// Returns how many times a second the monitor that the window is on shows
@@ -1492,14 +1511,15 @@ impl App {
     /// system. The answer can change with every event and every frame. A surface
     /// that a modal dialog blocks, as [`App::is_inert`] tells, takes nothing.
     pub fn takes_back(&self) -> bool {
-        !self.is_inert() && crate::back::taken(&self.surface.window, &self.surface.tree)
+        let window = self.window();
+        !self.is_inert() && crate::back::taken(&window.window, &window.tree)
     }
 
     /// Reports how far the person has pulled the back gesture, or `None` when
     /// they let go of it, which
     /// [`window::back_progress`](crate::window::back_progress) returns.
     pub fn set_back_progress(&mut self, progress: Option<crate::window::BackProgress>) {
-        crate::window::set_back_progress(&self.surface.window, progress);
+        crate::window::set_back_progress(&self.window().window, progress);
     }
 
     /// Hands the system's back action to the app, and returns whether anything
@@ -1512,6 +1532,11 @@ impl App {
     /// A gesture that led to the action ends with it. The windowing layer calls
     /// this, and a test can take its place.
     pub fn go_back(&mut self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(shown) = self.surface.picture {
+            let window = self.visit(shown.window);
+            return window.is_some_and(|mut window| window.go_back());
+        }
         self.set_back_progress(None);
         let taken = !self.is_inert() && crate::back::go(&self.surface.window, &self.surface.tree);
         self.note_handled();
@@ -1528,7 +1553,7 @@ impl App {
     /// windowing layer reads it after every input event and every frame and
     /// shows it on the window.
     pub fn cursor(&self) -> crate::window::Cursor {
-        self.surface.tree.cursor()
+        self.window().tree.cursor()
     }
 
     /// Sets a callback that runs once at the start of every frame of the
@@ -1574,7 +1599,14 @@ impl App {
         std::iter::once(&self.surface)
             .chain(self.others.iter().map(|slot| &slot.surface))
             .filter(|surface| !surface.is_over())
-            .filter_map(|surface| surface.tree.touch_deadline())
+            .flat_map(|surface| {
+                #[cfg(not(target_arch = "wasm32"))]
+                let ends = surface.holders.ends;
+                #[cfg(target_arch = "wasm32")]
+                let ends = None;
+                [surface.tree.touch_deadline(), ends]
+            })
+            .flatten()
             .chain(timer)
             .min()
     }
@@ -1592,6 +1624,8 @@ impl App {
         if timer::fire_due(&self.timers) {
             self.note_handled();
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.end_focus();
         let now = self.now();
         self.each_surface(|surface| {
             if !surface.is_over() {
@@ -1726,6 +1760,10 @@ impl App {
     /// nothing, and asking for a frame every time would present the window
     /// for nothing.
     pub fn needs_frame(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(picture) = self.surface.picture {
+            return self.picture_needs_frame(picture);
+        }
         // An open offer of the old build's values ends only with frames, so
         // an idle app draws the few it takes rather than keep them.
         #[cfg(all(feature = "hot-reload", target_os = "linux"))]
@@ -1733,7 +1771,9 @@ impl App {
             return true;
         }
         if self.surface.force_full
-            || self.surface.tree.has_pending_work()
+            || self.surface.painted
+            || (!self.surface.damage_taken && !self.surface.damage.is_empty())
+            || self.surface.tree.waits_for(Canvas::WINDOW)
             || self.surface.queue.has_pending()
             || crate::channel::has_pending(&self.channels)
         {
@@ -1803,6 +1843,17 @@ impl App {
     ///
     /// For window focus changes, see [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
     pub fn handle_event(&mut self, event: InputEvent) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(picture) = self.surface.picture {
+            return self.picture_event(picture, event);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.surface_event(self.surface.id, Canvas::WINDOW, event);
+        #[cfg(target_arch = "wasm32")]
+        self.apply_event(event);
+    }
+
+    fn apply_event(&mut self, event: InputEvent) {
         if let InputEvent::ImeEdit { .. } = event {
             self.apply_updates();
         }
@@ -1917,7 +1968,13 @@ impl App {
     /// can name the new holder before it tells the old one.
     fn take_focus_from_others(&mut self) {
         use crate::reactive::Read;
-        let focused = |surface: &Surface| surface.window.borrow().focused.read(|focused| *focused);
+        let focused = |surface: &Surface| {
+            #[cfg(not(target_arch = "wasm32"))]
+            if surface.picture.is_some() {
+                return false;
+            }
+            surface.window.borrow().focused.read(|focused| *focused)
+        };
         while let Some(other) = self
             .others
             .iter()
@@ -1925,6 +1982,9 @@ impl App {
             .map(|slot| slot.surface.id)
             && let Some(mut other) = self.surface_mut(other)
         {
+            #[cfg(not(target_arch = "wasm32"))]
+            other.lose_focus();
+            #[cfg(target_arch = "wasm32")]
             other.handle_event(InputEvent::WindowFocus(false));
         }
     }
@@ -1990,6 +2050,11 @@ impl App {
     /// A finger that came with [`InputEvent::PointerHandedOver`] scrolls once
     /// it has moved far enough, or at once when it stops a fling.
     pub fn take_panning(&mut self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(shown) = self.surface.picture {
+            let window = self.visit(shown.window);
+            return window.is_some_and(|mut window| window.take_panning());
+        }
         self.surface.tree.take_panning()
     }
 
@@ -2012,7 +2077,7 @@ impl App {
     /// reads `true`, the node is enabled and neither it nor any ancestor
     /// is hidden or fading out.
     pub fn pointer_locked(&self) -> bool {
-        self.surface.tree.pointer_lock_holder().is_some()
+        self.window().tree.pointer_lock_holder().is_some()
     }
 
     /// Returns the keyboard modifiers the last key or modifiers event
@@ -2020,7 +2085,7 @@ impl App {
     ///
     /// They start at none and change only when one of those events arrives.
     pub fn modifiers(&self) -> Modifiers {
-        self.surface.modifiers
+        self.window().modifiers
     }
 
     /// Returns the root owner, for the crate's own tests.
@@ -2089,7 +2154,7 @@ impl App {
     /// operating system so the input method can anchor its candidate window to
     /// it.
     pub fn ime_area(&self) -> Option<Rect> {
-        self.surface.tree.ime_area()
+        self.typed_area(self.window().tree.ime_area()?)
     }
 
     /// Returns what the text the focused widget takes is for, as its
@@ -2097,14 +2162,14 @@ impl App {
     /// ordinary text when no widget that takes keys holds the focus. A
     /// window passes it to the input method with the area.
     pub fn ime_purpose(&self) -> crate::input::ImePurpose {
-        self.surface.tree.ime_purpose()
+        self.window().tree.ime_purpose()
     }
 
     /// Returns what a finger does to the text of the focused widget, as its
     /// [`Widget::text_touch`](crate::widget::Widget::text_touch) says, or
     /// nothing when no widget that takes keys holds the focus.
     pub fn text_touch(&self) -> crate::input::TextTouch {
-        self.surface.tree.text_touch()
+        self.window().tree.text_touch()
     }
 
     /// Returns the selection over many texts that has the focus.
@@ -2189,6 +2254,11 @@ impl App {
     /// Panics in debug builds when one effect keeps waking itself, as
     /// [`flush`](crate::reactive::flush) does.
     pub fn wanted_size(&mut self, room: Size) -> Size {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(shown) = self.surface.picture {
+            let wanted = self.wanted_picture(shown, room);
+            return wanted.map_or(Size::default(), |(_, size)| size);
+        }
         self.apply_updates();
         let late = self.surface.queue.late_nodes();
         self.surface.tree.wanted_size(room, &late)
@@ -2204,6 +2274,10 @@ impl App {
     ///
     /// Panics like [`App::wanted_size`].
     pub fn wanted_popup(&mut self, room: Size) -> Option<(PopupPlace, Size)> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(shown) = self.surface.picture {
+            return self.wanted_picture(shown, room);
+        }
         let place = self.surface.place?;
         let shadow = place.shadow;
         let size = self.wanted_size(Size {
@@ -2226,6 +2300,10 @@ impl App {
     /// [`flush`](crate::reactive::flush) does.
     pub fn take_wanted_change(&mut self) -> bool {
         self.apply_updates();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(shown) = self.surface.picture {
+            return self.take_picture_move(shown);
+        }
         self.surface.tree.take_wanted_change()
     }
 
@@ -2302,6 +2380,25 @@ impl App {
     /// Runs one frame at `time`, or at the moment its messages and timers are
     /// done.
     fn run_frame(&mut self, time: Option<Instant>) -> FrameOutput<'_> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(shown) = self.surface.picture {
+            return self.picture_frame(shown, time);
+        }
+        let retest_pointer = self.advance(time, true);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.wake_stale(None);
+        self.window_output(retest_pointer)
+    }
+
+    /// Brings the tree to `time`, up to its painted operations, and keeps the
+    /// damage for the surfaces that show it. The tick only runs with `ticks`,
+    /// which is for a frame of the window itself.
+    fn advance(&mut self, time: Option<Instant>, ticks: bool) -> Option<LateClipRetest> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.end_focus();
+            self.look_beside();
+        }
         let quiet = QuietWakes::enter(&self.surface.owner.0);
         let delivered = crate::channel::drain_all(&self.channels);
         if timer::fire_due(&self.timers) || delivered {
@@ -2312,7 +2409,8 @@ impl App {
         self.surface.last_frame = self.surface.last_frame.max(time);
         let [now, moving, motion] = self.motion.of_frame(self.surface.last_frame);
         self.surface.tree.set_now(motion);
-        if self.motion.still.is_none()
+        if ticks
+            && self.motion.still.is_none()
             && self.surface.id == self.root_id
             && let Some(tick) = &mut self.tick
         {
@@ -2412,13 +2510,20 @@ impl App {
         }
 
         self.surface.tree.queue_animations();
-        self.surface.damage.clear();
+        if std::mem::take(&mut self.surface.damage_taken) {
+            self.surface.damage.clear();
+        }
         let paint_start = Instant::now();
         let (painted, retest_pointer) = self.surface.tree.paint(&mut self.surface.damage);
         self.surface.stats.nodes_painted = painted;
         self.surface.stats.paint = paint_start.elapsed();
+        self.surface.painted |= painted > 0;
         self.surface.tree.settle_flings();
+        retest_pointer
+    }
 
+    /// Hands out what the window of the surface shows.
+    fn window_output(&mut self, retest_pointer: Option<LateClipRetest>) -> FrameOutput<'_> {
         let (clear, transparent) = self.clear_value(true);
         if let Some(transparent) = transparent
             && self.surface.warned_clear.insert(transparent)
@@ -2434,7 +2539,8 @@ impl App {
         self.surface.force_full = false;
 
         let list_start = Instant::now();
-        if full || self.surface.stats.nodes_painted > 0 || !self.surface.damage.is_empty() {
+        let painted = std::mem::take(&mut self.surface.painted);
+        if full || painted || !self.surface.damage.is_empty() {
             self.surface.tree.build_display_list(&mut self.surface.list);
             #[cfg(feature = "devtools")]
             {
@@ -2464,6 +2570,21 @@ impl App {
             self.surface.carrying = None;
         }
 
+        self.surface.damage_taken = true;
+        self.finish_damage();
+
+        FrameOutput {
+            list: &self.surface.list,
+            externals: self.surface.tree.externals(),
+            damage: self.surface.damage.finished(),
+            full,
+            clear_color: self.surface.resolved_clear,
+            scale: self.surface.config.scale,
+        }
+    }
+
+    /// Turns the damage of the surface into physical pixels.
+    fn finish_damage(&mut self) {
         let (width, height) = self.surface_size();
         let damage_start = Instant::now();
         let (damage, damage_pixels_before_merge) =
@@ -2474,15 +2595,6 @@ impl App {
         self.surface.stats.damage_rects = damage.len() as u32;
         self.surface.stats.damage_pixels = damage.iter().map(|rect| rect.area()).sum();
         self.surface.stats.damage_pixels_before_merge = damage_pixels_before_merge;
-
-        FrameOutput {
-            list: &self.surface.list,
-            externals: self.surface.tree.externals(),
-            damage,
-            full,
-            clear_color: self.surface.resolved_clear,
-            scale: self.surface.config.scale,
-        }
     }
 
     /// Leaves the separate inspector's effects for its own frame. This
@@ -2683,7 +2795,7 @@ impl App {
         self.surface
             .remounted_externals
             .as_ref()
-            .unwrap_or_else(|| self.surface.tree.externals())
+            .unwrap_or_else(|| self.window().tree.externals())
     }
 
     /// Returns the color each frame clears the surface with.
