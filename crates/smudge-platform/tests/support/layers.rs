@@ -12,7 +12,7 @@ use std::time::Duration;
 use smudge_core::channel::channel;
 use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Point, Size};
-use smudge_core::input::Handled;
+use smudge_core::input::{Handled, PointerButton};
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::style::{Direction, Edges, pct, px};
 use smudge_core::timer;
@@ -138,6 +138,14 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_mouse_reaches_the_strip_it_is_over",
         a_mouse_reaches_the_strip_it_is_over,
+    ),
+    (
+        "the_other_buttons_of_a_mouse_have_their_names",
+        the_other_buttons_of_a_mouse_have_their_names,
+    ),
+    (
+        "an_old_seat_has_the_same_mouse",
+        an_old_seat_has_the_same_mouse,
     ),
     (
         "a_press_ends_when_the_mouse_is_taken_away",
@@ -726,6 +734,77 @@ fn a_mouse_reaches_the_strip_it_is_over() -> Result<(), String> {
     Ok(())
 }
 
+fn the_other_buttons_of_a_mouse_have_their_names() -> Result<(), String> {
+    let compositor = Scripted::start("buttons", offer(&[PLAIN]));
+    let mut client = start_listening(&compositor);
+    compositor.with(|desk| {
+        desk.point(0, enter(1, 5.0, 5.0));
+        for code in 0x112..=0x117 {
+            desk.point(0, press(code, ButtonState::Pressed));
+            desk.point(0, press(code, ButtonState::Released));
+        }
+    });
+    assert_eq!(
+        said(&compositor, &mut client),
+        [
+            "PLAIN-1 over true",
+            "PLAIN-1 Middle",
+            "PLAIN-1 Back",
+            "PLAIN-1 Forward",
+            "PLAIN-1 Forward",
+            "PLAIN-1 Back",
+            "PLAIN-1 Other(279)",
+        ]
+    );
+    assert!(client.finish());
+    Ok(())
+}
+
+/// Before version 5 a seat groups no events, and before version 8 it tells
+/// notches in another way.
+fn an_old_seat_has_the_same_mouse() -> Result<(), String> {
+    const DOWN: Axis = Axis::VerticalScroll;
+    for seat in [9, 7, 4] {
+        let compositor = Scripted::start(
+            &format!("mouse-{seat}"),
+            Offer {
+                seat,
+                ..offer(&[PLAIN])
+            },
+        );
+        let mut client = start_listening(&compositor);
+        compositor.with(move |desk| {
+            desk.point(0, enter(1, 5.0, 5.0));
+            desk.point(0, press(0x110, ButtonState::Pressed));
+            desk.point(0, |pointer, _| pointer.motion(0, 6.0, 7.0));
+            desk.point(0, press(0x110, ButtonState::Released));
+            desk.point(0, |pointer, _| {
+                match seat {
+                    8.. => pointer.axis_value120(DOWN, 120),
+                    5.. => pointer.axis_discrete(DOWN, 1),
+                    _ => return pointer.axis(0, DOWN, 40.0),
+                }
+                pointer.axis(0, DOWN, 15.0);
+            });
+            desk.point(0, leave);
+        });
+        let heard = said(&compositor, &mut client);
+        assert_eq!(
+            heard,
+            [
+                "PLAIN-1 over true",
+                "PLAIN-1 down 5 5",
+                "PLAIN-1 up 6 7",
+                "PLAIN-1 wheel 0 40",
+                "PLAIN-1 over false",
+            ],
+            "seat {seat}"
+        );
+        assert!(client.finish());
+    }
+    Ok(())
+}
+
 fn a_press_ends_when_the_mouse_is_taken_away() -> Result<(), String> {
     let compositor = Scripted::start("taken", offer(&[PLAIN]));
     let client = start_listening(&compositor);
@@ -781,6 +860,10 @@ fn a_wheel_scrolls_by_notches_and_a_touchpad_by_pixels() -> Result<(), String> {
             pointer.axis(0, DOWN, -4.0);
         });
         desk.point(0, |pointer, _| {
+            pointer.axis_value120(RIGHT, 120);
+            pointer.axis(0, RIGHT, 15.0);
+        });
+        desk.point(0, |pointer, _| {
             pointer.axis(0, DOWN, 2.5);
             pointer.axis(0, RIGHT, -1.0);
         });
@@ -793,6 +876,7 @@ fn a_wheel_scrolls_by_notches_and_a_touchpad_by_pixels() -> Result<(), String> {
             "PLAIN-1 over true",
             "PLAIN-1 wheel 0 40",
             "PLAIN-1 wheel 0 -10",
+            "PLAIN-1 wheel 40 0",
             "PLAIN-1 wheel -1 2.5",
             "PLAIN-1 down 5 5",
         ],
@@ -1361,6 +1445,9 @@ fn a_strip_docks_sleeps_and_takes_clicks() -> Result<(), String> {
         let (before, said) = strip.until(|line| line.ends_with(wanted));
         assert!(said.is_some(), "no{wanted} in {before:#?}");
     }
+    session.scroll(20, 12);
+    let (before, said) = strip.until(|line| line.ends_with(" wheel 0 40"));
+    assert!(said.is_some(), "no notch of the wheel in {before:#?}");
     drop(strip);
     assert_eq!(other(whole - 34), whole, "a killed one neither");
     assert!(window.finish());
@@ -1413,12 +1500,21 @@ fn listener(name: String) -> Element<Panel> {
         move |at: Point| println!("{name} {what} {} {}", at.x, at.y)
     };
     let (over, menu, cancelled) = (name.clone(), name.clone(), name.clone());
-    let wheel = tell("wheel");
+    let (pressed, wheel) = (name.clone(), tell("wheel"));
     panel()
         .width(pct(100.0))
         .height(pct(100.0))
         .direction(Direction::Row)
         .on_hover(move |inside| println!("{over} over {inside}"))
+        .on_button_down(move |event| {
+            if !matches!(
+                event.button,
+                PointerButton::Primary | PointerButton::Secondary
+            ) {
+                println!("{pressed} {:?}", event.button);
+            }
+            Handled::No
+        })
         .on_pointer_down(tell("down"))
         .on_pointer_up(tell("up"))
         .on_pointer_cancel(move || println!("{cancelled} cancelled"))

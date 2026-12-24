@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use wayland_client::globals::{BindError, GlobalList, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_keyboard::KeymapFormat;
-use wayland_client::protocol::wl_pointer::ButtonState;
+use wayland_client::protocol::wl_pointer::{Axis, AxisSource, ButtonState};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
 use wayland_client::{
@@ -317,6 +317,16 @@ impl Wayland {
             self.pointer.button(0, LEFT, state);
             self.pointer.frame();
         }
+        self.connection.flush().expect("the compositor listens");
+    }
+
+    /// Turns the wheel down by a notch at `x` and `y` of the output on the left.
+    pub(crate) fn scroll(&self, x: u32, y: u32) {
+        self.pointer.motion_absolute(0, x, y, 2560, 720);
+        self.pointer.frame();
+        self.pointer.axis_source(AxisSource::Wheel);
+        self.pointer.axis_discrete(0, Axis::VerticalScroll, 15.0, 1);
+        self.pointer.frame();
         self.connection.flush().expect("the compositor listens");
     }
 
