@@ -22,6 +22,8 @@ import com.google.android.ump.UserMessagingPlatform;
 import dev.smudge.SmudgeHandler;
 import dev.smudge.SmudgeReply;
 import dev.smudge.SmudgeSender;
+import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -53,6 +55,9 @@ public final class Ads implements SmudgeHandler {
     /** Opens the form that waits for its activity to be in front, or null. */
     private Runnable waiting;
 
+    /** The activity that a form is open on, or null. */
+    private Activity covered;
+
     /** Grows when nothing that was asked for before may open or load anymore. */
     private int round;
 
@@ -60,6 +65,11 @@ public final class Ads implements SmudgeHandler {
     private FullScreen ads;
 
     private Rewards rewards;
+
+    private final Returns returns = new Returns();
+
+    /** Whether the app has run before on this phone. */
+    private boolean ranBefore;
 
     /** The bridge creates the one object of an app. */
     public Ads() {}
@@ -70,7 +80,10 @@ public final class Ads implements SmudgeHandler {
             rewards = new Rewards(activity.getNoBackupFilesDir(), sender);
             ads = new FullScreen(sender, rewards);
             activity.getApplication().registerActivityLifecycleCallbacks(ads);
+            activity.getApplication().registerActivityLifecycleCallbacks(returns);
+            ranBefore = !isFirstRun(activity);
         }
+        returns.follow(activity);
     }
 
     @Override
@@ -78,6 +91,9 @@ public final class Ads implements SmudgeHandler {
         front = activity;
         goOn();
         ads.resume(activity);
+        if (returns.take()) {
+            ads.tellReturn();
+        }
     }
 
     @Override
@@ -90,6 +106,7 @@ public final class Ads implements SmudgeHandler {
     public void onDestroy(Activity activity) {
         front = null;
         waiting = null;
+        covered = null;
         round++;
     }
 
@@ -117,6 +134,8 @@ public final class Ads implements SmudgeHandler {
                     consent,
                     reply,
                     () -> showOptions(activity, message, consent, reply));
+        } else if (method.equals("ran before")) {
+            reply.ok(new byte[] {(byte) (ranBefore ? 1 : 0)});
         } else if (method.equals("drop")) {
             ads.drop(message);
             reply.ok(new byte[0]);
@@ -163,6 +182,8 @@ public final class Ads implements SmudgeHandler {
             new Thread(() -> initialize(context, message, reply), "smudge-ads").start();
         } else if (method.equals("load")) {
             ads.load(message, entries(activity).getBoolean(REAL), reply);
+        } else if (method.equals("show") && (covered != null || waiting != null)) {
+            reply.failed("a form for consent is open");
         } else if (method.equals("show")) {
             ads.show(message, reply);
         } else {
@@ -193,7 +214,10 @@ public final class Ads implements SmudgeHandler {
                                     () ->
                                             form.show(
                                                     activity,
-                                                    error -> answer(consent, error, reply))),
+                                                    error -> {
+                                                        closed(activity);
+                                                        answer(consent, error, reply);
+                                                    })),
                     error -> answer(consent, error, reply));
         };
     }
@@ -208,9 +232,17 @@ public final class Ads implements SmudgeHandler {
         if (asked != round) {
             answer(consent, null, reply);
         } else if (front == activity && !activity.isFinishing()) {
+            covered = activity;
             form.run();
         } else {
             waiting = () -> open(activity, asked, consent, reply, form);
+        }
+    }
+
+    /** A form that was open on this activity is closed. */
+    private void closed(Activity activity) {
+        if (covered == activity) {
+            covered = null;
         }
     }
 
@@ -223,11 +255,12 @@ public final class Ads implements SmudgeHandler {
     }
 
     /** After an error, the consent may be another one, so Google's library looks it up first. */
-    private static void showOptions(
+    private void showOptions(
             Activity activity, byte[] message, ConsentInformation consent, SmudgeReply reply) {
         UserMessagingPlatform.showPrivacyOptionsForm(
                 activity,
                 error -> {
+                    closed(activity);
                     if (error == null) {
                         answer(consent, null, reply);
                     } else {
@@ -247,6 +280,16 @@ public final class Ads implements SmudgeHandler {
                     "smudge",
                     "this release names test devices or uses test_in_eea. That changes nothing for"
                             + " other people, and it belongs into a release only while you try it");
+        }
+    }
+
+    /** Leaves a file behind, in a folder that no backup brings to another phone. */
+    private static boolean isFirstRun(Context context) {
+        try {
+            return new File(context.getNoBackupFilesDir(), "smudge-ads-ran").createNewFile();
+        } catch (IOException error) {
+            Log.w("smudge", "this run counts as the first one, because " + error);
+            return true;
         }
     }
 

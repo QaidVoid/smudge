@@ -5,6 +5,8 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import com.google.android.libraries.ads.mobile.sdk.appopen.AppOpenAd;
+import com.google.android.libraries.ads.mobile.sdk.appopen.AppOpenAdEventCallback;
 import com.google.android.libraries.ads.mobile.sdk.common.Ad;
 import com.google.android.libraries.ads.mobile.sdk.common.AdActivity;
 import com.google.android.libraries.ads.mobile.sdk.common.AdLoadCallback;
@@ -45,8 +47,13 @@ final class FullScreen extends Lifecycle {
     private static final int CLOSED = 5;
     private static final int NOT_SHOWN = 6;
 
-    /** How long an ad may wait, in milliseconds. */
-    private static final long LONGEST = 3600000;
+    /** Follows 7, which is the event of {@link Rewards}. */
+    private static final int RETURNED = 8;
+
+    private static final long HOUR = 3600000;
+
+    /** How long an ad may wait, in milliseconds, by the number that Rust gives the format. */
+    private static final long[] LONGEST = {HOUR, HOUR, HOUR, 4 * HOUR};
 
     /** How long Google's library has to tell the end of an ad after it, in milliseconds. */
     private static final long GONE = 1000;
@@ -56,7 +63,7 @@ final class FullScreen extends Lifecycle {
 
     /** Google's test units, by the number that Rust gives the format. */
     private static final String[] TEST_UNITS = {
-        TEST + "1033173712", TEST + "5224354917", TEST + "5354046379",
+        TEST + "1033173712", TEST + "5224354917", TEST + "5354046379", TEST + "9257395921",
     };
 
     private static final Handler THREAD = new Handler(Looper.getMainLooper());
@@ -105,6 +112,7 @@ final class FullScreen extends Lifecycle {
                             number,
                             place,
                             unit,
+                            LONGEST[format],
                             (ad, activity, watcher) -> {
                                 ad.setAdEventCallback(watcher);
                                 ad.show(activity);
@@ -116,9 +124,22 @@ final class FullScreen extends Lifecycle {
                             number,
                             place,
                             unit,
+                            LONGEST[format],
                             (ad, activity, watcher) -> {
                                 ad.setAdEventCallback(watcher);
                                 ad.show(activity, watcher);
+                            }));
+        } else if (format == 3) {
+            AppOpenAd.load(
+                    request,
+                    this.<AppOpenAd>keep(
+                            number,
+                            place,
+                            unit,
+                            LONGEST[format],
+                            (ad, activity, watcher) -> {
+                                ad.setAdEventCallback(watcher);
+                                ad.show(activity);
                             }));
         } else {
             RewardedInterstitialAd.load(
@@ -127,6 +148,7 @@ final class FullScreen extends Lifecycle {
                             number,
                             place,
                             unit,
+                            LONGEST[format],
                             (ad, activity, watcher) -> {
                                 ad.setAdEventCallback(watcher);
                                 ad.show(activity, watcher);
@@ -142,7 +164,7 @@ final class FullScreen extends Lifecycle {
         dropOld();
         Waiting waiting = ads.remove(number);
         if (waiting == null) {
-            reply.failed("it was too old");
+            reply.failed("it was too old, or the app let go of it");
         } else if (front == null || front.isFinishing()) {
             waiting.ad.destroy();
             reply.failed("the app was not in front");
@@ -195,6 +217,11 @@ final class FullScreen extends Lifecycle {
         return front != null && (shown.task == front.getTaskId() || shown.isDestroyed);
     }
 
+    /** The person left the app and is back. */
+    void tellReturn() {
+        tell(RETURNED, 0, "");
+    }
+
     /** Something covers the app, such as an ad. */
     void pause() {
         front = null;
@@ -221,7 +248,7 @@ final class FullScreen extends Lifecycle {
     /** Lets go of the ads that waited for too long, and comes back for the next one. */
     private void dropOld() {
         long now = SystemClock.elapsedRealtime();
-        long next = LONGEST;
+        long next = Long.MAX_VALUE;
         Iterator<Map.Entry<Integer, Waiting>> each = ads.entrySet().iterator();
         while (each.hasNext()) {
             Map.Entry<Integer, Waiting> entry = each.next();
@@ -229,7 +256,7 @@ final class FullScreen extends Lifecycle {
             if (waiting == null) {
                 continue;
             }
-            long left = waiting.since + LONGEST - now;
+            long left = waiting.since + waiting.longest - now;
             if (left <= 0) {
                 waiting.ad.destroy();
                 each.remove();
@@ -246,7 +273,7 @@ final class FullScreen extends Lifecycle {
 
     /** Keeps what the SDK loads, unless Rust has let go of the number by then. */
     private <A extends Ad> AdLoadCallback<A> keep(
-            int number, int place, String unit, Show<A> show) {
+            int number, int place, String unit, long longest, Show<A> show) {
         return new AdLoadCallback<A>() {
             @Override
             public void onAdLoaded(A ad) {
@@ -258,7 +285,7 @@ final class FullScreen extends Lifecycle {
                             }
                             Opener opener =
                                     (activity, watcher) -> show.on(ad, activity, watcher);
-                            ads.put(number, new Waiting(ad, place, unit, opener));
+                            ads.put(number, new Waiting(ad, place, unit, longest, opener));
                             dropOld();
                             tell(LOADED, number, "");
                         });
@@ -300,15 +327,17 @@ final class FullScreen extends Lifecycle {
         private final Ad ad;
         private final int place;
         private final String unit;
+        private final long longest;
         private final Opener opener;
 
         /** By a clock that also runs while the phone sleeps. */
         private final long since = SystemClock.elapsedRealtime();
 
-        Waiting(Ad ad, int place, String unit, Opener opener) {
+        Waiting(Ad ad, int place, String unit, long longest, Opener opener) {
             this.ad = ad;
             this.place = place;
             this.unit = unit;
+            this.longest = longest;
             this.opener = opener;
         }
     }
@@ -318,6 +347,7 @@ final class FullScreen extends Lifecycle {
             implements InterstitialAdEventCallback,
                     RewardedAdEventCallback,
                     RewardedInterstitialAdEventCallback,
+                    AppOpenAdEventCallback,
                     OnUserEarnedRewardListener {
         private final int number;
         private final int place;

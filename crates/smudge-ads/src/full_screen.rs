@@ -1,8 +1,8 @@
-//! Ads that cover the app: interstitial, rewarded and rewarded interstitial
-//! ones.
+//! Ads that cover the app: interstitial, rewarded, rewarded interstitial and app
+//! open ones.
 //!
-//! The app makes a place for ads with [`interstitial`], [`rewarded`] or
-//! [`rewarded_interstitial`], and keeps it for as long as it shows ads there.
+//! The app makes a place for ads with [`interstitial`], [`rewarded`],
+//! [`rewarded_interstitial`] or [`app_open`], and keeps it for as long as it shows ads there.
 //! The place loads an ad by itself once the app is
 //! [`Ready`](crate::AdsState::Ready), and the next one after each show.
 //!
@@ -39,6 +39,8 @@ const NOT_SHOWN: u8 = 6;
 /// Has the amount, the number of the place or 0 for a reward from an earlier run,
 /// the id, and then the unit and the kind, each after its length.
 const REWARD: u8 = 7;
+/// Says that the person left the app and is back, and is about no ad.
+const RETURNED: u8 = 8;
 
 /// The number of bytes in the id of a reward.
 const REWARD_ID: usize = 36;
@@ -98,6 +100,81 @@ pub fn rewarded_interstitial(
     let on_reward: OnReward = RefCell::new(Box::new(on_reward));
     let format = Format::RewardedInterstitial;
     RewardedInterstitial(Place::new(format, unit.into(), Some(on_reward)))
+}
+
+/// Makes a place for ads that appear by themselves when the person comes back to
+/// the app. `on_event` hears how each of them goes, as [`ShowEvent`] describes.
+///
+/// `unit` works as for [`interstitial`]. Make one such place, when the app starts,
+/// and keep it. An ad appears only at the moment of the return. When none is
+/// ready then, the person goes on without one.
+///
+/// The end of an ad is no return, and neither is the end of anything else that
+/// the app opened over itself, such as a file picker or a question for a
+/// permission. The same holds for a screen that was off. While a form for
+/// consent is open, no ad appears over it.
+///
+/// There is no ad during the first run of the app on a phone, because the person
+/// should get to know the app first.
+///
+/// At a start of the app, an ad appears only over a loading screen. See
+/// [`AppOpen::show_while_loading`].
+///
+/// # Examples
+///
+/// ```no_run
+/// use smudge_ads::ShowEvent;
+///
+/// let ad = smudge_ads::app_open("ca-app-pub-3940256099942544/9257395921", |event| {
+///     println!("mute the app: {}", event == ShowEvent::Shown);
+/// });
+/// ```
+pub fn app_open(unit: impl Into<String>, on_event: impl FnMut(ShowEvent) + 'static) -> AppOpen {
+    let place = Place::new(Format::AppOpen, unit.into(), None);
+    place
+        .on_event
+        .replace(Some(Rc::new(RefCell::new(on_event))));
+    AppOpen(place)
+}
+
+/// A place for ads that appear when the person comes back to the app, as
+/// [`app_open`] makes it.
+///
+/// A clone is the same place. No ad appears after the last one is gone.
+#[derive(Clone)]
+pub struct AppOpen(Rc<Place>);
+
+impl AppOpen {
+    /// Lets an ad appear over the loading screen with which the app starts.
+    ///
+    /// Call it where that screen is built. It counts until the scope that is
+    /// current now is gone, so an ad that loads after the content has replaced
+    /// the screen does not appear, and neither does one that was just about to. Do
+    /// not make the person wait for an ad, and keep the screen until the end of an
+    /// ad that is there.
+    ///
+    /// Only the first call in a run of the app counts. A loading screen later on
+    /// gets no ad. With no scope, this does nothing.
+    pub fn show_while_loading(&self) {
+        let Some(ads) = self.0.ads.upgrade().filter(|_| Owner::current().is_some()) else {
+            return;
+        };
+        if ads.places.had_loading.replace(true) {
+            return;
+        }
+        ads.places.is_loading.set(true);
+        self.0.open_while_loading(&ads);
+        let ads = Rc::downgrade(&ads);
+        Owner::on_cleanup(move || {
+            if let Some(ads) = ads.upgrade() {
+                ads.places.is_loading.set(false);
+                let number = ads.places.over_loading.take();
+                if ads.showing(number).is_some_and(|show| !show.was_seen.get()) {
+                    ads.call("drop", &number.to_le_bytes(), |_, _| {});
+                }
+            }
+        });
+    }
 }
 
 /// A place for ads between two parts of the app, as [`interstitial`] makes it.
@@ -304,15 +381,18 @@ pub struct Reward {
 }
 
 /// The kind of ads in a place, in the numbers that Java reads.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Format {
     Interstitial,
     Rewarded,
     RewardedInterstitial,
+    AppOpen,
 }
 
 type OnReward = RefCell<Box<dyn FnMut(Reward)>>;
 type OnEvent = Box<dyn FnMut(ShowEvent)>;
+/// Hears of one ad after the other.
+type OnEvents = Rc<RefCell<dyn FnMut(ShowEvent)>>;
 
 /// What all places of an app share.
 #[derive(Default)]
@@ -324,6 +404,11 @@ pub(crate) struct Places {
     newest_place: Cell<u32>,
     /// The one ad that covers the app.
     showing: Rc<RefCell<Option<Rc<Show>>>>,
+    /// Whether the app has shown its loading screen, and whether it still does.
+    had_loading: Cell<bool>,
+    is_loading: Cell<bool>,
+    /// The number of the ad that was to appear over it, or 0.
+    over_loading: Cell<u32>,
     /// The ids of the rewards that the app has got.
     paid: RefCell<HashSet<String>>,
     /// Those of them that Java still keeps.
@@ -354,8 +439,13 @@ struct Place {
     format: Format,
     unit: String,
     on_reward: Option<OnReward>,
-    /// Whether Java still has to look for rewards from an earlier run.
+    /// Hears of every ad in a place that shows its ads by itself.
+    on_event: RefCell<Option<OnEvents>>,
+    /// Whether Java still has to look for rewards from an earlier run, or to say
+    /// whether there was one.
     asks: Cell<bool>,
+    /// Whether this place may have ads in this run of the app.
+    is_open: Cell<bool>,
     ready: Signal<bool>,
     ad: Cell<u32>,
     /// Whether it may not load yet.
@@ -386,7 +476,9 @@ impl Place {
             ads: ads.as_ref().map(Rc::downgrade).unwrap_or_default(),
             format,
             unit,
-            asks: Cell::new(on_reward.is_some()),
+            on_event: RefCell::default(),
+            asks: Cell::new(on_reward.is_some() || format == Format::AppOpen),
+            is_open: Cell::new(format != Format::AppOpen),
             on_reward,
             ready: scope.with(|| signal_local(false)),
             ad: Cell::new(0),
@@ -404,10 +496,20 @@ impl Place {
     /// Asks for what the place has not got yet.
     fn go_on(self: &Rc<Self>, ads: &Rc<Ads>) {
         if self.asks.take() {
+            let method = match self.format {
+                Format::AppOpen => "ran before",
+                _ => "rewards",
+            };
             let place = Rc::downgrade(self);
-            ads.call("rewards", self.unit.as_bytes(), move |_, answer| {
-                if let (Answer::Cancelled, Some(place)) = (answer, place.upgrade()) {
-                    place.asks.set(true);
+            ads.call(method, self.unit.as_bytes(), move |ads, answer| {
+                let Some(place) = place.upgrade() else { return };
+                match answer {
+                    Answer::Cancelled => place.asks.set(true),
+                    Answer::Ok(message) if method == "ran before" && message == [1] => {
+                        place.is_open.set(true);
+                        place.fill(ads);
+                    }
+                    _ => {}
                 }
             });
         }
@@ -416,7 +518,7 @@ impl Place {
 
     /// Loads an ad if the place has none and may have one.
     fn fill(self: &Rc<Self>, ads: &Rc<Ads>) {
-        let can_load = self.ad.get() == 0 && !self.waits.get();
+        let can_load = self.is_open.get() && self.ad.get() == 0 && !self.waits.get();
         if !can_load || !ads.active.get() || !ads.is(&AdsState::Ready) {
             return;
         }
@@ -471,6 +573,29 @@ impl Place {
     fn offer(&self, ready: bool) {
         if self.ready.0.read(|old| *old != ready) {
             self.ready.1.set(ready);
+        }
+    }
+
+    /// Shows an ad that the app did not ask for, if there is one and nothing else
+    /// covers the app. A loading screen gets no other one after it.
+    fn open(self: &Rc<Self>, ads: &Rc<Ads>) {
+        let on_event = self.on_event.borrow().clone();
+        if let Some(on_event) = on_event
+            && !ads.runs.get()
+        {
+            let shown = self.show(Box::new(move |event| on_event.borrow_mut()(event)));
+            if shown == Ok(Showing::This) {
+                ads.places.is_loading.set(false);
+            }
+        }
+    }
+
+    fn open_while_loading(self: &Rc<Self>, ads: &Rc<Ads>) {
+        if ads.places.is_loading.get() && ads.active.get() {
+            self.open(ads);
+            if !ads.places.is_loading.get() {
+                ads.places.over_loading.set(self.ad.get());
+            }
         }
     }
 
@@ -580,6 +705,12 @@ impl Ads {
             self.pay(message);
             return;
         }
+        if kind == RETURNED {
+            for place in self.places() {
+                place.open(self);
+            }
+            return;
+        }
         let Some((number, reason)) = message.split_first_chunk() else {
             return;
         };
@@ -602,6 +733,7 @@ impl Ads {
             LOADED => {
                 place.failures.set(0);
                 place.offer(true);
+                place.open_while_loading(self);
             }
             NOT_LOADED => place.fail(self, &reason()),
             OLD => {

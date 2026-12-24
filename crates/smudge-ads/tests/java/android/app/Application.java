@@ -11,6 +11,16 @@ public final class Application {
         followers.add(follower);
     }
 
+    /** Tells all followers that an activity stopped. */
+    public void stop(Activity activity) {
+        followers.forEach(follower -> follower.onActivityStopped(activity));
+    }
+
+    /** Tells all followers that an activity is gone. */
+    public void destroy(Activity activity) {
+        followers.forEach(follower -> follower.onActivityDestroyed(activity));
+    }
+
     public interface ActivityLifecycleCallbacks {
         void onActivityCreated(Activity activity, Bundle state);
 

@@ -3,16 +3,16 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use smudge_core::geometry::Point;
-use smudge_core::reactive::Get;
+use smudge_core::reactive::{Get, Owner};
 use smudge_core::style::px;
 use smudge_core::widget::panel;
 use smudge_core::window::Activity;
 use smudge_test::Harness;
 
 use super::{
-    CLOSED, Interstitial, LOADED, NOT_LOADED, NOT_SHOWN, NotReady, OLD, REWARD, Reward, Rewarded,
-    SHOWN, ShowEvent, Showing, interstitial, is_unit, reward_intro, rewarded,
-    rewarded_interstitial,
+    AppOpen, CLOSED, Interstitial, LOADED, NOT_LOADED, NOT_SHOWN, NotReady, OLD, RETURNED, REWARD,
+    Reward, Rewarded, SHOWN, ShowEvent, Showing, app_open, interstitial, is_unit, reward_intro,
+    rewarded, rewarded_interstitial,
 };
 use crate::tests::{LOG, Phone, is_quiet};
 use crate::{AdsConfig, AgeTreatment, Answer, start};
@@ -532,6 +532,188 @@ fn outside_of_an_app_a_place_is_never_ready() {
     let place = interstitial(UNIT);
     assert!(!place.is_ready().get());
     assert_eq!(place.show(|_| {}), Err(NotReady));
+}
+
+/// Makes a place for ads at a return, in an app that has run before or not.
+fn app_open_place(phone: &mut Phone, ran_before: bool) -> (AppOpen, Heard<ShowEvent>) {
+    let heard = Heard::default();
+    let kept = Rc::clone(&heard);
+    let place = phone.app(|| app_open(UNIT, move |event| kept.borrow_mut().push(event)));
+    phone.answer("ran before", Answer::Ok(vec![u8::from(ran_before)]));
+    (place, heard)
+}
+
+#[test]
+fn a_return_to_the_app_shows_one_ad_and_loads_the_next() {
+    let mut phone = Phone::ready();
+    let (_place, heard) = app_open_place(&mut phone, true);
+    let number = phone.brings();
+    assert!(is_quiet(), "nobody came back");
+    phone.event(RETURNED, 0, "");
+    assert_eq!(phone.answer("show", ok()), number.to_le_bytes());
+    phone.event(SHOWN, number, "");
+    phone.event(CLOSED, number, "");
+    assert_eq!(heard.take(), [ShowEvent::Shown, ShowEvent::Closed]);
+    let number = phone.brings();
+    assert!(is_quiet());
+    phone.event(RETURNED, 0, "");
+    assert_eq!(phone.answer("show", ok()), number.to_le_bytes());
+}
+
+#[test]
+fn a_return_without_an_ad_shows_none_later() {
+    let mut phone = Phone::ready();
+    let (_place, heard) = app_open_place(&mut phone, true);
+    let number = phone.loads();
+    phone.event(RETURNED, 0, "");
+    phone.event(LOADED, number, "");
+    phone.event(OLD, number, "");
+    phone.event(RETURNED, 0, "");
+    phone.brings();
+    assert!(is_quiet());
+    assert_eq!(heard.take(), []);
+}
+
+#[test]
+fn the_first_run_of_an_app_neither_loads_nor_shows_an_ad_at_a_return() {
+    let mut phone = Phone::ready();
+    let (place, heard) = app_open_place(&mut phone, false);
+    phone.app(|| place.show_while_loading());
+    phone.event(RETURNED, 0, "");
+    phone.waits(100);
+    assert!(is_quiet());
+    assert_eq!(heard.take(), []);
+}
+
+#[test]
+fn an_app_that_could_not_ask_about_its_first_run_asks_again() {
+    let mut phone = Phone::ready();
+    let _place = phone.app(|| app_open(UNIT, |_| {}));
+    phone.answer("ran before", Answer::Cancelled);
+    phone.harness.app().set_activity(Activity::Paused);
+    phone.harness.settle();
+    phone.harness.app().set_activity(Activity::Active);
+    phone.harness.settle();
+    phone.answer("ran before", ok());
+    assert_eq!(phone.answer("load", ok())[0], 3);
+}
+
+#[test]
+fn the_return_from_an_ad_or_to_a_form_for_consent_shows_no_ad() {
+    let mut phone = Phone::ready();
+    let (_place, heard) = app_open_place(&mut phone, true);
+    let waiting = phone.brings();
+    let other = phone.interstitial(OTHER);
+    let number = phone.brings();
+    let shown = phone.shows(&other, number);
+    phone.event(SHOWN, number, "");
+    phone.event(RETURNED, 0, "");
+    assert!(is_quiet());
+    phone.event(CLOSED, number, "");
+    assert_eq!(shown.take(), [ShowEvent::Shown, ShowEvent::Closed]);
+    phone.brings();
+
+    phone.tap();
+    phone.event(RETURNED, 0, "");
+    phone.answer("options", Answer::Cancelled);
+    phone.drops(waiting);
+    assert_eq!(heard.take(), []);
+}
+
+#[test]
+fn a_loading_screen_gets_one_ad_as_long_as_it_is_there() {
+    let mut phone = Phone::ready();
+    let (place, heard) = app_open_place(&mut phone, true);
+    let screen = phone.app(Owner::new);
+    phone.app(|| screen.with(|| place.show_while_loading()));
+    let number = phone.brings();
+    phone.answer("show", ok());
+    phone.event(CLOSED, number, "");
+    assert_eq!(heard.take(), [ShowEvent::Closed]);
+    phone.brings();
+    assert!(is_quiet(), "one ad is enough");
+
+    let later = phone.app(Owner::new);
+    phone.app(|| later.with(|| place.show_while_loading()));
+    assert!(is_quiet(), "only the start of the app has a loading screen");
+}
+
+#[test]
+fn an_ad_that_has_not_opened_goes_with_the_loading_screen() {
+    let mut phone = Phone::ready();
+    let (place, heard) = app_open_place(&mut phone, true);
+    let screen = phone.app(Owner::new);
+    phone.app(|| screen.with(|| place.show_while_loading()));
+    let number = phone.brings();
+    phone.app(|| screen.cleanup());
+    let gone = Answer::Failed(String::from("it is gone"));
+    assert_eq!(phone.answer("show", gone), number.to_le_bytes());
+    phone.drops(number);
+    phone.drops(number);
+    let failed = ShowEvent::Failed(String::from("it is gone"));
+    assert_eq!(heard.take(), [failed]);
+    phone.loads();
+
+    let mut phone = Phone::ready();
+    let (place, heard) = app_open_place(&mut phone, true);
+    let screen = phone.app(Owner::new);
+    phone.app(|| screen.with(|| place.show_while_loading()));
+    let number = phone.brings();
+    phone.answer("show", ok());
+    phone.event(SHOWN, number, "");
+    phone.app(|| screen.cleanup());
+    assert!(is_quiet(), "an ad that is there stays");
+    phone.event(CLOSED, number, "");
+    assert_eq!(heard.take(), [ShowEvent::Shown, ShowEvent::Closed]);
+}
+
+#[test]
+fn an_app_can_keep_the_ad_of_one_return_away() {
+    let mut phone = Phone::ready();
+    let (place, _) = app_open_place(&mut phone, true);
+    let number = phone.brings();
+    phone.app(|| drop(place));
+    phone.drops(number);
+    phone.event(RETURNED, 0, "");
+    assert!(is_quiet());
+    let (_place, _) = app_open_place(&mut phone, true);
+    let number = phone.brings();
+    phone.event(RETURNED, 0, "");
+    assert_eq!(phone.answer("show", ok()), number.to_le_bytes());
+}
+
+#[test]
+fn an_ad_that_is_there_before_the_loading_screen_shows_at_once() {
+    let mut phone = Phone::ready();
+    let (place, _) = app_open_place(&mut phone, true);
+    phone.brings();
+    phone.app(|| place.show_while_loading());
+    phone.answer("show", ok());
+}
+
+#[test]
+fn a_loading_screen_under_a_dialog_gets_no_ad() {
+    let mut phone = Phone::ready();
+    let (place, _) = app_open_place(&mut phone, true);
+    phone.app(|| place.show_while_loading());
+    let number = phone.loads();
+    phone.harness.app().set_activity(Activity::Paused);
+    phone.harness.settle();
+    phone.event(LOADED, number, "");
+    assert!(is_quiet());
+}
+
+#[test]
+fn content_that_is_ready_first_gets_no_ad_over_it() {
+    let mut phone = Phone::ready();
+    let (place, heard) = app_open_place(&mut phone, true);
+    let screen = phone.app(Owner::new);
+    phone.app(|| screen.with(|| place.show_while_loading()));
+    let number = phone.loads();
+    phone.app(|| screen.cleanup());
+    phone.event(LOADED, number, "");
+    assert!(is_quiet());
+    assert_eq!(heard.take(), []);
 }
 
 #[test]

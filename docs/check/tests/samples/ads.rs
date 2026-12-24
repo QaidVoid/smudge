@@ -142,3 +142,24 @@ mod introduced {
         .gap(px(8.0))
     }
 }
+
+mod open {
+    use smudge::prelude::*;
+    use smudge_ads::{AppOpen, ShowEvent};
+
+    fn ads_at_return(set_muted: WriteSignal<bool>) -> AppOpen {
+        smudge_ads::app_open("ca-app-pub-3940256099942544/9257395921", move |event| {
+            set_muted.set(event == ShowEvent::Shown);
+        })
+    }
+}
+
+mod loading {
+    use smudge::prelude::*;
+    use smudge_ads::AppOpen;
+
+    fn loading(ad: &AppOpen) -> impl IntoElement {
+        ad.show_while_loading();
+        label("One moment")
+    }
+}

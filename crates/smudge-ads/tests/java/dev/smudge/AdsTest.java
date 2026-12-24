@@ -1,9 +1,12 @@
 package dev.smudge;
 
 import android.app.Activity;
+import android.app.ActivityManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
 import com.google.android.libraries.ads.mobile.sdk.MobileAds;
@@ -76,6 +79,8 @@ final class AdsTest {
         new AdsTest().onlyAReleaseAsksForAdsOfItsOwnUnit();
         new AdsTest().withoutConsentNoAdLoadsOrShows();
         new AdsTest().aStopReachesWhatWasAskedForInTheSameTurn();
+        new AdsTest().noAdOpensOverAForm();
+        new AdsTest().anAdThatIsLetGoOfInTheSameTurnDoesNotOpen();
         new AdsTest().aLibraryThatThrowsIsAReason();
         new AdsTest().anAdShowsInFrontAndTellsHowItWent();
         new AdsTest().anAdThatAndroidEndsIsOverOnceTheAppIsBack();
@@ -88,6 +93,12 @@ final class AdsTest {
         new AdsTest().aRewardFromAnEndedProcessCountsIfItIsWhole();
         new AdsTest().aRewardThatCannotBeReadNowStays();
         new AdsTest().aRewardWithoutAPlaceIsLostAfterAMonth();
+        new AdsTest().onlyARealReturnToTheAppCounts();
+        new AdsTest().aTaskThatGoesEndsNoApp();
+        new AdsTest().anActivityThatIsGoneIsLetGoOf();
+        new AdsTest().aReturnCountsAlsoOnANewActivity();
+        new AdsTest().anAdForAReturnWaitsForFourHours();
+        new AdsTest().onlyTheFirstRunOnAPhoneIsTheFirst();
         System.out.println("ADS_OK");
     }
 
@@ -296,13 +307,14 @@ final class AdsTest {
 
     private void onlyAReleaseAsksForAdsOfItsOwnUnit() {
         google.allowed = true;
-        for (int format = 0; format < 3; format++) {
+        for (int format = 0; format < 4; format++) {
             same("ok 1", call(first, "load", load(format, 1, UNIT)).now());
         }
         String[] tests = {
             "interstitial " + TEST + "1033173712",
             "rewarded " + TEST + "5224354917",
             "rewarded interstitial " + TEST + "5354046379",
+            "app open " + TEST + "9257395921",
         };
         same(Arrays.asList(tests), FakeAd.ASKED);
 
@@ -341,6 +353,55 @@ final class AdsTest {
         same(0, FakeAd.ASKED.size());
         same(0, MobileAds.starts);
         same("ok 1", call(first, "load", load(0, 3, UNIT)).now());
+    }
+
+    private void noAdOpensOverAForm() throws InterruptedException {
+        for (int format = 0; format < 4; format++) {
+            FakeAd ad = loaded(format, 1);
+            SmudgeReply show = new SmudgeReply();
+            ads.onCall(first, "show", number(1), show);
+            call(first, "options", PLAIN);
+            same("failed a form for consent is open", show.now());
+            same("failed a form for consent is open", call(first, "show", number(1)).now());
+            google.dismissed.onConsentFormDismissed(null);
+            same("ok 1", call(first, "show", number(1)).now());
+            same(first, ad.shownOn);
+        }
+
+        FakeAd ad = loaded(0, 2);
+        ads.onPause(first);
+        call(first, "options", PLAIN);
+        same("failed a form for consent is open", call(first, "show", number(2)).now());
+        ads.onDestroy(first);
+        ads.onResume(first);
+        same("ok 1", call(first, "show", number(2)).now());
+
+        ad = loaded(0, 3);
+        call(first, "options", PLAIN);
+        ads.onPause(first);
+        ads.onDestroy(first);
+        ads.onResume(first);
+        same("ok 1", call(first, "show", number(3)).now());
+
+        google.allowed = false;
+        call(first, "consent", PLAIN);
+        google.updated.onConsentInfoUpdateSuccess();
+        google.loaded.onConsentFormLoadSuccess(google.form());
+        google.allowed = true;
+        ad = loaded(0, 4);
+        same("failed a form for consent is open", call(first, "show", number(4)).now());
+        google.dismissed.onConsentFormDismissed(null);
+        same("ok 1", call(first, "show", number(4)).now());
+    }
+
+    private void anAdThatIsLetGoOfInTheSameTurnDoesNotOpen() throws InterruptedException {
+        FakeAd ad = loaded(3, 1);
+        SmudgeReply show = new SmudgeReply();
+        ads.onCall(first, "show", number(1), show);
+        call(first, "drop", number(1));
+        same("failed it was too old, or the app let go of it", show.now());
+        same(null, ad.shownOn);
+        same(true, ad.destroyed);
     }
 
     private void aLibraryThatThrowsIsAReason() {
@@ -525,7 +586,7 @@ final class AdsTest {
 
         ad = loaded(0, 2);
         SystemClock.now += hour;
-        same("failed it was too old", call(first, "show", number(2)).now());
+        same("failed it was too old, or the app let go of it", call(first, "show", number(2)).now());
         same("3 2", event());
         same(null, ad.shownOn);
 
@@ -555,6 +616,103 @@ final class AdsTest {
         Handler.pass(1);
         same("3 3", event());
         same(0, Handler.LATER.size());
+    }
+
+    /** Stops the activity while {@code top} is on top of it. */
+    private void leave(ComponentName top, boolean screenIsOn) {
+        ActivityManager.top = top;
+        PowerManager.on = screenIsOn;
+        ads.onPause(first);
+        first.getApplication().stop(first);
+    }
+
+    private void onlyARealReturnToTheAppCounts() throws InterruptedException {
+        ads.onPause(first);
+        ads.onResume(first);
+        same(null, event());
+
+        leave(ComponentName.OTHER, true);
+        ads.onResume(first);
+        same(null, event());
+
+        leave(ComponentName.APP, false);
+        ads.onResume(first);
+        same(null, event());
+
+        first.changing = true;
+        leave(ComponentName.APP, true);
+        ads.onResume(first);
+        same(null, event());
+        first.changing = false;
+
+        first.getApplication().stop(new Activity());
+        ads.onResume(first);
+        same(null, event());
+
+        leave(ComponentName.APP, true);
+        same(null, event());
+        ads.onResume(first);
+        same("8 0", event());
+        ads.onPause(first);
+        ads.onResume(first);
+        same(null, event());
+    }
+
+    private void aTaskThatGoesEndsNoApp() throws InterruptedException {
+        ActivityManager.gone = 1;
+        leave(ComponentName.APP, true);
+        ads.onResume(first);
+        same(null, event());
+
+        ActivityManager.gone = 6;
+        leave(ComponentName.APP, true);
+        ads.onResume(first);
+        same("8 0", event());
+        ActivityManager.gone = 0;
+    }
+
+    private void anActivityThatIsGoneIsLetGoOf() throws InterruptedException {
+        leave(ComponentName.APP, true);
+        first.getApplication().destroy(first);
+        ads.onResume(first);
+        same("8 0", event());
+        leave(ComponentName.APP, true);
+        ads.onResume(first);
+        same(null, event());
+    }
+
+    private void aReturnCountsAlsoOnANewActivity() throws InterruptedException {
+        leave(ComponentName.APP, true);
+        ads.onDestroy(first);
+        Activity next = new Activity();
+        ads.onCreate(next, sender);
+        ads.onResume(next);
+        same("8 0", event());
+    }
+
+    private void anAdForAReturnWaitsForFourHours() throws InterruptedException {
+        long hours = TimeUnit.HOURS.toMillis(4);
+        FakeAd ad = loaded(3, 1);
+        SystemClock.now += hours - 1;
+        ads.onResume(first);
+        same(null, event());
+        SystemClock.now++;
+        ads.onResume(first);
+        same("3 1", event());
+        same(true, ad.destroyed);
+        ad = loaded(3, 2);
+        same("ok 1", call(first, "show", number(2)).now());
+        same(first, ad.shownOn);
+    }
+
+    private void onlyTheFirstRunOnAPhoneIsTheFirst() {
+        same("ok 1", call(first, "ran before", new byte[0]).now());
+        new File(Context.folder, "smudge-ads-ran").delete();
+        AdsTest firstRun = new AdsTest();
+        firstRun.ads.onDestroy(first);
+        firstRun.ads.onCreate(first, sender);
+        same("ok 0", firstRun.call(first, "ran before", new byte[0]).now());
+        same("ok 1", new AdsTest().call(first, "ran before", new byte[0]).now());
     }
 
     /** Has a person earn a reward, twice as Google's library could say it. */

@@ -1,6 +1,8 @@
 package com.google.android.libraries.ads.mobile.sdk.common;
 
 import android.app.Activity;
+import com.google.android.libraries.ads.mobile.sdk.appopen.AppOpenAd;
+import com.google.android.libraries.ads.mobile.sdk.appopen.AppOpenAdEventCallback;
 import com.google.android.libraries.ads.mobile.sdk.interstitial.InterstitialAd;
 import com.google.android.libraries.ads.mobile.sdk.interstitial.InterstitialAdEventCallback;
 import com.google.android.libraries.ads.mobile.sdk.rewarded.OnUserEarnedRewardListener;
@@ -12,7 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** An ad of every format, which notes what the app does with it. */
-public final class FakeAd implements InterstitialAd, RewardedAd, RewardedInterstitialAd {
+public final class FakeAd implements InterstitialAd, RewardedAd, RewardedInterstitialAd, AppOpenAd {
     /** The units that the app asked for, with the format in front. */
     public static final List<String> ASKED = new ArrayList<>();
 
@@ -38,6 +40,11 @@ public final class FakeAd implements InterstitialAd, RewardedAd, RewardedInterst
 
     @Override
     public void setAdEventCallback(InterstitialAdEventCallback callback) {
+        watcher = callback;
+    }
+
+    @Override
+    public void setAdEventCallback(AppOpenAdEventCallback callback) {
         watcher = callback;
     }
 

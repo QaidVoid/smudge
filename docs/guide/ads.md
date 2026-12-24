@@ -2,7 +2,7 @@
 
 <p class="lead">The crate <code>smudge-ads</code> brings ads from Google's AdMob to an app on Android. It asks the person for consent first, and no ad is asked for before that.</p>
 
-The crate has ads that cover the app: between two parts of it, and for a reward. On other systems it builds and does nothing, so the same code runs everywhere.
+The crate has ads that cover the app: between two parts of it, for a reward, and when the person comes back. On other systems it builds and does nothing, so the same code runs everywhere.
 
 ## Setup
 
@@ -266,6 +266,52 @@ Google [does not allow](https://support.google.com/admob/answer/6201362) them ev
 **Never ask for a tap on an ad, and never reward one.** Google counts [every text that encourages it](https://support.google.com/admob/answer/3342054) as invalid traffic. A reward is only for watching.
 
 Show one where the person has just finished something, and before the next part begins.
+
+## App open ads
+
+An `app_open` ad appears by itself when the person comes back to the app. Make one place for it when the app starts, and keep it. Its function hears of every ad:
+
+```rust
+use smudge::prelude::*;
+use smudge_ads::{AppOpen, ShowEvent};
+
+fn ads_at_return(set_muted: WriteSignal<bool>) -> AppOpen {
+    smudge_ads::app_open("ca-app-pub-3940256099942544/9257395921", move |event| {
+        set_muted.set(event == ShowEvent::Shown);
+    })
+}
+```
+
+The ad comes in the moment of the return or not at all, so it never covers something that the person has begun to use. None appears in these cases:
+
+- No ad is ready. The place lets go of one after four hours.
+- Something that lay over the app has ended, such as another ad, a file picker, or a question for a permission.
+- The screen was off, or a form for consent is open.
+- The app runs for the first time on this phone. Try it from the second start on.
+
+Otherwise there is one at every return, which can be many for an app that people open often. Set a limit for the unit at AdMob, under [frequency capping](https://support.google.com/admob/answer/6244508).
+
+**A link that the app opens in the browser or in another app is a real leaving,** and so is a call. An ad can appear afterwards, also in the middle of something, such as a purchase on a website. To keep it away, drop the `AppOpen` before the person leaves, and make the place again once they are done. The new place loads an ad for the next return.
+
+### At the start of the app
+
+At a start, Google [allows this ad only over a loading screen](https://developers.google.com/admob/android/next-gen/app-open). Say where yours is with `show_while_loading`:
+
+```rust
+use smudge::prelude::*;
+use smudge_ads::AppOpen;
+
+fn loading(ad: &AppOpen) -> impl IntoElement {
+    ad.show_while_loading();
+    label("One moment")
+}
+```
+
+It counts until that part of the page is gone. When your content is ready first, take the loading screen away, and no ad appears, not even one that was about to. Never make people wait for an ad. When an ad is there already, keep the loading screen until the function above hears its end. Only the first loading screen of a run counts.
+
+An app without a loading screen leaves this out. Its ads then appear only when people come back.
+
+Google wants no other ad directly before or after this one, and none under it. So do not show an `interstitial` right after `Closed`.
 
 ## Before real ads appear
 

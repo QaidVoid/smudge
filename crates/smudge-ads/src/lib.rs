@@ -5,9 +5,9 @@
 //! starts Google's SDK for ads. [`state`] says how far that is. No ad is asked
 //! for before it is [`AdsState::Ready`].
 //!
-//! [`interstitial`], [`rewarded`] and [`rewarded_interstitial`] make a place for
-//! ads that cover the app. The place loads its ads by itself, and shows one when
-//! the app says so.
+//! [`interstitial`], [`rewarded`], [`rewarded_interstitial`] and [`app_open`] make
+//! a place for ads that cover the app. The place loads its ads by itself, and shows
+//! one when the app says so, or when the person comes back to the app.
 //!
 //! The app's id at AdMob stands in its `Cargo.toml`, as `ads-app-id` in
 //! `[package.metadata.smudge.android]`. `cargo smudge android build` downloads
@@ -51,8 +51,8 @@ use smudge_core::window::{self, Activity};
 
 use full_screen::Places;
 pub use full_screen::{
-    Interstitial, Introduced, NotReady, Reward, Rewarded, RewardedInterstitial, ShowEvent, Showing,
-    interstitial, reward_intro, rewarded, rewarded_interstitial,
+    AppOpen, Interstitial, Introduced, NotReady, Reward, Rewarded, RewardedInterstitial, ShowEvent,
+    Showing, app_open, interstitial, reward_intro, rewarded, rewarded_interstitial,
 };
 
 /// How long to wait before a call that lost its activity is made again.
