@@ -977,3 +977,24 @@ fn a_tree_move_ends_when_its_destination_goes() {
     assert_eq!(row_names(&mut harness).len(), 3);
     assert_eq!(focused_row(&mut harness), None);
 }
+
+#[test]
+fn tab_enters_a_scrolled_tree_at_the_first_row_that_shows() {
+    let stash = Stash::default();
+    let mut harness = big_window(&stash);
+    harness.move_to(Point { x: 100.0, y: 100.0 });
+    wheel(&mut harness, 20.0 * 50.0);
+    harness.settle();
+    let top = tree_items(&mut harness)
+        .into_iter()
+        .filter(|row| row.bounds.y1 > 0.0)
+        .map(|row| row.bounds.y0)
+        .fold(f32::INFINITY, f32::min);
+    harness.press_key(Key::Tab);
+    harness.settle();
+    let row = tree_items(&mut harness)
+        .into_iter()
+        .find(|row| row.focused)
+        .expect("a row has the focus");
+    assert_eq!(row.bounds.y0, top, "the tree does not scroll");
+}

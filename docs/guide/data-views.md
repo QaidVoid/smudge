@@ -147,7 +147,7 @@ let view = table(
 .height(px(400.0));
 ```
 
-The rows are keyed exactly as a keyed virtual list keys them, and only the rows near the viewport mount, so the table scrolls a hundred thousand rows as easily as twenty. Every cell truncates to one line, so all rows measure the same.
+The rows are keyed exactly as a keyed virtual list keys them, and only the rows near the viewport mount, so the table scrolls a hundred thousand rows as easily as twenty. All rows have the same height, 28 logical pixels unless `.row_height(height)` sets another, and they grow with the text size that the person wants.
 
 A drag on a header cell's right edge resizes its column, never below its minimum. Pressing a sortable header cycles its sort through ascending, descending and none. The table never reorders the rows: it writes the column and the direction to `view.sort()`, and the application sorts its rows to match before the next frame. `view.selection()` holds the keys of the selected rows, and `view.widths()` holds the widths the user dragged, which an application can persist:
 
@@ -170,7 +170,32 @@ let focused = view.focused();
 focused.set(Some(String::from("guide.md")));
 ```
 
-Each write scrolls the row into view and focuses it once, so the user can scroll away afterwards. A write made before the first layout waits for it. The newest write or user move of the focus wins, and an open dialog that traps the focus keeps it. Writing `None` cancels a request that is still waiting and leaves the focus where it is. A key that no row has asks for nothing, and a request ends when its row is removed, so a row added later under that key does not take the focus. The signal keeps its key after the focus leaves the table, but only as a record. A row that scrolls away and back does not take the focus, and Tab enters at the selected row or the first mounted one.
+Each write scrolls the row into view and focuses it once, so the user can scroll away afterwards. A write made before the first layout waits for it. The newest write or user move of the focus wins, and an open dialog that traps the focus keeps it. Writing `None` cancels a request that is still waiting and leaves the focus where it is. A key that no row has asks for nothing, and a request ends when its row is removed, so a row added later under that key does not take the focus. The signal keeps its key after the focus leaves the table, but only as a record. A row that scrolls away and back does not take the focus, and Tab enters at the selected row, or else at the row that had the focus last, or else at the first row that shows. A selected or last focused row that has scrolled far away does not count.
+
+A table that only shows data needs no selection. Turn it off, and make the rows as tall as their cells or a finger need:
+
+```rust
+let view = table(
+    [
+        Column::new("Day", 140.0, 80.0, Align::Start, false),
+        Column::new("Slept", 90.0, 60.0, Align::End, false),
+    ],
+    move || nights.get().clone(),
+    |night| night.day.clone(),
+    |night, column_index| {
+        if column_index == 0 {
+            label(format!("{}\n{}", night.day, night.note)).max_lines(Some(2))
+        } else {
+            label(format!("{} h", night.hours))
+        }
+    },
+)
+.selectable(false)
+.row_height(48.0)
+.height(px(400.0));
+```
+
+A press then only moves the focus, Space goes on to your own handlers, and a screen reader hears no word about a selection. The keys that move, the counts and the single Tab stop stay the same. `view.selection()` keeps what it held, and the table neither writes nor reads it.
 
 ## A live chart
 

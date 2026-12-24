@@ -14,7 +14,7 @@ use crate::scroll::{ScrollAxis, ScrollExt, scroll};
 use crate::signal;
 use crate::virtual_list_keyed::{ListScroll, RowFocus, ViewMemo, keyed, view_effect};
 
-use smudge_core::element::{AnyElement, Element, IntoElement, Value, show};
+use smudge_core::element::{AnyElement, Element, FocusTarget, IntoElement, Value, show};
 use smudge_core::geometry::{Point, Size};
 use smudge_core::hot;
 use smudge_core::input::{Drag, Handled, Key, PointerButton};
@@ -29,8 +29,8 @@ use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_core::window::Cursor;
 use smudge_text::{LabelExt, label};
 
-/// The height of the header and of every row, in logical pixels. Cells
-/// truncate to one line, so every row measures the same. When the person
+/// The height of the header, and of every row unless
+/// [`TableView::row_height`] sets another, in logical pixels. When the person
 /// wants larger text, as [`text_scale`](smudge_core::text::text_scale) tells,
 /// the header and the rows are as much higher as body text is larger.
 pub const ROW_HEIGHT: f32 = 28.0;
@@ -95,6 +95,10 @@ pub struct TableView<K: Eq + Hash + Clone> {
     /// Whether presses add to the selection beside the rows already
     /// selected.
     multiple: Rc<Cell<bool>>,
+    /// Whether the user can select rows.
+    selectable: Rc<Cell<bool>>,
+    /// The height of a row while the person wants no larger text.
+    row_height: RwSignal<f32>,
     /// The table's element.
     content: Element<Panel>,
 }
@@ -118,7 +122,8 @@ impl<K: Eq + Hash + Clone + 'static> TableView<K> {
     }
 
     /// Returns the signal holding the keys of the selected rows, so the
-    /// application can select rows itself or read the selection.
+    /// application can select rows itself or read the selection. A table that
+    /// is not [`selectable`](Self::selectable) leaves what it holds alone.
     pub fn selection(&self) -> RwSignal<HashSet<K>> {
         self.selection.clone()
     }
@@ -138,8 +143,9 @@ impl<K: Eq + Hash + Clone + 'static> TableView<K> {
     ///
     /// The signal keeps the last key after the focus leaves the table. That
     /// key is only a record: its row does not take the focus when it mounts
-    /// again, and Tab enters the table at the selected row, else the first
-    /// mounted one.
+    /// again. Tab enters the table at the selected row, or else at the row that
+    /// had the focus last, or else at the first row that shows. A selected or
+    /// last focused row that has scrolled far away does not count.
     pub fn focused(&self) -> RwSignal<Option<K>> {
         self.focused.clone()
     }
@@ -149,6 +155,48 @@ impl<K: Eq + Hash + Clone + 'static> TableView<K> {
     /// selection with that row.
     pub fn multiple(self, multiple: bool) -> TableView<K> {
         self.multiple.set(multiple);
+        self
+    }
+
+    /// Sets whether the user can select rows, which a table that only shows
+    /// its data has no use for. It starts as `true`.
+    ///
+    /// With `false` a press or a key only moves the focus, Space goes on to
+    /// the handlers around the table, no row matches `:selected`, and a screen
+    /// reader hears nothing about a selection. It overrides
+    /// [`multiple`](Self::multiple).
+    ///
+    /// ```
+    /// use std::rc::Rc;
+    ///
+    /// use smudge_core::style::{Align, px};
+    /// use smudge_text::label;
+    /// use smudge_widgets::{Column, table};
+    ///
+    /// let laps: Rc<[u32]> = Rc::from([62, 58, 61]);
+    /// let view = table(
+    ///     [Column::new("Seconds", 120.0, 60.0, Align::End, false)],
+    ///     move || Rc::clone(&laps),
+    ///     |lap| *lap,
+    ///     |lap, _| label(lap.to_string()),
+    /// )
+    /// .selectable(false)
+    /// .row_height(48.0)
+    /// .height(px(240.0));
+    /// ```
+    pub fn selectable(self, selectable: bool) -> TableView<K> {
+        self.selectable.set(selectable);
+        self
+    }
+
+    /// Sets the height of every row in logical pixels, [`ROW_HEIGHT`] by
+    /// default. The rows grow with the text that the person wants, as the
+    /// header does, which keeps its own height. A height that is not positive
+    /// and finite changes nothing.
+    pub fn row_height(self, height: f32) -> TableView<K> {
+        if height.is_finite() && height > 0.0 {
+            self.row_height.set(height);
+        }
         self
     }
 
@@ -200,6 +248,7 @@ impl<K: Eq + Hash + Clone + 'static> IntoElement for TableView<K> {
 /// an arrow, page, Home or End move without Shift anchors its destination.
 /// Space anchors the row it toggles. Movement and ranges use the current row
 /// order. If the anchor is gone, a Shift extension starts at its target.
+/// [`TableView::selectable`] turns the selection off.
 ///
 /// Up and Down stop at the ends of the current order. Page Up and Page Down
 /// move by a page, Home and End go to the ends, and Space toggles the focused
@@ -211,7 +260,7 @@ impl<K: Eq + Hash + Clone + 'static> IntoElement for TableView<K> {
 /// Each mounted `table-row` contains a `table-cell` per column and matches
 /// `:selected` while selected. The body uses the parts of [`scroll`].
 /// Both body scroll views keep their content flush with the header.
-/// The table sets the scroll insets, column widths, [`ROW_HEIGHT`] and
+/// The table sets the scroll insets, column widths, row heights and
 /// six-pixel resize targets inline. Each named cell sits in a fixed
 /// slot that clips excess padding. Use descendant selectors such as
 /// `table-row table-cell` for the cell's background and padding.
@@ -294,6 +343,8 @@ where
     let selection: RwSignal<HashSet<K>> = signal(HashSet::new());
     let focused: RwSignal<Option<K>> = signal(None);
     let multiple = Rc::new(Cell::new(false));
+    let selectable = Rc::new(Cell::new(true));
+    let row_height = signal(ROW_HEIGHT);
     let rows = hot::wrap(rows);
     let key = hot::wrap1_ref(key);
     let cell = RefCell::new(hot::wrap2_ref_mut(cell));
@@ -320,7 +371,7 @@ where
         let direction = signal(WritingDirection::LeftToRight);
         let offset_direction = direction.clone();
         let resize_direction = direction.clone();
-        table_strip(Element::new(TableHeader(direction)))
+        table_strip(Element::new(TableHeader(direction)), || ROW_HEIGHT)
             .style_name("table-header")
             // The titles slide sideways under an offset scope, the way the
             // body's scroll view moves its content, so a scroll repaints
@@ -345,6 +396,8 @@ where
         selection: selection.clone(),
         focused: focused.clone(),
         multiple: Rc::clone(&multiple),
+        selectable: Rc::clone(&selectable),
+        row_height: row_height.clone(),
         anchor: RefCell::new(None),
         visible: visible.clone(),
         seen: Cell::new(focused.write_revision()),
@@ -367,10 +420,11 @@ where
     let reveal = row_state.focus.reveal.clone();
     let table_focus = row_state.clone();
     let pointer_focus = row_state.clone();
+    let estimate = row_height.clone();
     let list = keyed(
         move || list_view.with(|rows| Rc::clone(&rows.0.items)),
         |indexed: &IndexedRow<T, K>| indexed.key.clone(),
-        || crate::height_for_text(ROW_HEIGHT),
+        move || crate::height_for_text(estimate.get()),
         move |indexed: &IndexedRow<T, K>| {
             let row_index = indexed.index;
             let item = &indexed.row;
@@ -416,15 +470,16 @@ where
         selection,
         focused,
         multiple,
+        selectable,
+        row_height,
         content: panel()
             .style_name("table")
             .default_stylesheet(crate::default_stylesheet())
             .column()
             .role(Role::Table)
             .on_pointer_focus_gesture(move || pointer_focus.supersede_pending_focus())
-            // One Tab stop: the rows collapse into it, and Tab re-enters on
-            // the selected row, else the first mounted one.
             .navigate_with_arrows(Direction::Column)
+            .focus_target(&FocusTarget::default())
             .on_focus_within(move |inside| {
                 if !inside {
                     *table_focus.active_row.borrow_mut() = None;
@@ -458,12 +513,16 @@ fn table_origin<W: Widget>(element: Element<W>) -> Element<W> {
 
 /// Header and body measure each column from the same origin. Space between
 /// their cells would put the resize targets out of line with the rows.
-fn table_strip<W: Widget>(element: Element<W>) -> Element<W> {
+fn table_strip<W: Widget>(
+    element: Element<W>,
+    height: impl Fn() -> f32 + Clone + 'static,
+) -> Element<W> {
+    let least = height.clone();
     table_origin(element)
         .row()
         .gap(Size::default())
-        .height(|| px(crate::height_for_text(ROW_HEIGHT)))
-        .min_height(px(ROW_HEIGHT))
+        .height(move || px(crate::height_for_text(height())))
+        .min_height(move || px(least()))
         .max_height(Length::Auto)
         .shrink(0.0)
 }
@@ -524,6 +583,8 @@ struct RowState<T, K> {
     selection: RwSignal<HashSet<K>>,
     focused: RwSignal<Option<K>>,
     multiple: Rc<Cell<bool>>,
+    selectable: Rc<Cell<bool>>,
+    row_height: RwSignal<f32>,
     anchor: RefCell<Option<(K, usize)>>,
     visible: RwSignal<Option<f32>>,
     /// The write of `focused` the table made or acted on last. A different
@@ -676,12 +737,12 @@ where
     let move_key = indexed.key.clone();
     let navigation = Rc::clone(state);
     let mut move_hint = index;
+    let height = state.row_height.clone();
 
-    table_strip(panel())
+    let row = table_strip(panel(), move || height.get())
         .style_name("table-row")
         .role(Role::Row)
         .accessible_row_index(index)
-        .accessible_selected(move || selected_signal.with(|set| set.contains(&selected_key)))
         .focusable()
         .focus_on_request(
             move || when.focus.wants(&when_key),
@@ -706,7 +767,7 @@ where
             }
         })
         .on_button_down(move |event| {
-            if event.button != PointerButton::Primary {
+            if event.button != PointerButton::Primary || !press.selectable.get() {
                 return Handled::No;
             }
             let rows = press.rows();
@@ -742,6 +803,10 @@ where
                         | Key::Space
                 )
             {
+                return Handled::No;
+            }
+            let selectable = navigation.selectable.get();
+            if event.key == Key::Space && !selectable {
                 return Handled::No;
             }
             let rows = navigation.rows();
@@ -797,7 +862,8 @@ where
                             let page = navigation
                                 .visible
                                 .read(|height| {
-                                    let row = crate::height_for_text(ROW_HEIGHT);
+                                    let row = navigation.row_height.read(|row| *row);
+                                    let row = crate::height_for_text(row);
                                     height.map(|height| ((height / row) as usize).max(1))
                                 })
                                 .unwrap_or(1);
@@ -818,7 +884,7 @@ where
                 }
             };
             let key = rows.items[target].key.clone();
-            if event.modifiers.shift && navigation.multiple.get() {
+            if event.modifiers.shift && navigation.multiple.get() && selectable {
                 navigation.extend_to(&rows, target);
             } else {
                 *navigation.anchor.borrow_mut() = Some((key.clone(), target));
@@ -828,7 +894,12 @@ where
             navigation.focus.request(key);
             Handled::Yes
         })
-        .children(cells)
+        .children(cells);
+    if state.selectable.get() {
+        row.accessible_selected(move || selected_signal.with(|set| set.contains(&selected_key)))
+    } else {
+        row
+    }
 }
 
 /// A row of the data with its index beside it, which the body's list keys

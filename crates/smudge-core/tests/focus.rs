@@ -12,7 +12,8 @@ use smudge_core::geometry::{Point, Rect};
 use smudge_core::input::{ClipboardAction, Handled, InputEvent, Key, KeyEvent, Modifiers};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{self, RwSignal, prelude::*};
-use smudge_core::style::px;
+use smudge_core::semantics::Role;
+use smudge_core::style::{Direction, px};
 use smudge_core::widget::{PaintCx, Widget, panel};
 use smudge_core::window;
 use smudge_test::Harness;
@@ -2693,4 +2694,42 @@ fn a_rejected_focus_leaves_a_pending_request_standing() {
     assert!(!harness.app().request_focus(disabled));
     harness.settle();
     assert_eq!(harness.app().focused(), Some(target));
+}
+
+/// The entry that Tab focuses in a column of five entries of 20 pixels in a
+/// view of 60, scrolled down by `offset`, with the entry `selected` marked so.
+fn entered(offset: f32, selected: Option<usize>) -> Option<String> {
+    let mut harness = Harness::new(100.0, 100.0, 1.0, move || {
+        let list = panel()
+            .column()
+            .width(px(100.0))
+            .height(px(60.0))
+            .clip(true)
+            .scroll_offset(Point { x: 0.0, y: offset })
+            .navigate_with_arrows(Direction::Column);
+        scene((0..5).fold(list, |list, at| {
+            let entry = panel()
+                .height(px(20.0))
+                .shrink(0.0)
+                .focusable()
+                .role(Role::Button)
+                .accessible_label(format!("Entry {at}"));
+            list.child(match selected {
+                Some(selected) => entry.accessible_selected(move || at == selected),
+                None => entry,
+            })
+        }))
+    });
+    harness.frame();
+    harness.press_key(Key::Tab);
+    let mut nodes = harness.app().semantics_nodes().into_iter();
+    nodes.find(|node| node.focused).and_then(|node| node.label)
+}
+
+#[test]
+fn tab_enters_a_group_at_the_first_entry_that_shows() {
+    assert_eq!(entered(0.0, None).as_deref(), Some("Entry 0"));
+    assert_eq!(entered(40.0, None).as_deref(), Some("Entry 2"));
+    assert_eq!(entered(50.0, None).as_deref(), Some("Entry 2"), "a part");
+    assert_eq!(entered(40.0, Some(0)).as_deref(), Some("Entry 0"));
 }

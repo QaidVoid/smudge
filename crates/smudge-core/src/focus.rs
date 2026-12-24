@@ -1192,8 +1192,9 @@ impl WidgetTree {
     }
 
     /// Appends the positions Tab visits. A group that navigates with the
-    /// arrows takes one Tab entry, represented by the focused, selected or
-    /// first eligible descendant position, as with ordinary focusables.
+    /// arrows takes one Tab entry, represented by the focused or selected
+    /// eligible descendant position, the one that a focus target on the group
+    /// remembers, the first one that shows, or the first one.
     pub(super) fn collect_tab_stops(&self, id: WidgetId, top: bool, order: &mut Vec<FocusPoint>) {
         let Some(node) = self.nodes.get(id).filter(|node| !node.withdrawn()) else {
             return;
@@ -1215,6 +1216,17 @@ impl WidgetTree {
                 .iter()
                 .find(|&&point| Some(point) == self.focused)
                 .or_else(|| inside.iter().find(|point| selected(point)))
+                .or_else(|| {
+                    let last = (*self.focus_targets.get(&id)?)?;
+                    inside.iter().find(|&&point| point == last)
+                })
+                .or_else(|| {
+                    inside.iter().find(|&&point| {
+                        let clip = self.nodes[point.id].clip;
+                        self.focus_rect(point)
+                            .is_some_and(|rect| !rect.intersect(clip).is_empty())
+                    })
+                })
                 .or_else(|| inside.first());
             order.extend(stop);
             return;

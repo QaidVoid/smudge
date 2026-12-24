@@ -4478,7 +4478,9 @@ impl<W: Widget> Element<W> {
     /// Tab stops once inside the node: at the node that holds the focus
     /// there, or else the one marked selected with
     /// [`accessible_selected`](Element::accessible_selected), or else the
-    /// first, and the next Tab leaves it.
+    /// first that is not scrolled out of sight, and the next Tab leaves it.
+    /// With a [`focus_target`](Element::focus_target) on this node, the one
+    /// that had the focus last goes before the first.
     ///
     /// ```
     /// use smudge_core::style::{Direction, px};

@@ -231,6 +231,44 @@ fn table_focus() {
     focused.set(Some(String::from("guide.md")));
 }
 
+#[test]
+fn table_that_is_only_read() {
+    use std::rc::Rc;
+    use smudge::prelude::*;
+
+    #[derive(Clone)]
+    struct Night {
+        day: String,
+        note: String,
+        hours: u32,
+    }
+
+    let nights: RwSignal<Rc<[Night]>> = RwSignal::new(Rc::from(vec![Night {
+        day: String::from("Monday"),
+        note: String::from("Two breaks"),
+        hours: 7,
+    }]));
+
+    let view = table(
+        [
+            Column::new("Day", 140.0, 80.0, Align::Start, false),
+            Column::new("Slept", 90.0, 60.0, Align::End, false),
+        ],
+        move || nights.get().clone(),
+        |night| night.day.clone(),
+        |night, column_index| {
+            if column_index == 0 {
+                label(format!("{}\n{}", night.day, night.note)).max_lines(Some(2))
+            } else {
+                label(format!("{} h", night.hours))
+            }
+        },
+    )
+    .selectable(false)
+    .row_height(48.0)
+    .height(px(400.0));
+}
+
 /// Stands in for the thread that measures.
 fn measure(sender: smudge::core::channel::UiSender<Vec<f32>>) {
     let _ = sender.send(vec![0.0]);
