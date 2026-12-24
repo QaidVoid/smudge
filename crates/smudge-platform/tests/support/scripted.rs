@@ -433,9 +433,10 @@ pub(crate) struct Role {
     pub(crate) screen: Option<&'static str>,
     size: (u32, u32),
     anchor: Anchor,
-    /// The serial that the client has to answer before it shows pixels.
-    configured: Option<u32>,
-    answered: bool,
+    /// The sizes it was told and has not answered, each with its serial.
+    told: Vec<(u32, (u32, u32))>,
+    /// The size that it answered last.
+    answered: Option<(u32, u32)>,
     /// Whether it was told to close, after which it takes nothing anymore.
     closed: bool,
 }
@@ -681,16 +682,20 @@ impl Desk {
         popup.configure(self.serial);
     }
 
-    /// Tells the layer surface or the popup numbered `at` another size.
+    /// Tells the surface numbered `at` another size. An ordinary window is maximized
+    /// at it.
     pub(crate) fn resize(&mut self, at: usize, size: (u32, u32)) {
         self.serial += 1;
         if let Some(popup) = &mut self.surfaces[at].popup {
             popup.rules.size = (size.0 as i32, size.1 as i32);
             return popup.configure(self.serial);
         }
+        if self.surfaces[at].toplevel.is_some() {
+            let size = (size.0 as i32, size.1 as i32);
+            return self.tell(at, size, &[xdg_toplevel::State::Maximized]);
+        }
         let role = self.surfaces[at].role.as_mut().expect("a layer surface");
-        role.configured = Some(self.serial);
-        role.object.configure(self.serial, size.0, size.1);
+        role.configure(self.serial, size);
     }
 
     /// Tells the surface numbered `at` another scale, in steps of 1/120.
@@ -878,21 +883,20 @@ impl Desk {
                 role.object.post_error(error, "a size of zero");
                 return;
             }
-            if buffer.is_some() && !role.answered {
+            if buffer.is_some() && role.answered.is_none() {
                 let error = zwlr_layer_surface_v1::Error::InvalidSurfaceState;
                 role.object
                     .post_error(error, "a buffer before the first answer");
                 return;
             }
-            if role.configured.is_none() && !silent {
+            if role.told.is_empty() && role.answered.is_none() && !silent {
                 let screen = sizes.iter().find(|one| Some(one.name) == role.screen);
                 match screen {
                     Some(screen) => {
                         let or = |own: u32, all: i32| if own == 0 { all as u32 } else { own };
                         let width = or(role.size.0, screen.logical.0);
                         let height = or(role.size.1, screen.logical.1);
-                        role.configured = Some(serial);
-                        role.object.configure(serial, width, height);
+                        role.configure(serial, (width, height));
                     }
                     None => role.close(),
                 }
@@ -960,18 +964,6 @@ impl Desk {
             let (wide, high) = surface
                 .destination
                 .unwrap_or((width / surface.scale, height / surface.scale));
-            if let Some(popup) = &surface.popup {
-                let framed = popup.framed.map(|[_, _, width, height]| (width, height));
-                let shown = framed.or(Some((wide, high)));
-                assert_eq!(shown, popup.answered, "a size that nobody agreed to");
-            }
-            if let Some(toplevel) = &surface.toplevel {
-                let (width, height) = toplevel.answered.expect("it answered");
-                assert!(
-                    [0, wide].contains(&width) && [0, high].contains(&height),
-                    "{wide} by {high} is not the size that it agreed to"
-                );
-            }
             let covers = |[x, y, width, height]: [i32; 4]| {
                 x <= 0
                     && y <= 0
@@ -987,6 +979,28 @@ impl Desk {
                 pixels: whole,
             });
             surface.presents.push(damage);
+        }
+        if let Some(shown) = &surface.picture {
+            let own = (shown.size.0 / shown.scale, shown.size.1 / shown.scale);
+            let mut shows = shown.shows.unwrap_or(own);
+            let mut agreed = None;
+            if let Some(role) = &surface.role {
+                agreed = role.answered.map(|size| (size.0 as i32, size.1 as i32));
+            }
+            if let Some(popup) = &surface.popup {
+                agreed = popup.answered;
+                if let Some([_, _, width, height]) = popup.framed {
+                    shows = (width, height);
+                }
+            }
+            if let Some(toplevel) = &surface.toplevel {
+                agreed = toplevel.answered;
+            }
+            let (width, height) = agreed.unwrap_or_default();
+            assert!(
+                [0, shows.0].contains(&width) && [0, shows.1].contains(&height),
+                "a commit shows {shows:?} after {agreed:?} was agreed on"
+            );
         }
         self.serial = serial;
         self.callbacks.extend(frame);
@@ -1011,6 +1025,11 @@ impl Desk {
 }
 
 impl Role {
+    fn configure(&mut self, serial: u32, size: (u32, u32)) {
+        self.told.push((serial, size));
+        self.object.configure(serial, size.0, size.1);
+    }
+
     fn close(&mut self) {
         self.closed = true;
         self.object.closed();
@@ -1559,8 +1578,8 @@ requests!(
                 screen: screen.filter(|_| known),
                 size: (0, 0),
                 anchor: Anchor::empty(),
-                configured: None,
-                answered: false,
+                told: Vec::new(),
+                answered: None,
                 closed: false,
             });
         }
@@ -1628,7 +1647,9 @@ requests!(
                 return;
             }
             Request::AckConfigure { serial } => {
-                role.answered |= role.configured == Some(serial);
+                let at = role.told.iter().position(|(told, _)| *told == serial);
+                let at = at.expect("an answer to something");
+                role.answered = role.told.drain(..=at).next_back().map(|(_, size)| size);
                 String::from("ack_configure")
             }
             _ => return,

@@ -19,7 +19,8 @@ use wayland_protocols::xdg::shell::server::xdg_toplevel::State;
 use wayland_server::Resource;
 
 use crate::layers::{
-    PLAIN, WIDE, exit, listen_for, monitor, offer, said, settle, shown, start_with, strip,
+    PLAIN, WIDE, answers_a_new_size_with_its_own_picture, exit, listen_for, monitor, offer, said,
+    settle, shown, start_with, strip,
 };
 use crate::linux::Check;
 use crate::scripted::{Desk, Offer, Scripted, Toplevel};
@@ -33,6 +34,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_window_takes_the_size_that_the_compositor_gives",
         a_window_takes_the_size_that_the_compositor_gives,
+    ),
+    (
+        "a_window_answers_a_new_size_with_its_own_picture",
+        a_window_answers_a_new_size_with_its_own_picture,
     ),
     (
         "a_window_comes_back_from_maximized_to_its_size",
@@ -155,6 +160,17 @@ fn a_window_takes_the_size_that_the_compositor_gives() -> Result<(), String> {
     wait_for_size(&compositor, 1, (320, 240));
     compositor.with(|desk| desk.rescale(1, 150));
     wait_for_size(&compositor, 1, (400, 300));
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_window_answers_a_new_size_with_its_own_picture() -> Result<(), String> {
+    let compositor = Scripted::start("told-twice", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    settle(&compositor, &mut client);
+    answers_a_new_size_with_its_own_picture(&compositor, &mut client, 1, (300, 200));
     assert!(client.finish());
     Ok(())
 }

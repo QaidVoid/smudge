@@ -97,6 +97,10 @@ struct Objects {
     framed: Cell<Option<[u32; 4]>>,
     /// Whether it has shown a frame.
     drawn: Cell<bool>,
+    /// The size in logical pixels and the scale of that frame.
+    shows: Cell<((u32, u32), u32)>,
+    /// The `configure` whose size no frame has yet.
+    unanswered: Cell<Option<u32>>,
     /// The keys that wait for the first frame, until the app hears of them.
     early: RefCell<Option<Vec<Heard>>>,
 }
@@ -132,8 +136,17 @@ impl Drop for Objects {
 }
 
 impl Objects {
+    /// Tells the compositor that the next commit has the size of its last
+    /// `configure`. It may end the app whose next commit has another one.
+    fn answer(&self) {
+        if let Some(serial) = self.unanswered.take() {
+            self.role.acknowledge(serial);
+        }
+    }
+
     /// Takes the window off the screen and keeps its objects.
     fn unmap(&self) {
+        self.unanswered.take();
         if self.drawn.replace(false) {
             self.surface.attach(None, 0, 0);
             self.surface.commit();
@@ -266,6 +279,8 @@ impl Shown {
             opaque: Cell::new(false),
             framed: Cell::default(),
             drawn: Cell::new(false),
+            shows: Cell::default(),
+            unanswered: Cell::default(),
             early: RefCell::new(Some(Vec::new())),
             viewport,
             fractional,
@@ -476,8 +491,9 @@ impl Shown {
 
     /// Returns what happened since the last call, if anything did.
     ///
-    /// A `configure` of the same size, such as one that only moves a popup, counts
-    /// from the next commit on. No frame brings that, so it happens here.
+    /// A `configure` of the size that shows, such as one that only moves a popup,
+    /// counts from the next commit on. No frame brings that, so it happens here.
+    /// Any other one is answered with the first frame that has its size.
     pub(super) fn news(&self) -> Option<News> {
         if self.closed.take() {
             return Some(News::Closed);
@@ -501,16 +517,17 @@ impl Shown {
                 or(size.0, own.0) + shadow.left + shadow.right,
                 or(size.1, own.1) + shadow.top + shadow.bottom,
             );
-            let resized = self.logical.replace(size) != size;
+            self.logical.set(size);
             if let Some(objects) = self.objects.borrow().as_ref() {
-                objects.role.acknowledge(serial);
+                objects.unanswered.set(Some(serial));
                 if let Role::Layer { object, .. } = &objects.role {
                     let zone = self.zone();
                     if self.reserved.replace(zone) != zone {
                         object.set_exclusive_zone(zone);
                     }
                 }
-                if !resized && !rescaled && objects.drawn.get() {
+                if objects.drawn.get() && objects.shows.get() == (size, self.scale.get()) {
+                    objects.answer();
                     objects.surface.commit();
                 }
             }
@@ -679,6 +696,13 @@ impl Shown {
         Some(self.shell.seats.borrow().greet(objects.key, keys))
     }
 
+    /// Returns whether the compositor waits for a frame of the size that it gave.
+    pub(super) fn is_unanswered(&self) -> bool {
+        let objects = self.objects.borrow();
+        let objects = objects.as_ref();
+        objects.is_some_and(|objects| objects.unanswered.get().is_some())
+    }
+
     /// Returns whether a frame is asked for and can be drawn now.
     fn draws(&self) -> bool {
         self.redraw.get() && !self.waits.get()
@@ -710,11 +734,13 @@ impl Shown {
     /// opaque one shows no other, because its clear color is fixed while it is
     /// open.
     pub(super) fn present(&self, buffer: &WlBuffer, changed: &[PixelRect], opaque: bool) {
-        self.await_next_frame();
         let objects = self.objects.borrow();
         let Some(objects) = objects.as_ref() else {
             return;
         };
+        objects.answer();
+        objects.shows.set((self.logical.get(), self.scale.get()));
+        self.await_next_frame();
         self.tell_frame(objects);
         let Objects {
             surface,

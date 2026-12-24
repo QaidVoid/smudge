@@ -79,6 +79,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         a_strip_follows_its_size_and_its_scale,
     ),
     (
+        "a_strip_answers_a_new_size_with_its_own_picture",
+        a_strip_answers_a_new_size_with_its_own_picture,
+    ),
+    (
         "a_strip_is_sharp_where_only_whole_scales_are_known",
         a_strip_is_sharp_where_only_whole_scales_are_known,
     ),
@@ -454,6 +458,58 @@ fn step(compositor: &Scripted, client: &mut Client, at: usize) -> Vec<[i32; 4]> 
     compositor.wait("no frame", move |desk| {
         desk.surfaces[at].presents.get(before).cloned()
     })
+}
+
+fn a_strip_answers_a_new_size_with_its_own_picture() -> Result<(), String> {
+    let compositor = Scripted::start("told-twice", offer(&[PLAIN]));
+    let mut client = start(&compositor, "strip");
+    shown(&compositor, 0);
+    settle(&compositor, &mut client);
+    answers_a_new_size_with_its_own_picture(&compositor, &mut client, 0, (800, 32));
+    assert!(client.finish());
+    Ok(())
+}
+
+/// Tells the surface numbered `at`, which shows `size`, larger ones while it waits
+/// for its next frame, and the last one twice.
+pub(crate) fn answers_a_new_size_with_its_own_picture(
+    compositor: &Scripted,
+    client: &mut Client,
+    at: usize,
+    size: (u32, u32),
+) {
+    let larger = move |by: u32| (size.0 + by, size.1 + by);
+    let tell = |client: &mut Client, by: u32| {
+        compositor.with(move |desk| desk.resize(at, larger(by)));
+        settle(compositor, client);
+    };
+    compositor.with(|desk| desk.holds_frames = true);
+    tell(client, 1);
+    compositor.with(move |desk| desk.surfaces[at].trace.clear());
+    for by in [2, 3, 3] {
+        tell(client, by);
+    }
+    compositor.with(move |desk| {
+        let trace = &desk.surfaces[at].trace;
+        let shows = |one: &String| one == "ack_configure" || one == "commit";
+        assert!(
+            !trace.iter().any(shows),
+            "no picture has the size: {trace:#?}"
+        );
+        desk.holds_frames = false;
+    });
+    let (width, height) = larger(3);
+    compositor.wait("the last size never shows", move |desk| {
+        let picture = desk.surfaces[at].picture.as_ref()?;
+        (picture.size == (width as i32, height as i32)).then_some(())
+    });
+    settle(compositor, client);
+    let trace = compositor.with(move |desk| desk.surfaces[at].trace.clone());
+    let answers = trace.iter().filter(|one| *one == "ack_configure");
+    assert_eq!(answers.count(), 1, "{trace:#?}");
+    let pictures = trace.iter().filter(|one| one.starts_with("attach"));
+    let last = format!("attach {width} {height}");
+    assert_eq!(pictures.collect::<Vec<_>>(), [&last]);
 }
 
 fn a_strip_is_sharp_where_only_whole_scales_are_known() -> Result<(), String> {

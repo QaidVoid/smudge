@@ -26,7 +26,8 @@ use wayland_server::protocol::wl_surface::WlSurface;
 
 use crate::keys::{KEYMAP, reports, send_keymap, skip_to, wait_for_window};
 use crate::layers::{
-    PLAIN, WIDE, exit, hidden, listen_for, monitor, offer, said, settle, shown, start_with, strip,
+    PLAIN, WIDE, answers_a_new_size_with_its_own_picture, exit, hidden, listen_for, monitor, offer,
+    said, settle, shown, start_with, strip,
 };
 use crate::linux::{Check, this};
 use crate::scripted::{Desk, Offer, Rate, Rules, Scripted, Surface};
@@ -61,6 +62,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_popup_leaves_those_that_opened_later",
         a_popup_leaves_those_that_opened_later,
+    ),
+    (
+        "a_popup_answers_a_new_size_with_its_own_picture",
+        a_popup_answers_a_new_size_with_its_own_picture,
     ),
     (
         "a_popup_that_only_moves_answers",
@@ -452,6 +457,17 @@ fn a_popup_leaves_those_that_opened_later() -> Result<(), String> {
         });
         assert!(client.finish());
     }
+    Ok(())
+}
+
+fn a_popup_answers_a_new_size_with_its_own_picture() -> Result<(), String> {
+    let compositor = Scripted::start("told-twice", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open menu root below 10 4 40 20 100 60");
+    shown(&compositor, 1);
+    settle(&compositor, &mut client);
+    answers_a_new_size_with_its_own_picture(&compositor, &mut client, 1, (100, 60));
+    assert!(client.finish());
     Ok(())
 }
 

@@ -115,7 +115,8 @@ impl ShmPresenter {
             return Ok(Attempt::Skipped);
         }
         let shows = self.drawn && !self.behind;
-        if self.frames.skips(frame, over, driven || shows) {
+        let answers = self.shown.is_unanswered();
+        if !answers && self.frames.skips(frame, over, driven || shows) {
             self.shown.await_next_frame();
             self.shown.commit();
             return Ok(Attempt::Skipped);
