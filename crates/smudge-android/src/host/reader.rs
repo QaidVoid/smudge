@@ -109,12 +109,20 @@ struct Stop {
 }
 
 impl Reader {
-    /// Tells the adapter what changed in `app`.
+    /// Tells the adapter what changed in `app`. A hosted view can hide without a
+    /// change that a reader hears of, because what covers it may have no node.
     pub(crate) fn follow(&mut self, app: &mut DriverHandle) {
         if !self.on {
             return;
         }
         let Some(mut update) = app.accessibility(self.anew) else {
+            let app = app.app();
+            if self
+                .hosted
+                .is_some_and(|number| !HostedSlot::is_reached(app, number))
+            {
+                self.look_around(app);
+            }
             return;
         };
         self.anew = false;

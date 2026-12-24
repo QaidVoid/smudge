@@ -35,7 +35,9 @@ public final class Slots extends Instrumentation {
 
     /** What takes the focus, in the order of the app. */
     private static final List<String> STOPS =
-            Arrays.asList("Before", "First", "Second", "Between", "note", "After", "Remove", "Ask");
+            Arrays.asList(
+                    "Before", "First", "Second", "Between", "note", "After", "Remove", "Ask",
+                    "Cover");
 
     /** What is a view of Android or stands in one. */
     private static final List<String> VIEWS =
@@ -76,6 +78,7 @@ public final class Slots extends Instrumentation {
             types();
             opens();
             closes();
+            covers();
             scrolls();
             goes();
         } catch (Exception error) {
@@ -94,7 +97,8 @@ public final class Slots extends Instrumentation {
         List<String> wanted =
                 Arrays.asList(
                         "Before", "First", "Second", "Between", "note", "row 1", "After", "row 5",
-                        "Remove", "Ask", "Area", "field", "Lines", "Line 0", "row 7", "Line 2");
+                        "Remove", "Ask", "Cover", "Area", "field", "Lines", "Line 0", "row 7",
+                        "Line 2");
         int start = Math.max(0, names.indexOf(wanted.get(0)));
         names = names.subList(start, names.size());
         List<String> first = names.subList(0, Math.min(names.size(), wanted.size()));
@@ -227,6 +231,25 @@ public final class Slots extends Instrumentation {
         holds(!sees("Second"), "the dialog hides what is behind it");
         holds(find("Close").performAction(CLICK), "the dialog closes");
         reads("Second");
+    }
+
+    /** Neither a reader nor Tab gets to a view that hides because something covers a part of it. */
+    private void covers() {
+        read("note");
+        holds(find("Between").performAction(AccessibilityNodeInfo.ACTION_FOCUS), "the focus");
+        at("Between");
+        holds(find("Cover").performAction(CLICK), "something covers the text");
+        await("the text to hide", () -> !sees("note"));
+        await("the reader away", () -> !"note".equals(name(system.findFocus(READER))));
+        at("Between");
+        key(TAB, 0);
+        at("After");
+        key(TAB, KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON);
+        at("Between");
+        holds(find("Cover").performAction(CLICK), "nothing covers the text");
+        await("the text again", () -> sees("note"));
+        key(TAB, 0);
+        at("note");
     }
 
     /** The reader stays near a view that scrolls away. */

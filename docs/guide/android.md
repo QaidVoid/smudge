@@ -535,6 +535,18 @@ fn banner(ad: HostedView) -> impl IntoElement {
 
 A view without a `height` is made as soon as its element is in the layout, also out of sight. A `WebView` keeps the height it had before its page came, which is zero, so always give it a `height`. The height that a view wants must not depend on the height it has, because then it never comes to rest. One that keeps going up and down ends with the larger height, and the log says so.
 
+**What lies above it.** What the app draws after the view, such as a menu or a toast, lies above it. An ad must not be covered, so `hide_when_covered` hides a view until nothing lies over it any more:
+
+```rust
+use smudge::android::bridge::{HostedView, bridge};
+
+fn ad() -> HostedView {
+    bridge("com.example.news.Ads").view("banner").hide_when_covered()
+}
+```
+
+Everything counts that paints on the part of the view that shows, except for shadows and for lines of up to 4 logical pixels, such as the bar of a scroll area. So a thin line that you draw over an ad yourself does not hide it.
+
 **Ads** need a handler that also pauses them and lets them go. This one shows a banner of Google's ads library, which the app adds as a library of its own:
 
 ```java

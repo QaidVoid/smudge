@@ -322,7 +322,7 @@ final class Hosted {
     /** Draws a view where the picture comes to it. */
     static void draw(SmudgeView parent, Canvas canvas, int number) {
         Hosted hosted = ALL.get(number);
-        if (hosted != null && hosted.isIn(parent)) {
+        if (hosted != null && hosted.draws && hosted.isIn(parent)) {
             parent.drawHosted(canvas, hosted.frame);
         }
     }

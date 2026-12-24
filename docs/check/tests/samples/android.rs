@@ -369,6 +369,15 @@ mod banner {
     }
 }
 
+#[cfg(target_os = "android")]
+mod covered {
+    use smudge::android::bridge::{HostedView, bridge};
+
+    fn ad() -> HostedView {
+        bridge("com.example.news.Ads").view("banner").hide_when_covered()
+    }
+}
+
 mod binary {
     use super::my_app;
 

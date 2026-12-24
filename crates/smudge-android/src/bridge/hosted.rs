@@ -42,6 +42,34 @@ pub struct HostedView {
     heights: RwSignal<Vec<[i32; 2]>>,
 }
 
+impl HostedView {
+    /// Hides the view as long as the app draws something over it, such as a
+    /// dialog, a menu or a toast, and shows it again after that. This is for an
+    /// ad, because nothing may lie over one while it counts as seen.
+    ///
+    /// All that paints on a visible part of the view covers it, also when it is
+    /// almost transparent. A shadow does not, and neither does a line of up to 4
+    /// logical pixels, such as the bar of a scroll area or a thin border.
+    ///
+    /// The view keeps its place and its state, and the element shows its
+    /// background there. As long as it is hidden, neither a finger nor Tab nor a
+    /// screen reader gets to it. One that has the keyboard keeps it, as when it
+    /// scrolls out of sight. The call counts for every clone.
+    ///
+    /// ```no_run
+    /// use smudge_android::bridge::{HostedView, bridge};
+    ///
+    /// fn banner() -> HostedView {
+    ///     bridge("com.example.Ads").view("banner").hide_when_covered()
+    /// }
+    /// ```
+    #[must_use = "the view hides through every clone, and this is one of them"]
+    pub fn hide_when_covered(self) -> HostedView {
+        self.source.yields.set(true);
+        self
+    }
+}
+
 impl fmt::Debug for HostedView {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("HostedView")
@@ -334,6 +362,9 @@ impl Widget for HostedSlot {
 /// something around it is faded, and where it has rounded corners or lies in an
 /// area that cuts round corners, the view does not show, and the element shows
 /// its background. A debug build says so in the log once.
+///
+/// A view that nothing may lie over, such as an ad, hides below what covers it
+/// with [`HostedView::hide_when_covered`].
 ///
 /// The view gets the writing direction of the element, so in a mirrored part of
 /// the app it is mirrored too, whatever the language of the system is.

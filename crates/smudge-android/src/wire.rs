@@ -163,8 +163,9 @@
 //!
 //! A handler of the app can make views of Android's own. A picture has a
 //! [`PLACE`] for each one that is in the layout, and a [`HOSTED`] between its
-//! commands where it is drawn, so what follows lies above it. Without such a
-//! view the streams hold nothing about them.
+//! commands where it is drawn, so what follows lies above it. A view that hides
+//! when something covers it keeps its [`HOSTED`], and its [`PLACE`] says that it
+//! is not drawn. Without a view the streams hold nothing about them.
 //!
 //! A finger that goes down on a view enters the app with [`HANDED`] too, so it
 //! can scroll what is around the view. The view keeps the finger until an
@@ -525,8 +526,8 @@ pub(crate) const FILL_PATH: i32 = 15;
 /// path.
 pub(crate) const STROKE_PATH: i32 = 16;
 
-/// Draws a hosted view at the place that [`PLACE`] gave it. Integers: its
-/// number.
+/// Draws a hosted view at the place that [`PLACE`] gave it, or nothing when that
+/// says that the picture does not draw it. Integers: its number.
 pub(crate) const HOSTED: i32 = 17;
 
 /// Draws a part that Java keeps. Integers: its number, and where its own pixels

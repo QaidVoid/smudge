@@ -512,7 +512,8 @@ impl Host {
         } else {
             PointerKind::Mouse
         };
-        let number = app.app().widget_under(position, kind, HostedSlot::number);
+        let number = |slot: &HostedSlot| if slot.has_view() { slot.number() } else { 0 };
+        let number = app.app().widget_under(position, kind, number);
         number.unwrap_or(0)
     }
 

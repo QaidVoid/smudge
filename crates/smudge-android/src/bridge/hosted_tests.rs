@@ -1,13 +1,16 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::thread;
+use std::time::{Duration, Instant};
 
-use smudge_core::element::{IntoElement, show};
-use smudge_core::geometry::Rect;
+use smudge_core::element::{Element, IntoElement, Placement, show};
+use smudge_core::geometry::{Color, Rect};
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 use smudge_core::style::{Direction, Edges, Length, Overflow, px};
 use smudge_core::widget::panel;
 use smudge_platform::WindowOptions;
-use smudge_widgets::modal;
+use smudge_text::label;
+use smudge_widgets::{Toast, Toasts, column, modal, scroll, toast_host_at};
 
 use super::{HostedView, hosted_view};
 use crate::bridge::{BRIDGES, END_VIEW, MEASURE, VIEW, bridge};
@@ -768,4 +771,137 @@ fn a_tap_where_a_view_does_not_show_goes_to_what_is_around_it() {
     finger(&mut host, wire::DOWN, 20.0);
     finger(&mut host, wire::UP, 20.0);
     assert_eq!(presses.take(), 1);
+}
+
+/// What the app of [`banner`] can put over its view.
+struct Above {
+    dialog: RwSignal<bool>,
+    menu: RwSignal<bool>,
+    toasts: Toasts,
+}
+
+/// Opens an app of 200 by 200 logical pixels with a scrolled list of text around
+/// a view that hides when something covers it, in a card with a border. Returns
+/// what can lie over the view.
+fn banner() -> (Host, Rc<Above>) {
+    let kept = Rc::new(RefCell::new(None));
+    let given = Rc::clone(&kept);
+    let main = move || {
+        let given = Rc::clone(&given);
+        let build = move || {
+            let above = Rc::new(Above {
+                dialog: RwSignal::new(false),
+                menu: RwSignal::new(false),
+                toasts: Toasts::new(),
+            });
+            given.replace(Some(Rc::clone(&above)));
+            let view = bridge("com.example.Ads").view("banner").hide_when_covered();
+            let lines = |count| {
+                let lines = (0..count).map(|line| label(format!("Line {line}")).into_any());
+                lines.fold(column().shrink(0.0), Element::child)
+            };
+            let card = column()
+                .shrink(0.0)
+                .background(Color::rgb(240, 240, 240))
+                .border(2.0)
+                .border_color(Color::rgb(0, 0, 0))
+                .child(hosted_view(&view).height(px(50.0)).shrink(0.0));
+            let list = scroll(column().child(lines(1)).child(card).child(lines(40)));
+            let dialog = modal(above.dialog.clone(), || {
+                panel()
+                    .width(px(20.0))
+                    .height(px(20.0))
+                    .background(Color::rgb(255, 255, 255))
+            });
+            panel()
+                .direction(Direction::Column)
+                .width(px(200.0))
+                .height(px(200.0))
+                .child(panel().height(px(20.0)).shrink(0.0).overlay(
+                    above.menu.clone(),
+                    Placement::Below,
+                    || {
+                        panel()
+                            .width(px(60.0))
+                            .height(px(90.0))
+                            .background(Color::rgb(255, 255, 255))
+                    },
+                ))
+                .child(list.grow(1.0))
+                .child(dialog)
+                .child(toast_host_at(&above.toasts, Placement::TopLeft))
+        };
+        run::run(WindowOptions::default(), build).expect("the options are sound");
+    };
+    let mut host = Host::new(main, |_| {}).expect("a pair of sockets");
+    host.create(1, 400, 400, 2.0);
+    host.started(1);
+    host.frame(1, 0);
+    let above = kept.take().expect("the app was built");
+    (host, above)
+}
+
+/// Whether the last picture shows the only view.
+fn shows(host: &Host) -> bool {
+    let ints = host.integers();
+    let at = ints[wire::BITMAPS] as usize;
+    assert_eq!(ints[at], wire::PLACE);
+    ints[at + 6] != 0
+}
+
+/// Runs the app for a time in which everything comes to rest, and returns the
+/// different answers of [`shows`] on the way.
+fn answers(host: &mut Host) -> Vec<bool> {
+    let end = Instant::now() + Duration::from_millis(600);
+    let mut answers = Vec::new();
+    while Instant::now() < end {
+        host.woke();
+        host.frame(1, 0);
+        answers.push(shows(host));
+        thread::sleep(Duration::from_millis(5));
+    }
+    answers.dedup();
+    answers
+}
+
+#[test]
+fn a_view_in_a_scrolled_list_of_text_hides_neither_for_it_nor_for_its_bar() {
+    let (mut host, _) = banner();
+    assert_eq!(answers(&mut host), [true]);
+    let top = |host: &Host| {
+        let ints = host.integers();
+        ints[ints[wire::BITMAPS] as usize + 3]
+    };
+    let before = top(&host);
+    finger(&mut host, wire::DOWN, 300.0);
+    finger(&mut host, wire::MOVED, 270.0);
+    finger(&mut host, wire::MOVED, 250.0);
+    assert_eq!(answers(&mut host), [true]);
+    assert!(top(&host) < before, "the list scrolled");
+    finger(&mut host, wire::UP, 250.0);
+    assert_eq!(answers(&mut host), [true]);
+}
+
+#[test]
+fn a_view_hides_once_for_what_opens_above_it_and_comes_back_once() {
+    let (mut host, above) = banner();
+    assert_eq!(answers(&mut host), [true]);
+    let number = host.view_at(1, 100.0, 180.0, true);
+    assert_ne!(number, 0);
+    for open in [&above.dialog, &above.menu] {
+        open.set(true);
+        let hides = answers(&mut host);
+        assert!(matches!(hides[..], [false] | [true, false]), "{hides:?}");
+        open.set(false);
+        let comes = answers(&mut host);
+        assert!(matches!(comes[..], [true] | [false, true]), "{comes:?}");
+    }
+    assert_eq!(host.view_at(1, 390.0, 180.0, true), number);
+    let toast = Toast::new("Saved").duration(Duration::from_millis(300));
+    above.toasts.show_toast(toast);
+    host.woke();
+    host.frame(1, 0);
+    assert_eq!(host.view_at(1, 390.0, 180.0, true), 0, "also beside it");
+    assert_eq!(answers(&mut host), [false, true]);
+    assert_eq!(host.view_at(1, 390.0, 180.0, true), number);
 }

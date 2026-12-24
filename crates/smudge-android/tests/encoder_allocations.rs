@@ -5,12 +5,14 @@
 //! file compiles the module itself.
 #![cfg(unix)]
 
+use std::any::Any;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
 use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 use smudge_core::image::Image;
-use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
+use smudge_core::paint::{DisplayList, External, ExternalTable, PaintOp};
 use smudge_core::path::{Dash, Path, PathPaint, Stroke};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Edges, Length, Overflow, px};
@@ -32,6 +34,9 @@ mod atlas;
 #[path = "../src/bitmaps.rs"]
 mod bitmaps;
 
+#[path = "../src/covers.rs"]
+mod covers;
+
 #[path = "../src/paths.rs"]
 mod paths;
 
@@ -44,9 +49,10 @@ mod pieces;
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
-/// Rows of every operation, inside clips, offsets and groups, which outgrow the memory the encoder starts with.
-fn scene() -> DisplayList {
+/// A view that hides, and over it rows of every operation, inside clips, offsets and groups, which outgrow the memory the encoder starts with.
+fn scene(view: PaintOp) -> DisplayList {
     let mut list = DisplayList::new();
+    list.push_op(view);
     let image = Image::from_premultiplied_rgba(2, 1, vec![90; 8]).expect("a whole image");
     let stroke = Stroke::new(2.0, Color::BLACK).with_dash(Dash::new([3.0, 1.0]));
     let circle = Path::circle(Point { x: 20.0, y: 10.0 }, 8.0);
@@ -135,8 +141,21 @@ fn cards(beside: RwSignal<f32>) -> App {
 
 #[test]
 fn a_thousand_frames_of_a_known_scene_allocate_nothing() {
-    let list = scene();
-    let externals = ExternalTable::default();
+    let source = Rc::new(encode::Source::new(7));
+    source.yields.set(true);
+    let place: Rc<dyn Any> = Rc::new(encode::Place {
+        source: Rc::clone(&source),
+        width: 0,
+        mirrored: false,
+        slot: 1,
+    });
+    let mut externals = ExternalTable::default();
+    let id = externals.insert(Rc::new(External::new(7, 0, None, Some(place))));
+    let list = scene(PaintOp::External {
+        rect: Rect::new(0.0, 0.0, 50.0, 50.0),
+        radius: Corners::ZERO,
+        id,
+    });
     let frame = FrameOutput {
         list: &list,
         externals: &externals,
@@ -155,6 +174,8 @@ fn a_thousand_frames_of_a_known_scene_allocate_nothing() {
         encoder.encode(&frame, Some(&frame), (300, 200));
     }
     assert_eq!(allocations() - before, 0);
+    encoder.encode(&frame, None, (300, 200));
+    assert_eq!(source.shown.get(), 0, "the view hides");
 
     let beside = RwSignal::new(5.0);
     let mut app = cards(beside.clone());

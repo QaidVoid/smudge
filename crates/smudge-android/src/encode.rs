@@ -21,6 +21,7 @@ use smudge_cpu::shadows::{REACH, ShadowKey};
 
 use crate::atlas::{self, Atlas, Quad};
 use crate::bitmaps::{Bitmaps, Pixels};
+use crate::covers::Covers;
 use crate::paths::Paths;
 use crate::pictures::{self, Pictures};
 use crate::pieces::{Piece, Pieces};
@@ -83,12 +84,15 @@ pub(crate) struct Encoder {
     quads: Vec<Quad>,
     /// The pixels that the waiting glyphs can change.
     waiting: PixelRect,
-    /// The integers of [`wire::PLACE`] for each hosted view.
-    places: Vec<[i32; 8]>,
+    /// Where each hosted view is.
+    places: Vec<Placed>,
     /// Where the first of them is in the integers.
     places_at: usize,
     /// Whether a hosted view is left out because of what is around it.
     hides: bool,
+    /// Whether the picture draws a hosted view that hides when it is covered.
+    yields: bool,
+    covers: Covers,
     pieces: Pieces,
     /// How many pictures Java got since it started with nothing kept.
     count: i32,
@@ -237,6 +241,9 @@ enum Kind {
     Piece,
 }
 
+/// The integers of a [`wire::PLACE`]. The sixth says whether the view shows.
+pub(crate) type Placed = [i32; 8];
+
 /// What the content of a [`PaintOp::External`] is that Java draws as a view.
 pub(crate) struct Place {
     pub(crate) source: Rc<Source>,
@@ -253,10 +260,13 @@ pub(crate) struct Place {
 pub(crate) struct Source {
     /// The number of the view, or zero for one that shows nothing any more.
     pub(crate) number: Cell<i32>,
-    /// The number of the element that a picture showed it in last, or zero.
+    /// The number of the element that a picture showed it in last, or zero, also
+    /// when it hides below something.
     pub(crate) shown: Cell<u32>,
     /// How many elements it got so far.
     pub(crate) slots: Cell<u32>,
+    /// Whether it hides while something covers it.
+    pub(crate) yields: Cell<bool>,
 }
 
 impl Source {
@@ -267,6 +277,7 @@ impl Source {
             number: Cell::new(number),
             shown: Cell::new(0),
             slots: Cell::new(0),
+            yields: Cell::new(false),
         }
     }
 }
@@ -298,6 +309,8 @@ impl Encoder {
             places: Vec::new(),
             places_at: 0,
             hides: false,
+            yields: false,
+            covers: Covers::default(),
             origin: [0.0; 2],
             far: [0.0; 2],
             pieces: Pieces::default(),
@@ -346,6 +359,7 @@ impl Encoder {
         self.skipped = 0;
         self.places.clear();
         self.hides = false;
+        self.yields = false;
         self.recorded = 0;
         self.bitmaps_used.clear();
         self.paths_used.clear();
@@ -367,6 +381,9 @@ impl Encoder {
         self.paths.begin();
         self.glows.begin();
         self.list(frame);
+        if self.yields {
+            self.covers.hide(frame, size, &mut self.places);
+        }
         if let Some(overlay) = overlay {
             self.list(overlay);
         }
@@ -1076,6 +1093,7 @@ impl Encoder {
             return;
         };
         source.shown.set(*slot);
+        self.yields |= source.yields.get();
         if self.waiting.intersect(area).is_some() {
             self.flush();
         }

@@ -5,10 +5,10 @@ use std::rc::Rc;
 use accesskit_android::Adapter;
 use proptest::prelude::*;
 use smudge_core::element::{IntoElement, Placement, show};
-use smudge_core::geometry::Point;
+use smudge_core::geometry::{Color, Point};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role as Kind, TextAffinity, TextOffset, TextSelection};
-use smudge_core::style::{Overflow, px};
+use smudge_core::style::{Edges, Overflow, px};
 use smudge_core::tree::WidgetId;
 use smudge_core::widget::panel;
 use smudge_platform::WindowOptions;
@@ -1065,6 +1065,35 @@ fn a_reader_on_a_view_goes_into_a_dialog_that_opens_over_it() {
     settle(&mut host);
     asked(&mut host, "Sure", 2);
     assert_eq!(ways(&mut host), [Place::Node(2)]);
+}
+
+#[test]
+fn a_reader_leaves_a_view_that_hides_when_something_covers_it() {
+    let shown = RwSignal::new(false);
+    let shows = shown.clone();
+    let mut host = phone(move || {
+        let shows = shows.clone();
+        let map = bridge("com.example.Maps").view("city").hide_when_covered();
+        let above = panel().absolute().inset(Edges::all(px(0.0)));
+        panel()
+            .column()
+            .child(label("beside").height(px(20.0)))
+            .child(
+                panel()
+                    .child(hosted_view(&map).width(px(100.0)).height(px(40.0)))
+                    .child(above.background(Color::BLACK).hidden(move || !shows.get())),
+            )
+    });
+    settle(&mut host);
+    host.hover(1, ENTER, 10.0, 10.0);
+    asked(&mut host, "beside", 1);
+    let covered = hosted(&mut host)[0];
+    host.visits(1, covered);
+    assert_eq!(ways(&mut host), []);
+    shown.set(true);
+    host.woke();
+    settle(&mut host);
+    assert_eq!(ways(&mut host), [Place::Node(1)]);
 }
 
 #[test]
