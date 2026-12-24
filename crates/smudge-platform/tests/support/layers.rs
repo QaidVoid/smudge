@@ -1277,11 +1277,7 @@ fn an_app_hears_its_own_protocols_until_its_scope_ends() -> Result<(), String> {
 }
 
 fn events_that_the_code_of_the_app_reads_are_not_lost() -> Result<(), String> {
-    for (name, before, after) in [
-        ("reads", None, None),
-        ("reads-one", None, Some("answer")),
-        ("reads-two", Some("answer"), Some("answer")),
-    ] {
+    for (name, before) in [("reads-one", None), ("reads-two", Some("answer"))] {
         let compositor = Scripted::start(name, offer(&[PLAIN]));
         let mut client = start(&compositor, name);
         type Lead = fn(&mut Desk);
@@ -1295,21 +1291,12 @@ fn events_that_the_code_of_the_app_reads_are_not_lost() -> Result<(), String> {
                 desk.point(0, press(0x111, ButtonState::Pressed))
             }),
         ];
-        for (width, (place, leads_there)) in (600_u32..).zip(places) {
+        for (place, leads_there) in places {
             compositor.with(leads_there);
             assert_says(&client, &[place]);
-            if name == "reads" {
-                compositor.with(move |desk| desk.resize(0, (width, 32)));
-            }
             client.say("go");
-            for line in before.into_iter().chain([place]).chain(after) {
+            for line in before.into_iter().chain([place, "answer"]) {
                 assert_says(&client, &[line]);
-            }
-            if name == "reads" {
-                compositor.wait(&format!("a size from a {place}"), move |desk| {
-                    let picture = desk.surfaces[0].picture.as_ref()?;
-                    (picture.size == (width as i32, 32)).then_some(())
-                });
             }
         }
         compositor.with(|desk| {
@@ -1518,7 +1505,7 @@ pub(crate) fn strip() -> WindowAttributes {
 }
 
 /// A white strip with a red box that starts at `left`.
-fn view(left: &RwSignal<f32>) -> Element<Panel> {
+pub(crate) fn view(left: &RwSignal<f32>) -> Element<Panel> {
     println!("built");
     let left = left.clone();
     panel()
@@ -1900,7 +1887,6 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
             print_rest();
             Ok(())
         }),
-        "reads" => run_with(strip(), || reads(0), |_| {}),
         "reads-one" => run_with(strip(), || reads(1), |_| {}),
         "reads-two" => run_with(strip(), || reads(2), |_| {}),
         "asks" => {

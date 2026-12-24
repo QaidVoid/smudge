@@ -31,6 +31,9 @@ mod layers;
 #[path = "support/locks.rs"]
 mod locks;
 #[cfg(target_os = "linux")]
+#[path = "support/own.rs"]
+mod own;
+#[cfg(target_os = "linux")]
 #[path = "support/popups.rs"]
 mod popups;
 #[cfg(target_os = "linux")]
@@ -238,7 +241,8 @@ mod linux {
             .chain(crate::data::CHECKS)
             .chain(crate::primary::CHECKS)
             .chain(crate::locks::CHECKS)
-            .chain(crate::touch::CHECKS);
+            .chain(crate::touch::CHECKS)
+            .chain(crate::own::CHECKS);
         let mut count = 0;
         for (name, check) in checks.clone().filter(|(name, _)| is_picked(name)) {
             count += 1;
@@ -392,6 +396,7 @@ mod linux {
                 .or_else(|| crate::data::client(name))
                 .or_else(|| crate::locks::client(name))
                 .or_else(|| crate::touch::client(name))
+                .or_else(|| crate::own::client(name))
         };
         if let Some(ended) = shell() {
             return ended;

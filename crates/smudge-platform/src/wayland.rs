@@ -1,11 +1,10 @@
-//! The connection to a Wayland compositor, for the protocols of an app's own.
+//! A connection to the Wayland compositor for the protocols of an app's own.
 //!
-//! An app whose first window has the role [`SurfaceRole::Layer`] runs on a
-//! connection of this crate. The app can use protocols there that Smudge does
-//! not know, such as a list of the windows of other apps: [`connection`]
-//! returns the connection, on which the app makes an event queue, and
-//! [`on_events`] tells when to look into that queue. Any other app has a
-//! connection that this module does not reach.
+//! An app whose first window has the role [`SurfaceRole::Layer`] can use
+//! protocols that Smudge does not know, such as a list of the windows of other
+//! apps: [`connection`] returns a connection that belongs to the app alone, on
+//! which it makes an event queue, and [`on_events`] tells when to look into that
+//! queue. Any other app has no such connection.
 //!
 //! [`request_token`] and [`pass_token`] let a program that such an app starts
 //! come to the front, and [`lock`] locks the session.
@@ -15,8 +14,10 @@
 //! have to use the same one. A move to an incompatible version of it is a
 //! breaking change of this module.
 //!
-//! All queues share one connection, so a request that the compositor answers
-//! with a protocol error ends the app.
+//! The windows of Smudge are on another connection. So a protocol works here if
+//! it needs neither one of these windows nor their input or focus, and a request
+//! that the compositor answers with a protocol error ends only the connection of
+//! the app.
 //!
 //! # Examples
 //!
@@ -119,7 +120,7 @@ use web_time::Instant;
 
 use self::activation::Asked;
 use self::cursor::Theme;
-use self::events::Listeners;
+use self::events::{Look, Own, Reading};
 use self::lock::SessionLock;
 use self::outputs::Outputs;
 use self::pointer::{Heard, Press, Said, Seats};
@@ -172,8 +173,8 @@ const OUTPUT_VERSION: u32 = 4;
 /// The connection and its objects that all windows share.
 pub(crate) struct Shell {
     connection: Connection,
-    /// The code of the app that has queues of its own.
-    listeners: RefCell<Listeners>,
+    /// What the app has for protocols of its own.
+    own: Own,
     queue: QueueHandle<State>,
     registry: WlRegistry,
     compositor: WlCompositor,
@@ -282,9 +283,7 @@ impl Shell {
         window.upgrade().filter(|window| window.is(key))
     }
 
-    /// Returns the name of the window that `surface` belongs to. The surfaces of
-    /// the app's own code are on the same connection and can carry any number, so
-    /// only the surface itself tells.
+    /// Returns the name of the window that `surface` belongs to.
     fn owner(&self, surface: &WlSurface) -> Option<u64> {
         let windows = self.windows.borrow();
         let mut open = windows.iter().filter_map(|(_, window)| window.upgrade());
@@ -424,7 +423,7 @@ impl Prepared {
         let ringer = Arc::new(Ringer(Arc::downgrade(&bell)));
         let shell = Rc::new(Shell {
             connection: connection.clone(),
-            listeners: RefCell::default(),
+            own: Own::default(),
             registry: globals.registry().clone(),
             compositor: globals.bind(&queue, COMPOSITOR, ()).map_err(lacks)?,
             shm: globals.bind(&queue, 1..=1, ()).map_err(lacks)?,
@@ -670,7 +669,7 @@ impl Run {
             self.tell_text_inputs(driver);
             // The app's code may have read events of its own queues, for which
             // nothing would end the sleep.
-            let again = ran && !self.state.0.listeners.borrow().is_empty();
+            let again = ran && self.state.0.own.listens();
             self.sleep(driver, if again { Some(Instant::now()) } else { until })?;
         }
     }
@@ -1066,6 +1065,12 @@ impl Run {
         let Some(guard) = self.events.prepare_read() else {
             return Ok(());
         };
+        let shell = Rc::clone(&self.state.0);
+        let own = match shell.own.look() {
+            Look::Unused => None,
+            Look::Unread => return Ok(()),
+            Look::Ready(own) => Some(own),
+        };
         let repeat = self.state.0.seats.borrow_mut().next_repeat();
         let token = self.state.0.next_token();
         let lock = self.state.0.lock.as_ref().and_then(SessionLock::next);
@@ -1079,9 +1084,12 @@ impl Run {
         };
         let left = left.and_then(|left| Timespec::try_from(left).ok());
         let socket = guard.connection_fd();
+        let nothing = || (self.bell.as_fd(), PollFlags::empty());
+        let (own_socket, own_news) = own.as_ref().map_or_else(nothing, Reading::watched);
         let mut watched = [
             PollFd::from_borrowed_fd(socket, PollFlags::IN | writes),
             PollFd::from_borrowed_fd(self.bell.as_fd(), PollFlags::IN),
+            PollFd::from_borrowed_fd(own_socket, own_news),
         ];
         match poll(&mut watched, left.as_ref()) {
             Ok(_) | Err(Errno::INTR) => {}
@@ -1090,16 +1098,18 @@ impl Run {
             }
         }
         self.heard = Instant::now();
-        if watched[0]
-            .revents()
-            .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
-        {
+        let news = PollFlags::IN | PollFlags::HUP | PollFlags::ERR;
+        let [has_news, _, own_has_news] = watched.map(|fd| fd.revents().intersects(news));
+        if has_news {
             match guard.read() {
                 Err(WaylandError::Io(error)) if error.kind() == ErrorKind::WouldBlock => {}
                 read => {
                     read.map_err(|error| broken(DispatchError::Backend(error)))?;
                 }
             }
+        }
+        if let Some(own) = own.filter(|_| own_has_news) {
+            shell.own.read(own);
         }
         let _ = rustix::io::read(&self.bell, &mut [0; 8]);
         Ok(())

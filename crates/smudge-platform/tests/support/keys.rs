@@ -1266,8 +1266,7 @@ pub(crate) fn overlay() -> WindowAttributes {
         .layer(layer)
 }
 
-/// Two surfaces that the app makes itself on the connection. The first one
-/// carries a number, as a surface of a library may.
+/// Two surfaces that the app makes itself on its connection.
 struct Own;
 
 wayland_client::delegate_noop!(Own: WlCompositor);

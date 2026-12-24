@@ -10,7 +10,6 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rustix::event::{PollFd, PollFlags, poll};
 use smudge_core::clipboard;
 use smudge_core::dropped_file::DroppedFile;
 use smudge_core::element::IntoElement;
@@ -23,7 +22,7 @@ use smudge_core::window::{
     self, KeyboardInteractivity, LayerAttributes, PopupPlace, SurfaceRole, WindowAttributes,
     WindowHandle,
 };
-use smudge_platform::{run_with, wayland};
+use smudge_platform::run_with;
 use wayland_server::protocol::wl_data_device::{self, WlDataDevice};
 use wayland_server::protocol::wl_data_device_manager::{self, DndAction, WlDataDeviceManager};
 use wayland_server::protocol::wl_data_offer::{self, WlDataOffer};
@@ -151,10 +150,6 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_drag_that_comes_while_a_paste_waits_shows_after_it",
         a_drag_that_comes_while_a_paste_waits_shows_after_it,
-    ),
-    (
-        "a_thread_that_reads_the_socket_holds_no_paste_up",
-        a_thread_that_reads_the_socket_holds_no_paste_up,
     ),
     (
         "a_key_acts_on_the_clipboard_of_its_own_seat",
@@ -1091,21 +1086,6 @@ fn a_drag_that_comes_while_a_paste_waits_shows_after_it() -> Result<(), String> 
     Ok(())
 }
 
-fn a_thread_that_reads_the_socket_holds_no_paste_up() -> Result<(), String> {
-    let (compositor, mut client) = holding("reader");
-    assert_eq!(ask(&mut client, "follow"), "follows");
-    settle(&compositor, &mut client);
-    let since = Instant::now();
-    client.say("paste");
-    let mut writer = pipe(&compositor);
-    writer.write_all(b"text").expect("the app reads");
-    drop(writer);
-    assert_eq!(client.line().as_deref(), Some("pasted text"));
-    assert!(since.elapsed() < MOST, "{:?}", since.elapsed());
-    assert!(client.finish());
-    Ok(())
-}
-
 /// Presses a key on the first seat and then one on the second, which the app hears
 /// together, with `serial` and the one after it.
 pub(crate) fn press_both(desk: &mut Desk, serial: u32) {
@@ -1169,27 +1149,6 @@ thread_local! {
     static ON_KEY: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
-/// Follows the socket of the app on a thread, as a library with a queue of its own
-/// does, and says so once it does.
-fn follow_beside() {
-    let connection = wayland::connection().expect("the app runs on a connection");
-    let queue = connection.new_event_queue::<()>();
-    thread::spawn(move || {
-        let mut said = false;
-        loop {
-            let guard = queue.prepare_read().expect("nothing is for this queue");
-            if !std::mem::replace(&mut said, true) {
-                println!("follows");
-            }
-            let socket = guard.connection_fd();
-            let slept = poll(&mut [PollFd::new(&socket, PollFlags::IN)], None);
-            if slept.is_err() || guard.read().is_err() {
-                return;
-            }
-        }
-    });
-}
-
 /// Copies or pastes as `line` says, and returns whether it said that.
 fn copies(line: &str) -> bool {
     let copy = |copied: Option<bool>| println!("copied {}", copied == Some(true));
@@ -1207,7 +1166,6 @@ fn copies(line: &str) -> bool {
             let line = text.strip_prefix("a key ").expect("what the key does");
             ON_KEY.set(Some(line.to_owned()));
         }
-        "follow" => follow_beside(),
         "read" => clipboard::read(|text| {
             println!("read {}", text.as_deref().unwrap_or("nothing"));
         }),

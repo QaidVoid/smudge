@@ -510,10 +510,17 @@ Call `lock_session` in the build closure of a [hidden first window](#starting-wi
 
 ## Protocols of your own
 
-Smudge knows only the protocols it needs itself. A shell needs more, such as the list of open windows for a taskbar. `smudge::window::wayland` lets the app use them on the connection that Smudge has:
+Smudge knows only the protocols it needs itself. A shell needs more, such as the list of open windows for a taskbar. `smudge::window::wayland` lets the app use them on a connection of its own:
 
-- `wayland::connection()` returns the connection. Make an event queue of your own on it, and bind what you need.
+- `wayland::connection()` returns the connection. The first call opens it. Make an event queue on it, and bind what you need.
 - `wayland::on_events(run)` calls `run` when events may have come. There you dispatch your queue and write what changed into signals.
+
+The windows of Smudge are on another connection, which decides what you can do here:
+
+- **What needs none of these windows works,** such as the windows of other apps, the outputs, workspaces, or a clipboard manager on a data control protocol.
+- **Smudge's surfaces are unknown there.** No event names one, so you cannot use a protocol that changes a surface of Smudge, such as one that blurs what is behind it.
+- **Serials of input on Smudge's windows are not valid there.** A request that needs the serial of a press fails or does nothing.
+- **What only the program with the focus gets does not come,** such as the plain clipboard. The compositor gives the focus to the connection that has the window.
 
 This follows the windows of all apps with `wlr-foreign-toplevel-management-unstable-v1`. The app needs `wayland-protocols-wlr` in version 0.3 with its feature `client` as a dependency:
 
@@ -681,7 +688,8 @@ fn taskbar() -> Element<Panel> {
 - `run` ends with the owner of the code that calls `on_events`.
 - `registry_queue_init` and `roundtrip` wait for the compositor. Use them to start and to end with, and not in `run`.
 - Dispatch every queue on the thread of the app. A read on another thread takes in the events of all queues, and `run` hears of those only once something else wakes the app.
-- A request that breaks a protocol makes the compositor end the connection, and with it the app.
+- A request that breaks a protocol makes the compositor end this connection, and the windows go on. `run` is called once more, where `flush` on the queue returns the error. The next call of `connection()` opens another one.
+- A program that was started with `WAYLAND_SOCKET` and without `WAYLAND_DISPLAY` has a socket for one connection only, so `connection()` is `None` there.
 
 ## What does not work yet
 

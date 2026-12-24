@@ -320,6 +320,7 @@ fn serve(
     loop {
         while let Ok(Some(stream)) = socket.accept() {
             let mut display = display.handle();
+            desk.clients += 1;
             let _ = display.insert_client(stream, Arc::new(Nothing));
         }
         display.dispatch_clients(desk).expect("the socket works");
@@ -343,6 +344,8 @@ pub(crate) struct Desk {
     pub(crate) display: DisplayHandle,
     /// How many connections ever asked for windows.
     pub(crate) windowing: usize,
+    /// How many connections clients ever opened.
+    pub(crate) clients: usize,
     monitors: Vec<Monitor>,
     /// Every surface that a client ever made.
     pub(crate) surfaces: Vec<Surface>,
@@ -713,6 +716,7 @@ impl Desk {
             pointers: Vec::new(),
             swipes: Vec::new(),
             pinches: Vec::new(),
+            clients: 0,
             keyboards: Vec::new(),
             screens: Vec::new(),
             keymap: None,

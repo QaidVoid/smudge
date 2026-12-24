@@ -73,7 +73,7 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     ),
 ];
 
-/// Prints whether the code of the app reaches the connection it runs on.
+/// Prints whether the app has a connection for protocols of its own.
 pub(crate) fn tell_connection() {
     println!("connected {}", wayland::connection().is_some());
 }
