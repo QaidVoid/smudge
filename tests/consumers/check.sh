@@ -53,7 +53,19 @@ lacking() {
     [ -d "$(rustc --print target-libdir --target aarch64-linux-android)" ] || echo 'rustup has no target aarch64-linux-android'
 }
 lack="$(lacking)"
+
+# The numbers of a process and of everything it started.
+tree() {
+    echo "$1"
+    for each in $(pgrep -P "$1" || :); do
+        tree "$each"
+    done
+}
+# A build beside the other steps would outlive a check that fails before it
+# waits for it.
 packing=
+trap '[ -z "$packing" ] || kill $(tree "$packing") 2> /dev/null || :' EXIT
+trap 'exit 130' HUP INT TERM
 if [ -z "$lack" ]; then
     (
         export CARGO_TARGET_DIR="${CARGO_TARGET_DIR%/consumers}"
@@ -249,10 +261,13 @@ done
 
 if [ -n "$packing" ]; then
     echo 'consumer: the parts of a crate and the libraries for ads reach the APK'
-    wait "$packing" || {
+    packed=0
+    wait "$packing" || packed=$?
+    packing=
+    if [ "$packed" != 0 ]; then
         cat "$CARGO_TARGET_DIR/android-parts.log" >&2
         exit 1
-    }
+    fi
 else
     echo "consumer: skipped packing an APK, because $(printf '%s\n' "$lack" | head -n 1)"
 fi

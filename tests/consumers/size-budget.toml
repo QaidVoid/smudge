@@ -1,0 +1,18 @@
+# Sizes in bytes as they were measured last, and how many percent each may
+# grow before the check fails.
+#
+# The Android rows are the app that `cargo smudge android new` makes, built for
+# arm64-v8a in release: its library without symbols, and the whole APK
+# compressed with gzip, which is close to what a phone downloads. The check is
+# crates/cargo-smudge/tests/android_size.rs. A change that is meant to cost
+# more, such as a new compiler, records the new numbers with its reason.
+#
+# Measured with Rust 1.100.1, NDK 28.2.13676358 and SDK build tools 36.1.0.
+
+[android-library]
+bytes = 4070960
+growth_percent = 2
+
+[android-download]
+bytes = 2180353
+growth_percent = 2

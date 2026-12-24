@@ -98,6 +98,21 @@ jobs:
       - name: Test hot reload in a window
         run: cargo test --locked -p cargo-smudge --test dev patches_the_view_of_an_app_made_for_android
 
+  android-size:
+    name: Size of an Android app
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal --target aarch64-linux-android && rustup default stable
+      # The runner's older NDKs link differently, so its newest one is named.
+      - name: Test
+        run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" cargo test --locked -p cargo-smudge --test android_size -- --include-ignored --nocapture
+
   static-cargo-smudge:
     name: Static cargo-smudge
     runs-on: ubuntu-latest

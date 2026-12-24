@@ -57,6 +57,8 @@ taffy.opt-level = 3
 
 This took its `arm64` library from 4,360,880 to 4,055,248 bytes, compared with `opt-level = 3` for everything and measured on 2026-12-24. A frame takes nearly as many instructions as before: four scenes changed by less than 2 percent, counted on the desktop. With `opt-level = "s"` for every crate, a list of text rows took 74 percent more.
 
+Compressed with gzip, which is close to what a phone downloads, its APK has about 2.2 MB. Smudge builds this app for every change and refuses a change that makes the library or the compressed APK more than 2 percent larger, unless the new size is recorded with a reason.
+
 An app that you already have can take the same lines. In a workspace they belong in the `Cargo.toml` at its root, because cargo reads profiles only there. The desktop build of the app uses them too.
 
 ### WebAssembly
