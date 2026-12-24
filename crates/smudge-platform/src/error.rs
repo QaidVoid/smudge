@@ -30,8 +30,9 @@ pub enum PlatformError {
     /// The attributes of an ordinary window gave a clear color that is not
     /// opaque.
     ///
-    /// Presentation copies only the color channels of the surface into the
-    /// window, so a clear color with any transparency cannot be shown.
+    /// A window lets what is behind it through with
+    /// [`WindowAttributes::transparent`](smudge_core::window::WindowAttributes::transparent),
+    /// and needs an opaque color for where the window system cannot do so.
     ClearColor,
     /// The window options named a web canvas, through
     /// [`WindowOptions::web_canvas`](crate::WindowOptions::web_canvas), that
@@ -57,8 +58,8 @@ impl fmt::Display for PlatformError {
             }
             PlatformError::ClearColor => write!(
                 formatter,
-                "the clear color must be opaque, because presentation drops \
-                 the alpha channel of the surface"
+                "the clear color of an ordinary window must be opaque, and \
+                 `WindowAttributes::transparent` lets what is behind it through"
             ),
             PlatformError::WebCanvas(id) => {
                 write!(

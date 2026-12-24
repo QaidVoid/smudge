@@ -82,11 +82,25 @@ pub struct WindowAttributes {
     pub icon: Option<Image>,
     /// The color the renderer fills the surface with before it draws.
     ///
-    /// It has to be opaque, because presentation copies only the color
-    /// channels into the window. A window with the role
-    /// [`Layer`](SurfaceRole::Layer) shows what is behind a translucent color.
     /// The default is the theme's window color.
+    ///
+    /// A surface with the role [`Layer`](SurfaceRole::Layer) or
+    /// [`Popup`](SurfaceRole::Popup) lets what is behind it through where this is a
+    /// translucent literal, such as [`Color::TRANSPARENT`]. An ordinary window needs an
+    /// opaque color, and does not open with a translucent literal. It lets what is
+    /// behind it through with [`transparent`](Self::transparent).
     pub clear_color: ColorValue,
+    /// Whether what is behind an ordinary window shows wherever its content leaves room
+    /// or is translucent. The default is `false`.
+    ///
+    /// With [`Capability::Transparency`] the window starts out empty in place of the
+    /// [`clear_color`](Self::clear_color). Elsewhere it opens with that color, so choose
+    /// one that suits the content. The window keeps what it opened with.
+    ///
+    /// It changes nothing for a surface with the role [`Layer`](SurfaceRole::Layer) or
+    /// [`Popup`](SurfaceRole::Popup). Give that a translucent literal as its
+    /// `clear_color`.
+    pub transparent: bool,
     /// What the window is for.
     pub role: SurfaceRole,
 }
@@ -186,6 +200,25 @@ impl WindowAttributes {
         self
     }
 
+    /// Returns these attributes with what is behind an ordinary window showing through
+    /// it, or not.
+    pub fn transparent(mut self, transparent: bool) -> Self {
+        self.transparent = transparent;
+        self
+    }
+
+    /// Returns the color that the surface starts out with where the window system lets
+    /// what is behind an ordinary window through or, with `shows_through` false, not.
+    #[doc(hidden)]
+    pub fn clears_with(&self, shows_through: bool) -> ColorValue {
+        let is_window = matches!(self.role, SurfaceRole::Toplevel(_));
+        if self.transparent && shows_through && is_window {
+            Color::TRANSPARENT.into()
+        } else {
+            self.clear_color
+        }
+    }
+
     /// Returns these attributes with the role set to `role`.
     pub fn role(mut self, role: SurfaceRole) -> Self {
         self.role = role;
@@ -216,6 +249,7 @@ impl Default for WindowAttributes {
             app_id: None,
             icon: None,
             clear_color: ColorToken::WINDOW.into(),
+            transparent: false,
             role: SurfaceRole::default(),
         }
     }
@@ -238,6 +272,7 @@ impl std::fmt::Debug for WindowAttributes {
             .field("app_id", &self.app_id)
             .field("icon", &self.icon.is_some())
             .field("clear_color", &self.clear_color)
+            .field("transparent", &self.transparent)
             .field("role", &self.role)
             .finish()
     }
@@ -317,6 +352,9 @@ pub enum Capability {
     Hide,
     /// Letting clicks through parts of a window.
     InputRegion,
+    /// Letting what is behind an ordinary window through. The surfaces of a desktop
+    /// shell and popups can do so everywhere.
+    Transparency,
     /// Blurring what is behind a window. A compositor can take it back and offer it
     /// again while the app runs, for example to save power.
     BackgroundBlur,
@@ -352,6 +390,7 @@ impl std::fmt::Display for Capability {
             Capability::LayerShell => "showing surfaces of a desktop shell",
             Capability::Hide => "hiding a window",
             Capability::InputRegion => "letting clicks through a window",
+            Capability::Transparency => "showing what is behind a window",
             Capability::BackgroundBlur => "blurring what is behind a window",
             Capability::InputMethod => "composing text with an input method",
             Capability::Activate => "bringing windows to the front with tokens",

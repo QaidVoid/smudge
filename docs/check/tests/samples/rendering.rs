@@ -44,6 +44,26 @@ fn both_kinds_of_settings() {
     };
 }
 
+use smudge::commands::{self, WindowHandle};
+
+fn open_player() -> WindowHandle {
+    let dark = Color::rgb(24, 26, 32);
+    let attributes = WindowAttributes::new()
+        .title("Player")
+        .size(Size::new(320.0, 96.0))
+        .decorations(false)
+        .transparent(true)
+        .clear_color(dark);
+    commands::open(attributes, move || {
+        row()
+            .width(pct(100.0))
+            .height(pct(100.0))
+            .corner_radius(16.0)
+            .background(dark)
+            .child(label("Nothing plays"))
+    })
+}
+
 fn open_a_tool_window() {
     use smudge::commands;
 

@@ -19,9 +19,9 @@ use smudge_core::stylesheet::Stylesheet;
 use smudge_core::timer;
 use smudge_core::widget::{MeasureInput, PaintCx, Panel, Widget, panel};
 use smudge_core::window::{
-    self, BlurRegion, Capability, Cursor, OpenUrlError, Output, OutputId, PopupPlace, PopupSide,
-    ResizeEdge, SurfaceError, SurfaceId, SurfaceRole, SurfaceState, TiledEdges, WindowAttributes,
-    WindowCommand, WindowHandle, WindowState,
+    self, BlurRegion, Capability, Cursor, LayerAttributes, OpenUrlError, Output, OutputId,
+    PopupPlace, PopupSide, ResizeEdge, SurfaceError, SurfaceId, SurfaceRole, SurfaceState,
+    TiledEdges, WindowAttributes, WindowCommand, WindowHandle, WindowState,
 };
 
 use super::{
@@ -1007,6 +1007,44 @@ fn the_host_hears_of_a_blur_that_it_does_not_name() {
     let scope = scope.take().expect("a build has a scope");
     app.with_app(|_| scope.with(|| window::set_background_blur(None)));
     assert_eq!(blurs(&mut app), [None]);
+}
+
+#[test]
+fn a_transparent_window_has_its_clear_color_where_nothing_shows_through() {
+    const WHITE: [u8; 4] = [255; 4];
+    let layer = || attributes().layer(LayerAttributes::new());
+    let shows = |capabilities: &[Capability], attributes: WindowAttributes| {
+        let known = capabilities
+            .iter()
+            .copied()
+            .chain([Capability::SeveralWindows, Capability::LayerShell]);
+        let transparent = attributes.transparent(true);
+        let mut app = Embedded::new(Instant::now, known, transparent.clone(), panel);
+        let first = shown(&mut app, 1.0);
+        let opened = app.with_app(|app| app.open_surface(transparent, panel));
+        app.configure(opened.id(), SIZE, 1.0);
+        [first, opened.id()].map(|surface| {
+            let (width, height) = app.pixel_size(surface).expect("a size");
+            let mut pixels = buffer(&app, surface);
+            let mut target = PixelTarget {
+                pixels: &mut pixels,
+                width,
+                height,
+                stride: width * 4,
+                format: PixelFormat::Argb8888,
+                age: 0,
+            };
+            app.render_cpu(surface, &mut target)
+                .expect("the target fits");
+            pixels.as_chunks::<4>().0[0]
+        })
+    };
+    assert_eq!(shows(&[], attributes()), [WHITE; 2]);
+    assert_eq!(
+        shows(&[Capability::Transparency], attributes()),
+        [[0; 4]; 2]
+    );
+    assert_eq!(shows(&[Capability::Transparency], layer()), [WHITE; 2]);
 }
 
 #[test]

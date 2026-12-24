@@ -88,7 +88,7 @@ pub use self::requests::{
     limit_frame_rate, open_url,
 };
 use crate::element::{AnyElement, IntoElement, UpdateQueue, WeakUpdateQueue};
-use crate::geometry::{Corners, Point, Rect, Size};
+use crate::geometry::{Color, Corners, Point, Rect, Size};
 use crate::image::Image;
 use crate::reactive::{DeferredWakes, Owner, RwSignal, prelude::*, runtime};
 use crate::style::{Edges, WritingDirection};

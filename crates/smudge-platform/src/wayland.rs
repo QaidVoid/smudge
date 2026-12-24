@@ -426,6 +426,7 @@ impl Prepared {
             (Capability::Popup, popups.is_some()),
             (Capability::Toplevel, popups.is_some()),
             (Capability::DialogParent, popups.is_some()),
+            (Capability::Transparency, popups.is_some()),
             (Capability::Activate, activation.is_some()),
             (Capability::InputMethod, text_inputs.is_some()),
             (Capability::SessionLock, locks.is_some()),

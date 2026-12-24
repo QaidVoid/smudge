@@ -48,7 +48,8 @@ run_with(options, build, |app| {
 | `max_size` | The largest content area the user can resize the window to, in logical pixels. |
 | `app_id` | The identifier desktop environments use to group and pin the window. It applies on Linux and the BSDs, as the Wayland app id and the X11 class, and has no effect elsewhere. |
 | `icon` | The icon the window opens with, an `Image`. See [below](#window-commands-and-cursors) for where it shows. |
-| `clear_color` | The color behind everything. It defaults to `ColorToken::WINDOW`, which follows the root's `--window` property. A translucent literal fails before an ordinary window opens. The [surfaces of a desktop shell](/guide/shells#where-a-surface-sits) take one and show what is behind them. If a token resolves to a translucent color, the app draws it opaque and reports a diagnostic once per distinct value. |
+| `clear_color` | The color behind everything. It defaults to `ColorToken::WINDOW`, which follows the root's `--window` property. A translucent literal fails before an ordinary window opens, so use `transparent` there. The [surfaces of a desktop shell](/guide/shells#where-a-surface-sits) and popups take one and show what is behind them. If a token resolves to a translucent color, the app draws it opaque and reports a diagnostic once per distinct value. |
+| `transparent` | Whether what is behind an ordinary window shows where its content leaves room or is translucent. Defaults to `false`. See [below](#transparent-windows). |
 | `output` | The monitor the window opens on, an `OutputId` from `commands::outputs()`. |
 | `visible` | Whether the window shows. Defaults to `true`. Only an app of [layer surfaces](/guide/shells#hiding-a-window) can keep a window hidden, which `supports(Capability::Hide)` tells. |
 | `role` | What the window is for, an ordinary window by default. |
@@ -82,6 +83,36 @@ let options = WindowOptions {
 ```
 
 In Smudge 0.6 every setting was a field of `WindowOptions`. To move to the checkout, put `title`, `size`, `min_size`, `position`, `maximized`, `decorations`, `app_id`, `icon` and `clear_color` into the attributes. `WindowOptions::new(title, size)` still sets the two. A literal that names every field of the options also needs `run_until`, whose default is `RunUntil::FirstWindowCloses`. An app that matches on `PlatformError` handles `Backend` where it handled `EventLoop`, `Window` and `Surface`, and `Disconnected` when the connection to the window system breaks. It also needs a wildcard arm.
+
+### Transparent windows
+
+With `transparent(true)` what is behind an ordinary window shows where its content leaves room or is translucent. This one has round corners:
+
+```rust
+use smudge::commands::{self, WindowHandle};
+
+fn open_player() -> WindowHandle {
+    let dark = Color::rgb(24, 26, 32);
+    let attributes = WindowAttributes::new()
+        .title("Player")
+        .size(Size::new(320.0, 96.0))
+        .decorations(false)
+        .transparent(true)
+        .clear_color(dark);
+    commands::open(attributes, move || {
+        row()
+            .width(pct(100.0))
+            .height(pct(100.0))
+            .corner_radius(16.0)
+            .background(dark)
+            .child(label("Nothing plays"))
+    })
+}
+```
+
+- **`commands::supports(Capability::Transparency)` tells whether it works.** Today it does for the ordinary windows of an app that starts with a [layer surface](/guide/shells#ordinary-windows), on Wayland. Elsewhere the window opens with its `clear_color`, so choose one that suits the content. Here the corners are square then.
+- **The `clear_color` stays opaque.** It is only for where nothing shows through.
+- **Layer surfaces and popups ignore `transparent`.** They show what is behind them with a translucent literal as their `clear_color`, such as `Color::TRANSPARENT`.
 
 ## Opening more windows
 

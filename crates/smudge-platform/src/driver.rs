@@ -562,8 +562,9 @@ fn opens_so(attributes: &mut WindowAttributes, command: &WindowCommand) -> bool 
     true
 }
 
-/// Returns whether a window with `attributes` lets what is behind it through,
-/// which only the surfaces of a desktop shell and popups can.
+/// Returns whether an ordinary window with `attributes` has a translucent clear color.
+/// It needs an opaque one also as a transparent window, for where nothing shows
+/// through.
 fn is_translucent(attributes: &WindowAttributes) -> bool {
     !matches!(
         attributes.role,
@@ -794,10 +795,14 @@ impl Driver {
             Some(_) => logical_size(physical, scale),
             None => options.window.size,
         };
+        #[cfg(target_arch = "wasm32")]
+        let shows_through = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        let shows_through = backend.capabilities().contains(&Capability::Transparency);
         let config = AppConfig {
             viewport,
             scale,
-            clear_color: options.window.clear_color,
+            clear_color: options.window.clears_with(shows_through),
             repaint: options.repaint,
         };
         let mut app = (setup.build)(config, &|app| {
@@ -1488,8 +1493,8 @@ impl Driver {
     /// Notes the windows the app asked for, and closes those whose surface
     /// is gone. Returns whether there were any.
     ///
-    /// No backend shows a translucent ordinary window, so one is refused before the
-    /// window system hears of it, as the first window is.
+    /// An ordinary window with a translucent clear color is refused before the window
+    /// system hears of it, as the first window is.
     #[cfg(not(target_arch = "wasm32"))]
     fn follow_windows(&mut self) -> bool {
         let changes = self.app.take_window_changes();

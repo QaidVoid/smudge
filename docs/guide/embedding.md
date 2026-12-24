@@ -310,7 +310,7 @@ A target is a slice of pixels with a description. One that does not fit returns 
 | `format` | `Xrgb8888` or `Argb8888` with blue first in memory, `Xbgr8888` or `Abgr8888` with red first. The colors of the formats with alpha are multiplied by it. |
 | `age` | How many shown frames ago the buffer was drawn: 1 for the frame on the screen, 2 for the one before it, 0 when that is unknown. An age above 3 draws everything, as 0 does. |
 
-A surface with a translucent `clear_color`, given as a literal color, lets what is behind it through. It needs a format with alpha.
+A surface with a translucent `clear_color`, given as a literal color, lets what is behind it through. It needs a format with alpha. An ordinary window with `transparent` does so when the host names the capability `Transparency`, and has its `clear_color` otherwise.
 
 `render_cpu` draws only what the buffer lacks. `Rendered::damage` is what changed on the screen, for a host that tells its display what to update. `Rendered::written` is what was drawn into the buffer, for a host that copies it into a texture.
 

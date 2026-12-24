@@ -16,13 +16,14 @@ use smudge_core::window::{
     self, BlurRegion, Capability, PopupPlace, SurfaceRole, WindowAttributes, WindowHandle,
 };
 use smudge_platform::run_with;
+use wayland_server::protocol::wl_shm::Format;
 
 use crate::layers::{PLAIN, exit, listen_for, offer, settle, shown, strip};
 use crate::linux::{Check, this};
 use crate::popups::SHADOW;
 use crate::scripted::{Offer, Scripted};
 use crate::server::Client;
-use crate::toplevels::gone;
+use crate::toplevels::{gone, start_native};
 
 pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
@@ -42,18 +43,29 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         a_blur_changes_together_with_the_colors,
     ),
     (
+        "a_transparent_window_shows_what_is_behind_it",
+        a_transparent_window_shows_what_is_behind_it,
+    ),
+    (
+        "a_transparent_first_window_blurs_from_its_first_picture_on",
+        a_transparent_first_window_blurs_from_its_first_picture_on,
+    ),
+    (
         "a_blur_without_sense_does_not_end_the_app",
         a_blur_without_sense_does_not_end_the_app,
     ),
 ];
 
-/// Starts a compositor that knows effects and may blur, with a client.
-fn start(name: &str, blurs: bool) -> (Scripted, Client) {
-    let offer = Offer {
+fn effects(blurs: bool) -> Offer {
+    Offer {
         blurs: Some(blurs),
         ..offer(&[PLAIN])
-    };
-    let compositor = Scripted::start(name, offer);
+    }
+}
+
+/// Starts a compositor that knows effects and may blur, with a client.
+fn start(name: &str, blurs: bool) -> (Scripted, Client) {
+    let compositor = Scripted::start(name, effects(blurs));
     let client = Client::start(compositor.client(&this("blurs")));
     (compositor, client)
 }
@@ -239,6 +251,59 @@ fn a_window_that_comes_back_blurs_from_its_first_picture_on() -> Result<(), Stri
     Ok(())
 }
 
+/// Returns whether the surface numbered `at` is opaque, and its first and its last pixel.
+fn shows(compositor: &Scripted, at: usize) -> (bool, [u8; 4], [u8; 4]) {
+    let picture = compositor.with(move |desk| desk.surfaces[at].picture.clone());
+    let picture = picture.expect("it shows something");
+    assert_eq!(picture.format, Format::Argb8888);
+    let pixels = picture.pixels.as_chunks::<4>().0;
+    (picture.opaque, pixels[0], pixels[pixels.len() - 1])
+}
+
+fn a_transparent_window_shows_what_is_behind_it() -> Result<(), String> {
+    let (compositor, mut client) = start("transparent", false);
+    hears(&client, "blurs false");
+    shown(&compositor, 0);
+    client.say("open window");
+    shown(&compositor, 1);
+    client.say("open glass");
+    shown(&compositor, 2);
+    let shows = |at: usize| shows(&compositor, at);
+    let color = shows(1);
+    assert!(color.0, "nothing is behind an ordinary window");
+    assert_eq!(color.2[3], 255);
+    let blue = [128, 0, 0, 128];
+    assert_eq!(shows(2), (false, blue, [0; 4]));
+    client.say("paint glass");
+    settle(&compositor, &mut client);
+    let red = [0, 0, 128, 128];
+    assert_eq!(shows(2), (false, red, [0; 4]));
+    compositor.with(|desk| desk.resize(2, (320, 240)));
+    compositor.wait("no picture of the size", |desk| {
+        let picture = desk.surfaces[2].picture.as_ref()?;
+        (picture.size == (320, 240)).then_some(())
+    });
+    client.say("paint glass");
+    settle(&compositor, &mut client);
+    assert_eq!(shows(2), (false, blue, [0; 4]));
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_transparent_first_window_blurs_from_its_first_picture_on() -> Result<(), String> {
+    let compositor = Scripted::start("blur-first", effects(true));
+    let mut client = start_native(&compositor, "blurs-first");
+    wait_for_blur(&compositor, 0, (300, 200), [0, 0, 300, 200], 8);
+    let blue = [128, 0, 0, 128];
+    assert_eq!(shows(&compositor, 0), (false, blue, [0; 4]));
+    compositor.with(|desk| desk.resize(0, (320, 240)));
+    wait_for_blur(&compositor, 0, (320, 240), [0, 0, 320, 240], 8);
+    settle(&compositor, &mut client);
+    assert_eq!(shows(&compositor, 0), (false, blue, [0; 4]));
+    assert!(client.finish());
+    Ok(())
+}
+
 /// Returns what each commit of `trace` brought, without those that brought nothing.
 fn commits(trace: &[String]) -> Vec<Vec<&str>> {
     let each = trace.split(|one| one == "commit").map(|commit| {
@@ -361,10 +426,13 @@ fn content(name: &str) -> Element<Panel> {
         let a = color.a - grown.get();
         Color { a, ..color }.into()
     });
-    if name == "popup" {
-        whole.width(px(116.0)).height(px(76.0))
-    } else {
-        whole.width(pct(100.0)).height(pct(100.0))
+    match name {
+        "popup" => whole.width(px(116.0)).height(px(76.0)),
+        "glass" => panel()
+            .width(pct(100.0))
+            .height(pct(100.0))
+            .child(whole.width(px(100.0)).height(px(50.0))),
+        _ => whole.width(pct(100.0)).height(pct(100.0)),
     }
 }
 
@@ -389,15 +457,22 @@ fn blur_all(radius: &str) {
     window::set_background_blur(Some(BlurRegion::Window(corners)));
 }
 
+fn glass() -> WindowAttributes {
+    let attributes = WindowAttributes::new().size(Size::new(300.0, 200.0));
+    attributes.transparent(true).clear_color(Color::WHITE)
+}
+
 /// Opens the window `name`, which blurs from the start.
 fn open(name: &str) {
     let attributes = WindowAttributes::new().size(Size::new(300.0, 200.0));
-    let attributes = if name == "popup" {
-        let place = PopupPlace::new(Rect::new(0.0, 0.0, 20.0, 20.0));
-        let role = SurfaceRole::Popup(place.shadow(SHADOW));
-        attributes.role(role).clear_color(Color::TRANSPARENT)
-    } else {
-        attributes
+    let attributes = match name {
+        "popup" => {
+            let place = PopupPlace::new(Rect::new(0.0, 0.0, 20.0, 20.0));
+            let role = SurfaceRole::Popup(place.shadow(SHADOW));
+            attributes.role(role).clear_color(Color::TRANSPARENT)
+        }
+        "glass" => glass(),
+        _ => attributes,
     };
     let own = name.to_owned();
     within("strip", || {
@@ -461,6 +536,13 @@ fn follow(line: &str) -> bool {
 
 /// Runs the client `name`, if it is the one of this file.
 pub(crate) fn client(name: &str) -> Option<ExitCode> {
+    if name == "blurs-first" {
+        let build = || {
+            blur_all("8");
+            content("glass")
+        };
+        return Some(exit(run_with(glass(), build, |_| listen_for(follow))));
+    }
     if name != "blurs" {
         return None;
     }

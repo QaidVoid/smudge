@@ -82,10 +82,11 @@ impl App {
         #[cfg(all(feature = "hot-reload", target_os = "linux"))]
         to.hot_patch_book
             .replace(from.hot_patch_book.borrow().clone());
+        let shows_through = self.shared.borrow().has(Capability::Transparency);
         let config = AppConfig {
             viewport: attributes.size,
             scale: self.scale_of(parent),
-            clear_color: attributes.clear_color,
+            clear_color: attributes.clears_with(shows_through),
             ..self.surface.config
         };
         let tree = self.surface.tree.beside();
