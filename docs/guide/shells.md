@@ -323,11 +323,33 @@ fn settings_button() -> impl IntoElement {
 - **It closes with the code that opened it.** A window that a button of a strip opens goes with that strip. Open it from the first window of the app when it has to outlive the strip, and choose `RunUntil::LastWindowCloses` when the app ends with its windows.
 - **The compositor chooses the place,** and may choose the size. Without a wish of its own it takes the `size`, `min_size` and `max_size` of the app. `output` counts only for a window that starts with `fullscreen(true)`.
 - **A dialog names its parent.** `ToplevelKind::Dialog` stays above the window whose code opened it, and closes with it. One that a layer surface opens stands alone, because a layer surface cannot be the parent of a window.
-- **The compositor draws the frame** where it offers `zxdg_decoration_manager_v1`. With `decorations(false)` it draws none. A compositor that offers the protocol and still leaves the frame to the app shows the window without one, which a tiling window manager may want. A compositor without the protocol shows no frame either.
+- **The compositor draws the frame** where it offers `zxdg_decoration_manager_v1`. With `decorations(false)` it draws none. A compositor that offers the protocol and still leaves the frame to the app shows the window without one, which a tiling window manager may want. On a compositor without the protocol, the app [draws the frame](#a-frame-that-the-app-draws).
 - **The window commands work as in any window.** `start_move`, `start_resize` and `show_menu` need something that is pressed, so call them in the handler of the press. Without one nothing happens, and a line on the standard error output says so. `commands::supports` tells whether the compositor maximizes, minimizes and has a menu, which a tiling window manager may not do.
+- **The compositor decides who has the keyboard after a window closed.** A strip with `KeyboardInteractivity::OnDemand` may get it only with the next click on it.
 - **`commands::tiled()` names the edges that touch something,** such as another window or the edge of the screen. A header can leave out its round corners there.
 - **A window that nobody sees draws nothing** where the compositor says so, and shows the newest state once it is seen again.
 - Without `xdg-shell` in the compositor, the window fails with `SurfaceError::Unsupported(Capability::Toplevel)`.
+
+### A frame that the app draws
+
+Some compositors draw no frames. There, an ordinary window gets the one of `WindowOptions::client_frame`, and none without that option:
+
+```rust
+use std::rc::Rc;
+
+use smudge::widgets::window_frame;
+
+let options = WindowOptions {
+    window: WindowAttributes::new().layer(LayerAttributes::new()).visible(false),
+    client_frame: Some(Rc::new(|content| window_frame(content).into_any())),
+    ..WindowOptions::default()
+};
+```
+
+- The frame is a part of the window and takes its room from the `size`.
+- Windows with `decorations(false)`, layer surfaces and popups have none.
+- A dialog with `modal: true` also blocks the frame of its parent, so nobody moves or closes the parent meanwhile.
+- Whether the compositor draws frames is known when the app starts. One that can, but leaves the frame of a window to the app, does not get this one.
 
 ## Protocols of your own
 

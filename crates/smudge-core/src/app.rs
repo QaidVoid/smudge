@@ -17,6 +17,8 @@ use std::time::Duration;
 use web_time::Instant;
 
 use crate::editor::EditorOrigin;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::element::AnyElement;
 use crate::element::{IntoElement, mount_app_root};
 use crate::geometry::{Color, PixelRect, Point, Rect, Size};
 use crate::input::{EventTime, Handled, InputEvent, Key, Modifiers, Pointer, PointerKind};
@@ -230,6 +232,9 @@ pub struct App {
     reduced_motion_system: bool,
     /// The languages that the app has texts in.
     languages: Vec<String>,
+    /// What draws the frame of an ordinary window where nobody else does.
+    #[cfg(not(target_arch = "wasm32"))]
+    client_frame: Option<Rc<dyn Fn(AnyElement) -> AnyElement>>,
     /// Whether the app itself set the writing direction, which wins over the
     /// one of its language.
     direction_app: bool,
@@ -380,6 +385,8 @@ impl App {
             reduced_motion_app: None,
             reduced_motion_system: false,
             languages: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            client_frame: None,
             direction_app: false,
             clipboard: None,
             #[cfg(not(target_arch = "wasm32"))]

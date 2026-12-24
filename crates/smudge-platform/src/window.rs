@@ -189,9 +189,11 @@ pub struct WindowOptions {
     /// The frame around the root of a window whose decorations the window
     /// system leaves to the app.
     ///
-    /// A backend that opens its windows on such a system draws it when
-    /// [`WindowAttributes::decorations`] is on. The backends of this crate
-    /// get every decoration they need, so none of them uses it.
+    /// An app whose first window is a layer surface draws it around its ordinary
+    /// windows where the compositor has no frames for them, as long as
+    /// [`WindowAttributes::decorations`] is on. The size of the window includes
+    /// it. With `None` such a window has no frame. Everywhere else the window
+    /// system draws the frame, and this has no effect.
     pub client_frame: Option<ClientFrame>,
     /// The id of a `<canvas>` element on the page that the window draws
     /// into, on the web.

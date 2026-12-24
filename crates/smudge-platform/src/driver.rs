@@ -757,6 +757,13 @@ impl Driver {
             app.set_system_locale(crate::locale::system());
             #[cfg(not(target_arch = "wasm32"))]
             backend.prepare(app);
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            if let Backend::Layer(window) = &backend
+                && let Some(frame) = &options.client_frame
+                && !window.has_frames()
+            {
+                app.set_client_frame(frame.clone());
+            }
         });
         #[cfg(all(
             feature = "embed",

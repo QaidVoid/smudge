@@ -229,6 +229,18 @@ fn start_hidden() {
     };
 }
 
+fn draw_frames() {
+    use std::rc::Rc;
+
+    use smudge::widgets::window_frame;
+
+    let options = WindowOptions {
+        window: WindowAttributes::new().layer(LayerAttributes::new()).visible(false),
+        client_frame: Some(Rc::new(|content| window_frame(content).into_any())),
+        ..WindowOptions::default()
+    };
+}
+
 #[cfg(target_os = "linux")]
 mod start_programs {
     use super::*;

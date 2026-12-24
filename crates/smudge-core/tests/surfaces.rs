@@ -1230,3 +1230,37 @@ fn app_window_color(scheme: ColorScheme) -> Color {
     app.root_theme()
         .color(smudge_core::theme::ColorToken::WINDOW)
 }
+
+#[test]
+fn a_frame_goes_around_ordinary_windows_that_want_one() {
+    let mut app = App::new(config(), panel);
+    app.set_capabilities([
+        Capability::SeveralWindows,
+        Capability::Toplevel,
+        Capability::DialogParent,
+        Capability::LayerShell,
+        Capability::Popup,
+    ]);
+    let framed = Rc::new(Cell::new(0));
+    let count = Rc::clone(&framed);
+    app.set_client_frame(Rc::new(move |content| {
+        count.set(count.get() + 1);
+        content
+    }));
+    let popup = PopupPlace::new(Rect::from_origin_size(
+        Point { x: 0.0, y: 0.0 },
+        Size::new(10.0, 10.0),
+    ));
+    let dialog = SurfaceRole::Toplevel(ToplevelKind::Dialog { modal: true });
+    for (attributes, wanted) in [
+        (small(), 1),
+        (small().decorations(false), 1),
+        (small().layer(LayerAttributes::new()), 1),
+        (small().role(SurfaceRole::Popup(popup)), 1),
+        (small().role(dialog), 2),
+    ] {
+        let window = app.open_surface(attributes, panel);
+        assert!(!window.state().is_over(), "it opens");
+        assert_eq!(framed.get(), wanted);
+    }
+}

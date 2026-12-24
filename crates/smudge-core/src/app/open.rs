@@ -1,8 +1,10 @@
 //! Opening and closing the surfaces of an app.
 
+use std::rc::Rc;
+
 use super::surfaces::{Slot, Surface, SurfaceOwner};
 use super::{App, AppConfig};
-use crate::element::IntoElement;
+use crate::element::{AnyElement, IntoElement};
 use crate::geometry::Point;
 use crate::input::GesturePhase;
 use crate::reactive::{DeferredWakes, Owner, prelude::*};
@@ -43,6 +45,14 @@ impl App {
         let owner = self.root.surface();
         self.mount_surface(handle.id(), self.surface.id, owner, attributes, build);
         handle
+    }
+
+    /// Puts `frame` around the content of every ordinary window that opens from
+    /// now on and wants decorations. The windowing layer calls this where the
+    /// window system draws none.
+    #[doc(hidden)]
+    pub fn set_client_frame(&mut self, frame: Rc<dyn Fn(AnyElement) -> AnyElement>) {
+        self.client_frame = Some(frame);
     }
 
     /// Adds the surface `id`, which shares the services and the look of the
@@ -87,7 +97,13 @@ impl App {
         if let SurfaceRole::Popup(place) = attributes.role {
             surface.place = Some(place);
         }
-        surface.mount(build);
+        let frame = self.client_frame.clone().filter(|_| {
+            matches!(attributes.role, SurfaceRole::Toplevel(_)) && attributes.decorations
+        });
+        match frame {
+            Some(frame) => surface.mount(|| frame(build().into_any())),
+            None => surface.mount(build),
+        }
         if attributes.role == SurfaceRole::Toplevel(ToplevelKind::Dialog { modal: true })
             && let Some(mut parent) = self.surface_mut(parent)
         {

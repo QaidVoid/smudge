@@ -67,7 +67,7 @@ run_with(options, build, |app| {
 | `frame_limit` | Ends the run after the first window presented this many frames. |
 | `run_until` | When closing a window ends the run. See [below](#when-the-run-ends). |
 | `web_canvas` | The id of the `<canvas>` to draw into on the web. See [the web guide](/guide/web). |
-| `client_frame` | A frame for windows whose decorations a backend has to draw itself, such as `Rc::new(\|content\| window_frame(content).into_any())`. The backends here need none, so it has no effect. |
+| `client_frame` | A frame for windows whose decorations a backend has to draw itself, such as `Rc::new(\|content\| window_frame(content).into_any())`. Only the [ordinary windows of a desktop shell](./shells#ordinary-windows) use it, on a compositor without frames. |
 
 `on_frame`, `on_event` and `frame_limit` exist for measurement and automated runs. An application leaves them at `None`. `stats` and `on_frame` cover the windows opened later too, `on_event` and `frame_limit` only the first one. To save and restore geometry, see [Remembering state between runs](#remembering-state-between-runs).
 

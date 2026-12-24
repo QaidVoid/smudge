@@ -220,7 +220,7 @@ pub(crate) fn enter(held: &[u32]) -> impl Fn(&WlKeyboard, &WlSurface) {
     }
 }
 
-fn leave(keyboard: &WlKeyboard, surface: &WlSurface) {
+pub(crate) fn leave(keyboard: &WlKeyboard, surface: &WlSurface) {
     keyboard.leave(1, surface);
 }
 

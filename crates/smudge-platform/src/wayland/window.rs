@@ -904,6 +904,11 @@ impl LayerWindow {
         self.0.has_keyboard()
     }
 
+    /// Returns whether the compositor draws frames around ordinary windows.
+    pub(crate) fn has_frames(&self) -> bool {
+        self.0.shell.decorations.is_some()
+    }
+
     /// Returns what the windows of this module can do.
     pub(crate) fn capabilities(&self) -> Vec<Capability> {
         self.0.shell.capabilities()
