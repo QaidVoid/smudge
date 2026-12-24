@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::thread;
 use std::time::Duration;
 
+use smudge_core::element::Placement;
 use smudge_core::geometry::Size;
 use smudge_core::reactive::{RenderEffect, RwSignal, prelude::*};
 use smudge_core::style::{Direction, pct, px};
@@ -37,7 +38,7 @@ use wayland_server::{
 use crate::keys::{A, FAST, KEYMAP, QUIET, down, enter, overlay, send_keymap, up};
 use crate::layers::{
     PLAIN, enter as point_at, exit, listen_for, offer, press, said, settle, shown, start_with,
-    wakes,
+    strip, wakes,
 };
 use crate::linux::{Check, this};
 use crate::scripted::{Desk, Offer, Scripted};
@@ -99,6 +100,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "composed_text_ends_the_repeat_of_a_held_key",
         composed_text_ends_the_repeat_of_a_held_key,
+    ),
+    (
+        "a_field_in_a_menu_outside_of_its_strip_composes",
+        a_field_in_a_menu_outside_of_its_strip_composes,
     ),
     (
         "a_text_with_a_zero_byte_is_not_told",
@@ -315,7 +320,11 @@ impl Talk {
         send_keymap(&compositor, KEYMAP);
         let errors = compositor.write("errors", b"");
         let file = File::create(&errors).expect("the directory is writable");
-        let client = start_with(&compositor, "composes", |command| {
+        let client = match name {
+            "menu-field" => "composes-in-a-menu",
+            _ => "composes",
+        };
+        let client = start_with(&compositor, client, |command| {
             command.stderr(file);
             if name == "panel" {
                 command.env("SMUDGE_DEVTOOLS", "1");
@@ -350,8 +359,13 @@ impl Talk {
     }
 
     fn enter(&self, which: usize) {
+        self.enter_on(which, 0);
+    }
+
+    /// Puts the text input `which` on the surface numbered `at`.
+    fn enter_on(&self, which: usize, at: usize) {
         self.compositor.with(move |desk| {
-            let surface = desk.surfaces[0].object.clone();
+            let surface = desk.surfaces[at].object.clone();
             let one = &mut desk.text_inputs[which];
             one.object.enter(&surface);
             one.over = Some(surface);
@@ -901,6 +915,38 @@ fn composed_text_ends_the_repeat_of_a_held_key() -> Result<(), String> {
     Ok(())
 }
 
+/// The strip has no room for the menu, which is a surface of its own.
+fn a_field_in_a_menu_outside_of_its_strip_composes() -> Result<(), String> {
+    let mut talk = Talk::with("menu-field", 1);
+    talk.compositor.with(|desk| {
+        desk.point(0, point_at(20, 9.0, 5.0));
+        desk.point(0, press(0x110, ButtonState::Pressed));
+        desk.point(0, press(0x110, ButtonState::Released));
+    });
+    shown(&talk.compositor, 1);
+    talk.compositor.with(|desk| {
+        desk.type_at(1, |keyboard, surface| {
+            keyboard.enter(23, surface, Vec::new());
+        });
+    });
+    talk.enter_on(0, 1);
+    talk.commits(0, 1);
+    talk.settle();
+    let area = talk.last("area").expect("the field has a caret");
+    let area: Vec<_> = area.split(' ').map(number).collect();
+    assert!(area[1] < 20, "{area:?} counts from the corner of the menu");
+    talk.reply(preedit("に"));
+    assert_eq!(talk.said(), [""; 0]);
+    talk.reply(commit("日本"));
+    assert_eq!(talk.said(), [""; 0]);
+    assert_eq!(talk.last("text").as_deref(), Some("6 6 日本"));
+    talk.say("close");
+    talk.leave(0);
+    talk.settle();
+    talk.finish();
+    Ok(())
+}
+
 fn a_text_with_a_zero_byte_is_not_told() -> Result<(), String> {
     let mut talk = Talk::start("zero");
     talk.say("a text a\0bc");
@@ -1261,8 +1307,40 @@ fn say(name: &str, text: &str) {
     }
 }
 
+/// Runs a strip with a button that opens a text field below it.
+fn field_in_a_menu() -> ExitCode {
+    let open = RwSignal::new(false);
+    let shown = open.clone();
+    let build = move || {
+        let text = Field::new("menu").text;
+        let list = move || {
+            text_input(text.clone())
+                .width(px(120.0))
+                .height(px(30.0))
+                .focus_when(|| true)
+        };
+        let opens = shown.clone();
+        panel()
+            .width(px(60.0))
+            .height(px(32.0))
+            .on_press(move || opens.set(true))
+            .overlay(shown, Placement::Below, list)
+    };
+    let hears = move |line: &str| {
+        let closes = line == "close";
+        if closes {
+            open.set(false);
+        }
+        closes
+    };
+    exit(run_with(strip(), build, move |_| listen_for(hears)))
+}
+
 /// Runs as the client `name`, if it is one of this module.
 pub(crate) fn client(name: &str) -> Option<ExitCode> {
+    if name == "composes-in-a-menu" {
+        return Some(field_in_a_menu());
+    }
     if name != "composes" {
         return None;
     }
