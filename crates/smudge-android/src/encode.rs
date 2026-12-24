@@ -156,6 +156,14 @@ impl<T: Copy + Default> Stream<T> {
         }
     }
 
+    /// Takes `count` numbers out from `place` on.
+    fn cut(&mut self, place: usize, count: usize) {
+        self.len -= count;
+        for at in place..self.len {
+            self.data[at].set(self.data[at + count].get());
+        }
+    }
+
     /// Returns how many numbers were written.
     pub(crate) fn len(&self) -> usize {
         self.len
@@ -857,7 +865,7 @@ impl Encoder {
         if self.scopes.len() < 2 {
             return;
         }
-        let Some(scope) = self.scopes.pop() else {
+        let Some(mut scope) = self.scopes.pop() else {
             return;
         };
         let area = scope.drawn;
@@ -868,6 +876,10 @@ impl Encoder {
                 (self.ints.len, self.floats.len) = scope.start;
             }
             return;
+        }
+        let group = scope.kind == Kind::Group;
+        if group && self.fade(scope.start) {
+            scope.kind = Kind::Plain;
         }
         if scope.kind != Kind::Plain {
             self.flush();
@@ -889,9 +901,43 @@ impl Encoder {
             self.ints.put([wire::RESTORE]);
         }
         self.drew(area);
-        if scope.kind == Kind::Group {
+        if group {
             self.overlap(area);
         }
+    }
+
+    /// Fades the colors of what the group from `start` on holds, and takes the
+    /// group out, because a layer costs far more. Returns whether it did, which
+    /// needs shapes that do not overlap: letters that do not touch, or a single
+    /// command.
+    fn fade(&mut self, start: (usize, usize)) -> bool {
+        let content = start.0 + 2;
+        let alpha = self.ints.data[start.0 + 1].get() as u32;
+        let fade = |own: u8| ((u32::from(own) * alpha + 127) / 255) as u8;
+        if self.ints.len == content {
+            if atlas::touch(&self.quads) {
+                return false;
+            }
+            for quad in &mut self.quads {
+                quad.tint.a = fade(quad.tint.a);
+            }
+        } else {
+            let (color, len) = match self.ints.data[content].get() {
+                wire::RECT | wire::ROUND | wire::CORNERS | wire::RING | wire::RING_CUT => (1, 2),
+                wire::STRETCH | wire::IMAGE | wire::FILL_PATH => (2, 4),
+                wire::STROKE_PATH => (2, 6),
+                _ => return false,
+            };
+            if self.ints.len != content + len || !self.quads.is_empty() {
+                return false;
+            }
+            let color = &self.ints.data[content + color];
+            let [own, rest @ ..] = color.get().to_be_bytes();
+            color.set(i32::from_be_bytes([fade(own), rest[0], rest[1], rest[2]]));
+        }
+        self.ints.cut(start.0, 2);
+        self.floats.cut(start.1, 4);
+        true
     }
 
     /// Notes that the innermost scope drew on `area`.

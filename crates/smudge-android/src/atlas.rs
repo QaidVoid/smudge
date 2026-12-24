@@ -40,6 +40,17 @@ pub(crate) const LIMIT: usize = 8 << 20;
 /// The most glyphs without pixels of their own that are remembered.
 const MARKS: usize = 1 << 14;
 
+/// How many bands of a glyph tell where its pixels are.
+const BANDS: usize = 8;
+
+/// The most coverage of a pixel that counts as free. Where one letter covers
+/// so little of a pixel of another one, a faded color looks the same as a faded
+/// layer.
+const FREE: u8 = 16;
+
+/// The most glyphs that [`touch`] compares.
+const COMPARED: usize = 256;
+
 /// The glyphs of the pictures.
 pub(crate) struct Atlas {
     glyphs: Glyphs,
@@ -89,6 +100,44 @@ struct Extent {
     top: i32,
 }
 
+/// How many columns are free at the left and at the right of each band of a
+/// glyph, from its top to its bottom. Bands share a row where the height does
+/// not divide. The default says that all of it can have pixels.
+#[derive(Clone, Copy, Default)]
+struct Gaps([[u8; 2]; BANDS]);
+
+impl Gaps {
+    fn new(mask: &GlyphMask<'_>) -> Gaps {
+        let depth = depth(mask.color);
+        let (width, height) = (mask.width as usize, mask.height as usize);
+        Gaps(std::array::from_fn(|band| {
+            let rows = band * height / BANDS..((band + 1) * height).div_ceil(BANDS);
+            let covers = |column: &usize| {
+                rows.clone()
+                    .any(|row| mask.pixels[(row * width + column + 1) * depth - 1] > FREE)
+            };
+            let left = (0..width).find(covers).unwrap_or(width);
+            let right = (0..width).rev().find(covers);
+            let right = right.map_or(width, |last| width - 1 - last);
+            [left, right].map(|gap| gap.min(255) as u8)
+        }))
+    }
+
+    /// Returns the areas between `edges` that can have pixels.
+    fn areas(self, [left, top, right, bottom]: [f32; 4]) -> impl Iterator<Item = [f32; 4]> {
+        let height = bottom - top;
+        let row = move |band: usize| height * band as f32 / BANDS as f32;
+        (0..BANDS).zip(self.0).map(move |(band, gaps)| {
+            [
+                left + f32::from(gaps[0]),
+                top + row(band).floor(),
+                right - f32::from(gaps[1]),
+                top + row(band + 1).ceil(),
+            ]
+        })
+    }
+}
+
 /// Where the pixels of a glyph lie.
 #[derive(Clone, Copy)]
 struct Slot {
@@ -96,6 +145,7 @@ struct Slot {
     x: u32,
     y: u32,
     extent: Extent,
+    gaps: Gaps,
     /// The last frame that drew it.
     used: u64,
 }
@@ -138,6 +188,26 @@ pub(crate) struct Quad {
     pub(crate) edges: [f32; 4],
     /// Its left, top, right and bottom edges in the bitmap.
     pub(crate) source: [f32; 4],
+    /// Where its pixels are between its edges.
+    gaps: Gaps,
+}
+
+/// Returns whether two of the glyphs can cover a pixel together, which more
+/// glyphs than [`COMPARED`] always can.
+pub(crate) fn touch(quads: &[Quad]) -> bool {
+    let meet = |one: [f32; 4], other: [f32; 4]| {
+        (0..2).all(|axis| one[axis].max(other[axis]) < one[axis + 2].min(other[axis + 2]))
+    };
+    let touches = |one: &Quad, other: &Quad| {
+        meet(one.edges, other.edges)
+            && one.gaps.areas(one.edges).any(|area| {
+                let mut areas = other.gaps.areas(other.edges);
+                areas.any(|other| meet(area, other))
+            })
+    };
+    let mut pairs = quads.iter().enumerate();
+    quads.len() > COMPARED
+        || pairs.any(|(at, one)| quads[at + 1..].iter().any(|other| touches(one, other)))
 }
 
 impl Atlas {
@@ -239,6 +309,13 @@ impl Atlas {
                     run.color
                 },
                 turn,
+                gaps: if edges[2] - edges[0] == i64::from(slot.extent.width)
+                    && edges[3] - edges[1] == i64::from(slot.extent.height)
+                {
+                    slot.gaps
+                } else {
+                    Gaps::default()
+                },
                 edges: edges.map(|edge| edge as f32),
                 source: source.map(|edge| edge as f32),
             });
@@ -534,6 +611,7 @@ impl Pages {
             x,
             y,
             extent,
+            gaps: Gaps::new(mask),
             used: self.frame,
         }
     }

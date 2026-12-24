@@ -40,8 +40,7 @@ const VIEWS: [((u32, u32), f32); 6] = [
     ((422, 380), 2.0),
 ];
 
-/// What stands for a clip with a layer and for one without among the alphas of
-/// groups.
+/// What stands for a clip with a layer and for one without.
 const LAYER: i32 = -2;
 const CLIP: i32 = -1;
 
@@ -70,8 +69,8 @@ struct Java {
     kept: usize,
     /// How many it drew.
     placed: usize,
-    /// Whether it had something faded outside of the parts.
-    faded: bool,
+    /// The colors of the rectangles outside of the parts.
+    loose: Vec<i32>,
 }
 
 /// One of the open clips and groups.
@@ -91,7 +90,7 @@ struct Clip {
 struct Shape {
     ints: Vec<i32>,
     floats: Vec<f32>,
-    /// The groups around it, and the clips that cut some of its pixels.
+    /// The clips that cut some of its pixels.
     around: (Vec<i32>, Vec<f32>),
     /// The pixels that it can change.
     seen: [f32; 4],
@@ -194,7 +193,7 @@ impl Java {
             }
         }
         self.placed = 0;
-        self.faded = false;
+        self.loose.clear();
         let mut shapes = Vec::new();
         self.size = [ints[wire::WIDTH] as f32, ints[wire::HEIGHT] as f32];
         let surface = [0.0, 0.0, self.size[0], self.size[1]];
@@ -283,7 +282,6 @@ impl Java {
                 }
                 wire::GROUP => {
                     take(4);
-                    self.faded |= by == [0.0; 2];
                     clips.push(Clip {
                         shown,
                         alpha: ints[at],
@@ -339,8 +337,8 @@ impl Java {
                         continue;
                     }
                     let mut own = self.paths[&ints[at]].clone();
-                    own.push(command);
-                    own.extend(&ints[at + 1..at + count]);
+                    own.extend([command, faded(clips, ints[at + 1])]);
+                    own.extend(&ints[at + 2..at + count]);
                     if let Some(gradient) = self.paths.get(&ints[at + 2]) {
                         let place = own.len() - (count - 2);
                         own.splice(place..=place, gradient.iter().copied());
@@ -373,7 +371,7 @@ impl Java {
                             from[axis] + part * (from[6 + axis] - from[axis])
                         };
                         let from = [0, 1, 2, 3].map(|side| source(seen[side], side % 2));
-                        let mut own = vec![command, ints[at + 1]];
+                        let mut own = vec![command, faded(clips, ints[at + 1])];
                         let mut lengths = seen.to_vec();
                         let mut pixels = Vec::new();
                         if command == wire::GLYPHS {
@@ -409,10 +407,15 @@ impl Java {
             lengths[..4].copy_from_slice(&own_edges);
             lengths[2] = lengths[2].min(self.size[0]);
             lengths[3] = lengths[3].min(self.size[1]);
-            let mut own_ints = vec![command, ints[at]];
+            let mut own_ints = vec![command];
             if command == wire::IMAGE {
-                own_ints = vec![command, ints[at + 1]];
+                own_ints.push(faded(clips, ints[at + 1]));
                 own_ints.extend(self.content(ints[at]));
+            } else {
+                own_ints.push(faded(clips, ints[at]));
+                if by == [0.0; 2] {
+                    self.loose.push(ints[at]);
+                }
             }
             at += own;
             let seen = cut(own_edges, shown);
@@ -462,15 +465,20 @@ fn part(length: f32) -> i32 {
     (length * 64.0).round() as i32
 }
 
-/// The groups around a shape and which soft clips have a layer, and the edges
-/// and radii of each of these clips, for those that cover some pixel of `seen`
-/// only in part.
+/// The color with the opacity of the groups around it. A line of text that the
+/// surface cuts can need the layer that the whole line in a part does without.
+fn faded(clips: &[Clip], color: i32) -> i32 {
+    let [own, rest @ ..] = color.to_be_bytes();
+    let groups = clips.iter().rev().filter(|clip| clip.alpha > 0);
+    let alpha = groups.fold(i32::from(own), |own, clip| (own * clip.alpha + 127) / 255);
+    i32::from_be_bytes([alpha as u8, rest[0], rest[1], rest[2]])
+}
+
+/// Which soft clips around a shape have a layer, and the edges and radii of
+/// each, for those that cover some pixel of `seen` only in part.
 fn around(clips: &[Clip], seen: [f32; 4]) -> (Vec<i32>, Vec<f32>) {
     let (mut kinds, mut lengths) = (Vec::new(), Vec::new());
     for clip in clips {
-        if clip.alpha > 0 {
-            kinds.push(clip.alpha);
-        }
         if let Some((edges, radii, layer)) = clip.soft
             && cuts(edges, radii, seen)
         {
@@ -1059,8 +1067,9 @@ fn a_scroll_bar_that_fades_brings_no_row_again() {
     for _ in 0..150 {
         phones.clock.advance(Duration::from_millis(16));
         let offset = knobs.offset.get();
+        let before = phones.keeps.1.loose.clone();
         let (kept, placed) = phones.frame();
-        if phones.keeps.1.faded && knobs.offset.get() == offset {
+        if phones.keeps.1.loose != before && knobs.offset.get() == offset {
             brought += kept;
             fading += 1;
             assert!(placed > 1);

@@ -47,6 +47,15 @@ fn streams(encoder: &Encoder) -> (Vec<i32>, Vec<f32>) {
     )
 }
 
+/// The commands of a picture without the changes of its bitmaps.
+fn commands_of(build: impl FnOnce(&mut DisplayList)) -> Vec<i32> {
+    let mut encoder = Encoder::new();
+    encode(&mut encoder, &list(build), CLEAR, 2.0);
+    let end = encoder.ints()[wire::BITMAPS].get() as usize;
+    let ints = encoder.ints()[wire::HEADER..end].iter();
+    ints.map(Cell::get).collect()
+}
+
 /// The streams of a list on a surface of 100 by 80 pixels, without a clear.
 fn drawn(scale: f32, build: impl FnOnce(&mut DisplayList)) -> (Vec<i32>, Vec<f32>) {
     let mut encoder = Encoder::new();
@@ -557,6 +566,104 @@ fn the_opacity_decides_whether_a_group_needs_a_layer() {
 }
 
 #[test]
+fn a_group_around_one_shape_fades_the_color_of_the_shape() {
+    let rect = Rect::new(5.0, 5.0, 45.0, 35.0);
+    let shadow = PaintOp::Shadow {
+        rect,
+        radius: 4.0,
+        blur: 6.0,
+        color: Color::rgba(255, 0, 0, 102),
+    };
+    let stroke = Stroke::new(3.0, RED);
+    let line = Path::new()
+        .move_to(Point { x: 5.0, y: 5.0 })
+        .line_to(Point { x: 45.0, y: 35.0 });
+    let line = PaintOp::Path(Arc::new(PathPaint::stroked(line, stroke)));
+    for (op, color) in [
+        (fill(5.0, 5.0, 45.0, 35.0), 1),
+        (rounded(rect, Corners::all(4.0)), 1),
+        (border(rect, 4.0, 2.0), 1),
+        (shadow, 2),
+        (line, 2),
+    ] {
+        let (mut ints, floats) = drawn(1.0, |list| list.push_op(op.clone()));
+        let [alpha, rest @ ..] = ints[color].to_be_bytes();
+        let half = ((u32::from(alpha) * 128 + 127) / 255) as u8;
+        ints[color] = i32::from_be_bytes([half, rest[0], rest[1], rest[2]]);
+        let faded = drawn(1.0, |list| {
+            list.push_group(0.5);
+            list.push_op(op.clone());
+            list.pop_group();
+        });
+        assert_eq!(faded, (ints, floats), "{op:?}");
+    }
+}
+
+/// How many layers a line of text takes in groups of these opacities, and the
+/// alphas of the colors that it is drawn in. Each letter moves to the left by
+/// `closer` from the one before it.
+fn faded_line(line: &str, closer: f32, groups: &[f32]) -> (usize, Vec<u8>) {
+    TextSystem::bundled_only().install();
+    let style = TextStyle {
+        size: 12.0,
+        ..TextStyle::default()
+    };
+    let mut runs = TextLayout::new(line, &style, None)
+        .glyph_runs_at(Point { x: 1.0, y: 1.0 }, Color::rgba(0, 0, 0, 200));
+    for run in &mut runs {
+        for (place, glyph) in run.glyphs.iter_mut().enumerate() {
+            glyph.x -= closer * place as f32;
+        }
+    }
+    let ints = commands_of(|list| {
+        for opacity in groups {
+            list.push_group(*opacity);
+        }
+        for run in runs {
+            list.push_op(PaintOp::Glyphs(run.into()));
+        }
+        for _ in groups {
+            list.pop_group();
+        }
+    });
+    let layers = ints.chunks(2).take_while(|ints| ints[0] == wire::GROUP);
+    let layers = layers.count();
+    let texts = ints[2 * layers..ints.len() - layers].chunks(4);
+    (layers, texts.map(|ints| ints[2].to_be_bytes()[0]).collect())
+}
+
+#[test]
+fn faded_letters_take_a_layer_only_where_they_touch() {
+    for line in ["Towel", "LT, gyp", "12:04"] {
+        assert_eq!(faded_line(line, 0.0, &[0.5]), (0, vec![100]), "{line}");
+        assert_eq!(faded_line(line, 3.0, &[0.5]), (1, vec![200]), "{line}");
+    }
+}
+
+#[test]
+fn groups_around_each_other_fade_a_text_together() {
+    assert_eq!(faded_line("Towel", 0.0, &[0.5, 0.5]), (0, vec![50]));
+}
+
+#[test]
+fn a_group_of_a_text_and_a_shape_keeps_its_layer() {
+    TextSystem::bundled_only().install();
+    let runs = TextLayout::new("Row", &TextStyle::default(), None)
+        .glyph_runs_at(Point { x: 5.0, y: 4.0 }, Color::BLACK);
+    let run = PaintOp::Glyphs(runs[0].clone().into());
+    let below = fill(0.0, 0.0, 40.0, 30.0);
+    for ops in [[run.clone(), below.clone()], [below, run]] {
+        let ints = commands_of(|list| {
+            list.push_group(0.5);
+            ops.iter().for_each(|op| list.push_op(op.clone()));
+            list.pop_group();
+        });
+        assert_eq!(ints[..2], [wire::GROUP, 128]);
+        assert_eq!(ints.last(), Some(&wire::RESTORE));
+    }
+}
+
+#[test]
 fn deep_scopes_all_end_even_when_the_list_does_not_end_them() {
     let depth = 5000;
     let (ints, _) = drawn(1.0, |list| {
@@ -568,6 +675,7 @@ fn deep_scopes_all_end_even_when_the_list_does_not_end_them() {
             }
         }
         list.push_op(fill(0.0, 0.0, 5.0, 5.0));
+        list.push_op(fill(0.0, 0.0, 6.0, 6.0));
     });
     let ends = ints.iter().rev().take_while(|int| **int == wire::RESTORE);
     assert_eq!(ends.count(), depth);

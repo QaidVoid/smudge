@@ -755,8 +755,9 @@ fn gradients() -> Vec<Cell> {
 }
 
 /// Text and shadows in a translucent red, whose alpha a renderer can miss where
-/// black hides it. The last cell has enough operations for a part that Android
-/// keeps.
+/// black hides it, and faded lines, where letters that join or have a mark above
+/// must not show through each other. The last cell has enough operations for a
+/// part that Android keeps.
 fn tints(scale: f32) -> Vec<Cell> {
     const LIGHT: Color = Color::rgb(247, 242, 233);
     const DARK: Color = Color::rgb(24, 26, 32);
@@ -779,20 +780,39 @@ fn tints(scale: f32) -> Vec<Cell> {
             })
         })
     };
-    let text = Cell {
-        name: "text, red",
+    let text = |name, line: &'static str, color, opacity| Cell {
+        name,
         limit: Limit::Text,
         size: (176.0, 40.0),
-        build: Box::new(|| {
+        build: Box::new(move || {
             panel()
                 .absolute()
                 .inset(at(GAP + 0.3, GAP + 0.4))
-                .child(label("Hamburg 0123").text_color(Color::rgba(200, 30, 40, 150)))
+                .child(
+                    label(line)
+                        .font_size(18.0)
+                        .text_color(color)
+                        .opacity(opacity),
+                )
                 .into_any()
         }),
     };
+    let dark = Color::rgb(20, 20, 24);
     vec![
-        text,
+        text(
+            "text, red",
+            "Hamburg 0123",
+            Color::rgba(200, 30, 40, 150),
+            1.0,
+        ),
+        text("text, faded", "AVA Towel, gyp", dark, 0.5),
+        text("text, faded, joined", "مرحبا بالعالم", dark, 0.5),
+        text(
+            "text, faded, marks",
+            "x\u{302} q\u{303} नमस्ते दुनिया",
+            dark,
+            0.5,
+        ),
         glows("shadow, red on light", Limit::Shadow, LIGHT, &[50.0]),
         glows("shadow, red on dark", SHAPE, DARK, &[50.0]),
         glows(
