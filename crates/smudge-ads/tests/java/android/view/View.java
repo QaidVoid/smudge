@@ -1,8 +1,10 @@
 package android.view;
 
+import android.animation.StateListAnimator;
 import android.content.Context;
 import android.content.res.Resources;
 import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.os.Handler;
 
 /** Measures and places itself when the test says so. */
@@ -10,6 +12,9 @@ public class View {
     public static final int VISIBLE = 0;
     public static final int INVISIBLE = 4;
     public static final int GONE = 8;
+    public static final int LAYOUT_DIRECTION_LTR = 0;
+    public static final int LAYOUT_DIRECTION_RTL = 1;
+    public static final int TEXT_ALIGNMENT_VIEW_START = 5;
 
     /** The part of the screen that no bar covers. */
     public static int top = 100;
@@ -22,8 +27,15 @@ public class View {
     public int y;
 
     public int visibility;
+    public ViewGroup.LayoutParams params;
 
     public int layoutsAsked;
+    public int direction;
+    public Drawable background;
+    public int minimumHeight;
+    public int startPadding;
+    public int endPadding;
+    public int textAlignment;
     public boolean isAttached = true;
 
     /** Whether the app has the view on the screen, and whether its window is there. */
@@ -74,6 +86,48 @@ public class View {
     public final void setVisibility(int visibility) {
         this.visibility = visibility;
     }
+
+    public final void setLayoutDirection(int direction) {
+        this.direction = direction;
+    }
+
+    public final int getLayoutDirection() {
+        return direction;
+    }
+
+    public final void setBackground(Drawable background) {
+        this.background = background;
+    }
+
+    public final void setMinimumWidth(int width) {}
+
+    public final void setMinimumHeight(int height) {
+        minimumHeight = height;
+    }
+
+    public final ViewGroup.LayoutParams getLayoutParams() {
+        return params;
+    }
+
+    public final void setLayoutParams(ViewGroup.LayoutParams params) {
+        this.params = params;
+        requestLayout();
+    }
+
+    public final void setTextAlignment(int alignment) {
+        textAlignment = alignment;
+    }
+
+    public final void setPadding(int left, int top, int right, int bottom) {
+        setPaddingRelative(left, top, right, bottom);
+    }
+
+    public final void setPaddingRelative(int start, int top, int end, int bottom) {
+        startPadding = start;
+        endPadding = end;
+    }
+
+    public final void setStateListAnimator(StateListAnimator animator) {}
 
     public final int getWidth() {
         return width;

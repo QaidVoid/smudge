@@ -3,7 +3,8 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Duration;
 
-use smudge_core::reactive::{Get, Owner, RenderEffect};
+use smudge_core::element::{AnyElement, IntoElement, show};
+use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::widget::panel;
 use smudge_core::window::Activity;
 use smudge_test::Harness;
@@ -49,7 +50,11 @@ pub(crate) struct Phone {
     scope: Owner,
     seen: Rc<RefCell<Vec<AdsState>>>,
     ends: Ends,
+    page: Page,
 }
+
+/// Builds what the app shows, if anything.
+type Page = RwSignal<Option<Rc<dyn Fn() -> AnyElement>>>;
 
 /// How each tap on the button for privacy ended.
 type Ends = Rc<RefCell<Vec<Result<(), PrivacyOptionsError>>>>;
@@ -59,11 +64,23 @@ impl Phone {
         let scope = Rc::new(RefCell::new(None));
         let seen = Rc::new(RefCell::new(Vec::new()));
         let (kept, notes) = (Rc::clone(&scope), Rc::clone(&seen));
+        let shown = Rc::new(RefCell::new(None));
+        let shows = Rc::clone(&shown);
         let harness = Harness::new(100.0, 100.0, 1.0, move || {
+            let page: Page = RwSignal::new(None);
+            shows.replace(Some(page.clone()));
             kept.replace(Owner::current());
             let state = state();
             RenderEffect::new(move || notes.borrow_mut().push(state.get()));
-            panel()
+            let built = page.clone();
+            show(
+                move || page.with(Option::is_some),
+                move || {
+                    built
+                        .get()
+                        .map_or_else(|| panel().into_any(), |build| build())
+                },
+            )
         });
         let scope = scope.take().expect("the app runs");
         Phone {
@@ -71,6 +88,7 @@ impl Phone {
             scope,
             seen,
             ends: Rc::default(),
+            page: shown.take().expect("the app runs"),
         }
     }
 
@@ -78,6 +96,14 @@ impl Phone {
         let result = self.scope.with(run);
         self.harness.settle();
         result
+    }
+
+    /// Has the app show what `build` makes.
+    pub(crate) fn open_page(&mut self, build: impl Fn() -> AnyElement + 'static) {
+        let page = self.page.clone();
+        self.app(|| page.set(Some(Rc::new(build))));
+        self.harness.frame();
+        self.harness.settle();
     }
 
     pub(crate) fn start(&mut self, config: AdsConfig) {

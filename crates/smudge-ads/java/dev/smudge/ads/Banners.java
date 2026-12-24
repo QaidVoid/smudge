@@ -7,8 +7,9 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * The slots for banners that stand in the layout of the app. Rust knows a slot by the number of its
- * place, and decides when an ad loads into it. Everything here runs on the UI thread.
+ * The slots for banners and native ads that stand in the layout of the app. Rust knows a slot by
+ * the number of its place, and decides when an ad loads into it. Everything here runs on the UI
+ * thread.
  */
 final class Banners {
     /** The most ads in lists that exist at a time. Each one has a web page of its own. */
@@ -26,19 +27,23 @@ final class Banners {
 
     /**
      * Makes an empty slot. Its name has the number of the place, the size, the edge that its ads
-     * collapse to and the most that one in a list may be high, with a space between them.
+     * collapse to and the most that one in a list may be high, with a space between them. That of a
+     * native ad has the number of the place and that of its layout.
      */
     View create(Activity activity, String name) {
         String[] parts = name.split(" ");
         int place = Integer.parseInt(parts[0]);
+        int kind = Integer.parseInt(parts[1]);
         Slot slot =
-                new Slot(
-                        activity,
-                        ads,
-                        place,
-                        Integer.parseInt(parts[1]),
-                        Integer.parseInt(parts[2]),
-                        Integer.parseInt(parts[3]));
+                parts.length == 2
+                        ? new NativeSlot(activity, ads, place, kind == 1)
+                        : new BannerSlot(
+                                activity,
+                                ads,
+                                place,
+                                kind,
+                                Integer.parseInt(parts[2]),
+                                Integer.parseInt(parts[3]));
         slot.cover(areCovered);
         slots.put(place, slot);
         return slot;
@@ -56,7 +61,7 @@ final class Banners {
         String trouble = null;
         if (slot == null) {
             trouble = "its banner does not show";
-        } else if (slot.isInList() && slot.isUsable() && !makeRoom(slot)) {
+        } else if (slot.isInList && slot.isUsable() && !makeRoom(slot)) {
             slot.empty();
         } else {
             trouble = slot.load(number, unit);
@@ -76,7 +81,7 @@ final class Banners {
         int count = 0;
         Slot farthest = null;
         for (Slot slot : slots.values()) {
-            if (slot == next || !slot.isInList() || !slot.hasAd()) {
+            if (slot == next || !slot.isInList || !slot.hasAd()) {
                 continue;
             }
             count++;
@@ -92,6 +97,13 @@ final class Banners {
             farthest.empty();
         }
         return farthest != null;
+    }
+
+    /** Gives a native ad its looks, if it is there. */
+    void look(int place, Look look) {
+        if (slots.get(place) instanceof NativeSlot) {
+            ((NativeSlot) slots.get(place)).look(look);
+        }
     }
 
     /** Hides the ads or shows them again, and leaves the room that they take. */

@@ -210,6 +210,17 @@ mod lists {
     }
 }
 
+mod native {
+    use smudge::prelude::*;
+    use smudge_ads::{NativeAdLayout, native_ad, native_ad_view};
+
+    fn between_two_articles() -> impl IntoElement {
+        let unit = "ca-app-pub-3940256099942544/2247696110";
+        let ad = native_ad(unit, NativeAdLayout::Card).label("Ad");
+        native_ad_view(&ad)
+    }
+}
+
 mod server {
     use smudge_ads::Rewarded;
 

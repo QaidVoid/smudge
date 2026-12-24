@@ -150,6 +150,9 @@ public final class Ads implements SmudgeHandler {
         } else if (method.equals("drop")) {
             ads.drop(message);
             reply.ok(new byte[0]);
+        } else if (method.equals("look")) {
+            ads.look(message);
+            reply.ok(new byte[0]);
         } else if (method.equals("rewards")) {
             rewards.send(new String(message, StandardCharsets.UTF_8));
             reply.ok(new byte[0]);

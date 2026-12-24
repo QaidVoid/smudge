@@ -67,7 +67,7 @@ impl Phone {
     }
 
     /// Answers a load, and returns the number of its ad.
-    fn loads(&mut self) -> u32 {
+    pub(crate) fn loads(&mut self) -> u32 {
         let message = self.answer("load", ok());
         u32::from_le_bytes(message[1..5].try_into().expect("four bytes"))
     }

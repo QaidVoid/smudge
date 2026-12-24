@@ -4,13 +4,17 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.ComponentName;
 import android.content.Context;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import com.google.android.libraries.ads.mobile.sdk.MobileAds;
 import com.google.android.libraries.ads.mobile.sdk.banner.AdView;
 import com.google.android.libraries.ads.mobile.sdk.banner.BannerAd;
@@ -18,6 +22,10 @@ import com.google.android.libraries.ads.mobile.sdk.common.AdActivity;
 import com.google.android.libraries.ads.mobile.sdk.common.FakeAd;
 import com.google.android.libraries.ads.mobile.sdk.common.FullScreenContentError;
 import com.google.android.libraries.ads.mobile.sdk.common.LoadAdError;
+import com.google.android.libraries.ads.mobile.sdk.nativead.FakeNativeAd;
+import com.google.android.libraries.ads.mobile.sdk.nativead.NativeAdLoader;
+import com.google.android.libraries.ads.mobile.sdk.nativead.NativeAdLoaderCallback;
+import com.google.android.libraries.ads.mobile.sdk.nativead.NativeAdView;
 import com.google.android.libraries.ads.mobile.sdk.rewarded.RewardItem;
 import com.google.android.ump.FormError;
 import com.google.android.ump.UserMessagingPlatform;
@@ -122,6 +130,12 @@ final class AdsTest {
         new AdsTest().aLargerAdThatComesAwayFromItsEdgeGoes();
         new AdsTest().anAdInAListIsAsHighAsItTells();
         new AdsTest().theAdThatIsAwayForTheLongestTimeGoesForTheNext();
+        new AdsTest().everyPartOfANativeAdIsKnownToGoogle();
+        new AdsTest().aNativeAdTakesNewLooksWithoutANewAd();
+        new AdsTest().aNativeAdGoesOnce();
+        new AdsTest().aNativeAdThatDoesNotFitDoesNotShow();
+        new AdsTest().aNativeAdThatNobodySawForAnHourGoes();
+        new AdsTest().nativeAdsAndBannersInListsShareTheirRoom();
         new AdsTest().aLargerAdGoesWithItsSlot();
         new AdsTest().aLargerAdWaitsForItsSlot();
         new AdsTest().noBannerShowsUnderAnAppOpenAd();
@@ -674,6 +688,288 @@ final class AdsTest {
         fills(3);
         fills(2);
         same(0, shown[3].destroyed);
+    }
+
+    private static byte[] looks(int text, float size, String label) {
+        byte[] name = label.getBytes(StandardCharsets.UTF_8);
+        ByteBuffer looks = ByteBuffer.allocate(40 + name.length).order(ByteOrder.LITTLE_ENDIAN);
+        for (int color : new int[] {1, text, 3, 4, 5, 6}) {
+            looks.putInt(color);
+        }
+        for (float length : new float[] {8, 4, 12, size}) {
+            looks.putFloat(length);
+        }
+        return looks.put(name).array();
+    }
+
+    /** Makes the slot of a native ad, which is a card or a row. */
+    private FrameLayout nativeSlot(int place, boolean isCard) {
+        FrameLayout slot =
+                (FrameLayout) ads.onCreateView(first, place + (isCard ? " 1" : " 0"));
+        slot.layOut(720);
+        return slot;
+    }
+
+    private String loadsNative(int place, int number, String label) {
+        return loadsNative(place, number, label, UNIT);
+    }
+
+    private String loadsNative(int place, int number, String label, String name) {
+        google.allowed = true;
+        byte[] looks = looks(2, 16, label);
+        byte[] unit = name.getBytes(StandardCharsets.US_ASCII);
+        byte[] message =
+                ByteBuffer.allocate(13 + looks.length + unit.length)
+                        .order(ByteOrder.LITTLE_ENDIAN)
+                        .put((byte) 5)
+                        .putInt(number)
+                        .putInt(place)
+                        .putInt(looks.length)
+                        .put(looks)
+                        .put(unit)
+                        .array();
+        return call(first, "load", message).now();
+    }
+
+    /** Has an ad come into the slot, and returns the view with it. */
+    private NativeAdView comes(FrameLayout slot, int place, int number, FakeNativeAd ad)
+            throws InterruptedException {
+        same("ok 1", loadsNative(place, number, "Ad"));
+        same(1, slot.children.size());
+        NativeAdView view = (NativeAdView) slot.children.get(0);
+        same(null, view.shown);
+        NativeAdLoader.Last.loading.onNativeAdLoaded(ad);
+        same("1 " + number, event());
+        same(ad, view.shown);
+        return view;
+    }
+
+    /** All views in a view, with itself. */
+    private static List<View> all(View view) {
+        List<View> all = new ArrayList<>();
+        all.add(view);
+        if (view instanceof ViewGroup) {
+            for (View child : ((ViewGroup) view).children) {
+                all.addAll(all(child));
+            }
+        }
+        return all;
+    }
+
+    private static String margins(View part) {
+        LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) part.params;
+        return params.start + " " + params.end;
+    }
+
+    private static TextView label(NativeAdView view) {
+        ViewGroup page = (ViewGroup) view.children.get(0);
+        return (TextView) ((ViewGroup) page.children.get(0)).children.get(0);
+    }
+
+    private void everyPartOfANativeAdIsKnownToGoogle() throws InterruptedException {
+        for (boolean isCard : new boolean[] {false, true}) {
+            for (int side = View.LAYOUT_DIRECTION_LTR; side <= View.LAYOUT_DIRECTION_RTL; side++) {
+                FrameLayout slot = nativeSlot(1, isCard);
+                slot.setLayoutDirection(side);
+                NativeAdView view = comes(slot, 1, 1, new FakeNativeAd());
+                String corner = side == View.LAYOUT_DIRECTION_LTR ? " TOP_RIGHT" : " TOP_LEFT";
+                same(TEST + "2247696110" + corner, NativeAdLoader.Last.asked);
+                same(side, view.getLayoutDirection());
+                same(-1, view.params.width);
+                same("Ad", label(view).text);
+                same(View.VISIBLE, label(view).visibility);
+                same(false, view.parts.containsValue(label(view)));
+                View header = ((ViewGroup) view.children.get(0)).children.get(0);
+                same(48, header.minimumHeight);
+                same(80, header.endPadding);
+
+                String[] parts = {"headline", "button", "icon", "body", "advertiser", "media"};
+                for (int at = 0; at < parts.length; at++) {
+                    View part = view.parts.get(parts[at]);
+                    boolean shows = part != null && part.visibility == View.VISIBLE;
+                    same(isCard || at < 3, shows);
+                    same(part != null, all(view).contains(part));
+                    if (shows && part instanceof TextView) {
+                        same(parts[at], ((TextView) part).text);
+                    }
+                }
+                View button = view.parts.get("button");
+                same(96, button.minimumHeight);
+                int padding = view.children.get(0).startPadding;
+                same(true, padding > 0);
+                same(padding + " " + padding, button.startPadding + " " + button.endPadding);
+                View headline = view.parts.get("headline");
+                same(View.TEXT_ALIGNMENT_VIEW_START, headline.textAlignment);
+                same("0 8", margins(view.parts.get("icon")));
+                same(isCard ? "0 0" : "8 0", margins(button));
+                if (isCard) {
+                    same(336, view.parts.get("media").params.height);
+                }
+            }
+        }
+        FakeNativeAd bare = new FakeNativeAd();
+        bare.body = null;
+        bare.button = "";
+        bare.icon = null;
+        bare.shape = 0.5f;
+        NativeAdView view = comes(nativeSlot(1, true), 1, 1, bare);
+        for (String part : new String[] {"body", "button", "icon"}) {
+            same(View.GONE, view.parts.get(part).visibility);
+        }
+        same(672, view.parts.get("media").params.height);
+
+        FakeNativeAd flat = new FakeNativeAd();
+        flat.shape = 6;
+        view = comes(nativeSlot(1, true), 1, 1, flat);
+        same(240, view.parts.get("media").params.height);
+
+        FakeNativeAd plain = new FakeNativeAd();
+        plain.picture = null;
+        view = comes(nativeSlot(1, true), 1, 1, plain);
+        same(null, view.parts.get("media"));
+        plain.hasVideo = true;
+        view = comes(nativeSlot(1, true), 1, 1, plain);
+        same(336, view.parts.get("media").params.height);
+    }
+
+    private String looksNew(int place, int text, float size, String label) {
+        byte[] looks = looks(text, size, label);
+        ByteBuffer message = ByteBuffer.allocate(4 + looks.length).put(number(place)).put(looks);
+        return call(first, "look", message.array()).now();
+    }
+
+    private void aNativeAdTakesNewLooksWithoutANewAd() throws InterruptedException {
+        FrameLayout slot = nativeSlot(1, true);
+        same("ok 1", loadsNative(1, 1, "Anzeige"));
+        NativeAdView view = (NativeAdView) slot.children.get(0);
+        same("ok", looksNew(1, 6, 16, "Annonce"));
+        FakeNativeAd ad = new FakeNativeAd();
+        NativeAdLoader.Last.loading.onNativeAdLoaded(ad);
+        same("1 1", event());
+        TextView headline = (TextView) view.parts.get("headline");
+        same("Annonce", label(view).text);
+        same(6, headline.color);
+        same(36f, headline.size);
+        GradientDrawable surface = (GradientDrawable) view.children.get(0).background;
+        same("1 6 16.0", surface.fill + " " + surface.border + " " + surface.radius);
+        same(4, ((GradientDrawable) view.parts.get("button").background).fill);
+
+        view.high = 500;
+        same(500, slot.layOut(720));
+        int before = slot.layoutsAsked;
+        same("ok", looksNew(1, 9, 32, "Ad"));
+        same(9, headline.color);
+        same(72f, headline.size);
+        same(before + 1, slot.layoutsAsked);
+        view.high = 800;
+        same(800, slot.layOut(720));
+        same(view, slot.children.get(0));
+        same(0, ad.destroyed);
+        same(null, event());
+        same("ok", looksNew(77, 9, 32, "Ad"));
+    }
+
+    private void aNativeAdGoesOnce() throws InterruptedException {
+        FrameLayout slot = nativeSlot(1, true);
+        FakeNativeAd old = new FakeNativeAd();
+        NativeAdView view = comes(slot, 1, 1, old);
+        FakeNativeAd next = new FakeNativeAd();
+        comes(slot, 1, 2, next);
+        same("1 1", old.destroyed + " " + view.destroyed);
+        call(first, "drop", number(1));
+        same(0, next.destroyed);
+        call(first, "drop", number(2));
+        same(1, next.destroyed);
+        same(0, slot.children.size());
+
+        same("ok 1", loadsNative(1, 3, "Ad"));
+        NativeAdLoaderCallback late = NativeAdLoader.Last.loading;
+        call(first, "drop", number(3));
+        FakeNativeAd unwanted = new FakeNativeAd();
+        late.onNativeAdLoaded(unwanted);
+        same(null, event());
+        same(1, unwanted.destroyed);
+
+        FakeNativeAd last = new FakeNativeAd();
+        comes(slot, 1, 4, last);
+        ads.onDestroyView(first, "1 1", slot);
+        same(1, last.destroyed);
+        same("1 1", old.destroyed + " " + next.destroyed);
+    }
+
+    private void aNativeAdThatDoesNotFitDoesNotShow() throws InterruptedException {
+        FrameLayout slot = nativeSlot(1, false);
+        same("ok 1", loadsNative(1, 1, "Ad"));
+        FakeNativeAd video = new FakeNativeAd();
+        video.hasVideo = true;
+        NativeAdLoader.Last.loading.onNativeAdLoaded(video);
+        String reason =
+                "the ad has a video, which a row cannot show. At AdMob, set the media type of this"
+                        + " ad unit to Image";
+        same("2 1 " + reason, event());
+        same(1, video.destroyed);
+        same(0, slot.children.size());
+
+        slot = nativeSlot(2, true);
+        FakeNativeAd fits = new FakeNativeAd();
+        fits.hasVideo = true;
+        comes(slot, 2, 2, fits);
+        same("ok 1", loadsNative(2, 5, "Ad", TEST + "1044960115"));
+        same(TEST + "1044960115 TOP_RIGHT", NativeAdLoader.Last.asked);
+        slot.layOut(280);
+        same("failed the picture of a card needs 120 pixels", loadsNative(2, 3, "Ad"));
+        slot.layOut(288);
+        same("ok 1", loadsNative(2, 4, "Ad"));
+        NativeAdLoader.Last.loading.onAdFailedToLoad(new LoadAdError("no fill"));
+        same("2 4 no fill", event());
+        same(0, slot.children.size());
+    }
+
+    private void aNativeAdThatNobodySawForAnHourGoes() throws InterruptedException {
+        FrameLayout slot = nativeSlot(1, true);
+        Handler.pass(0);
+        same("9 1", event());
+        slot.show(false);
+        FakeNativeAd ad = new FakeNativeAd();
+        comes(slot, 1, 1, ad);
+        Handler.pass(TimeUnit.HOURS.toMillis(1));
+        slot.show(true);
+        same(1, ad.destroyed);
+        same("9 1", event());
+
+        slot.show(false);
+        FakeNativeAd seen = new FakeNativeAd();
+        comes(slot, 1, 2, seen);
+        slot.show(true);
+        slot.show(false);
+        Handler.pass(TimeUnit.HOURS.toMillis(1));
+        slot.show(true);
+        same(0, seen.destroyed);
+        same(null, event());
+
+        FakeNativeAd met = new FakeNativeAd();
+        comes(slot, 1, 3, met);
+        slot.show(false);
+        Handler.pass(TimeUnit.HOURS.toMillis(1));
+        slot.show(true);
+        same(0, met.destroyed);
+    }
+
+    private void nativeAdsAndBannersInListsShareTheirRoom() throws InterruptedException {
+        FrameLayout away = nativeSlot(1, true);
+        away.show(true);
+        FakeNativeAd ad = new FakeNativeAd();
+        comes(away, 1, 1, ad);
+        away.show(false);
+        for (int place = 2; place <= 5; place++) {
+            row(place).show(true);
+            fills(place);
+        }
+        same(0, ad.destroyed);
+        FrameLayout next = nativeSlot(6, false);
+        same("ok 1", loadsNative(6, 6, "Ad"));
+        same(1, next.children.size());
+        same(1, ad.destroyed);
     }
 
     private void aLargerAdGoesWithItsSlot() throws InterruptedException {

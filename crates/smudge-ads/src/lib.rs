@@ -11,7 +11,8 @@
 //!
 //! [`banner`] makes an ad that stands at an edge of a page, and [`banner_view`]
 //! shows it. [`collapsible_banner`] makes one that starts larger, and
-//! [`inline_banner`] one that scrolls with a list.
+//! [`inline_banner`] one that scrolls with a list. [`native_ad`] makes an ad
+//! that looks like the app, and [`native_ad_view`] shows it.
 //!
 //! The app's id at AdMob stands in its `Cargo.toml`, as `ads-app-id` in
 //! `[package.metadata.smudge.android]`. `cargo smudge android build` downloads
@@ -42,6 +43,7 @@
 
 mod banner;
 mod full_screen;
+mod native;
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -63,6 +65,7 @@ pub use full_screen::{
     AppOpen, Interstitial, Introduced, NotReady, Reward, Rewarded, RewardedInterstitial, ShowEvent,
     Showing, app_open, interstitial, reward_intro, rewarded, rewarded_interstitial,
 };
+pub use native::{NativeAd, NativeAdLayout, native_ad, native_ad_view};
 
 /// How long to wait before a call that lost its activity is made again.
 const AGAIN: Duration = Duration::from_secs(1);

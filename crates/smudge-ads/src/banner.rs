@@ -174,13 +174,13 @@ fn make(unit: String, size: BannerSize, edge: u8, max_height: u32) -> Banner {
 }
 
 #[cfg(all(target_os = "android", not(test)))]
-fn host(name: &str) -> smudge_android::bridge::HostedView {
+pub(crate) fn host(name: &str) -> smudge_android::bridge::HostedView {
     let bridge = smudge_android::bridge::bridge("dev.smudge.ads.Ads");
     bridge.view(name).hide_when_covered()
 }
 
 #[cfg(test)]
-fn host(name: &str) -> String {
+pub(crate) fn host(name: &str) -> String {
     String::from(name)
 }
 

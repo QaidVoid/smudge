@@ -65,11 +65,14 @@ final class FullScreen extends Lifecycle {
     /** Google's test units, by the number that Rust gives the format. */
     private static final String[] TEST_UNITS = {
         TEST + "1033173712", TEST + "5224354917", TEST + "5354046379", TEST + "9257395921",
-        TEST + "9214589741",
+        TEST + "9214589741", TEST + "2247696110",
     };
 
     /** The number that Rust gives banners, which cover nothing. */
     private static final int BANNER = 4;
+
+    /** The number that Rust gives native ads, whose looks come with each load. */
+    private static final int NATIVE = 5;
 
     static final Handler THREAD = new Handler(Looper.getMainLooper());
 
@@ -106,13 +109,18 @@ final class FullScreen extends Lifecycle {
         int format = message[0];
         int number = number(message, 1);
         int place = number(message, 5);
-        String unit = new String(message, 9, message.length - 9, StandardCharsets.US_ASCII);
+        int from = 9;
+        if (format == NATIVE) {
+            from = 13 + number(message, 9);
+            banners.look(place, new Look(message, 13, from));
+        }
+        String unit = new String(message, from, message.length - from, StandardCharsets.US_ASCII);
         if (real && unit.startsWith(TEST)) {
             reply.failed("a release cannot use a test unit of Google, whose ads earn nothing");
             return;
         }
-        String asked = real ? unit : TEST_UNITS[format];
-        if (format == BANNER) {
+        String asked = real || unit.startsWith(TEST) ? unit : TEST_UNITS[format];
+        if (format == BANNER || format == NATIVE) {
             banners.load(number, place, asked, reply);
             return;
         }
@@ -201,6 +209,10 @@ final class FullScreen extends Lifecycle {
     }
 
     /** Lets go of an ad that nobody will see. */
+    void look(byte[] message) {
+        banners.look(number(message, 0), new Look(message, 4, message.length));
+    }
+
     void drop(byte[] message) {
         int number = number(message, 0);
         banners.drop(number);

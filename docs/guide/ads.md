@@ -426,6 +426,31 @@ Google has [rules for banners](https://support.google.com/admob/answer/6275345),
 - Not over the content, and not in what scrolls. Only a banner for lists may scroll, and only as a part of the content.
 - Not on a page where people press all the time, such as a game.
 
+## Native ads
+
+A native ad comes in parts, such as a headline, an icon, a picture and a button. `native_ad_view` shows them in the colors of your app:
+
+```rust
+use smudge::prelude::*;
+use smudge_ads::{NativeAdLayout, native_ad, native_ad_view};
+
+fn between_two_articles() -> impl IntoElement {
+    let unit = "ca-app-pub-3940256099942544/2247696110";
+    let ad = native_ad(unit, NativeAdLayout::Card).label("Ad");
+    native_ad_view(&ad)
+}
+```
+
+It loads and lives as an `inline_banner` does, so in a list, make the ads outside of the rows. Both count to the same five ads.
+
+**Two layouts.** `Row` has the icon, the headline and the button. `Card` adds the picture or the video, the name of the advertiser and the text. An ad with a video does not show in a `Row`, because Google wants its video to be seen. **So give a `Row` an ad unit of its own, and choose Image as its [media type](https://support.google.com/admob/answer/7187428) at AdMob.** With videos in the unit, each one costs a load: the place stays empty, waits for a minute, and for longer after each further one. Android's log names the setting then. A `Card` needs 120 logical pixels for its picture. A part that an ad does not have leaves no gap.
+
+**Its looks** come from the [tokens of the theme](/guide/styling) at that place: `surface`, `text`, `text-muted`, `accent`, `accent-text` and `border`, with `radius-medium`, `space-small` and `space-medium`. The texts follow the font size there, and with it the setting of the person. A change of the theme reaches the ad that shows. The font is always the one of the system, because the parts are views of Android. No text is cut, so an ad can be higher with a large font.
+
+**What always shows.** Google asks for a word that says that this is an ad, and for its own mark in the corner. No setting takes them away. `label` translates the word, and Google allows "Ad", "Advertisement" and "Sponsored" in the language of the app.
+
+**A tap** on a part of the ad belongs to Google, and one beside the parts does nothing. Do not put a handler of your own around the ad. The ad has to [look different from your content](https://support.google.com/admob/answer/6329638), so do not make it look like one of your articles.
+
 ## Before real ads appear
 
 - AdMob [reviews a new app](https://support.google.com/admob/answer/10564477) once it is in a store and linked in AdMob. That takes two or three days as a rule, and there may be few ads until then.

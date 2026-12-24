@@ -419,6 +419,7 @@ pub(crate) enum Format {
     RewardedInterstitial,
     AppOpen,
     Banner,
+    Native,
 }
 
 type OnReward = RefCell<Box<dyn FnMut(Reward)>>;
@@ -473,6 +474,8 @@ pub(crate) struct Place {
     on_reward: Option<OnReward>,
     /// The id of the person and the text that Google tells the app's server.
     server_data: RefCell<(String, String)>,
+    /// How a native ad looks, as Java reads it.
+    look: RefCell<Vec<u8>>,
     /// Hears of every ad in a place that shows its ads by itself.
     on_event: RefCell<Option<OnEvents>>,
     /// Whether Java still has to look for rewards from an earlier run, or to say
@@ -511,9 +514,13 @@ impl Place {
             format,
             unit,
             server_data: RefCell::default(),
+            look: RefCell::default(),
             on_event: RefCell::default(),
             asks: Cell::new(on_reward.is_some() || format == Format::AppOpen),
-            is_open: Cell::new(!matches!(format, Format::AppOpen | Format::Banner)),
+            is_open: Cell::new(!matches!(
+                format,
+                Format::AppOpen | Format::Banner | Format::Native
+            )),
             on_reward,
             ready: scope.with(|| signal_local(false)),
             ad: Cell::new(0),
@@ -563,6 +570,11 @@ impl Place {
         let mut message = vec![self.format as u8];
         message.extend(number.to_le_bytes());
         message.extend(self.number.to_le_bytes());
+        if self.format == Format::Native {
+            let look = self.look.borrow();
+            message.extend((look.len() as u32).to_le_bytes());
+            message.extend(&*look);
+        }
         message.extend(self.unit.as_bytes());
         let place = Rc::downgrade(self);
         ads.request("load", &message, move |ads, answer| {
@@ -632,6 +644,17 @@ impl Place {
                 ads.places.over_loading.set(self.ad.get());
             }
         }
+    }
+
+    /// Changes how the ad looks, also the one that shows.
+    pub(crate) fn set_look(&self, look: Vec<u8>) {
+        if self.ad.get() != 0
+            && let Some(ads) = self.ads.upgrade()
+        {
+            let message = [&self.number.to_le_bytes()[..], &look].concat();
+            ads.call("look", &message, |_, _| {});
+        }
+        self.look.replace(look);
     }
 
     /// Lets go of the ad, whether it waits or still loads.
