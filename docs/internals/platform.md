@@ -165,6 +165,14 @@ The text that was selected last goes the same ways, through the data control pro
 
 What the other program sends is not trusted. A paste ends at 64 MiB and a list of files at 1 MiB. A list has a second from the drop on, and the app goes on meanwhile. A program that ends before it sent anything pastes nothing. The program that the files come from hears that they arrived only if their window is still there, because it may delete files that it believes to have been moved.
 
+## Fingers on Wayland
+
+The fingers on layer surfaces and their popups come from `wl_touch`, in `wayland/touch.rs`. The compositor numbers the fingers of each seat from zero and uses a number again, so the app gets a new number for every finger. A finger stays with the window it went down on until it is up, also when it moves over a menu that opened meanwhile. When the compositor cancels the fingers, or their screen or their seat goes, what they held ends without a tap.
+
+The press of a finger belongs to its motions and its release, as that of a button does. A long press comes from a timer, which has no press of its own. What the app does between the events therefore belongs to the finger that went down last, as long as it is down. What it does on an event without a press, such as a motion of the mouse, has none.
+
+The speed of a finger comes from the times that the compositor gives its events, because a slow frame lets several of them arrive at once.
+
 ## The Android window
 
 `smudge-android` provides the window on Android through that contract. The Java side has these parts. `SmudgeActivity` loads the app's library and forwards the lifecycle. `SmudgeView` covers the whole window, draws and keeps the time. `Replay` turns a picture into calls on a `Canvas`, `Motion` hands the events of touch, pens and mice over, `Services` reaches the clipboard and other apps, `Handlers` runs the Java code that the app calls, and `Native` declares the native methods.

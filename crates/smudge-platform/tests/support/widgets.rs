@@ -117,7 +117,7 @@ fn size(compositor: &Scripted, at: usize) -> (f64, f64) {
 
 /// Returns where the first of `count` rows of the popup numbered `at` is, from the
 /// corner of its surface, and how far it is to the next.
-fn first_row(compositor: &Scripted, at: usize, count: usize) -> (f64, f64, f64) {
+pub(crate) fn first_row(compositor: &Scripted, at: usize, count: usize) -> (f64, f64, f64) {
     shown(compositor, at);
     let (_, height) = size(compositor, at);
     let [left, top] = compositor.with(move |desk| {

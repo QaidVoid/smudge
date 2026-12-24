@@ -75,6 +75,7 @@ use wayland_server::protocol::{
     wl_shm::{self, WlShm},
     wl_shm_pool::{self, WlShmPool},
     wl_surface::{self, WlSurface},
+    wl_touch::{self, WlTouch},
 };
 use wayland_server::{
     Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, ListeningSocket, New,
@@ -380,6 +381,7 @@ pub(crate) struct Desk {
     seats: Vec<WlSeat>,
     pointers: Vec<WlPointer>,
     keyboards: Vec<WlKeyboard>,
+    screens: Vec<WlTouch>,
     keymap: Option<Keymap>,
     rate: Rate,
     callbacks: Vec<WlCallback>,
@@ -695,6 +697,7 @@ impl Desk {
             seats: Vec::new(),
             pointers: Vec::new(),
             keyboards: Vec::new(),
+            screens: Vec::new(),
             keymap: None,
             rate: Rate::default(),
             callbacks: Vec::new(),
@@ -952,6 +955,40 @@ impl Desk {
                 event(keyboard, surface);
             }
         });
+    }
+
+    /// Runs `event` with the touch screens of the client whose surface is numbered
+    /// `at`, and that surface.
+    pub(crate) fn touch(&mut self, at: usize, event: impl Fn(&WlTouch, &WlSurface)) {
+        let surface = &self.surfaces[at].object;
+        let theirs = |one: &&WlTouch| one.is_alive() && one.client() == surface.client();
+        for screen in self.screens.iter().filter(theirs) {
+            event(screen, surface);
+            screen.frame();
+        }
+    }
+
+    /// Does what [`Desk::touch`] does on the touch screen `which` alone, the first
+    /// of which is 0.
+    pub(crate) fn touch_with(
+        &mut self,
+        which: usize,
+        at: usize,
+        event: impl Fn(&WlTouch, &WlSurface),
+    ) {
+        event(&self.screens[which], &self.surfaces[at].object);
+        self.screens[which].frame();
+    }
+
+    /// Returns how many seats clients ever asked for.
+    pub(crate) fn seats(&self) -> usize {
+        self.seats.len()
+    }
+
+    /// Returns how many touch screens clients follow.
+    pub(crate) fn touches(&self) -> usize {
+        let each = self.screens.iter();
+        each.filter(|screen| screen.is_alive()).count()
     }
 
     /// Hands out the token numbered `at`.
@@ -1470,6 +1507,7 @@ requests!(WlSeat, usize, wl_seat, |desk, _, request, at, init| {
             desk.tell_rate(&keyboard);
             desk.keyboards.push(keyboard);
         }
+        wl_seat::Request::GetTouch { id } => desk.screens.push(init.init(id, ())),
         _ => {}
     }
 });
@@ -1610,6 +1648,9 @@ requests!(
     }
 );
 requests!(WlKeyboard, usize, wl_keyboard, |_, _, request, _, _| {
+    let _ = request;
+});
+requests!(WlTouch, (), wl_touch, |_, _, request, _, _| {
     let _ = request;
 });
 requests!(WlPointer, (), wl_pointer, |desk, _, request, _, _| {

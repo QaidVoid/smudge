@@ -260,7 +260,7 @@ fn menu_button() -> impl IntoElement {
 
 ## Starting programs
 
-A compositor may keep a new window in the background, so that no program takes the focus while somebody types. A launcher therefore passes a token on, which says that a person started the program. Ask for it in the handler of the click or the key, and start the program with the answer:
+A compositor may keep a new window in the background, so that no program takes the focus while somebody types. A launcher therefore passes a token on, which says that a person started the program. Ask for it in the handler of the click, the tap or the key, and start the program with the answer:
 
 ```rust
 use std::process::Command;
@@ -286,7 +286,7 @@ fn editor_button() -> impl IntoElement {
 
 | Error | When | What to do |
 |---|---|---|
-| `TokenError::NoPress` | Nobody clicked or typed, as in a timer. | Start the program without a token. |
+| `TokenError::NoPress` | Nobody clicked, tapped or typed, as in a timer. | Start the program without a token. |
 | `TokenError::Unsupported` | The compositor has no `xdg_activation_v1`, or the app has no layer surface as its first window. | Start the program without a token. |
 | `TokenError::Unanswered` | The compositor did not answer within a second, or the run ended before. | Start the program without a token. |
 
@@ -686,7 +686,7 @@ fn taskbar() -> Element<Panel> {
 ## What does not work yet
 
 - **An app that starts with an ordinary window shows no layer surfaces.** They fail with `SurfaceError::Unsupported(Capability::LayerShell)`. Start with a layer surface, which can be hidden.
-- **Touch does not reach the windows of such an app.** An app cannot lock the pointer there either.
+- **An app cannot lock the pointer,** and a pen does nothing unless the compositor makes a mouse of it. Pinches and swipes on a touchpad do not arrive.
 - **The cursor needs `cursor-shape-v1` or a cursor theme.** Without the protocol, Smudge reads the theme that `XCURSOR_THEME` and `XCURSOR_SIZE` name, or the one called `default`, and shows the first picture of an animated cursor. Without either, the compositor decides what the cursor looks like, and `Cursor::Hidden` does not hide it.
 - **Only the CPU renderer draws them.** Asking for the GPU renderer ends the run with an error before the first window opens. A small change is cheap, but one that repaints a whole monitor in every frame is expensive.
 - **Nothing blurs what is behind them.** A translucent surface shows it sharp.

@@ -21,6 +21,7 @@ use smudge_core::window::{
     WindowAttributes, WindowHandle,
 };
 use smudge_platform::{ClientFrame, RunUntil, WindowOptions, run_with};
+use smudge_widgets::window_frame;
 use wayland_protocols::xdg::shell::server::xdg_toplevel::{State, WmCapabilities};
 use wayland_server::Resource;
 use wayland_server::protocol::wl_pointer::ButtonState;
@@ -997,7 +998,7 @@ fn a_window_takes_its_dialog_and_its_popup_along() -> Result<(), String> {
 
 /// Returns the last request of the window numbered `at` that starts with `what`,
 /// once there is one.
-fn asked(compositor: &Scripted, at: usize, what: &'static str) -> String {
+pub(crate) fn asked(compositor: &Scripted, at: usize, what: &'static str) -> String {
     compositor.wait(&format!("no {what}"), move |desk| {
         let mut each = desk.surfaces.get(at)?.trace.iter().rev();
         each.find(|one| one.starts_with(what)).cloned()
@@ -1758,7 +1759,8 @@ fn attributes(name: &str) -> WindowAttributes {
 fn content(name: String) -> impl IntoElement {
     let scope = Owner::current().expect("a build has a scope");
     SCOPES.with_borrow_mut(|all| all.insert(name.clone(), scope));
-    let (stands, types, on) = (name.clone(), name.clone(), name);
+    let (stands, types, touched) = (name.clone(), name.clone(), name.clone());
+    let on = name;
     RenderEffect::new(move || {
         if let Some(output) = window::output() {
             println!("{on} on {}", output.name.unwrap_or_default());
@@ -1786,13 +1788,15 @@ fn content(name: String) -> impl IntoElement {
     });
     let color = RwSignal::new(Color::rgb(0, 0, 255));
     COLORS.with_borrow_mut(|all| all.insert(types.clone(), color.clone()));
-    let (clicks, drags) = (types.clone(), Rc::new(Cell::new(false)));
+    let (clicks, rested) = (types.clone(), types.clone());
+    let drags = Rc::new(Cell::new(false));
     let (pressed, released) = (Rc::clone(&drags), Rc::clone(&drags));
     panel()
         .width(pct(100.0))
         .height(pct(100.0))
         .background(move || color.get().into())
-        .on_pointer_down(move |_| {
+        .on_pointer_down(move |at| {
+            println!("{touched} down {} {}", at.x, at.y);
             pressed.set(true);
             happens("down");
         })
@@ -1806,6 +1810,10 @@ fn content(name: String) -> impl IntoElement {
             happens("up");
         })
         .on_press(move || println!("{clicks} clicked"))
+        .on_long_press(move |_| {
+            println!("{rested} long");
+            happens("long");
+        })
         .focusable()
         .autofocus()
         .on_key(move |event| {
@@ -1972,14 +1980,19 @@ fn frame(content: AnyElement) -> AnyElement {
 /// Runs the client `name`, if it is one of this file.
 pub(crate) fn client(name: &str) -> Option<ExitCode> {
     let run_until = match name {
-        "opens" | "opens-framed" => RunUntil::FirstWindowCloses,
+        "opens" | "opens-framed" | "opens-usual" => RunUntil::FirstWindowCloses,
         "opens-last" => RunUntil::LastWindowCloses,
         _ => return None,
+    };
+    let client_frame: Option<ClientFrame> = match name {
+        "opens-framed" => Some(Rc::new(frame)),
+        "opens-usual" => Some(Rc::new(|content| window_frame(content).into_any())),
+        _ => None,
     };
     let options = WindowOptions {
         window: strip(),
         run_until,
-        client_frame: (name == "opens-framed").then(|| Rc::new(frame) as ClientFrame),
+        client_frame,
         ..WindowOptions::default()
     };
     let build = || {

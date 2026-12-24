@@ -17,6 +17,7 @@ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::
 use super::keyboard::Keyboard;
 use super::lock::Answer;
 use super::text_input::{self, TextInput};
+use super::touch::Screen;
 use super::window::Shown;
 use super::{Shell, State};
 
@@ -78,8 +79,10 @@ pub(super) enum Said {
 pub(super) struct Seat {
     /// The number of the seat's global.
     pub(super) global: u32,
-    handle: WlSeat,
+    pub(super) handle: WlSeat,
     mouse: Option<Mouse>,
+    /// Missing while the seat has none.
+    pub(super) screen: Option<Screen>,
     /// Missing while the seat has none.
     pub(super) keyboard: Option<Keyboard>,
 }
@@ -87,6 +90,7 @@ pub(super) struct Seat {
 impl Drop for Seat {
     fn drop(&mut self) {
         self.mouse = None;
+        self.screen = None;
         self.keyboard = None;
         if self.handle.version() >= wl_seat::REQ_RELEASE_SINCE {
             self.handle.release();
@@ -159,6 +163,8 @@ impl Scrolled {
 pub(super) struct Seats {
     /// Each seat that the compositor offers.
     pub(super) seats: Vec<Seat>,
+    /// The number that the app knows the last finger by, of all seats.
+    pub(super) last_finger: u64,
     /// The input since the run loop last looked, in order.
     inputs: Vec<Heard>,
     /// The text input of each seat, where the compositor has input methods.
@@ -228,13 +234,14 @@ impl Seats {
     pub(super) fn remove(&mut self, global: u32) {
         if let Some(at) = self.seats.iter().position(|seat| seat.global == global) {
             self.leave(global);
+            self.cancel_fingers(global);
             self.unfocus(global);
             self.hear_said(Said::TextInput(global, text_input::Said::Gone));
             self.seats.remove(at);
         }
     }
 
-    /// Takes the pointers and the keyboards from the windows that `loses` names,
+    /// Takes the pointers, the keyboards and the fingers from the windows that `loses` names,
     /// which hear that they went.
     pub(super) fn take_from(&mut self, loses: impl Fn(u64) -> bool) {
         for at in 0..self.seats.len() {
@@ -248,6 +255,7 @@ impl Seats {
             if types.is_some_and(&loses) {
                 self.unfocus(global);
             }
+            self.cancel_fingers_on(global, &loses);
         }
     }
 
@@ -260,10 +268,14 @@ impl Seats {
         }
     }
 
-    fn mouse(&mut self, global: u32) -> Option<&mut Mouse> {
+    /// Returns the seat of the global numbered `global`, while it is there.
+    pub(super) fn seat(&mut self, global: u32) -> Option<&mut Seat> {
         let mut each = self.seats.iter_mut();
-        let seat = each.find(|seat| seat.global == global)?;
-        seat.mouse.as_mut()
+        each.find(|seat| seat.global == global)
+    }
+
+    fn mouse(&mut self, global: u32) -> Option<&mut Mouse> {
+        self.seat(global)?.mouse.as_mut()
     }
 
     /// Notes that the pointer of the seat `global` is over no window anymore.
@@ -342,6 +354,7 @@ impl Shell {
             global,
             handle,
             mouse: None,
+            screen: None,
             keyboard: None,
         });
     }
@@ -380,7 +393,7 @@ fn shape(cursor: Cursor) -> Shape {
     }
 }
 
-fn point(x: f64, y: f64) -> Point {
+pub(super) fn point(x: f64, y: f64) -> Point {
     Point {
         x: x as f32,
         y: y as f32,
@@ -403,6 +416,7 @@ impl Dispatch<WlSeat, u32> for State {
             return;
         };
         let types = has.contains(Capability::Keyboard);
+        let touches = has.contains(Capability::Touch);
         let has = has.contains(Capability::Pointer);
         let mut seats = state.0.seats.borrow_mut();
         if !has {
@@ -411,10 +425,17 @@ impl Dispatch<WlSeat, u32> for State {
         if !types {
             seats.unfocus(*global);
         }
-        let mut each = seats.seats.iter_mut();
-        let Some(seat) = each.find(|seat| seat.global == *global) else {
+        if !touches {
+            seats.cancel_fingers(*global);
+        }
+        let Some(seat) = seats.seat(*global) else {
             return;
         };
+        if !touches {
+            seat.screen = None;
+        } else if seat.screen.is_none() {
+            seat.screen = Some(Screen::new(handle.get_touch(queue, *global)));
+        }
         if !types {
             seat.keyboard = None;
         } else if seat.keyboard.is_none() {

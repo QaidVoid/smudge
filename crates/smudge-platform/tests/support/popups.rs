@@ -618,7 +618,7 @@ pub(crate) fn key(serial: u32, code: u32, state: KeyState) -> impl Fn(&WlKeyboar
 }
 
 /// Returns the grab of the only popup, once that shows.
-fn grab(compositor: &Scripted) -> Option<(usize, u32)> {
+pub(crate) fn grab(compositor: &Scripted) -> Option<(usize, u32)> {
     compositor.wait("no popup shows", |desk| {
         let popup = desk.popups().find(|one| one.picture.is_some())?;
         popup.popup.as_ref().map(|popup| popup.grab)
@@ -626,7 +626,7 @@ fn grab(compositor: &Scripted) -> Option<(usize, u32)> {
 }
 
 /// Closes the popup "menu" of `client`.
-fn close_menu(compositor: &Scripted, client: &mut Client) {
+pub(crate) fn close_menu(compositor: &Scripted, client: &mut Client) {
     client.say("close menu");
     let gone = |desk: &Desk| (desk.popups().count() == 0).then_some(());
     compositor.wait("the menu stays", gone);
@@ -834,7 +834,7 @@ fn a_menu_on_a_popup_without_a_grab_has_none() -> Result<(), String> {
 }
 
 /// Returns the grab of each popup that is there.
-fn grabs(compositor: &Scripted) -> Vec<Option<(usize, u32)>> {
+pub(crate) fn grabs(compositor: &Scripted) -> Vec<Option<(usize, u32)>> {
     compositor.with(|desk| {
         let each = desk.popups().filter_map(|one| one.popup.as_ref());
         each.map(|popup| popup.grab).collect()
@@ -1357,6 +1357,7 @@ fn listens(name: &str) -> Element<Panel> {
             released.set(false);
             happens("up");
         })
+        .on_long_press(|_| happens("long"))
         .focusable()
         .autofocus()
         .on_key(move |event| {

@@ -207,7 +207,7 @@ const A: u32 = 30;
 const Q: u32 = 16;
 
 /// Starts the client `name` on `compositor`, and waits until it listens.
-fn start(compositor: &Scripted, name: &str) -> Client {
+pub(crate) fn start(compositor: &Scripted, name: &str) -> Client {
     let mut client = Client::start(compositor.client(&this(name)));
     settle(compositor, &mut client);
     client
@@ -228,7 +228,7 @@ fn lock_with(client: &mut Client) {
 
 /// Returns the names of the monitors that have a picture of the lock, once each
 /// that is covered has one and there are `count`.
-fn covered(compositor: &Scripted, count: usize) -> Vec<&'static str> {
+pub(crate) fn covered(compositor: &Scripted, count: usize) -> Vec<&'static str> {
     compositor.wait("another number of covers", move |desk| {
         let shown = desk.covers().filter(|one| one.picture.is_some());
         let mut names: Vec<_> = shown.map(screen).collect();
@@ -257,7 +257,7 @@ fn ended(compositor: &Scripted, at: usize) -> Vec<&'static str> {
 }
 
 /// Returns the number of the surface that covers the monitor `name`.
-fn cover_on(desk: &Desk, name: &str) -> usize {
+pub(crate) fn cover_on(desk: &Desk, name: &str) -> usize {
     let covers = |one: &Surface| {
         let cover = one.cover.as_ref();
         one.alive && cover.is_some_and(|cover| cover.screen == name)
@@ -1758,6 +1758,9 @@ fn follow(line: &str) -> bool {
                     within("root", || popup("menu", true));
                 }
             });
+        }),
+        ("token", name) => within(name, || {
+            wayland::request_token(None, |token| println!("token: {token:?}"));
         }),
         ("grab", name) => within(name, || popup("menu", true)),
         ("popup", name) => within(name, || popup("popup", false)),

@@ -33,8 +33,9 @@ type Done = Box<dyn FnOnce(Result<String, TokenError>)>;
 /// front, and calls `done` once with the answer.
 ///
 /// Compositors keep a program from taking the focus that nobody asked for. The
-/// token says that a person did, so call this in the handler of the click or the
-/// key that starts the program. It carries that press and the window it was in.
+/// token says that a person did, so call this in the handler of the click, the
+/// tap or the key that starts the program. It carries that press and the window
+/// it was in.
 /// `app_id` names the program to start, if it is known, as its windows do.
 ///
 /// Start the program in `done`, with [`pass_token`], and start it after an error
@@ -113,8 +114,8 @@ pub fn pass_token(command: &mut Command, token: Option<&str>) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TokenError {
-    /// No click and no key was being handled, as in a timer, or its mouse or
-    /// keyboard is gone.
+    /// No click, no tap and no key was being handled, as in a timer, or its
+    /// device is gone.
     NoPress,
     /// The compositor has no tokens, or the app runs on no
     /// [`connection`](super::connection).
@@ -126,7 +127,7 @@ pub enum TokenError {
 impl fmt::Display for TokenError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            TokenError::NoPress => "only a click or a key gives a token",
+            TokenError::NoPress => "only a click, a tap or a key gives a token",
             TokenError::Unsupported => "the window system has no tokens",
             TokenError::Unanswered => "the window system did not answer in time",
         })
@@ -189,14 +190,14 @@ impl Shell {
         self.activate(surface, None)
     }
 
-    fn activate(&self, surface: WlSurface, press: Option<Press>) -> bool {
+    fn activate(&self, surface: WlSurface, press: Option<(u64, Press)>) -> bool {
         let activation = self.activation.as_ref().filter(|_| !self.is_locked());
         let Some(activation) = activation else {
             return false;
         };
         let object = activation.get_activation_token(&self.queue, ());
-        if let Some(press) = press {
-            self.name_press(&object, &press);
+        if let Some((window, press)) = press {
+            self.name_press(&object, window, &press);
         }
         object.commit();
         self.wait_for(object, Use::Window(surface));
@@ -223,17 +224,20 @@ impl Shell {
         });
     }
 
-    /// Returns the press that the app handles right now, while its seat is there.
-    fn handled_press(&self) -> Option<Press> {
+    /// Returns the press that the app handles right now and the window it was in,
+    /// while its seat is there. A finger that rests counts as well.
+    fn handled_press(&self) -> Option<(u64, Press)> {
         let press = self.press.borrow().clone();
-        press.filter(|press| self.seats.borrow().has(&press.seat))
+        press
+            .map(|press| (self.pressed.get(), press))
+            .or_else(|| self.resting())
+            .filter(|(_, press)| self.seats.borrow().has(&press.seat))
     }
 
-    /// Lets `object` name `press` and the window that it was in.
-    fn name_press(&self, object: &XdgActivationTokenV1, press: &Press) {
+    /// Lets `object` name `press` and the `window` that it was in.
+    fn name_press(&self, object: &XdgActivationTokenV1, window: u64, press: &Press) {
         object.set_serial(press.serial, &press.seat);
-        let window = self.window(self.pressed.get());
-        if let Some(surface) = window.and_then(|window| window.surface()) {
+        if let Some(surface) = self.window(window).and_then(|window| window.surface()) {
             object.set_surface(&surface);
         }
     }
@@ -242,9 +246,9 @@ impl Shell {
     /// right now.
     fn ask_token(&self, app_id: Option<&str>) -> Result<XdgActivationTokenV1, TokenError> {
         let activation = self.activation.as_ref().ok_or(TokenError::Unsupported)?;
-        let press = self.handled_press().ok_or(TokenError::NoPress)?;
+        let (window, press) = self.handled_press().ok_or(TokenError::NoPress)?;
         let object = activation.get_activation_token(&self.queue, ());
-        self.name_press(&object, &press);
+        self.name_press(&object, window, &press);
         if let Some(app_id) = app_id {
             // The protocol ends a text at its first zero byte.
             object.set_app_id(app_id.replace('\0', ""));

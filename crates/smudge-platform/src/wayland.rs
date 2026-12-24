@@ -144,6 +144,7 @@ mod popup;
 mod present;
 mod text_input;
 mod toplevel;
+mod touch;
 mod window;
 
 pub use activation::{TokenError, pass_token, request_token};
@@ -210,6 +211,8 @@ pub(crate) struct Shell {
     /// The last press that the app handled, with the window that heard of it. A
     /// menu that opens in the next frame of that window opens on it.
     kept: RefCell<Option<(u64, Press)>>,
+    /// Whether the app hears of input right now.
+    handing: Cell<bool>,
     /// The tokens that the compositor was asked for.
     tokens: RefCell<Vec<Asked>>,
     /// The popups that a press elsewhere closes, in the order they opened.
@@ -250,7 +253,9 @@ impl Shell {
     /// Returns the press that what the app does now belongs to, if there is one.
     fn press(&self) -> Option<Press> {
         let kept = || self.kept.borrow().as_ref().map(|(_, press)| press.clone());
-        self.press.borrow().clone().or_else(kept)
+        let resting = || self.resting().map(|(_, press)| press);
+        let press = self.press.borrow().clone();
+        press.or_else(kept).or_else(resting)
     }
 
     /// Returns a new name for `window`, under which its events find it.
@@ -421,6 +426,7 @@ impl Prepared {
             press: RefCell::default(),
             pressed: Cell::default(),
             kept: RefCell::default(),
+            handing: Cell::default(),
             tokens: RefCell::default(),
             menus: RefCell::default(),
             windows: RefCell::default(),
@@ -744,6 +750,7 @@ impl Run {
     /// A menu can also open in the frame that a press asked for, which has the press
     /// until then, or until the next one.
     fn hand_over(&mut self, driver: &mut Driver, inputs: &mut Vec<Heard>) {
+        self.state.0.handing.set(true);
         let mut each = inputs.drain(..).peekable();
         while !driver.closing()
             && let Some(first) = each.next()
@@ -808,6 +815,7 @@ impl Run {
                 .map(|press| (key, press));
             self.state.0.kept.replace(kept);
         }
+        self.state.0.handing.set(false);
     }
 
     /// Closes the menus that are in the way of a press on `window` at `position`, or

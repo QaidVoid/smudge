@@ -43,6 +43,9 @@ mod server;
 #[path = "support/toplevels.rs"]
 mod toplevels;
 #[cfg(target_os = "linux")]
+#[path = "support/touch.rs"]
+mod touch;
+#[cfg(target_os = "linux")]
 #[path = "support/widgets.rs"]
 mod widgets;
 
@@ -190,6 +193,7 @@ mod linux {
             .chain(crate::data::CHECKS)
             .chain(crate::primary::CHECKS)
             .chain(crate::locks::CHECKS)
+            .chain(crate::touch::CHECKS)
             .filter(|(name, _)| is_picked(name));
         let count = checks.clone().count();
         for (name, check) in checks {
@@ -321,6 +325,7 @@ mod linux {
                 .or_else(|| crate::activation::client(name))
                 .or_else(|| crate::data::client(name))
                 .or_else(|| crate::locks::client(name))
+                .or_else(|| crate::touch::client(name))
         };
         if let Some(ended) = shell() {
             return ended;

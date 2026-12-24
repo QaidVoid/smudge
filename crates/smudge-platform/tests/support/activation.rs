@@ -352,6 +352,8 @@ fn strips() -> Element<Panel> {
                 .height(pct(100.0))
                 .on_pointer_down(|_| happens("down"))
                 .on_pointer_up(|_| happens("up"))
+                .on_pointer_move(|_| happens("move"))
+                .on_long_press(|_| happens("long"))
                 .focusable()
                 .autofocus()
                 .on_key(|event| {
