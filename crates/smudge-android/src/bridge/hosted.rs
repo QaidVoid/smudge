@@ -54,6 +54,9 @@ pub(super) struct Held {
     number: i32,
     owner: WeakOwner,
     heights: RwSignal<Vec<[i32; 2]>>,
+    /// The element that [`HostedSlot::of`] found last. Every picture asks for
+    /// it, and a search goes through the whole app.
+    slot: Cell<Option<WidgetId>>,
 }
 
 impl Source {
@@ -114,6 +117,7 @@ impl Bridge {
             number,
             owner: owner.downgrade(),
             heights: heights.clone(),
+            slot: Cell::new(None),
         });
         bridges.ask(VIEW, self.handler, number, name, &[]);
         HostedView { source, heights }
@@ -219,8 +223,20 @@ impl HostedSlot {
     /// view, or else the first.
     pub(crate) fn of(app: &App, number: i32) -> Option<WidgetId> {
         let is = |slot: &HostedSlot| slot.number() == number;
-        app.find_widget(|slot: &HostedSlot| is(slot) && slot.has_view())
-            .or_else(|| app.find_widget(is))
+        let has = |slot: &HostedSlot| is(slot) && slot.has_view();
+        BRIDGES.with(|bridges| {
+            let views = bridges.views.borrow();
+            let view = views.iter().find(|view| view.number == number);
+            let slot = view
+                .and_then(|view| view.slot.get())
+                .filter(|id| app.is_projected(*id) && app.read_widget(*id, has) == Some(true))
+                .or_else(|| app.find_widget(has))
+                .or_else(|| app.find_widget(is));
+            if let Some(view) = view {
+                view.slot.set(slot);
+            }
+            slot
+        })
     }
 
     /// Whether a screen reader reaches the view with this number, which a
