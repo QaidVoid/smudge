@@ -161,14 +161,19 @@ mod linux {
         ),
     ];
 
-    /// Runs every check, one after the other, and fails when one of them does.
+    /// Runs every check, one after the other, and fails when one of them does. Names
+    /// as the arguments pick the checks that contain one of them.
     /// With [`CLIENT`] and a name as the arguments, the program is that client
     /// instead, which fails when its run does.
     pub(super) fn main() -> ExitCode {
-        let mut arguments = std::env::args().skip(1);
-        if arguments.next().is_some_and(|first| first == CLIENT) {
-            return client(&arguments.next().unwrap_or_default());
+        let mut names: Vec<_> = std::env::args().skip(1).collect();
+        if names.first().is_some_and(|first| first == CLIENT) {
+            return client(names.get(1).map_or("", String::as_str));
         }
+        names.retain(|name| !name.starts_with('-'));
+        let is_picked = |check: &str| {
+            names.is_empty() || names.iter().any(|name| check.contains(name.as_str()))
+        };
         let mut failed = 0;
         let checks = CHECKS
             .iter()
@@ -180,7 +185,8 @@ mod linux {
             .chain(crate::widgets::CHECKS)
             .chain(crate::activation::CHECKS)
             .chain(crate::data::CHECKS)
-            .chain(crate::primary::CHECKS);
+            .chain(crate::primary::CHECKS)
+            .filter(|(name, _)| is_picked(name));
         let count = checks.clone().count();
         for (name, check) in checks {
             let result = catch_unwind(AssertUnwindSafe(check));
@@ -198,6 +204,9 @@ mod linux {
             }
         }
         println!("{count} checks, {failed} failed");
+        if count == 0 {
+            println!("no check has a name with one of {names:?} in it");
+        }
         ExitCode::from(u8::from(failed > 0))
     }
 
