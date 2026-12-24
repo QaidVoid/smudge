@@ -1857,6 +1857,7 @@ name = "smudge-android"
 version = "0.6.0"
 dependencies = [
  "jni-sys 0.4.1",
+ "rustix 1.1.5",
  "smudge-core",
  "smudge-cpu",
  "smudge-platform",
@@ -2046,7 +2047,6 @@ checksum = "3c8480887e8803986d96a7173729565520d4bbb721ad6b7ad6941a22897207aa"
 dependencies = [
  "serde",
  "slotmap",
- "smallvec",
 ]
 
 [[package]]
