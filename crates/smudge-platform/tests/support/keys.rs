@@ -38,7 +38,7 @@ use crate::scripted::{Desk, Offer, Rate, Scripted, Surface};
 use crate::server::{Client, Wayland, wait_for};
 
 /// A keymap with an English and a Russian layout.
-const KEYMAP: &str = include_str!("keymap.xkb");
+pub(crate) const KEYMAP: &str = include_str!("keymap.xkb");
 
 /// The keys that make a character together.
 const COMPOSE: &str = include_str!("compose");
@@ -194,7 +194,7 @@ fn start_typing_with(compositor: &Scripted, prepare: impl FnOnce(&mut Command)) 
 }
 
 /// Tells every keyboard of `compositor` the keymap `text`.
-fn send_keymap(compositor: &Scripted, text: &str) {
+pub(crate) fn send_keymap(compositor: &Scripted, text: &str) {
     let size = text.len() as u32 + 1;
     send_file(
         compositor,
@@ -331,7 +331,7 @@ fn dead_keys_and_compose_make_one_character() -> Result<(), String> {
 }
 
 /// Returns how many lines of the file `errors` have `what`.
-fn reports(errors: &Path, what: &str) -> usize {
+pub(crate) fn reports(errors: &Path, what: &str) -> usize {
     let errors = std::fs::read_to_string(errors).expect("the client writes it");
     errors.lines().filter(|line| line.contains(what)).count()
 }
@@ -356,7 +356,7 @@ fn without_a_compose_file_only_the_dead_keys_are_lost() -> Result<(), String> {
 }
 
 /// Reads the lines of `client` until one is `wanted`.
-fn skip_to(client: &Client, wanted: &str) {
+pub(crate) fn skip_to(client: &Client, wanted: &str) {
     let (before, found) = client.until(|line| line == wanted);
     assert!(found.is_some(), "no {wanted} in {before:#?}");
 }
@@ -1097,7 +1097,7 @@ const KINDS: &[([u32; 3], u32, &[u32])] = &[
 ];
 
 /// Waits until `client`, an ordinary window of `session`, has the keyboard.
-fn wait_for_window(session: &Wayland, client: &Client) {
+pub(crate) fn wait_for_window(session: &Wayland, client: &Client) {
     let shown = wait_for(|| (!session.titles().is_empty()).then_some(()));
     assert!(shown.is_some(), "no window opens");
     session.key(Q, true);

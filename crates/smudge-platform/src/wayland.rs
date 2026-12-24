@@ -71,6 +71,7 @@ use std::time::Duration;
 
 use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 use rustix::io::Errno;
+use smudge_core::geometry::Point;
 use smudge_core::input::InputEvent;
 use smudge_core::window::{Capability, SurfaceError, SurfaceId, SurfaceRole};
 use wayland_client::backend::WaylandError;
@@ -101,7 +102,7 @@ use web_time::Instant;
 use self::cursor::Theme;
 use self::events::Listeners;
 use self::outputs::Outputs;
-use self::pointer::Seats;
+use self::pointer::{Heard, Press, Seats};
 use self::popup::{POPUPS, Popup};
 use self::window::{News, Shown};
 use crate::backend::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, Waker};
@@ -159,6 +160,10 @@ pub(crate) struct Shell {
     theme: RefCell<Theme>,
     outputs: RefCell<Outputs>,
     seats: RefCell<Seats>,
+    /// The press whose input the app handles right now.
+    press: RefCell<Option<Press>>,
+    /// The popups that a press elsewhere closes, in the order they opened.
+    menus: RefCell<Vec<Weak<Shown>>>,
     /// The windows that are open, by the name in their events.
     windows: RefCell<Vec<(u64, Weak<Shown>)>>,
     named: Cell<u64>,
@@ -312,6 +317,8 @@ impl Prepared {
             theme: RefCell::default(),
             outputs: RefCell::default(),
             seats: RefCell::default(),
+            press: RefCell::default(),
+            menus: RefCell::default(),
             windows: RefCell::default(),
             named: Cell::default(),
             moved: Cell::default(),
@@ -472,7 +479,7 @@ struct Run {
     /// The windows to look at in this round, whose memory is used again.
     round: Vec<(SurfaceId, Rc<Shown>)>,
     /// The input to hand over in this round, whose memory is used again.
-    inputs: Vec<(u64, InputEvent)>,
+    inputs: Vec<Heard>,
     /// Up to when the loop knows what the compositor said.
     heard: Instant,
 }
@@ -586,14 +593,36 @@ impl Run {
     fn hand_over_input(&mut self, driver: &mut Driver) {
         let mut inputs = std::mem::take(&mut self.inputs);
         self.state.0.seats.borrow_mut().take_inputs(&mut inputs);
+        self.hand_over(driver, &mut inputs);
+        self.inputs = inputs;
+    }
+
+    /// Hands the `inputs` to `driver`, in order.
+    ///
+    /// The windows that the app asks for open before it hears of the next press, and
+    /// what it does on one press has happened before it hears of anything else. So
+    /// each window names the press that it opens on, and one that closes on a press
+    /// hears of no release. Only the motions of one press go together, because a
+    /// mouse reports many of them.
+    fn hand_over(&mut self, driver: &mut Driver, inputs: &mut Vec<Heard>) {
         let mut each = inputs.drain(..).peekable();
         while !driver.closing()
-            && let Some((key, first)) = each.next()
+            && let Some(first) = each.next()
         {
-            let window = self.state.0.window(key);
-            if window.is_none_or(|window| window.is_early(&first)) {
+            self.open_windows(driver);
+            let key = first.window;
+            let Some(window) = self.state.0.window(key) else {
+                continue;
+            };
+            if let InputEvent::PointerDown { position, .. } = first.input {
+                self.close_menus(driver, &window, Some(position));
+            }
+            if !window.is_open() {
                 continue;
             }
+            let Some(Heard { input, press, .. }) = window.in_time(first) else {
+                continue;
+            };
             let mut panes = driver.panes.iter_mut();
             let pane = panes.find(|pane| match &pane.backend {
                 Backend::Layer(window) => window.0.is(key),
@@ -604,27 +633,64 @@ impl Run {
             };
             let surface = pane.id;
             let mut together = std::mem::take(&mut pane.spare_inputs);
-            together.push(first);
-            while let Some((_, next)) = each.next_if(|(next, _)| *next == key) {
-                together.push(next);
+            let moves = |input: &InputEvent| matches!(input, InputEvent::PointerMoved { .. });
+            let first_moves = moves(&input);
+            together.push(input);
+            let alike = |next: &Heard| {
+                let same_press = match (&press, &next.press) {
+                    (None, None) => true,
+                    (Some(one), Some(other)) => first_moves && moves(&next.input) && one.is(other),
+                    _ => false,
+                };
+                next.window == key && same_press
+            };
+            while let Some(next) = each.next_if(alike) {
+                together.push(next.input);
             }
+            if press.is_none() {
+                driver.event(surface, BackendEvent::Input(together));
+                continue;
+            }
+            self.state.0.press.replace(press);
             driver.event(surface, BackendEvent::Input(together));
+            self.open_windows(driver);
+            self.state.0.press.take();
         }
-        drop(each);
-        self.inputs = inputs;
+    }
+
+    /// Closes the menus that are in the way of a press on `window` at `position`, or
+    /// of a menu that opens beside `window`, from the top down.
+    fn close_menus(&mut self, driver: &mut Driver, window: &Rc<Shown>, position: Option<Point>) {
+        while !driver.closing()
+            && let Some(menu) = self.state.0.menu_in_the_way(window, position)
+        {
+            menu.hide();
+            let mut opening = self.opening.iter();
+            let at = opening.position(|(_, window)| Rc::ptr_eq(&window.0, &menu));
+            let opening = at.map(|at| self.opening.remove(at).0);
+            let mut panes = driver.panes.iter();
+            let pane = panes.find(|pane| match &pane.backend {
+                Backend::Layer(window) => Rc::ptr_eq(&window.0, &menu),
+                _ => false,
+            });
+            if let Some(surface) = opening.or(pane.map(|pane| pane.id)) {
+                driver.event(surface, BackendEvent::Closed);
+            }
+        }
     }
 
     /// Hands to `driver` what waited for the first frame of a window, and returns
     /// whether there was a new one.
     fn greet(&mut self, driver: &mut Driver) -> bool {
-        let greeted = Cell::new(false);
-        self.each(driver, |driver, surface, window| {
-            if let Some(inputs) = window.first_input() {
-                driver.event(surface, BackendEvent::Input(inputs));
-                greeted.set(true);
+        let mut inputs = Vec::new();
+        for pane in &driver.panes {
+            if let Backend::Layer(window) = &pane.backend {
+                inputs.extend(window.0.first_input().into_iter().flatten());
             }
-        });
-        greeted.get()
+        }
+        let greeted = !inputs.is_empty();
+        self.hand_over(driver, &mut inputs);
+        greeted
     }
 
     /// Opens the windows the app asked for, and hands over those that the
@@ -689,6 +755,9 @@ impl Run {
                     told = true;
                     continue;
                 };
+                if place.grab {
+                    self.close_menus(driver, &parent, None);
+                }
                 let room = self.state.0.outputs.borrow().room(parent.on());
                 let size = driver.app.surface_mut(surface);
                 let size = size.map(|mut app| app.wanted_size(room));

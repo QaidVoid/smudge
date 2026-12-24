@@ -3,7 +3,8 @@
 use std::cell::Cell;
 use std::rc::{Rc, Weak};
 
-use smudge_core::geometry::{Rect, Size};
+use smudge_core::diagnostics::warn;
+use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::style::WritingDirection;
 use smudge_core::window::{PopupAlign, PopupPlace, PopupSide};
 use wayland_client::protocol::wl_surface::WlSurface;
@@ -15,9 +16,10 @@ use wayland_protocols::xdg::shell::client::xdg_positioner::{
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 
-use super::State;
 use super::outputs::SCALE_STEPS;
+use super::pointer::Press;
 use super::window::{Configure, Role, Shown, physical};
+use super::{Shell, State};
 
 /// The versions of the popups that this module knows.
 pub(super) const POPUPS: std::ops::RangeInclusive<u32> = 1..=7;
@@ -32,11 +34,15 @@ pub(super) struct Popup {
     wanted: Cell<(u32, u32)>,
     /// The size that the compositor gives with its next `configure`.
     given: Cell<(u32, u32)>,
+    /// What somebody pressed to open it, until it opens.
+    press: Cell<Option<Press>>,
+    /// Whether it asked for the pointer and the keyboard.
+    pub(super) grabs: Cell<bool>,
 }
 
 impl Popup {
     /// Describes a popup at `place` beside `parent`, for a content that wants
-    /// `size` in this `room`.
+    /// `size` in this `room`. It opens on the press at hand, if there is one.
     pub(super) fn new(place: PopupPlace, parent: &Rc<Shown>, room: Size, size: Size) -> Popup {
         Popup {
             place,
@@ -44,6 +50,43 @@ impl Popup {
             room: Cell::new(room),
             wanted: Cell::new(whole(size, parent.scale())),
             given: Cell::default(),
+            press: Cell::new(parent.shell.press.borrow().clone()),
+            grabs: Cell::default(),
+        }
+    }
+
+    /// Returns whether the popup is a menu, which a press elsewhere closes.
+    pub(super) fn is_menu(&self) -> bool {
+        self.place.grab
+    }
+
+    /// Returns whether a press on `window` at `position` hits what the popup
+    /// hangs off.
+    fn hangs_off(&self, window: &Shown, position: Point) -> bool {
+        self.place.anchor.contains(position) && std::ptr::eq(self.parent.as_ptr(), window)
+    }
+
+    /// Asks for the pointer and the keyboard with the press that opened `popup`
+    /// beside `parent`. The protocol ends the connection of an app that does so on
+    /// a popup which did not.
+    fn grab(&self, popup: &XdgPopup, parent: &Shown) {
+        let on_top = parent
+            .popup
+            .as_ref()
+            .is_none_or(|parent| parent.grabs.get());
+        let there = |press: &Press| parent.shell.seats.borrow().has(&press.seat);
+        match self.press.take().filter(there) {
+            Some(_) if !on_top => {
+                warn("a menu on a popup without a grab cannot take the keyboard");
+            }
+            Some(press) if press.used.replace(true) => {
+                warn("a menu cannot take the keyboard with the press of another one");
+            }
+            Some(press) => {
+                popup.grab(&press.seat, press.serial);
+                self.grabs.set(true);
+            }
+            None => warn("a menu that opens without a press cannot take the keyboard"),
         }
     }
 
@@ -85,6 +128,9 @@ impl Popup {
                 }
             };
             rules.destroy();
+            if self.is_menu() {
+                self.grab(&popup, &parent);
+            }
             Role::Popup { object, popup }
         })
     }
@@ -205,6 +251,31 @@ fn sides(place: &PopupPlace) -> (Anchor, Gravity, ConstraintAdjustment) {
     adjustment.set(ConstraintAdjustment::FlipX, beside || point);
     adjustment.set(ConstraintAdjustment::FlipY, !beside || line);
     (anchor, gravity, adjustment)
+}
+
+impl Shell {
+    /// Returns the menu to close first after a press on `window` at `position`, or
+    /// before another menu opens beside `window`. That is the last one that opened,
+    /// unless `window` belongs to it or the press hits what it hangs off.
+    pub(super) fn menu_in_the_way(
+        &self,
+        window: &Rc<Shown>,
+        position: Option<Point>,
+    ) -> Option<Rc<Shown>> {
+        let mut menus = self.menus.borrow_mut();
+        menus.retain(|menu| menu.upgrade().is_some_and(|menu| menu.is_open()));
+        let menu = menus.last()?.upgrade()?;
+        let mut below = Some(Rc::clone(window));
+        while let Some(window) = below {
+            if Rc::ptr_eq(&window, &menu) {
+                return None;
+            }
+            below = window.popup.as_ref().and_then(Popup::parent);
+        }
+        let popup = menu.popup.as_ref()?;
+        let hit = position.is_some_and(|position| popup.hangs_off(window, position));
+        (!hit).then_some(menu)
+    }
 }
 
 impl Dispatch<XdgWmBase, ()> for State {

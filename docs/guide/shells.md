@@ -203,6 +203,40 @@ Keys mean what they mean in an ordinary window: they follow the layout, repeat a
 
 A key that was down before the surface got the keyboard types nothing there, such as one of the shortcut that opened the launcher. Only its release arrives. What is typed while the launcher still opens is not lost, and goes to the field that has the focus in its first frame. That holds for the first 256 presses, repeats and releases, and those after them are dropped until the frame shows.
 
+## Menus and other popups
+
+A menu is larger than the strip it belongs to, so it is a window of its own beside it. The code that runs in the strip opens it with the role `Popup` and names what it hangs off, in the logical pixels of the strip:
+
+```rust
+use smudge::core::window::{PopupPlace, SurfaceRole};
+
+fn menu_button() -> impl IntoElement {
+    let last = RwSignal::new(None::<WindowHandle>);
+    button("Menu").on_press(move || {
+        if let Some(menu) = last.get().filter(|menu| !menu.state().is_over()) {
+            return menu.close();
+        }
+        let below = PopupPlace::new(Rect::new(8.0, 0.0, 72.0, 40.0)).grab(true);
+        let attributes = WindowAttributes::new().role(SurfaceRole::Popup(below));
+        last.set(Some(commands::open(attributes, || {
+            column()
+                .child(button("Lock").on_press(commands::close))
+                .child(button("Quit").on_press(commands::quit))
+        })));
+    })
+}
+```
+
+- **It is as large as its content,** and follows it when that changes. On a compositor whose `xdg_wm_base` is older than version 3, it keeps the size that it opened with. The size in `WindowAttributes` has no effect, and neither does `output`.
+- **It stays on the monitor.** `PopupSide` and `PopupAlign` choose the side and the edge. Where there is no room, it goes to the other side, then it moves along, and in the end it shrinks.
+- **`grab(true)` makes it a menu.** It takes the keyboard, also in a strip that never asks for it, and closes with Escape, with a press outside of it, and when another menu opens. Afterwards the window that had the keyboard before has it again. A press on what it hangs off does not close it, so the button does that itself with the handle that `commands::open` returned.
+- **A menu needs a press.** The compositor gives the keyboard only for the press or the key that opens it. Open it in the handler of that event. One that opens later, for example from a timer, shows without the keyboard, and so does a second one on the same press. Smudge says so once in the log for each of them.
+- **A menu in a menu** opens in the same way from the code of the first one. Each closes before the one it hangs off. A menu that closes takes every popup along that opened after it, also one that hangs off something else.
+- **Without `grab`** it is a tooltip, which takes nothing and stays until the app closes it.
+- The handle that `commands::open` returns reads `Closed` after each of these ends. A popup beside a hidden window fails with `SurfaceError::Refused`, and one on a compositor without `xdg-shell` with `SurfaceError::Unsupported(Capability::Popup)`.
+
+The menus, choice lists and tooltips of the widgets do not do this yet. They stay inside of the strip.
+
 ## Protocols of your own
 
 Smudge knows only the protocols it needs itself. A shell needs more, such as the list of open windows for a taskbar. `smudge::window::wayland` lets the app use them on the connection that Smudge has:
@@ -386,4 +420,5 @@ fn taskbar() -> Element<Panel> {
 - **Only the CPU renderer draws them.** Asking for the GPU renderer ends the run with an error before the first window opens. A small change is cheap, but one that repaints a whole monitor in every frame is expensive.
 - **Nothing blurs what is behind them.** A translucent surface shows it sharp.
 - **Screen readers do not see them.**
-- **The size stays as it was opened.** Only the compositor changes it.
+- **Menus of the widgets are cut off at the edge of a strip.** `menu`, `dropdown` and tooltips stay inside of their surface. Open a popup [of your own](#menus-and-other-popups) instead.
+- **The size stays as it was opened,** except that of a popup. Only the compositor changes it.

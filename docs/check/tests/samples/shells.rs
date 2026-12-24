@@ -116,6 +116,59 @@ fn open_launcher() -> WindowHandle {
     })
 }
 
+use smudge::core::window::{PopupPlace, SurfaceRole};
+
+fn menu_button() -> impl IntoElement {
+    let last = RwSignal::new(None::<WindowHandle>);
+    button("Menu").on_press(move || {
+        if let Some(menu) = last.get().filter(|menu| !menu.state().is_over()) {
+            return menu.close();
+        }
+        let below = PopupPlace::new(Rect::new(8.0, 0.0, 72.0, 40.0)).grab(true);
+        let attributes = WindowAttributes::new().role(SurfaceRole::Popup(below));
+        last.set(Some(commands::open(attributes, || {
+            column()
+                .child(button("Lock").on_press(commands::close))
+                .child(button("Quit").on_press(commands::quit))
+        })));
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_button_of_a_menu_closes_it_again() {
+    use smudge::core::input::{InputEvent, PointerButton};
+    use smudge::core::window::Capability;
+    use smudge::embed::{Embedded, HostRequest, PixelFormat, PixelTarget};
+
+    let several = [Capability::SeveralWindows, Capability::Popup];
+    let now = std::time::Instant::now;
+    let mut app = Embedded::new(now, several, WindowAttributes::new(), menu_button);
+    let strip = app.surfaces().next().expect("an app starts with one surface");
+    app.configure(strip, Size::new(80.0, 40.0), 1.0);
+    let mut pixels = vec![0; 80 * 40 * 4];
+    let mut target = PixelTarget {
+        pixels: &mut pixels,
+        width: 80,
+        height: 40,
+        stride: 80 * 4,
+        format: PixelFormat::Xrgb8888,
+        age: 0,
+    };
+    app.render_cpu(strip, &mut target).expect("the target fits");
+    app.take_requests();
+    let at = Point { x: 20.0, y: 12.0 };
+    for opens in [true, false, true] {
+        app.handle_event(strip, InputEvent::pointer_down(at, PointerButton::Primary));
+        app.handle_event(strip, InputEvent::pointer_up(at, PointerButton::Primary));
+        let requests = app.take_requests();
+        let opened = |one: &HostRequest| matches!(one, HostRequest::OpenSurface { .. });
+        let closed = |one: &HostRequest| matches!(one, HostRequest::CloseSurface(_));
+        assert_eq!(requests.iter().any(opened), opens);
+        assert_eq!(requests.iter().any(closed), !opens);
+    }
+}
+
 fn start_hidden() {
     let options = WindowOptions {
         window: WindowAttributes::new().layer(LayerAttributes::new()).visible(false),

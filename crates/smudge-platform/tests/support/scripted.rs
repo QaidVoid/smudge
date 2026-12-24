@@ -409,6 +409,9 @@ pub(crate) struct Popup {
     parent: Option<WlSurface>,
     /// Where it goes, as the client said last.
     pub(crate) rules: Rules,
+    /// The number of the seat and the serial with which it asked for the pointer and
+    /// the keyboard, if it did.
+    pub(crate) grab: Option<(usize, u32)>,
     /// The sizes it was told and has not answered, each with its serial.
     told: Vec<(u32, (i32, i32))>,
     /// The size that it answered last.
@@ -595,6 +598,18 @@ impl Desk {
                 pointer.frame();
             }
         }
+    }
+
+    /// Does what [`Desk::point`] does with the pointer `which` alone, the first of
+    /// which is 0.
+    pub(crate) fn point_with(
+        &mut self,
+        which: usize,
+        at: usize,
+        event: impl Fn(&WlPointer, &WlSurface),
+    ) {
+        event(&self.pointers[which], &self.surfaces[at].object);
+        self.pointers[which].frame();
     }
 
     /// Returns how many pointers clients ever asked for.
@@ -1457,6 +1472,7 @@ requests!(
                     shell: object,
                     parent,
                     rules: rules(&positioner),
+                    grab: None,
                     told: Vec::new(),
                     answered: None,
                     settled: false,
@@ -1515,6 +1531,31 @@ requests!(
             surface.trace.push(String::from("destroy popup"));
             let size = surface.popup.as_ref().expect("a popup").rules.size;
             desk.gone.push(size);
+        }
+        xdg_popup::Request::Grab { seat, serial } => {
+            let seat = desk.seats.iter().position(|one| *one == seat);
+            let own = desk.popup(object);
+            let shows = own.trace.iter().any(|request| request == "commit");
+            own.trace.push(String::from("grab"));
+            let popup = own.popup.as_mut().expect("a popup");
+            let parent = popup.parent.clone();
+            let on_popup = |desk: &Desk| {
+                let mut popups = desk.popups();
+                popups.any(|one| Some(&one.object) == parent.as_ref())
+            };
+            let grabs = |one: &&Surface| {
+                let popup = one.popup.as_ref().expect("a popup");
+                popup.grab.is_some() && popup.object.is_alive()
+            };
+            let top = desk.popups().filter(grabs).last();
+            let on_top = top.is_none_or(|top| Some(&top.object) == parent.as_ref());
+            let holds = !on_popup(desk) || top.is_some();
+            if shows || !on_top || !holds {
+                let error = xdg_popup::Error::InvalidGrab;
+                return object.post_error(error, "not the topmost popup");
+            }
+            let popup = desk.popup(object).popup.as_mut().expect("a popup");
+            popup.grab = seat.map(|seat| (seat, serial));
         }
         xdg_popup::Request::Reposition { positioner, token } => {
             desk.serial += 1;

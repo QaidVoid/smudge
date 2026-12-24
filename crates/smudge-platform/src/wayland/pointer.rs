@@ -1,5 +1,8 @@
 //! The mouse and the touchpad of each seat.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use smudge_core::geometry::Point;
 use smudge_core::input::{InputEvent, Pointer, PointerButton};
 use smudge_core::window::{Cursor, ResizeEdge};
@@ -23,6 +26,43 @@ const NOTCH: f32 = 40.0;
 
 /// How many steps of the finest wheel make up a notch.
 const NOTCH_STEPS: f32 = 120.0;
+
+/// What somebody pressed, by which the compositor knows it.
+#[derive(Clone)]
+pub(super) struct Press {
+    /// The seat of who pressed it.
+    pub(super) seat: WlSeat,
+    /// The number of the event.
+    pub(super) serial: u32,
+    /// Whether a menu got the pointer and the keyboard for it already.
+    pub(super) used: Rc<Cell<bool>>,
+}
+
+impl Press {
+    /// Describes the press that the compositor told with `serial` on `seat`.
+    pub(super) fn new(seat: &WlSeat, serial: u32) -> Press {
+        Press {
+            seat: seat.clone(),
+            serial,
+            used: Rc::default(),
+        }
+    }
+
+    /// Returns whether both are one press.
+    pub(super) fn is(&self, other: &Press) -> bool {
+        Rc::ptr_eq(&self.used, &other.used)
+    }
+}
+
+/// Something that somebody did with a window.
+pub(super) struct Heard {
+    /// The name of the window.
+    pub(super) window: u64,
+    /// What they did.
+    pub(super) input: InputEvent,
+    /// The press that it belongs to, if there is one.
+    pub(super) press: Option<Press>,
+}
 
 /// Somebody's devices.
 pub(super) struct Seat {
@@ -56,8 +96,9 @@ struct Mouse {
     /// The serial of the event that put it there.
     entered: u32,
     position: Point,
-    /// How many buttons are down.
-    held: u32,
+    /// The buttons that are down, in the order they went down, each with its
+    /// press.
+    pressed: Vec<(u32, Press)>,
     scrolled: Scrolled,
 }
 
@@ -108,31 +149,54 @@ impl Scrolled {
 pub(super) struct Seats {
     /// Each seat that the compositor offers.
     pub(super) seats: Vec<Seat>,
-    /// The input since the run loop last looked, in order, each with the name
-    /// of the window it is for.
-    pub(super) inputs: Vec<(u64, InputEvent)>,
+    /// The input since the run loop last looked, in order.
+    inputs: Vec<Heard>,
 }
 
 impl Seats {
     /// Exchanges the input that waits for the empty `other`.
-    pub(super) fn take_inputs(&mut self, other: &mut Vec<(u64, InputEvent)>) {
+    pub(super) fn take_inputs(&mut self, other: &mut Vec<Heard>) {
         std::mem::swap(&mut self.inputs, other);
+    }
+
+    /// Notes `input` of the window called `window`, which belongs to no press.
+    pub(super) fn hear(&mut self, window: u64, input: InputEvent) {
+        self.hear_pressed(window, input, None);
+    }
+
+    /// Notes `input` of the window called `window`, which belongs to `press`.
+    pub(super) fn hear_pressed(&mut self, window: u64, input: InputEvent, press: Option<Press>) {
+        self.inputs.push(Heard {
+            window,
+            input,
+            press,
+        });
     }
 
     /// Returns what the window called `key` hears after its first frame: who is
     /// there now, and the `keys` that waited for it. They take the focus from no
     /// other window that has got it since.
-    pub(super) fn greet(&self, key: u64, keys: Vec<InputEvent>) -> Vec<InputEvent> {
+    pub(super) fn greet(&self, key: u64, keys: Vec<Heard>) -> Vec<Heard> {
+        let heard = |input| Heard {
+            window: key,
+            input,
+            press: None,
+        };
         let mice = self.seats.iter().filter_map(|seat| seat.mouse.as_ref());
         let over = mice.filter(|mouse| mouse.over == Some(key));
         let mut inputs: Vec<_> = over
-            .map(|mouse| InputEvent::pointer_moved(mouse.position))
+            .map(|mouse| heard(InputEvent::pointer_moved(mouse.position)))
             .collect();
         let focused = self.has_keyboard(key);
-        inputs.extend(focused.then_some(InputEvent::WindowFocus(true)));
+        inputs.extend(focused.then(|| heard(InputEvent::WindowFocus(true))));
         inputs.extend(keys);
-        inputs.push(InputEvent::ModifiersChanged(self.modifiers(key)));
+        inputs.push(heard(InputEvent::ModifiersChanged(self.modifiers(key))));
         inputs
+    }
+
+    /// Returns whether `seat` is there still.
+    pub(super) fn has(&self, seat: &WlSeat) -> bool {
+        self.seats.iter().any(|one| one.handle == *seat)
     }
 
     /// Drops the seat of the global numbered `global`, if it is one.
@@ -165,17 +229,17 @@ impl Seats {
         let Some(mouse) = self.mouse(global) else {
             return;
         };
-        let held = std::mem::take(&mut mouse.held) > 0;
+        let held = !mouse.pressed.is_empty();
+        mouse.pressed.clear();
         mouse.scrolled = Scrolled::default();
         let Some(key) = mouse.over.take() else {
             return;
         };
         if held {
             let pointer = Pointer::MOUSE;
-            self.inputs
-                .push((key, InputEvent::PointerCancelled { pointer }));
+            self.hear(key, InputEvent::PointerCancelled { pointer });
         }
-        self.inputs.push((key, InputEvent::pointer_left()));
+        self.hear(key, InputEvent::pointer_left());
     }
 
     /// Reports what the pointer of the seat `global` scrolled in this frame.
@@ -185,7 +249,7 @@ impl Seats {
         };
         let delta = std::mem::take(&mut mouse.scrolled).delta();
         if let (Some(key), Some(delta)) = (mouse.over, delta) {
-            self.inputs.push((key, InputEvent::Wheel { delta }));
+            self.hear(key, InputEvent::Wheel { delta });
         }
     }
 }
@@ -310,7 +374,7 @@ impl Dispatch<WlSeat, u32> for State {
         if !types {
             seat.keyboard = None;
         } else if seat.keyboard.is_none() {
-            seat.keyboard = Some(Keyboard::new(handle.get_keyboard(queue, *global)));
+            seat.keyboard = Some(Keyboard::new(handle.get_keyboard(queue, *global), handle));
         }
         if !has {
             seat.mouse = None;
@@ -324,7 +388,7 @@ impl Dispatch<WlSeat, u32> for State {
                 over: None,
                 entered: 0,
                 position: Point::default(),
-                held: 0,
+                pressed: Vec::new(),
                 scrolled: Scrolled::default(),
             });
         }
@@ -343,11 +407,16 @@ impl Dispatch<WlPointer, u32> for State {
         let shell = &state.0;
         let mut seats = shell.seats.borrow_mut();
         let seats = &mut *seats;
-        let mouse = seats.mouse(*global);
+        let mut each = seats.seats.iter_mut();
+        let Some(seat) = each.find(|seat| seat.global == *global) else {
+            return;
+        };
+        let mouse = seat.mouse.as_mut();
         let Some(mouse) = mouse.filter(|mouse| mouse.pointer == *pointer) else {
             return;
         };
         let framed = pointer.version() >= wl_pointer::EVT_FRAME_SINCE;
+        let mut press = None;
         let input = match event {
             wl_pointer::Event::Enter {
                 serial,
@@ -370,18 +439,24 @@ impl Dispatch<WlPointer, u32> for State {
                 ..
             } => {
                 mouse.position = point(surface_x, surface_y);
+                press = mouse.pressed.last().map(|(_, press)| press.clone());
                 InputEvent::pointer_moved(mouse.position)
             }
             wl_pointer::Event::Button {
+                serial,
                 button: code,
                 state: WEnum::Value(state),
                 ..
             } => {
                 if state == ButtonState::Pressed {
-                    mouse.held += 1;
+                    let new = Press::new(&seat.handle, serial);
+                    mouse.pressed.push((code, new.clone()));
+                    press = Some(new);
                     InputEvent::pointer_down(mouse.position, button(code))
                 } else {
-                    mouse.held = mouse.held.saturating_sub(1);
+                    let mut each = mouse.pressed.iter();
+                    let at = each.position(|(pressed, _)| *pressed == code);
+                    press = at.map(|at| mouse.pressed.remove(at).1);
                     InputEvent::pointer_up(mouse.position, button(code))
                 }
             }
@@ -414,7 +489,7 @@ impl Dispatch<WlPointer, u32> for State {
             _ => return,
         };
         if let Some(key) = mouse.over {
-            seats.inputs.push((key, input));
+            seats.hear_pressed(key, input, press);
         }
     }
 }

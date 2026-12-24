@@ -1,27 +1,33 @@
 //! The popups of the surfaces of a desktop shell, on a compositor that a check
 //! scripts.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::fs::File;
 use std::process::ExitCode;
+use std::rc::Rc;
 
 use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Rect, Size};
+use smudge_core::input::{Handled, Key};
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
-use smudge_core::style::{WritingDirection, px};
+use smudge_core::style::{WritingDirection, pct, px};
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window::{
     self, Capability, PopupAlign, PopupPlace, PopupSide, SurfaceRole, WindowAttributes,
     WindowHandle,
 };
 use smudge_platform::{RendererChoice, run_with};
+use wayland_server::protocol::wl_keyboard::{KeyState, WlKeyboard};
+use wayland_server::protocol::wl_pointer::{ButtonState, WlPointer};
+use wayland_server::protocol::wl_surface::WlSurface;
 
+use crate::keys::{KEYMAP, reports, send_keymap, skip_to, wait_for_window};
 use crate::layers::{
-    PLAIN, WIDE, assert_says, exit, hidden, listen_for, monitor, offer, said, settle, shown,
-    start_with, strip,
+    PLAIN, WIDE, exit, hidden, listen_for, monitor, offer, said, settle, shown, start_with, strip,
 };
 use crate::linux::{Check, this};
-use crate::scripted::{Desk, Offer, Rules, Scripted};
+use crate::scripted::{Desk, Offer, Rate, Rules, Scripted, Surface};
 use crate::server::screen::Picture;
 use crate::server::{Client, Wayland, wait_for};
 
@@ -81,6 +87,67 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "no_popup_opens_where_the_compositor_has_none",
         no_popup_opens_where_the_compositor_has_none,
+    ),
+    (
+        "a_menu_names_the_press_that_it_opens_on",
+        a_menu_names_the_press_that_it_opens_on,
+    ),
+    (
+        "a_menu_names_the_seat_of_its_press",
+        a_menu_names_the_seat_of_its_press,
+    ),
+    (
+        "a_menu_on_a_popup_without_a_grab_has_none",
+        a_menu_on_a_popup_without_a_grab_has_none,
+    ),
+    (
+        "a_drag_counts_for_the_button_that_went_down_last",
+        a_drag_counts_for_the_button_that_went_down_last,
+    ),
+    (
+        "a_key_that_comes_early_keeps_its_press",
+        a_key_that_comes_early_keeps_its_press,
+    ),
+    ("a_release_alone_is_no_press", a_release_alone_is_no_press),
+    (
+        "a_press_gives_one_menu_the_keyboard",
+        a_press_gives_one_menu_the_keyboard,
+    ),
+    (
+        "a_seat_that_is_gone_gives_no_menu_the_keyboard",
+        a_seat_that_is_gone_gives_no_menu_the_keyboard,
+    ),
+    (
+        "a_menu_that_closes_on_a_press_hears_no_release",
+        a_menu_that_closes_on_a_press_hears_no_release,
+    ),
+    (
+        "a_press_after_a_menu_opened_closes_it",
+        a_press_after_a_menu_opened_closes_it,
+    ),
+    (
+        "a_menu_takes_the_later_popups_along",
+        a_menu_takes_the_later_popups_along,
+    ),
+    (
+        "a_strip_that_goes_opens_no_menu",
+        a_strip_that_goes_opens_no_menu,
+    ),
+    (
+        "a_press_elsewhere_closes_the_menus_above_it",
+        a_press_elsewhere_closes_the_menus_above_it,
+    ),
+    (
+        "a_new_menu_takes_the_place_of_the_open_ones",
+        a_new_menu_takes_the_place_of_the_open_ones,
+    ),
+    (
+        "escape_closes_the_menu_that_has_the_keyboard",
+        escape_closes_the_menu_that_has_the_keyboard,
+    ),
+    (
+        "a_menu_of_a_panel_takes_the_keys_and_gives_them_back",
+        a_menu_of_a_panel_takes_the_keys_and_gives_them_back,
     ),
     (
         "a_popup_stays_on_its_monitor_at_every_scale",
@@ -421,7 +488,7 @@ fn a_strip_that_goes_takes_its_new_popup_along() -> Result<(), String> {
     settle(&compositor, &mut client);
     compositor.with(|desk| desk.snatches = true);
     client.say("open menu root below 10 4 40 20 100 60");
-    assert_says(&client, &["menu is Closed"]);
+    skip_to(&client, "menu is Closed");
     settle(&compositor, &mut client);
     let there = compositor.with(|desk| desk.surfaces.iter().filter(|one| one.alive).count());
     assert_eq!(there, 0);
@@ -437,7 +504,7 @@ fn a_popup_dismissed_before_it_shows_is_closed() -> Result<(), String> {
     compositor.wait("no popup", |desk| desk.surfaces.get(1).map(|_| ()));
     settle(&compositor, &mut client);
     compositor.with(|desk| desk.dismiss(1));
-    assert_says(&client, &["menu is Closed"]);
+    skip_to(&client, "menu is Closed");
     assert!(client.finish());
     Ok(())
 }
@@ -446,7 +513,7 @@ fn a_popup_needs_a_window_that_shows() -> Result<(), String> {
     let compositor = Scripted::start("unseen", offer(&[PLAIN]));
     let mut client = start_with(&compositor, "hidden-menus", |_| {});
     client.say("open menu root below 10 4 40 20 100 60");
-    assert_says(&client, &["menu is Failed(Refused)"]);
+    skip_to(&client, "menu is Failed(Refused)");
     assert_eq!(compositor.with(|desk| desk.surfaces.len()), 0);
     assert!(client.finish());
     Ok(())
@@ -462,11 +529,534 @@ fn no_popup_opens_where_the_compositor_has_none() -> Result<(), String> {
     );
     let mut client = start(&compositor);
     client.say("open menu root below 10 4 40 20 100 60");
-    assert_says(
-        &client,
-        &["no popups", "menu is Failed(Unsupported(Popup))"],
-    );
+    skip_to(&client, "no popups");
+    skip_to(&client, "menu is Failed(Unsupported(Popup))");
     assert!(client.finish());
+    Ok(())
+}
+
+/// Presses or releases the primary button with `serial`.
+fn button(serial: u32, state: ButtonState) -> impl Fn(&WlPointer, &WlSurface) {
+    move |pointer, _| pointer.button(serial, 0, 0x110, state)
+}
+
+/// Presses or releases the key that Linux numbers `code` with `serial`.
+fn key(serial: u32, code: u32, state: KeyState) -> impl Fn(&WlKeyboard, &WlSurface) {
+    move |keyboard, _| keyboard.key(serial, 0, code, state)
+}
+
+/// Returns the grab of the only popup, once that shows.
+fn grab(compositor: &Scripted) -> Option<(usize, u32)> {
+    compositor.wait("no popup shows", |desk| {
+        let popup = desk.popups().find(|one| one.picture.is_some())?;
+        popup.popup.as_ref().map(|popup| popup.grab)
+    })
+}
+
+/// Closes the popup "menu" of `client`.
+fn close_menu(compositor: &Scripted, client: &mut Client) {
+    client.say("close menu");
+    let gone = |desk: &Desk| (desk.popups().count() == 0).then_some(());
+    compositor.wait("the menu stays", gone);
+    said(compositor, client);
+}
+
+const MENU: &str = "open menu root below 10 4 40 20 100 60 grab";
+const MORE: &str = "open more menu after 0 0 100 20 80 40 grab";
+
+fn a_menu_names_the_press_that_it_opens_on() -> Result<(), String> {
+    use ButtonState::{Pressed, Released};
+    use KeyState::{Pressed as Down, Released as Up};
+    let compositor = Scripted::start("serials", offer(&[PLAIN]));
+    compositor.with(|desk| {
+        desk.change_rate(Rate {
+            delay: 50,
+            each_second: 50,
+        });
+    });
+    send_keymap(&compositor, KEYMAP);
+    let errors = compositor.write("errors", b"");
+    let file = File::create(&errors).expect("the directory is writable");
+    let mut client = start_with(&compositor, "menus", |command| {
+        command.stderr(file);
+    });
+    shown(&compositor, 0);
+    settle(&compositor, &mut client);
+    compositor.with(|desk| {
+        desk.type_at(0, |keyboard, surface| {
+            keyboard.enter(1, surface, Vec::new());
+        });
+    });
+    for (on, wanted) in [
+        ("move", None),
+        ("down", Some((0, 21))),
+        ("drag", Some((0, 21))),
+        ("up", Some((0, 21))),
+        ("key", Some((0, 30))),
+        ("again", Some((0, 30))),
+        ("release", Some((0, 30))),
+    ] {
+        client.say(&format!("on {on} {MENU}"));
+        settle(&compositor, &mut client);
+        compositor.with(|desk| {
+            desk.point(0, |pointer, surface| pointer.enter(20, surface, 11.0, 5.0));
+            desk.point(0, |pointer, _| pointer.motion(0, 12.0, 5.0));
+            desk.point(0, button(21, Pressed));
+            desk.point(0, |pointer, _| pointer.motion(0, 13.0, 5.0));
+            desk.type_at(0, key(30, 30, Down));
+            desk.point(0, |pointer, _| pointer.motion(0, 14.0, 5.0));
+            desk.point(0, button(22, Released));
+            desk.point(0, |pointer, _| pointer.motion(0, 15.0, 5.0));
+        });
+        if on != "again" {
+            compositor.with(|desk| desk.type_at(0, key(31, 30, Up)));
+        }
+        assert_eq!(grab(&compositor), wanted, "on {on}");
+        compositor.with(|desk| {
+            desk.type_at(0, key(31, 30, Up));
+            desk.point(0, |pointer, surface| pointer.leave(23, surface));
+        });
+        close_menu(&compositor, &mut client);
+    }
+    client.say(MENU);
+    assert_eq!(grab(&compositor), None, "nobody pressed anything");
+    assert_eq!(reports(&errors, "without a press"), 2);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_menu_names_the_seat_of_its_press() -> Result<(), String> {
+    let compositor = Scripted::start(
+        "seat",
+        Offer {
+            seats: 2,
+            ..offer(&[PLAIN])
+        },
+    );
+    let mut client = start(&compositor);
+    client.say(&format!("on up {MENU}"));
+    settle(&compositor, &mut client);
+    let pointers = |desk: &Desk| (desk.pointers() == 2).then_some(());
+    compositor.wait("one mouse is missing", pointers);
+    send_keymap(&compositor, KEYMAP);
+    compositor.with(|desk| {
+        desk.point_with(1, 0, |pointer, surface| {
+            pointer.enter(20, surface, 1.0, 1.0);
+        });
+        desk.type_on(0, 0, |keyboard, surface| {
+            keyboard.enter(20, surface, Vec::new());
+        });
+        desk.point_with(1, 0, button(21, ButtonState::Pressed));
+        desk.type_on(0, 0, key(22, 30, KeyState::Pressed));
+        desk.point_with(1, 0, button(23, ButtonState::Released));
+    });
+    assert_eq!(grab(&compositor), Some((1, 21)));
+    assert!(client.finish());
+    Ok(())
+}
+
+/// Opens the popups that `lines` name, each with a click on the strip.
+fn open_menus(compositor: &Scripted, client: &mut Client, lines: &[&str]) {
+    for (at, line) in lines.iter().enumerate() {
+        client.say(&format!("on up {line}"));
+        settle(compositor, client);
+        let new = compositor.with(move |desk| {
+            let on = desk.surfaces.iter().rposition(|one| one.alive);
+            let on = on.filter(|_| at > 0).unwrap_or(0);
+            desk.point(on, |pointer, surface| pointer.enter(20, surface, 90.0, 5.0));
+            desk.point(on, button(21, ButtonState::Pressed));
+            desk.point(on, button(22, ButtonState::Released));
+            desk.point(on, |pointer, surface| pointer.leave(23, surface));
+            desk.surfaces.len()
+        });
+        shown(compositor, new);
+    }
+    said(compositor, client);
+}
+
+fn a_menu_on_a_popup_without_a_grab_has_none() -> Result<(), String> {
+    let compositor = Scripted::start("loose", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    let tip = "open menu root below 10 4 40 20 100 60";
+    open_menus(&compositor, &mut client, &[tip, MORE]);
+    assert_eq!(grabs(&compositor), [None, None]);
+    assert!(client.finish());
+    let compositor = Scripted::start("chain", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    open_menus(&compositor, &mut client, &[MENU, MORE]);
+    assert_eq!(grabs(&compositor), [Some((0, 21)), Some((0, 21))]);
+    assert!(client.finish());
+    Ok(())
+}
+
+/// Returns the grab of each popup that is there.
+fn grabs(compositor: &Scripted) -> Vec<Option<(usize, u32)>> {
+    compositor.with(|desk| {
+        let each = desk.popups().filter_map(|one| one.popup.as_ref());
+        each.map(|popup| popup.grab).collect()
+    })
+}
+
+/// Clicks on the surface numbered `on` at `x`, with `serial` and the next two.
+fn click(desk: &mut Desk, on: usize, x: f64, serial: u32) {
+    desk.point(on, |pointer, surface| {
+        pointer.enter(serial, surface, x, 5.0)
+    });
+    desk.point(on, button(serial + 1, ButtonState::Pressed));
+    desk.point(on, button(serial + 2, ButtonState::Released));
+}
+
+fn a_drag_counts_for_the_button_that_went_down_last() -> Result<(), String> {
+    let compositor = Scripted::start("buttons", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say(&format!("on drag {MENU}"));
+    settle(&compositor, &mut client);
+    compositor.with(|desk| {
+        desk.point(0, |pointer, surface| pointer.enter(20, surface, 11.0, 5.0));
+        desk.point(0, button(21, ButtonState::Pressed));
+        desk.point(0, |pointer, _| {
+            pointer.button(22, 0, 0x111, ButtonState::Pressed);
+        });
+        desk.point(0, |pointer, _| pointer.motion(0, 12.0, 5.0));
+    });
+    assert_eq!(grab(&compositor), Some((0, 22)));
+    assert!(client.finish());
+    Ok(())
+}
+
+/// A menu can get a key before its first frame, and open another one on it.
+fn a_key_that_comes_early_keeps_its_press() -> Result<(), String> {
+    let compositor = Scripted::start("early-key", offer(&[PLAIN]));
+    send_keymap(&compositor, KEYMAP);
+    let mut client = start(&compositor);
+    client.say(&format!("on up {MENU}"));
+    settle(&compositor, &mut client);
+    compositor.with(|desk| {
+        desk.silent = true;
+        click(desk, 0, 20.0, 20);
+    });
+    compositor.wait("no menu", |desk| desk.surfaces.get(1).map(|_| ()));
+    settle(&compositor, &mut client);
+    client.say(&format!("on key {MORE}"));
+    settle(&compositor, &mut client);
+    compositor.with(|desk| {
+        desk.type_at(1, |keyboard, surface| {
+            keyboard.enter(1, surface, Vec::new());
+        });
+        desk.type_at(1, key(60, 30, KeyState::Pressed));
+        desk.type_at(1, key(61, 30, KeyState::Released));
+    });
+    settle(&compositor, &mut client);
+    compositor.with(|desk| {
+        desk.silent = false;
+        desk.resize(1, (100, 60));
+    });
+    shown(&compositor, 2);
+    assert_eq!(grabs(&compositor), [Some((0, 21)), Some((0, 60))]);
+    assert!(client.finish());
+    Ok(())
+}
+
+/// The key went down before the strip had the keyboard.
+fn a_release_alone_is_no_press() -> Result<(), String> {
+    let compositor = Scripted::start("loose-key", offer(&[PLAIN]));
+    send_keymap(&compositor, KEYMAP);
+    let mut client = start(&compositor);
+    client.say(&format!("on release {MENU}"));
+    settle(&compositor, &mut client);
+    compositor.with(|desk| {
+        desk.type_at(0, |keyboard, surface| {
+            keyboard.enter(1, surface, Vec::new());
+        });
+        desk.type_at(0, key(61, 30, KeyState::Released));
+    });
+    assert_eq!(grab(&compositor), None);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_press_gives_one_menu_the_keyboard() -> Result<(), String> {
+    let compositor = Scripted::start("once", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    let other = "open other root below 60 4 90 20 70 60 grab";
+    client.say(&format!("on down {MENU} ; on drag {other}"));
+    settle(&compositor, &mut client);
+    compositor.with(|desk| {
+        desk.point(0, |pointer, surface| pointer.enter(20, surface, 11.0, 5.0));
+        desk.point(0, button(21, ButtonState::Pressed));
+    });
+    assert_eq!(grab(&compositor), Some((0, 21)));
+    compositor.with(|desk| desk.point(0, |pointer, _| pointer.motion(0, 12.0, 5.0)));
+    shown(&compositor, 2);
+    assert_eq!(grabs(&compositor), [None]);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_seat_that_is_gone_gives_no_menu_the_keyboard() -> Result<(), String> {
+    let offer = Offer {
+        seats: 2,
+        ..offer(&[PLAIN])
+    };
+    let compositor = Scripted::start("gone-seat", offer);
+    let mut client = start(&compositor);
+    client.say(&format!("on up {MENU}"));
+    settle(&compositor, &mut client);
+    let pointers = |desk: &Desk| (desk.pointers() == 2).then_some(());
+    compositor.wait("one mouse is missing", pointers);
+    compositor.with(|desk| {
+        desk.point_with(0, 0, |pointer, surface| {
+            pointer.enter(20, surface, 20.0, 5.0);
+        });
+        desk.point_with(0, 0, button(21, ButtonState::Pressed));
+        desk.point_with(0, 0, button(22, ButtonState::Released));
+        desk.unplug_seat();
+    });
+    assert_eq!(grab(&compositor), None);
+    client.say(&format!("on up {MORE}"));
+    settle(&compositor, &mut client);
+    compositor.with(|desk| {
+        desk.point_with(1, 1, |pointer, surface| {
+            pointer.enter(30, surface, 20.0, 5.0);
+        });
+        desk.point_with(1, 1, button(31, ButtonState::Pressed));
+        desk.point_with(1, 1, button(32, ButtonState::Released));
+    });
+    shown(&compositor, 2);
+    assert_eq!(grabs(&compositor), [None, None]);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_menu_that_closes_on_a_press_hears_no_release() -> Result<(), String> {
+    let compositor = Scripted::start("closed", offer(&[PLAIN]));
+    send_keymap(&compositor, KEYMAP);
+    let mut client = start(&compositor);
+    open_menus(&compositor, &mut client, &[MENU]);
+    client.say("on key close menu ; on release open other root below 60 4 90 20 70 60");
+    settle(&compositor, &mut client);
+    compositor.with(|desk| {
+        desk.type_at(1, |keyboard, surface| {
+            keyboard.enter(1, surface, Vec::new());
+        });
+        desk.type_at(1, key(40, 30, KeyState::Pressed));
+        desk.type_at(1, key(41, 30, KeyState::Released));
+    });
+    skip_to(&client, "menu is Closed");
+    settle(&compositor, &mut client);
+    assert_eq!(grabs(&compositor), [], "it heard the release");
+    assert!(client.finish());
+    Ok(())
+}
+
+/// The menu opens on a mere move, or has no frame yet, when the press comes.
+fn a_press_after_a_menu_opened_closes_it() -> Result<(), String> {
+    for on in ["move", "up"] {
+        let compositor = Scripted::start(on, offer(&[PLAIN]));
+        let mut client = start(&compositor);
+        client.say(&format!("on {on} {MENU}"));
+        settle(&compositor, &mut client);
+        compositor.with(move |desk| {
+            desk.silent = true;
+            if on == "up" {
+                click(desk, 0, 20.0, 20);
+            }
+            desk.point(0, |pointer, surface| pointer.enter(30, surface, 60.0, 5.0));
+            desk.point(0, |pointer, _| pointer.motion(0, 61.0, 5.0));
+            desk.point(0, button(31, ButtonState::Pressed));
+        });
+        skip_to(&client, "menu is Closed");
+        settle(&compositor, &mut client);
+        assert_eq!(grabs(&compositor), [], "on {on}");
+        assert!(client.finish());
+    }
+    Ok(())
+}
+
+/// The keyboard goes back only when the protocol objects of the menu go, and only
+/// the popup that opened last may.
+fn a_menu_takes_the_later_popups_along() -> Result<(), String> {
+    let compositor = Scripted::start("along", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open old root above 10 4 40 20 30 10");
+    shown(&compositor, 1);
+    open_menus(&compositor, &mut client, &[MENU]);
+    client.say("open tip root above 10 4 40 20 40 10");
+    shown(&compositor, 3);
+    settle(&compositor, &mut client);
+    client.say("close menu");
+    assert_eq!(left(&compositor, &[1]), [(40, 10), (100, 60)]);
+    let mut heard = said(&compositor, &mut client);
+    heard.sort_unstable();
+    assert_eq!(heard, ["menu is Closed", "tip is Closed"]);
+    assert!(client.finish());
+    Ok(())
+}
+
+/// The compositor takes the strip away right after the click on it.
+fn a_strip_that_goes_opens_no_menu() -> Result<(), String> {
+    let compositor = Scripted::start("inert", offer(&[PLAIN, WIDE]));
+    let mut client = start_with(&compositor, "shell-menus", |_| {});
+    shown(&compositor, 0);
+    client.say(&format!("on up {MENU}"));
+    settle(&compositor, &mut client);
+    compositor.with(|desk| {
+        click(desk, 0, 20.0, 20);
+        desk.unplug(PLAIN.name);
+    });
+    skip_to(&client, "menu is Failed(Refused)");
+    settle(&compositor, &mut client);
+    assert_eq!(grabs(&compositor), []);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_press_elsewhere_closes_the_menus_above_it() -> Result<(), String> {
+    let tip = "open tip root above 10 4 40 20 30 10";
+    let menu = "menu is Closed";
+    let more = "more is Closed";
+    for (at, x, wanted) in [
+        (0, 60.0, &[more, menu, "root down, open tip"][..]),
+        (0, 20.0, &[more, "root down, open menu tip"]),
+        (2, 50.0, &["menu down, open menu more tip"]),
+        (3, 5.0, &["more down, open menu more tip"]),
+    ] {
+        let compositor = Scripted::start("elsewhere", offer(&[PLAIN]));
+        let mut client = start(&compositor);
+        client.say(tip);
+        shown(&compositor, 1);
+        open_menus(&compositor, &mut client, &[MENU, MORE]);
+        compositor.with(move |desk| {
+            desk.point(at, |pointer, surface| pointer.enter(40, surface, x, 10.0));
+            desk.point(at, button(41, ButtonState::Pressed));
+        });
+        let mut heard = said(&compositor, &mut client);
+        heard.sort_by_key(|line| line.contains(" down"));
+        assert_eq!(heard, wanted, "a press at {x} on the surface {at}");
+        let tips = compositor.with(|desk| {
+            let small =
+                |one: &&Surface| one.popup.as_ref().is_some_and(|one| one.rules.size.0 == 30);
+            desk.popups().filter(small).count()
+        });
+        assert_eq!(tips, 1, "a popup without a grab stays");
+        assert!(client.finish());
+    }
+    let compositor = Scripted::start("item", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    let more_menu = "open more menu after 0 0 100 6 80 40 grab";
+    open_menus(&compositor, &mut client, &[MENU, more_menu]);
+    compositor.with(|desk| {
+        desk.point(1, |pointer, surface| pointer.enter(40, surface, 50.0, 30.0));
+        desk.point(1, button(41, ButtonState::Pressed));
+    });
+    let mut heard = said(&compositor, &mut client);
+    heard.sort_by_key(|line| line.contains(" down"));
+    assert_eq!(heard, [more, "menu down, open menu"]);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_new_menu_takes_the_place_of_the_open_ones() -> Result<(), String> {
+    let compositor = Scripted::start("next", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    open_menus(&compositor, &mut client, &[MENU, MORE]);
+    client.say("on key open other root below 60 4 90 20 70 60 grab");
+    settle(&compositor, &mut client);
+    send_keymap(&compositor, KEYMAP);
+    compositor.with(|desk| {
+        desk.type_at(0, |keyboard, surface| {
+            keyboard.enter(1, surface, Vec::new());
+        });
+        desk.type_at(0, key(50, 30, KeyState::Pressed));
+        desk.type_at(0, key(51, 30, KeyState::Released));
+    });
+    shown(&compositor, 3);
+    assert_eq!(compositor.with(|desk| desk.popups().count()), 1);
+    assert_eq!(grab(&compositor), Some((0, 50)));
+    let mut heard = said(&compositor, &mut client);
+    heard.retain(|line| line.ends_with("Closed"));
+    heard.sort_unstable();
+    assert_eq!(heard, ["menu is Closed", "more is Closed"]);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn escape_closes_the_menu_that_has_the_keyboard() -> Result<(), String> {
+    const ESCAPE: u32 = 1;
+    let compositor = Scripted::start("escape", offer(&[PLAIN]));
+    send_keymap(&compositor, KEYMAP);
+    let mut client = start(&compositor);
+    open_menus(&compositor, &mut client, &[MENU, MORE]);
+    for (at, wanted) in [(2, "more is Closed"), (1, "menu is Closed")] {
+        compositor.with(move |desk| {
+            desk.type_at(at, |keyboard, surface| {
+                keyboard.enter(1, surface, Vec::new());
+            });
+            desk.type_at(at, key(50, ESCAPE, KeyState::Pressed));
+            desk.type_at(at, key(51, ESCAPE, KeyState::Released));
+        });
+        compositor.wait("the menu stays", move |desk| {
+            (desk.popups().count() == at - 1).then_some(())
+        });
+        let mut heard = said(&compositor, &mut client);
+        heard.retain(|line| line.ends_with("Closed"));
+        assert_eq!(heard, [wanted]);
+    }
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_menu_of_a_panel_takes_the_keys_and_gives_them_back() -> Result<(), String> {
+    const A: u32 = 30;
+    const ESCAPE: u32 = 1;
+    const Q: u32 = 16;
+    let session = Wayland::start("menu", &[("zwlr_layer_shell_v1", 4)])?;
+    let window = Client::start(session.client(&this("types-window")));
+    wait_for_window(&session, &window);
+    let mut client = Client::start(session.client(&this("menus")));
+    client.say("where");
+    let (_, here) = client.until(|line| line.starts_with("on "));
+    let here = here.expect("a monitor");
+    let (_, left) = here.rsplit_once(' ').expect("a name and a place");
+    let left: u32 = left.parse().expect("a place");
+    let tap = |code: u32| {
+        session.key(code, true);
+        session.key(code, false);
+    };
+    for end in ["escape", "press", "nested"] {
+        client.say(&format!("on up {MENU}"));
+        client.say("ready");
+        skip_to(&client, "ready");
+        session.click(left + 24, 12);
+        skip_to(&window, "it focused false");
+        tap(A);
+        skip_to(&client, "menu key 'a'");
+        match end {
+            "nested" => {
+                client.say(&format!("on up {MORE}"));
+                client.say("ready");
+                skip_to(&client, "ready");
+                session.click(left + 64, 60);
+                skip_to(&client, "menu focused false");
+                tap(A);
+                skip_to(&client, "more key 'a'");
+                tap(ESCAPE);
+                skip_to(&client, "more is Closed");
+                skip_to(&client, "menu focused true");
+                tap(A);
+                skip_to(&client, "menu key 'a'");
+                tap(ESCAPE);
+            }
+            "escape" => tap(ESCAPE),
+            _ => session.click(left + 600, 400),
+        }
+        skip_to(&client, "menu is Closed");
+        skip_to(&window, "it focused true");
+        tap(Q);
+        skip_to(&window, "it left down 'q' \"q\"");
+    }
+    assert!(client.finish());
+    assert!(window.finish());
     Ok(())
 }
 
@@ -532,7 +1122,7 @@ fn a_popup_stays_on_its_monitor_at_every_scale() -> Result<(), String> {
         client.say("where");
         let (_, here) = client.until(|line| line.starts_with("on "));
         let there = match here.as_deref() {
-            Some("on HEADLESS-1") => "HEADLESS-2",
+            Some(on) if on.starts_with("on HEADLESS-1") => "HEADLESS-2",
             _ => "HEADLESS-1",
         };
         client.say(&format!("move {there}"));
@@ -562,6 +1152,8 @@ struct Opened {
 thread_local! {
     static OPENED: RefCell<HashMap<String, Opened>> = RefCell::default();
     static HANDLES: RefCell<HashMap<String, WindowHandle>> = RefCell::default();
+    /// An event and what to do when it happens.
+    static ARMED: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
 }
 
 /// Remembers the scope that runs as the window `name`.
@@ -574,15 +1166,77 @@ fn note(name: &str, size: RwSignal<Size>) {
 fn content(name: &str, size: RwSignal<Size>) -> Element<Panel> {
     note(name, size.clone());
     let height = size.clone();
-    panel()
+    listens(name)
         .width(move || px(size.get().width))
         .height(move || px(height.get().height))
         .background(Color::rgb(0, 0, 255))
 }
 
+/// An element that tells what happens to the window `name`, and does what waits
+/// for that.
+fn listens(name: &str) -> Element<Panel> {
+    let (down, drags) = (name.to_owned(), Rc::new(Cell::new(false)));
+    let (pressed, released) = (Rc::clone(&drags), Rc::clone(&drags));
+    let keys = name.to_owned();
+    let (shows, mut before) = (name.to_owned(), window::focused());
+    RenderEffect::new(move || {
+        let focused = window::focused();
+        if std::mem::replace(&mut before, focused) != focused {
+            println!("{shows} focused {focused}");
+        }
+    });
+    panel()
+        .on_pointer_down(move |_| {
+            pressed.set(true);
+            println!("{down} down, open {}", still_open().join(" "));
+            happens("down");
+        })
+        .on_pointer_move(move |_| happens(if drags.get() { "drag" } else { "move" }))
+        .on_pointer_up(move |_| {
+            released.set(false);
+            happens("up");
+        })
+        .focusable()
+        .autofocus()
+        .on_key(move |event| {
+            if let Key::Character(key) = &event.key {
+                if event.pressed && !event.repeat {
+                    println!("{keys} key '{key}'");
+                }
+                happens(match (event.pressed, event.repeat) {
+                    (true, false) => "key",
+                    (true, true) => "again",
+                    _ => "release",
+                });
+            }
+            Handled::No
+        })
+}
+
+/// Returns the names of the popups that are open.
+fn still_open() -> Vec<String> {
+    let mut open: Vec<_> = HANDLES.with_borrow(|all| {
+        let open = all.iter().filter(|(_, handle)| !handle.state().is_over());
+        open.map(|(name, _)| name.clone()).collect()
+    });
+    open.sort_unstable();
+    open
+}
+
+/// Does what waits for `event`, once.
+fn happens(event: &str) {
+    let armed = ARMED.with_borrow_mut(|armed| armed.take_if(|(on, _)| on == event));
+    if let Some((_, line)) = armed {
+        follow(&line);
+    }
+}
+
 /// Opens a popup as `words` say: its name, that of its parent, the side, further
-/// words on the place, the edges of the anchor, and the size.
+/// words on the place, the edges of the anchor, the size, and whether it grabs.
 fn open(words: &[&str]) {
+    let mut words = words.to_vec();
+    let grab = words.last() == Some(&"grab");
+    words.truncate(words.len() - usize::from(grab));
     let (words, numbers) = words.split_at(words.len() - 6);
     let numbers: Vec<f32> = numbers
         .iter()
@@ -600,6 +1254,7 @@ fn open(words: &[&str]) {
             other => panic!("no place is {other}"),
         };
     }
+    let place = place.grab(grab);
     let size = RwSignal::new(Size::new(numbers[4], numbers[5]));
     let name = words[0].to_owned();
     let scope = OPENED.with_borrow(|all| all[words[1]].scope.clone());
@@ -620,9 +1275,25 @@ fn open(words: &[&str]) {
 }
 
 /// Does what `line` says, and returns whether it knows it.
+///
+/// A semicolon joins two of them, the second of which waits for the event that the
+/// first one names, if it does.
 fn follow(line: &str) -> bool {
+    if let Some((one, next)) = line.split_once(" ; ") {
+        if let Some(armed) = one.strip_prefix("on ") {
+            let (event, then) = armed.split_once(' ').expect("an event and a deed");
+            ARMED.set(Some((event.to_owned(), format!("{then} ; {next}"))));
+            return true;
+        }
+        return follow(one) && follow(next);
+    }
     let words: Vec<_> = line.split(' ').collect();
     match words[..] {
+        ["on", event, ..] => {
+            let then = words[2..].join(" ");
+            ARMED.set(Some((event.to_owned(), then)));
+        }
+        ["ready"] => println!("ready"),
         ["open", ..] => open(&words[1..]),
         ["close", name] => {
             HANDLES.with_borrow(|all| all[name].clone()).close();
@@ -632,8 +1303,15 @@ fn follow(line: &str) -> bool {
             scope.with(|| window::set_output(monitor(output)));
         }
         ["where"] => {
-            let output = window::output().and_then(|output| output.name);
-            println!("on {}", output.unwrap_or_default());
+            let root = OPENED.with_borrow(|all| all["root"].scope.clone());
+            root.with(|| {
+                RenderEffect::new(|| {
+                    if let Some(output) = window::output() {
+                        let name = output.name.unwrap_or_default();
+                        println!("on {name} {}", output.position.x);
+                    }
+                });
+            });
         }
         ["size", name, width, height] => {
             let size = OPENED.with_borrow(|all| all[name].size.clone());
@@ -657,7 +1335,7 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
             note("app", RwSignal::new(Size::default()));
             window::open(strip(), || {
                 note("root", RwSignal::new(Size::default()));
-                panel()
+                listens("root").width(pct(100.0)).height(pct(100.0))
             });
             panel()
         };
@@ -669,7 +1347,7 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
         if !window::supports(Capability::Popup) {
             println!("no popups");
         }
-        panel()
+        listens("root").width(pct(100.0)).height(pct(100.0))
     };
     Some(exit(run_with(options, build, |_| listen_for(follow))))
 }

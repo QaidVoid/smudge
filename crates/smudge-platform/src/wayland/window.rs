@@ -28,6 +28,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
 };
 
 use super::outputs::SCALE_STEPS;
+use super::pointer::Heard;
 use super::popup::Popup;
 use super::present::ShmPresenter;
 use super::{Shell, State};
@@ -81,7 +82,7 @@ struct Objects {
     /// Whether it has shown a frame.
     drawn: Cell<bool>,
     /// The keys that wait for the first frame, until the app hears of them.
-    early: RefCell<Option<Vec<InputEvent>>>,
+    early: RefCell<Option<Vec<Heard>>>,
 }
 
 impl Drop for Objects {
@@ -231,6 +232,9 @@ impl Shown {
         match parent {
             Some(_) => {
                 let window = Rc::downgrade(self);
+                if self.popup.as_ref().is_some_and(Popup::is_menu) {
+                    shell.menus.borrow_mut().push(Weak::clone(&window));
+                }
                 self.with_stack(|stack| {
                     stack.push(Stacked {
                         key,
@@ -295,13 +299,18 @@ impl Shown {
         }
     }
 
-    /// Returns the last popup that opened right beside this window, if one is open.
+    /// Returns the last popup that cannot outlive this window, if one is open. Those
+    /// are the ones right beside it, and for a menu each that opened later, because
+    /// it has the keyboard until its protocol objects go.
     fn last_popup(&self) -> Option<Rc<Shown>> {
+        let key = self.objects.borrow().as_ref()?.key;
+        let grabs = self.popup.as_ref().is_some_and(|popup| popup.grabs.get());
         self.with_stack(|stack| {
-            let mut open = stack.iter().rev().filter_map(|one| one.window.upgrade());
+            let later = stack.iter().rev().take_while(|one| one.key != key);
+            let mut open = later.filter_map(|one| one.window.upgrade());
             open.find(|one| {
                 let popup = one.popup.as_ref();
-                one.is_open() && popup.is_some_and(|popup| popup.is_beside(self))
+                one.is_open() && (grabs || popup.is_some_and(|popup| popup.is_beside(self)))
             })
         })?
     }
@@ -544,26 +553,26 @@ impl Shown {
         self.draws() && self.redraw.take()
     }
 
-    /// Returns whether `input` comes too early for the window, because its first
+    /// Returns `heard`, unless it comes too early for the window, because its first
     /// frame decides what has the focus in it. Keys wait for that frame, and the
     /// rest is forgotten.
-    pub(super) fn is_early(&self, input: &InputEvent) -> bool {
+    pub(super) fn in_time(&self, heard: Heard) -> Option<Heard> {
         let objects = self.objects.borrow();
         let early = objects.as_ref().map(|objects| objects.early.borrow_mut());
         let Some(mut early) = early else {
-            return false;
+            return Some(heard);
         };
         let Some(keys) = early.as_mut() else {
-            return false;
+            return Some(heard);
         };
-        if matches!(input, InputEvent::Key(_)) && keys.len() < WAITING {
-            keys.push(input.clone());
+        if matches!(heard.input, InputEvent::Key(_)) && keys.len() < WAITING {
+            keys.push(heard);
         }
-        true
+        None
     }
 
     /// Returns what the app hears first, once the window has shown a frame.
-    pub(super) fn first_input(&self) -> Option<Vec<InputEvent>> {
+    pub(super) fn first_input(&self) -> Option<Vec<Heard>> {
         let objects = self.objects.borrow();
         let objects = objects.as_ref().filter(|objects| objects.drawn.get())?;
         let keys = objects.early.take()?;
