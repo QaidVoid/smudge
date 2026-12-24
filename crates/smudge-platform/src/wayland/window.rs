@@ -202,8 +202,8 @@ pub(crate) struct Shown {
     logical: Cell<(u32, u32)>,
     /// The scale in steps of 1/[`SCALE_STEPS`].
     scale: Cell<u32>,
-    /// Whether the scale is another one than the app knows.
-    rescaled: Cell<bool>,
+    /// Whether the scale or the size is another one than the app knows.
+    outdated: Cell<bool>,
     /// Whether the compositor took the window away.
     pub(super) closed: Cell<bool>,
     /// The other monitor that the app wants the window on, for which it has to
@@ -346,7 +346,7 @@ impl Shown {
         self.configure.take();
         self.logical.take();
         self.moves_to.take();
-        for flag in [&self.rescaled, &self.closed, &self.redraw, &self.waits] {
+        for flag in [&self.outdated, &self.closed, &self.redraw, &self.waits] {
             flag.set(false);
         }
         self.cursor.set(Cursor::Default);
@@ -403,6 +403,39 @@ impl Shown {
         self.closed.get() || parent.unwrap_or(false)
     }
 
+    /// Carries out `command` in an ordinary window, and returns whether the
+    /// compositor heard of it or the window did it alone.
+    fn obey(&self, command: WindowCommand) -> bool {
+        let objects = self.objects.borrow();
+        let (Some(own), Some(objects)) = (&self.toplevel, objects.as_ref()) else {
+            return false;
+        };
+        let Role::Toplevel { toplevel, .. } = &objects.role else {
+            return false;
+        };
+        if let WindowCommand::SetSize(size) = command {
+            // The first size comes from the compositor.
+            if let Some(size) = own.choose(toplevel, size)
+                && self.logical.get().0 > 0
+            {
+                self.logical.set(size);
+                self.outdated.set(true);
+            }
+            return true;
+        }
+        let is_limit = matches!(
+            command,
+            WindowCommand::SetMinSize(_)
+                | WindowCommand::SetMaxSize(_)
+                | WindowCommand::SetResizable(_)
+        );
+        let is_heard = own.obey(toplevel, command, &self.shell);
+        if is_limit {
+            objects.surface.commit();
+        }
+        is_heard
+    }
+
     /// Returns whether the window has to open again to change what is fixed
     /// while it is open.
     fn reopens(&self) -> bool {
@@ -437,6 +470,11 @@ impl Shown {
 
     /// Follows what the app changed in `attributes` while the window opens.
     pub(super) fn follow(&self, attributes: &WindowAttributes) {
+        if let (Some(own), Some(objects)) = (&self.toplevel, self.objects.borrow().as_ref())
+            && let Role::Toplevel { toplevel, .. } = &objects.role
+        {
+            own.follow(toplevel, attributes);
+        }
         if let SurfaceRole::Layer(layer) = &attributes.role
             && *layer != *self.layer.borrow()
         {
@@ -504,7 +542,7 @@ impl Shown {
             return Some(News::Reopens);
         }
         let configure = self.configure.take();
-        let rescaled = self.rescaled.take();
+        let outdated = self.outdated.take();
         if let Some(Configure { serial, size }) = configure {
             let own = |length: f32| (length.round() as u32).max(1);
             let own = match (&self.popup, &self.toplevel) {
@@ -532,9 +570,9 @@ impl Shown {
                     objects.surface.commit();
                 }
             }
-        } else if !rescaled || self.logical.get().0 == 0 {
+        } else if !outdated || self.logical.get().0 == 0 {
             // A scale alone says nothing before the first size.
-            self.rescaled.set(rescaled);
+            self.outdated.set(outdated);
             return None;
         }
         let (width, height) = self.logical.get();
@@ -728,7 +766,8 @@ impl Shown {
 
     /// Returns whether the run loop has something to do for the window at once.
     pub(super) fn is_busy(&self) -> bool {
-        self.draws() || self.reopens() || self.closed.get()
+        let is_outdated = self.outdated.get() && self.logical.get().0 > 0;
+        self.draws() || self.reopens() || self.closed.get() || is_outdated
     }
 
     /// Hands what was asked of the surface to the compositor as one change.
@@ -786,7 +825,7 @@ impl Shown {
     /// Takes another scale from the compositor.
     fn rescale(&self, scale: u32) {
         if scale > 0 && self.scale.replace(scale) != scale {
-            self.rescaled.set(true);
+            self.outdated.set(true);
             self.change_cursor();
         }
     }
@@ -889,7 +928,7 @@ impl LayerWindow {
             configure: Cell::default(),
             logical: Cell::default(),
             scale: Cell::new(SCALE_STEPS),
-            rescaled: Cell::default(),
+            outdated: Cell::default(),
             closed: Cell::default(),
             moves_to: Cell::default(),
             reserved: Cell::default(),
@@ -927,14 +966,14 @@ impl LayerWindow {
                 let surface = shown.surface();
                 return surface.is_some_and(|surface| shown.shell.bring_to_front(surface));
             }
+            SurfaceRequest::Command(WindowCommand::RequestAttention)
+                if shown.toplevel.is_some() =>
+            {
+                let surface = shown.surface();
+                return surface.is_some_and(|surface| shown.shell.point_to(surface));
+            }
             SurfaceRequest::Command(command) if shown.toplevel.is_some() => {
-                let objects = shown.objects.borrow();
-                let role = objects.as_ref().map(|objects| &objects.role);
-                let (Some(own), Some(Role::Toplevel { toplevel, .. })) = (&shown.toplevel, role)
-                else {
-                    return false;
-                };
-                return own.obey(toplevel, command, &shown.shell);
+                return shown.obey(command);
             }
             SurfaceRequest::Command(WindowCommand::MoveTo(output)) => return shown.go_to(output),
             SurfaceRequest::Title(title) => {

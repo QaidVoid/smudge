@@ -30,14 +30,15 @@ const LONGEST: usize = 1024;
 pub(super) struct Toplevel {
     title: RefCell<String>,
     app_id: Option<String>,
-    /// The least and the most that the window takes, with zero for no limit.
-    limits: [(i32, i32); 2],
+    /// The least and the most that a person can make of the window.
+    least: Cell<Option<Size>>,
+    most: Cell<Option<Size>>,
     /// Whether the compositor is asked to draw the frame.
     decorated: bool,
-    resizable: bool,
+    resizable: Cell<bool>,
     /// Whether it starts maximized or over a whole screen.
     maximized: bool,
-    fullscreen: bool,
+    fullscreen: Cell<bool>,
     /// What a dialog belongs to.
     parent: Weak<Shown>,
     /// The size in logical pixels that the window chooses, which is the last one
@@ -68,6 +69,7 @@ struct Told {
 pub(super) struct Offered {
     maximize: bool,
     minimize: bool,
+    fullscreen: bool,
     menu: bool,
 }
 
@@ -77,6 +79,7 @@ impl Default for Offered {
         Offered {
             maximize: true,
             minimize: true,
+            fullscreen: true,
             menu: true,
         }
     }
@@ -88,6 +91,7 @@ impl Offered {
         let each = [
             (self.maximize, Capability::Maximize),
             (self.minimize, Capability::Minimize),
+            (self.fullscreen, Capability::Fullscreen),
             (self.menu, Capability::WindowMenu),
         ];
         each.into_iter()
@@ -99,18 +103,20 @@ impl Toplevel {
     /// Describes a window with `attributes`, which belongs to `parent` if it is a
     /// dialog.
     pub(super) fn new(attributes: &WindowAttributes, parent: Option<&Rc<Shown>>) -> Toplevel {
-        let (own, limits) = sizes(attributes);
+        let (least, most) = (attributes.min_size, attributes.max_size);
+        let own = within(attributes.size, least, most);
         let kind = &attributes.role;
         let dialog = matches!(kind, SurfaceRole::Toplevel(ToplevelKind::Dialog { .. }));
         let parent = parent.filter(|_| dialog);
         Toplevel {
             title: RefCell::new(attributes.title.clone()),
             app_id: attributes.app_id.clone(),
-            limits,
+            least: Cell::new(least),
+            most: Cell::new(most),
             decorated: attributes.decorations,
-            resizable: attributes.resizable,
+            resizable: Cell::new(attributes.resizable),
             maximized: attributes.maximized,
-            fullscreen: attributes.fullscreen,
+            fullscreen: Cell::new(attributes.fullscreen),
             parent: parent.map(Rc::downgrade).unwrap_or_default(),
             own: Cell::new(own),
             told: Cell::default(),
@@ -134,9 +140,7 @@ impl Toplevel {
         if let Some(app_id) = &self.app_id {
             toplevel.set_app_id(short(app_id));
         }
-        let [(least_width, least_height), (most_width, most_height)] = self.limits;
-        toplevel.set_min_size(least_width, least_height);
-        toplevel.set_max_size(most_width, most_height);
+        self.limit(&toplevel);
         if let Some(parent) = self.parent() {
             parent.with_role(|role| {
                 if let Role::Toplevel {
@@ -150,7 +154,7 @@ impl Toplevel {
         if self.maximized {
             toplevel.set_maximized();
         }
-        if self.fullscreen {
+        if self.fullscreen.get() {
             toplevel.set_fullscreen(output);
         }
         let decoration = shell.decorations.as_ref().map(|all| {
@@ -187,6 +191,62 @@ impl Toplevel {
             toplevel.set_title(short(title));
             self.title.replace(title.to_owned());
         }
+    }
+
+    /// Follows what the app changed in `attributes` before the compositor answered
+    /// the window whose protocol object is `toplevel`. The first frame makes the
+    /// limits count.
+    pub(super) fn follow(&self, toplevel: &XdgToplevel, attributes: &WindowAttributes) {
+        let (least, most) = (attributes.min_size, attributes.max_size);
+        let own = within(attributes.size, least, most);
+        let changed = [
+            self.own.replace(own) != own,
+            self.least.replace(least) != least,
+            self.most.replace(most) != most,
+            self.resizable.replace(attributes.resizable) != attributes.resizable,
+        ];
+        if changed.contains(&true) {
+            self.limit(toplevel);
+        }
+        let fullscreen = attributes.fullscreen;
+        if self.fullscreen.replace(fullscreen) != fullscreen {
+            cover(toplevel, fullscreen);
+        }
+    }
+
+    /// Tells the compositor how small and how large a person can make the window
+    /// whose protocol object is `toplevel`. The next commit makes it count.
+    ///
+    /// The protocol ends the connection of an app whose most is less than its least,
+    /// also in between the two requests, so the old most goes first.
+    fn limit(&self, toplevel: &XdgToplevel) {
+        let limits = if self.resizable.get() {
+            limits(self.least.get(), self.most.get())
+        } else {
+            let (width, height) = self.own.get();
+            [(width as i32, height as i32); 2]
+        };
+        let [least, most] = limits;
+        toplevel.set_max_size(0, 0);
+        toplevel.set_min_size(least.0, least.1);
+        toplevel.set_max_size(most.0, most.1);
+    }
+
+    /// Lets the window choose `size` for itself, and returns whether it has that
+    /// size at once. One that the compositor fits somewhere takes it when it is on
+    /// its own again. Nothing changes for what is no size.
+    pub(super) fn choose(&self, toplevel: &XdgToplevel, size: Size) -> Option<(u32, u32)> {
+        if !size.width.is_finite() || !size.height.is_finite() {
+            return None;
+        }
+        let own = (whole(size.width) as u32, whole(size.height) as u32);
+        self.own.set(own);
+        if !self.resizable.get() {
+            self.limit(toplevel);
+        }
+        let now = self.now.get();
+        let is_fitted = now.maximized || now.fullscreen || now.tiled != TiledEdges::default();
+        (!is_fitted).then_some(own)
     }
 
     /// Carries out `command` in the window whose protocol object is `toplevel`, and
@@ -237,6 +297,19 @@ impl Toplevel {
                 };
                 toplevel.set_fullscreen(Some(output));
             }
+            WindowCommand::SetFullscreen(fullscreen) => cover(toplevel, fullscreen),
+            WindowCommand::SetMinSize(size) => {
+                self.least.set(size);
+                self.limit(toplevel);
+            }
+            WindowCommand::SetMaxSize(size) => {
+                self.most.set(size);
+                self.limit(toplevel);
+            }
+            WindowCommand::SetResizable(resizable) => {
+                self.resizable.set(resizable);
+                self.limit(toplevel);
+            }
             _ => return false,
         }
         true
@@ -256,7 +329,7 @@ impl Toplevel {
             .with_maximized(self.is_maximized())
             .with_fullscreen(self.is_fullscreen())
             .with_tiled(self.tiled())
-            .with_resizable(self.resizable)
+            .with_resizable(self.resizable.get())
     }
 
     /// Takes what the compositor said, and returns the size in logical pixels that
@@ -296,7 +369,17 @@ impl Toplevel {
 
     /// Returns whether the window opens over a whole screen.
     pub(super) fn starts_fullscreen(&self) -> bool {
-        self.fullscreen
+        self.fullscreen.get()
+    }
+}
+
+/// Asks for the window of `toplevel` to cover the screen that the compositor
+/// chooses, or no longer.
+fn cover(toplevel: &XdgToplevel, fullscreen: bool) {
+    if fullscreen {
+        toplevel.set_fullscreen(None);
+    } else {
+        toplevel.unset_fullscreen();
     }
 }
 
@@ -306,30 +389,35 @@ fn short(text: &str) -> String {
     text[..text.floor_char_boundary(LONGEST)].replace('\0', "")
 }
 
-/// Returns the size in logical pixels that a window with `attributes` starts with,
-/// and the least and the most that it takes, with zero for no limit. The protocol
-/// ends the connection of an app whose limits contradict each other.
-fn sizes(attributes: &WindowAttributes) -> ((u32, u32), [(i32, i32); 2]) {
-    let along = |own: f32, least: Option<f32>, most: Option<f32>| {
-        let whole = |length: f32| (length.round() as i32).clamp(1, i16::MAX.into());
-        let least = least.map_or(0, whole);
-        let most = most.map_or(0, |most| whole(most).max(least));
+/// Returns `length` as the compositor takes one for a window that has a pixel at
+/// least.
+fn whole(length: f32) -> i32 {
+    (length.round() as i32).clamp(1, i16::MAX.into())
+}
+
+/// Returns the limits `least` and `most` as the protocol takes them, with zero for
+/// none. The most is never less than the least.
+fn limits(least: Option<Size>, most: Option<Size>) -> [(i32, i32); 2] {
+    let pixels = |size: Size| (whole(size.width), whole(size.height));
+    let least = least.map_or((0, 0), pixels);
+    let most = most.map(pixels);
+    let most = most.map_or((0, 0), |most| (most.0.max(least.0), most.1.max(least.1)));
+    [least, most]
+}
+
+/// Returns the size in logical pixels that a window starts with, which is `size`
+/// between `least` and `most`.
+fn within(size: Size, least: Option<Size>, most: Option<Size>) -> (u32, u32) {
+    let [least, most] = limits(least, most);
+    let along = |own: f32, least: i32, most: i32| {
         let own = whole(own).max(least);
         let own = if most == 0 { own } else { own.min(most) };
-        let limits = if attributes.resizable {
-            (least, most)
-        } else {
-            (own, own)
-        };
-        (own.unsigned_abs(), limits)
+        own.unsigned_abs()
     };
-    let (least, most) = (attributes.min_size, attributes.max_size);
-    let width = |size: Size| size.width;
-    let height = |size: Size| size.height;
-    let size = attributes.size;
-    let (wide, widths) = along(size.width, least.map(width), most.map(width));
-    let (high, heights) = along(size.height, least.map(height), most.map(height));
-    ((wide, high), [(widths.0, heights.0), (widths.1, heights.1)])
+    (
+        along(size.width, least.0, most.0),
+        along(size.height, least.1, most.1),
+    )
 }
 
 /// Returns whether the `list` of the compositor has `value`.
@@ -406,6 +494,7 @@ impl Dispatch<XdgToplevel, u64> for State {
                 let offered = Offered {
                     maximize: has(&capabilities, WmCapabilities::Maximize),
                     minimize: has(&capabilities, WmCapabilities::Minimize),
+                    fullscreen: has(&capabilities, WmCapabilities::Fullscreen),
                     menu: has(&capabilities, WmCapabilities::WindowMenu),
                 };
                 if state.0.offered.replace(offered) != offered {

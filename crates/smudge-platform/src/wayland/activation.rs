@@ -178,11 +178,22 @@ impl Shell {
     /// that the app handles right now. Without one the compositor may refuse.
     /// Returns whether the compositor can be asked.
     pub(super) fn bring_to_front(&self, surface: WlSurface) -> bool {
+        self.activate(surface, self.handled_press())
+    }
+
+    /// Points the person to the window that has `surface`. A compositor marks the
+    /// window that asks for the front without a press, and leaves it where it is.
+    /// Returns whether the compositor can be asked.
+    pub(super) fn point_to(&self, surface: WlSurface) -> bool {
+        self.activate(surface, None)
+    }
+
+    fn activate(&self, surface: WlSurface, press: Option<Press>) -> bool {
         let Some(activation) = &self.activation else {
             return false;
         };
         let object = activation.get_activation_token(&self.queue, ());
-        if let Some(press) = self.handled_press() {
+        if let Some(press) = press {
             self.name_press(&object, &press);
         }
         object.commit();

@@ -69,6 +69,26 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         limits_that_contradict_each_other_do_not_end_the_app,
     ),
     (
+        "a_window_takes_the_size_that_code_gives_it",
+        a_window_takes_the_size_that_code_gives_it,
+    ),
+    (
+        "a_size_from_code_waits_for_the_first_answer",
+        a_size_from_code_waits_for_the_first_answer,
+    ),
+    (
+        "a_window_can_take_back_that_it_covers_the_screen_before_it_shows",
+        a_window_can_take_back_that_it_covers_the_screen_before_it_shows,
+    ),
+    (
+        "code_changes_how_far_a_person_resizes_a_window",
+        code_changes_how_far_a_person_resizes_a_window,
+    ),
+    (
+        "a_window_covers_the_screen_and_comes_back",
+        a_window_covers_the_screen_and_comes_back,
+    ),
+    (
         "a_window_shows_the_title_that_the_app_sets",
         a_window_shows_the_title_that_the_app_sets,
     ),
@@ -151,6 +171,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_window_asks_for_the_front_with_its_own_press",
         a_window_asks_for_the_front_with_its_own_press,
+    ),
+    (
+        "a_window_that_wants_attention_names_no_press",
+        a_window_that_wants_attention_names_no_press,
     ),
     (
         "a_window_that_closed_asks_for_no_front",
@@ -346,6 +370,130 @@ fn limits_that_contradict_each_other_do_not_end_the_app() -> Result<(), String> 
     client.say("open fixed");
     let limits = read(&compositor, 2, |window| window.limits);
     assert_eq!(limits, [(300, 200); 2], "nobody can resize it");
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_window_takes_the_size_that_code_gives_it() -> Result<(), String> {
+    let compositor = Scripted::start("given", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    settle(&compositor, &mut client);
+    client.say("size plain 700 250");
+    wait_for_size(&compositor, 1, (700, 250));
+    compositor.with(|desk| desk.tell(1, (800, 600), &[State::Maximized]));
+    wait_for_size(&compositor, 1, (800, 600));
+    client.say("size plain 320 240");
+    client.say("size plain NaN 240");
+    settle(&compositor, &mut client);
+    wait_for_size(&compositor, 1, (800, 600));
+    compositor.with(|desk| desk.tell(1, (0, 0), &[]));
+    wait_for_size(&compositor, 1, (320, 240));
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_size_from_code_waits_for_the_first_answer() -> Result<(), String> {
+    let compositor = Scripted::start("early", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    compositor.with(|desk| desk.silent = true);
+    client.say("open plain");
+    compositor.wait("the window never asks", |desk| {
+        let trace = &desk.surfaces.get(1)?.trace;
+        trace.contains(&String::from("commit")).then_some(())
+    });
+    for line in [
+        "size plain 320 240",
+        "least plain 250 150",
+        "most plain none",
+        "cover plain true",
+        "cover plain false",
+    ] {
+        client.say(line);
+    }
+    settle(&compositor, &mut client);
+    compositor.with(|desk| {
+        let surface = &desk.surfaces[1];
+        assert!(surface.picture.is_none(), "nothing is agreed");
+        let mut covers = surface.trace.iter().rev();
+        let covers = covers.find(|one| one.contains("fullscreen"));
+        assert!(covers.is_none_or(|last| last == "unset_fullscreen"));
+        desk.tell(1, (0, 0), &[]);
+    });
+    wait_for_size(&compositor, 1, (320, 240));
+    let limits = read(&compositor, 1, |window| window.limits);
+    assert_eq!(limits, [(250, 150), (0, 0)]);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_window_can_take_back_that_it_covers_the_screen_before_it_shows() -> Result<(), String> {
+    let compositor = Scripted::start("takes-back", offer(&[PLAIN, WIDE]));
+    let mut client = start(&compositor);
+    shown(&compositor, 0);
+    compositor.with(|desk| desk.silent = true);
+    client.say("open covers");
+    let last = |what: &'static str| {
+        compositor.wait(&format!("no {what}"), move |desk| {
+            let trace = &desk.surfaces.get(1)?.trace;
+            (trace.last()? == what).then_some(())
+        });
+    };
+    last("commit");
+    client.say("cover covers false");
+    last("unset_fullscreen");
+    compositor.with(|desk| desk.tell(1, (0, 0), &[]));
+    wait_for_size(&compositor, 1, (450, 300));
+    assert!(client.finish());
+    Ok(())
+}
+
+fn code_changes_how_far_a_person_resizes_a_window() -> Result<(), String> {
+    let compositor = Scripted::start("bounds", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open plain");
+    let wait = |limits: [(i32, i32); 2]| {
+        compositor.wait(&format!("never {limits:?}"), move |desk| {
+            let toplevel = desk.surfaces.get(1)?.toplevel.as_ref()?;
+            (toplevel.limits == limits).then_some(())
+        });
+    };
+    wait([(200, 100), (600, 500)]);
+    client.say("least plain 700 50");
+    wait([(700, 50), (700, 500)]);
+    client.say("most plain none");
+    wait([(700, 50), (0, 0)]);
+    client.say("fixed plain true");
+    wait([(300, 200); 2]);
+    client.say("size plain 320 240");
+    wait_for_size(&compositor, 1, (320, 240));
+    wait([(320, 240); 2]);
+    client.say("fixed plain false");
+    wait([(700, 50), (0, 0)]);
+    let lines = said(&compositor, &mut client);
+    let bound = |line: &&String| line.starts_with("plain resizable");
+    let bounds: Vec<_> = lines.iter().filter(bound).collect();
+    let all = ["true", "false", "true"].map(|is| format!("plain resizable {is}"));
+    assert_eq!(bounds, all.iter().collect::<Vec<_>>());
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_window_covers_the_screen_and_comes_back() -> Result<(), String> {
+    let compositor = Scripted::start("covers", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    client.say("cover plain true");
+    let asks = asked(&compositor, 1, "set_fullscreen");
+    assert_eq!(asks, "set_fullscreen anywhere");
+    compositor.with(|desk| desk.tell(1, (800, 600), &[State::Fullscreen]));
+    wait_for_size(&compositor, 1, (800, 600));
+    client.say("cover plain false");
+    asked(&compositor, 1, "unset_fullscreen");
+    compositor.with(|desk| desk.tell(1, (0, 0), &[]));
+    wait_for_size(&compositor, 1, (300, 200));
     assert!(client.finish());
     Ok(())
 }
@@ -649,7 +797,7 @@ fn an_app_knows_the_commands_that_the_compositor_has() -> Result<(), String> {
     shown(&compositor, 1);
     let lines = said(&compositor, &mut client);
     let last = lines.iter().rfind(|line| line.starts_with("plain can"));
-    let all = "plain can Maximize Minimize WindowMenu";
+    let all = "plain can Maximize Minimize Fullscreen WindowMenu";
     assert_eq!(last.map(String::as_str), Some(all), "it says nothing");
     assert!(client.finish());
     Ok(())
@@ -928,6 +1076,14 @@ fn fronts(compositor: &Scripted) -> Vec<(String, Option<usize>)> {
     compositor.with(|desk| desk.fronts.clone())
 }
 
+/// Waits until `count` surfaces of `compositor` asked for the front. A token goes to
+/// the client and back first.
+fn wait_for_fronts(compositor: &Scripted, count: usize) {
+    compositor.wait(&format!("never {count} fronts"), move |desk| {
+        (desk.fronts.len() == count).then_some(())
+    });
+}
+
 fn a_window_asks_for_the_front_with_its_own_press() -> Result<(), String> {
     let compositor = Scripted::start("fronts", offer(&[PLAIN]));
     let mut client = start(&compositor);
@@ -944,6 +1100,7 @@ fn a_window_asks_for_the_front_with_its_own_press() -> Result<(), String> {
     let front = |number: usize| (format!("token {number}"), Some(1));
     let press = (Some((0, 21)), Some(0));
     assert_eq!(tokens(&compositor), [press]);
+    wait_for_fronts(&compositor, 1);
     assert_eq!(fronts(&compositor), [front(0)]);
     client.say("later focus plain");
     let (before, later) = client.until(|line| line == "later");
@@ -951,9 +1108,30 @@ fn a_window_asks_for_the_front_with_its_own_press() -> Result<(), String> {
     settle(&compositor, &mut client);
     let each = [press, (None, None)];
     assert_eq!(tokens(&compositor), each, "a timer has no press");
+    wait_for_fronts(&compositor, 2);
     assert_eq!(fronts(&compositor), [front(0), front(1)]);
     let waits = compositor.with(|desk| desk.tokens.iter().any(Token::is_awaited));
     assert!(!waits, "a used token is let go of");
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_window_that_wants_attention_names_no_press() -> Result<(), String> {
+    let compositor = Scripted::start("attention", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    client.say("on up point plain");
+    settle(&compositor, &mut client);
+    compositor.with(|desk| {
+        enter(desk, 0, 0);
+        desk.point_with(0, 0, button(21, ButtonState::Pressed));
+        desk.point_with(0, 0, button(22, ButtonState::Released));
+    });
+    settle(&compositor, &mut client);
+    assert_eq!(tokens(&compositor), [(None, None)]);
+    wait_for_fronts(&compositor, 1);
+    assert_eq!(fronts(&compositor), [(String::from("token 0"), Some(1))]);
     assert!(client.finish());
     Ok(())
 }
@@ -1230,6 +1408,8 @@ fn content(name: String) -> impl IntoElement {
     });
     let holds = types.clone();
     RenderEffect::new(move || println!("{holds} focused {}", window::focused()));
+    let bound = types.clone();
+    RenderEffect::new(move || println!("{bound} resizable {}", window::resizable()));
     let (can, touches) = (types.clone(), types.clone());
     RenderEffect::new(move || println!("{can} can {}", commands()));
     RenderEffect::new(move || {
@@ -1286,6 +1466,7 @@ fn commands() -> String {
     let mut each = vec![
         Capability::Maximize,
         Capability::Minimize,
+        Capability::Fullscreen,
         Capability::WindowMenu,
     ];
     each.retain(|one| window::supports(*one));
@@ -1327,6 +1508,12 @@ fn open(name: &str, from: &str) {
     });
 }
 
+/// Reads a size.
+fn size(width: &str, height: &str) -> Size {
+    let length = |text: &str| text.parse().expect("a length");
+    Size::new(length(width), length(height))
+}
+
 /// Does what `line` says, and returns whether it is known.
 fn follow(line: &str) -> bool {
     match line.split(' ').collect::<Vec<_>>()[..] {
@@ -1350,6 +1537,7 @@ fn follow(line: &str) -> bool {
         }
         ["menu", name] => within(name, window::show_menu),
         ["maximize", name] => within(name, window::toggle_maximize),
+        ["point", name] => within(name, window::request_attention),
         ["focus", name] => WINDOWS.with_borrow(|all| all[name].focus()),
         ["later", ..] => {
             let then = line["later ".len()..].to_owned();
@@ -1361,6 +1549,15 @@ fn follow(line: &str) -> bool {
             });
         }
         ["minimize", name] => within(name, window::minimize),
+        ["cover", name, covers] => within(name, || window::set_fullscreen(covers == "true")),
+        ["fixed", name, fixed] => within(name, || window::set_resizable(fixed != "true")),
+        ["size", name, width, height] => {
+            within(name, || window::set_size(size(width, height)));
+        }
+        ["least", name, width, height] => {
+            within(name, || window::set_min_size(Some(size(width, height))));
+        }
+        ["most", name, "none"] => within(name, || window::set_max_size(None)),
         ["paint", name] => COLORS.with_borrow(|all| all[name].set(Color::rgb(255, 0, 0))),
         ["on", event, ..] => {
             let then = line.splitn(3, ' ').nth(2).expect("a deed");

@@ -503,8 +503,9 @@ pub(crate) struct Toplevel {
     shell: XdgSurface,
     pub(crate) title: String,
     pub(crate) app_id: String,
-    /// The least and the most that it takes.
+    /// The least and the most that it takes, and what the next commit makes of them.
     pub(crate) limits: [(i32, i32); 2],
+    asked: [(i32, i32); 2],
     /// The surface that it belongs to, if it is a dialog.
     pub(crate) parent: Option<WlSurface>,
     decoration: Option<ZxdgToplevelDecorationV1>,
@@ -514,6 +515,17 @@ pub(crate) struct Toplevel {
     told: Vec<(u32, (i32, i32))>,
     /// The size that it answered last.
     answered: Option<(i32, i32)>,
+}
+
+impl Toplevel {
+    /// Ends the connection when no size is within the limits.
+    fn check_limits(&self) {
+        let [least, most] = self.asked;
+        if (most.0 > 0 && most.0 < least.0) || (most.1 > 0 && most.1 < least.1) {
+            let error = xdg_toplevel::Error::InvalidSize;
+            self.object.post_error(error, "limits without a size");
+        }
+    }
 }
 
 /// Where a popup goes beside its parent.
@@ -985,12 +997,7 @@ impl Desk {
                 shell.post_error(error, "a buffer before the first answer");
                 return;
             }
-            let [least, most] = toplevel.limits;
-            if (most.0 > 0 && most.0 < least.0) || (most.1 > 0 && most.1 < least.1) {
-                let error = xdg_toplevel::Error::InvalidSize;
-                toplevel.object.post_error(error, "limits without a size");
-                return;
-            }
+            toplevel.limits = toplevel.asked;
             if toplevel.told.is_empty() && toplevel.answered.is_none() && !silent {
                 toplevel.allow(&allows);
                 toplevel.configure(serial, starts.0, &starts.1);
@@ -1811,6 +1818,7 @@ requests!(
                     title: String::new(),
                     app_id: String::new(),
                     limits: [(0, 0); 2],
+                    asked: [(0, 0); 2],
                     parent: None,
                     decoration: None,
                     decorated: None,
@@ -1972,6 +1980,7 @@ requests!(
                 return surface.trace.push(said);
             }
             Request::UnsetMaximized => "unset_maximized",
+            Request::UnsetFullscreen => "unset_fullscreen",
             Request::SetMinimized => "set_minimized",
             Request::SetTitle { title } => {
                 toplevel.title = title;
@@ -1982,12 +1991,12 @@ requests!(
                 "set_app_id"
             }
             Request::SetMinSize { width, height } => {
-                toplevel.limits[0] = (width, height);
-                return;
+                toplevel.asked[0] = (width, height);
+                return toplevel.check_limits();
             }
             Request::SetMaxSize { width, height } => {
-                toplevel.limits[1] = (width, height);
-                return;
+                toplevel.asked[1] = (width, height);
+                return toplevel.check_limits();
             }
             Request::SetParent { .. } => "set_parent",
             Request::SetMaximized => "set_maximized",
