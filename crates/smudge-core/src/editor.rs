@@ -849,8 +849,8 @@ impl<'a> FocusedEditor<'a> {
         self.state.offset_at(point).filter(|at| self.holds(at.byte))
     }
 
-    /// Returns where the editor lies on the surface that shows it, which is that
-    /// of the menu for an editor in a menu beside its window.
+    /// Returns where the editor lies on its surface. An editor in a menu beside its
+    /// window lies in the coordinates of the window here, and not of the menu.
     pub fn to_surface(&self) -> EditorTransform {
         self.book.transform.get()
     }

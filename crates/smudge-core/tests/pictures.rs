@@ -646,7 +646,6 @@ fn an_input_method_reads_and_edits_a_field_in_a_menu() {
     let view = app.focused_editor(key).expect("the key is current");
     assert_eq!(view.key(), key);
     assert_eq!(view.text(0..5).as_deref(), Some("words"));
-    assert_eq!(view.to_surface().map_point(at(1.0, 2.0)), at(1.0, 22.0));
     let mut edit = view.span().edit();
     edit.replace = vec![(5..5, " more".to_owned())];
     edit.selection = (10, 10);
@@ -1380,18 +1379,28 @@ fn a_menu_that_its_window_cut_leaves_with_its_whole_height() {
     assert_eq!(one(opened(&mut harness)).size, Size::new(100.0, 600.0));
 }
 
-#[test]
-fn a_menu_with_less_room_stays_where_it_was_scrolled_to() {
-    let (open, offset, clock) = (signal(false), signal(Point::default()), signal(10.0));
-    let rows = signal(20);
-    let (shown, scrolled, time, count) =
-        (open.clone(), offset.clone(), clock.clone(), rows.clone());
-    let mut harness = Harness::new(400.0, 32.0, 1.0, move || {
-        let menu = move || {
+/// A button and a clock in a window of 400 by `height`, and a list in `layer` whose
+/// first row has the focus.
+struct List {
+    harness: Harness,
+    open: RwSignal<bool>,
+    offset: RwSignal<Point>,
+    clock: RwSignal<f32>,
+    /// How many rows of 30 come after the first one.
+    rows: RwSignal<u8>,
+}
+
+fn focused_list(height: f32, layer: Layer, placement: Placement) -> List {
+    let (open, offset) = (signal(false), signal(Point::default()));
+    let (clock, rows) = (signal(10.0), signal(20));
+    let (shown, scrolled) = (open.clone(), offset.clone());
+    let (time, count) = (clock.clone(), rows.clone());
+    let mut harness = Harness::new(400.0, height, 1.0, move || {
+        let list = move || {
             let (read, write, count) = (scrolled.clone(), scrolled.clone(), count.clone());
             let first = panel().shrink(0.0).width(px(100.0)).height(px(30.0));
             let rest = panel().shrink(0.0).width(px(100.0));
-            let rest = rest.height(move || px(30.0 * count.get() as f32));
+            let rest = rest.height(move || px(30.0 * f32::from(count.get())));
             panel()
                 .column()
                 .overflow(Overflow::Scroll)
@@ -1403,27 +1412,77 @@ fn a_menu_with_less_room_stays_where_it_was_scrolled_to() {
         };
         let button = panel().width(px(60.0)).height(px(32.0));
         let clock = panel().height(px(10.0)).width(move || px(time.get()));
-        let button = button.overlay(shown, Placement::Below, menu);
+        let button = button.overlay_in(layer, shown, placement, list);
         panel().row().child(button).child(clock)
     });
     beside(&mut harness);
     open.set(true);
     harness.frame();
-    let menu = one(opened(&mut harness)).id;
-    let mut surface = harness.surface(menu);
+    List {
+        harness,
+        open,
+        offset,
+        clock,
+        rows,
+    }
+}
+
+#[test]
+fn a_menu_with_less_room_stays_where_it_was_scrolled_to() {
+    let mut list = focused_list(32.0, Layer::Popup, Placement::Below);
+    let menu = one(opened(&mut list.harness)).id;
+    let mut surface = list.harness.surface(menu);
     surface.app().set_viewport(Size::new(100.0, 300.0), 1.0);
     surface.frame();
     drop(surface);
-    offset.set(at(0.0, 15.0));
-    harness.frame();
-    clock.set(20.0);
-    harness.frame();
-    assert_eq!(offset.get(), at(0.0, 15.0), "only the clock changed");
-    rows.set(30);
-    harness.frame();
-    assert_eq!(offset.get(), at(0.0, 15.0), "the list grew at its end");
-    let wanted = harness.surface(menu).app().wanted_popup(MONITOR);
-    assert_eq!(wanted.expect("it is a popup").1, Size::new(100.0, 930.0));
+    list.offset.set(at(0.0, 15.0));
+    list.harness.frame();
+    list.clock.set(20.0);
+    list.harness.frame();
+    assert_eq!(list.offset.get(), at(0.0, 15.0), "only the clock changed");
+    list.rows.set(30);
+    list.harness.frame();
+    assert_eq!(list.offset.get(), at(0.0, 15.0), "the list grew at its end");
+    let wanted = list.harness.surface(menu).app().wanted_popup(MONITOR);
+    let (_, wanted) = wanted.expect("it is a popup");
+    assert_eq!(wanted, Size::new(100.0, 930.0));
+}
+
+#[test]
+fn a_dialog_stays_where_it_was_scrolled_to() {
+    let mut list = focused_list(200.0, Layer::Dialog, Placement::TopLeft);
+    assert!(opened(&mut list.harness).is_empty() && list.open.get());
+    list.offset.set(at(0.0, 15.0));
+    list.harness.frame();
+    list.clock.set(20.0);
+    list.harness.frame();
+    assert_eq!(list.offset.get(), at(0.0, 15.0), "only the clock changed");
+}
+
+#[test]
+fn a_menu_that_comes_from_a_corner_is_as_high_as_one_that_opens_there() {
+    let heights = [Placement::BottomRight, Placement::Below].map(|first| {
+        let placement = signal(first);
+        let (open, place) = (signal(false), placement.clone());
+        let shown = open.clone();
+        let mut harness = Harness::new(400.0, 200.0, 1.0, move || {
+            let menu = || {
+                let content = panel().shrink(0.0).width(px(100.0)).height(px(600.0));
+                let menu = panel().column().overflow(Overflow::Scroll);
+                menu.max_height(pct(50.0)).child(content)
+            };
+            let button = panel().width(px(60.0)).height(px(32.0));
+            panel().child(button.overlay(shown, move || place.get(), menu))
+        });
+        beside(&mut harness);
+        open.set(true);
+        harness.frame();
+        placement.set(Placement::Below);
+        harness.frame();
+        one(opened(&mut harness)).size.height
+    });
+    assert_eq!(heights[0], heights[1]);
+    assert!(heights[0] > 200.0, "half of the monitor");
 }
 
 #[test]

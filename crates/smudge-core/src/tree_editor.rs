@@ -1,11 +1,10 @@
 use std::rc::Rc;
 
-use super::picture::Canvas;
 use super::{Dirty, WidgetId, WidgetTree};
 use crate::editor::{
     EditorBook, EditorEdit, EditorHooks, EditorKey, EditorOrigin, FocusedEditor, OriginScope,
 };
-use crate::geometry::{Point, Rect};
+use crate::geometry::Rect;
 use crate::widget::Widget;
 use crate::window::SurfaceId;
 
@@ -67,21 +66,10 @@ impl WidgetTree {
     }
 
     /// Records where the focused node's content box lies now, and what cuts
-    /// it, on `canvas`.
-    pub(super) fn editor_moved(&self, content: Rect, clip: Rect, canvas: Canvas) {
+    /// it.
+    pub(super) fn editor_moved(&self, content: Rect, clip: Rect) {
         if let Some(book) = self.editors.get() {
-            let back = self.canvas_start(canvas);
-            book.place(content.translated(back), clip.translated(back), true);
-        }
-    }
-
-    /// Returns what turns a place in the window into one on the surface that
-    /// shows `canvas`.
-    fn canvas_start(&self, canvas: Canvas) -> Point {
-        let start = self.canvas_area(canvas, Rect::default()).origin();
-        Point {
-            x: -start.x,
-            y: -start.y,
+            book.place(content, clip, true);
         }
     }
 }
@@ -98,9 +86,7 @@ fn attach(tree: &WidgetTree, book: &Rc<EditorBook>) {
         if let Some(state) = widget.editor_state() {
             state.editor_link().attach(book, tree.focus_revision);
             let laid_out = node.rect != Rect::default();
-            let back = tree.canvas_start(node.canvas);
-            let (content, clip) = (node.content.translated(back), node.clip.translated(back));
-            book.place(content, clip, laid_out);
+            book.place(node.content, node.clip, laid_out);
             book.focus(id, tree.focus_revision, node.owner.clone());
         }
     });

@@ -552,7 +552,6 @@ impl App {
     fn last_showing(&self, is: impl Fn(Shown) -> bool) -> Option<SurfaceId> {
         let others = self.others.iter().map(|slot| &*slot.surface);
         others
-            .chain([&*self.surface])
             .filter(|surface| surface.picture.is_some_and(&is))
             .map(|surface| surface.id)
             .max_by_key(|id| id.order())

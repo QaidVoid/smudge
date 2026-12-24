@@ -97,38 +97,25 @@ impl WidgetTree {
             }
             let overlay = &self.overlays[at];
             if overlay.leaving == Leaving::Undecided
-                && overlay.room.is_some()
                 && may_leave(overlay)
                 && self.overlay_shown(overlay)
             {
-                self.free_height(at);
+                let root = overlay.root;
+                self.overlays[at].room = None;
+                let style = self.node_taffy_style(root);
+                self.set_engine_style(self.nodes[root].taffy, style);
             }
         }
     }
 
     /// Takes the overlay `root` back into the window when it now goes where only
-    /// the window can show it. One that comes from there can leave.
+    /// the window can show it.
     pub(super) fn reconsider_place(&mut self, root: WidgetId) {
         let mut overlays = self.overlays.iter();
-        let Some(at) = overlays.position(|overlay| overlay.root == root) else {
-            return;
-        };
-        let may_leave = may_leave(&self.overlays[at]);
-        match self.overlays[at].leaving {
-            Leaving::Leaves if !may_leave => self.take_back(root, Leaving::Undecided),
-            Leaving::Undecided if may_leave => self.free_height(at),
-            _ => {}
+        let overlay = overlays.find(|overlay| overlay.root == root);
+        if overlay.is_some_and(|one| one.leaving == Leaving::Leaves && !may_leave(one)) {
+            self.take_back(root, Leaving::Undecided);
         }
-    }
-
-    /// Lets the overlay at `at` have the height of its content in the next layout,
-    /// whatever room it had so far.
-    fn free_height(&mut self, at: usize) {
-        self.overlays[at].room = None;
-        let root = self.overlays[at].root;
-        let style = self.node_taffy_style(root);
-        self.set_engine_style(self.nodes[root].taffy, style);
-        self.layout_dirty = true;
     }
 
     /// Ends the surface of the overlay `root`, which shows in the window from the
@@ -146,15 +133,16 @@ impl WidgetTree {
     }
 
     /// Returns whether the overlay at `at` shows in a surface of its own, which
-    /// is decided once it has a size. One that fits into the window stays there.
-    /// One inside of a picture leaves that.
-    fn leaves(&mut self, at: usize, place: Option<&PopupPlace>, host: Canvas) -> bool {
+    /// is decided once a layout pass (`now`) gave it a size. One that fits into the
+    /// window stays there. One inside of a picture leaves that.
+    fn leaves(&mut self, at: usize, place: Option<&PopupPlace>, host: Canvas, now: bool) -> bool {
         let overlay = &self.overlays[at];
         if overlay.leaving != Leaving::Undecided {
             return overlay.leaving == Leaving::Leaves;
         }
         let size = self.margin_box(overlay.root);
-        if !may_leave(overlay)
+        if !now
+            || !may_leave(overlay)
             || size.width <= 0.0
             || size.height <= 0.0
             || !self.overlay_shown(overlay)
@@ -191,7 +179,7 @@ impl WidgetTree {
         }
         let above = hangs_below(overlay.placement, anchor);
         let place = popup_place(overlay, anchor, direction);
-        if !self.leaves(at, place.as_ref(), host) {
+        if !self.leaves(at, place.as_ref(), host, now) {
             return None;
         }
         let place = place?;
