@@ -293,6 +293,9 @@ pub enum Capability {
     Maximize,
     /// Minimizing a window from code.
     Minimize,
+    /// Letting a window cover a whole screen from code. A window can start so
+    /// without it.
+    Fullscreen,
     /// Showing the window system's own menu for a window.
     WindowMenu,
     /// Choosing the monitor of a window that does not cover its screen.
@@ -326,6 +329,7 @@ impl std::fmt::Display for Capability {
             Capability::DialogParent => "keeping a dialog above its parent",
             Capability::Maximize => "maximizing a window",
             Capability::Minimize => "minimizing a window",
+            Capability::Fullscreen => "covering a screen from code",
             Capability::WindowMenu => "showing the menu of a window",
             Capability::OutputPlacement => "placing a window on a monitor",
             Capability::Popup => "showing a popup outside of its window",

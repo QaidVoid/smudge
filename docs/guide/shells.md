@@ -540,6 +540,7 @@ fn taskbar() -> Element<Panel> {
 ## What does not work yet
 
 - **An app that starts with an ordinary window shows no layer surfaces.** They fail with `SurfaceError::Unsupported(Capability::LayerShell)`. Start with a layer surface, which can be hidden.
+- **Some window commands do nothing** in an ordinary window beside layer surfaces: `set_size`, `set_min_size`, `set_max_size`, `set_fullscreen`, `set_resizable` and `request_attention`.
 - **Touch does not reach the windows of such an app.** An app cannot lock the pointer there either.
 - **The cursor needs `cursor-shape-v1` or a cursor theme.** Without the protocol, Smudge reads the theme that `XCURSOR_THEME` and `XCURSOR_SIZE` name, or the one called `default`, and shows the first picture of an animated cursor. Without either, the compositor decides what the cursor looks like, and `Cursor::Hidden` does not hide it.
 - **Only the CPU renderer draws them.** Asking for the GPU renderer ends the run with an error before the first window opens. A small change is cheap, but one that repaints a whole monitor in every frame is expensive.

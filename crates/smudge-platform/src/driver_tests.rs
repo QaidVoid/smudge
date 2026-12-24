@@ -694,6 +694,27 @@ fn a_window_can_be_minimized_and_asked_for_its_menu() {
     );
 }
 
+#[test]
+fn a_window_that_may_no_longer_be_resized_tells_the_app() {
+    let (mut system, mut driver) = started(panel);
+    system.create(&mut driver, 120, 80, 1.0);
+    system.screen.requests.take();
+    driver.app.configure(|_| {
+        assert!(window::resizable());
+        window::set_resizable(false);
+        window::set_size(Size::new(60.0, 40.0));
+    });
+    driver.settle(driver.root());
+    driver.app.configure(|_| assert!(!window::resizable()));
+    assert_eq!(
+        *system.screen.requests.borrow(),
+        [
+            "Command(SetResizable(false))",
+            "Command(SetSize(Size { width: 60.0, height: 40.0 }))",
+        ]
+    );
+}
+
 #[cfg(all(
     unix,
     not(any(target_os = "android", target_os = "ios", target_os = "macos"))

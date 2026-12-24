@@ -881,6 +881,44 @@ fn the_look_of_a_window_and_its_commands_reach_the_host() {
 }
 
 #[test]
+fn the_host_hears_how_a_window_should_open_before_and_after_it_gave_a_size() {
+    let mut app = embed(panel);
+    shown(&mut app, 1.0);
+    let scope = Rc::new(RefCell::new(None));
+    let own = Rc::clone(&scope);
+    let second = open(&mut app, move || {
+        own.replace(Owner::current());
+        window::set_size(SIZE);
+        window::set_resizable(false);
+        panel()
+    })
+    .id();
+    app.advance();
+    let requests = app.take_requests();
+    assert!(matches!(
+        requests[..],
+        [
+            HostRequest::OpenSurface { surface: opened, .. },
+            HostRequest::Window(first, WindowCommand::SetSize(SIZE)),
+            HostRequest::Window(then, WindowCommand::SetResizable(false)),
+        ] if [opened, first, then] == [second; 3]
+    ));
+    app.configure(second, SIZE, 1.0);
+    let scope = scope.take().expect("a build has a scope");
+    let inside = |app: &mut Embedded, act: fn()| app.with_app(|_| scope.with(act));
+    inside(&mut app, || assert!(!window::resizable()));
+    inside(&mut app, || window::set_resizable(true));
+    let requests = app.take_requests();
+    assert!(matches!(
+        requests[..],
+        [HostRequest::Window(surface, WindowCommand::SetResizable(true))] if surface == second
+    ));
+    inside(&mut app, || assert!(!window::resizable()));
+    app.set_window_state(second, WindowState::default());
+    inside(&mut app, || assert!(window::resizable()));
+}
+
+#[test]
 fn a_frame_that_closes_its_own_surface_draws_nothing_to_show() {
     let closes = RwSignal::new(false);
     let read = closes.clone();

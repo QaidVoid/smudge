@@ -92,6 +92,12 @@ fn run_until_the_last_window_closes() {
     };
 }
 
+fn cover_the_screen() {
+    use smudge::commands;
+
+    let full = button("Full screen").on_press(|| commands::set_fullscreen(!commands::fullscreen()));
+}
+
 fn start_move() {
     use smudge::commands::start_move;
     

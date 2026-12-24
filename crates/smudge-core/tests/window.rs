@@ -1034,6 +1034,59 @@ fn minimizing_and_the_window_menu_reach_the_windowing_layer() {
 }
 
 #[test]
+fn what_code_asks_of_a_window_reaches_the_windowing_layer_in_order() {
+    use window::WindowCommand;
+
+    let mut app = App::new(config(), panel);
+    app.set_capabilities([Capability::Fullscreen]);
+    let (small, large) = (Size::new(200.0, 100.0), Size::new(800.0, 600.0));
+    app.configure(|_| {
+        window::set_resizable(true);
+        window::set_min_size(Some(small));
+        window::set_max_size(None);
+        window::set_size(large);
+        window::set_fullscreen(true);
+        window::request_attention();
+    });
+    assert_eq!(
+        commands(&mut app),
+        [
+            WindowCommand::SetResizable(true),
+            WindowCommand::SetMinSize(Some(small)),
+            WindowCommand::SetMaxSize(None),
+            WindowCommand::SetSize(large),
+            WindowCommand::SetFullscreen(true),
+            WindowCommand::RequestAttention,
+        ]
+    );
+}
+
+#[test]
+fn a_command_that_the_window_system_cannot_do_warns_once() {
+    if std::env::var_os("SMUDGE_TEST_WARNS").is_none() {
+        let name = "a_command_that_the_window_system_cannot_do_warns_once";
+        let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args(["--exact", "--nocapture", name])
+            .env("SMUDGE_TEST_WARNS", "1")
+            .output()
+            .expect("the test runs again");
+        assert!(output.status.success(), "{output:?}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(said.matches("minimizing a window").count(), 1, "{said}");
+        assert_eq!(said.matches("covering a screen").count(), 1, "{said}");
+        return;
+    }
+    let mut app = App::new(config(), panel);
+    app.configure(|_| {
+        window::minimize();
+        window::set_fullscreen(true);
+        window::set_fullscreen(false);
+        window::minimize();
+    });
+    assert_eq!(commands(&mut app), []);
+}
+
+#[test]
 fn a_window_state_reruns_only_the_readers_of_what_changed() {
     let runs = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::clone(&runs);

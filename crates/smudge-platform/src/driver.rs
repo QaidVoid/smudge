@@ -537,6 +537,28 @@ pub(crate) fn require_ordinary(window: &WindowAttributes) -> Result<(), Platform
     Err(PlatformError::Unsupported(missing))
 }
 
+/// Lets a window that has not opened yet open with `attributes` that `command`
+/// changes. Returns whether the command is about how a window opens.
+#[cfg(all(
+    any(feature = "window", feature = "embed"),
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+fn opens_so(attributes: &mut WindowAttributes, command: &WindowCommand) -> bool {
+    match *command {
+        WindowCommand::SetSize(size) => attributes.size = size,
+        WindowCommand::SetMinSize(size) => attributes.min_size = size,
+        WindowCommand::SetMaxSize(size) => attributes.max_size = size,
+        WindowCommand::SetFullscreen(fullscreen) => attributes.fullscreen = fullscreen,
+        WindowCommand::SetResizable(resizable) => attributes.resizable = resizable,
+        WindowCommand::MoveTo(output) => attributes.output = Some(output),
+        WindowCommand::SetLayer(ref layer) if matches!(attributes.role, SurfaceRole::Layer(_)) => {
+            attributes.role = SurfaceRole::Layer(layer.clone());
+        }
+        _ => return false,
+    }
+    true
+}
+
 /// Returns whether a window with `attributes` lets what is behind it through,
 /// which only the surfaces of a desktop shell and popups can.
 fn is_translucent(attributes: &WindowAttributes) -> bool {
@@ -1260,8 +1282,7 @@ impl Driver {
     }
 
     /// Runs the window commands the app queued, and returns whether there
-    /// were any. The surface of a desktop shell that has not opened yet opens
-    /// where the commands put it.
+    /// were any. A window that has not opened yet opens as the commands say.
     fn obey(&mut self) -> bool {
         let commands = self.app.take_window_commands();
         let any = !commands.is_empty();
@@ -1289,19 +1310,22 @@ impl Driver {
                     host.push(HostRequest::Window(surface, command));
                 }
                 WindowCommand::Quit => self.closing = true,
-                #[cfg(all(feature = "window", target_os = "linux"))]
+                #[cfg(all(
+                    any(feature = "window", feature = "embed"),
+                    not(any(target_arch = "wasm32", target_os = "android"))
+                ))]
                 command
-                    if let Some(wanted) = self.wanted.iter_mut().find(|wanted| {
-                        wanted.surface == surface
-                            && matches!(wanted.attributes.role, SurfaceRole::Layer(_))
-                    }) =>
+                    if let Some(at) = self
+                        .wanted
+                        .iter()
+                        .position(|wanted| wanted.surface == surface) =>
                 {
-                    match command {
-                        WindowCommand::SetLayer(layer) => {
-                            wanted.attributes.role = SurfaceRole::Layer(layer);
-                        }
-                        WindowCommand::MoveTo(output) => wanted.attributes.output = Some(output),
-                        _ => {}
+                    if !opens_so(&mut self.wanted[at].attributes, &command) {
+                        continue;
+                    }
+                    #[cfg(feature = "embed")]
+                    if let Some(host) = &self.host {
+                        host.push(HostRequest::Window(surface, command));
                     }
                 }
                 command => {

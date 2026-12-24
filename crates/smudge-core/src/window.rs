@@ -181,6 +181,20 @@ pub enum WindowCommand {
     ToggleMaximize,
     /// Take the window off the screen until the user brings it back.
     Minimize,
+    /// Give the content of the window this size in logical pixels.
+    SetSize(Size),
+    /// Let the user make the content no smaller than this, or as small as they
+    /// like.
+    SetMinSize(Option<Size>),
+    /// Let the user make the content no larger than this, or as large as they
+    /// like.
+    SetMaxSize(Option<Size>),
+    /// Let the window cover a whole screen, or no longer.
+    SetFullscreen(bool),
+    /// Let the user resize the window, or not.
+    SetResizable(bool),
+    /// Point the user to the window while they use another one.
+    RequestAttention,
     /// Show the menu of the window system for the window, with its top left
     /// at this point in the window's logical pixels.
     ShowMenu(Point),
@@ -410,8 +424,8 @@ pub fn toggle_maximize() {
 ///
 /// The window system may ignore it, and no window system tells an app whether
 /// its window is minimized. Where [`supports`] denies
-/// [`Capability::Minimize`], nothing happens. With no application above the
-/// running code the call does nothing.
+/// [`Capability::Minimize`], the call does nothing but warn, once in a run.
+/// With no application above the running code it does nothing.
 pub fn minimize() {
     queue_supported(Capability::Minimize, WindowCommand::Minimize);
 }
@@ -421,13 +435,93 @@ pub fn minimize() {
 ///
 /// Call it from the handler of the press that asks for the menu, because the
 /// window system honors the request only while that press is being handled.
-/// Where [`supports`] denies [`Capability::WindowMenu`], nothing happens. With
-/// no application above the running code the call does nothing.
+/// Where [`supports`] denies [`Capability::WindowMenu`], the call does nothing
+/// but warn, once in a run. With no application above the running code it does
+/// nothing.
 pub fn show_menu() {
     if let Some(book) = running_book() {
         let at = book.borrow().pointer.get();
         queue_supported(Capability::WindowMenu, WindowCommand::ShowMenu(at));
     }
+}
+
+/// Asks for another size of the window's content, in logical pixels.
+///
+/// The window system decides, and [`size`] reads what it made of it. A window
+/// that is maximized, covers its screen or is tiled may keep its size. The
+/// limits that [`set_min_size`] and [`set_max_size`] set hold for the user and
+/// not for this. The surface of a desktop shell gets its size from its
+/// [`LayerAttributes`] and a popup from its content, so nothing happens there.
+/// With no application above the running code the call does nothing.
+///
+/// ```
+/// use smudge_core::geometry::Size;
+/// use smudge_core::widget::panel;
+/// use smudge_core::window;
+///
+/// // A press makes a player as small as its buttons.
+/// let compact = panel().on_press(|| window::set_size(Size::new(320.0, 64.0)));
+/// ```
+pub fn set_size(size: Size) {
+    queue(WindowCommand::SetSize(size));
+}
+
+/// Sets the smallest size of the content that the user can resize the window
+/// to, in logical pixels, or takes the limit away with `None`.
+///
+/// The window starts with [`WindowAttributes::min_size`]. With no application
+/// above the running code the call does nothing.
+pub fn set_min_size(size: Option<Size>) {
+    queue(WindowCommand::SetMinSize(size));
+}
+
+/// Sets the largest size of the content that the user can resize the window
+/// to, in logical pixels, or takes the limit away with `None`.
+///
+/// The window starts with [`WindowAttributes::max_size`]. With no application
+/// above the running code the call does nothing.
+pub fn set_max_size(size: Option<Size>) {
+    queue(WindowCommand::SetMaxSize(size));
+}
+
+/// Lets the window cover the whole screen that it is on, or gives it back the
+/// place it had.
+///
+/// The window system decides, and [`fullscreen`] reads what it made of it.
+/// Where [`supports`] denies [`Capability::Fullscreen`], the call does nothing
+/// but warn, once in a run. With no application above the running code it does
+/// nothing.
+///
+/// ```
+/// use smudge_core::widget::panel;
+/// use smudge_core::window;
+///
+/// let video = panel().on_press(|| window::set_fullscreen(!window::fullscreen()));
+/// ```
+pub fn set_fullscreen(fullscreen: bool) {
+    queue_supported(
+        Capability::Fullscreen,
+        WindowCommand::SetFullscreen(fullscreen),
+    );
+}
+
+/// Lets the user resize the window, or not.
+///
+/// The window starts with [`WindowAttributes::resizable`], and [`resizable`]
+/// reads what holds now. With no application above the running code the call
+/// does nothing.
+pub fn set_resizable(resizable: bool) {
+    queue(WindowCommand::SetResizable(resizable));
+}
+
+/// Points the user to the window while they use another one, for example with
+/// a mark on its entry in the taskbar.
+///
+/// The window system chooses how, or ignores it, and the mark goes when the
+/// user turns to the window. It takes no focus away. With no application above
+/// the running code the call does nothing.
+pub fn request_attention() {
+    queue(WindowCommand::RequestAttention);
 }
 
 /// Sets the text of the window's title bar, as an editor names the open
@@ -843,19 +937,20 @@ fn queue(command: WindowCommand) {
     }
 }
 
-/// Queues `command` where the window system has the `capability` for it.
+/// Queues `command` where the window system has the `capability` for it, and
+/// warns otherwise.
 fn queue_supported(capability: Capability, command: WindowCommand) {
     #[cfg(target_arch = "wasm32")]
     let _ = (capability, command);
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let known = running_book().and_then(|book| {
-            let book = book.borrow();
-            let shared = book.shared.borrow();
-            shared.capabilities.clone()
-        });
-        if known.is_some_and(|known| known.read(|known| known.contains(&capability))) {
+        let Some(shared) = running_book().map(|book| Rc::clone(&book.borrow().shared)) else {
+            return;
+        };
+        if shared.borrow().has(capability) {
             queue(command);
+        } else {
+            shared.borrow_mut().warn_of(capability);
         }
     }
 }

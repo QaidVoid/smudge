@@ -234,7 +234,10 @@ impl EmbeddedWindow {
             SurfaceRequest::Command(ref command) => {
                 self.host
                     .push(HostRequest::Window(surface, command.clone()));
-                return !matches!(command, WindowCommand::Move | WindowCommand::Resize(_));
+                return !matches!(
+                    command,
+                    WindowCommand::Move | WindowCommand::Resize(_) | WindowCommand::SetResizable(_)
+                );
             }
             SurfaceRequest::Cursor(cursor) => {
                 self.cursor = cursor;

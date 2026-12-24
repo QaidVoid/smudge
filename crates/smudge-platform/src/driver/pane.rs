@@ -1051,8 +1051,19 @@ impl Pane {
                 self.geometry.maximized = self.backend.maximized();
                 app.set_window_state(self.geometry);
             }
+            WindowCommand::SetResizable(resizable) => {
+                if self.backend.request(SurfaceRequest::Command(command)) {
+                    self.geometry.resizable = resizable;
+                    app.set_window_state(self.geometry);
+                }
+            }
             WindowCommand::Focus
             | WindowCommand::Minimize
+            | WindowCommand::SetSize(_)
+            | WindowCommand::SetMinSize(_)
+            | WindowCommand::SetMaxSize(_)
+            | WindowCommand::SetFullscreen(_)
+            | WindowCommand::RequestAttention
             | WindowCommand::MoveTo(_)
             | WindowCommand::SetLayer(_)
             | WindowCommand::ShowMenu(_) => {

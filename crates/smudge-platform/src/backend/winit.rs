@@ -42,6 +42,8 @@ use winit::monitor::MonitorHandle;
 use winit::raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle, WindowHandle,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use winit::window::UserAttentionType;
 #[cfg(any(
     target_os = "linux",
     target_os = "dragonfly",
@@ -780,6 +782,8 @@ fn open_window(
             ))
         ))]
         show_after_hold: (x11 && held).then_some(maximize),
+        #[cfg(not(target_arch = "wasm32"))]
+        resized: false,
         translator: EventTranslator::new().with_touch_echo(x11),
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         adapter,
@@ -851,6 +855,9 @@ pub(crate) struct WinitWindow {
         ))
     ))]
     show_after_hold: Option<bool>,
+    /// Whether the window took a new size at once, which no event tells.
+    #[cfg(not(target_arch = "wasm32"))]
+    resized: bool,
     /// The translator that turns window events into input events.
     translator: EventTranslator,
     /// The bridge that maps the app's accessibility projection onto the
@@ -881,6 +888,38 @@ fn follow_monitors(monitors: &SharedMonitors, now: impl Iterator<Item = MonitorH
     monitors.borrow_mut().follow(now);
 }
 
+/// Returns the news of the windows of `driver` that took a new size at once.
+#[cfg(not(target_arch = "wasm32"))]
+fn take_resized(driver: &mut Driver) -> Vec<(SurfaceId, BackendEvent)> {
+    let mut news = Vec::new();
+    driver.each(|pane, _| {
+        let backend = pane.backend.winit();
+        if std::mem::take(&mut backend.resized) {
+            let window = &backend.window;
+            let resized = BackendEvent::Configured {
+                size: window.inner_size().into(),
+                scale: window.scale_factor() as f32,
+                maximized: window.is_maximized(),
+            };
+            news.push((pane.id, resized));
+        }
+    });
+    news
+}
+
+/// Returns `size` as the windowing library takes one for the content of a window,
+/// which has a pixel at least, or `None` when it is no size.
+#[cfg(not(target_arch = "wasm32"))]
+fn content_size(size: Size) -> Option<LogicalSize<f64>> {
+    let is_size = size.width.is_finite() && size.height.is_finite();
+    is_size.then(|| {
+        LogicalSize::new(
+            f64::from(size.width.max(1.0)),
+            f64::from(size.height.max(1.0)),
+        )
+    })
+}
+
 impl WinitWindow {
     /// Returns what is not known to be missing on this window system.
     ///
@@ -898,6 +937,7 @@ impl WinitWindow {
                 Capability::DialogParent,
                 Capability::Maximize,
                 Capability::Minimize,
+                Capability::Fullscreen,
                 Capability::WindowMenu,
                 Capability::OutputPlacement,
                 Capability::InputMethod,
@@ -908,6 +948,7 @@ impl WinitWindow {
                 Capability::Toplevel,
                 Capability::Maximize,
                 Capability::Minimize,
+                Capability::Fullscreen,
                 Capability::WindowMenu,
                 Capability::InputMethod,
             ]
@@ -917,6 +958,7 @@ impl WinitWindow {
                 Capability::Toplevel,
                 Capability::Maximize,
                 Capability::Minimize,
+                Capability::Fullscreen,
                 Capability::OutputPlacement,
                 Capability::InputMethod,
             ]
@@ -995,6 +1037,33 @@ impl WinitWindow {
             }
             SurfaceRequest::Command(WindowCommand::Focus) => window.focus_window(),
             SurfaceRequest::Command(WindowCommand::Minimize) => window.set_minimized(true),
+            #[cfg(not(target_arch = "wasm32"))]
+            SurfaceRequest::Command(WindowCommand::SetSize(size)) => {
+                let Some(size) = content_size(size) else {
+                    return false;
+                };
+                self.resized |= window.request_inner_size(size).is_some();
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            SurfaceRequest::Command(WindowCommand::SetMinSize(size)) => {
+                window.set_min_inner_size(size.and_then(content_size));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            SurfaceRequest::Command(WindowCommand::SetMaxSize(size)) => {
+                window.set_max_inner_size(size.and_then(content_size));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            SurfaceRequest::Command(WindowCommand::SetFullscreen(fullscreen)) => {
+                window.set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            SurfaceRequest::Command(WindowCommand::SetResizable(resizable)) => {
+                window.set_resizable(resizable);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            SurfaceRequest::Command(WindowCommand::RequestAttention) => {
+                window.request_user_attention(Some(UserAttentionType::Informational));
+            }
             SurfaceRequest::Command(WindowCommand::ShowMenu(at)) => {
                 window.show_window_menu(winit::dpi::LogicalPosition::new(at.x, at.y));
             }
@@ -1276,6 +1345,11 @@ impl ApplicationHandler<PlatformEvent> for Platform {
             for (surface, input) in inputs {
                 driver.on(surface, |pane, app| pane.input(app, input));
             }
+        }
+        // A window that took a new size at once gets no event for it.
+        #[cfg(not(target_arch = "wasm32"))]
+        for (surface, resized) in take_resized(driver) {
+            driver.event(surface, resized);
         }
         // On Wayland no event tells that a window reached its first monitor.
         #[cfg(not(target_arch = "wasm32"))]

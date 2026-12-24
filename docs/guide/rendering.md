@@ -182,6 +182,11 @@ A window without decorations needs a way to be moved, resized and closed. [`wind
 | `start_resize(edge)` | Start an interactive resize from an edge or corner. |
 | `toggle_maximize()` | Maximize the window, or restore it. |
 | `minimize()` | Minimize the window. |
+| `set_size(size)` | Ask for another size of the content, in logical pixels. |
+| `set_min_size(size)`, `set_max_size(size)` | Change how far the user can resize the window, or lift the limit with `None`. |
+| `set_fullscreen(fullscreen)` | Let the window cover its screen, or give it back its place. |
+| `set_resizable(resizable)` | Let the user resize the window, or not. |
+| `request_attention()` | Point the user to the window while they use another one. The desktop chooses how. |
 | `show_menu()` | Show the window menu of the desktop at the pointer. |
 | `close()` | Close the window. Closing the first window ends the run, unless `run_until` says otherwise. |
 | `quit()` | Close every window and end the run. |
@@ -196,7 +201,15 @@ A window without decorations needs a way to be moved, resized and closed. [`wind
 
 `maximized()` reads whether the window is maximized, and a binding that reads it reruns when that changes, so a header can swap its maximize icon or hide its resize handles. `fullscreen()`, `resizable()`, `title()` and `tiled()` work the same way. `tiled()` names the edges that touch another window or the edge of the screen. It stays empty except in the [windows of a desktop shell](./shells#ordinary-windows), because Smudge does not hear of that elsewhere. On the web every command does nothing and `maximized()` stays `false`, as [the web guide](/guide/web) explains.
 
-Every desktop maximizes and minimizes windows, and the menu exists on Wayland and Windows. `commands::supports` tells with `Capability::Maximize`, `Capability::Minimize` and `Capability::WindowMenu`.
+Every desktop maximizes and minimizes windows, and the menu exists on Wayland and Windows. `commands::supports` tells with `Capability::Maximize`, `Capability::Minimize`, `Capability::Fullscreen` and `Capability::WindowMenu`. Where one is missing, `minimize`, `set_fullscreen` and `show_menu` do nothing, and a warning says so once.
+
+A command asks, and the window system decides. Read the answer with `size()`, `fullscreen()` or `maximized()`, and do not keep a state of your own beside it:
+
+```rust
+use smudge::commands;
+
+let full = button("Full screen").on_press(|| commands::set_fullscreen(!commands::fullscreen()));
+```
 
 Call `start_resize` and `show_menu` from the handler of the press, and `start_move` there or once the pointer moved, because the window system honors them only while the press that started it is being handled:
 

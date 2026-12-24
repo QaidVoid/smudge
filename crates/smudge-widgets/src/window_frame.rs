@@ -130,7 +130,7 @@ pub fn title_area() -> Element<Panel> {
             Handled::Yes
         })
         .on_context_menu(move |_| {
-            if asks.take() {
+            if asks.take() && window::supports(Capability::WindowMenu) {
                 window::show_menu();
             }
         })

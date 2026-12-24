@@ -207,6 +207,9 @@ pub(crate) struct SharedBook {
     /// What the window system can do.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) capabilities: Option<RwSignal<Vec<Capability>>>,
+    /// What the window system lacked for a command of the app.
+    #[cfg(not(target_arch = "wasm32"))]
+    missed: Vec<Capability>,
     /// Where the windowing layer last said the app stands.
     pub(crate) activity: Option<RwSignal<Activity>>,
     /// The monitors.
@@ -277,6 +280,25 @@ impl SharedBook {
         handles.find(|handle| handle.id() == surface).cloned()
     }
 
+    /// Returns whether the window system has `capability`, without subscribing the
+    /// running effect to it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn has(&self, capability: Capability) -> bool {
+        let known = self.capabilities.as_ref();
+        known.is_some_and(|known| known.read(|known| known.contains(&capability)))
+    }
+
+    /// Warns that a command needs `capability`, which the window system lacks,
+    /// unless the app was told already.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn warn_of(&mut self, capability: Capability) {
+        if !self.missed.contains(&capability) {
+            self.missed.push(capability);
+            let lacks = SurfaceError::Unsupported(capability);
+            crate::diagnostics::warn(&format!("{lacks}, so the command does nothing"));
+        }
+    }
+
     /// Returns what the window system lacks to open another surface with
     /// `attributes`, without subscribing the running effect to it.
     pub(crate) fn lacks(&self, attributes: &WindowAttributes) -> Option<Capability> {
@@ -287,10 +309,6 @@ impl SharedBook {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let has = |wanted: Capability| {
-                let known = self.capabilities.as_ref();
-                known.is_some_and(|known| known.read(|known| known.contains(&wanted)))
-            };
             let role = match attributes.role {
                 SurfaceRole::Toplevel(_) => Capability::Toplevel,
                 SurfaceRole::Popup(_) => Capability::Popup,
@@ -300,7 +318,7 @@ impl SharedBook {
             let mut needed = [Some(Capability::SeveralWindows), Some(role), hide]
                 .into_iter()
                 .flatten();
-            needed.find(|wanted| !has(*wanted))
+            needed.find(|wanted| !self.has(*wanted))
         }
     }
 
