@@ -181,6 +181,8 @@ pub enum WindowCommand {
     ToggleMaximize,
     /// Take the window off the screen until the user brings it back.
     Minimize,
+    /// Show the window, or take it off the screen without closing it.
+    SetVisible(bool),
     /// Give the content of the window this size in logical pixels.
     SetSize(Size),
     /// Let the user make the content no smaller than this, or as small as they
@@ -503,6 +505,31 @@ pub fn set_fullscreen(fullscreen: bool) {
         Capability::Fullscreen,
         WindowCommand::SetFullscreen(fullscreen),
     );
+}
+
+/// Takes the window off the screen, or shows it again as it was.
+///
+/// This works where [`supports`] has [`Capability::Hide`], which today is a desktop
+/// shell on Wayland, whose first surface is a layer surface. An app of ordinary
+/// windows alone has it on no system yet. There the call does nothing but warn, once
+/// in a run.
+///
+/// A hidden window keeps what it holds. Its effects and timers run, and it draws
+/// nothing. The popups beside it close, and its dialogs stay. It comes back with the
+/// size, the title and the state that it had, or that the app gave it in the
+/// meantime. The window system may put an ordinary window somewhere else. A layer
+/// surface that names no monitor comes back on the one that the compositor chooses,
+/// often where the person works, as a launcher should. Name a monitor to keep a panel
+/// where it is. A popup cannot hide, so close it.
+///
+/// Nobody can press a button in a hidden window, so show it from another one with
+/// [`WindowHandle::set_visible`]. It counts as open. A run that lasts until the last
+/// window closes goes on with nothing on the screen, so leave the person a way back,
+/// or [`close`] the window or [`quit`] in place of hiding it.
+///
+/// With no application above the running code the call does nothing.
+pub fn set_visible(visible: bool) {
+    queue_supported(Capability::Hide, WindowCommand::SetVisible(visible));
 }
 
 /// Lets the user resize the window, or not.

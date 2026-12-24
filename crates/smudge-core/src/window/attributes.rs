@@ -46,6 +46,7 @@ pub struct WindowAttributes {
     pub output: Option<OutputId>,
     /// Whether the window ever shows, which is the default. A window that does
     /// not still runs its effects and timers, and can open others.
+    /// [`set_visible`](super::set_visible) shows it later.
     ///
     /// It is for the first window of an app whose windows all come and go, such
     /// as a desktop shell with a panel on each monitor. It needs

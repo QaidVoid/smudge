@@ -132,6 +132,28 @@ impl WindowHandle {
         self.command(WindowCommand::Focus);
     }
 
+    /// Takes the window off the screen, or shows it again as it was, like
+    /// [`set_visible`](super::set_visible) in the window's own code.
+    ///
+    /// A shell can keep a window this way that opens at once when it is asked for:
+    ///
+    /// ```
+    /// use smudge_core::window::WindowHandle;
+    ///
+    /// fn toggle(notes: &WindowHandle, shows: bool) {
+    ///     notes.set_visible(!shows);
+    /// }
+    /// ```
+    pub fn set_visible(&self, visible: bool) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(shared) = self.0.shared.upgrade()
+            && !shared.borrow().has(Capability::Hide)
+        {
+            return shared.borrow_mut().warn_of(Capability::Hide);
+        }
+        self.command(WindowCommand::SetVisible(visible));
+    }
+
     /// Queues `command` for the window while there is one.
     fn command(&self, command: WindowCommand) {
         if let Some(shared) = self.0.shared.upgrade() {

@@ -334,6 +334,34 @@ fn settings_button() -> impl IntoElement {
 - **A window that nobody sees draws nothing** where the compositor says so, and shows the newest state once it is seen again.
 - Without `xdg-shell` in the compositor, the window fails with `SurfaceError::Unsupported(Capability::Toplevel)`.
 
+### Hiding a window
+
+An app that starts with a layer surface can take its windows and layer surfaces off the screen and show them again, and an app of ordinary windows alone cannot do so on any system yet. This button shows and hides a window with notes:
+
+```rust
+fn notes_button() -> impl IntoElement {
+    let last = RwSignal::new(None::<WindowHandle>);
+    let shows = RwSignal::new(true);
+    button("Notes").on_press(move || {
+        if let Some(window) = last.get().filter(|window| !window.state().is_over()) {
+            shows.update(|shows| *shows = !*shows);
+            return window.set_visible(shows.get());
+        }
+        shows.set(true);
+        let attributes = WindowAttributes::new().title("Notes");
+        last.set(Some(commands::open(attributes, || label("Milk, bread"))));
+    })
+}
+```
+
+- **A hidden window goes on.** It keeps its content, and its effects and timers run, but it draws nothing. It has no surface, so it takes no input and appears in no list of the compositor.
+- **It comes back as it was,** with its size and its title, and maximized or over the whole screen where it was. What the app changed in the meantime counts. The compositor may put an ordinary window somewhere else, and draws nothing of it before it agreed to a size again.
+- **A layer surface without a monitor of its own comes back where the compositor puts it.** That is often the monitor where the person works, which suits a launcher. Name the monitor with `output` for a panel that has to stay where it is.
+- **Its popups close, and its dialogs stay.** A popup itself cannot hide, so close it.
+- **Show it from another window.** Nobody can press a button in a hidden one. `commands::set_visible` is the same command for the code of the window itself, for example in a timer.
+- **It counts as open.** With `RunUntil::LastWindowCloses` an app whose windows are all hidden runs on, with nothing on the screen to click. Close the window in place of hiding it, or end the run with `commands::quit`, unless something else shows it again.
+- `commands::supports(Capability::Hide)` tells whether a window can hide. Where it cannot, the command does nothing, and a warning says so once.
+
 ### A frame that the app draws
 
 Some compositors draw no frames. There, an ordinary window gets the one of `WindowOptions::client_frame`, and none without that option:

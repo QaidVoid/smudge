@@ -605,6 +605,41 @@ fn only_windows_that_show_count_for_the_end_of_the_run() {
 }
 
 #[test]
+fn a_window_that_code_hides_still_counts_as_open() {
+    let (mut system, mut driver) = start_hidden(RunUntil::LastWindowCloses, Vec::new(), pad);
+    let shown = open(&mut system, &mut driver, small("Shown"), pad);
+    shown.set_visible(false);
+    system.settle(&mut driver);
+    system.send_to(&mut driver, shown.id(), BackendEvent::SurfaceLost);
+    system.pass(&mut driver, 1000 * MS);
+    assert!(!driver.closing());
+    assert_eq!(shown.state(), SurfaceState::Open);
+    shown.close();
+    system.settle(&mut driver);
+    assert!(driver.closing());
+    assert!(driver.finish().is_ok());
+}
+
+#[test]
+fn a_window_that_code_shows_counts_for_the_end_of_the_run() {
+    for opens_another in [true, false] {
+        let (mut system, mut driver) = start_hidden(RunUntil::LastWindowCloses, Vec::new(), pad);
+        driver.app.configure(|_| window::set_visible(true));
+        system.settle(&mut driver);
+        if opens_another {
+            let brief = open(&mut system, &mut driver, small("Brief"), pad);
+            brief.close();
+            system.settle(&mut driver);
+        }
+        assert!(!driver.closing(), "the first window shows");
+        driver.app.configure(|_| window::close());
+        system.settle(&mut driver);
+        assert!(driver.closing());
+        assert!(driver.finish().is_ok());
+    }
+}
+
+#[test]
 fn an_app_whose_first_window_never_shows_runs_and_sleeps() {
     let ticks = Rc::new(Cell::new(0));
     let count = Rc::clone(&ticks);

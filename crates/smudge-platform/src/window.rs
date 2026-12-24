@@ -72,7 +72,9 @@ pub enum RunUntil {
     ///
     /// A window that is not
     /// [`visible`](smudge_core::window::WindowAttributes::visible) does not
-    /// count, and the run does not end before one that is has opened.
+    /// count, and the run does not end before one that is has opened. One that
+    /// [`set_visible`](smudge_core::window::set_visible) hides still counts as
+    /// open.
     LastWindowCloses,
     /// The run goes on without a window, and only the app ends it.
     Quit,

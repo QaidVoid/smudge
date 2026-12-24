@@ -50,7 +50,7 @@ run_with(options, build, |app| {
 | `icon` | The icon the window opens with, an `Image`. See [below](#window-commands-and-cursors) for where it shows. |
 | `clear_color` | The color behind everything. It defaults to `ColorToken::WINDOW`, which follows the root's `--window` property. A translucent literal fails before an ordinary window opens. The [surfaces of a desktop shell](/guide/shells#where-a-surface-sits) take one and show what is behind them. If a token resolves to a translucent color, the app draws it opaque and reports a diagnostic once per distinct value. |
 | `output` | The monitor the window opens on, an `OutputId` from `commands::outputs()`. |
-| `visible` | Whether the window shows. Defaults to `true`. Only an app of [layer surfaces](/guide/shells) can keep a window hidden, which `supports(Capability::Hide)` tells. |
+| `visible` | Whether the window shows. Defaults to `true`. Only an app of [layer surfaces](/guide/shells#hiding-a-window) can keep a window hidden, which `supports(Capability::Hide)` tells. |
 | `role` | What the window is for, an ordinary window by default. |
 
 `WindowOptions` hold the settings of the run, with the attributes of its first window in the field `window`:
@@ -114,6 +114,7 @@ Every window belongs to the same app, on the same thread. Signals, timers, style
 | `id()` | The `SurfaceId` that names the window. |
 | `state()` | `Opening`, `Open`, `Closed`, or `Failed` with the reason. A binding or an effect that reads it reruns when it changes. |
 | `close()` | Closes the window. |
+| `set_visible(visible)` | Takes the window off the screen, or shows it again, in an app of [layer surfaces](/guide/shells#hiding-a-window). |
 | `focus()` | Asks the window system to bring the window to the front. It can decline, so call it in the handler of the click or the key that asks for the window. On Wayland, only the ordinary windows of [a desktop shell](shells.md#ordinary-windows) can ask. |
 
 A window belongs to the code that opened it. It closes when the owner of that code is cleaned up, for example because the widget whose handler opened it went away, and a window that itself opened others closes them with it. Dropping the handle closes nothing.
@@ -159,7 +160,7 @@ The other windows of the app keep their input. Screen readers hear the window as
 | Value | The run ends |
 |---|---|
 | `RunUntil::FirstWindowCloses` | With the window it started with, and every other window closes with it. The default. |
-| `RunUntil::LastWindowCloses` | When no window that shows is left, but not before one has shown. |
+| `RunUntil::LastWindowCloses` | When no window that has shown is left, but not before one has shown. One that the app hid again still counts. |
 | `RunUntil::Quit` | Only when the app calls `commands::quit()`. |
 
 ```rust
@@ -182,6 +183,7 @@ A window without decorations needs a way to be moved, resized and closed. [`wind
 | `start_resize(edge)` | Start an interactive resize from an edge or corner. |
 | `toggle_maximize()` | Maximize the window, or restore it. |
 | `minimize()` | Minimize the window. |
+| `set_visible(visible)` | Take the window off the screen, or show it again. Only an app of [layer surfaces](/guide/shells#hiding-a-window) can do so. |
 | `set_size(size)` | Ask for another size of the content, in logical pixels. |
 | `set_min_size(size)`, `set_max_size(size)` | Change how far the user can resize the window, or lift the limit with `None`. |
 | `set_fullscreen(fullscreen)` | Let the window cover its screen, or give it back its place. |

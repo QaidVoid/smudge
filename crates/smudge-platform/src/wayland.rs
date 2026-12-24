@@ -654,6 +654,11 @@ impl Run {
         let hold = self.hold;
         self.each(driver, |driver, surface, window| match window.news() {
             Some(News::Closed) => driver.event(surface, BackendEvent::Closed),
+            Some(News::Hides) => {
+                driver.event(surface, BackendEvent::SurfaceLost);
+                window.hide();
+            }
+            Some(News::Shows) => window.open(),
             Some(News::Reopens) => {
                 driver.event(surface, BackendEvent::SurfaceLost);
                 window.hide();
@@ -850,6 +855,12 @@ impl Run {
                         tell_position(driver, surface, &window.0);
                         let info = window.0.info(size, scale, self.hold);
                         driver.opened(wanted, Backend::Layer(window), Some(info));
+                    }
+                }
+                News::Hides => {
+                    window.0.hide();
+                    if let Some(wanted) = driver.take_wanted_for(surface) {
+                        driver.opened(wanted, Backend::Layer(window), None);
                     }
                 }
                 _ if window.0.popup.is_some() => driver.event(surface, BackendEvent::Closed),

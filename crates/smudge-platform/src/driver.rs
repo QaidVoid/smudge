@@ -545,6 +545,7 @@ pub(crate) fn require_ordinary(window: &WindowAttributes) -> Result<(), Platform
 ))]
 fn opens_so(attributes: &mut WindowAttributes, command: &WindowCommand) -> bool {
     match *command {
+        WindowCommand::SetVisible(visible) => attributes.visible = visible,
         WindowCommand::SetSize(size) => attributes.size = size,
         WindowCommand::SetMinSize(size) => attributes.min_size = size,
         WindowCommand::SetMaxSize(size) => attributes.max_size = size,
@@ -1265,7 +1266,7 @@ impl Driver {
                 }
                 let ends = self.run_until == RunUntil::LastWindowCloses
                     && self.any_shown
-                    && self.panes.iter().all(|pane| pane.hidden)
+                    && self.panes.iter().all(|pane| pane.unseen)
                     && self.wanted.is_empty();
                 if !ends {
                     return;
@@ -1330,6 +1331,10 @@ impl Driver {
                 }
                 command => {
                     self.on(surface, |pane, app| pane.apply_command(app, command));
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        self.any_shown |= self.panes.iter().any(|pane| !pane.unseen);
+                    }
                 }
             }
         }
@@ -1556,7 +1561,7 @@ impl Driver {
         });
         match shown {
             Some(Ok(pane)) => {
-                self.any_shown |= !pane.hidden;
+                self.any_shown |= !pane.unseen;
                 self.panes.push(pane);
                 self.update_activity();
                 self.app.set_surface_state(surface, SurfaceState::Open);

@@ -179,6 +179,8 @@ pub(super) struct Configure {
 pub(crate) struct Shown {
     /// What it shares with the other windows.
     pub(super) shell: Rc<Shell>,
+    /// Whether the app wants it to show.
+    visible: Cell<bool>,
     /// Missing while the window is hidden or opens again.
     objects: RefCell<Option<Objects>>,
     /// What it is beside another window, if it belongs to one.
@@ -224,6 +226,10 @@ pub(crate) struct Shown {
 pub(super) enum News {
     /// The compositor took it away.
     Closed,
+    /// The app hid it.
+    Hides,
+    /// The app shows it again.
+    Shows,
     /// It has to open again.
     Reopens,
     /// It has this extent in physical pixels and this scale. The extent is empty
@@ -403,12 +409,25 @@ impl Shown {
         self.closed.get() || parent.unwrap_or(false)
     }
 
+    /// Returns whether the app hid the window or shows it again since it was last
+    /// opened or taken off the screen. A popup cannot hide.
+    fn turns(&self) -> bool {
+        self.popup.is_none() && self.visible.get() != self.is_open()
+    }
+
     /// Carries out `command` in an ordinary window, and returns whether the
     /// compositor heard of it or the window did it alone.
     fn obey(&self, command: WindowCommand) -> bool {
         let objects = self.objects.borrow();
-        let (Some(own), Some(objects)) = (&self.toplevel, objects.as_ref()) else {
+        let Some(own) = &self.toplevel else {
             return false;
+        };
+        let Some(objects) = objects.as_ref() else {
+            if let WindowCommand::MoveTo(output) = command {
+                self.output.set(Some(output));
+                return true;
+            }
+            return own.keep(&command);
         };
         let Role::Toplevel { toplevel, .. } = &objects.role else {
             return false;
@@ -470,6 +489,7 @@ impl Shown {
 
     /// Follows what the app changed in `attributes` while the window opens.
     pub(super) fn follow(&self, attributes: &WindowAttributes) {
+        self.visible.set(attributes.visible);
         if let (Some(own), Some(objects)) = (&self.toplevel, self.objects.borrow().as_ref())
             && let Role::Toplevel { toplevel, .. } = &objects.role
         {
@@ -536,6 +556,15 @@ impl Shown {
     pub(super) fn news(&self) -> Option<News> {
         if self.closed.take() {
             return Some(News::Closed);
+        }
+        if self.turns() {
+            if !self.is_open() {
+                return Some(News::Shows);
+            }
+            let covers = self.toplevel.as_ref().is_some_and(Toplevel::is_fullscreen);
+            let stays = || self.on().filter(|_| covers).or(self.output.get());
+            self.output.set(self.moves_to.take().or_else(stays));
+            return Some(News::Hides);
         }
         if self.reopens() {
             self.output.set(self.moves_to.take().or_else(|| self.on()));
@@ -767,7 +796,7 @@ impl Shown {
     /// Returns whether the run loop has something to do for the window at once.
     pub(super) fn is_busy(&self) -> bool {
         let is_outdated = self.outdated.get() && self.logical.get().0 > 0;
-        self.draws() || self.reopens() || self.closed.get() || is_outdated
+        self.draws() || self.turns() || self.reopens() || self.closed.get() || is_outdated
     }
 
     /// Hands what was asked of the surface to the compositor as one change.
@@ -810,7 +839,7 @@ impl Shown {
             region.destroy();
         }
         surface.attach(Some(buffer), 0, 0);
-        drawn.set(true);
+        let is_new = !drawn.replace(true);
         for rect in changed {
             surface.damage_buffer(
                 rect.x as i32,
@@ -820,6 +849,29 @@ impl Shown {
             );
         }
         surface.commit();
+        if is_new && let Role::Toplevel { toplevel, .. } = &objects.role {
+            self.adopt(toplevel);
+        }
+    }
+
+    /// Puts the dialogs of the window above it again, whose protocol object is
+    /// `toplevel` since it came back.
+    fn adopt(&self, toplevel: &XdgToplevel) {
+        for (_, window) in self.shell.windows.borrow().iter() {
+            let Some(window) = window.upgrade() else {
+                continue;
+            };
+            let parent = window.toplevel.as_ref().and_then(Toplevel::parent);
+            let is_own = parent.is_some_and(|parent| std::ptr::eq(&*parent, self));
+            if is_own
+                && let Some(objects) = window.objects.borrow().as_ref()
+                && let Role::Toplevel {
+                    toplevel: dialog, ..
+                } = &objects.role
+            {
+                dialog.set_parent(Some(toplevel));
+            }
+        }
     }
 
     /// Takes another scale from the compositor.
@@ -917,6 +969,7 @@ impl LayerWindow {
         let covers = toplevel.as_ref().is_none_or(Toplevel::starts_fullscreen);
         LayerWindow(Rc::new(Shown {
             shell: Rc::clone(shell),
+            visible: Cell::new(attributes.visible),
             objects: RefCell::default(),
             popup,
             toplevel,
@@ -961,6 +1014,11 @@ impl LayerWindow {
         match request {
             SurfaceRequest::Command(WindowCommand::SetLayer(layer)) if shown.is_layer() => {
                 shown.sit(layer);
+            }
+            SurfaceRequest::Command(WindowCommand::SetVisible(visible))
+                if shown.popup.is_none() =>
+            {
+                shown.visible.set(visible);
             }
             SurfaceRequest::Command(WindowCommand::Focus) if shown.toplevel.is_some() => {
                 let surface = shown.surface();

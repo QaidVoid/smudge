@@ -36,8 +36,8 @@ pub(super) struct Toplevel {
     /// Whether the compositor is asked to draw the frame.
     decorated: bool,
     resizable: Cell<bool>,
-    /// Whether it starts maximized or over a whole screen.
-    maximized: bool,
+    /// Whether it starts maximized or over a whole screen the next time it shows.
+    maximized: Cell<bool>,
     fullscreen: Cell<bool>,
     /// What a dialog belongs to.
     parent: Weak<Shown>,
@@ -115,7 +115,7 @@ impl Toplevel {
             most: Cell::new(most),
             decorated: attributes.decorations,
             resizable: Cell::new(attributes.resizable),
-            maximized: attributes.maximized,
+            maximized: Cell::new(attributes.maximized),
             fullscreen: Cell::new(attributes.fullscreen),
             parent: parent.map(Rc::downgrade).unwrap_or_default(),
             own: Cell::new(own),
@@ -151,7 +151,7 @@ impl Toplevel {
                 }
             });
         }
-        if self.maximized {
+        if self.maximized.get() {
             toplevel.set_maximized();
         }
         if self.fullscreen.get() {
@@ -176,7 +176,7 @@ impl Toplevel {
 
     /// Returns the ordinary window that a dialog belongs to, also when one of its
     /// popups opened it.
-    fn parent(&self) -> Option<Rc<Shown>> {
+    pub(super) fn parent(&self) -> Option<Rc<Shown>> {
         let mut parent = self.parent.upgrade()?;
         while let Some(popup) = &parent.popup {
             let below = popup.parent()?;
@@ -236,17 +236,32 @@ impl Toplevel {
     /// size at once. One that the compositor fits somewhere takes it when it is on
     /// its own again. Nothing changes for what is no size.
     pub(super) fn choose(&self, toplevel: &XdgToplevel, size: Size) -> Option<(u32, u32)> {
-        if !size.width.is_finite() || !size.height.is_finite() {
+        if !self.keep(&WindowCommand::SetSize(size)) {
             return None;
         }
-        let own = (whole(size.width) as u32, whole(size.height) as u32);
-        self.own.set(own);
         if !self.resizable.get() {
             self.limit(toplevel);
         }
         let now = self.now.get();
         let is_fitted = now.maximized || now.fullscreen || now.tiled != TiledEdges::default();
-        (!is_fitted).then_some(own)
+        (!is_fitted).then(|| self.own.get())
+    }
+
+    /// Notes for the next time that the window shows how `command` wants it to be,
+    /// and returns whether it is about that.
+    pub(super) fn keep(&self, command: &WindowCommand) -> bool {
+        match *command {
+            WindowCommand::SetSize(size) if size.width.is_finite() && size.height.is_finite() => {
+                let own = (whole(size.width) as u32, whole(size.height) as u32);
+                self.own.set(own);
+            }
+            WindowCommand::SetMinSize(size) => self.least.set(size),
+            WindowCommand::SetMaxSize(size) => self.most.set(size),
+            WindowCommand::SetResizable(resizable) => self.resizable.set(resizable),
+            WindowCommand::SetFullscreen(fullscreen) => self.fullscreen.set(fullscreen),
+            _ => return false,
+        }
+        true
     }
 
     /// Carries out `command` in the window whose protocol object is `toplevel`, and
@@ -266,6 +281,7 @@ impl Toplevel {
             }
             press
         };
+        self.keep(&command);
         let now = self.now.get();
         match command {
             WindowCommand::Move => {
@@ -287,8 +303,14 @@ impl Toplevel {
                 let (x, y) = (at.x.round() as i32, at.y.round() as i32);
                 toplevel.show_window_menu(&press.seat, press.serial, x, y);
             }
-            WindowCommand::ToggleMaximize if now.maximized => toplevel.unset_maximized(),
-            WindowCommand::ToggleMaximize => toplevel.set_maximized(),
+            WindowCommand::ToggleMaximize => {
+                self.maximized.set(!now.maximized);
+                if now.maximized {
+                    toplevel.unset_maximized();
+                } else {
+                    toplevel.set_maximized();
+                }
+            }
             WindowCommand::Minimize => toplevel.set_minimized(),
             WindowCommand::MoveTo(output) if now.fullscreen => {
                 let outputs = shell.outputs.borrow();
@@ -298,18 +320,9 @@ impl Toplevel {
                 toplevel.set_fullscreen(Some(output));
             }
             WindowCommand::SetFullscreen(fullscreen) => cover(toplevel, fullscreen),
-            WindowCommand::SetMinSize(size) => {
-                self.least.set(size);
-                self.limit(toplevel);
-            }
-            WindowCommand::SetMaxSize(size) => {
-                self.most.set(size);
-                self.limit(toplevel);
-            }
-            WindowCommand::SetResizable(resizable) => {
-                self.resizable.set(resizable);
-                self.limit(toplevel);
-            }
+            WindowCommand::SetMinSize(_)
+            | WindowCommand::SetMaxSize(_)
+            | WindowCommand::SetResizable(_) => self.limit(toplevel),
             _ => return false,
         }
         true
@@ -338,6 +351,8 @@ impl Toplevel {
     pub(super) fn settle(&self) -> (u32, u32) {
         let told = self.told.get();
         self.now.set(told);
+        self.maximized.set(told.maximized);
+        self.fullscreen.set(told.fullscreen);
         let own = self.own.get();
         let or = |given: u32, own: u32| if given == 0 { own } else { given };
         let size = (or(told.size.0, own.0), or(told.size.1, own.1));

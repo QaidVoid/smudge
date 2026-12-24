@@ -165,16 +165,35 @@ fn settings_button() -> impl IntoElement {
     })
 }
 
+fn notes_button() -> impl IntoElement {
+    let last = RwSignal::new(None::<WindowHandle>);
+    let shows = RwSignal::new(true);
+    button("Notes").on_press(move || {
+        if let Some(window) = last.get().filter(|window| !window.state().is_over()) {
+            shows.update(|shows| *shows = !*shows);
+            return window.set_visible(shows.get());
+        }
+        shows.set(true);
+        let attributes = WindowAttributes::new().title("Notes");
+        last.set(Some(commands::open(attributes, || label("Milk, bread"))));
+    })
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod menus {
     use smudge::core::input::{InputEvent, PointerButton};
-    use smudge::core::window::{Capability, SurfaceId};
+    use smudge::core::window::{Capability, SurfaceId, WindowCommand};
     use smudge::embed::{Embedded, HostRequest, PixelFormat, PixelTarget};
     use smudge::prelude::*;
 
     /// Shows `view` in a strip of 80 by 40 of a host with popups.
     fn strip<E: IntoElement + 'static>(view: fn() -> E) -> (Embedded, SurfaceId) {
-        let several = [Capability::SeveralWindows, Capability::Popup];
+        let several = [
+            Capability::SeveralWindows,
+            Capability::Popup,
+            Capability::Toplevel,
+            Capability::Hide,
+        ];
         let now = std::time::Instant::now;
         let mut app = Embedded::new(now, several, WindowAttributes::new(), view);
         let strip = app.surfaces().next().expect("an app starts with one surface");
@@ -211,6 +230,25 @@ mod menus {
             let closed = |one: &HostRequest| matches!(one, HostRequest::CloseSurface(_));
             assert_eq!(requests.iter().any(opened), opens);
             assert_eq!(requests.iter().any(closed), !opens);
+        }
+    }
+
+    #[test]
+    fn the_button_of_the_notes_hides_and_shows_them() {
+        let (mut app, strip) = strip(super::notes_button);
+        draw(&mut app, strip);
+        app.take_requests();
+        let at = Point { x: 20.0, y: 12.0 };
+        for shows in [None, Some(false), Some(true)] {
+            app.handle_event(strip, InputEvent::pointer_down(at, PointerButton::Primary));
+            app.handle_event(strip, InputEvent::pointer_up(at, PointerButton::Primary));
+            draw(&mut app, strip);
+            let requests = app.take_requests();
+            let asked = requests.iter().find_map(|one| match one {
+                HostRequest::Window(_, WindowCommand::SetVisible(visible)) => Some(*visible),
+                _ => None,
+            });
+            assert_eq!(asked, shows);
         }
     }
 

@@ -118,8 +118,9 @@ impl FakeWindow {
 
     /// Records `request`, which a window without a surface refuses.
     pub(super) fn request(&mut self, request: SurfaceRequest<'_>) -> bool {
+        let hides = self.screen.capabilities.contains(&Capability::Hide);
         assert!(
-            self.screen.open.get(),
+            self.screen.open.get() || hides && matches!(request, SurfaceRequest::Command(_)),
             "a window without a surface was asked for {request:?}"
         );
         self.screen

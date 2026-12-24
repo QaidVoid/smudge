@@ -58,9 +58,9 @@ pub(crate) struct Pane {
     pub(crate) id: SurfaceId,
     /// Whether this is the first window, whose frames run the app's tick.
     first: bool,
-    /// Whether the window never shows.
+    /// Whether the window opened hidden and has not shown since.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) hidden: bool,
+    pub(super) unseen: bool,
     /// The last reported geometry, including the size before maximization.
     pub(super) geometry: Geometry,
     /// The renderer and presentation path the frames go through, while the
@@ -259,7 +259,7 @@ impl Pane {
             id,
             first: id == app.root_surface(),
             #[cfg(not(target_arch = "wasm32"))]
-            hidden: !options.window.visible,
+            unseen: !options.window.visible,
             geometry,
             presenter: None,
             renderer: options.renderer,
@@ -1030,12 +1030,19 @@ impl Pane {
     /// and refuse the gesture later; the release that then arrives reaches
     /// no handler, because the app ignores the release of a press it ended.
     ///
-    /// Without a surface only a command that says where a surface of a desktop
-    /// shell belongs is carried out, because the next one opens there.
+    /// Without a surface only a command that says how the window shows next is
+    /// carried out.
     pub(super) fn apply_command(&mut self, app: &mut App, command: WindowCommand) {
         let places = matches!(
             command,
-            WindowCommand::MoveTo(_) | WindowCommand::SetLayer(_)
+            WindowCommand::MoveTo(_)
+                | WindowCommand::SetLayer(_)
+                | WindowCommand::SetVisible(_)
+                | WindowCommand::SetSize(_)
+                | WindowCommand::SetMinSize(_)
+                | WindowCommand::SetMaxSize(_)
+                | WindowCommand::SetFullscreen(_)
+                | WindowCommand::SetResizable(_)
         );
         if !self.is_shown() && !(places && self.backend.keeps_its_place()) {
             return;
@@ -1050,6 +1057,11 @@ impl Pane {
                 self.backend.request(SurfaceRequest::Command(command));
                 self.geometry.maximized = self.backend.maximized();
                 app.set_window_state(self.geometry);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            WindowCommand::SetVisible(visible) => {
+                let is_taken = self.backend.request(SurfaceRequest::Command(command));
+                self.unseen &= !(is_taken && visible);
             }
             WindowCommand::SetResizable(resizable) => {
                 if self.backend.request(SurfaceRequest::Command(command)) {

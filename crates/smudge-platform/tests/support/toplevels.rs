@@ -89,6 +89,27 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         a_window_covers_the_screen_and_comes_back,
     ),
     (
+        "a_hidden_window_comes_back_as_the_app_left_it",
+        a_hidden_window_comes_back_as_the_app_left_it,
+    ),
+    (
+        "a_hidden_window_comes_back_maximized",
+        a_hidden_window_comes_back_maximized,
+    ),
+    (
+        "a_window_that_hides_before_it_shows_opens_later",
+        a_window_that_hides_before_it_shows_opens_later,
+    ),
+    (
+        "a_hidden_window_closes_its_menu_and_gets_its_dialog_back",
+        a_hidden_window_closes_its_menu_and_gets_its_dialog_back,
+    ),
+    ("a_strip_hides_and_comes_back", a_strip_hides_and_comes_back),
+    (
+        "a_hidden_window_gives_up_the_keyboard_and_gets_it_again",
+        a_hidden_window_gives_up_the_keyboard_and_gets_it_again,
+    ),
+    (
         "a_window_shows_the_title_that_the_app_sets",
         a_window_shows_the_title_that_the_app_sets,
     ),
@@ -494,6 +515,173 @@ fn a_window_covers_the_screen_and_comes_back() -> Result<(), String> {
     asked(&compositor, 1, "unset_fullscreen");
     compositor.with(|desk| desk.tell(1, (0, 0), &[]));
     wait_for_size(&compositor, 1, (300, 200));
+    assert!(client.finish());
+    Ok(())
+}
+
+/// Waits until the surface numbered `at` is gone.
+fn gone(compositor: &Scripted, at: usize) {
+    compositor.wait(&format!("surface {at} stays"), move |desk| {
+        (!desk.surfaces.get(at)?.alive).then_some(())
+    });
+}
+
+/// Waits until the surface numbered `at` asked the compositor for its size.
+fn asks(compositor: &Scripted, at: usize) {
+    compositor.wait(&format!("surface {at} never asks"), move |desk| {
+        let trace = &desk.surfaces.get(at)?.trace;
+        trace.contains(&String::from("commit")).then_some(())
+    });
+}
+
+fn a_hidden_window_comes_back_as_the_app_left_it() -> Result<(), String> {
+    let compositor = Scripted::start("hides", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    compositor.with(|desk| desk.tell(1, (320, 240), &[]));
+    wait_for_size(&compositor, 1, (320, 240));
+    client.say("hide plain");
+    gone(&compositor, 1);
+    client.say("paint plain");
+    settle(&compositor, &mut client);
+    assert_eq!(compositor.with(|desk| desk.surfaces.len()), 2);
+
+    compositor.with(|desk| desk.silent = true);
+    client.say("show plain");
+    asks(&compositor, 2);
+    client.say("size plain 330 230");
+    settle(&compositor, &mut client);
+    compositor.with(|desk| {
+        assert!(desk.surfaces[2].picture.is_none(), "nothing is agreed");
+        desk.silent = false;
+        desk.tell(2, (0, 0), &[]);
+    });
+    wait_for_size(&compositor, 2, (330, 230));
+    let red = [0, 0, 255];
+    assert_eq!(corner(&compositor, 2), red, "it changed while hidden");
+    let painted = compositor.with(|desk| desk.surfaces[2].presents[0].clone());
+    assert_eq!(painted, [[0, 0, 330, 230]], "nothing of it was kept");
+
+    client.say("hide plain");
+    gone(&compositor, 2);
+    for line in [
+        "size plain 350 250",
+        "least plain 340 240",
+        "most plain none",
+        "title plain Sound",
+        "show plain",
+    ] {
+        client.say(line);
+    }
+    wait_for_size(&compositor, 3, (350, 250));
+    let known = read(&compositor, 3, |window| {
+        (window.title.clone(), window.limits)
+    });
+    assert_eq!(known, (String::from("Sound"), [(340, 240), (0, 0)]));
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_hidden_window_comes_back_maximized() -> Result<(), String> {
+    let compositor = Scripted::start("hides-large", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    compositor.with(|desk| desk.tell(1, (800, 600), &[State::Maximized]));
+    wait_for_size(&compositor, 1, (800, 600));
+    client.say("hide plain");
+    gone(&compositor, 1);
+    client.say("show plain");
+    let trace = shown(&compositor, 2);
+    assert!(trace.contains(&String::from("set_maximized")), "{trace:#?}");
+    compositor.with(|desk| desk.tell(2, (0, 0), &[]));
+    wait_for_size(&compositor, 2, (300, 200));
+    client.say("hide plain");
+    gone(&compositor, 2);
+    client.say("cover plain true");
+    client.say("show plain");
+    let trace = shown(&compositor, 3);
+    let covers = String::from("set_fullscreen anywhere");
+    assert!(trace.contains(&covers), "{trace:#?}");
+    assert!(!trace.contains(&String::from("set_maximized")));
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_window_that_hides_before_it_shows_opens_later() -> Result<(), String> {
+    let compositor = Scripted::start("hides-early", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    compositor.with(|desk| desk.silent = true);
+    client.say("open plain");
+    asks(&compositor, 1);
+    client.say("hide plain");
+    gone(&compositor, 1);
+    compositor.with(|desk| desk.silent = false);
+    client.say("show plain");
+    wait_for_size(&compositor, 2, (300, 200));
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_hidden_window_closes_its_menu_and_gets_its_dialog_back() -> Result<(), String> {
+    let compositor = Scripted::start("hides-beside", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    client.say("open dialog plain");
+    shown(&compositor, 2);
+    client.say("open popup plain");
+    shown(&compositor, 3);
+    client.say("hide plain");
+    let (before, closed) = client.until(|line| line == "popup Closed");
+    assert!(closed.is_some(), "{before:#?}");
+    gone(&compositor, 1);
+    settle(&compositor, &mut client);
+    assert!(compositor.with(|desk| desk.surfaces[2].alive), "it stays");
+    client.say("show plain");
+    shown(&compositor, 4);
+    compositor.wait("the dialog stands alone", |desk| {
+        let dialog = desk.surfaces[2].toplevel.as_ref()?;
+        let parent = dialog.parent.as_ref()?;
+        (*parent == desk.surfaces[4].object).then_some(())
+    });
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_strip_hides_and_comes_back() -> Result<(), String> {
+    let compositor = Scripted::start("hides-strip", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    client.say("hide strip");
+    gone(&compositor, 0);
+    settle(&compositor, &mut client);
+    assert_eq!(compositor.with(|desk| desk.surfaces.len()), 2);
+    client.say("show strip");
+    let first = compositor.with(|desk| desk.surfaces[0].trace[..8].to_vec());
+    let again = shown(&compositor, 2);
+    assert_eq!(again[..8], first, "it asks for the same place");
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_hidden_window_gives_up_the_keyboard_and_gets_it_again() -> Result<(), String> {
+    let needs = [("zwlr_layer_shell_v1", 4), ("xdg_wm_base", 2)];
+    let session = Wayland::start("hides", &needs)?;
+    let mut client = Client::start(session.client(&this("opens")));
+    client.say("open plain");
+    typed(&client, "plain focused true");
+    for _ in 0..2 {
+        client.say("hide plain");
+        typed(&client, "plain focused false");
+        client.say("show plain");
+        typed(&client, "plain focused true");
+        session.key(A, true);
+        session.key(A, false);
+        assert_eq!(typed(&client, "plain key 'a'"), ["plain key 'a'"]);
+    }
     assert!(client.finish());
     Ok(())
 }
@@ -1549,6 +1737,8 @@ fn follow(line: &str) -> bool {
             });
         }
         ["minimize", name] => within(name, window::minimize),
+        ["hide", name] => within(name, || window::set_visible(false)),
+        ["show", name] => within(name, || window::set_visible(true)),
         ["cover", name, covers] => within(name, || window::set_fullscreen(covers == "true")),
         ["fixed", name, fixed] => within(name, || window::set_resizable(fixed != "true")),
         ["size", name, width, height] => {
