@@ -321,3 +321,12 @@ fn only_a_header_that_sorts_offers_a_press() {
     let resized = with_role(harness, Role::ColumnHeader)[1].bounds;
     assert_eq!(resized.width(), 100.0);
 }
+
+#[test]
+fn a_table_has_the_name_the_app_gives_it() {
+    let mut unnamed = window(|table| table);
+    assert_eq!(with_role(&mut unnamed.harness, Role::Table)[0].label, None);
+    let mut named = window(|table| table.accessible_label("Nights"));
+    let table = with_role(&mut named.harness, Role::Table).remove(0);
+    assert_eq!(table.label.as_deref(), Some("Nights"));
+}

@@ -200,6 +200,12 @@ impl<K: Eq + Hash + Clone + 'static> TableView<K> {
         self
     }
 
+    /// Names the table, which a screen reader announces before its rows.
+    pub fn accessible_label(mut self, name: impl Into<Value<String>>) -> TableView<K> {
+        self.content = self.content.accessible_label(name);
+        self
+    }
+
     /// Sets the height, which the scroll view inside needs to virtualize.
     pub fn height(mut self, height: impl Into<Value<Length>>) -> TableView<K> {
         self.content = self.content.height(height);
@@ -270,7 +276,8 @@ impl<K: Eq + Hash + Clone + 'static> IntoElement for TableView<K> {
 /// A screen reader hears a table: the table reports how many rows and
 /// columns it holds, the ones off screen included, each mounted row its
 /// row index, and each cell its row and column index, and each sorted
-/// header its sort direction.
+/// header its sort direction. Name the table with
+/// [`TableView::accessible_label`].
 ///
 /// A row's index and a cell's indexes are read when the row mounts, so a
 /// row that stays mounted while an edit reorders the rows keeps the index

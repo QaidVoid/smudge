@@ -266,6 +266,7 @@ fn table_that_is_only_read() {
     )
     .selectable(false)
     .row_height(48.0)
+    .accessible_label("Nights")
     .height(px(400.0));
 }
 

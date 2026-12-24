@@ -192,10 +192,13 @@ let view = table(
 )
 .selectable(false)
 .row_height(48.0)
+.accessible_label("Nights")
 .height(px(400.0));
 ```
 
 A press then only moves the focus, Space goes on to your own handlers, and a screen reader hears no word about a selection. The keys that move, the counts and the single Tab stop stay the same. `view.selection()` keeps what it held, and the table neither writes nor reads it.
+
+`.accessible_label(name)` names a table for a screen reader, which says the name before the rows.
 
 ## A live chart
 
