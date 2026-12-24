@@ -224,7 +224,7 @@ let header = panel()
     .on_pointer_down(|_| start_move());
 ```
 
-`set_title` and `set_icon` take effect from any handler, effect or timer, and the latest one wins. `WindowAttributes::icon` sets the icon the window opens with. On Wayland the desktop takes the icon from the desktop file that `WindowAttributes::app_id` names, and on macOS and the web a window has no icon of its own, so the icon changes nothing there.
+`set_title` and `set_icon` take effect from any handler, effect or timer, and the latest one wins. `WindowAttributes::icon` sets the icon the window opens with. On Wayland the desktop takes the icon from the desktop file that `WindowAttributes::app_id` names. Only an app of [layer surfaces](/guide/shells) can give its ordinary windows icons of their own there, and only where the compositor shows them. On macOS and the web a window has no icon of its own, so the icon changes nothing there.
 
 `focused()` reads whether the window holds the input focus, and a binding or an effect that reads it reruns when the window comes to the front or goes to the background. The keyboard focus inside the window stays where it is either way. An app with no window to report it, such as a headless test, counts as focused.
 

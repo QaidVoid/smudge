@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use smudge_core::element::{AnyElement, IntoElement};
 use smudge_core::geometry::{Color, Point, Rect, Size};
+use smudge_core::image::Image;
 use smudge_core::input::{Handled, Key};
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::style::{pct, px};
@@ -87,6 +88,11 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_window_covers_the_screen_and_comes_back",
         a_window_covers_the_screen_and_comes_back,
+    ),
+    ("a_window_shows_its_icon", a_window_shows_its_icon),
+    (
+        "a_compositor_shows_the_icon_of_a_window",
+        a_compositor_shows_the_icon_of_a_window,
     ),
     (
         "a_window_takes_clicks_where_the_app_says",
@@ -540,6 +546,95 @@ fn asks(compositor: &Scripted, at: usize) {
         let trace = &desk.surfaces.get(at)?.trace;
         trace.contains(&String::from("commit")).then_some(())
     });
+}
+
+fn a_window_shows_its_icon() -> Result<(), String> {
+    let sharp = Screen {
+        mode: (PLAIN.mode.0 * 2, PLAIN.mode.1 * 2),
+        ..PLAIN
+    };
+    let compositor = Scripted::start(
+        "icons",
+        Offer {
+            icons: Some(vec![1, 48]),
+            ..offer(&[sharp])
+        },
+    );
+    let mut client = start(&compositor);
+    let (red, blue) = ([0, 0, 255, 255], [255, 0, 0, 255]);
+    let striped = |up: [u8; 4], down: [u8; 4]| {
+        let all = [up, up, down, down].map(|row| row.repeat(4)).concat();
+        let half = [up.repeat(2), down.repeat(2)].concat();
+        let mixed = [0, 1, 2, 3].map(|at| u8::max(up[at], down[at]).div_ceil(2));
+        let mixed = if up == down {
+            up
+        } else {
+            [mixed[0], mixed[1], mixed[2], 255]
+        };
+        vec![(4, 1, all), (1, 1, mixed.to_vec()), (2, 2, half)]
+    };
+    let shows = |at: usize, icon: Vec<(i32, i32, Vec<u8>)>| {
+        compositor.wait("another icon", move |desk| {
+            let surface = desk.surfaces.get(at)?;
+            let window = surface.toplevel.as_ref()?;
+            (surface.picture.is_some() && window.icon == icon).then_some(())
+        });
+    };
+    client.say("open icon");
+    shows(1, striped(red, red));
+    let first = shown(&compositor, 1);
+    let last = [
+        "set_icon",
+        "ack_configure",
+        "frame",
+        "attach 600 400",
+        "commit",
+    ];
+    assert_eq!(first[4..9], last, "its first picture brings the icon");
+
+    client.say("icon icon red blue");
+    shows(1, striped(red, blue));
+    client.say("hide icon");
+    gone(&compositor, 1);
+    client.say("icon icon blue blue");
+    client.say("show icon");
+    shows(2, striped(blue, blue));
+    client.say("icon icon none");
+    shows(2, Vec::new());
+    assert!(client.finish());
+
+    let compositor = Scripted::start("no-icons", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open icon");
+    shown(&compositor, 1);
+    client.say("icon icon none");
+    settle(&compositor, &mut client);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_compositor_shows_the_icon_of_a_window() -> Result<(), String> {
+    let needs = [
+        ("zwlr_layer_shell_v1", 4),
+        ("xdg_toplevel_icon_manager_v1", 1),
+    ];
+    let session = Wayland::start("icons", &needs)?;
+    let mut client = Client::start(session.client(&this("opens")));
+    client.say("open icon");
+    typed(&client, "icon focused true");
+    client.say("icon icon red blue");
+    client.say("hide icon");
+    client.say("show icon");
+    typed(&client, "icon focused true");
+    client.say("icon icon none");
+    client.say("title icon Bare");
+    let titles = wait_for(|| {
+        let titles = session.titles();
+        titles.iter().any(|title| title == "Bare").then_some(())
+    });
+    assert!(titles.is_some(), "the window stays");
+    assert!(client.finish());
+    Ok(())
 }
 
 fn a_window_takes_clicks_where_the_app_says() -> Result<(), String> {
@@ -1622,6 +1717,16 @@ fn within<T>(name: &str, act: impl FnOnce() -> T) -> T {
     scope.with(act)
 }
 
+/// Returns an icon of four pixels in a row, with two rows of each color.
+fn stripes(up: &str, down: &str) -> Image {
+    let color = |name: &str| match name {
+        "red" => [255, 0, 0, 255],
+        _ => [0, 0, 255, 255],
+    };
+    let rows = [up, up, down, down].map(|name| color(name).repeat(4));
+    Image::from_premultiplied_rgba(4, 4, rows.concat()).expect("the pixels fit")
+}
+
 /// Returns the attributes of the window `name`.
 fn attributes(name: &str) -> WindowAttributes {
     let plain = WindowAttributes::new()
@@ -1631,6 +1736,7 @@ fn attributes(name: &str) -> WindowAttributes {
     let (least, most) = (Size::new(200.0, 100.0), Size::new(600.0, 500.0));
     match name {
         "bare" => plain.decorations(false),
+        "icon" => plain.icon(stripes("red", "red")),
         "fixed" => plain.resizable(false),
         "wrong" => plain.min_size(Size::new(400.0, 100.0)).max_size(least),
         "maximized" => plain.maximized(true),
@@ -1809,6 +1915,11 @@ fn follow(line: &str) -> bool {
             });
         }
         ["minimize", name] => within(name, window::minimize),
+        ["icon", name, "none"] => within(name, || window::set_icon(None)),
+        ["icon", name, up, down] => {
+            let icon = stripes(up, down);
+            within(name, || window::set_icon(Some(icon)));
+        }
         ["clicks", name, "all"] => within(name, || window::set_input_region(None)),
         ["clicks", name, ref parts @ ..] => {
             let parts = parts.iter().map(|part| {

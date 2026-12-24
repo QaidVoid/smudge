@@ -75,8 +75,10 @@ pub struct WindowAttributes {
     /// The window's icon, which [`set_icon`] changes while it is open.
     ///
     /// On Wayland the desktop takes the icon from the desktop file that
-    /// [`app_id`](Self::app_id) names, and on macOS and the web the window
-    /// has no icon, so the setting has no effect there.
+    /// [`app_id`](Self::app_id) names. The setting reaches a compositor that shows
+    /// an icon for each window only from an app whose first window has the role
+    /// [`SurfaceRole::Layer`]. On macOS and the web the window has no icon, so the
+    /// setting has no effect there.
     pub icon: Option<Image>,
     /// The color the renderer fills the surface with before it draws.
     ///

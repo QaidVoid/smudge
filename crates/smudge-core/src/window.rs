@@ -630,9 +630,10 @@ pub fn title() -> String {
 /// The latest icon set before the windowing layer looks wins. A window
 /// system that shows a size of its own scales the image. On Wayland the
 /// desktop takes the icon from the desktop file the window's app id names,
-/// and on macOS and the web the window has no icon, so the call changes
-/// nothing there. With no application above the running code the call does
-/// nothing.
+/// except where the compositor shows an icon for each window and the first
+/// window of the app has the role [`SurfaceRole::Layer`]. On macOS and the web
+/// the window has no icon, so the call changes nothing there. With no
+/// application above the running code the call does nothing.
 pub fn set_icon(icon: Option<crate::image::Image>) {
     if let Some(book) = running_book() {
         book.borrow_mut().icon = Some(icon);

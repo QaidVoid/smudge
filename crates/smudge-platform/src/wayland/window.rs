@@ -1080,6 +1080,26 @@ impl LayerWindow {
                 };
                 own.rename(toplevel, title);
             }
+            SurfaceRequest::Icon(image) => {
+                let objects = shown.objects.borrow();
+                let Some(objects) = objects.as_ref() else {
+                    return false;
+                };
+                let Role::Toplevel { toplevel, .. } = &objects.role else {
+                    return false;
+                };
+                // The window has none before its first frame, which brings the icon.
+                let shows = objects.drawn.get();
+                if !shows && image.is_none() {
+                    return false;
+                }
+                if !shown.shell.set_icon(toplevel, image) {
+                    return false;
+                }
+                if shows {
+                    objects.surface.commit();
+                }
+            }
             SurfaceRequest::Cursor(cursor) => {
                 shown.cursor.set(cursor);
                 shown.change_cursor();

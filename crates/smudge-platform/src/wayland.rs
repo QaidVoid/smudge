@@ -103,6 +103,10 @@ use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1:
     self, ZxdgDecorationManagerV1,
 };
 use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
+use wayland_protocols::xdg::toplevel_icon::v1::client::{
+    xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1,
+    xdg_toplevel_icon_v1::{self, XdgToplevelIconV1},
+};
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::{
     self, ZxdgOutputManagerV1,
 };
@@ -129,6 +133,7 @@ mod activation;
 mod cursor;
 mod data;
 mod events;
+mod icon;
 mod keyboard;
 mod outputs;
 mod pointer;
@@ -173,6 +178,10 @@ pub(crate) struct Shell {
     popups: Option<XdgWmBase>,
     /// Missing where the compositor draws no frames around windows.
     decorations: Option<ZxdgDecorationManagerV1>,
+    /// Missing where windows have no icons of their own.
+    icons: Option<XdgToplevelIconManagerV1>,
+    /// The sides of the icons that the compositor prefers, in logical pixels.
+    icon_sizes: RefCell<Vec<u32>>,
     viewporter: Option<WpViewporter>,
     /// Missing without the viewporter, which a fraction needs too.
     fractional: Option<WpFractionalScaleManagerV1>,
@@ -386,6 +395,8 @@ impl Prepared {
             capabilities,
             popups,
             decorations: globals.bind(&queue, 1..=1, ()).ok(),
+            icons: globals.bind(&queue, 1..=1, ()).ok(),
+            icon_sizes: RefCell::default(),
             fractional: match viewporter {
                 Some(_) => globals.bind(&queue, 1..=1, ()).ok(),
                 None => None,
@@ -1091,6 +1102,7 @@ macro_rules! ignore {
 
 ignore!(
     WlCompositor in wl_compositor,
+    XdgToplevelIconV1 in xdg_toplevel_icon_v1,
     WlRegion in wl_region,
     WlShm in wl_shm,
     ZwlrLayerShellV1 in zwlr_layer_shell_v1,

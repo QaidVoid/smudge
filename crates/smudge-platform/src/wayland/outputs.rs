@@ -160,6 +160,12 @@ impl Outputs {
         }
     }
 
+    /// Returns the largest scale among all monitors, rounded up to a whole one.
+    pub(super) fn largest_scale(&self) -> u32 {
+        let scales = self.monitors.iter().map(|monitor| monitor.scale);
+        scales.max().unwrap_or(SCALE_STEPS).div_ceil(SCALE_STEPS)
+    }
+
     /// Returns the largest whole scale among the monitors `shown`.
     pub(super) fn whole_scale(&self, shown: &[WlOutput]) -> Option<u32> {
         let each = self.monitors.iter();

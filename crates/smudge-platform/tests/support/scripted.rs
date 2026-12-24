@@ -44,6 +44,10 @@ use wayland_protocols::xdg::shell::server::{
     xdg_toplevel::{self, WmCapabilities, XdgToplevel},
     xdg_wm_base::{self, XdgWmBase},
 };
+use wayland_protocols::xdg::toplevel_icon::v1::server::{
+    xdg_toplevel_icon_manager_v1::{self, XdgToplevelIconManagerV1},
+    xdg_toplevel_icon_v1::{self, XdgToplevelIconV1},
+};
 use wayland_protocols::xdg::xdg_output::zv1::server::{
     zxdg_output_manager_v1::{self, ZxdgOutputManagerV1},
     zxdg_output_v1::{self, ZxdgOutputV1},
@@ -106,6 +110,8 @@ pub(crate) struct Offer {
     pub(crate) popups: u32,
     /// Whether it draws the frames of ordinary windows.
     pub(crate) decorations: bool,
+    /// The sizes of the icons it prefers, if it shows icons of windows.
+    pub(crate) icons: Option<Vec<i32>>,
     /// Whether it scales by fractions, for which it stretches buffers.
     pub(crate) fractions: bool,
     /// Whether it gives programs tokens for the focus.
@@ -498,6 +504,18 @@ pub(crate) struct Popup {
     pub(crate) settled: bool,
 }
 
+/// The pictures of an icon: the side in pixels, the scale, and the blue, green, red
+/// and alpha of every pixel.
+pub(crate) type Icon = Vec<(i32, i32, Vec<u8>)>;
+
+/// An icon that the client makes, with the buffers it came in.
+#[derive(Default)]
+struct Making {
+    icon: Icon,
+    buffers: Vec<WlBuffer>,
+    is_set: bool,
+}
+
 /// What an ordinary window is.
 pub(crate) struct Toplevel {
     object: XdgToplevel,
@@ -509,6 +527,9 @@ pub(crate) struct Toplevel {
     asked: [(i32, i32); 2],
     /// The surface that it belongs to, if it is a dialog.
     pub(crate) parent: Option<WlSurface>,
+    /// The pictures of its icon, and what the next commit makes of them.
+    pub(crate) icon: Icon,
+    chosen: Option<Icon>,
     decoration: Option<ZxdgToplevelDecorationV1>,
     /// Whether the client asked the compositor for the frame, if it said so.
     pub(crate) decorated: Option<bool>,
@@ -562,6 +583,9 @@ impl Desk {
         }
         if offer.popups > 0 {
             display.create_global::<Desk, XdgWmBase, ()>(offer.popups, ());
+        }
+        if let Some(sizes) = offer.icons {
+            display.create_global::<Desk, XdgToplevelIconManagerV1, Vec<i32>>(1, sizes);
         }
         if offer.decorations {
             display.create_global::<Desk, ZxdgDecorationManagerV1, ()>(1, ());
@@ -1002,6 +1026,9 @@ impl Desk {
                 return;
             }
             toplevel.limits = toplevel.asked;
+            if let Some(icon) = toplevel.chosen.take() {
+                toplevel.icon = icon;
+            }
             if toplevel.told.is_empty() && toplevel.answered.is_none() && !silent {
                 toplevel.allow(&allows);
                 toplevel.configure(serial, starts.0, &starts.1);
@@ -1825,6 +1852,8 @@ requests!(
                     limits: [(0, 0); 2],
                     asked: [(0, 0); 2],
                     parent: None,
+                    icon: Icon::new(),
+                    chosen: None,
                     decoration: None,
                     decorated: None,
                     told: Vec::new(),
@@ -2022,6 +2051,78 @@ requests!(
             _ => return,
         };
         surface.trace.push(String::from(said));
+    }
+);
+
+impl GlobalDispatch<XdgToplevelIconManagerV1, Vec<i32>> for Desk {
+    fn bind(
+        _: &mut Desk,
+        _: &DisplayHandle,
+        _: &Client,
+        new: New<XdgToplevelIconManagerV1>,
+        sizes: &Vec<i32>,
+        init: &mut DataInit<'_, Desk>,
+    ) {
+        let manager = init.init(new, ());
+        for size in sizes {
+            manager.icon_size(*size);
+        }
+        manager.done();
+    }
+}
+
+requests!(
+    XdgToplevelIconManagerV1,
+    (),
+    xdg_toplevel_icon_manager_v1,
+    |desk, _, request, _, init| {
+        use xdg_toplevel_icon_manager_v1::Request;
+        match request {
+            Request::CreateIcon { id } => {
+                init.init(id, Mutex::<Making>::default());
+            }
+            Request::SetIcon { toplevel, icon } => {
+                let icon = icon.map(|icon| {
+                    let making: &Mutex<Making> = icon.data().expect("an icon");
+                    let mut making = making.lock().expect("nothing panicked");
+                    making.is_set = true;
+                    making.icon.clone()
+                });
+                let surface = desk.toplevel(&toplevel);
+                surface.trace.push(String::from("set_icon"));
+                let toplevel = surface.toplevel.as_mut().expect("an ordinary window");
+                toplevel.chosen = Some(icon.unwrap_or_default());
+            }
+            _ => {}
+        }
+    }
+);
+
+requests!(
+    XdgToplevelIconV1,
+    Mutex<Making>,
+    xdg_toplevel_icon_v1,
+    |_, object, request, making, _| {
+        use xdg_toplevel_icon_v1::{Error, Request};
+        let mut making = making.lock().expect("nothing panicked");
+        match request {
+            Request::AddBuffer { buffer, scale } => {
+                let pixels: &Pixels = buffer.data().expect("a buffer of shared memory");
+                if making.is_set {
+                    return object.post_error(Error::Immutable, "a window has this icon");
+                }
+                if pixels.size.0 != pixels.size.1 {
+                    return object.post_error(Error::InvalidBuffer, "no square");
+                }
+                assert_eq!(pixels.format, wl_shm::Format::Argb8888);
+                making.icon.push((pixels.size.0, scale, pixels.read()));
+                making.buffers.push(buffer);
+            }
+            Request::Destroy if !making.buffers.iter().all(Resource::is_alive) => {
+                object.post_error(Error::NoBuffer, "a buffer went before its icon");
+            }
+            _ => {}
+        }
     }
 );
 
