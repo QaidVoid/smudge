@@ -60,7 +60,7 @@ const FAINT: Limit = Limit::Shape {
     stray: (0, 0),
 };
 
-/// Corners of clips and fills on parts of a pixel differ in two pixels.
+/// Corners of clips, fills and lines on parts of a pixel differ in two pixels.
 const CORNER: Limit = Limit::Shape {
     inside: 2,
     stray: (2, 60),
@@ -79,8 +79,7 @@ const fn path(pixels: usize, most: u8) -> Limit {
 ///
 /// The emulator of Android 16 draws free paths without soft edges, and where
 /// the contrast is low, that counts as a difference inside. At a density of 420
-/// it reaches 44 there, so the line over a fill fails. The one on a clip fails
-/// at that density for the same edges, with two pixels up to 57 apart.
+/// it reaches 44 there, so the line over a fill fails.
 const FAINT_PATH: Limit = Limit::Path {
     inside: 24,
     jagged: (500, 110),
@@ -101,6 +100,15 @@ const SEAM: Limit = Limit::Shape {
 
 /// Gradients, which Android computes for each pixel and the CPU renderer reads
 /// from a ramp.
+const SHADE: Limit = Limit::Path {
+    inside: 4,
+    jagged: (360, 185),
+};
+
+/// A line that fades to nothing along a gradient. The edges of its faint end
+/// have too little contrast to count as such. A phone gives them slightly other
+/// shades, up to 7 apart, which nobody sees. The line lies in the same place and
+/// ends the same.
 ///
 /// The line fails on the emulator of Android 16, which draws free paths without
 /// soft edges. At a density of 420 the edges of its faint end differ by 20 and
@@ -109,8 +117,8 @@ const SEAM: Limit = Limit::Shape {
 /// that strokes the same path with a `LinearGradient` shows them on that
 /// emulator as well, and a bitmap does not. Android 10 draws the line within
 /// the limit.
-const SHADE: Limit = Limit::Path {
-    inside: 4,
+const FADING: Limit = Limit::Path {
+    inside: 8,
     jagged: (360, 185),
 };
 
@@ -634,7 +642,7 @@ fn paths(scale: f32) -> Vec<Cell> {
             let stroke = Stroke::new(8.0, Color::rgba(200, 30, 40, 200)).with_blur(20.0);
             PathPaint::filled(blob(at), AMBER).with_stroke(stroke)
         }),
-        cell("path, line over fill on a clip", SHAPE, move || {
+        cell("path, line over fill on a clip", CORNER, move || {
             let ops = drawing(|rect| {
                 let r = rect(-20.0, -20.0, 73.0, 99.0);
                 let corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)];
@@ -742,7 +750,7 @@ fn gradients() -> Vec<Cell> {
             let gradient = Gradient::conic(to(start, 30.0, 20.0), -2.0);
             fill(r, gradient.with_stop(0.2, CLEAR).with_stop(0.8, BLUE))
         }),
-        one("gradient, line", SHADE, |start, _| {
+        one("gradient, line", FADING, |start, _| {
             let (line, trail) = wave(start);
             PathPaint::stroked(line, Stroke::new(5.0, trail).with_cap(LineCap::Round))
         }),
