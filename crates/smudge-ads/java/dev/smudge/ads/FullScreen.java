@@ -19,6 +19,7 @@ import com.google.android.libraries.ads.mobile.sdk.rewarded.OnUserEarnedRewardLi
 import com.google.android.libraries.ads.mobile.sdk.rewarded.RewardItem;
 import com.google.android.libraries.ads.mobile.sdk.rewarded.RewardedAd;
 import com.google.android.libraries.ads.mobile.sdk.rewarded.RewardedAdEventCallback;
+import com.google.android.libraries.ads.mobile.sdk.rewarded.ServerSideVerificationOptions;
 import com.google.android.libraries.ads.mobile.sdk.rewardedinterstitial.RewardedInterstitialAd;
 import com.google.android.libraries.ads.mobile.sdk.rewardedinterstitial.RewardedInterstitialAdEventCallback;
 import dev.smudge.SmudgeReply;
@@ -138,6 +139,9 @@ final class FullScreen extends Lifecycle {
                             LONGEST[format],
                             (ad, activity, watcher) -> {
                                 ad.setAdEventCallback(watcher);
+                                if (watcher.options != null) {
+                                    ad.setServerSideVerificationOptions(watcher.options);
+                                }
                                 ad.show(activity, watcher);
                             }));
         } else if (format == 3) {
@@ -163,6 +167,9 @@ final class FullScreen extends Lifecycle {
                             LONGEST[format],
                             (ad, activity, watcher) -> {
                                 ad.setAdEventCallback(watcher);
+                                if (watcher.options != null) {
+                                    ad.setServerSideVerificationOptions(watcher.options);
+                                }
                                 ad.show(activity, watcher);
                             }));
         }
@@ -181,7 +188,13 @@ final class FullScreen extends Lifecycle {
             waiting.ad.destroy();
             reply.failed("the app was not in front");
         } else {
-            last = new Watcher(number, waiting.place, waiting.unit, front.getTaskId());
+            last =
+                    new Watcher(
+                            number,
+                            waiting.place,
+                            waiting.unit,
+                            front.getTaskId(),
+                            options(message));
             waiting.opener.open(front, last);
             reply.ok(new byte[] {1});
         }
@@ -322,6 +335,20 @@ final class FullScreen extends Lifecycle {
         sender.event(message.put((byte) kind).putInt(number).put(text).array());
     }
 
+    /**
+     * Returns what Google tells the app's server, or null: an id of the person, which has its length
+     * in front, and a text.
+     */
+    private static ServerSideVerificationOptions options(byte[] message) {
+        if (message.length == 4) {
+            return null;
+        }
+        int end = 8 + number(message, 4);
+        return new ServerSideVerificationOptions(
+                new String(message, 8, end - 8, StandardCharsets.UTF_8),
+                new String(message, end, message.length - end, StandardCharsets.UTF_8));
+    }
+
     private static int number(byte[] message, int at) {
         return ByteBuffer.wrap(message).order(ByteOrder.LITTLE_ENDIAN).getInt(at);
     }
@@ -370,6 +397,9 @@ final class FullScreen extends Lifecycle {
         /** The window that the ad covers. */
         private final int task;
 
+        /** What Google tells the app's server, or null. */
+        private final ServerSideVerificationOptions options;
+
         /** The activity of the ad, while there is one. */
         private Activity cover;
 
@@ -379,11 +409,17 @@ final class FullScreen extends Lifecycle {
         private final AtomicBoolean ended = new AtomicBoolean();
         private volatile boolean seen;
 
-        Watcher(int number, int place, String unit, int task) {
+        Watcher(
+                int number,
+                int place,
+                String unit,
+                int task,
+                ServerSideVerificationOptions options) {
             this.number = number;
             this.place = place;
             this.unit = unit;
             this.task = task;
+            this.options = options;
         }
 
         @Override

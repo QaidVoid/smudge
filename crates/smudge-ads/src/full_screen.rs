@@ -218,6 +218,28 @@ impl Rewarded {
         self.0.ready.0.clone()
     }
 
+    /// Has Google tell the app's own server who watched an ad, for each ad that
+    /// shows from now on, also one that has loaded already.
+    ///
+    /// The server gets `person` and `text` with a signature of Google, once the ad
+    /// unit has [server-side verification](https://developers.google.com/admob/android/next-gen/ssv)
+    /// at AdMob. That proves only that an ad was watched and that these texts were
+    /// sent along. Whoever has the phone can change them, so `person` is an id that
+    /// your server gave out for the account, and how much there is to get never
+    /// comes from `text`. Google reads both, so never put a name, an
+    /// email address or anything about the person into them. Two empty texts
+    /// take it back, for example when the person signs out.
+    ///
+    /// ```no_run
+    /// # use smudge_ads::Rewarded;
+    /// fn signed_in(ad: &Rewarded, id_from_server: String) {
+    ///     ad.set_server_data(id_from_server, "");
+    /// }
+    /// ```
+    pub fn set_server_data(&self, person: impl Into<String>, text: impl Into<String>) {
+        self.0.server_data.replace((person.into(), text.into()));
+    }
+
     /// Shows the ad over the app, after the person chose to watch it.
     /// `on_event` hears how that goes, as [`ShowEvent`] describes. The reward
     /// goes to the function that [`rewarded`] got.
@@ -242,6 +264,12 @@ impl RewardedInterstitial {
     /// the [`reward_intro`] only while it is true.
     pub fn is_ready(&self) -> ReadSignal<bool> {
         self.0.ready.0.clone()
+    }
+
+    /// Has Google tell the app's own server who watched an ad. See
+    /// [`Rewarded::set_server_data`].
+    pub fn set_server_data(&self, person: impl Into<String>, text: impl Into<String>) {
+        self.0.server_data.replace((person.into(), text.into()));
     }
 
     /// Shows the ad over the app, after its introduction. `on_event` hears how
@@ -443,6 +471,8 @@ pub(crate) struct Place {
     format: Format,
     unit: String,
     on_reward: Option<OnReward>,
+    /// The id of the person and the text that Google tells the app's server.
+    server_data: RefCell<(String, String)>,
     /// Hears of every ad in a place that shows its ads by itself.
     on_event: RefCell<Option<OnEvents>>,
     /// Whether Java still has to look for rewards from an earlier run, or to say
@@ -480,6 +510,7 @@ impl Place {
             ads: ads.as_ref().map(Rc::downgrade).unwrap_or_default(),
             format,
             unit,
+            server_data: RefCell::default(),
             on_event: RefCell::default(),
             asks: Cell::new(on_reward.is_some() || format == Format::AppOpen),
             is_open: Cell::new(!matches!(format, Format::AppOpen | Format::Banner)),
@@ -627,7 +658,14 @@ impl Place {
         })));
         self.offer(false);
         let number = self.ad.get();
-        ads.request("show", &number.to_le_bytes(), move |ads, answer| {
+        let mut message = number.to_le_bytes().to_vec();
+        let (person, text) = &*self.server_data.borrow();
+        if !person.is_empty() || !text.is_empty() {
+            message.extend((person.len() as u32).to_le_bytes());
+            message.extend(person.as_bytes());
+            message.extend(text.as_bytes());
+        }
+        ads.request("show", &message, move |ads, answer| {
             let reason = match answer {
                 Answer::Ok(_) => return,
                 Answer::Failed(reason) => reason,

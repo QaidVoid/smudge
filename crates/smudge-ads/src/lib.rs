@@ -21,7 +21,8 @@
 //!
 //! # What the app tells Google
 //!
-//! No function here takes data about the person, and none may be added to a
+//! The only data about the person that a function here takes is the id for the
+//! app's own server in [`Rewarded::set_server_data`]. None may be added to a
 //! request in another way. Never choose or ask for an ad by what the app knows
 //! about someone's health.
 //!

@@ -26,6 +26,7 @@ import dev.smudge.ads.Ads;
 import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -97,6 +98,7 @@ final class AdsTest {
         new AdsTest().aRewardFromAnEndedProcessCountsIfItIsWhole();
         new AdsTest().aRewardThatCannotBeReadNowStays();
         new AdsTest().aRewardWithoutAPlaceIsLostAfterAMonth();
+        new AdsTest().theServerHearsWhoWatchedAnAd();
         new AdsTest().onlyARealReturnToTheAppCounts();
         new AdsTest().aTaskThatGoesEndsNoApp();
         new AdsTest().anActivityThatIsGoneIsLetGoOf();
@@ -969,6 +971,28 @@ final class AdsTest {
         PowerManager.on = screenIsOn;
         ads.onPause(first);
         first.getApplication().stop(first);
+    }
+
+    private void theServerHearsWhoWatchedAnAd() throws InterruptedException {
+        for (int format = 1; format < 3; format++) {
+            FakeAd ad = loaded(format, 1);
+            byte[] person = "p\u00e9r".getBytes(StandardCharsets.UTF_8);
+            byte[] text = "50 \u20ac".getBytes(StandardCharsets.UTF_8);
+            byte[] message =
+                    ByteBuffer.allocate(8 + person.length + text.length)
+                            .order(ByteOrder.LITTLE_ENDIAN)
+                            .putInt(1)
+                            .putInt(person.length)
+                            .put(person)
+                            .put(text)
+                            .array();
+            same("ok 1", call(first, "show", message).now());
+            same("p\u00e9r|50 \u20ac", ad.told);
+
+            ad = loaded(format, 2);
+            same("ok 1", call(first, "show", number(2)).now());
+            same("null", ad.told);
+        }
     }
 
     private void onlyARealReturnToTheAppCounts() throws InterruptedException {

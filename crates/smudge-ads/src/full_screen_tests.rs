@@ -717,6 +717,24 @@ fn content_that_is_ready_first_gets_no_ad_over_it() {
 }
 
 #[test]
+fn the_newest_data_for_the_server_goes_with_an_ad_that_has_loaded() {
+    let mut phone = Phone::ready();
+    let (place, _) = phone.rewarded(UNIT);
+    place.set_server_data("7", "blue");
+    let number = phone.brings();
+    place.set_server_data("me", "red");
+    assert_eq!(phone.app(|| place.show(|_| {})), Ok(Showing::This));
+    let message = [&number.to_le_bytes()[..], b"\x02\0\0\0mered"].concat();
+    assert_eq!(phone.answer("show", ok()), message);
+    phone.event(CLOSED, number, "");
+
+    let number = phone.brings();
+    place.set_server_data("", "");
+    assert_eq!(phone.app(|| place.show(|_| {})), Ok(Showing::This));
+    assert_eq!(phone.answer("show", ok()), number.to_le_bytes());
+}
+
+#[test]
 fn an_introduction_offers_the_ad_and_a_way_around_it() {
     let choices = Heard::default();
     let kept = Rc::clone(&choices);

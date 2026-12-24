@@ -223,7 +223,32 @@ fn more_coins(ad: Rewarded) -> impl IntoElement {
 
 **A reward is never money.** Google [forbids](https://support.google.com/admob/answer/7313578) cash, cryptocurrency, gift cards and everything else that pays for things. A reward may only be of use in your own app or on your own website, and only to the person who earned it. So nobody may be able to sell it, exchange it for money or give it to someone else. No check by a server changes that.
 
-**The owner of a phone can forge a reward.** They can change everything on it, also a balance. For a hint in a game that does no harm. When a reward stands for something that you pay for, only a server of yours can keep the balance, and it counts only what Google confirms to it by [server-side verification](https://developers.google.com/admob/android/ssv). That proves that an ad was watched, and nothing else. Google also has to tell your server which person watched it. The crate cannot pass such an id on yet, so do not give rewards of this kind with it.
+**The owner of a phone can forge a reward.** They can change everything on it, also a balance. For a hint in a game that does no harm. When a reward stands for something that you pay for, only a server of yours can keep the balance, and it counts only what Google confirms to it.
+
+### Rewards that your server counts
+
+Google tells your server about each reward, with a signature, when the ad unit has [server-side verification](https://developers.google.com/admob/android/next-gen/ssv) at AdMob. `set_server_data` says who watched the ad:
+
+```rust
+use smudge_ads::Rewarded;
+
+/// `id` comes from the server, which made it for the account that signed in.
+fn signed_in(ad: &Rewarded, id: String) {
+    ad.set_server_data(id, "");
+}
+
+fn signed_out(ad: &Rewarded) {
+    ad.set_server_data("", "");
+}
+```
+
+The first text is an id that your server gave out for the account that is signed in. The second one is a note of yours, such as the level where the ad showed. Both count for every ad that shows from then on, also for one that has loaded already.
+
+- **Google reads both.** Never put an email address, a name or anything about the person into them. A random text that only your server can turn into an account is right.
+- **Check the signature on the server,** and give nothing twice for one `transaction_id`. Without the check, anybody can send such a message.
+- **Do not trust the two texts.** They come from the phone, and whoever has the phone can change them. The signature proves only that they were sent along. So give a reward only for an id that your server made itself, and take the amount from the ad unit or the reward in the signed message, never from your text.
+- **It proves that an ad was watched, and nothing else.** What AdMob [forbids as a reward](https://support.google.com/admob/answer/7313578) stays forbidden, such as money, and things that people can sell or give away.
+- **The message can take a while.** The app still gets the reward itself. Show it there at once if you like, and let the balance on the server decide.
 
 ### Rewards between two parts of the app
 
@@ -377,9 +402,9 @@ Google has [rules for banners](https://support.google.com/admob/answer/6275345),
 
 **Never let what an app knows about someone's health decide about an ad.** That holds for a diary, a cycle, a diagnosis, a medicine, a mood, and for the fact that someone uses a certain page of a health app. Google [forbids](https://support.google.com/publisherpolicies/answer/10502938) personal ads that rest on health, and also on money problems, religion, politics, origin, sexual orientation and similar things.
 
-The crate helps with that. None of its functions takes data about the person or words that describe a page. The only text that reaches Google through it is the id of an ad unit. Do not work around that:
+The crate helps with that. None of its functions takes words that describe a page. Two texts reach Google through it: the id of an ad unit, and what you set [for your own server](#rewards-that-your-server-counts). Do not work around that:
 
 - Do not make a place for ads that only people with a certain illness see, and do not give one a name that says so.
-- Do not put a name, an email address, a phone number or an id of your own into anything that reaches Google.
+- Do not put a name, an email address or a phone number into anything that reaches Google, and an id of your own only into `set_server_data`.
 
 Google's SDK collects data by itself. By [its own list](https://developers.google.com/admob/android/next-gen/privacy/play-data-disclosure), that is the approximate place, how people use the app and its ads, crash logs and other diagnostics, and ids of the device such as the advertising id. It shares them for advertising, analytics and against fraud. Say so in your privacy policy and in the data safety form of the Play Console. [Java libraries for ads](/guide/android#java-libraries-for-ads) has what the Play Console asks about the advertising id.

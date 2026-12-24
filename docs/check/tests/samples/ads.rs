@@ -186,3 +186,16 @@ mod collapsible {
         collapsible_banner("ca-app-pub-3940256099942544/9214589741", BannerEdge::Bottom)
     }
 }
+
+mod server {
+    use smudge_ads::Rewarded;
+
+    /// `id` comes from the server, which made it for the account that signed in.
+    fn signed_in(ad: &Rewarded, id: String) {
+        ad.set_server_data(id, "");
+    }
+
+    fn signed_out(ad: &Rewarded) {
+        ad.set_server_data("", "");
+    }
+}

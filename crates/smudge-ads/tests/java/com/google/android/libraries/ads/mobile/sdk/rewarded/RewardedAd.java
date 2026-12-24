@@ -13,5 +13,7 @@ public interface RewardedAd extends Ad {
 
     void setAdEventCallback(RewardedAdEventCallback callback);
 
+    void setServerSideVerificationOptions(ServerSideVerificationOptions options);
+
     void show(Activity activity, OnUserEarnedRewardListener listener);
 }

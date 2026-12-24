@@ -8,6 +8,7 @@ import com.google.android.libraries.ads.mobile.sdk.interstitial.InterstitialAdEv
 import com.google.android.libraries.ads.mobile.sdk.rewarded.OnUserEarnedRewardListener;
 import com.google.android.libraries.ads.mobile.sdk.rewarded.RewardedAd;
 import com.google.android.libraries.ads.mobile.sdk.rewarded.RewardedAdEventCallback;
+import com.google.android.libraries.ads.mobile.sdk.rewarded.ServerSideVerificationOptions;
 import com.google.android.libraries.ads.mobile.sdk.rewardedinterstitial.RewardedInterstitialAd;
 import com.google.android.libraries.ads.mobile.sdk.rewardedinterstitial.RewardedInterstitialAdEventCallback;
 import java.util.ArrayList;
@@ -28,6 +29,11 @@ public final class FakeAd implements InterstitialAd, RewardedAd, RewardedInterst
     public AdEventCallback watcher;
     public OnUserEarnedRewardListener rewarded;
     public boolean destroyed;
+
+    /** What the server hears if the ad shows now, and what it hears of the one that shows. */
+    public ServerSideVerificationOptions options;
+
+    public String told;
 
     @SuppressWarnings("unchecked")
     public static void load(String format, AdRequest request, AdLoadCallback<?> callback) {
@@ -59,6 +65,11 @@ public final class FakeAd implements InterstitialAd, RewardedAd, RewardedInterst
     }
 
     @Override
+    public void setServerSideVerificationOptions(ServerSideVerificationOptions next) {
+        options = next;
+    }
+
+    @Override
     public void show(Activity activity) {
         shownOn = activity;
     }
@@ -67,6 +78,7 @@ public final class FakeAd implements InterstitialAd, RewardedAd, RewardedInterst
     public void show(Activity activity, OnUserEarnedRewardListener listener) {
         shownOn = activity;
         rewarded = listener;
+        told = String.valueOf(options);
     }
 
     @Override
