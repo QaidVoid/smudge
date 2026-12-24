@@ -106,6 +106,9 @@ accesskit_winit = { version = "0.34.2", default-features = false, features = ["a
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 arboard = { version = "3.7.0", default-features = false, optional = true }
 
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+sys-locale = { version = "0.3.2", default-features = false }
+
 # The checks start this program again as the client, whose event loop needs
 # the main thread.
 [[test]]

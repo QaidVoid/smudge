@@ -1,5 +1,5 @@
 //! The languages and the formats the person chose, read from the environment
-//! of the process or from the browser.
+//! of the process, from Windows or macOS, or from the browser.
 
 use smudge_core::window::Locale;
 
@@ -8,15 +8,28 @@ use smudge_core::window::Locale;
 pub(crate) fn system() -> Locale {
     let listed = web_sys::window().map(|window| window.navigator().languages());
     let languages = listed.iter().flat_map(|languages| languages.iter());
+    preferring(languages.filter_map(|tag| tag.as_string()).collect())
+}
+
+/// Reads the languages of the display on Windows and the preferred ones on
+/// macOS, which has a list for one app too.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(crate) fn system() -> Locale {
+    preferring(sys_locale::get_locales().collect())
+}
+
+/// A person who gave these languages and nothing for formats.
+#[cfg(any(target_arch = "wasm32", target_os = "windows", target_os = "macos"))]
+fn preferring(languages: Vec<String>) -> Locale {
     let mut locale = Locale::default();
-    locale.languages = languages.filter_map(|tag| tag.as_string()).collect();
-    locale.formats = locale.languages.first().cloned();
+    locale.formats = languages.first().cloned();
+    locale.languages = languages;
     locale
 }
 
 /// Reads them from the environment, which stays as it was when the process
 /// started.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "windows", target_os = "macos")))]
 pub(crate) fn system() -> Locale {
     from_environment(|name| std::env::var(name).ok())
 }
@@ -26,7 +39,7 @@ pub(crate) fn system() -> Locale {
 /// `POSIX` in that list stand for the texts that the app was written with, so
 /// nothing after them counts, and they alone leave the person without a
 /// language.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "windows", target_os = "macos")))]
 fn from_environment(variable: impl Fn(&str) -> Option<String>) -> Locale {
     let set = |name: &str| variable(name).filter(|value| !value.is_empty());
     let category = |name: &str| {
@@ -49,7 +62,7 @@ fn from_environment(variable: impl Fn(&str) -> Option<String>) -> Locale {
 
 /// Returns the BCP 47 tag for a name such as `sr_RS.UTF-8@latin`, or `None`
 /// for one that names no language, as `C` and `POSIX` do.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "windows", target_os = "macos")))]
 fn tag(name: &str) -> Option<String> {
     let (name, modifier) = name.split_once('@').unwrap_or((name, ""));
     let name = name.split('.').next().unwrap_or_default();
@@ -76,6 +89,9 @@ fn tag(name: &str) -> Option<String> {
     Some(tag)
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(
+    test,
+    not(any(target_arch = "wasm32", target_os = "windows", target_os = "macos"))
+))]
 #[path = "locale_tests.rs"]
 mod tests;

@@ -750,13 +750,7 @@ impl Driver {
             if let Some(surface) = &surface {
                 app.set_output(surface.output);
             }
-            #[cfg(any(
-                target_arch = "wasm32",
-                all(
-                    unix,
-                    not(any(target_os = "android", target_os = "ios", target_os = "macos"))
-                )
-            ))]
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             app.set_system_locale(crate::locale::system());
             #[cfg(not(target_arch = "wasm32"))]
             backend.prepare(app);
@@ -2001,9 +1995,15 @@ impl Driver {
         }
         #[cfg(not(feature = "gpu"))]
         let _ = surface;
-        // Windows and macOS announce no change of the reduced-motion setting
-        // to the window, so a window that comes back to the front reads it
-        // again, which is when a user who changed it returns.
+        // Windows and macOS announce no change of the languages or of the
+        // reduced-motion setting to the window, so a window that comes back to
+        // the front reads them again, which is when a user who changed one
+        // returns.
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        {
+            self.app.set_system_locale(crate::locale::system());
+            self.redraw_if_needed();
+        }
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         if self.motion_watcher_started
             && let Some(pane) = self.panes.first_mut()
