@@ -205,7 +205,7 @@ pub use smudge_android::android_main;
 /// What only an app on Android can do.
 #[cfg(all(feature = "window", target_os = "android"))]
 pub mod android {
-    pub use smudge_android::bridge;
+    pub use smudge_android::{bridge, files_dir};
 }
 
 /// Lets Android start the app through its `main`. It does nothing on other

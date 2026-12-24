@@ -24,6 +24,7 @@ use crate::host::appearance::Appearance;
 use crate::host::keyboard::{Call, characters};
 use crate::host::{self, Host, saved};
 use crate::motion::{Motion, newest};
+use crate::run;
 use crate::wire;
 
 #[cfg(feature = "a11y")]
@@ -240,13 +241,15 @@ unsafe fn path(env: *mut JNIEnv, path: jstring) -> PathBuf {
 extern "system" fn restore(
     env: *mut JNIEnv,
     _: jclass,
+    files: jstring,
     folder: jstring,
     task: jstring,
     record: jbyteArray,
     tasks: jintArray,
 ) -> jboolean {
-    // SAFETY: Java passes the environment of this thread and two live strings.
-    let (folder, task) = unsafe { (path(env, folder), units(env, task)) };
+    // SAFETY: Java passes the environment of this thread and three live strings.
+    let (files, folder, task) = unsafe { (path(env, files), path(env, folder), units(env, task)) };
+    run::keep_files_dir(files);
     let task = String::from_utf16_lossy(&task);
     // SAFETY: as above, with a live array or null.
     let record = (!record.is_null()).then(|| unsafe { bytes(env, record) });

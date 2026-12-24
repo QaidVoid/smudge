@@ -27,7 +27,10 @@ final class SavedState {
         String before = state != null ? state.getString(TASK) : null;
         byte[] record = state != null ? state.getByteArray(RECORD) : null;
         String folder = new File(activity.getNoBackupFilesDir(), "smudge-state").getPath();
-        boolean goesOn = Native.restore(folder, before != null ? before : "", record, tasks(activity));
+        String files = activity.getFilesDir().getPath();
+        boolean goesOn =
+                Native.restore(
+                        files, folder, before != null ? before : "", record, tasks(activity));
         task = goesOn ? before : UUID.randomUUID() + "-" + activity.getTaskId();
         file = new File(folder, task).getPath();
     }

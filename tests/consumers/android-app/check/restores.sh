@@ -1,10 +1,11 @@
 #!/bin/sh
 # Ends the app's process in the background, as Android does when it needs the
 # memory, and checks that the app comes back with its text, its selection, its
-# place in a list and its own bytes. It does so with a small state and with one
-# that needs a file, also when Android keeps no activity in the background. An
-# app that the person has ended starts afresh. It runs only on an emulator,
-# because it clears the app's data and changes that setting, which it puts back.
+# place in a list, its own bytes and a file in its own folder. It does so with a
+# small state and with one that needs a file, also when Android keeps no
+# activity in the background. An app that the person has ended starts afresh. It
+# runs only on an emulator, because it clears the app's data and changes that
+# setting, which it puts back.
 # Usage: restores.sh SERIAL [APK]. Without an APK it builds the app.
 set -eu
 serial="$1"

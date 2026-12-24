@@ -235,6 +235,40 @@ mod effects {
     }
 }
 
+mod own_files {
+    use std::error::Error;
+    use std::fs::{self, File};
+    use std::path::PathBuf;
+
+    use smudge::prelude::*;
+
+    #[cfg(target_os = "android")]
+    fn folder() -> Option<PathBuf> {
+        Some(smudge::android::files_dir())
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn folder() -> Option<PathBuf> {
+        std::env::home_dir().map(|home| home.join(".my-app"))
+    }
+
+    pub fn main() -> Result<(), Box<dyn Error>> {
+        let folder = folder().ok_or("there is no home directory")?;
+        fs::create_dir_all(&folder)?;
+        let notes = File::options()
+            .read(true)
+            .append(true)
+            .create(true)
+            .open(folder.join("notes.txt"))?;
+        run_view(
+            WindowOptions::new("Notes", Size::new(320.0, 160.0)),
+            notes,
+            |_| label("Notes").into_any(),
+        )?;
+        Ok(())
+    }
+}
+
 mod backup {
     use std::fs;
     use std::path::{Path, PathBuf};

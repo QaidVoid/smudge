@@ -13,7 +13,7 @@ final class Native {
 
     static native int create(int view, int width, int height, float density);
 
-    static native boolean restore(String folder, String task, byte[] record, int[] tasks);
+    static native boolean restore(String files, String folder, String task, byte[] record, int[] tasks);
 
     static native byte[] save(int view, String file);
 

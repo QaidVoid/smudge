@@ -53,4 +53,4 @@ mod wire;
 #[doc(hidden)]
 pub use jni::load;
 #[cfg(any(target_os = "android", all(test, unix)))]
-pub use run::{run, run_view, run_view_with, run_with};
+pub use run::{files_dir, run, run_view, run_view_with, run_with};

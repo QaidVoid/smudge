@@ -1043,6 +1043,48 @@ A long press needs no call. The finger feels it when it selects a word, opens th
 
 The person decides in Android's settings whether they feel touches and how strongly. Android applies that by itself, and an app has no way around it. The effects need no permission. How they feel is up to the phone, and Android 10 has none of its own for `Confirm` and `Reject`, so there they feel like a key and like a long press. An effect belongs to what the finger does right now, so a call does nothing while the app is out of sight. On other systems it does nothing yet.
 
+## The app's own files
+
+`smudge::android::files_dir()` returns the folder for the files of the app, such as a database. Java calls it `getFilesDir()`. It exists, no other app can read it, and the app has it from the first line of `main` on:
+
+```rust
+use std::error::Error;
+use std::fs::{self, File};
+use std::path::PathBuf;
+
+use smudge::prelude::*;
+
+#[cfg(target_os = "android")]
+fn folder() -> Option<PathBuf> {
+    Some(smudge::android::files_dir())
+}
+
+#[cfg(not(target_os = "android"))]
+fn folder() -> Option<PathBuf> {
+    std::env::home_dir().map(|home| home.join(".my-app"))
+}
+
+pub fn main() -> Result<(), Box<dyn Error>> {
+    let folder = folder().ok_or("there is no home directory")?;
+    fs::create_dir_all(&folder)?;
+    let notes = File::options()
+        .read(true)
+        .append(true)
+        .create(true)
+        .open(folder.join("notes.txt"))?;
+    run_view(
+        WindowOptions::new("Notes", Size::new(320.0, 160.0)),
+        notes,
+        |_| label("Notes").into_any(),
+    )?;
+    Ok(())
+}
+```
+
+The function exists only on Android, so the desktop gets a folder of its own here. On Android, `main` returns at once and the app goes on, so give what you open to the app, as the state of its view does here. Every thread can ask for the folder.
+
+Android backs this folder up unless [the rules of the app](#set-up-an-app-you-have) leave it out.
+
 ## Saving, sharing and opening files
 
 The person says where a file goes and which one the app gets, in screens of the system. No permission is needed for it. This page saves a table, sends it to another app and takes one back:
@@ -1109,7 +1151,7 @@ fn read(copy: &Path, table: &RwSignal<String>, name: &str) -> String {
 }
 ```
 
-`Export::file` takes the path of a file instead, for content that is too large to hold in memory. `files::share_text` sends a text of up to 64 KiB, which is as much as Android takes. A longer one gets `FileError::TooLarge`, so share it as a file, with `files::share` and `Export::bytes("notes.txt", "text/plain", text)`. `folder` is a folder of the app's own. A [handler of your own](#calling-android-code) can answer with the path that `activity.getFilesDir()` gives.
+`Export::file` takes the path of a file instead, for content that is too large to hold in memory. `files::share_text` sends a text of up to 64 KiB, which is as much as Android takes. A longer one gets `FileError::TooLarge`, so share it as a file, with `files::share` and `Export::bytes("notes.txt", "text/plain", text)`. `folder` is [the app's own](#the-apps-own-files).
 
 Reading and writing happen on threads of their own. The answer comes after the call, and not at all when the part of the app that asked is gone. One request waits for the person at a time, and a second one meanwhile fails with `FileError::Busy`. The same happens to a save to a file that an earlier save still writes.
 

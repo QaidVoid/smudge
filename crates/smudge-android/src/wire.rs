@@ -14,7 +14,7 @@
 //! | --- | --- | --- |
 //! | `wakes` | now | Takes the present value of `System.nanoTime`, which later times count from. Returns a file descriptor that Java then owns. It becomes readable when the app has work that no other call brings, mostly from another thread |
 //! | `create` | view, width, height, density | The app shows in this view from now on. The first one starts the app |
-//! | `restore` | file, record | A new activity has this record from before, an empty one that stands for the file of its task, or none. Comes before the `create` of its view |
+//! | `restore` | files, folder, task, record, tasks | The app keeps its own files in `files`. A new activity has this record from before, an empty one that stands for the file of its task in `folder`, or none. Comes before the `create` of its view |
 //! | `save` | file | Returns the record that Android shall keep for the activity, an empty one when it is in the file, or null when the app keeps nothing |
 //! | `forget` | file | The activity finished, so the file of its task goes away |
 //! | `started` | view | The activity of the view is on the screen |
@@ -199,7 +199,10 @@ use std::ffi::CStr;
 pub(crate) const METHODS: [(&CStr, &CStr); 45] = [
     (c"wakes", c"(J)I"),
     (c"create", c"(IIIF)I"),
-    (c"restore", c"(Ljava/lang/String;Ljava/lang/String;[B[I)Z"),
+    (
+        c"restore",
+        c"(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B[I)Z",
+    ),
     (c"save", c"(ILjava/lang/String;)[B"),
     (c"forget", c"(Ljava/lang/String;)V"),
     (c"started", c"(I)I"),

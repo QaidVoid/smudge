@@ -32,6 +32,7 @@ mod motion;
 mod notes;
 mod reader;
 mod reading;
+#[cfg(target_os = "android")]
 mod restores;
 mod services;
 #[cfg(target_os = "android")]
@@ -75,7 +76,8 @@ pub fn main() -> Result<(), PlatformError> {
         Some("chart") => run(options, chart::view),
         Some("files") => run(options, files::view),
         Some("notes") => run(options, notes::view),
-        Some("restores") => run(options, restores::view),
+        #[cfg(target_os = "android")]
+        Some("restores") => restores::run_page(options),
         Some("reading") => run(options, reading::view),
         Some("around") => around::run_bars(options),
         Some("looks") => run(WindowOptions::default(), looks),
