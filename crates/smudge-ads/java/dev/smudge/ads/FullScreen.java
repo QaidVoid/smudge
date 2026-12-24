@@ -40,14 +40,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * an ad does goes to Rust as events, because those outlive an activity and an answer does not.
  */
 final class FullScreen extends Lifecycle {
-    private static final int LOADED = 1;
-    private static final int NOT_LOADED = 2;
+    static final int LOADED = 1;
+    static final int NOT_LOADED = 2;
     private static final int OLD = 3;
     private static final int SHOWN = 4;
     private static final int CLOSED = 5;
     private static final int NOT_SHOWN = 6;
 
-    /** Follows 7, which is the event of {@link Rewards}. */
+    /** Follows 7, which is the event of {@link Rewards}. The next one is of {@link Slot}. */
     private static final int RETURNED = 8;
 
     private static final long HOUR = 3600000;
@@ -64,9 +64,15 @@ final class FullScreen extends Lifecycle {
     /** Google's test units, by the number that Rust gives the format. */
     private static final String[] TEST_UNITS = {
         TEST + "1033173712", TEST + "5224354917", TEST + "5354046379", TEST + "9257395921",
+        TEST + "9214589741",
     };
 
-    private static final Handler THREAD = new Handler(Looper.getMainLooper());
+    /** The number that Rust gives banners, which cover nothing. */
+    private static final int BANNER = 4;
+
+    static final Handler THREAD = new Handler(Looper.getMainLooper());
+
+    final Banners banners = new Banners(this);
 
     /** The ads that load or wait, by their numbers. One that still loads is null. */
     private final Map<Integer, Waiting> ads = new HashMap<>();
@@ -104,7 +110,12 @@ final class FullScreen extends Lifecycle {
             reply.failed("a release cannot use a test unit of Google, whose ads earn nothing");
             return;
         }
-        AdRequest request = new AdRequest.Builder(real ? unit : TEST_UNITS[format]).build();
+        String asked = real ? unit : TEST_UNITS[format];
+        if (format == BANNER) {
+            banners.load(number, place, asked, reply);
+            return;
+        }
+        AdRequest request = new AdRequest.Builder(asked).build();
         if (format == 0) {
             InterstitialAd.load(
                     request,
@@ -140,6 +151,7 @@ final class FullScreen extends Lifecycle {
                             (ad, activity, watcher) -> {
                                 ad.setAdEventCallback(watcher);
                                 ad.show(activity);
+                                banners.cover(true);
                             }));
         } else {
             RewardedInterstitialAd.load(
@@ -177,7 +189,9 @@ final class FullScreen extends Lifecycle {
 
     /** Lets go of an ad that nobody will see. */
     void drop(byte[] message) {
-        Waiting waiting = ads.remove(number(message, 0));
+        int number = number(message, 0);
+        banners.drop(number);
+        Waiting waiting = ads.remove(number);
         if (waiting != null) {
             waiting.ad.destroy();
         }
@@ -302,7 +316,7 @@ final class FullScreen extends Lifecycle {
         };
     }
 
-    private void tell(int kind, int number, String reason) {
+    void tell(int kind, int number, String reason) {
         byte[] text = String.valueOf(reason).getBytes(StandardCharsets.UTF_8);
         ByteBuffer message = ByteBuffer.allocate(text.length + 5).order(ByteOrder.LITTLE_ENDIAN);
         sender.event(message.put((byte) kind).putInt(number).put(text).array());
@@ -395,6 +409,7 @@ final class FullScreen extends Lifecycle {
 
         private void end(int kind, String reason) {
             if (!ended.getAndSet(true)) {
+                THREAD.post(() -> banners.cover(false));
                 tell(kind, number, reason);
             }
         }

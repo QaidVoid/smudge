@@ -9,7 +9,11 @@ import android.os.Handler;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.View;
+import android.widget.FrameLayout;
 import com.google.android.libraries.ads.mobile.sdk.MobileAds;
+import com.google.android.libraries.ads.mobile.sdk.banner.AdView;
+import com.google.android.libraries.ads.mobile.sdk.banner.BannerAd;
 import com.google.android.libraries.ads.mobile.sdk.common.AdActivity;
 import com.google.android.libraries.ads.mobile.sdk.common.FakeAd;
 import com.google.android.libraries.ads.mobile.sdk.common.FullScreenContentError;
@@ -99,6 +103,21 @@ final class AdsTest {
         new AdsTest().aReturnCountsAlsoOnANewActivity();
         new AdsTest().anAdForAReturnWaitsForFourHours();
         new AdsTest().onlyTheFirstRunOnAPhoneIsTheFirst();
+        new AdsTest().aSlotIsAsHighAsItsAdFromTheStart();
+        new AdsTest().aNewWidthGetsANewAdAndTheOldOneGoesOnce();
+        new AdsTest().onlyTheLastWidthOfAWindowThatIsPulledCounts();
+        new AdsTest().aBannerThatFailedLeavesItsSlotEmpty();
+        new AdsTest().aCollapsibleBannerHasToTouchItsEdge();
+        new AdsTest().aBannerThatCameTooLateIsDestroyed();
+        new AdsTest().withoutConsentNoBannerLoads();
+        new AdsTest().aSlotThatGoesTakesItsAdAlong();
+        new AdsTest().aBannerLoadsOnlyWhereItCanShow();
+        new AdsTest().aBannerThatComesUnderAnAppOpenAdWaits();
+        new AdsTest().aBannerThatDoesNotFitGetsNoAd();
+        new AdsTest().aLargerAdThatComesAwayFromItsEdgeGoes();
+        new AdsTest().aLargerAdGoesWithItsSlot();
+        new AdsTest().aLargerAdWaitsForItsSlot();
+        new AdsTest().noBannerShowsUnderAnAppOpenAd();
         System.out.println("ADS_OK");
     }
 
@@ -303,6 +322,332 @@ final class AdsTest {
         same(false, sender.hasNext());
         same("1 " + number, event());
         return ad;
+    }
+
+    /** Makes the slot of the place, with a size and an edge. */
+    private FrameLayout slot(String how) {
+        return (FrameLayout) ads.onCreateView(first, PLACE + " " + how);
+    }
+
+    private static AdView adIn(FrameLayout slot) {
+        same(1, slot.children.size());
+        return (AdView) slot.children.get(0);
+    }
+
+    /** Has the slot ask for its first ad, which nobody has answered yet. */
+    private AdView asks(FrameLayout slot, int number) throws InterruptedException {
+        google.allowed = true;
+        same("ok 1", call(first, "load", load(4, number, UNIT)).now());
+        return adIn(slot);
+    }
+
+    private void aSlotIsAsHighAsItsAdFromTheStart() throws InterruptedException {
+        FrameLayout slot = slot("0 0");
+        same(144, slot.layOut(720));
+        Handler.pass(0);
+        same("9 " + PLACE, event());
+        AdView ad = asks(slot, 1);
+        same(TEST + "9214589741 360x72", ad.asked.text);
+        same(144, slot.layOut(720));
+        ad.loading.onAdLoaded(() -> {});
+        same("1 1", event());
+        same(144, slot.layOut(720));
+        call(first, "drop", number(1));
+        same(0, slot.children.size());
+        same(144, slot.layOut(720));
+
+        int[] heights = {100, 200, 500, 120, 180};
+        String[] sizes = {"320x50", "320x100", "300x250", "468x60", "728x90"};
+        for (int size = 1; size <= 5; size++) {
+            slot = slot(size + " 0");
+            same(heights[size - 1], slot.layOut(1500));
+            same(TEST + "9214589741 " + sizes[size - 1], asks(slot, 1).asked.text);
+        }
+    }
+
+    private void aNewWidthGetsANewAdAndTheOldOneGoesOnce() throws InterruptedException {
+        FrameLayout slot = slot("0 0");
+        slot.layOut(720);
+        Handler.pass(0);
+        same("9 " + PLACE, event());
+        AdView old = asks(slot, 1);
+        old.loading.onAdLoaded(() -> {});
+        same("1 1", event());
+        slot.layOut(1600);
+        Handler.pass(500);
+        same("9 " + PLACE, event());
+        call(first, "drop", number(1));
+        AdView wide = asks(slot, 2);
+        same(TEST + "9214589741 800x160", wide.asked.text);
+        call(first, "drop", number(1));
+        same(1, old.destroyed);
+        same(0, wide.destroyed);
+        ads.onDestroyView(first, "", slot);
+        same(1, old.destroyed);
+        same(1, wide.destroyed);
+    }
+
+    private void onlyTheLastWidthOfAWindowThatIsPulledCounts() throws InterruptedException {
+        FrameLayout slot = slot("0 0");
+        slot.layOut(720);
+        Handler.pass(0);
+        same("9 " + PLACE, event());
+        for (int width = 721; width < 730; width++) {
+            slot.layOut(width);
+            Handler.pass(100);
+            same(null, event());
+        }
+        slot.layOut(720);
+        Handler.pass(1000);
+        same(null, event());
+        slot.layOut(730);
+        Handler.pass(499);
+        same(null, event());
+        Handler.pass(1);
+        same("9 " + PLACE, event());
+        slot.layOut(740);
+        ads.onDestroyView(first, "", slot);
+        Handler.pass(1000);
+        same(null, event());
+    }
+
+    private void aBannerThatFailedLeavesItsSlotEmpty() throws InterruptedException {
+        FrameLayout slot = slot("0 0");
+        slot.layOut(720);
+        AdView ad = asks(slot, 1);
+        ad.loading.onAdFailedToLoad(new LoadAdError("no fill"));
+        same("2 1 no fill", event());
+        same(0, slot.children.size());
+        same(1, ad.destroyed);
+    }
+
+    private void aCollapsibleBannerHasToTouchItsEdge() throws InterruptedException {
+        google.allowed = true;
+        FrameLayout slot = slot("0 1");
+        slot.layOut(720);
+        slot.y = View.top + 1;
+        String reason = "failed a collapsible banner has to touch the top of the screen";
+        same(reason, call(first, "load", load(4, 1, UNIT)).now());
+        same(0, slot.children.size());
+        slot.y = View.top;
+        same(TEST + "9214589741 360x72 top", asks(slot, 2).asked.text);
+        slot.y = 0;
+        same(TEST + "9214589741 360x72 top", asks(slot, 3).asked.text);
+
+        slot = slot("0 2");
+        slot.layOut(720);
+        slot.y = View.bottom - 145;
+        reason = "failed a collapsible banner has to touch the bottom of the screen";
+        same(reason, call(first, "load", load(4, 4, UNIT)).now());
+        slot.y = View.bottom - 144;
+        same(TEST + "9214589741 360x72 bottom", asks(slot, 5).asked.text);
+    }
+
+    private void aBannerThatCameTooLateIsDestroyed() throws InterruptedException {
+        FrameLayout slot = slot("0 0");
+        slot.layOut(720);
+        AdView old = asks(slot, 1);
+        AdView next = asks(slot, 2);
+        same(1, old.destroyed);
+        int[] destroyed = {0};
+        BannerAd late = () -> destroyed[0]++;
+        old.loading.onAdLoaded(late);
+        same(null, event());
+        same(1, destroyed[0]);
+        old.loading.onAdFailedToLoad(new LoadAdError("too late"));
+        same(null, event());
+        same(next, adIn(slot));
+        same(0, next.destroyed);
+    }
+
+    private void withoutConsentNoBannerLoads() {
+        FrameLayout slot = slot("0 0");
+        slot.layOut(720);
+        google.allowed = false;
+        same("ok 0 1", call(first, "load", load(4, 1, UNIT)).now());
+        same(0, slot.children.size());
+        google.allowed = true;
+        Bundle.real = true;
+        String own = "failed a release cannot use a test unit of Google, whose ads earn nothing";
+        same(own, call(first, "load", load(4, 1, TEST + "9214589741")).now());
+        same("ok 1", call(first, "load", load(4, 1, UNIT)).now());
+        same(UNIT + " 360x72", adIn(slot).asked.text);
+        Bundle.real = false;
+    }
+
+    private void aSlotThatGoesTakesItsAdAlong() throws InterruptedException {
+        FrameLayout old = slot("0 0");
+        old.layOut(720);
+        AdView ad = asks(old, 1);
+        FrameLayout slot = slot("0 0");
+        slot.layOut(720);
+        ads.onDestroyView(first, "", old);
+        same(1, ad.destroyed);
+        same(0, asks(slot, 2).destroyed);
+        ads.onDestroyView(first, "", slot);
+        same("failed its banner does not show", call(first, "load", load(4, 3, UNIT)).now());
+    }
+
+    private void aBannerLoadsOnlyWhereItCanShow() throws InterruptedException {
+        google.allowed = true;
+        FrameLayout slot = slot("0 0");
+        same("ok 1", call(first, "load", load(4, 1, UNIT)).now());
+        same(0, slot.children.size());
+        same(null, event());
+        slot.layOut(720);
+        Handler.pass(0);
+        same("9 " + PLACE, event());
+        asks(slot, 2);
+
+        slot.show(false);
+        same("ok 1", call(first, "load", load(4, 3, UNIT)).now());
+        same(0, slot.children.size());
+        slot.layOut(0);
+        slot.show(true);
+        same(null, event());
+        slot.layOut(720);
+        Handler.pass(1000);
+        same("9 " + PLACE, event());
+        asks(slot, 4);
+
+        slot.showWindow(false);
+        same("ok 1", call(first, "load", load(4, 5, UNIT)).now());
+        same(0, slot.children.size());
+        same(null, event());
+        slot.showWindow(true);
+        same("9 " + PLACE, event());
+        same(null, event());
+    }
+
+    private void aBannerThatComesUnderAnAppOpenAdWaits() throws InterruptedException {
+        google.allowed = true;
+        FakeAd over = loaded(3, 1);
+        call(first, "show", number(1));
+        FrameLayout slot = slot("0 0");
+        slot.layOut(720);
+        same(null, event());
+        same("ok 1", call(first, "load", load(4, 2, UNIT)).now());
+        same(0, slot.children.size());
+        over.watcher.onAdDismissedFullScreenContent();
+        same("5 1", event());
+        same("9 " + PLACE, event());
+        asks(slot, 3);
+    }
+
+    private void aBannerThatDoesNotFitGetsNoAd() throws InterruptedException {
+        google.allowed = true;
+        FrameLayout slot = slot("5 0");
+        slot.layOut(720);
+        String reason = "failed a banner of 728 pixels does not fit there";
+        same(reason, call(first, "load", load(4, 1, UNIT)).now());
+        same(0, slot.children.size());
+        slot.layOut(1455);
+        asks(slot, 2);
+    }
+
+    private void aLargerAdThatComesAwayFromItsEdgeGoes() throws InterruptedException {
+        FrameLayout slot = slot("0 2");
+        slot.layOut(720);
+        slot.y = View.bottom - 144;
+        AdView larger = asks(slot, 1);
+        slot.y -= 100;
+        larger.loading.onAdLoaded(() -> {});
+        String reason = "a collapsible banner has to touch the bottom of the screen";
+        same("2 1 " + reason, event());
+        same(1, larger.destroyed);
+        slot.y += 100;
+        same(TEST + "9214589741 360x72 bottom", asks(slot, 2).asked.text);
+    }
+
+    private void aLargerAdGoesWithItsSlot() throws InterruptedException {
+        FrameLayout slot = slot("0 2");
+        slot.y = View.bottom;
+        slot.layOut(720);
+        Handler.pass(0);
+        same("9 " + PLACE, event());
+        AdView larger = asks(slot, 1);
+        larger.loading.onAdLoaded(() -> {});
+        same("1 1", event());
+
+        slot.showWindow(false);
+        slot.showWindow(true);
+        same(0, larger.destroyed);
+        same(null, event());
+
+        slot.show(false);
+        same(1, larger.destroyed);
+        same(0, slot.children.size());
+        same(null, event());
+        slot.show(true);
+        same("9 " + PLACE, event());
+
+        AdView plain = asks(slot, 2);
+        same(TEST + "9214589741 360x72", plain.asked.text);
+        slot.show(false);
+        slot.show(true);
+        same(0, plain.destroyed);
+        same(null, event());
+    }
+
+    private void aLargerAdWaitsForItsSlot() throws InterruptedException {
+        google.allowed = true;
+        FrameLayout slot = slot("0 2");
+        slot.layOut(720);
+        Handler.pass(0);
+        same("9 " + PLACE, event());
+        slot.show(false);
+        same("ok 1", call(first, "load", load(4, 1, UNIT)).now());
+        same(0, slot.children.size());
+        same(null, event());
+        slot.y = View.bottom;
+        slot.show(true);
+        same("9 " + PLACE, event());
+        AdView larger = asks(slot, 2);
+        same(TEST + "9214589741 360x72 bottom", larger.asked.text);
+        larger.loading.onAdFailedToLoad(new LoadAdError("no fill"));
+        same("2 2 no fill", event());
+        larger = asks(slot, 3);
+        same(TEST + "9214589741 360x72 bottom", larger.asked.text);
+
+        FakeAd over = loaded(3, 4);
+        same("ok 1", call(first, "show", number(4)).now());
+        same(1, larger.destroyed);
+        same(null, event());
+        over.watcher.onAdDismissedFullScreenContent();
+        same("5 4", event());
+        same("9 " + PLACE, event());
+    }
+
+    private void noBannerShowsUnderAnAppOpenAd() throws InterruptedException {
+        FrameLayout slot = slot("0 0");
+        slot.layOut(720);
+        AdView banner = asks(slot, 1);
+        FakeAd over = loaded(3, 2);
+        same("ok 1", call(first, "show", number(2)).now());
+        same(View.INVISIBLE, banner.visibility);
+        same(144, slot.layOut(720));
+        same("ok 1", call(first, "load", load(4, 3, UNIT)).now());
+        same(0, slot.children.size());
+        same(null, event());
+        over.watcher.onAdShowedFullScreenContent();
+        same("4 2", event());
+        same(View.INVISIBLE, banner.visibility);
+        over.watcher.onAdDismissedFullScreenContent();
+        same("5 2", event());
+        same("9 " + PLACE, event());
+
+        banner = asks(slot, 4);
+        over = loaded(3, 6);
+        call(first, "show", number(6));
+        same(View.INVISIBLE, banner.visibility);
+        over.watcher.onAdDismissedFullScreenContent();
+        same("5 6", event());
+        same(View.VISIBLE, banner.visibility);
+        same(0, banner.destroyed);
+        FakeAd between = loaded(0, 5);
+        call(first, "show", number(5));
+        same(first, between.shownOn);
+        same(View.VISIBLE, banner.visibility);
     }
 
     private void onlyAReleaseAsksForAdsOfItsOwnUnit() {

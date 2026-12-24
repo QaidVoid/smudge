@@ -2,7 +2,7 @@
 
 <p class="lead">The crate <code>smudge-ads</code> brings ads from Google's AdMob to an app on Android. It asks the person for consent first, and no ad is asked for before that.</p>
 
-The crate has ads that cover the app: between two parts of it, for a reward, and when the person comes back. On other systems it builds and does nothing, so the same code runs everywhere.
+The crate has ads that cover the app: between two parts of it, for a reward, and when the person comes back. It also has banners, which stand at an edge of the app while it is used. On other systems it builds and does nothing, so the same code runs everywhere.
 
 ## Setup
 
@@ -311,7 +311,62 @@ It counts until that part of the page is gone. When your content is ready first,
 
 An app without a loading screen leaves this out. Its ads then appear only when people come back.
 
-Google wants no other ad directly before or after this one, and none under it. So do not show an `interstitial` right after `Closed`.
+Google wants no other ad directly before or after this one, and none under it. So do not show an `interstitial` right after `Closed`. The crate hides its own [banners](#banners) while the ad shows.
+
+## Banners
+
+A banner stands at the top or the bottom of a page while the person uses it. Make it where the app builds its pages and show it with `banner_view`:
+
+```rust
+use smudge::prelude::*;
+use smudge_ads::{BannerSize, banner, banner_view};
+
+fn page(content: impl IntoElement) -> impl IntoElement {
+    let ad = banner("ca-app-pub-3940256099942544/9214589741", BannerSize::Anchored);
+    column()
+        .width(pct(100.0))
+        .height(pct(100.0))
+        .safe_area_padding()
+        .child(scroll(content).grow(1.0))
+        .child(banner_view(&ad))
+}
+```
+
+`Anchored` is as wide as the page and as high as Google finds best for that width. That is between 50 and 150 pixels, and at most a fifth of the screen. The other sizes are fixed, such as `Standard` with 320 by 50. A fixed size that is wider than the page gets no ad, and Android's log says so.
+
+**The page does not jump when the ad comes.** The banner takes the room of its ad before that, and keeps it when there is none. A fixed size has its room at once. For `Anchored`, Android has to say how high the ad will be on this screen, so the room is missing in the very first picture of a page and is there right after it. Give the element around it the background that people see until then.
+
+**When it loads.** It asks for an ad once it is in the layout. When the phone turns or the window gets another width, it lets go of the ad and asks for one of the new width. After a load that failed, it tries again after a minute, and later after each further failure. A new ad every now and then comes from the automatic refresh, which you set for the unit at AdMob.
+
+**How long it lasts.** The ad stays as long as a page shows it or the app keeps the `Banner`. An app with several pages makes one outside of them and shows it on each, so a new page does not ask for a new ad. It shows in one place at a time.
+
+**The keyboard.** While the on-screen keyboard is open, the banner is not in the layout. So it never lies between the keyboard and the field, and the page has more room.
+
+**What lies over it.** Google does not allow an app to cover an ad. While a dialog, a menu or a toast lies over a part of the banner, the ad hides, its room stays, and it comes back afterwards. A thin line, such as the bar of a scroll area, does not hide it.
+
+### Collapsible banners
+
+A `collapsible_banner` first shows a larger ad above the page, with a button that closes it to the size of the banner:
+
+```rust
+use smudge_ads::{Banner, BannerEdge, collapsible_banner};
+
+fn bottom_ad() -> Banner {
+    collapsible_banner("ca-app-pub-3940256099942544/9214589741", BannerEdge::Bottom)
+}
+```
+
+It has to touch the edge that you name, with only the system's bars beyond it. Anywhere else it loads no ad, and Android's log says why. Google may send an ordinary ad instead. Every ad after the first one is ordinary too, as with [Google's own refresh](https://developers.google.com/admob/android/next-gen/banner/collapsible), so nobody has to close a larger one again and again. Make a new banner for another one.
+
+**The larger ad lies above everything in the app.** It opens as soon as it has loaded. It goes when the person closes it, when the page with the banner goes, and when something covers the banner, as a dialog does. A menu that opens beside the banner lies below the larger ad, though, and nobody sees it. So give this banner to a page that opens nothing by itself in its first moments, and not to one where people type.
+
+### Where a banner may be
+
+Google has [rules for banners](https://support.google.com/admob/answer/6275345), because people press them by accident:
+
+- Not right beside something that people press, such as a button, the bar with the pages of the app, or a chat field. Leave clear room between them.
+- Not over the content, and not in what scrolls.
+- Not on a page where people press all the time, such as a game.
 
 ## Before real ads appear
 

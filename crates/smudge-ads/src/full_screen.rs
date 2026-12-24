@@ -1,5 +1,5 @@
 //! Ads that cover the app: interstitial, rewarded, rewarded interstitial and app
-//! open ones.
+//! open ones. Banners load through the same places.
 //!
 //! The app makes a place for ads with [`interstitial`], [`rewarded`],
 //! [`rewarded_interstitial`] or [`app_open`], and keeps it for as long as it shows ads there.
@@ -41,6 +41,9 @@ const NOT_SHOWN: u8 = 6;
 const REWARD: u8 = 7;
 /// Says that the person left the app and is back, and is about no ad.
 const RETURNED: u8 = 8;
+/// Says that the banner of a place has another width, and has the number of that
+/// place.
+const PLACED: u8 = 9;
 
 /// The number of bytes in the id of a reward.
 const REWARD_ID: usize = 36;
@@ -382,11 +385,12 @@ pub struct Reward {
 
 /// The kind of ads in a place, in the numbers that Java reads.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Format {
+pub(crate) enum Format {
     Interstitial,
     Rewarded,
     RewardedInterstitial,
     AppOpen,
+    Banner,
 }
 
 type OnReward = RefCell<Box<dyn FnMut(Reward)>>;
@@ -432,10 +436,10 @@ impl Show {
 ///
 /// It has none while `ad` is zero. Otherwise its ad covers the app, waits when
 /// `ready` is true, or still loads.
-struct Place {
+pub(crate) struct Place {
     ads: Weak<Ads>,
     /// Names the place in a reward. Outside of an app it is 0.
-    number: u32,
+    pub(crate) number: u32,
     format: Format,
     unit: String,
     on_reward: Option<OnReward>,
@@ -452,11 +456,11 @@ struct Place {
     waits: Cell<bool>,
     failures: Cell<u32>,
     /// Owns the signal and the timers.
-    scope: Owner,
+    pub(crate) scope: Owner,
 }
 
 impl Place {
-    fn new(format: Format, unit: String, on_reward: Option<OnReward>) -> Rc<Place> {
+    pub(crate) fn new(format: Format, unit: String, on_reward: Option<OnReward>) -> Rc<Place> {
         let ads = Ads::here().filter(|ads| {
             let is_unit = is_unit(&unit);
             if !is_unit {
@@ -478,7 +482,7 @@ impl Place {
             unit,
             on_event: RefCell::default(),
             asks: Cell::new(on_reward.is_some() || format == Format::AppOpen),
-            is_open: Cell::new(format != Format::AppOpen),
+            is_open: Cell::new(!matches!(format, Format::AppOpen | Format::Banner)),
             on_reward,
             ready: scope.with(|| signal_local(false)),
             ad: Cell::new(0),
@@ -715,6 +719,15 @@ impl Ads {
             return;
         };
         let number = u32::from_le_bytes(*number);
+        if kind == PLACED {
+            let places = self.places();
+            if let Some(place) = places.iter().find(|place| place.number == number) {
+                place.is_open.set(true);
+                place.release(self);
+                place.fill(self);
+            }
+            return;
+        }
         let reason = || String::from_utf8_lossy(reason).into_owned();
         if let Some(show) = self.showing(number) {
             match kind {
@@ -830,4 +843,4 @@ fn is_unit(text: &str) -> bool {
 
 #[cfg(test)]
 #[path = "full_screen_tests.rs"]
-mod tests;
+pub(crate) mod tests;

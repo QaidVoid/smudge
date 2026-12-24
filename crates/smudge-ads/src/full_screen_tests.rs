@@ -18,12 +18,12 @@ use crate::tests::{LOG, Phone, is_quiet};
 use crate::{AdsConfig, AgeTreatment, Answer, start};
 
 /// Units of nobody. No test reaches Google.
-const UNIT: &str = "ca-app-pub-1/2";
+pub(crate) const UNIT: &str = "ca-app-pub-1/2";
 const OTHER: &str = "ca-app-pub-1/3";
 
 type Heard<T> = Rc<RefCell<Vec<T>>>;
 
-fn ok() -> Answer {
+pub(crate) fn ok() -> Answer {
     Answer::Ok(vec![1])
 }
 
@@ -73,13 +73,13 @@ impl Phone {
     }
 
     /// Brings the ad that a place asked for.
-    fn brings(&mut self) -> u32 {
+    pub(crate) fn brings(&mut self) -> u32 {
         let number = self.loads();
         self.event(LOADED, number, "");
         number
     }
 
-    fn drops(&mut self, number: u32) {
+    pub(crate) fn drops(&mut self, number: u32) {
         assert_eq!(self.answer("drop", ok()), number.to_le_bytes());
     }
 
@@ -93,7 +93,7 @@ impl Phone {
         heard
     }
 
-    fn waits(&mut self, seconds: u64) {
+    pub(crate) fn waits(&mut self, seconds: u64) {
         self.harness.advance(Duration::from_secs(seconds));
         self.harness.settle();
     }

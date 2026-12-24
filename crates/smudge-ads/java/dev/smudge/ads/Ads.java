@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.view.View;
 import com.google.android.libraries.ads.mobile.sdk.MobileAds;
 import com.google.android.libraries.ads.mobile.sdk.common.AgeRestrictedTreatment;
 import com.google.android.libraries.ads.mobile.sdk.common.RequestConfiguration;
@@ -108,6 +109,16 @@ public final class Ads implements SmudgeHandler {
         waiting = null;
         covered = null;
         round++;
+    }
+
+    @Override
+    public View onCreateView(Activity activity, String name) {
+        return ads.banners.create(activity, name);
+    }
+
+    @Override
+    public void onDestroyView(Activity activity, String name, View view) {
+        ads.banners.destroy(view);
     }
 
     @Override

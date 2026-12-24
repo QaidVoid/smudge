@@ -163,3 +163,26 @@ mod loading {
         label("One moment")
     }
 }
+
+mod banners {
+    use smudge::prelude::*;
+    use smudge_ads::{BannerSize, banner, banner_view};
+
+    fn page(content: impl IntoElement) -> impl IntoElement {
+        let ad = banner("ca-app-pub-3940256099942544/9214589741", BannerSize::Anchored);
+        column()
+            .width(pct(100.0))
+            .height(pct(100.0))
+            .safe_area_padding()
+            .child(scroll(content).grow(1.0))
+            .child(banner_view(&ad))
+    }
+}
+
+mod collapsible {
+    use smudge_ads::{Banner, BannerEdge, collapsible_banner};
+
+    fn bottom_ad() -> Banner {
+        collapsible_banner("ca-app-pub-3940256099942544/9214589741", BannerEdge::Bottom)
+    }
+}
