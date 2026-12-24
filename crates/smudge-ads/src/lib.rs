@@ -10,7 +10,8 @@
 //! one when the app says so, or when the person comes back to the app.
 //!
 //! [`banner`] makes an ad that stands at an edge of a page, and [`banner_view`]
-//! shows it. [`collapsible_banner`] makes one that starts larger.
+//! shows it. [`collapsible_banner`] makes one that starts larger, and
+//! [`inline_banner`] one that scrolls with a list.
 //!
 //! The app's id at AdMob stands in its `Cargo.toml`, as `ads-app-id` in
 //! `[package.metadata.smudge.android]`. `cargo smudge android build` downloads
@@ -54,7 +55,9 @@ use smudge_core::reactive::{
 use smudge_core::timer;
 use smudge_core::window::{self, Activity};
 
-pub use banner::{Banner, BannerEdge, BannerSize, banner, banner_view, collapsible_banner};
+pub use banner::{
+    Banner, BannerEdge, BannerSize, banner, banner_view, collapsible_banner, inline_banner,
+};
 use full_screen::Places;
 pub use full_screen::{
     AppOpen, Interstitial, Introduced, NotReady, Reward, Rewarded, RewardedInterstitial, ShowEvent,

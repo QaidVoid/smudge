@@ -11,6 +11,9 @@ import java.util.Map;
  * place, and decides when an ad loads into it. Everything here runs on the UI thread.
  */
 final class Banners {
+    /** The most ads in lists that exist at a time. Each one has a web page of its own. */
+    private static final int MOST = 5;
+
     private final Map<Integer, Slot> slots = new HashMap<>();
     private final FullScreen ads;
 
@@ -22,8 +25,8 @@ final class Banners {
     }
 
     /**
-     * Makes an empty slot. Its name has the number of the place, the size and the edge that its ads
-     * collapse to, with a space between them.
+     * Makes an empty slot. Its name has the number of the place, the size, the edge that its ads
+     * collapse to and the most that one in a list may be high, with a space between them.
      */
     View create(Activity activity, String name) {
         String[] parts = name.split(" ");
@@ -34,7 +37,8 @@ final class Banners {
                         ads,
                         place,
                         Integer.parseInt(parts[1]),
-                        Integer.parseInt(parts[2]));
+                        Integer.parseInt(parts[2]),
+                        Integer.parseInt(parts[3]));
         slot.cover(areCovered);
         slots.put(place, slot);
         return slot;
@@ -49,13 +53,45 @@ final class Banners {
 
     void load(int number, int place, String unit, SmudgeReply reply) {
         Slot slot = slots.get(place);
-        String trouble =
-                slot == null ? "its banner does not show" : slot.load(number, unit);
+        String trouble = null;
+        if (slot == null) {
+            trouble = "its banner does not show";
+        } else if (slot.isInList() && slot.isUsable() && !makeRoom(slot)) {
+            slot.empty();
+        } else {
+            trouble = slot.load(number, unit);
+        }
         if (trouble == null) {
             reply.ok(new byte[] {1});
         } else {
             reply.failed(trouble);
         }
+    }
+
+    /**
+     * Lets go of the ad that has been out of sight for the longest time, if there are too many with
+     * one more. Returns false when all of them show.
+     */
+    private boolean makeRoom(Slot next) {
+        int count = 0;
+        Slot farthest = null;
+        for (Slot slot : slots.values()) {
+            if (slot == next || !slot.isInList() || !slot.hasAd()) {
+                continue;
+            }
+            count++;
+            boolean isFarther = farthest == null || slot.left() < farthest.left();
+            if (slot.left() != 0 && isFarther) {
+                farthest = slot;
+            }
+        }
+        if (count < MOST) {
+            return true;
+        }
+        if (farthest != null) {
+            farthest.empty();
+        }
+        return farthest != null;
     }
 
     /** Hides the ads or shows them again, and leaves the room that they take. */

@@ -4,7 +4,9 @@ use smudge_core::style::{Edges, pct, px};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 
-use super::{Banner, BannerEdge, BannerSize, banner, banner_view, collapsible_banner};
+use super::{
+    Banner, BannerEdge, BannerSize, banner, banner_view, collapsible_banner, inline_banner,
+};
 use crate::full_screen::tests::{UNIT, ok};
 use crate::tests::{LOG, Phone, is_quiet};
 
@@ -116,11 +118,13 @@ fn a_fixed_size_has_its_height_at_once_and_is_no_wider_than_the_page() {
 #[test]
 fn a_banner_of_an_invalid_unit_is_empty() {
     let mut phone = Phone::ready();
+    let inline = phone.app(|| inline_banner(UNIT, 250));
     let [ad, invalid] = [UNIT, "banner"].map(|unit| {
         let make = || banner(unit, BannerSize::Standard);
         phone.app(make)
     });
-    assert_eq!(ad.view, Some(format!("{} 1 0", place(&ad))));
+    assert_eq!(ad.view, Some(format!("{} 1 0 0", place(&ad))));
+    assert_eq!(inline.view, Some(format!("{} 0 0 250", place(&inline))));
     assert_eq!(invalid.view, None);
     let rows = first_picture(|| banner("banner", BannerSize::Standard));
     assert_eq!(rows, [[], []]);
@@ -160,4 +164,31 @@ fn a_banner_leaves_while_the_keyboard_is_open() {
     harness.app().set_insets(bars, 0.0);
     harness.settle();
     assert_eq!(rows(&harness), Vec::from_iter(120..180));
+}
+
+#[test]
+fn an_ad_outlives_the_row_that_shows_it() {
+    let mut phone = Phone::ready();
+    let ad = phone.app(|| inline_banner(UNIT, 250));
+    phone.event(PLACED, place(&ad), "");
+    let number = phone.brings();
+    for _ in 0..3 {
+        let row = phone.app(|| banner_view(&ad));
+        phone.app(|| drop(row));
+    }
+    assert!(is_quiet());
+    phone.app(|| drop(ad));
+    phone.drops(number);
+}
+
+#[test]
+fn a_banner_in_a_list_stays_while_the_keyboard_is_open() {
+    let mut harness = Harness::new(200.0, 200.0, 1.0, || {
+        let red = panel().background(Color::rgb(255, 0, 0)).shrink(0.0);
+        let ad = inline_banner(UNIT, 250);
+        panel().column().child(red.child(banner_view(&ad)))
+    });
+    harness.app().set_insets(Edges::all(0.0), 80.0);
+    harness.settle();
+    assert_eq!(rows(&harness), Vec::from_iter(0..60));
 }

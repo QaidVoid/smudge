@@ -21,6 +21,10 @@ public final class AdSize {
         return new AdSize(width, width / 5);
     }
 
+    public static AdSize getInlineAdaptiveBannerAdSize(int width, int maxHeight) {
+        return new AdSize(width, -maxHeight);
+    }
+
     public int getWidth() {
         return width;
     }

@@ -240,7 +240,7 @@ public final class Slots extends Instrumentation {
         at("Between");
         holds(find("Cover").performAction(CLICK), "something covers the text");
         await("the text to hide", () -> !sees("note"));
-        await("the reader away", () -> !"note".equals(name(system.findFocus(READER))));
+        reads("row 1");
         at("Between");
         key(TAB, 0);
         at("After");

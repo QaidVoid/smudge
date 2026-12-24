@@ -14,7 +14,7 @@ import com.google.android.libraries.ads.mobile.sdk.common.LoadAdError;
 
 /**
  * Holds one banner. It is as high as the ad will be from the start, so nothing around it moves when
- * the ad comes or goes.
+ * the ad comes or goes. One in a list has its height from its ad, and keeps that.
  */
 final class Slot extends FrameLayout {
     /** Says that the slot has a width that it did not have before. */
@@ -40,6 +40,9 @@ final class Slot extends FrameLayout {
     private final int place;
     private final int size;
 
+    /** The most that an ad in a list may be high, or zero for a banner elsewhere. */
+    private final int highest;
+
     /** The edge that the next ad collapses to, or null for an ordinary ad. */
     private String edge;
 
@@ -53,6 +56,14 @@ final class Slot extends FrameLayout {
 
     private int number;
 
+    /** Whether the ad has loaded, and how high the last one was. */
+    private boolean isLoaded;
+
+    private int lastHeight;
+
+    /** When the slot went out of sight, or zero while it shows. */
+    private long left = System.nanoTime();
+
     /** Whether the ad can open a window above the app, which stays when the slot does not show. */
     private boolean canOpen;
 
@@ -62,29 +73,46 @@ final class Slot extends FrameLayout {
     /** Whether an app open ad lies over the slot. */
     private boolean isCovered;
 
-    Slot(Activity activity, FullScreen ads, int place, int size, int edge) {
+    Slot(Activity activity, FullScreen ads, int place, int size, int edge, int highest) {
         super(activity);
         this.ads = ads;
         this.place = place;
         this.size = size;
         this.edge = EDGES[edge];
+        this.highest = highest;
     }
 
     private AdSize size(int width) {
-        float density = getResources().getDisplayMetrics().density;
+        int wide = (int) (width / getResources().getDisplayMetrics().density);
+        if (isInList()) {
+            return AdSize.getInlineAdaptiveBannerAdSize(wide, highest);
+        }
         return size == 0
-                ? AdSize.getLargeAnchoredAdaptiveBannerAdSize(
-                        getContext(), (int) (width / density))
+                ? AdSize.getLargeAnchoredAdaptiveBannerAdSize(getContext(), wide)
                 : SIZES[size];
     }
 
     @Override
     protected void onMeasure(int width, int height) {
         int room = MeasureSpec.getSize(width);
-        int wanted = size(room).getHeightInPixels(getContext());
+        int wanted = isInList() ? adHeight(room) : size(room).getHeightInPixels(getContext());
         super.onMeasure(
                 MeasureSpec.makeMeasureSpec(room, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(resolveSize(wanted, height), MeasureSpec.EXACTLY));
+    }
+
+    /**
+     * Returns the height of the ad in a list, and before it has loaded that of the last one. Without
+     * any it is a pixel, because a view without a size counts as out of sight and gets no ad.
+     */
+    private int adHeight(int width) {
+        if (isLoaded) {
+            ad.measure(
+                    MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST),
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+            lastHeight = ad.getMeasuredHeight();
+        }
+        return Math.max(lastHeight, 1);
     }
 
     /** A window that the person pulls to another size has many widths, and only the last counts. */
@@ -100,6 +128,7 @@ final class Slot extends FrameLayout {
     @Override
     public void onVisibilityAggregated(boolean isVisible) {
         super.onVisibilityAggregated(isVisible);
+        left = isVisible ? 0 : System.nanoTime();
         if (isVisible) {
             goOn();
         } else if (getWindowVisibility() == VISIBLE) {
@@ -110,22 +139,39 @@ final class Slot extends FrameLayout {
     /** Lets go of an ad that would stay above the app. */
     private void shut() {
         if (ad != null && canOpen) {
-            clear();
-            lacks = true;
+            empty();
         }
     }
 
+    /** Lets go of the ad until the slot shows again. */
+    void empty() {
+        clear();
+        lacks = true;
+    }
+
+    boolean isInList() {
+        return highest != 0;
+    }
+
+    boolean hasAd() {
+        return ad != null;
+    }
+
+    long left() {
+        return left;
+    }
+
     private void goOn() {
-        if (lacks) {
+        if (lacks && isShown()) {
             tell();
         }
     }
 
-    /** Whether an ad can show here now. */
-    private boolean isUsable() {
+    /** Whether an ad can show here now, or in a list as soon as somebody scrolls. */
+    boolean isUsable() {
         return getWidth() != 0
                 && !isCovered
-                && isShown()
+                && (isInList() ? isAttachedToWindow() : isShown())
                 && getWindowVisibility() == VISIBLE;
     }
 
@@ -134,6 +180,7 @@ final class Slot extends FrameLayout {
         if (lacks) {
             return;
         }
+        removeCallbacks(tell);
         told = getWidth();
         ads.tell(PLACED, place, "");
     }
@@ -196,6 +243,8 @@ final class Slot extends FrameLayout {
                                         ads.tell(FullScreen.NOT_LOADED, next, trouble);
                                     } else {
                                         edge = null;
+                                        isLoaded = true;
+                                        requestLayout();
                                         ads.tell(FullScreen.LOADED, next, "");
                                     }
                                 });
@@ -244,6 +293,7 @@ final class Slot extends FrameLayout {
             removeView(ad);
             ad.destroy();
             ad = null;
+            isLoaded = false;
         }
     }
 }

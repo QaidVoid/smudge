@@ -10,6 +10,9 @@ public final class AdView extends FrameLayout {
     public AdLoadCallback<BannerAd> loading;
     public int destroyed;
 
+    /** How high the ad is that came. */
+    public int high;
+
     public AdView(Context context) {
         super(context);
     }
@@ -17,6 +20,11 @@ public final class AdView extends FrameLayout {
     public void loadAd(BannerAdRequest request, AdLoadCallback<BannerAd> callback) {
         asked = request;
         loading = callback;
+    }
+
+    @Override
+    protected void onMeasure(int width, int height) {
+        super.onMeasure(width, resolveSize(high, height));
     }
 
     public void destroy() {

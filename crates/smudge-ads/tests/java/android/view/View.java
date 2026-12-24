@@ -23,6 +23,9 @@ public class View {
 
     public int visibility;
 
+    public int layoutsAsked;
+    public boolean isAttached = true;
+
     /** Whether the app has the view on the screen, and whether its window is there. */
     private boolean isShown = true;
 
@@ -47,7 +50,7 @@ public class View {
     }
 
     public final boolean isShown() {
-        return isShown;
+        return isShown && height != 0;
     }
 
     public final int getWindowVisibility() {
@@ -59,7 +62,7 @@ public class View {
     /** Takes the view off the screen, or puts it there again. */
     public final void show(boolean isShown) {
         this.isShown = isShown;
-        onVisibilityAggregated(isShown);
+        onVisibilityAggregated(isShown());
     }
 
     /** Has the app go into the background, or come back. */
@@ -92,7 +95,26 @@ public class View {
         if (oldWidth != this.width || oldHeight != height) {
             onSizeChanged(this.width, height, oldWidth, oldHeight);
         }
+        if (isShown && (oldHeight == 0) != (height == 0)) {
+            onVisibilityAggregated(isShown());
+        }
         return height;
+    }
+
+    public final void measure(int width, int height) {
+        onMeasure(width, height);
+    }
+
+    public final int getMeasuredHeight() {
+        return wantedHeight;
+    }
+
+    public final void requestLayout() {
+        layoutsAsked++;
+    }
+
+    public final boolean isAttachedToWindow() {
+        return isAttached;
     }
 
     protected void onMeasure(int width, int height) {
@@ -129,6 +151,7 @@ public class View {
     public static final class MeasureSpec {
         public static final int UNSPECIFIED = 0;
         public static final int EXACTLY = 1 << 30;
+        public static final int AT_MOST = 2 << 30;
 
         public static int makeMeasureSpec(int size, int mode) {
             return size | mode;

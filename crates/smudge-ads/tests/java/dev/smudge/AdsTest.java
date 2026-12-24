@@ -29,7 +29,9 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
@@ -115,8 +117,11 @@ final class AdsTest {
         new AdsTest().aSlotThatGoesTakesItsAdAlong();
         new AdsTest().aBannerLoadsOnlyWhereItCanShow();
         new AdsTest().aBannerThatComesUnderAnAppOpenAdWaits();
+        new AdsTest().anAdOutOfSightWaitsAlsoAfterAnAppOpenAd();
         new AdsTest().aBannerThatDoesNotFitGetsNoAd();
         new AdsTest().aLargerAdThatComesAwayFromItsEdgeGoes();
+        new AdsTest().anAdInAListIsAsHighAsItTells();
+        new AdsTest().theAdThatIsAwayForTheLongestTimeGoesForTheNext();
         new AdsTest().aLargerAdGoesWithItsSlot();
         new AdsTest().aLargerAdWaitsForItsSlot();
         new AdsTest().noBannerShowsUnderAnAppOpenAd();
@@ -328,7 +333,7 @@ final class AdsTest {
 
     /** Makes the slot of the place, with a size and an edge. */
     private FrameLayout slot(String how) {
-        return (FrameLayout) ads.onCreateView(first, PLACE + " " + how);
+        return (FrameLayout) ads.onCreateView(first, PLACE + " " + how + " 0");
     }
 
     private static AdView adIn(FrameLayout slot) {
@@ -536,6 +541,24 @@ final class AdsTest {
         asks(slot, 3);
     }
 
+    private void anAdOutOfSightWaitsAlsoAfterAnAppOpenAd() throws InterruptedException {
+        FrameLayout slot = row(1);
+        slot.show(true);
+        Handler.pass(0);
+        same("9 1", event());
+        slot.show(false);
+        google.allowed = true;
+        FakeAd over = loaded(3, 9);
+        call(first, "show", number(9));
+        fills(1);
+        same(0, slot.children.size());
+        over.watcher.onAdDismissedFullScreenContent();
+        same("5 9", event());
+        same(null, event());
+        slot.show(true);
+        same("9 1", event());
+    }
+
     private void aBannerThatDoesNotFitGetsNoAd() throws InterruptedException {
         google.allowed = true;
         FrameLayout slot = slot("5 0");
@@ -559,6 +582,98 @@ final class AdsTest {
         same(1, larger.destroyed);
         slot.y += 100;
         same(TEST + "9214589741 360x72 bottom", asks(slot, 2).asked.text);
+    }
+
+    /** Makes the slot of a row, whose place and ad have the same number. */
+    private FrameLayout row(int place) {
+        FrameLayout slot = (FrameLayout) ads.onCreateView(first, place + " 0 0 250");
+        slot.layOut(720);
+        return slot;
+    }
+
+    private void fills(int place) throws InterruptedException {
+        google.allowed = true;
+        byte[] message = load(4, place, UNIT);
+        message[5] = (byte) place;
+        same("ok 1", call(first, "load", message).now());
+    }
+
+    private void anAdInAListIsAsHighAsItTells() throws InterruptedException {
+        FrameLayout slot = row(1);
+        same(1, slot.getHeight());
+        Handler.pass(0);
+        same("9 1", event());
+        fills(1);
+        AdView ad = adIn(slot);
+        same(TEST + "9214589741 360x-250", ad.asked.text);
+        ad.high = 300;
+        same(1, slot.layOut(720));
+        int before = slot.layoutsAsked;
+        ad.loading.onAdLoaded(() -> {});
+        same("1 1", event());
+        same(before + 1, slot.layoutsAsked);
+        same(300, slot.layOut(720));
+        ad.high = 400;
+        same(400, slot.layOut(720));
+        call(first, "drop", number(1));
+        same(400, slot.layOut(720));
+    }
+
+    private void theAdThatIsAwayForTheLongestTimeGoesForTheNext() throws InterruptedException {
+        List<FrameLayout> rows = new ArrayList<>();
+        for (int place = 1; place <= 7; place++) {
+            rows.add(row(place));
+            rows.get(place - 1).show(true);
+            Handler.pass(0);
+            same("9 " + place, event());
+        }
+        FrameLayout banner = slot("0 0");
+        banner.layOut(720);
+        AdView elsewhere = asks(banner, 20);
+        for (int place = 1; place <= 5; place++) {
+            fills(place);
+        }
+        fills(6);
+        same(0, rows.get(5).children.size());
+        AdView[] shown = new AdView[5];
+        for (int at = 0; at < 5; at++) {
+            shown[at] = adIn(rows.get(at));
+        }
+
+        rows.get(2).show(false);
+        rows.get(0).show(false);
+        rows.get(5).show(false);
+        rows.get(5).show(true);
+        same("9 6", event());
+        fills(6);
+        same(1, shown[2].destroyed);
+        adIn(rows.get(5));
+        fills(7);
+        same(1, shown[0].destroyed);
+        adIn(rows.get(6));
+
+        rows.get(0).show(true);
+        same("9 1", event());
+        rows.get(1).show(false);
+        rows.get(1).show(true);
+        same(null, event());
+        same(0, shown[1].destroyed);
+        rows.get(1).show(false);
+        rows.get(0).isAttached = false;
+        fills(1);
+        same(0, shown[1].destroyed);
+        same(0, rows.get(0).children.size());
+        rows.get(0).isAttached = true;
+        fills(1);
+        same(1, shown[1].destroyed);
+        fills(1);
+        adIn(rows.get(0));
+        same(0, shown[3].destroyed + shown[4].destroyed + elsewhere.destroyed);
+
+        call(first, "drop", number(1));
+        fills(3);
+        fills(2);
+        same(0, shown[3].destroyed);
     }
 
     private void aLargerAdGoesWithItsSlot() throws InterruptedException {

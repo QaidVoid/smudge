@@ -385,12 +385,45 @@ It has to touch the edge that you name, with only the system's bars beyond it. A
 
 **The larger ad lies above everything in the app.** It opens as soon as it has loaded. It goes when the person closes it, when the page with the banner goes, and when something covers the banner, as a dialog does. A menu that opens beside the banner lies below the larger ad, though, and nobody sees it. So give this banner to a page that opens nothing by itself in its first moments, and not to one where people type.
 
+### Ads in lists
+
+An `inline_banner` scrolls with the content, such as between the rows of a list. It takes the greatest height that its ad may have:
+
+```rust
+use std::rc::Rc;
+
+use smudge::prelude::*;
+use smudge::widgets::virtual_list_keyed;
+use smudge_ads::{Banner, banner_view, inline_banner};
+
+fn news(titles: RwSignal<Vec<String>>) -> impl IntoElement {
+    let ads: Rc<[Banner]> = (0..10)
+        .map(|_| inline_banner("ca-app-pub-3940256099942544/9214589741", 250))
+        .collect();
+    virtual_list_keyed(
+        move || (0..titles.read(Vec::len)).collect(),
+        |row| *row,
+        60.0,
+        move |row| match ads.get(row / 20) {
+            Some(ad) if row % 20 == 10 => banner_view(ad),
+            _ => label(format!("Row {row}")).into_any(),
+        },
+    )
+}
+```
+
+**Make the banners outside of the rows,** one for each place with an ad. A list takes away the rows that are out of sight. The ad of a banner from outside is still there when its row comes back, and a banner that its row makes loads anew each time.
+
+**Its height.** An ad between rows has no fixed height, so the row is empty until the ad has loaded, and then it grows once. A list mounts its rows a little before they show, so that mostly happens out of sight. Use a list that measures its rows, such as `virtual_list_keyed`, and not one whose rows all have the same height.
+
+**At most five ads in lists exist at a time,** because each one is a web page of its own. The one that has been out of sight for the longest time goes when a further one is needed, and its banner gets a new ad when it shows again. Leave enough rows between two ads that no more than one shows on a phone.
+
 ### Where a banner may be
 
 Google has [rules for banners](https://support.google.com/admob/answer/6275345), because people press them by accident:
 
 - Not right beside something that people press, such as a button, the bar with the pages of the app, or a chat field. Leave clear room between them.
-- Not over the content, and not in what scrolls.
+- Not over the content, and not in what scrolls. Only a banner for lists may scroll, and only as a part of the content.
 - Not on a page where people press all the time, such as a game.
 
 ## Before real ads appear

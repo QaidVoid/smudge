@@ -1,4 +1,4 @@
-//! Banners: ads that stand at an edge of the app while it is used.
+//! Banners: ads that stand at an edge of the app or in a list while it is used.
 
 use std::rc::Rc;
 
@@ -52,7 +52,8 @@ pub enum BannerEdge {
     Bottom,
 }
 
-/// A banner with its ad, from [`banner`] or [`collapsible_banner`].
+/// A banner with its ad, from [`banner`], [`collapsible_banner`] or
+/// [`inline_banner`].
 ///
 /// Its ad stays as long as someone has the banner, and a [`banner_view`] has it
 /// too. Every clone is the same banner. Keep one outside of the pages of the app,
@@ -60,6 +61,7 @@ pub enum BannerEdge {
 #[derive(Clone)]
 pub struct Banner {
     size: BannerSize,
+    is_inline: bool,
     #[cfg(all(target_os = "android", not(test)))]
     view: Option<smudge_android::bridge::HostedView>,
     #[cfg(test)]
@@ -103,7 +105,7 @@ pub struct Banner {
 /// }
 /// ```
 pub fn banner(unit: impl Into<String>, size: BannerSize) -> Banner {
-    make(unit.into(), size, 0)
+    make(unit.into(), size, 0, 0)
 }
 
 /// Makes a banner that first shows a larger ad above the app, which the person
@@ -116,20 +118,55 @@ pub fn banner(unit: impl Into<String>, size: BannerSize) -> Banner {
 /// it, or when the banner does not show anymore, such as below a dialog. Google
 /// may send an ordinary ad instead, and every ad after the first one is ordinary.
 pub fn collapsible_banner(unit: impl Into<String>, edge: BannerEdge) -> Banner {
-    make(unit.into(), BannerSize::Anchored, edge as u8 + 1)
+    make(unit.into(), BannerSize::Anchored, edge as u8 + 1, 0)
+}
+
+/// Makes a banner that scrolls with the content around it, such as between the
+/// rows of a list.
+///
+/// It is as wide as the row lets it be and at most `max_height` logical pixels
+/// high. It has no height until its first ad has loaded, and keeps that height
+/// until another ad brings its own.
+///
+/// Make one for each place in the list, outside of the rows. A row that goes out
+/// of sight only puts its banner away, and the ad is still there when the row
+/// comes back.
+///
+/// At most five of these ads exist at a time. The one that has been out of sight
+/// for the longest time goes for the next, and its banner gets a new ad when it
+/// shows again. While five of them show, a further one stays empty.
+///
+/// # Examples
+///
+/// ```no_run
+/// use smudge_ads::{Banner, banner_view, inline_banner};
+/// use smudge_core::element::IntoElement;
+///
+/// fn ads() -> Vec<Banner> {
+///     let ad = |_| inline_banner("ca-app-pub-1234567890123456/1234567890", 250);
+///     (0..10).map(ad).collect()
+/// }
+///
+/// fn row(ads: &[Banner], place: usize) -> impl IntoElement + use<> {
+///     banner_view(&ads[place])
+/// }
+/// ```
+pub fn inline_banner(unit: impl Into<String>, max_height: u32) -> Banner {
+    make(unit.into(), BannerSize::Anchored, 0, max_height.max(32))
 }
 
 #[cfg_attr(
     not(any(target_os = "android", test)),
     expect(unused_variables, reason = "Only Android has a view for it.")
 )]
-fn make(unit: String, size: BannerSize, edge: u8) -> Banner {
+fn make(unit: String, size: BannerSize, edge: u8, max_height: u32) -> Banner {
     let place = Place::new(Format::Banner, unit, None);
     Banner {
         size,
+        is_inline: max_height != 0,
         #[cfg(any(target_os = "android", test))]
         view: (place.number != 0).then(|| {
-            let name = format!("{} {} {edge}", place.number, size as u8);
+            let name = format!("{} {} {edge} {max_height}", place.number, size as u8);
             place.scope.with(|| host(&name))
         }),
         place,
@@ -147,13 +184,16 @@ fn host(name: &str) -> String {
     String::from(name)
 }
 
-/// Shows a banner. Put it at the top or the bottom of the page, and never
-/// into what scrolls.
+/// Shows a banner. Put it at the top or the bottom of the page. Only one from
+/// [`inline_banner`] belongs into what scrolls.
 ///
 /// It takes the room of its ad before that comes, so nothing moves then. While
 /// the on-screen keyboard is open, it is not in the layout, so it never comes
 /// between the keyboard and the field. While something covers it, such as a
 /// dialog, a menu or a toast, the ad hides and its room stays.
+///
+/// An inline banner has no room before its first ad, and it stays in the layout
+/// while the keyboard is open.
 ///
 /// On a system without ads, and for an invalid ad unit, it is not in the layout.
 pub fn banner_view(banner: &Banner) -> AnyElement {
@@ -176,8 +216,8 @@ fn sized<W: Widget + 'static>(banner: &Banner, view: Element<W>, shows: bool) ->
     };
     let kept = banner.clone();
     let is_hidden = move || {
-        let _banner = &kept;
-        !shows || window::keyboard_inset() > 0.0
+        let banner = &kept;
+        !shows || !banner.is_inline && window::keyboard_inset() > 0.0
     };
     view.hidden(is_hidden).into_any()
 }

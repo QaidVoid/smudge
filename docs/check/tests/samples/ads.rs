@@ -187,6 +187,29 @@ mod collapsible {
     }
 }
 
+mod lists {
+    use std::rc::Rc;
+
+    use smudge::prelude::*;
+    use smudge::widgets::virtual_list_keyed;
+    use smudge_ads::{Banner, banner_view, inline_banner};
+
+    fn news(titles: RwSignal<Vec<String>>) -> impl IntoElement {
+        let ads: Rc<[Banner]> = (0..10)
+            .map(|_| inline_banner("ca-app-pub-3940256099942544/9214589741", 250))
+            .collect();
+        virtual_list_keyed(
+            move || (0..titles.read(Vec::len)).collect(),
+            |row| *row,
+            60.0,
+            move |row| match ads.get(row / 20) {
+                Some(ad) if row % 20 == 10 => banner_view(ad),
+                _ => label(format!("Row {row}")).into_any(),
+            },
+        )
+    }
+}
+
 mod server {
     use smudge_ads::Rewarded;
 
