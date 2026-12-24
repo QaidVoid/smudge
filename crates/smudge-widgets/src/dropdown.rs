@@ -8,8 +8,8 @@ use smudge_core::geometry::Rect;
 use smudge_core::input::{Handled, Key};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
-use smudge_core::style::Direction;
-use smudge_core::widget::Panel;
+use smudge_core::style::{Direction, Edges, Length, pct, px};
+use smudge_core::widget::{Panel, panel};
 use smudge_text::label;
 
 use crate::containers::{column, row};
@@ -41,8 +41,7 @@ struct Watch;
 /// The `dropdown` field contains a `label` and a `mark`. It matches
 /// `:expanded` while the popup is open. The popup is a `listbox` with
 /// one `option` per choice, and a scroll view as [`scroll`](crate::scroll())
-/// describes. Its `max-height` of 100% is the room it has. The picked option
-/// matches `:selected`.
+/// describes. The picked option matches `:selected`.
 ///
 /// Screen readers hear a combo box whose value is the picked choice, and a
 /// list box of options, the picked one selected. Give the field a name with
@@ -170,11 +169,12 @@ fn options(
 fn centered(option: Element<Panel>) -> Element<Panel> {
     let shown = RwSignal::new(None::<RevealOrder>);
     let focused = shown.clone();
-    option
-        .on_focus(move |inside| {
-            if inside && focused.read(Option::is_none) {
-                focused.set(Some(RevealOrder::now()));
-            }
+    let middle = panel()
+        .absolute()
+        .inset(Edges {
+            top: pct(50.0),
+            left: px(0.0),
+            ..Edges::all(Length::Auto)
         })
         .reveal_measured(move || {
             let order = shown.get()?;
@@ -182,5 +182,12 @@ fn centered(option: Element<Panel>) -> Element<Panel> {
                 view.is_finite()
                     .then(|| Rect::new(0.0, -view * 0.5, 1.0, view * 0.5))
             }))
+        });
+    option
+        .on_focus(move |inside| {
+            if inside && focused.read(Option::is_none) {
+                focused.set(Some(RevealOrder::now()));
+            }
         })
+        .child(middle)
 }

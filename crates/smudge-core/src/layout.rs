@@ -26,7 +26,7 @@ use super::{
 
 /// The space of something laid out against no box of its own, such as an
 /// overlay, whose size comes from its content alone.
-const CONTENT_SIZED: TaffySize<TaffySpace> = TaffySize {
+pub(super) const CONTENT_SIZED: TaffySize<TaffySpace> = TaffySize {
     width: TaffySpace::MaxContent,
     height: TaffySpace::MaxContent,
 };
@@ -36,14 +36,6 @@ fn definite(size: Size) -> TaffySize<TaffySpace> {
     TaffySize {
         width: TaffySpace::Definite(size.width),
         height: TaffySpace::Definite(size.height),
-    }
-}
-
-/// The space of an overlay whose limit in percent is a share of `room`.
-pub(super) fn limited(room: f32) -> TaffySize<TaffySpace> {
-    TaffySize {
-        height: TaffySpace::Definite(room),
-        ..CONTENT_SIZED
     }
 }
 
@@ -971,7 +963,7 @@ impl WidgetTree {
                 let space = if overlay.placement == Placement::Cover {
                     available
                 } else {
-                    overlay.room.map_or(CONTENT_SIZED, limited)
+                    CONTENT_SIZED
                 };
                 tree.run_engine(overlay.root, space);
             }
@@ -1018,8 +1010,15 @@ impl WidgetTree {
         Some(rects_changed)
     }
 
+    /// Returns the style that the layout engine has for `node`.
+    pub(super) fn engine_style(&self, node: taffy::NodeId) -> &taffy::Style {
+        self.taffy
+            .style(node)
+            .expect("every node has a live layout node")
+    }
+
     /// Gives the layout engine `style` for `node`.
-    fn set_engine_style(&mut self, node: taffy::NodeId, style: taffy::Style) {
+    pub(super) fn set_engine_style(&mut self, node: taffy::NodeId, style: taffy::Style) {
         self.taffy
             .set_style(node, style)
             .expect("every node has a live layout node");
@@ -1050,18 +1049,22 @@ impl WidgetTree {
 
     /// Returns the size with its margin that the root takes in a window of the
     /// width `window`, or for its content alone, in whole pixels that hold all
-    /// of it. A limit of its height in percent is a share of `room`.
+    /// of it. A limit of its height in percent is a share of what its margin
+    /// leaves of `room`.
     fn content_size(&mut self, root: WidgetId, window: Option<f32>, room: f32) -> Size {
         let node = self.nodes[root].taffy;
-        self.set_engine_style(node, self.node_taffy_style(root));
-        let width = window.map_or(CONTENT_SIZED.width, TaffySpace::Definite);
-        let limit = self.nodes[root].resolved.layout.max_height;
+        let mut style = self.node_taffy_style(root);
+        if let Length::Percent(share) = self.nodes[root].resolved.layout.max_height
+            && share.is_finite()
+        {
+            let around = style.margin.resolve_or_zero(window, |_, _| 0.0);
+            let limit = (room - around.top - around.bottom).max(0.0) * share / 100.0;
+            style.max_size.height = taffy::LengthPercentageAuto::length(limit);
+        }
+        self.set_engine_style(node, style);
         let space = TaffySize {
-            width,
-            height: match limit {
-                Length::Percent(_) => TaffySpace::Definite(room),
-                _ => CONTENT_SIZED.height,
-            },
+            width: window.map_or(CONTENT_SIZED.width, TaffySpace::Definite),
+            ..CONTENT_SIZED
         };
         self.run_beside_covered(|tree| tree.run_engine(root, space));
         let layout = self.taffy.unrounded_layout(node);

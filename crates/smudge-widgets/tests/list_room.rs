@@ -6,7 +6,8 @@ use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::input::{InputEvent, Key};
 use smudge_core::reactive::RwSignal;
 use smudge_core::semantics::{Role, ScrollDirection, SemanticsNode};
-use smudge_core::style::{Align, Edges, px};
+use smudge_core::style::{Align, Direction, Edges, px};
+use smudge_core::stylesheet::Stylesheet;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::TextSystem;
@@ -392,4 +393,104 @@ fn a_submenu_stays_beside_an_entry_that_scrolls() {
     assert_eq!(moved.y0, entry.y0 - 9.0);
     let after = named(&mut harness, "Part 6.0");
     assert_eq!(after.y0 - moved.y0, before.y0 - entry.y0);
+}
+
+/// A window of the height `height` under `style` with a dropdown for the hour
+/// 20 from the top.
+fn styled(height: f32, style: &'static str, picked: usize) -> Harness {
+    TextSystem::bundled_only().install();
+    let mut harness = Harness::new(WIDTH, height, 1.0, move || {
+        let choices = || (0..60).map(|hour| format!("Hour {hour:02}")).collect();
+        panel()
+            .column()
+            .align_items(Align::Start)
+            .child(panel().height(px(20.0)).shrink(0.0))
+            .child(dropdown(choices, RwSignal::new(picked)).accessible_label("Hour"))
+    });
+    harness
+        .app()
+        .add_stylesheet(Stylesheet::parse("app.css", style));
+    harness.frame();
+    open(&mut harness);
+    harness
+}
+
+#[test]
+fn the_smaller_of_the_room_and_a_limit_in_pixels_counts() {
+    let limit = "listbox { max-height: 320px; }";
+    let mut small = styled(300.0, limit, 0);
+    let shown = list(&mut small);
+    assert!(shown.y0 >= named(&mut small, "Hour").y1, "{shown:?}");
+    assert!(shown.y1 <= 300.0 && shown.y1 >= 296.0, "{shown:?}");
+    small.press_key(Key::End);
+    assert_focus_shows(&mut small, "Hour 59");
+
+    assert_eq!(list(&mut styled(600.0, limit, 0)).height(), 320.0);
+}
+
+#[test]
+fn a_tall_picked_entry_shows_whole() {
+    let mut harness = styled(200.0, "option { height: 100px; }", 30);
+    assert_focus_shows(&mut harness, "Hour 30");
+    let (list, entry) = (list(&mut harness), named(&mut harness, "Hour 30"));
+    let off = middle(entry).y - middle(list).y;
+    assert!(off.abs() <= 1.0, "{entry:?} in {list:?}");
+}
+
+#[test]
+fn a_submenu_closes_when_its_entry_scrolls_out_of_sight() {
+    let mut harness = tools(300.0, 14);
+    let menu = with_role(&mut harness, Role::Menu).expect("the menu shows");
+    let entry = named(&mut harness, "Tool 1");
+    harness.move_to(middle(entry));
+    harness.settle();
+    harness.move_to(Point {
+        x: menu.bounds.x1 - 4.0,
+        y: menu.bounds.y1 - 40.0,
+    });
+    harness.settle();
+    let mut wheel = |down: f32| {
+        harness.event(InputEvent::Wheel {
+            delta: Point { x: 0.0, y: down },
+        });
+        harness.settle();
+        nodes(&mut harness)
+    };
+    let shows = |nodes: &[SemanticsNode], name: &str| {
+        nodes.iter().any(|node| node.label.as_deref() == Some(name))
+    };
+    let first = wheel(entry.y1 - menu.bounds.y0 - 4.0);
+    assert!(shows(&first, "Part 1.0"), "a part of the entry shows");
+    let then = wheel(10.0);
+    assert!(!shows(&then, "Part 1.0"), "the entry is gone");
+    let top = then
+        .iter()
+        .find(|node| node.label.as_deref() == Some("Tool 1"))
+        .expect("the menu stays open")
+        .bounds;
+    assert!(top.y1 <= menu.bounds.y0, "the menu stays where it is");
+}
+
+#[test]
+fn a_page_counts_what_the_keyboard_leaves_of_the_view() {
+    TextSystem::bundled_only().install();
+    let mut harness = Harness::new(WIDTH, 400.0, 1.0, || {
+        scroll(column().children((0..60).map(|row| {
+            let entry = panel()
+                .height(px(20.0))
+                .shrink(0.0)
+                .role(Role::ListBoxOption)
+                .accessible_label(format!("Row {row}"))
+                .focusable();
+            if row == 0 { entry.autofocus() } else { entry }
+        })))
+        .height(px(400.0))
+        .navigate_with_arrows(Direction::Column)
+    });
+    harness.app().set_insets(Edges::all(0.0), 200.0);
+    harness.settle();
+    harness.press_key(Key::PageDown);
+    harness.settle();
+    let entry = focused(&mut harness).expect("a row has the focus");
+    assert_eq!(entry.label.as_deref(), Some("Row 9"));
 }

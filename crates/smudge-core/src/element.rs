@@ -1918,7 +1918,10 @@ impl<W: Widget> Element<W> {
     /// Sets the upper bound of the height. This takes part in layout.
     ///
     /// On the top node of an overlay a percentage is a share of the room that
-    /// the overlay has, as [`Placement`] describes.
+    /// the overlay has, as [`Placement`] describes. The root of a window that
+    /// takes the size of its content, such as a popup, names pixels or 100
+    /// percent, since a smaller share would count again in the window it asked
+    /// for.
     pub fn max_height(self, height: impl Into<Value<Length>>) -> Self {
         self.layout_value(Prop::MaxHeight, height, |layout, height| {
             layout.max_height = height

@@ -433,7 +433,6 @@ fn overlay_room_sample() {
     let open = RwSignal::new(true);
     let picker = button("Font").overlay(open, Placement::Below, || {
         scroll(column().children((0..200).map(|size| label(format!("Size {size}")))))
-            .max_height(pct(100.0))
             .background(ColorToken::SURFACE)
     });
 }

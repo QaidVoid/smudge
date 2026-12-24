@@ -986,3 +986,91 @@ fn a_popup_without_a_limit_in_percent_is_as_tall_as_its_content() {
         assert_eq!(limited(Placement::Below, 100.0, limit).height(), 600.0);
     }
 }
+
+#[test]
+fn a_cut_popup_goes_to_the_side_with_more_room() {
+    let half = Length::Percent(50.0);
+    let above = limited(Placement::Below, 230.0, half);
+    assert_eq!((above.y0, above.y1), (115.0, 228.0));
+    let below = limited(Placement::Above, 150.0, half);
+    assert_eq!((below.y0, below.y1), (172.0, 285.0));
+    let word = Placement::BelowRect(Rect::new(0.0, 0.0, 10.0, 20.0));
+    assert_eq!(limited(word, 230.0, half), above);
+}
+
+#[test]
+fn a_cut_popup_stays_beside_its_node_at_every_scale() {
+    for scale in [1.25_f32, 1.5, 2.0] {
+        for pixels in 0..8 {
+            let bar = pixels as f32 / scale;
+            let mut harness = Harness::new(100.0, 300.0, scale, || {
+                panel().child(
+                    panel()
+                        .absolute()
+                        .inset(at(0.0, 200.0))
+                        .width(px(20.0))
+                        .height(px(20.0))
+                        .overlay(RwSignal::new(true), Placement::Below, || {
+                            panel()
+                                .column()
+                                .width(px(40.0))
+                                .margin(px(2.0))
+                                .max_height(Length::Percent(100.0))
+                                .overflow(Overflow::Scroll)
+                                .child(panel().height(px(600.0)).shrink(0.0))
+                        }),
+                )
+            });
+            let bars = Edges {
+                top: bar,
+                ..Edges::all(0.0)
+            };
+            harness.app().set_insets(bars, 0.0);
+            harness.frame();
+            let mut found = None;
+            harness.app().visit_nodes(|_, _, rect| {
+                if rect.width() == 40.0 {
+                    found.get_or_insert(rect);
+                }
+            });
+            let popup = found.expect("the popup shows");
+            assert!(popup.y0 >= bar, "{popup:?} under {bar} at {scale}");
+            assert!(popup.y1 <= 198.5, "{popup:?} under {bar} at {scale}");
+            assert!(popup.height() >= 194.0 - bar, "{popup:?} at {scale}");
+        }
+    }
+}
+
+#[test]
+fn a_popup_with_a_height_in_percent_keeps_its_height() {
+    let wide = RwSignal::new(false);
+    let opener = wide.clone();
+    let mut harness = Harness::new(100.0, 400.0, 1.0, move || {
+        let opener = opener.clone();
+        panel().child(
+            panel()
+                .width(move || px(if opener.get() { 30.0 } else { 20.0 }))
+                .height(px(20.0))
+                .overlay(RwSignal::new(true), Placement::Below, || {
+                    panel()
+                        .width(px(40.0))
+                        .height(Length::Percent(50.0))
+                        .max_height(Length::Percent(100.0))
+                        .child(panel().height(px(20.0)))
+                }),
+        )
+    });
+    let mut height = || {
+        harness.frame();
+        let mut found = None;
+        harness.app().visit_nodes(|_, _, rect| {
+            if rect.width() == 40.0 {
+                found.get_or_insert(rect.height());
+            }
+        });
+        found.expect("the popup shows")
+    };
+    let first = height();
+    wide.set(true);
+    assert_eq!(height(), first);
+}

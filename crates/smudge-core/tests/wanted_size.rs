@@ -499,6 +499,25 @@ impl Widget for Inside {
 }
 
 #[test]
+fn a_limit_in_percent_leaves_out_the_margin() {
+    let mut app = app(|| {
+        panel()
+            .column()
+            .margin(px(10.0))
+            .max_height(pct(50.0))
+            .overflow(Overflow::Scroll)
+            .child(panel().shrink(0.0).width(px(80.0)).height(px(900.0)))
+    });
+    app.frame();
+    let wanted = app.wanted_size(Size::new(500.0, 300.0));
+    assert_eq!(
+        wanted,
+        Size::new(100.0, 160.0),
+        "half of 280, and 20 around"
+    );
+}
+
+#[test]
 fn a_limit_in_percent_is_a_share_of_the_room_however_often_it_is_asked() {
     let room = Size::new(500.0, 300.0);
     for (limit, height) in [(100.0, 300.0), (50.0, 150.0)] {

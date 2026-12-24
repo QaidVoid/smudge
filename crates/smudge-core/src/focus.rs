@@ -1671,8 +1671,8 @@ impl WidgetTree {
     ) -> Option<usize> {
         let page = std::iter::successors(Some(container), |&id| self.pointer_parent(id))
             .map(|id| &self.nodes[id])
-            .find(|node| node.handlers.on_reveal.is_some())?
-            .content
+            .find(|node| node.handlers.on_reveal.is_some())
+            .map(|node| self.uncovered(node.content.intersect(node.clip)))?
             .height();
         let from = self.focus_rect(order[at])?;
         let shown = |to: usize| {

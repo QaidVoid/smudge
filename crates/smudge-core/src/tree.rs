@@ -1798,6 +1798,10 @@ impl WidgetTree {
                 let focused = self.focused().filter(|focused| order.contains(focused))?;
                 self.overlay_return(focused, &order)
             });
+        let opener_is_away = self
+            .overlays
+            .iter()
+            .any(|overlay| order.contains(&overlay.root) && self.lost_its_opener(overlay));
         if self.hover_hit.is_some_and(|hit| order.contains(&hit)) {
             self.hover_hit = None;
             self.hover_retarget = self.hover_retarget.max(HoverRetarget::Layout);
@@ -1920,6 +1924,9 @@ impl WidgetTree {
             && let Some(restore) = restore.filter(|restore| !self.behind_trap(restore.id))
         {
             self.restore_focus_point(restore);
+            if opener_is_away {
+                self.reveal_focus = false;
+            }
         }
     }
 
@@ -2678,6 +2685,9 @@ impl WidgetTree {
             && let Some(own) = fixed_padding(&style)
         {
             style.padding = self.padding_around_covered(own);
+        }
+        if let Some(limit) = self.overlay_max_height(id) {
+            style.max_size.height = taffy::LengthPercentageAuto::length(limit);
         }
         style
     }

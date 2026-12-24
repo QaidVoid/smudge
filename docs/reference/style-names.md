@@ -4,8 +4,10 @@ Use the names in the first column as type selectors. The other columns
 describe **where** they occur and which classes or conditions to add.
 A named child may have unnamed layout nodes above it. Use a space for a
 descendant and `>` only for a direct child. A popup matches through the
-control that opened it. Reused elements keep their names unless a widget
-replaces one.
+control that opened it. The entries of a `listbox` and a `menu` lie in an
+unnamed column, so a `row-gap` on the popup does not reach them. Space them
+with a margin, as in `listbox option { margin: 4px 0; }`. Reused
+elements keep their names unless a widget replaces one.
 
 ```css
 button.primary > label.caption { font-weight: bold; }
