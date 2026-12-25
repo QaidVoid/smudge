@@ -210,6 +210,13 @@ pub trait Widget: Any + type_name::TypeName {
         Dirty::Clean
     }
 
+    /// Receives the layout part of this node's resolved style whenever it
+    /// changes, before the layout that applies it. Lengths are in pixels or
+    /// percent. This suits a widget that paints at a size of its style
+    /// without taking that room in the layout. The default does nothing.
+    #[doc(hidden)]
+    fn layout_style_changed(&mut self, _layout: &crate::style::LayoutProps) {}
+
     /// Parts whose styles the widget needs before measuring, fixed for
     /// the lifetime of the widget. The default is none. A widget that
     /// only paints a part can just call [`PaintCx::part`].

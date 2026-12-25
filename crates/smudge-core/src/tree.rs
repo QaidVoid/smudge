@@ -3200,6 +3200,11 @@ impl WidgetTree {
         } else {
             Dirty::Clean
         };
+        if layout_changed {
+            let node = &mut self.nodes[id];
+            let layout = &node.resolved.layout;
+            node.owner.with(|| node.widget.layout_style_changed(layout));
+        }
         let requested = requested.max(self.refresh_parts(id));
         if color_changed {
             self.mark_text_color_children(id);

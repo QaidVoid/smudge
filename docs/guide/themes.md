@@ -239,6 +239,15 @@ dock-strip { height: 28px; }
 dock-floating { padding: 2px; border-width: 2px; }
 ```
 
+- **The caret of a field.** `width` sets the width of `text-caret` in pixels
+  or `em`. The field scrolls and aligns its text so that all of the caret
+  shows, which never takes more than half the field. No width hides the
+  caret, so do that only where something else shows where the text goes:
+
+```css
+text-caret { width: 2px; }
+```
+
 ## Follow the color scheme
 
 ```css

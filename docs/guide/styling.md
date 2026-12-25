@@ -444,7 +444,8 @@ background still wins over the corresponding part value.
 
 The caret is a child element, not a painted part. It follows the text
 color of its input or text area by default. To give the caret its own
-color, set `background-color` on `text-caret`.
+color, set `background-color` on `text-caret`. Its
+[`width`](./themes#change-the-sizes-of-a-control) makes it thicker.
 
 ## Window frames
 

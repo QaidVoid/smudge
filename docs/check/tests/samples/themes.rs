@@ -304,3 +304,24 @@ fn a_dock_has_a_lower_strip_and_a_thinner_frame() {
         .collect();
     assert_eq!(tops, [28.0, 60.0 + 4.0 + 28.0]);
 }
+
+#[test]
+fn the_caret_of_a_field_is_two_pixels_wide() {
+    use smudge::core::paint::{DisplayItem, PaintOp};
+    use smudge::prelude::*;
+
+    let mut app = sized("text-caret { width: 2px; }", || {
+        text_input(RwSignal::new(String::new())).autofocus()
+    });
+    app.frame();
+    let carets = app
+        .display_list()
+        .items()
+        .iter()
+        .filter(|item| {
+            matches!(item, DisplayItem::Op(PaintOp::FillRect { rect, .. })
+                if rect.width() == 2.0 && rect.height() > 10.0)
+        })
+        .count();
+    assert_eq!(carets, 1);
+}

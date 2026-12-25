@@ -25,7 +25,7 @@ use smudge_core::input::{
 use smudge_core::paint::GlyphRun;
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::style::{Edges, Length, Part, TextAlign, WritingDirection, px};
+use smudge_core::style::{Edges, LayoutProps, Length, Part, TextAlign, WritingDirection, px};
 use smudge_core::timer::{self, TimerHandle};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Widget};
@@ -47,15 +47,14 @@ pub(crate) const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(400);
 /// pixels.
 pub(crate) const DOUBLE_CLICK_DISTANCE: f32 = 4.0;
 
-/// The width of the caret, in logical pixels.
-pub(crate) const CARET_WIDTH: f32 = 1.0;
-
 /// A key handler that runs before the field edits, outside composition.
 pub(crate) type KeyFirst = Box<dyn FnMut(&KeyEvent) -> Handled>;
 
 /// The state one editing widget shares between its widget, its handlers and
 /// its caret node.
 pub(crate) struct InputChrome {
+    /// How wide the stylesheet makes the caret, in logical pixels.
+    pub(crate) caret_width: Cell<f32>,
     /// The application's first chance to take a key, except during composition.
     pub(crate) key_first: RefCell<Option<KeyFirst>>,
     /// The editor the widget drives.
@@ -206,6 +205,7 @@ impl InputChrome {
     /// Creates the shared widget state for an existing editor.
     pub(crate) fn with_editor(editor: Editor, multi_line: bool) -> Self {
         InputChrome {
+            caret_width: Cell::new(0.0),
             key_first: RefCell::new(None),
             editor,
             edits: RwSignal::new(0),
@@ -417,7 +417,9 @@ impl InputChrome {
     /// when it changes, so an idle field asks for no frames.
     fn place(&self, content: Rect) {
         let rtl = self.editor.direction() == WritingDirection::RightToLeft;
-        let caret = self.editor.field_caret(CARET_WIDTH);
+        let width = self.caret_width.get().min(content.width() / 2.0).max(0.0);
+        self.editor.set_caret_width(width);
+        let caret = self.editor.field_caret(width);
         let follow = caret.filter(|_| self.follow_caret.get());
         let (horizontal, max_scroll_y) = self.scroll_limits(content);
         let mut scroll_x = self.scroll_x.get();
@@ -453,11 +455,11 @@ impl InputChrome {
         self.record_origin();
 
         let paint = caret.filter(|(_, _, show)| *show).map(|(caret, _, _)| {
-            let x = caret_left(caret.x0 - scroll_x, rtl);
+            let x = caret_left(caret.x0 - scroll_x, width, rtl);
             Rect::new(
                 content.x0 + x + align.x,
                 content.y0 + caret.y0 - scroll_y + align.y,
-                content.x0 + x + CARET_WIDTH + align.x,
+                content.x0 + x + width + align.x,
                 content.y0 + caret.y1 - scroll_y + align.y,
             )
         });
@@ -505,7 +507,7 @@ impl InputChrome {
         let horizontal = if self.editor.direction() == WritingDirection::RightToLeft {
             -overflow.max(0.0)..=0.0
         } else {
-            0.0..=(layout.width + CARET_WIDTH - content.width()).max(0.0)
+            0.0..=(layout.width + self.editor.caret_width() - content.width()).max(0.0)
         };
         let y = if self.scrolls_vertically {
             (layout.height - content.height()).max(0.0)
@@ -535,7 +537,9 @@ impl InputChrome {
             TextAlign::End => 1.0,
         };
         let slack_x = content.width() - layout.width;
-        let x = (slack_x * factor).min(slack_x - CARET_WIDTH).max(0.0);
+        let x = (slack_x * factor)
+            .min(slack_x - self.editor.caret_width())
+            .max(0.0);
         let slack_y = if self.scrolls_vertically {
             0.0
         } else {
@@ -623,6 +627,19 @@ impl Widget for Caret {
                 radius: Corners::ZERO,
                 color,
             });
+        }
+    }
+
+    fn layout_style_changed(&mut self, layout: &LayoutProps) {
+        let pixels = |length: Length| match length {
+            Length::Px(width) => Some(width),
+            _ => None,
+        };
+        let width = pixels(layout.width).unwrap_or(0.0);
+        let width = width.min(pixels(layout.max_width).unwrap_or(f32::INFINITY));
+        let width = width.max(pixels(layout.min_width).unwrap_or(0.0));
+        if self.chrome.caret_width.replace(width) != width {
+            self.chrome.place_in_frame();
         }
     }
 }

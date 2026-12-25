@@ -119,7 +119,7 @@ from `TableView::row_height`.
 | `label` | Plain text and captions | `.caption` on button text, `.name` and `.message` in a field |
 | `rich-text` | Paragraph of styled spans | See Markdown below for heading and code classes |
 | `text-input`, `text-area` | Single-line and multiline editors | `:invalid` changes the border color. These controls have no border width by default. The picker uses `text-input.hex` |
-| `text-caret` | Editor insertion bar | Follows text ink until given a background |
+| `text-caret` | Editor insertion bar | Follows text ink until given a background. [`width`](/guide/themes#change-the-sizes-of-a-control) is one pixel by default |
 | `tooltip` | Hint containing a label | |
 
 Use these pseudo-elements at the **end** of a selector. They have no

@@ -32,7 +32,6 @@ use smudge_core::semantics::{TEXT_RUN_CAP, TextAffinity, TextOffset, TextRun, Te
 use smudge_core::style::WritingDirection;
 
 use crate::a11y::text_runs;
-use crate::chrome::CARET_WIDTH;
 use crate::document::TextDocument;
 use crate::glyphs::{glyph_runs, highlighted_glyph_runs};
 use crate::handles::copied;
@@ -178,6 +177,8 @@ pub struct Editor {
     link: EditorLink,
     /// Where the widget draws the text in its content box, once it has.
     drawn_at: Cell<Option<Point>>,
+    /// How wide the widget draws the caret.
+    caret_width: Cell<f32>,
     /// The steps undo and redo walk through.
     history: RefCell<History>,
     /// The font style the paragraphs lay out with.
@@ -707,6 +708,7 @@ impl Editor {
             mark: RefCell::new(None),
             link: EditorLink::default(),
             drawn_at: Cell::new(None),
+            caret_width: Cell::new(0.0),
             history: RefCell::new(History::default()),
             style: RefCell::new(TextStyle::default()),
             font_generation: Cell::new(TextSystem::font_generation_untracked()),
@@ -2520,6 +2522,14 @@ impl Editor {
 
     /// Records where the widget draws the text in its content box, which its
     /// scrolling and its alignment decide.
+    pub(crate) fn caret_width(&self) -> f32 {
+        self.caret_width.get()
+    }
+
+    pub(crate) fn set_caret_width(&self, width: f32) {
+        self.caret_width.set(width);
+    }
+
     pub(crate) fn draw_at(&self, origin: Point) {
         self.drawn_at.set(Some(origin));
     }
@@ -2733,18 +2743,20 @@ impl EditorState for Editor {
         let origin = self.drawn_at.get()?;
         let upstream = at.affinity == TextAffinity::Upstream;
         let shown = self.shown_offset(at.byte);
+        let width = self.caret_width.get();
         let (caret, y) = self.session(|session| {
             let anchor = session.anchor_at(shown, upstream);
-            session.caret_box(anchor, CARET_WIDTH)
+            session.caret_box(anchor, width)
         });
         let left = caret_left(
             caret.x0 + origin.x,
+            width,
             self.direction() == WritingDirection::RightToLeft,
         );
         Some(Rect::new(
             left,
             caret.y0 + y + origin.y,
-            left + CARET_WIDTH,
+            left + width,
             caret.y1 + y + origin.y,
         ))
     }
@@ -2816,12 +2828,12 @@ fn separator<B: parley::Brush>(line: &parley::Line<'_, B>) -> Option<(Range<usiz
     })
 }
 
-/// Returns the left edge of a caret drawn at the text position `x` of the
+/// Returns the left edge of a caret of `width` drawn at the text position `x` of the
 /// content box. Right-to-left text runs away from the caret to the left, so
 /// there it stands before the position, but never outside the box.
-pub(crate) fn caret_left(x: f32, rtl: bool) -> f32 {
+pub(crate) fn caret_left(x: f32, width: f32, rtl: bool) -> f32 {
     if rtl && x > 0.0 {
-        (x - CARET_WIDTH).max(0.0)
+        (x - width).max(0.0)
     } else {
         x
     }

@@ -9,7 +9,7 @@ rich-text::link {
 
 text-input, text-area { text-align: start; }
 text-input:invalid, text-area:invalid { border-color: var(--error); }
-text-caret { background-color: initial; }
+text-caret { width: 1px; background-color: initial; }
 
 tooltip {
     padding: var(--space-small) var(--space-medium);
