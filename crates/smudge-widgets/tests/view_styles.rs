@@ -27,7 +27,7 @@ fn apply(view: &mut Harness, rules: &str) {
 }
 
 #[test]
-fn each_scrollbar_takes_its_own_track_and_thumb_rules_without_moving_the_hit_area() {
+fn each_scrollbar_takes_its_own_track_and_thumb_rules_and_moves_the_hit_area() {
     let mut view = Harness::new(200.0, 100.0, 1.0, || {
         scroll(panel().width(px(400.0)).height(px(200.0))).axis(ScrollAxis::Both)
     });
@@ -47,33 +47,35 @@ fn each_scrollbar_takes_its_own_track_and_thumb_rules_without_moving_the_hit_are
         &mut view,
         "
         scroll-view { background: #ff00ff; }
-        scrollbar.vertical { background: #00ffff; width: 20px; padding: 0; }
-        scrollbar.horizontal { background: #00ff00; height: 20px; padding: 0; }
-        scrollbar.vertical scrollbar-thumb { background: #00ff00; width: 20px; }
-        scrollbar.horizontal scrollbar-thumb { background: #00ffff; height: 20px; }
+        scrollbar.vertical { background: #00ffff; width: 20px; padding: 0 5px; }
+        scrollbar.horizontal { background: #00ff00; height: 20px; padding: 5px 0; }
+        scrollbar.vertical scrollbar-thumb { background: #00ff00; }
+        scrollbar.horizontal scrollbar-thumb { background: #00ffff; }
         ",
     );
-    for at in 0..=8 {
+    for at in 0..=20 {
         let (vertical, horizontal) = match at {
             0 => (MAGENTA, MAGENTA),
-            3..=6 => (GREEN, CYAN),
+            6..=15 => (GREEN, CYAN),
             _ => (CYAN, GREEN),
         };
-        assert_eq!(view.pixel(191 + at, 10), Some(vertical), "vertical at {at}");
+        assert_eq!(view.pixel(179 + at, 10), Some(vertical), "vertical at {at}");
         assert_eq!(
-            view.pixel(10, 91 + at),
+            view.pixel(10, 79 + at),
             Some(horizontal),
             "horizontal at {at}"
         );
     }
-    assert_eq!(view.pixel(196, 96), Some(MAGENTA), "clear corner");
-    view.click(Point { x: 196.0, y: 74.0 });
+    assert_eq!(view.pixel(181, 81), Some(MAGENTA), "clear corner");
+    view.click(Point { x: 181.0, y: 74.0 });
     view.settle();
-    assert_eq!(view.pixel(196, 10), Some(CYAN));
-    assert_eq!(view.pixel(196, 74), Some([102, 102, 102, 255]));
+    assert_eq!(view.pixel(190, 10), Some(CYAN));
+    view.move_to(Point { x: 190.0, y: 74.0 });
+    view.settle();
+    assert_eq!(view.pixel(190, 74), Some([102, 102, 102, 255]));
     view.move_to(Point { x: 20.0, y: 20.0 });
     view.settle();
-    assert_eq!(view.pixel(196, 74), Some(GREEN));
+    assert_eq!(view.pixel(190, 74), Some(GREEN));
     view.assert_matches_full_repaint();
 }
 
@@ -276,14 +278,27 @@ fn tree_item_selection_and_expansion_style_the_current_rows() {
 }
 
 #[test]
-fn scrollbar_constraints_keep_the_overlay_clear_of_adjacent_content() {
-    for constraints in [
-        "scrollbar { min-width: 20px; min-height: 20px; }",
-        "scrollbar { max-width: 3px; max-height: 3px; }",
-        "scrollbar { border: 1px solid #ff00ff; }",
-        "scrollbar-thumb { min-width: 20px; min-height: 20px; }",
-        "scrollbar-thumb { max-width: 3px; max-height: 3px; }",
-        "scrollbar-thumb { padding: 10px; margin: 3px; border-width: 4px; }",
+fn scrollbar_constraints_keep_the_rest_of_the_content_clickable() {
+    for (constraints, thickness, thumb) in [
+        (
+            "scrollbar { min-width: 20px; min-height: 20px; }",
+            20,
+            2..18,
+        ),
+        ("scrollbar { max-width: 3px; max-height: 3px; }", 4, 2..2),
+        ("scrollbar { border: 1px solid #00ffff; }", 8, 3..5),
+        (
+            "scrollbar-thumb { min-width: 20px; min-height: 20px; }",
+            8,
+            2..8,
+        ),
+        (
+            "scrollbar-thumb { max-width: 3px; max-height: 3px; }",
+            8,
+            2..5,
+        ),
+        ("scrollbar-thumb { padding: 10px; margin: 3px; }", 8, 2..6),
+        ("scrollbar-thumb { border: 1px solid #00ff00; }", 8, 2..6),
     ] {
         let presses = RwSignal::new(0);
         let mut view = Harness::new(200.0, 100.0, 1.0, || {
@@ -306,29 +321,32 @@ fn scrollbar_constraints_keep_the_overlay_clear_of_adjacent_content() {
         "
             ),
         );
-        view.click(Point { x: 191.0, y: 74.0 });
+        let (left, top) = (200 - thickness, 100 - thickness);
+        view.click(Point {
+            x: left as f32 - 1.0,
+            y: 74.0,
+        });
         view.settle();
         assert_eq!(presses.get(), 1, "beside the vertical track: {constraints}");
-        view.click(Point { x: 160.0, y: 91.0 });
+        view.click(Point {
+            x: 160.0,
+            y: top as f32 - 1.0,
+        });
         view.settle();
         assert_eq!(
             presses.get(),
             2,
             "above the horizontal track: {constraints}"
         );
-        for offset in 0..8 {
-            let color = if (2..6).contains(&offset) {
-                GREEN
-            } else {
-                CYAN
-            };
+        for offset in 0..thickness {
+            let color = if thumb.contains(&offset) { GREEN } else { CYAN };
             assert_eq!(
-                view.pixel(192 + offset, 0),
+                view.pixel(left + offset, 10),
                 Some(color),
                 "vertical {offset}: {constraints}"
             );
             assert_eq!(
-                view.pixel(0, 92 + offset),
+                view.pixel(10, top + offset),
                 Some(color),
                 "horizontal {offset}: {constraints}"
             );

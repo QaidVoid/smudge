@@ -215,3 +215,24 @@ fn a_split_divider_is_a_line_that_shows_up_under_the_pointer() {
     let ink = shown.resolved.paint.background.expect("a color");
     assert_eq!(ink.resolve(app.root_theme()), accent);
 }
+
+#[test]
+fn a_scrollbar_takes_its_width_and_its_shortest_thumb_from_a_sheet() {
+    use smudge::prelude::*;
+
+    let mut app = sized(
+        ":root { --scrollbar-width: 14px; }
+        scrollbar.vertical { padding: 0 3px; }
+        scrollbar.vertical > scrollbar-thumb { min-height: 40px; }",
+        || scroll(panel().height(px(30_000.0)).shrink(0.0)).height(px(300.0)),
+    );
+    app.frame();
+    let mut thumb = None;
+    app.visit_tree(|node| {
+        let details = app.node_details(node.id).expect("the node is mounted");
+        if details.styles.name == Some("scrollbar-thumb") && node.rect.height() > 0.0 {
+            thumb = Some((node.rect.width(), node.rect.height()));
+        }
+    });
+    assert_eq!(thumb, Some((8.0, 40.0)));
+}

@@ -104,9 +104,10 @@ as other sliders. Scope their rules under `color-popup`.
 | `dock-drag-preview`, `dock-drop-zone` | Dragged title preview and destination | |
 | `dock-floating`, `dock-grip` | Floating panel and drag handle | |
 
-Scrollbar thickness (8 logical pixels) and thumb inset (2 logical
-pixels per side) are structural constants. Theme their colors rather
-than trying to change those dimensions.
+The token `--scrollbar-width` sets the thickness of the scrollbars, 8
+logical pixels by default, and the `padding` of a `scrollbar` the inset of
+its thumb, 2 logical pixels per side. See
+[the sizes of a control](/guide/themes#change-the-sizes-of-a-control).
 
 ## Text and painted parts
 

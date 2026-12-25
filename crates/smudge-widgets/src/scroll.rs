@@ -24,7 +24,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use smudge_core::element::{Element, IntoElement, Value};
-use smudge_core::geometry::{Point, Rect, Size};
+use smudge_core::geometry::{Point, Rect};
 use smudge_core::input::{Drag, Handled, by_finger, finger_drag};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
@@ -36,6 +36,7 @@ use smudge_core::timer::{TimerHandle, after, every, now};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 
+use crate::containers::measured;
 use crate::virtual_list_keyed::view_effect;
 
 mod restored;
@@ -43,26 +44,17 @@ mod restored;
 use restored::Held;
 pub(crate) use restored::{Row, Rows};
 
-/// The width of the scrollbar thumb, in logical pixels.
-const THUMB_WIDTH: f32 = 4.0;
-
-/// The gap between the thumb and the edge of the viewport it runs along, in
-/// logical pixels.
-const THUMB_INSET: f32 = 2.0;
-
-/// The thickness of a scrollbar's track, the thumb and its inset on both
-/// sides, in logical pixels.
-const BAR: f32 = THUMB_WIDTH + 2.0 * THUMB_INSET;
-
 /// The width in logical pixels of the strip an overlay scrollbar takes
-/// along the edge of a scroll view, over its content. Content that must
-/// take presses at that edge, such as a link at the end of a row, keeps
-/// this far clear of it.
-pub const SCROLLBAR_WIDTH: f32 = BAR;
+/// along the edge of a scroll view, over its content, while no stylesheet
+/// sets `--scrollbar-width`. Content that must take presses at that edge,
+/// such as a link at the end of a row, keeps this far clear of it. A rule
+/// with `padding-right: var(--scrollbar-width)` also follows a theme that
+/// changes the width.
+pub const SCROLLBAR_WIDTH: f32 = 8.0;
 
-/// The shortest the thumb is ever drawn, in logical pixels, so a long content
-/// keeps a thumb that can still be seen.
-const MIN_THUMB_LENGTH: f32 = 24.0;
+/// The share of its track that a thumb can always be dragged along, however
+/// long a stylesheet makes it.
+const LEAST_TRAVEL: f32 = 0.125;
 
 /// How long the scrollbars stay after a finger came or scrolled the view.
 const SCROLLBAR_REST: Duration = Duration::from_millis(800);
@@ -160,6 +152,19 @@ impl ScrollRange {
     }
 }
 
+/// What layout gave one scrollbar.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Bar {
+    /// How much of the view the scrollbar covers across its axis.
+    thickness: f32,
+    /// How far the thumb's way starts from the edge of the scrollbar.
+    start: f32,
+    /// The length the thumb travels along.
+    track: f32,
+    /// The length of the thumb.
+    thumb: f32,
+}
+
 #[derive(Clone, Copy)]
 enum ScrollContentOwner {
     View,
@@ -244,6 +249,8 @@ struct ScrollChrome {
     /// A virtual list can publish a new extent before its rows paint.
     content_extent: Option<RwSignal<f32>>,
     viewport: RwSignal<Option<Viewport>>,
+    /// The scrollbars, the vertical one first.
+    bars: RwSignal<[Bar; 2]>,
     /// The logical offset the core applied last, which only [`Self::place`]
     /// writes.
     position: Cell<Point>,
@@ -363,6 +370,15 @@ impl ScrollChrome {
             .get()
             .filter(|_| self.following.read(Option::is_none))
             .map(|_| self.position.get().y)
+    }
+
+    /// Changes what layout gave the scrollbar along `along`.
+    fn lay_out_bar(&self, along: Along, change: impl FnOnce(&mut Bar)) {
+        let mut bars = self.bars.get();
+        change(&mut bars[along as usize]);
+        if self.bars.read(|current| *current != bars) {
+            self.bars.set(bars);
+        }
     }
 
     fn rtl(&self) -> bool {
@@ -676,7 +692,7 @@ fn clamp_offset(desired: f32, max: f32) -> f32 {
 /// same way, and in a view that scrolls both ways each scrollbar stops short
 /// of the corner where they would meet.
 /// While the content overflows, a scrollbar takes the presses along its
-/// edge, eight logical pixels wide, over the content there, and a press on
+/// edge over the content there, and a press on
 /// it leaves the keyboard focus where it is.
 ///
 /// When the keyboard focus moves to a node inside the view that is out of
@@ -688,11 +704,16 @@ fn clamp_offset(desired: f32, max: f32) -> f32 {
 ///
 /// The `scroll-view` has a `scrollbar.vertical` and a
 /// `scrollbar.horizontal`, each with a `scrollbar-thumb` that matches
-/// `:hover` and `:active`. Each track overlays [`SCROLLBAR_WIDTH`] of
-/// the content with a four-pixel thumb inset by two logical pixels on
-/// each side. Theme the colors and radii, not the geometry. The view
-/// sets these dimensions inline. State rules and `!important` can
-/// override inline styles and put hit testing out of sync.
+/// `:hover` and `:active`. The token `--scrollbar-width` sets how much of
+/// the content a scrollbar covers, eight logical pixels by default. So does
+/// the `width` of a vertical and the `height` of a horizontal scrollbar.
+/// Neither covers more than half the view. The thumb fills the scrollbar
+/// inside its `padding`, two pixels on each side by default. The
+/// `min-height` of a vertical and the `min-width` of a horizontal thumb keep
+/// a long content's thumb from getting too short to hold, 24 pixels by
+/// default. The drag and the press on the track follow all of them. A
+/// scrollbar without a width is gone, while the wheel, a finger and the
+/// keyboard still scroll.
 ///
 /// # Panics
 ///
@@ -838,6 +859,7 @@ fn build_scroll(
         range,
         content_extent,
         viewport,
+        bars: crate::signal([Bar::default(); 2]),
         visible_height,
         measures: Cell::default(),
         idle: crate::signal(false),
@@ -1636,11 +1658,12 @@ fn scroll_along(chrome: &ScrollChrome, along: Along, step: f32) {
 /// horizontal track runs along the bottom edge.
 ///
 /// The track is absolutely positioned along its edge, inside the view's
-/// border, as thick as the thumb and its inset on both sides, and the thumb
-/// is its child in the flow. The track's scroll offset moves the thumb to
+/// border, as thick as the stylesheet says, and the thumb is its child in the
+/// flow. The edge decides how long the track is, so a rule for both scrollbars
+/// sets their thickness alone. The track's scroll offset moves the thumb to
 /// its position, so the thumb follows a scroll without a layout pass. The
-/// thumb's length is the visible share of the content, at least
-/// [`MIN_THUMB_LENGTH`], and the scrollbar hides while the content fits that
+/// thumb's length is the visible share of the content, at least the minimum
+/// of the stylesheet, and the scrollbar hides while the content fits that
 /// way. In a view that scrolls both ways, each track stops short of the
 /// corner while the other scrollbar shows.
 ///
@@ -1652,7 +1675,7 @@ fn scroll_along(chrome: &ScrollChrome, along: Along, step: f32) {
 /// the thumb moves, and a press on the track beside the thumb scrolls one
 /// page toward the press. Either way the view moves as a wheel step moves
 /// it, so the end of the content engages following again.
-fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
+fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<impl Widget> {
     // Where a drag of the thumb began, along the track, and where the
     // thumb's start was then, before rounding. Each move puts the start as
     // far from there as the pointer has come and maps it through the
@@ -1666,32 +1689,25 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
     let press_chrome = Rc::clone(&chrome);
     let grab_chrome = Rc::clone(&chrome);
     let corner_chrome = Rc::clone(&chrome);
+    let (track_chrome, bar_chrome) = (Rc::clone(&chrome), Rc::clone(&chrome));
     let drag_chrome = chrome;
     let press_grab = Rc::clone(&grab);
     let thumb_grab = Rc::clone(&grab);
-    let part = |name, thickness| {
-        let (width, height) = match along {
-            Along::Y => (px(thickness), Length::Auto),
-            Along::X => (Length::Auto, px(thickness)),
+    let track = measured(move |rect, content| {
+        let (thickness, start, track) = match along {
+            Along::Y => (rect.width(), content.y0 - rect.y0, content.height()),
+            Along::X => (rect.height(), content.x0 - rect.x0, content.width()),
         };
-        panel()
-            .style_name(name)
-            .width(width)
-            .min_width(width)
-            .max_width(width)
-            .height(height)
-            .min_height(height)
-            .max_height(height)
-            .margin(px(0.0))
-            .border(0.0)
-    };
-    let track = part("scrollbar", BAR);
+        if !(rect.width() == 0.0 && rect.height() == 0.0) {
+            track_chrome.lay_out_bar(along, |bar| {
+                (bar.thickness, bar.start, bar.track) = (thickness, start, track);
+            });
+        }
+    })
+    .style_name("scrollbar")
+    .margin(px(0.0));
     let track = track.absolute().inset(move || {
-        let corner = if corner(&corner_chrome, along) {
-            BAR
-        } else {
-            0.0
-        };
+        let corner = corner(&corner_chrome, along);
         let (start, end) = match along {
             Along::Y => (Length::Auto, px(0.0)),
             Along::X => (px(0.0), px(corner)),
@@ -1715,21 +1731,30 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
     let track = match along {
         Along::Y => track
             .class("vertical")
-            .padding_xy(Size {
-                width: THUMB_INSET,
-                height: 0.0,
-            })
+            .height(Length::Auto)
+            .min_height(px(0.0))
+            .max_height(Length::Auto)
             .column(),
         Along::X => track
             .class("horizontal")
             .writing_direction(WritingDirection::LeftToRight)
-            .padding_xy(Size {
-                width: 0.0,
-                height: THUMB_INSET,
-            })
+            .width(Length::Auto)
+            .min_width(px(0.0))
+            .max_width(Length::Auto)
             .row(),
     };
-    let bar = part("scrollbar-thumb", THUMB_WIDTH)
+    let bar = panel()
+        .on_layout(move |rect| {
+            let length = match along {
+                Along::Y => rect.height(),
+                Along::X => rect.width(),
+            };
+            if !(rect.width() == 0.0 && rect.height() == 0.0) {
+                bar_chrome.lay_out_bar(along, |bar| bar.thumb = length);
+            }
+        })
+        .style_name("scrollbar-thumb")
+        .margin(px(0.0))
         .padding(px(0.0))
         .inset(Edges::all(Length::Auto))
         .basis(Length::Auto)
@@ -1743,7 +1768,11 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
                 thumb_grab.set(Some((start, exact, along.reversed(&grab_chrome))));
             }
         });
-    let length = move || Length::px(thumb_length(&length_chrome, along));
+    let asked = Cell::new(0.0);
+    let length = move || {
+        asked.set(thumb_length(&length_chrome, along, asked.get()));
+        px(asked.get())
+    };
     let bar = match along {
         Along::Y => bar.height(length),
         Along::X => bar.width(length),
@@ -1767,7 +1796,7 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
                 return;
             };
             let top = exact.round();
-            let at = along.of(at);
+            let at = along.of(at) - track.start;
             let reversed = along.reversed(&press_chrome);
             if at >= top && at < top + track.length {
                 press_grab.set(Some((at, exact, reversed)));
@@ -1800,9 +1829,8 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
                 ) else {
                     return Handled::Yes;
                 };
-                let travel = track.track - track.length;
-                if travel > 0.0 {
-                    let physical = (exact + along.of(at) - start) / travel;
+                if track.travel > 0.0 {
+                    let physical = (exact + along.of(at) - track.start - start) / track.travel;
                     let share = if reversed { 1.0 - physical } else { physical };
                     scroll_along(&drag_chrome, along, share * track.max_offset - current);
                 }
@@ -1817,26 +1845,37 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
         .child(bar)
 }
 
-/// Returns whether the track along `along` stops short of the corner,
-/// because the view scrolls both ways and the other scrollbar shows, so the
-/// two never meet.
-fn corner(chrome: &ScrollChrome, along: Along) -> bool {
+/// Returns how far the track along `along` stops short of the corner, which
+/// is as far as the other scrollbar reaches into the view while it shows, so
+/// the two never meet.
+fn corner(chrome: &ScrollChrome, along: Along) -> f32 {
     if chrome.axis.get() != ScrollAxis::Both {
-        return false;
+        return 0.0;
     }
     let other = match along {
         Along::Y => Along::X,
         Along::X => Along::Y,
     };
-    max_offset_along(chrome, other).is_some_and(|max| max > 0.0)
+    if max_offset_along(chrome, other).is_some_and(|max| max > 0.0) {
+        chrome.bars.get()[other as usize].thickness
+    } else {
+        0.0
+    }
 }
 
 /// The geometry the thumb is drawn with.
 struct Track {
+    /// How far the thumb's way starts from the edge of the scrollbar.
+    start: f32,
+    /// The visible share of the way, which the thumb takes unless its minimum
+    /// is longer.
+    share: f32,
     /// The length of the thumb.
     length: f32,
-    /// The length the thumb travels along.
-    track: f32,
+    /// How far the start of the thumb moves from one end to the other. A
+    /// thumb nearly as long as its track leaves the track at its end, so it
+    /// always has a way to go.
+    travel: f32,
     /// The furthest the view can scroll.
     max_offset: f32,
 }
@@ -1859,22 +1898,22 @@ fn thumb_track(chrome: &ScrollChrome, along: Along) -> Option<Track> {
         Along::Y => (viewport.visible, viewport.track),
         Along::X => (viewport.visible_width, viewport.track_width),
     };
-    let track = if corner(chrome, along) {
-        (track - BAR).max(0.0)
-    } else {
-        track
-    };
+    let track = track - corner(chrome, along);
     if max_offset <= 0.0 || track <= 0.0 {
         return None;
     }
-    // The layout rounds the length to whole pixels, so the start is computed
-    // from the length the thumb is actually drawn with.
-    let length = (track * visible / (visible + max_offset))
-        .clamp(MIN_THUMB_LENGTH.min(track), track)
+    let bar = chrome.bars.get()[along as usize];
+    let track = if bar.track > 0.0 { bar.track } else { track };
+    let share = (track * visible / (visible + max_offset))
+        .clamp(0.0, track)
         .round();
+    let length = if bar.thumb > 0.0 { bar.thumb } else { share };
+    let least = (track - share).min(track * LEAST_TRAVEL);
     Some(Track {
+        start: bar.start,
+        share,
         length,
-        track,
+        travel: (track - length).max(least),
         max_offset,
     })
 }
@@ -1890,12 +1929,22 @@ fn exact_top(chrome: &ScrollChrome, along: Along) -> Option<f32> {
     } else {
         share
     };
-    Some(physical * (track.track - track.length))
+    Some(physical * track.travel)
 }
 
-/// Returns the length the thumb is drawn with, or zero while it is hidden.
-fn thumb_length(chrome: &ScrollChrome, along: Along) -> f32 {
-    thumb_track(chrome, along).map_or(0.0, |track| track.length)
+/// Returns the length the thumb asks layout for, or zero while it is hidden.
+///
+/// `asked` is what it asked for last. While the minimum of the stylesheet is
+/// longer than that and than the new share, asking for the share would lay
+/// the view out for nothing, and a layout moves a pinned view to its end.
+fn thumb_length(chrome: &ScrollChrome, along: Along, asked: f32) -> f32 {
+    thumb_track(chrome, along).map_or(0.0, |track| {
+        if asked > 0.0 && track.length > asked + 1.0 && track.length >= track.share {
+            asked
+        } else {
+            track.share
+        }
+    })
 }
 
 /// Returns the thumb's distance from the start of its track, which maps the

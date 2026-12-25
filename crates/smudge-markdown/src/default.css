@@ -23,7 +23,7 @@ code-block {
     background-color: var(--surface-hover);
 }
 code-block scroll-view {
-    padding: 8px 0;
+    padding: 8px 0 var(--scrollbar-width);
     font-family: monospace;
 }
 code-header { padding: 6px 0; }

@@ -201,6 +201,19 @@ split-divider { flex-basis: 1px; border-width: 0; }
 split-divider.hover { background: var(--accent); }
 ```
 
+- **Scrollbars.** The token `--scrollbar-width` sets how much of the content
+  a scrollbar covers, on the root or on one view. A scrollbar never covers
+  more than half of its view. The thumb fills the scrollbar inside its
+  `padding`. The `min-height` of the vertical and the `min-width` of the
+  horizontal thumb keep it long enough to hold. With `--scrollbar-width: 0px`
+  and no `padding`, the wheel, a finger and the keyboard still scroll:
+
+```css
+:root { --scrollbar-width: 14px; }
+scrollbar.vertical { padding: 0 3px; }
+scrollbar.vertical > scrollbar-thumb { min-height: 40px; }
+```
+
 ## Follow the color scheme
 
 ```css

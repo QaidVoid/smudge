@@ -15,7 +15,8 @@ use smudge_core::paint::PaintOp;
 use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
 use smudge_core::reactive::{Memo, Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Announcer, Politeness, Role};
-use smudge_core::style::{Align, Display, EdgeValues, Justify, Track, TrackSize, lh, pct, px};
+use smudge_core::style::{Align, Display, Justify, Track, TrackSize, lh, pct, px};
+use smudge_core::theme::{SpaceToken, Spacing};
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_core::window;
 use smudge_image::ImageSource;
@@ -25,8 +26,7 @@ use smudge_text::{
     selection_scope_appending_revealing,
 };
 use smudge_widgets::{
-    SCROLLBAR_WIDTH, ScrollAxis, ScrollExt, button, image, row, scroll,
-    virtual_column_keyed_revealing,
+    ScrollAxis, ScrollExt, button, image, row, scroll, virtual_column_keyed_revealing,
 };
 
 use crate::document::Footnotes;
@@ -932,22 +932,15 @@ fn notes_view(
                 .style_name("footnote")
                 .child(label(format!("{number}.")).min_width(px(22.0)).shrink(0.0))
                 .child(view.children(path).grow(1.0).shrink(1.0))
-                .child(
+                .child(clear_of_scrollbar(
                     rich_text(move || {
                         let back = Rc::clone(&back);
                         Rc::from([Span::link(BACK, move || {
                             back.go(Jump::Reference(number), key.generation)
                         })])
                     })
-                    .class("code-chips")
-                    .shrink(0.0)
-                    .padding_edges(EdgeValues::Logical {
-                        top: 0.0,
-                        bottom: 0.0,
-                        start: 0.0,
-                        end: SCROLLBAR_WIDTH,
-                    }),
-                );
+                    .class("code-chips"),
+                ));
             jumps
                 .clone()
                 .bind(
@@ -968,6 +961,16 @@ fn notes_view(
         .width(pct(100.0))
         .child(panel().style_name("thematic-break").width(pct(100.0)))
         .child(notes)
+}
+
+/// Keeps `link` as far from the reading end of its row as a scrollbar covers
+/// it. The gap before the empty panel takes the width of the token.
+fn clear_of_scrollbar(link: impl IntoElement) -> Element<Panel> {
+    row()
+        .gap(Spacing::xy(SpaceToken("scrollbar-width"), px(0.0)))
+        .shrink(0.0)
+        .child(link)
+        .child(panel())
 }
 
 /// The text of the link at the end of a footnote back to its first

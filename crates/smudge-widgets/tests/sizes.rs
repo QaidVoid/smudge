@@ -4,15 +4,17 @@
 use std::time::Duration;
 
 use smudge_core::element::IntoElement;
-use smudge_core::geometry::{Color, Point};
-use smudge_core::input::Key;
+use smudge_core::geometry::{Color, Point, Size};
+use smudge_core::input::{InputEvent, Key};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Align, Direction, WritingDirection, px};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::TextSystem;
-use smudge_widgets::{SplitExt, column, range_slider, slider, split};
+use smudge_widgets::{
+    ScrollAxis, ScrollExt, SplitExt, column, range_slider, scroll, slider, split,
+};
 
 const GREEN: [u8; 4] = [0, 255, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
@@ -315,4 +317,139 @@ fn a_divider_of_no_size_and_a_huge_one_keep_the_split_working() {
         view.settle();
         assert_eq!(ratio.get(), 0.1, "the first minimum is all that is left");
     }
+}
+
+/// A view of 200 by 200 pixels with a blue scrollbar and a green thumb over
+/// white content of 800 by 800 pixels.
+fn scroller(axis: ScrollAxis, css: &str, offsets: &[RwSignal<f32>; 2]) -> Harness {
+    let base = "scrollbar { background: #0000ff; }
+        scrollbar-thumb, scrollbar-thumb:hover, scrollbar-thumb:active {
+            background: #00ff00; border-radius: 0;
+        }";
+    let [x, y] = offsets.clone();
+    window([200.0, 200.0], &format!("{base} {css}"), move || {
+        let content = panel()
+            .size(Size::new(800.0, 800.0))
+            .shrink(0.0)
+            .background(Color::WHITE);
+        scroll(content)
+            .axis(axis)
+            .horizontal_offset(x.clone())
+            .offset(y.clone())
+            .height(px(200.0))
+    })
+}
+
+fn offsets() -> [RwSignal<f32>; 2] {
+    [RwSignal::new(0.0), RwSignal::new(0.0)]
+}
+
+#[test]
+fn a_scrollbar_follows_its_thickness_and_its_padding() {
+    for rules in [
+        "scroll-view { --scrollbar-width: 20px; } scrollbar.vertical { padding: 10px 4px; }",
+        "scrollbar.vertical { width: 20px; padding: 10px 4px; }",
+    ] {
+        let at_offset = offsets();
+        let mut view = scroller(ScrollAxis::Vertical, rules, &at_offset);
+        view.settle();
+        assert_eq!(across(&view, 100, BLUE), [180, 200], "{rules}");
+        assert_eq!(across(&view, 20, GREEN), [184, 196], "{rules}");
+        assert_eq!(down(&view, 190, GREEN), [10, 55], "a quarter of 180");
+
+        drag(&mut view, at(181.0, 12.0), at(181.0, 79.5));
+        assert_eq!(at_offset[1].get(), 300.0, "half of 135 is half of 600");
+        assert_eq!(down(&view, 190, GREEN)[1], 123);
+        view.click(at(190.0, 5.0));
+        view.settle();
+        assert_eq!(at_offset[1].get(), 100.0, "a page up, 200 pixels");
+        view.click(at(190.0, 199.0));
+        view.click(at(190.0, 199.0));
+        view.click(at(190.0, 199.0));
+        view.settle();
+        assert_eq!(down(&view, 190, GREEN), [145, 190], "the end of the way");
+        view.assert_matches_full_repaint();
+    }
+}
+
+#[test]
+fn two_scrollbars_keep_clear_of_each_other_at_their_own_thickness() {
+    let at_offset = offsets();
+    let rules = "scrollbar.vertical { width: 40px; padding: 0; }
+        scrollbar.horizontal { height: 20px; padding: 0; }";
+    let mut view = scroller(ScrollAxis::Both, rules, &at_offset);
+    view.settle();
+    assert_eq!(down(&view, 180, GREEN), [0, 45], "a quarter of 180");
+    assert_eq!(down(&view, 180, BLUE)[1], 180, "above the other bar");
+    assert_eq!(across(&view, 190, GREEN), [0, 40], "a quarter of 160");
+    assert_eq!(across(&view, 190, BLUE)[1], 160, "beside the other bar");
+
+    drag(&mut view, at(10.0, 190.0), at(70.0, 190.0));
+    drag(&mut view, at(180.0, 10.0), at(180.0, 145.0));
+    assert_eq!([at_offset[0].get(), at_offset[1].get()], [300.0, 600.0]);
+    assert_eq!(across(&view, 190, GREEN), [60, 100]);
+    assert_eq!(down(&view, 180, GREEN), [135, 180]);
+}
+
+#[test]
+fn a_scrollbar_on_the_left_follows_its_width_and_the_sideways_one_reverses() {
+    let at_offset = offsets();
+    let rules = "scrollbar.vertical { width: 40px; } scrollbar.horizontal { height: 20px; }";
+    let mut view = scroller(ScrollAxis::Both, rules, &at_offset);
+    view.app()
+        .set_writing_direction(WritingDirection::RightToLeft);
+    view.settle();
+    assert_eq!(across(&view, 100, BLUE), [0, 40]);
+    assert_eq!(across(&view, 190, GREEN), [160, 200]);
+    drag(&mut view, at(190.0, 190.0), at(130.0, 190.0));
+    assert_eq!(at_offset[0].get(), 300.0);
+}
+
+#[test]
+fn a_thumb_follows_its_minimum_length() {
+    for (least, thumb, to) in [(80, [0, 80], 60.0), (5000, [0, 200], 12.5)] {
+        let at_offset = offsets();
+        let rules = format!("scrollbar.vertical > scrollbar-thumb {{ min-height: {least}px; }}");
+        let mut view = scroller(ScrollAxis::Vertical, &rules, &at_offset);
+        view.settle();
+        assert_eq!(down(&view, 196, GREEN), thumb);
+        drag(&mut view, at(196.0, 10.0), at(196.0, 10.0 + to));
+        assert_eq!(at_offset[1].get(), 300.0, "half the way");
+        view.click(at(196.0, 1.0));
+        view.settle();
+        assert_eq!(at_offset[1].get(), 100.0, "a page up before the thumb");
+    }
+}
+
+#[test]
+fn a_view_scrolls_without_a_scrollbar_and_under_a_huge_one() {
+    let at_offset = offsets();
+    let rules = "scroll-view { --scrollbar-width: 0px; } scrollbar { padding: 0; }";
+    let mut view = scroller(ScrollAxis::Vertical, rules, &at_offset);
+    view.move_to(at(100.0, 100.0));
+    view.event(InputEvent::Wheel {
+        delta: at(0.0, 50.0),
+    });
+    view.settle();
+    assert_eq!(at_offset[1].get(), 50.0);
+    assert_eq!(view.pixel(199, 100), Some([255, 255, 255, 255]));
+
+    let theme = sheet(":root { --scrollbar-width: 5000px; }");
+    let mut view = scroller(ScrollAxis::Both, "", &offsets());
+    view.app().set_desktop_stylesheets(vec![theme]);
+    view.settle();
+    assert_eq!(
+        view.pixel(50, 50),
+        Some([255, 255, 255, 255]),
+        "half the view stays with the content"
+    );
+    assert_eq!(across(&view, 50, BLUE)[0], 100);
+}
+
+#[test]
+fn a_scrollbar_without_rules_is_as_wide_as_the_public_width_says() {
+    let mut view = scroller(ScrollAxis::Vertical, "", &offsets());
+    view.settle();
+    let edge = 200 - smudge_widgets::SCROLLBAR_WIDTH as u32;
+    assert_eq!(across(&view, 100, BLUE), [edge, 200]);
 }

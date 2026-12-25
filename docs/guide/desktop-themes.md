@@ -83,6 +83,7 @@ the accent.
     --diff-removed: #fadde0;
     --backdrop: #25180473;
     --radius-small: 2px;
+    --scrollbar-width: 8px;
     --radius-medium: 3px;
     --radius-large: 6px;
     --space-small: 4px;
