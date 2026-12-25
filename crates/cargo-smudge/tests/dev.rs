@@ -6877,7 +6877,8 @@ fn refuses_a_paired_codegen_lto() {
     // spaced flag starts a session the link of which no replay can
     // redo. The bitcode flag rides along the way cargo sends it for
     // real LTO builds, so the dependencies compile far enough for the
-    // workspace's own crates to reach the gate.
+    // workspace's own crates to reach the gate. The named target keeps the
+    // flags away from the procedural macros, which cannot link that way.
     let flags = "--codegen\u{1f}lto=thin\u{1f}-Cembed-bitcode=yes";
     let output = Command::new(env!("CARGO_BIN_EXE_cargo-smudge"))
         .arg("dev")
@@ -6885,6 +6886,7 @@ fn refuses_a_paired_codegen_lto() {
         .env("CARGO_TARGET_DIR", &target)
         .env("CARGO_NET_OFFLINE", "true")
         .env("CARGO_ENCODED_RUSTFLAGS", flags)
+        .env("CARGO_BUILD_TARGET", host_triple())
         .stdin(Stdio::null())
         .output()
         .expect("the session could not start");
