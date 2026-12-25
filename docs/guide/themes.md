@@ -188,6 +188,18 @@ and `height`. It enlarges a part with `min-width` and `min-height`.
 - **Sliders.** The track and the thumb sit in the middle of the slider, which
   takes presses over its whole box, also with a small thumb or none. The track
   keeps at least half the slider's width, so a huge thumb still moves.
+- **Split dividers.** `width` sets the thickness of `split-divider.row`,
+  `height` that of `split-divider.column`, and `flex-basis` both. A divider
+  thinner than six pixels keeps a grab area of six pixels around it, or 24
+  for a finger, which takes the presses at the edges of the panes. It has the
+  class `hover` while the pointer is on that area or drags it, also where
+  `:hover` does not match. A divider with no thickness can be dragged too.
+  This one is a line that shows up when the pointer comes near:
+
+```css
+split-divider { flex-basis: 1px; border-width: 0; }
+split-divider.hover { background: var(--accent); }
+```
 
 ## Follow the color scheme
 

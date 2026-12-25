@@ -16,11 +16,11 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use smudge_core::element::{Element, IntoElement, Value};
-use smudge_core::geometry::{Point, Size};
-use smudge_core::input::{Drag, Handled, Key, KeyEvent};
+use smudge_core::element::{Element, FocusTarget, IntoElement, Value};
+use smudge_core::geometry::{Point, Rect, Size};
+use smudge_core::input::{Drag, Handled, Key, KeyEvent, by_finger};
 use smudge_core::paint::PaintOp;
-use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::reactive::{Memo, RwSignal, prelude::*};
 use smudge_core::semantics::{Role, ValueRange};
 use smudge_core::style::{Direction, Edges, Length, Overflow, WritingDirection, pct, px};
 use smudge_core::tree::Dirty;
@@ -28,8 +28,14 @@ use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_core::window::Cursor;
 use web_time::Instant;
 
-/// The thickness of the divider, in logical pixels.
-const DIVIDER: f32 = 6.0;
+use crate::containers::measured;
+
+/// The thinnest divider that a pointer grabs by itself, in logical pixels. A
+/// thinner one lies in the middle of a grab area.
+const GRAB: f32 = 6.0;
+
+/// The thickness of that area for a finger, in logical pixels.
+const FINGER_GRAB: f32 = 24.0;
 
 /// How far one arrow key moves the divider, in logical pixels.
 const KEY_STEP: f32 = 16.0;
@@ -75,6 +81,12 @@ struct SplitState {
     /// axis, its border and padding, once it has painted. A drag measures
     /// from the rectangle, and the panes from the content box.
     inset: Cell<f32>,
+    /// Where layout put the divider.
+    divider: RwSignal<Rect>,
+    /// Where layout put the corner that the grab area is placed from.
+    corner: RwSignal<Point>,
+    /// Whether the pointer is on the divider or its grab area.
+    hovered: RwSignal<bool>,
     /// Where on the divider the held press began, along the axis, while the
     /// divider is dragged.
     grab: Cell<Option<f32>>,
@@ -96,7 +108,7 @@ impl SplitState {
     /// Returns `first` held to the minimums within `length`.
     fn clamped(&self, first: f32, length: f32) -> f32 {
         let low = self.min_first.read(|min| *min);
-        let high = (length - DIVIDER - self.min_second.read(|min| *min)).max(low);
+        let high = (length - self.thickness() - self.min_second.read(|min| *min)).max(low);
         first.clamp(low, high)
     }
 
@@ -120,9 +132,69 @@ impl SplitState {
     fn dragged_first(&self, point: Point, grab: f32) -> f32 {
         let from_left_or_top = self.along(point) - self.inset.get() - grab;
         if self.first_on_right.get() {
-            self.length.get().unwrap_or(0.0) - from_left_or_top - DIVIDER
+            self.length.get().unwrap_or(0.0) - from_left_or_top - self.thickness()
         } else {
             from_left_or_top
+        }
+    }
+
+    /// Returns the length the divider takes on the split's axis.
+    fn thickness(&self) -> f32 {
+        self.divider.read(|divider| self.across(*divider))
+    }
+
+    /// Returns the length of `rect` along the split's axis.
+    fn across(&self, rect: Rect) -> f32 {
+        match self.direction {
+            Direction::Row => rect.width(),
+            Direction::Column => rect.height(),
+        }
+    }
+
+    /// Returns the area that takes the presses of a divider too thin to grab,
+    /// or `None` while the divider is thick enough or collapsed.
+    fn grab_area(&self) -> Option<Rect> {
+        let divider = self.divider.get();
+        if self.collapsed_first.get() || self.collapsed_second.get() || self.across(divider) >= GRAB
+        {
+            return None;
+        }
+        let half = if by_finger() { FINGER_GRAB } else { GRAB } / 2.0;
+        let mut area = divider;
+        match self.direction {
+            Direction::Row => {
+                let middle = (divider.x0 + divider.x1) / 2.0;
+                (area.x0, area.x1) = (middle - half, middle + half);
+            }
+            Direction::Column => {
+                let middle = (divider.y0 + divider.y1) / 2.0;
+                (area.y0, area.y1) = (middle - half, middle + half);
+            }
+        }
+        Some(area)
+    }
+
+    /// Starts a drag of the divider at `at`, measured from its corner, or
+    /// goes back to the initial ratio on a second press.
+    fn press(&self, at: Point) {
+        let now = smudge_core::timer::now();
+        let double = self.last_press.get().is_some_and(|(then, there)| {
+            now.duration_since(then) <= DOUBLE_CLICK_TIME
+                && (at.x - there.x).powi(2) + (at.y - there.y).powi(2)
+                    <= DOUBLE_CLICK_DISTANCE * DOUBLE_CLICK_DISTANCE
+        });
+        if double {
+            self.last_press.set(None);
+            self.grab.set(None);
+            match self.length.get() {
+                Some(length) => {
+                    self.set_first(self.initial.get() * length);
+                }
+                None => self.ratio.read(Clone::clone).set(self.initial.get()),
+            }
+        } else {
+            self.last_press.set(Some((now, at)));
+            self.grab.set(Some(self.along(at)));
         }
     }
 
@@ -183,12 +255,17 @@ impl Widget for Split {
 /// ratio and minimums with [`SplitExt`]. The split clips its panes.
 ///
 /// The `split` contains a `split-divider` that matches `:focus-visible`
-/// on keyboard focus. The split reserves six logical pixels for the
-/// divider with no gaps between it and the panes. A one-pixel border
-/// inside each long edge contrasts with the accent on keyboard focus.
-/// A theme can set `border-color` for either state. Theme its paint,
-/// not its geometry. State rules and `!important` can override the
-/// inline dimensions that the drag and the minimum sizes rely on.
+/// on keyboard focus. It has the class `row` or `column` for the direction
+/// of the split, and `hover` while the pointer can grab it or drags it. The
+/// `width` in a row and the `height` in a column set its thickness, six
+/// logical pixels by default with a one-pixel border inside each long edge,
+/// and the drag, the keys and the minimum sizes follow it. A `flex-basis`
+/// sets both. The panes always touch the divider.
+///
+/// A divider thinner than six pixels keeps a grab area of six pixels around
+/// it, and of 24 for a finger. The area lies over the edges of the panes and
+/// takes the presses there, and `:hover` matches only on the divider's own
+/// pixels, so a rule for a thin divider selects `.hover`.
 ///
 /// Each pane stretches its content to fill it, overriding the height and the
 /// growth the content sets directly, so a split nested in a pane fills it.
@@ -234,6 +311,9 @@ pub fn split(
         collapsed_second: crate::signal(false),
         length: Cell::new(None),
         inset: Cell::new(0.0),
+        divider: crate::signal(Rect::default()),
+        corner: crate::signal(Point::default()),
+        hovered: crate::signal(false),
         grab: Cell::new(None),
         last_press: Cell::new(None),
     });
@@ -269,33 +349,30 @@ pub fn split(
     let down = Rc::clone(&state);
     let up = Rc::clone(&state);
     let keys = Rc::clone(&state);
+    let placed = Rc::clone(&state);
+    let hovered = state.hovered.clone();
+    let (enter, shown) = (hovered.clone(), hovered);
+    let focus = FocusTarget::default();
     let divider_hidden = {
         let first = state.collapsed_first.clone();
         let second = state.collapsed_second.clone();
         move || first.get() || second.get()
     };
-    let (width, height, edges) = match direction {
-        Direction::Row => (px(DIVIDER), Length::Auto, Edges::xy(1.0, 0.0)),
-        Direction::Column => (Length::Auto, px(DIVIDER), Edges::xy(0.0, 1.0)),
+    let (axis, cursor) = match direction {
+        Direction::Row => ("row", Cursor::ColumnResize),
+        Direction::Column => ("column", Cursor::RowResize),
     };
-    let divider = panel()
+    let divider = measured(move |rect, _| placed.divider.set(rect))
         .style_name("split-divider")
-        .width(width)
-        .min_width(width)
-        .max_width(width)
-        .height(height)
-        .min_height(height)
-        .max_height(height)
+        .class(axis)
+        .class_if("hover", move || shown.get())
         .inset(Edges::all(Length::Auto))
-        .padding(px(0.0))
         .margin(px(0.0))
-        .border_edges(edges)
         .shrink(0.0)
         .hidden(divider_hidden)
-        .cursor(match direction {
-            Direction::Row => Cursor::ColumnResize,
-            Direction::Column => Cursor::RowResize,
-        })
+        .cursor(cursor)
+        .focus_target(&focus)
+        .on_hover(move |over| enter.set(over))
         .role(Role::Splitter)
         .accessible_label("Resize")
         .accessible_range({
@@ -306,30 +383,11 @@ pub fn split(
                 max: 100.0,
             }
         })
-        .on_pointer_down(move |at| {
-            let now = smudge_core::timer::now();
-            let double = down.last_press.get().is_some_and(|(then, there)| {
-                now.duration_since(then) <= DOUBLE_CLICK_TIME
-                    && (at.x - there.x).powi(2) + (at.y - there.y).powi(2)
-                        <= DOUBLE_CLICK_DISTANCE * DOUBLE_CLICK_DISTANCE
-            });
-            if double {
-                down.last_press.set(None);
-                down.grab.set(None);
-                match down.length.get() {
-                    Some(length) => {
-                        down.set_first(down.initial.get() * length);
-                    }
-                    None => down.ratio.read(Clone::clone).set(down.initial.get()),
-                }
-            } else {
-                down.last_press.set(Some((now, at)));
-                down.grab.set(Some(down.along(at)));
-            }
-        })
+        .on_pointer_down(move |at| down.press(at))
         .on_pointer_up(move |_| up.grab.set(None))
         .on_key(move |event: &KeyEvent| divider_key(&keys, event));
 
+    let grab = grab_area(&state, cursor, &focus);
     let drag = Rc::clone(&state);
     // The split clips its panes, so minimums longer than the split never
     // paint past it.
@@ -360,11 +418,62 @@ pub fn split(
     })
     .child(first_pane)
     .child(divider)
-    .child(second_pane);
+    .child(second_pane)
+    .child(grab);
     match direction {
         Direction::Row => element.row(),
         Direction::Column => element.column(),
     }
+}
+
+/// Creates the area that takes the presses for a divider too thin to grab. It
+/// lies over the panes, and gives the divider the focus as a press on it does.
+fn grab_area(state: &Rc<SplitState>, cursor: Cursor, focus: &FocusTarget) -> Element<impl Widget> {
+    let area = {
+        let state = Rc::clone(state);
+        Memo::new(move || state.grab_area())
+    };
+    let (shown, sized) = (area.clone(), area.clone());
+    let from = Rc::new(Cell::new(Point::default()));
+    let start = Rc::clone(&from);
+    let corner = state.corner.clone();
+    let (down, up) = (Rc::clone(state), Rc::clone(state));
+    let (hovered, measured_corner) = (state.hovered.clone(), state.corner.clone());
+    measured(move |rect, _| measured_corner.set(rect.origin()))
+        .absolute()
+        .inset(Edges {
+            left: px(0.0),
+            top: px(0.0),
+            right: Length::Auto,
+            bottom: Length::Auto,
+        })
+        .size(Size::default())
+        .hidden(move || shown.with(Option::is_none))
+        .child(
+            measured(move |rect, _| start.set(rect.origin()))
+                .absolute()
+                .inset(move || {
+                    let (area, corner) = (area.get().unwrap_or_default(), corner.get());
+                    Edges {
+                        left: px(area.x0 - corner.x),
+                        top: px(area.y0 - corner.y),
+                        right: Length::Auto,
+                        bottom: Length::Auto,
+                    }
+                })
+                .size(move || sized.get().unwrap_or_default().size())
+                .cursor(cursor)
+                .focus_on_press(focus)
+                .on_hover(move |over| hovered.set(over))
+                .on_pointer_down(move |at| {
+                    let (from, divider) = (from.get(), down.divider.get());
+                    down.press(Point {
+                        x: at.x + from.x - divider.x0,
+                        y: at.y + from.y - divider.y0,
+                    });
+                })
+                .on_pointer_up(move |_| up.grab.set(None)),
+        )
 }
 
 /// Creates an empty pane, which clips its content and makes it fill the pane:

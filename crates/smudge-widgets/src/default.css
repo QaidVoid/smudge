@@ -423,6 +423,14 @@ drop-indicator {
 }
 
 split-divider { background-color: var(--border); }
+split-divider.row {
+    width: 6px;
+    border-width: 0 1px;
+}
+split-divider.column {
+    height: 6px;
+    border-width: 1px 0;
+}
 split-divider:focus-visible {
     background-color: var(--accent);
     border-color: contrast-color(var(--accent));

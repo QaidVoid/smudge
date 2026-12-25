@@ -4368,6 +4368,16 @@ impl<W: Widget> Element<W> {
         self
     }
 
+    /// Gives the node of `target` the focus when a press lands on this one,
+    /// as a press on that node does. This suits an area that takes the
+    /// presses for a node too small to hit.
+    #[doc(hidden)]
+    pub fn focus_on_press(mut self, target: &FocusTarget) -> Self {
+        let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
+        watchers.press_focus = Some(target.clone());
+        self
+    }
+
     /// Requests the keyboard focus for this node whenever `when` reads
     /// `true`, and again whenever it turns from `false` to `true`, the way
     /// a tree moves the focus from a row to its first child on Right.

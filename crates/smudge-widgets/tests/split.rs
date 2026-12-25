@@ -696,15 +696,16 @@ fn a_collapsed_pane_keeps_its_content_and_scroll_position() {
 
 #[test]
 fn a_themed_divider_tracks_the_pointer_inside_padded_panes_on_both_axes() {
-    for (direction, rules) in [
-        (Direction::Row, "split-divider { min-width: 20px; }"),
-        (Direction::Column, "split-divider { max-height: 3px; }"),
+    for (direction, rules, thickness) in [
+        (Direction::Row, "split-divider { min-width: 20px; }", 20.0),
+        (Direction::Column, "split-divider { max-height: 3px; }", 3.0),
         (
             Direction::Row,
             "split-divider { padding: 10px; border-width: 5px; }",
+            30.0,
         ),
-        (Direction::Column, "split-divider { margin: 4px; }"),
-        (Direction::Row, "split { gap: 8px; }"),
+        (Direction::Column, "split-divider { margin: 4px; }", 6.0),
+        (Direction::Row, "split { gap: 8px; }", 6.0),
     ] {
         let ratio = RwSignal::new(0.25);
         let mut harness = Harness::new(WINDOW.width, WINDOW.height, 1.0, || {
@@ -739,7 +740,7 @@ fn a_themed_divider_tracks_the_pointer_inside_padded_panes_on_both_axes() {
         harness.settle();
         let after = parts(&harness)[1];
         assert_eq!(after[axis] - before[axis], 8.0, "{rules}");
-        assert_eq!(after[axis + 2] - after[axis], 6.0, "{rules}");
+        assert_eq!(after[axis + 2] - after[axis], thickness, "{rules}");
         let expected = if direction == Direction::Row {
             82.0 / 360.0
         } else {

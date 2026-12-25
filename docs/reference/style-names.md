@@ -94,7 +94,7 @@ as other sliders. Scope their rules under `color-popup`.
 | --- | --- | --- |
 | `scroll-view`, `scrollbar`, `scrollbar-thumb` | Scroller, bar and draggable thumb | `.horizontal` or `.vertical` on the bar, and `.idle` while it is away because a finger points and scrolls nothing |
 | `drop-indicator` | Insertion line in a reorderable list | Row contents keep the names their builder gives them |
-| `split`, `split-divider` | Split panes and their divider | |
+| `split`, `split-divider` | Split panes and their divider. [`width` in a row and `height` in a column](/guide/themes#change-the-sizes-of-a-control) set its thickness | `.row` or `.column` on the divider, and `.hover` while the pointer can grab it |
 | `table`, `table-header`, `table-header-cell` | Data view, header and header cell | |
 | `table-heading`, `table-sort-arrow`, `table-resize-handle` | Heading text, sort indication and resize grip | The arrow uses `color` |
 | `table-row`, `table-cell` | Body row and cell | `:selected` on a selected row |

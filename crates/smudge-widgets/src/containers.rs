@@ -5,10 +5,12 @@
 //! flow, and for the stack, how its children are placed.
 
 use smudge_core::element::Element;
+use smudge_core::geometry::Rect;
+use smudge_core::paint::PaintOp;
 #[cfg(feature = "grid")]
 use smudge_core::style::{Display, Track};
 use smudge_core::style::{Edges, LayoutProps, Length};
-use smudge_core::widget::{Panel, panel};
+use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 
 /// Creates a container that lays its children out horizontally in writing order.
 ///
@@ -113,6 +115,26 @@ pub fn stack() -> Element<Panel> {
             patch
         }
     })
+}
+
+/// A panel that reports its rectangle and its content box whenever layout
+/// changes one of them, before anything paints.
+pub(crate) struct Measured(Box<dyn Fn(Rect, Rect)>);
+
+impl Widget for Measured {
+    fn laid_out(&mut self, rect: Rect, content: Rect) {
+        (self.0)(rect, content);
+    }
+
+    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        Panel.paint(cx, out);
+    }
+}
+
+/// Creates a panel that passes its rectangle and its content box to `report`.
+#[track_caller]
+pub(crate) fn measured(report: impl Fn(Rect, Rect) + 'static) -> Element<Measured> {
+    Element::new(Measured(Box::new(report)))
 }
 
 /// Creates an empty box that takes the leftover space on the main axis.

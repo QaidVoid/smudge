@@ -187,3 +187,31 @@ fn a_slider_takes_the_sizes_of_a_sheet() {
         .collect();
     assert_eq!(thumbs, [Size::new(24.0, 24.0); 2]);
 }
+
+#[test]
+fn a_split_divider_is_a_line_that_shows_up_under_the_pointer() {
+    use smudge::core::input::InputEvent;
+    use smudge::core::semantics::Role;
+    use smudge::prelude::*;
+
+    let mut app = sized(
+        "split-divider { flex-basis: 1px; border-width: 0; }
+        split-divider.hover { background: var(--accent); }",
+        || split(Direction::Row, panel(), panel()),
+    );
+    let divider = app
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.role == Role::Splitter)
+        .expect("the divider");
+    assert_eq!(divider.bounds.width(), 1.0);
+    let accent = app.root_theme().color(ColorToken::ACCENT);
+    app.handle_event(InputEvent::pointer_moved(Point {
+        x: divider.bounds.x0 - 2.0,
+        y: 100.0,
+    }));
+    app.frame();
+    let shown = app.node_details(divider.id).expect("the divider is mounted");
+    let ink = shown.resolved.paint.background.expect("a color");
+    assert_eq!(ink.resolve(app.root_theme()), accent);
+}

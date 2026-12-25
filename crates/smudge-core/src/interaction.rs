@@ -392,6 +392,8 @@ pub(crate) struct Watchers {
     pub(crate) gesture: Option<Box<dyn FnMut(GestureEvent)>>,
     /// Whether a descendant press can focus this node as a fallback.
     pub(crate) focus_on_descendant_press: bool,
+    /// The node that a press on this one focuses in its place.
+    pub(crate) press_focus: Option<crate::element::FocusTarget>,
     /// Observes a primary focus gesture from the previous focus chain.
     pub(crate) pointer_focus_gesture: Option<Box<dyn FnMut()>>,
     /// Opens or closes what the node opens, for a reader that asks for it.
@@ -2212,6 +2214,13 @@ impl WidgetTree {
     }
 
     fn press_focus_target(&self, target: WidgetId) -> Option<WidgetId> {
+        let watchers = self.nodes.get(target)?.handlers.watchers.as_ref();
+        if let Some(to) = watchers.and_then(|watchers| watchers.press_focus.as_ref()) {
+            return to
+                .mounted()
+                .map(|(id, _)| id)
+                .filter(|&id| self.can_hold_focus(id) && !self.behind_trap(id));
+        }
         if self.focusable(target) {
             return Some(target);
         }
