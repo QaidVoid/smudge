@@ -9,6 +9,7 @@
 //! clipboard, which keeps the keys working inside the app.
 
 #[cfg(all(
+    feature = "wayland",
     unix,
     not(any(
         target_os = "redox",
@@ -21,6 +22,7 @@
 mod wayland;
 
 #[cfg(all(
+    feature = "wayland",
     unix,
     not(any(
         target_os = "redox",
@@ -69,6 +71,7 @@ fn first_available<T>(
 /// Opens the compositor's standalone data-control route, when available.
 fn open_data_control() -> Option<Box<dyn Clipboard>> {
     #[cfg(all(
+        feature = "wayland",
         unix,
         not(any(
             target_os = "redox",

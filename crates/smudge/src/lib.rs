@@ -9,10 +9,10 @@
 //! the label.
 //!
 //! ```no_run
-//! # #[cfg(feature = "wayland")]
+//! # #[cfg(any(feature = "wayland", feature = "x11"))]
 //! use smudge::prelude::*;
 //!
-//! # #[cfg(feature = "wayland")]
+//! # #[cfg(any(feature = "wayland", feature = "x11"))]
 //! fn main() -> Result<(), PlatformError> {
 //!     let count = RwSignal::new(0_u32);
 //!     let press = count.clone();
@@ -35,7 +35,7 @@
 //!         |app| app.set_color_scheme(Some(ColorScheme::Dark)),
 //!     )
 //! }
-//! # #[cfg(not(feature = "wayland"))]
+//! # #[cfg(not(any(feature = "wayland", feature = "x11")))]
 //! # fn main() {}
 //! ```
 //!
@@ -130,27 +130,27 @@ pub mod hot {
 /// ```
 pub use smudge_core::window as commands;
 
-/// Window creation, input and presentation, available with the `window` or the
-/// `wayland` feature.
+/// Window creation, input and presentation, available with the `window`,
+/// the `wayland` or the `x11` feature.
 #[cfg(all(
-    feature = "wayland",
+    any(feature = "wayland", feature = "x11"),
     not(any(target_os = "android", target_os = "linux"))
 ))]
 pub use smudge_platform as window;
 
-/// Window creation, input and presentation, available with the `window` or the
-/// `wayland` feature.
+/// Window creation, input and presentation, available with the `window`,
+/// the `wayland` or the `x11` feature.
 ///
 /// The functions here that run an app put a
 /// [`window_frame`](crate::widgets::window_frame) in
 /// [`WindowOptions::client_frame`](self::window::WindowOptions::client_frame)
 /// if the app leaves it empty.
-#[cfg(all(feature = "wayland", target_os = "linux"))]
+#[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "linux"))]
 pub mod window;
 
 #[cfg(all(
     feature = "embed",
-    not(feature = "wayland"),
+    not(any(feature = "wayland", feature = "x11")),
     any(target_arch = "wasm32", target_os = "android")
 ))]
 use smudge_platform as _;
@@ -163,9 +163,9 @@ use smudge_platform as _;
 ))]
 pub use smudge_platform::embed;
 
-/// Window creation, input and presentation, available with the `window` or the
-/// `wayland` feature.
-#[cfg(all(feature = "wayland", target_os = "android"))]
+/// Window creation, input and presentation, available with the `window`,
+/// the `wayland` or the `x11` feature.
+#[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "android"))]
 pub mod window {
     pub use crate::files;
     pub use crate::notify;
@@ -178,13 +178,13 @@ pub mod window {
 ///
 /// Elsewhere there is nothing to ask for beforehand, so these functions answer
 /// that everything is granted, and shared code needs no `cfg`.
-#[cfg(all(feature = "wayland", target_os = "android"))]
+#[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "android"))]
 pub mod permissions {
     pub use smudge_android::permissions::{open_settings, request, state};
     pub use smudge_platform::permissions::{Permission, PermissionState};
 }
 
-#[cfg(all(feature = "wayland", not(target_os = "android")))]
+#[cfg(all(any(feature = "wayland", feature = "x11"), not(target_os = "android")))]
 pub use smudge_platform::permissions;
 
 /// Saving a file where the person chooses, sharing one with another app, and
@@ -192,33 +192,33 @@ pub use smudge_platform::permissions;
 ///
 /// Only Android does this through these functions. Elsewhere each request fails,
 /// so shared code needs no `cfg`.
-#[cfg(all(feature = "wayland", target_os = "android"))]
+#[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "android"))]
 pub mod files {
     pub use smudge_android::files::{open, save, share, share_text, supported};
     pub use smudge_platform::files::{Export, FileError, OpenResult, SaveResult};
 }
 
-#[cfg(all(feature = "wayland", not(target_os = "android")))]
+#[cfg(all(any(feature = "wayland", feature = "x11"), not(target_os = "android")))]
 pub use smudge_platform::files;
 
 /// Notifications that an app posts by itself, at once or every day at a time.
 ///
 /// Only Android does this through these functions. Elsewhere each request fails,
 /// so shared code needs no `cfg`.
-#[cfg(all(feature = "wayland", target_os = "android"))]
+#[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "android"))]
 pub mod notify {
     pub use smudge_android::notify::{cancel, channels, on_tap, schedule, send, supported};
     pub use smudge_platform::notify::{Channel, Importance, Notification, NotifyError, Schedule};
 }
 
-#[cfg(all(feature = "wayland", not(target_os = "android")))]
+#[cfg(all(any(feature = "wayland", feature = "x11"), not(target_os = "android")))]
 pub use smudge_platform::notify;
 
-#[cfg(all(feature = "wayland", target_os = "android"))]
+#[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "android"))]
 pub use smudge_android::android_main;
 
 /// What only an app on Android can do.
-#[cfg(all(feature = "wayland", target_os = "android"))]
+#[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "android"))]
 pub mod android {
     pub use smudge_android::{bridge, files_dir};
 }
@@ -242,7 +242,7 @@ pub mod android {
 /// On Android, `run` hands the app over to the activity and returns at once.
 /// An error that `main` returns, and the message of a panic, go to Android's
 /// log under the tag `smudge`.
-#[cfg(all(feature = "wayland", not(target_os = "android")))]
+#[cfg(all(any(feature = "wayland", feature = "x11"), not(target_os = "android")))]
 #[macro_export]
 macro_rules! android_main {
     ($main:path) => {};

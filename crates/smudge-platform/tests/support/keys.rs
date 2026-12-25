@@ -7,6 +7,7 @@ use std::process::{Command, ExitCode};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::wayland::{self, wayland_client};
 use smudge_core::element::Element;
 use smudge_core::geometry::{Point, Size};
 use smudge_core::input::{Handled, Key, KeyEvent};
@@ -16,7 +17,6 @@ use smudge_core::widget::{Panel, panel};
 use smudge_core::window::{
     self, KeyboardInteractivity, LayerAttributes, ShellLayer, WindowAttributes,
 };
-use smudge_platform::wayland::{self, wayland_client};
 use smudge_platform::{RendererChoice, run_with};
 use smudge_text::text_input;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};

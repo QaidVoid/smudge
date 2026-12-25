@@ -10,9 +10,10 @@
 //!
 //! The `window` feature, on by default, holds all of that. Without it the
 //! crate links no window system, and an app runs in a host program through the
-//! `embed` module or in a window of another crate through [`backend`]. The
-//! `wayland` feature alone holds the same, but its windows open on Wayland and
-//! not on X11, and it loads no X11 library.
+//! `embed` module or in a window of another crate through [`backend`]. On Linux
+//! and the BSDs it stands for the `wayland` and the `x11` feature. One of them
+//! alone opens its windows on that window system only, and loads no library of
+//! the other. Elsewhere each of the three is the same.
 //!
 //! On Android the crate builds without a windowing library, a clipboard, an
 //! accessibility adapter or desktop styles. Another crate provides the window
@@ -32,7 +33,7 @@
 #![cfg_attr(
     not(any(
         all(feature = "hot-reload", target_os = "linux"),
-        all(feature = "wayland", target_os = "windows"),
+        all(feature = "_window", target_os = "windows"),
         all(
             feature = "wayland",
             unix,
@@ -50,7 +51,7 @@
 #![cfg_attr(
     any(
         all(feature = "hot-reload", target_os = "linux"),
-        all(feature = "wayland", target_os = "windows"),
+        all(feature = "_window", target_os = "windows"),
         all(
             feature = "wayland",
             unix,
@@ -65,7 +66,7 @@
     ),
     deny(unsafe_code)
 )]
-#[cfg(all(target_arch = "wasm32", not(feature = "wayland")))]
+#[cfg(all(target_arch = "wasm32", not(feature = "_window")))]
 compile_error!(
     "smudge-platform needs its `window` feature on the web, where no other crate provides a window"
 );
@@ -76,12 +77,12 @@ mod backend;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod backend;
 #[cfg(all(
-    feature = "wayland",
+    feature = "_window",
     not(any(target_arch = "wasm32", target_os = "android"))
 ))]
 mod clipboard;
 #[cfg(all(
-    feature = "wayland",
+    feature = "_window",
     unix,
     not(any(
         target_os = "redox",
@@ -94,7 +95,7 @@ mod clipboard;
 mod color_scheme;
 mod cover;
 #[cfg(all(
-    feature = "wayland",
+    feature = "_window",
     not(any(target_family = "wasm", target_os = "android"))
 ))]
 mod desktop_theme;
@@ -107,19 +108,19 @@ mod driver;
 ))]
 pub mod embed;
 mod error;
-#[cfg(all(feature = "wayland", not(target_os = "android")))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 mod events;
 pub mod files;
 #[cfg(feature = "gpu")]
 #[cfg_attr(
-    not(all(feature = "wayland", not(target_os = "android"))),
+    not(all(feature = "_window", not(target_os = "android"))),
     expect(
         dead_code,
         reason = "no window there presents through the GPU renderer"
     )
 )]
 mod gpu;
-#[cfg(all(feature = "wayland", not(target_os = "android")))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 pub mod handle;
 #[cfg(all(feature = "wayland", target_os = "linux"))]
 mod keymap;
@@ -157,7 +158,7 @@ mod locale;
 pub mod notify;
 pub mod permissions;
 #[cfg_attr(
-    not(all(feature = "wayland", not(target_os = "android"))),
+    not(all(feature = "_window", not(target_os = "android"))),
     expect(
         dead_code,
         unused_variables,
@@ -176,7 +177,7 @@ mod raw_handle;
 mod a11y_actions;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 mod a11y_delivery;
-#[cfg(all(feature = "wayland", any(target_os = "windows", target_os = "macos")))]
+#[cfg(all(feature = "_window", any(target_os = "windows", target_os = "macos")))]
 #[cfg_attr(target_os = "windows", allow(unsafe_code))]
 mod reduced_motion;
 mod renderer;
@@ -204,7 +205,7 @@ pub use error::{BackendError, PlatformError};
 pub use present::{PresentStats, PresentStatsHandle, RasterCoverage};
 pub use renderer::{RENDERER_ENVIRONMENT, RendererChoice};
 pub use window::{ClientFrame, EventHook, FrameHook, RunUntil, WindowOptions};
-#[cfg(all(feature = "wayland", not(target_os = "android")))]
+#[cfg(all(any(feature = "wayland", feature = "x11"), not(target_os = "android")))]
 pub use window::{run, run_view, run_view_with, run_with, run_with_frame_script};
 
 #[cfg(all(feature = "hot-reload", target_os = "linux"))]

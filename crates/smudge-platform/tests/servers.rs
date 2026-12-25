@@ -4,6 +4,7 @@
 //! event loop of a window needs the main thread: the program starts itself
 //! again as the client it watches. A check whose server is not installed is
 //! skipped with the reason, and fails when `SMUDGE_REQUIRE_SERVERS` is `1`.
+//! A build for one window system leaves out the checks of the other one.
 //! `tests/support/labwc.sh` unpacks the compositor, whose path goes into
 //! `SMUDGE_LABWC`.
 
@@ -63,9 +64,14 @@ mod toplevels;
 #[cfg(target_os = "linux")]
 #[path = "support/touch.rs"]
 mod touch;
+#[cfg(all(target_os = "linux", not(feature = "wayland")))]
+#[path = "support/no_wayland.rs"]
+mod wayland;
 #[cfg(target_os = "linux")]
 #[path = "support/widgets.rs"]
 mod widgets;
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+use smudge_platform::wayland;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
@@ -216,16 +222,19 @@ mod linux {
         "a_screen_reader_follows_a_wayland_window_that_hides",
     ];
 
+    /// Why a check says nothing about any backend.
+    const NO_WINDOW: &str = "it opens no window";
+
     /// The checks that say nothing about a window without the windowing library,
     /// each with the reason.
     const NOT_NATIVE: &[(&str, &str)] = &[
         (
             "a_child_gets_no_descriptor_but_the_standard_ones",
-            "it opens no window",
+            NO_WINDOW,
         ),
         (
             "the_compositor_keeps_its_x_server_out_of_the_shared_directory",
-            "it opens no window",
+            NO_WINDOW,
         ),
         (
             "the_first_x11_window_uses_the_token_of_the_start",
@@ -244,6 +253,19 @@ mod linux {
             "it is about X11",
         ),
     ];
+
+    /// Returns whether this build has what the check `name` is about: Wayland, or X11
+    /// where the name says so, and the features for a screen reader and the GPU.
+    fn is_built(name: &str) -> bool {
+        let system = if name.contains("x11") {
+            cfg!(feature = "x11")
+        } else {
+            cfg!(feature = "wayland") || NOT_NATIVE.contains(&(name, NO_WINDOW))
+        };
+        system
+            && (cfg!(feature = "a11y") || !name.contains("screen_reader"))
+            && (cfg!(feature = "gpu") || !name.contains("gpu"))
+    }
 
     /// Runs every check, one after the other, and fails when one of them does. Names
     /// as the arguments pick the checks that contain one of them. Those of [`CHECKS`]
@@ -278,7 +300,8 @@ mod linux {
             .chain(crate::touch::CHECKS)
             .chain(crate::own::CHECKS)
             .chain(crate::pointer_locks::CHECKS)
-            .chain(READERS);
+            .chain(READERS)
+            .filter(|(name, _)| is_built(name));
         let mut count = 0;
         for (name, check) in checks.clone().filter(|(name, _)| is_picked(name)) {
             count += 1;
@@ -289,7 +312,8 @@ mod linux {
         for (name, check) in checks {
             let is_own = CHECKS.iter().any(|(own, _)| own == name);
             let native = format!("native {name}");
-            if !(is_own || WITH_WINDOWS.contains(name)) || !is_picked(&native) {
+            let is_known = is_own || WITH_WINDOWS.contains(name);
+            if !cfg!(feature = "wayland") || !is_known || !is_picked(&native) {
                 continue;
             }
             if let Some((_, reason)) = NOT_NATIVE.iter().find(|(not, _)| not == name) {

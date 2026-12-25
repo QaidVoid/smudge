@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::process::ExitCode;
 
+use crate::wayland::lock;
 use smudge_core::element::Element;
 use smudge_core::geometry::Size;
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
@@ -12,7 +13,6 @@ use smudge_core::style::pct;
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window::{self, Cursor, WindowAttributes};
 use smudge_platform::run_with;
-use smudge_platform::wayland::lock;
 use wayland_protocols::wp::pointer_constraints::zv1::server::zwp_locked_pointer_v1::ZwpLockedPointerV1;
 use wayland_server::protocol::wl_pointer::WlPointer;
 use wayland_server::protocol::wl_surface::WlSurface;

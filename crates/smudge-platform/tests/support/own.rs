@@ -10,11 +10,11 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
 
+use crate::wayland::{self, wayland_client};
 use rustix::io::{FdFlags, fcntl_setfd};
 use smudge_core::element::Element;
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 use smudge_core::widget::Panel;
-use smudge_platform::wayland::{self, wayland_client};
 use smudge_platform::{WindowOptions, run_with};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_compositor::WlCompositor;

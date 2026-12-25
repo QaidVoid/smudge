@@ -21,7 +21,7 @@ use smudge_core::window::{
     self, Capability, KeyboardInteractivity, PopupPlace, ResizeEdge, SurfaceRole, ToplevelKind,
     WindowAttributes, WindowHandle,
 };
-use smudge_platform::{ClientFrame, RunUntil, WindowOptions, run_with, wayland};
+use smudge_platform::{ClientFrame, RunUntil, WindowOptions, run_with};
 use smudge_widgets::window_frame;
 use wayland_protocols::xdg::shell::server::xdg_toplevel::{State, WmCapabilities};
 use wayland_server::Resource;
@@ -38,6 +38,7 @@ use crate::popups::button;
 use crate::scripted::{Desk, Offer, Screen, Scripted, Token, Toplevel};
 use crate::server::screen::Picture;
 use crate::server::{BACKEND, Client, Wayland, wait_for};
+use crate::wayland;
 
 pub(crate) const CHECKS: &[(&str, Check)] = &[
     (

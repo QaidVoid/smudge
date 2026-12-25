@@ -1,9 +1,9 @@
 //! The renderer a window presents with, and the environment override on it.
 
-#[cfg(all(feature = "wayland", not(target_os = "android")))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 use std::env;
 
-#[cfg(all(feature = "wayland", not(target_os = "android")))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 use crate::error::PlatformError;
 
 /// The environment variable that overrides the renderer choice.
@@ -52,7 +52,7 @@ pub enum RendererChoice {
     Auto,
 }
 
-#[cfg(all(feature = "wayland", not(target_os = "android")))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 impl RendererChoice {
     /// Returns the choice with the environment override applied.
     ///
@@ -77,7 +77,7 @@ impl RendererChoice {
 }
 
 /// Parses one override value, or `None` when the variable is unset or empty.
-#[cfg(all(feature = "wayland", not(target_os = "android")))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 fn env_choice(value: Option<&str>) -> Result<Option<RendererChoice>, String> {
     match value {
         None | Some("") => Ok(None),
@@ -88,6 +88,6 @@ fn env_choice(value: Option<&str>) -> Result<Option<RendererChoice>, String> {
     }
 }
 
-#[cfg(all(test, feature = "wayland"))]
+#[cfg(all(test, feature = "_window"))]
 #[path = "renderer_tests.rs"]
 mod tests;

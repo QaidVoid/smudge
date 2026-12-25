@@ -26,7 +26,7 @@ use super::{
     observe_size, script_redraw_allowed, wait_decision,
 };
 #[cfg(all(
-    feature = "wayland",
+    feature = "_window",
     unix,
     not(any(
         target_os = "redox",
@@ -89,7 +89,7 @@ pub(crate) struct Pane {
     /// held. A follower holds its first frame so that a dark desktop sees
     /// no light frame first.
     #[cfg(all(
-        feature = "wayland",
+        feature = "_window",
         unix,
         not(any(
             target_os = "redox",
@@ -271,7 +271,7 @@ impl Pane {
             script,
             rendered: false,
             #[cfg(all(
-                feature = "wayland",
+                feature = "_window",
                 unix,
                 not(any(
                     target_os = "redox",
@@ -385,7 +385,7 @@ impl Pane {
     /// run is `closing`.
     pub(super) fn draws(&self, closing: bool) -> bool {
         #[cfg(all(
-            feature = "wayland",
+            feature = "_window",
             unix,
             not(any(
                 target_os = "redox",
@@ -404,7 +404,7 @@ impl Pane {
     /// Starts presenting to a surface the window system opened. The app is
     /// laid out for its size already.
     pub(super) fn attach(&mut self, app: &mut App, surface: SurfaceInfo, presenter: Presenter) {
-        #[cfg(all(feature = "wayland", not(target_os = "android")))]
+        #[cfg(all(feature = "_window", not(target_os = "android")))]
         self.backend.lend_handles(self.id);
         self.geometry = surface.geometry;
         app.set_window_state(self.geometry);
@@ -425,7 +425,7 @@ impl Pane {
         self.pacing.frame_period = self.backend.frame_period();
         self.ime_off_for_passwords = surface.ime_off_for_passwords;
         #[cfg(all(
-            feature = "wayland",
+            feature = "_window",
             unix,
             not(any(
                 target_os = "redox",
@@ -442,7 +442,7 @@ impl Pane {
             }
         }
         #[cfg(not(all(
-            feature = "wayland",
+            feature = "_window",
             unix,
             not(any(
                 target_os = "redox",
@@ -471,7 +471,7 @@ impl Pane {
         self.follow_readers(app);
         self.pacing.lose_surface();
         #[cfg(all(
-            feature = "wayland",
+            feature = "_window",
             unix,
             not(any(
                 target_os = "redox",
@@ -791,7 +791,7 @@ impl Pane {
     /// A present the surface missed is attempted again when that is due.
     pub(super) fn pace(&mut self, app: &App) -> (Pace, Option<Instant>) {
         #[cfg(all(
-            feature = "wayland",
+            feature = "_window",
             unix,
             not(any(
                 target_os = "redox",
@@ -830,7 +830,7 @@ impl Pane {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn is_held(&self) -> bool {
         #[cfg(all(
-            feature = "wayland",
+            feature = "_window",
             unix,
             not(any(
                 target_os = "redox",
@@ -842,7 +842,7 @@ impl Pane {
         ))]
         return self.first_frame_hold.is_some();
         #[cfg(not(all(
-            feature = "wayland",
+            feature = "_window",
             unix,
             not(any(
                 target_os = "redox",
@@ -885,7 +885,7 @@ impl Pane {
     /// Ends the hold on the first frame, shows the window on X11 when it
     /// waited for that, and asks for the first frame.
     #[cfg(all(
-        feature = "wayland",
+        feature = "_window",
         unix,
         not(any(
             target_os = "redox",
@@ -1354,7 +1354,7 @@ impl Pane {
     /// the input method is off. Such an event must reach no editor, and not
     /// the translator either, which would later report the composition's end
     /// to the widget that is composing by then.
-    #[cfg(all(feature = "wayland", not(target_os = "android")))]
+    #[cfg(all(feature = "_window", not(target_os = "android")))]
     pub(crate) fn drops_composition(&self) -> bool {
         self.ime_held || !self.ime_allowed
     }
@@ -1362,7 +1362,7 @@ impl Pane {
     /// Follows the window that the backend shows again, which can be another one and
     /// have new accessibility readers.
     #[cfg(all(
-        feature = "wayland",
+        feature = "_window",
         not(any(target_arch = "wasm32", target_os = "android"))
     ))]
     pub(crate) fn follow_new_window(&mut self) {

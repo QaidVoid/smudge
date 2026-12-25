@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::thread;
 use std::time::Duration;
 
+use crate::wayland::{self, wayland_client};
 use smudge_core::channel::channel;
 use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Point, Size};
@@ -21,7 +22,6 @@ use smudge_core::window::{
     self, Cursor, ExclusiveZone, LayerAttributes, Output, OutputId, ShellLayer, WindowAttributes,
     WindowHandle,
 };
-use smudge_platform::wayland::{self, wayland_client};
 use smudge_platform::{PlatformError, RendererChoice, RunUntil, WindowOptions, run_with};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::{Connection, Dispatch, QueueHandle};

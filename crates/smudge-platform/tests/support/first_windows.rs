@@ -3,7 +3,7 @@
 
 use std::process::Command;
 
-use smudge_platform::wayland;
+use crate::wayland;
 use wayland_protocols::xdg::shell::server::xdg_toplevel::State;
 
 use crate::layers::{PLAIN, WIDE, offer, settle, shown, start_with};

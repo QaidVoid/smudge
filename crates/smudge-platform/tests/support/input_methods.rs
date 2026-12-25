@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::thread;
 use std::time::Duration;
 
+use crate::wayland::wayland_client;
 use smudge_core::element::Placement;
 use smudge_core::geometry::Size;
 use smudge_core::input::ImePurpose;
@@ -17,7 +18,6 @@ use smudge_core::style::{Direction, pct, px};
 use smudge_core::widget::panel;
 use smudge_core::window::{self, Capability};
 use smudge_platform::run_with;
-use smudge_platform::wayland::wayland_client;
 use smudge_text::{CaretRange, TextAreaExt, TextInputExt, text_area, text_input};
 use wayland_client::protocol::wl_seat::WlSeat as OwnSeat;
 use wayland_client::{Connection, QueueHandle};

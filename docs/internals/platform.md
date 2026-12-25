@@ -18,7 +18,7 @@ Apps see only `run` and its options. The parts that [another crate's window](#a-
 
 `Backend` is an enum with one variant for each backend in the build. Desktop and web windows share the winit backend. One variant holds a window that another crate provides. Test builds add a window system in memory, which runs on a virtual clock.
 
-On Linux, the first window chooses the backend of the run. A layer surface starts the Wayland backend of `smudge-platform` itself, in `wayland.rs`, and an ordinary window starts winit. With `SMUDGE_BACKEND=native` in the environment, an ordinary first window starts the Wayland backend too, and the app can then open layer surfaces beside it. An unset or empty variable changes nothing, and any other value ends the run with an error, as an unknown value of `SMUDGE_RENDERER` does. Only the chosen backend connects to the window system. Without a Wayland session, `native` fails and does not fall back.
+On Linux, the first window chooses the backend of the run. A layer surface starts the Wayland backend of `smudge-platform` itself, in `wayland.rs`, and an ordinary window starts winit. With `SMUDGE_BACKEND=native` in the environment, an ordinary first window starts the Wayland backend too, and the app can then open layer surfaces beside it. A build without the `wayland` feature has winit only and does not read the variable. An unset or empty variable changes nothing, and any other value ends the run with an error, as an unknown value of `SMUDGE_RENDERER` does. Only the chosen backend connects to the window system. Without a Wayland session, `native` fails and does not fall back.
 
 The variable is for work on this backend. An ordinary first window still lacks some parts there: the GPU renderer and tablets.
 
@@ -343,6 +343,15 @@ SMUDGE_REQUIRE_SERVERS=1 cargo test -p smudge-platform --all-features --test ser
 ```
 
 Each check of an ordinary window runs twice, once on winit and once with `SMUDGE_BACKEND=native`, where its name begins with `native`. A check that says nothing about that backend is listed in `NOT_NATIVE` with the reason, which the run prints.
+
+A build for one window system runs the checks of that system alone, and the ones of the other are left out:
+
+```sh
+SMUDGE_REQUIRE_SERVERS=1 cargo test -p smudge-platform --no-default-features --features wayland --test servers
+SMUDGE_REQUIRE_SERVERS=1 cargo test -p smudge-platform --no-default-features --features x11 --test servers
+```
+
+Checks of a screen reader need `a11y` beside it, and the ones of the GPU renderer need `gpu`.
 
 One compositor has to offer everything the checks name. The two that were compared, each with two outputs in memory, advertise:
 

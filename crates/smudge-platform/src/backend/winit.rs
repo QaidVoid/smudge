@@ -69,6 +69,7 @@ use crate::events::EventTranslator;
 use crate::present::{CpuFrames, PresentStats, PresentedFrame, Presenter};
 use crate::renderer::RendererChoice;
 #[cfg(all(
+    feature = "wayland",
     unix,
     not(any(
         target_os = "redox",
@@ -111,7 +112,7 @@ pub(crate) fn prepare(setup: Setup) -> Result<Prepared, PlatformError> {
 
     let mut builder = EventLoop::<PlatformEvent>::with_user_event();
     #[cfg(all(
-        not(feature = "window"),
+        not(feature = "x11"),
         any(
             target_os = "linux",
             target_os = "dragonfly",
@@ -121,6 +122,17 @@ pub(crate) fn prepare(setup: Setup) -> Result<Prepared, PlatformError> {
         )
     ))]
     winit::platform::wayland::EventLoopBuilderExtWayland::with_wayland(&mut builder);
+    #[cfg(all(
+        not(feature = "wayland"),
+        any(
+            target_os = "linux",
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd"
+        )
+    ))]
+    winit::platform::x11::EventLoopBuilderExtX11::with_x11(&mut builder);
     let event_loop = builder
         .build()
         .map_err(|error| BackendError::new(why_not_started(&error), error))?;
@@ -168,6 +180,7 @@ impl Prepared {
             error: None,
             waker: self.waker,
             #[cfg(all(
+                feature = "wayland",
                 unix,
                 not(any(
                     target_os = "redox",
@@ -209,20 +222,21 @@ impl Prepared {
 }
 
 /// Says what failed when the event loop could not be created because of `error`. A
-/// build without X11 cannot run where no compositor answers.
+/// build for one window system cannot run where only the other one answers.
 fn why_not_started(error: &EventLoopError) -> &'static str {
-    let wayland_only = cfg!(all(
-        not(feature = "window"),
-        any(
-            target_os = "linux",
-            target_os = "dragonfly",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd"
-        )
+    let is_here = cfg!(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
     ));
-    if wayland_only && matches!(error, EventLoopError::Os(_)) {
+    if !is_here || !matches!(error, EventLoopError::Os(_)) {
+        "the event loop could not be created"
+    } else if cfg!(not(feature = "x11")) {
         "this build runs on Wayland only and found no compositor"
+    } else if cfg!(not(feature = "wayland")) {
+        "this build runs on X11 only and found no X server"
     } else {
         "the event loop could not be created"
     }
@@ -282,6 +296,7 @@ struct Platform {
     waker: Waker,
     /// The Wayland data device, for the drags over every window.
     #[cfg(all(
+        feature = "wayland",
         unix,
         not(any(
             target_os = "redox",
@@ -319,6 +334,7 @@ impl Platform {
         }
         #[cfg_attr(
             not(all(
+                feature = "wayland",
                 unix,
                 not(any(
                     target_os = "redox",
@@ -354,6 +370,7 @@ impl Platform {
             self.canvas.take(),
         )?;
         #[cfg(all(
+            feature = "wayland",
             unix,
             not(any(
                 target_os = "redox",
@@ -380,7 +397,7 @@ impl Platform {
         let outputs = Vec::new();
         Driver::open(
             setup,
-            Backend::Winit(window),
+            Backend::Winit(Box::new(window)),
             self.waker.clone(),
             outputs,
             surface,
@@ -420,7 +437,7 @@ impl Platform {
             match opened {
                 Ok((window, surface)) => {
                     report_monitors(driver, &self.monitors);
-                    driver.opened(wanted, Backend::Winit(window), surface);
+                    driver.opened(wanted, Backend::Winit(Box::new(window)), surface);
                 }
                 Err(error) => driver.refused(wanted.surface, SurfaceError::Refused, &error),
             }
@@ -503,6 +520,7 @@ impl Platform {
                     driver.event(surface, BackendEvent::SurfaceLost);
                     driver.on(surface, |pane, _| pane.backend.winit().hide());
                     #[cfg(all(
+                        feature = "wayland",
                         unix,
                         not(any(
                             target_os = "redox",
@@ -674,7 +692,7 @@ fn open_window(
         None => attributes,
     };
     #[cfg(all(
-        feature = "window",
+        feature = "x11",
         any(
             target_os = "linux",
             target_os = "dragonfly",
@@ -771,6 +789,7 @@ fn open_window(
         #[cfg(not(target_arch = "wasm32"))]
         on: Cell::new(None),
         #[cfg(all(
+            feature = "wayland",
             unix,
             not(any(
                 target_os = "redox",
@@ -897,6 +916,7 @@ pub(crate) struct WinitWindow {
     /// The core Wayland data device the app's clipboard uses, which the first
     /// window hands over.
     #[cfg(all(
+        feature = "wayland",
         unix,
         not(any(
             target_os = "redox",
@@ -1128,6 +1148,7 @@ impl WinitWindow {
         let shared = Rc::clone(&self.shared);
         shared.replace(opened.shared.take());
         #[cfg(all(
+            feature = "wayland",
             unix,
             not(any(
                 target_os = "redox",
@@ -1141,6 +1162,7 @@ impl WinitWindow {
         *self = Self {
             shared,
             #[cfg(all(
+                feature = "wayland",
                 unix,
                 not(any(
                     target_os = "redox",
@@ -1556,6 +1578,7 @@ impl WinitWindow {
 
     /// Returns the address of the window's Wayland surface, if it has one.
     #[cfg(all(
+        feature = "wayland",
         unix,
         not(any(
             target_os = "redox",
@@ -1581,6 +1604,7 @@ impl WinitWindow {
         #[cfg(not(target_arch = "wasm32"))]
         crate::clipboard::open(|| {
             #[cfg(all(
+                feature = "wayland",
                 unix,
                 not(any(
                     target_os = "redox",
@@ -1592,6 +1616,7 @@ impl WinitWindow {
             ))]
             return self.data_device.as_ref().map(WaylandDataDevice::clipboard);
             #[cfg(not(all(
+                feature = "wayland",
                 unix,
                 not(any(
                     target_os = "redox",
@@ -1807,6 +1832,7 @@ impl ApplicationHandler<PlatformEvent> for Platform {
             }
         });
         #[cfg(all(
+            feature = "wayland",
             unix,
             not(any(
                 target_os = "redox",
@@ -1891,6 +1917,7 @@ fn report_monitors(driver: &mut Driver, monitors: &SharedMonitors) {
 /// Returns the surface whose window is at `address` on the Wayland
 /// connection.
 #[cfg(all(
+    feature = "wayland",
     unix,
     not(any(
         target_os = "redox",
@@ -2322,11 +2349,12 @@ fn resize_direction(edge: smudge_core::window::ResizeEdge) -> ResizeDirection {
     target_os = "openbsd"
 ))]
 fn with_app_name(attributes: WinitAttributes, app_id: String) -> WinitAttributes {
+    #[cfg(feature = "wayland")]
     let attributes = {
         use winit::platform::wayland::WindowAttributesExtWayland as _;
         attributes.with_name(app_id.clone(), app_id.clone())
     };
-    #[cfg(feature = "window")]
+    #[cfg(feature = "x11")]
     let attributes = {
         use winit::platform::x11::WindowAttributesExtX11 as _;
         attributes.with_name(app_id.clone(), app_id)
@@ -2349,12 +2377,15 @@ pub(super) fn frame_period(window: &Window) -> Option<Duration> {
     if cfg!(target_arch = "wasm32") {
         return None;
     }
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
+    #[cfg(all(
+        feature = "wayland",
+        any(
+            target_os = "linux",
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd"
+        )
     ))]
     {
         use winit::platform::wayland::WindowExtWayland;

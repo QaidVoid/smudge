@@ -24,10 +24,16 @@ smudge-widgets = { version = "0.7.0", path = "../smudge-widgets", default-featur
 default = ["window", "a11y", "bundled-fonts", "grid"]
 # Windowing, input and presentation through the platform crate, and through
 # the Android crate on that system.
-window = ["wayland", "smudge-platform/window"]
+window = ["wayland", "x11"]
 # The same as `window`, but on Linux and the BSDs for Wayland alone, so that no
 # X11 library is loaded.
-wayland = ["dep:smudge-platform", "smudge-platform/wayland", "dep:smudge-android"]
+wayland = ["_window", "smudge-platform/wayland"]
+# The same as `window`, but on Linux and the BSDs for X11 alone, so that no
+# Wayland library is loaded.
+x11 = ["_window", "smudge-platform/x11"]
+# What `wayland` and `x11` share. No build names it, because it opens no window
+# on Linux without one of the two.
+_window = ["dep:smudge-platform", "dep:smudge-android"]
 # The accessibility projection that screen readers read. Implies `window`,
 # which feeds it. It has no effect on the web, which has no accessibility
 # backend.
@@ -96,7 +102,7 @@ all-features = true
 
 [[example]]
 name = "counter"
-required-features = ["wayland"]
+required-features = ["_window"]
 
 [[example]]
 name = "data_views"

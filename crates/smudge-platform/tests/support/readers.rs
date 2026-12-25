@@ -8,6 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::Duration;
 
+use crate::wayland::lock;
 use smudge_core::element::Element;
 use smudge_core::geometry::{Rect, Size};
 use smudge_core::reactive::{RenderEffect, RwSignal, prelude::*};
@@ -15,7 +16,6 @@ use smudge_core::semantics::{Announcer, Politeness};
 use smudge_core::style::{pct, px};
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window::{self, Output, PopupPlace, SurfaceRole, WindowAttributes};
-use smudge_platform::wayland::lock;
 use smudge_platform::{RendererChoice, RunUntil, WindowOptions, run_with};
 use smudge_text::{TextInputExt, label, text_input};
 use smudge_widgets::{FieldExt, button, column, field, hyperlink, radio_group, separator};

@@ -124,6 +124,12 @@ An application for Linux that only runs on Wayland names `wayland` in place of `
 smudge = { version = "0.7", default-features = false, features = ["wayland", "bundled-fonts"] }
 ```
 
+One that only runs on X11 names `x11` instead, as [`x11`](#x11) describes:
+
+```toml
+smudge = { version = "0.7", default-features = false, features = ["x11", "bundled-fonts"] }
+```
+
 An application that wants these switchable at build time forwards the features through its own:
 
 ```toml
@@ -143,9 +149,15 @@ With this manifest, `cargo build --release` builds the defaults, `--no-default-f
 
 ### `wayland`
 
-The windows of `window`, on Linux and the BSDs for Wayland alone, new in 0.7.1. The application then loads none of the X11 libraries. What is lost: the application does not start where there is only an X server. Started there, `run` returns an error that says so, also when another crate of the build turns on X11 in the windowing library. On Windows, macOS, Android and the web, `wayland` is the same as `window`.
+The windows of `window`, on Linux and the BSDs for Wayland alone, new in 0.8. The application then loads none of the X11 libraries. What is lost: the application does not start where there is only an X server. Started there, `run` returns an error that says so, also when another crate of the build turns on X11 in the windowing library. On Windows, macOS, Android and the web, `wayland` is the same as `window`.
 
 `window` includes `wayland` and adds X11, and it is on by default, so the dependency needs `default-features = false`. Cargo joins the features that all crates of a build ask for. When a library that the application depends on asks for `window`, the application gets X11 again. `a11y`, `gpu`, `devtools` and `hot-reload` ask for `window` too, so an application for Wayland alone does without them, which includes the support for screen readers. To see whether something brings X11 back, look for `x11-dl` in the output of `cargo tree`.
+
+### `x11`
+
+The windows of `window`, on Linux and the BSDs for X11 alone, new in 0.8. The application then compiles no Wayland crate and loads no Wayland library. In a Wayland session it runs on the X server that the compositor brings, as programs without Wayland support do. Where there is no X server, `run` returns an error that says so. What is lost is what only Wayland has: [desktop shells](/guide/shells) and the module `smudge::window::wayland`. On Windows, macOS, Android and the web, `x11` is the same as `window`.
+
+The dependency needs `default-features = false` here too, and a library that asks for `window` or `wayland` brings Wayland back. To see whether something does, look for `wayland-client` in the output of `cargo tree`.
 
 ### `a11y`
 

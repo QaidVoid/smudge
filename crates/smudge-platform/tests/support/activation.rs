@@ -8,12 +8,12 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::wayland::{self, wayland_client};
 use smudge_core::element::Element;
 use smudge_core::input::Handled;
 use smudge_core::style::pct;
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window::{self, Capability};
-use smudge_platform::wayland::{self, wayland_client};
 use smudge_platform::{RendererChoice, run_with};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::WlBuffer;

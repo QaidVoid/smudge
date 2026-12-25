@@ -2,7 +2,7 @@
 
 <p class="lead">A bar, a wallpaper or a notification sits at a fixed place on a monitor instead of in a window that people move. On a Wayland compositor that offers the layer shell protocol, a Smudge app can show such surfaces.</p>
 
-The protocol is `zwlr_layer_shell_v1` in version 4 or newer. X11, macOS, Windows, the web and Android have no such surfaces here.
+The protocol is `zwlr_layer_shell_v1` in version 4 or newer. X11, macOS, Windows, the web and Android have no such surfaces here. The app needs the feature `window` or `wayland` of `smudge`. With [`x11`](/guide/small-binary#x11) alone, the run ends with `PlatformError::Unsupported(Capability::LayerShell)`, and the module `smudge::window::wayland` does not exist.
 
 A surface that covers the whole monitor does not lock the session. When the program ends, everything behind it is open again. A lock screen [asks for the lock](#locking-the-session) instead.
 

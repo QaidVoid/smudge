@@ -367,7 +367,7 @@ impl FakeLoop {
             },
             renderer: RendererChoice::Cpu,
             #[cfg(not(target_family = "wasm"))]
-            #[cfg(feature = "wayland")]
+            #[cfg(feature = "_window")]
             desktop_theme: None,
             build: Box::new(move |config, prepare| {
                 App::prepared(config, clock.into(), prepare, build)
@@ -399,7 +399,7 @@ impl FakeLoop {
             output: self.outputs.first().map(|output| output.id),
             ime_off_for_passwords: false,
             #[cfg(all(
-                feature = "wayland",
+                feature = "_window",
                 unix,
                 not(any(
                     target_os = "redox",

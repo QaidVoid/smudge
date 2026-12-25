@@ -13,7 +13,7 @@ use smudge_cpu::{CpuRenderer, XrgbRenderer};
 use smudge_gpu::AdapterSummary;
 use web_time::Instant;
 
-#[cfg(all(feature = "wayland", not(target_os = "android")))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 use crate::backend::winit::CpuPresenter;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::backend::{ExternalPresenter, Outcome};
@@ -185,7 +185,7 @@ impl CpuFrames {
 
     /// Creates the renderer for a surface that shows what is behind it. Its
     /// words are `0xAARRGGBB` with the colors multiplied by the alpha.
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(all(feature = "wayland", target_os = "linux"), test))]
     pub(crate) fn with_alpha(width: u32, height: u32, show_damage: bool) -> CpuFrames {
         CpuFrames::keeping(u32::MAX, width, height, show_damage)
     }
@@ -790,7 +790,7 @@ pub(crate) enum Attempt<T> {
     #[cfg(any(feature = "gpu", test, not(target_arch = "wasm32")))]
     Missed,
     /// The window is covered, so it owes the frame until it shows again.
-    #[cfg(any(feature = "gpu", all(test, feature = "wayland")))]
+    #[cfg(any(feature = "gpu", all(test, feature = "_window")))]
     Covered,
 }
 
@@ -895,7 +895,7 @@ pub(crate) struct PresentedFrame {
     pub(crate) coverage: RasterDraw,
 }
 
-#[cfg(any(feature = "gpu", all(test, feature = "wayland")))]
+#[cfg(any(feature = "gpu", all(test, feature = "_window")))]
 impl PresentedFrame {
     pub(crate) fn full_surface_pixels(self) -> u64 {
         u64::from(self.stats.surface_width) * u64::from(self.stats.surface_height)
@@ -908,7 +908,7 @@ impl PresentedFrame {
 /// state of the CPU path dwarf a boxed pointer, and the enum only dispatches.
 pub(crate) enum Presenter {
     /// The CPU renderer, presenting through the software surface.
-    #[cfg(all(feature = "wayland", not(target_os = "android")))]
+    #[cfg(all(feature = "_window", not(target_os = "android")))]
     Cpu(Box<CpuPresenter>),
     /// The GPU renderer, presenting through a wgpu surface.
     #[cfg(feature = "gpu")]
@@ -927,7 +927,7 @@ pub(crate) enum Presenter {
     #[cfg(all(feature = "wayland", target_os = "linux"))]
     Shm(Box<crate::wayland::ShmPresenter>),
     /// The CPU renderer, presenting to a surface in memory.
-    #[cfg(all(test, feature = "wayland", not(target_arch = "wasm32")))]
+    #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
     Fake(Box<crate::backend::fake::FakePresenter>),
 }
 
@@ -937,9 +937,9 @@ impl Presenter {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
             Presenter::External(external) => external.presenter.reads_areas(),
-            #[cfg(all(test, feature = "wayland", not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Presenter::Fake(fake) => fake.reads_areas(),
-            #[cfg(all(feature = "wayland", not(target_os = "android")))]
+            #[cfg(all(feature = "_window", not(target_os = "android")))]
             Presenter::Cpu(_) => true,
             #[cfg(feature = "gpu")]
             Presenter::Gpu(_) => true,
@@ -974,7 +974,7 @@ impl Presenter {
         driven: bool,
     ) -> Result<Attempt<(PresentedFrame, Duration)>, PlatformError> {
         match *self {
-            #[cfg(all(feature = "wayland", not(target_os = "android")))]
+            #[cfg(all(feature = "_window", not(target_os = "android")))]
             Presenter::Cpu(ref mut cpu) => Ok(cpu
                 .render_and_present(frame, over, driven)?
                 .map_or(Attempt::Skipped, Attempt::Presented)),
@@ -987,7 +987,7 @@ impl Presenter {
             Presenter::Embedded(_) => Ok(Attempt::Skipped),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Presenter::Shm(ref mut shm) => shm.render_and_present(frame, over, driven),
-            #[cfg(all(test, feature = "wayland", not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Presenter::Fake(ref mut fake) => Ok(fake.render_and_present(frame, over, driven)),
             #[cfg(feature = "gpu")]
             Presenter::Gpu(ref mut gpu) => {
@@ -1011,7 +1011,7 @@ impl Presenter {
     /// frame, or `None` when that is unknown.
     pub(crate) fn raster_pixels(&mut self, presented: PresentedFrame) -> Option<u64> {
         match *self {
-            #[cfg(all(feature = "wayland", not(target_os = "android")))]
+            #[cfg(all(feature = "_window", not(target_os = "android")))]
             Presenter::Cpu(ref mut cpu) => cpu.frames.raster_pixels(presented.coverage),
             #[cfg(not(target_arch = "wasm32"))]
             Presenter::External(_) => None,
@@ -1022,7 +1022,7 @@ impl Presenter {
             Presenter::Embedded(_) => None,
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Presenter::Shm(ref mut shm) => shm.frames.raster_pixels(presented.coverage),
-            #[cfg(all(test, feature = "wayland", not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Presenter::Fake(ref mut fake) => fake.frames.raster_pixels(presented.coverage),
             #[cfg(feature = "gpu")]
             Presenter::Gpu(_) => Some(presented.full_surface_pixels()),
@@ -1046,7 +1046,7 @@ impl Presenter {
     #[cfg(feature = "_devtools")]
     pub(crate) fn set_overlay(&mut self, shown: bool) {
         match *self {
-            #[cfg(all(feature = "wayland", not(target_os = "android")))]
+            #[cfg(all(feature = "_window", not(target_os = "android")))]
             Presenter::Cpu(ref mut cpu) => cpu.frames.set_overlay(shown),
             #[cfg(not(target_arch = "wasm32"))]
             Presenter::External(_) => {}
@@ -1057,7 +1057,7 @@ impl Presenter {
             Presenter::Embedded(_) => {}
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Presenter::Shm(ref mut shm) => shm.frames.set_overlay(shown),
-            #[cfg(all(test, feature = "wayland", not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Presenter::Fake(ref mut fake) => fake.frames.set_overlay(shown),
             #[cfg(feature = "gpu")]
             Presenter::Gpu(_) => {}
@@ -1071,7 +1071,7 @@ impl Presenter {
         height: NonZeroU32,
     ) -> Result<(), PlatformError> {
         match *self {
-            #[cfg(all(feature = "wayland", not(target_os = "android")))]
+            #[cfg(all(feature = "_window", not(target_os = "android")))]
             Presenter::Cpu(ref mut cpu) => cpu.resize(width, height),
             #[cfg(not(target_arch = "wasm32"))]
             Presenter::External(ref mut external) => {
@@ -1088,7 +1088,7 @@ impl Presenter {
             }
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Presenter::Shm(ref mut shm) => shm.resize(width, height),
-            #[cfg(all(test, feature = "wayland", not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Presenter::Fake(ref mut fake) => fake.resize(width.get(), height.get()),
             #[cfg(feature = "gpu")]
             Presenter::Gpu(ref mut gpu) => gpu.resize(width.get(), height.get()),
@@ -1099,7 +1099,7 @@ impl Presenter {
     #[cfg(feature = "gpu")]
     pub(crate) fn adapter_summary(&self) -> Option<AdapterSummary> {
         match *self {
-            #[cfg(all(feature = "wayland", not(target_os = "android")))]
+            #[cfg(all(feature = "_window", not(target_os = "android")))]
             Presenter::Cpu(_) => None,
             #[cfg(not(target_arch = "wasm32"))]
             Presenter::External(_) => None,
@@ -1110,7 +1110,7 @@ impl Presenter {
             Presenter::Embedded(_) => None,
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Presenter::Shm(_) => None,
-            #[cfg(all(test, feature = "wayland", not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Presenter::Fake(_) => None,
             Presenter::Gpu(ref gpu) => Some(gpu.adapter_summary()),
         }

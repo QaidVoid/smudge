@@ -263,7 +263,7 @@ impl Embedded {
                 ..WindowOptions::default()
             },
             renderer: RendererChoice::Cpu,
-            #[cfg(feature = "wayland")]
+            #[cfg(feature = "_window")]
             desktop_theme: None,
             build: Box::new(|config, prepare| {
                 App::prepared(config, app_clock.into(), prepare, build)

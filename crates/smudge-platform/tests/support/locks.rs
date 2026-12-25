@@ -10,6 +10,8 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::wayland::lock::{self, LockState};
+use crate::wayland::wayland_client::Connection;
 use smudge_core::element::{Element, Placement};
 use smudge_core::geometry::{Color, Rect, Size};
 use smudge_core::input::{Handled, Key};
@@ -20,9 +22,7 @@ use smudge_core::widget::{Panel, panel};
 use smudge_core::window::{
     self, Capability, Output, PopupPlace, SurfaceRole, WindowAttributes, WindowHandle,
 };
-use smudge_platform::wayland::lock::{self, LockState};
-use smudge_platform::wayland::wayland_client::Connection;
-use smudge_platform::{RendererChoice, RunUntil, WindowOptions, run_with, wayland};
+use smudge_platform::{RendererChoice, RunUntil, WindowOptions, run_with};
 use smudge_text::{TextInputExt, text_input};
 use wayland_server::Resource;
 use wayland_server::protocol::wl_keyboard::{KeyState, WlKeyboard};
@@ -40,6 +40,7 @@ use crate::scripted::{Desk, Offer, Scripted, Surface};
 use crate::server::screen::Picture;
 use crate::server::{Client, Wayland, wait_for};
 use crate::toplevels::{corner, frame, gone, start_native};
+use crate::wayland;
 
 pub(crate) const CHECKS: &[(&str, Check)] = &[
     (

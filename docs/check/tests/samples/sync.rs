@@ -356,7 +356,7 @@ fn the_facade_feature_table_lists_every_public_feature_once() {
         .into_iter()
         .filter_map(|line| line.split_once(" = "))
         .map(|(name, _)| name)
-        .filter(|name| *name != "default")
+        .filter(|name| *name != "default" && !name.starts_with('_'))
         .collect();
     listed.sort_unstable();
     public.sort_unstable();
@@ -407,6 +407,17 @@ fn the_wayland_sample_of_the_small_binary_guide_matches_the_built_consumer() {
         .split("```toml")
         .find(|block| block.contains("\"wayland\""))
         .expect("the page shows how to build for Wayland alone");
+    assert_eq!(smudge_dependency(sample), smudge_dependency(consumer));
+}
+
+#[test]
+fn the_x11_sample_of_the_small_binary_guide_matches_the_built_consumer() {
+    let page = include_str!("../../../guide/small-binary.md");
+    let consumer = include_str!("../../../../tests/consumers/x11-only/Cargo.toml");
+    let sample = page
+        .split("```toml")
+        .find(|block| block.contains("\"x11\""))
+        .expect("the page shows how to build for X11 alone");
     assert_eq!(smudge_dependency(sample), smudge_dependency(consumer));
 }
 

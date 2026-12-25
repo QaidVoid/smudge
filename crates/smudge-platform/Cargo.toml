@@ -35,10 +35,16 @@ default = ["window", "a11y"]
 # program draws needs none of it, and without it no window system is linked.
 # The web cannot do without it. It has no effect on Android, whose window
 # comes from another crate.
-window = ["wayland", "softbuffer?/x11", "softbuffer?/x11-dlopen", "winit?/x11"]
+window = ["wayland", "x11"]
 # The same windows, on Linux and the BSDs for Wayland alone, so that no X11
 # library is loaded. Elsewhere it is the same as `window`.
-wayland = ["dep:arboard", "dep:bytemuck", "dep:kbvm", "dep:objc2-app-kit", "dep:raw-window-handle", "dep:rustix", "dep:softbuffer", "dep:wayland-backend", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-wlr", "dep:windows-sys", "dep:winit", "dep:xcursor"]
+wayland = ["_window", "dep:bytemuck", "dep:kbvm", "dep:wayland-backend", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-wlr", "dep:xcursor", "softbuffer?/wayland", "softbuffer?/wayland-dlopen", "winit?/wayland", "winit?/wayland-dlopen"]
+# The same windows, on Linux and the BSDs for X11 alone, so that no Wayland
+# library is loaded. Elsewhere it is the same as `window`.
+x11 = ["_window", "softbuffer?/x11", "softbuffer?/x11-dlopen", "winit?/x11"]
+# What `wayland` and `x11` share. No build names it, because the windowing
+# library does not compile on Linux without one of the two.
+_window = ["dep:arboard", "dep:objc2-app-kit", "dep:raw-window-handle", "dep:rustix", "dep:softbuffer", "dep:windows-sys", "dep:winit"]
 # The GPU renderer and its wgpu presentation path. futures-executor blocks on
 # wgpu's adapter and device requests, which are immediately ready on native.
 # It presents to the windows of this crate, so it implies `window`.
@@ -89,9 +95,10 @@ wayland-backend = { version = "0.3.17", default-features = false, features = ["c
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { version = "1.1.5", default-features = false, features = ["net", "std"] }
-wayland-protocols = { version = "0.32.13", default-features = false, features = ["server"] }
+wayland-client = { version = "0.31.15", default-features = false }
+wayland-protocols = { version = "0.32.13", default-features = false, features = ["client", "server", "staging", "unstable"] }
 wayland-protocols-misc = { version = "0.3.12", default-features = false, features = ["client"] }
-wayland-protocols-wlr = { version = "0.3.12", default-features = false, features = ["server"] }
+wayland-protocols-wlr = { version = "0.3.12", default-features = false, features = ["client", "server"] }
 wayland-server = { version = "0.31.14", default-features = false }
 zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 
@@ -103,8 +110,8 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 raw-window-handle = { version = "0.6.2", default-features = false, optional = true }
-softbuffer = { version = "0.4", default-features = false, features = ["wayland", "wayland-dlopen"], optional = true }
-winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen"], optional = true }
+softbuffer = { version = "0.4", default-features = false, optional = true }
+winit = { version = "0.30", default-features = false, features = ["rwh_06"], optional = true }
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 accesskit_winit = { version = "0.34.2", default-features = false, features = ["accesskit_unix", "async-io", "rwh_06"], optional = true }
@@ -120,11 +127,11 @@ sys-locale = { version = "0.3.2", default-features = false }
 [[test]]
 name = "servers"
 harness = false
-required-features = ["window"]
+required-features = ["_window"]
 
 [[test]]
 name = "desktop_theme"
-required-features = ["window"]
+required-features = ["_window"]
 
 [[example]]
 name = "boxes"
