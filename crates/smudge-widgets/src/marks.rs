@@ -10,7 +10,7 @@ use smudge_core::element::Element;
 use smudge_core::geometry::{Point, Rect};
 use smudge_core::paint::PaintOp;
 use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
-use smudge_core::style::MarkPath;
+use smudge_core::style::{MarkPath, WritingDirection};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Widget};
 
@@ -31,7 +31,7 @@ pub(crate) enum Shape {
     Restore,
     /// The cross of a close button.
     Close,
-    /// The triangle of a closed section, which points right.
+    /// The triangle of a closed section, which points to its opening side.
     Closed,
     /// The triangle of an open section, which points down.
     Opened,
@@ -71,7 +71,10 @@ impl Widget for Mark {
                 .with_cap(LineCap::Round)
                 .with_join(LineJoin::Round),
         );
-        let area = cx.content;
+        let mut area = cx.content;
+        if shape == Shape::Closed && cx.writing_direction == WritingDirection::RightToLeft {
+            (area.x0, area.x1) = (area.x1, area.x0);
+        }
         let replaced = cx.style.paint.mark_path();
         let mut drawn = self.drawn.borrow_mut();
         if let Some((rect, line, path, op)) = &*drawn

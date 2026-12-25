@@ -20,8 +20,10 @@ use smudge_core::widget::{Panel, panel};
 /// and the supplied header, often a `label`. The header matches `:expanded`
 /// while open. The `collapsible-content` slot stays in the tree while its
 /// child exits or is absent, so styling the slot can paint its own box
-/// even when the section is closed. A stylesheet
-/// replaces the triangle with `mark-path`.
+/// even when the section is closed. The triangle points to the side of the
+/// key that opens the section. A stylesheet replaces it with `mark-path`,
+/// drawn for left-to-right sections, and right-to-left ones mirror the shape
+/// of a closed section.
 ///
 /// A screen reader hears the header as a button whose expanded state
 /// follows `open`.
@@ -87,8 +89,8 @@ where
         .child(show(move || visible.get(), content).style_name("collapsible-content"))
 }
 
-/// Draws a triangle that points along the fold: right while closed, down
-/// while open.
+/// Draws a triangle that points along the fold: to the side of the key that
+/// opens the section while it is closed, down while it is open.
 #[track_caller]
 fn disclosure(open: RwSignal<bool>) -> Element<Mark> {
     mark_showing(move || {

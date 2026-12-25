@@ -91,6 +91,23 @@ impl Scene {
         (ink.width(), ink.height())
     }
 
+    /// How many pixels of ink the left and the right half of it hold.
+    fn halves(&self) -> (usize, usize) {
+        let ink = self.ink().expect("something shows");
+        let middle = (ink.x0 + ink.x1) / 2.0;
+        let mut halves = (0, 0);
+        for (x, y) in (0..200).flat_map(|y| (0..320).map(move |x| (x, y))) {
+            if self.marked(x, y) {
+                if (x as f32) + 0.5 < middle {
+                    halves.0 += 1;
+                } else if (x as f32) + 0.5 > middle {
+                    halves.1 += 1;
+                }
+            }
+        }
+        halves
+    }
+
     fn semantics(&mut self) -> Vec<(Option<String>, Option<String>)> {
         let said = |node: SemanticsNode| (node.label, node.value);
         let nodes = self.window.app().semantics_nodes();
@@ -193,6 +210,33 @@ fn a_stylesheet_replaces_the_marks_of_a_sorted_column_by_direction() {
     assert_eq!(up.size(), (6.0, 6.0));
     let down = scene(&css, || sorted(SortDirection::Descending));
     assert_eq!(down.size(), (12.0, 3.0));
+}
+
+#[test]
+fn the_triangle_of_a_closed_section_points_to_the_key_that_opens_it() {
+    let mut closed = scene("disclosure { color: #ff00ff; }", || section(false));
+    let (left, right) = closed.halves();
+    assert!(left > right, "its base is on the left: {left} {right}");
+    closed.turn(RightToLeft);
+    assert_eq!(closed.halves(), (right, left), "it is mirrored");
+    closed.turn(WritingDirection::LeftToRight);
+    assert_eq!(closed.halves(), (left, right));
+
+    let flag = "disclosure { color: #ff00ff; mark-path: path('M0 0H12V3H3V12H0Z'); }";
+    let mut closed = scene(flag, || section(false));
+    let (left, right) = closed.halves();
+    assert!(left > right);
+    closed.turn(RightToLeft);
+    assert_eq!(
+        closed.halves(),
+        (right, left),
+        "a new shape is mirrored too"
+    );
+
+    let mut open = scene("disclosure { color: #ff00ff; }", || section(true));
+    let before = open.halves();
+    open.turn(RightToLeft);
+    assert_eq!(open.halves(), before, "an open one points down");
 }
 
 fn menu() -> AnyElement {
