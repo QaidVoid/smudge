@@ -85,6 +85,14 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         a_window_can_take_back_that_it_covers_the_screen_before_it_shows,
     ),
     (
+        "a_window_can_ask_to_be_maximized_before_it_shows",
+        a_window_can_ask_to_be_maximized_before_it_shows,
+    ),
+    (
+        "a_later_window_stays_as_large_as_the_compositor_opens_it",
+        a_later_window_stays_as_large_as_the_compositor_opens_it,
+    ),
+    (
         "code_changes_how_far_a_person_resizes_a_window",
         code_changes_how_far_a_person_resizes_a_window,
     ),
@@ -511,6 +519,36 @@ fn a_window_can_take_back_that_it_covers_the_screen_before_it_shows() -> Result<
     compositor.with(|desk| desk.tell(1, (0, 0), &[]));
     wait_for_size(&compositor, 1, (450, 300));
     assert!(client.finish());
+    Ok(())
+}
+
+fn a_window_can_ask_to_be_maximized_before_it_shows() -> Result<(), String> {
+    let compositor = Scripted::start("asks-early", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    compositor.with(|desk| desk.silent = true);
+    client.say("open plain");
+    asks(&compositor, 1);
+    client.say("maximize plain");
+    asked(&compositor, 1, "set_maximized");
+    client.say("maximize plain");
+    asked(&compositor, 1, "unset_maximized");
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_later_window_stays_as_large_as_the_compositor_opens_it() -> Result<(), String> {
+    for state in [State::Maximized, State::Fullscreen] {
+        let compositor = Scripted::start("opens-larger", offer(&[PLAIN]));
+        let mut client = start(&compositor);
+        compositor.with(move |desk| desk.starts = ((640, 480), vec![state]));
+        client.say("open plain");
+        wait_for_size(&compositor, 1, (640, 480));
+        settle(&compositor, &mut client);
+        let trace = compositor.with(|desk| desk.surfaces[1].trace.clone());
+        let undone = trace.iter().any(|one| one.starts_with("unset_"));
+        assert!(!undone, "{trace:#?}");
+        assert!(client.finish());
+    }
     Ok(())
 }
 
@@ -1828,6 +1866,25 @@ fn content(name: String) -> impl IntoElement {
     let scope = Owner::current().expect("a build has a scope");
     SCOPES.with_borrow_mut(|all| all.insert(name.clone(), scope));
     let (stands, types, touched) = (name.clone(), name.clone(), name.clone());
+    match &*name {
+        "hides-maximizes" => {
+            window::set_visible(false);
+            window::toggle_maximize();
+        }
+        "maximizes-hides" => {
+            window::toggle_maximize();
+            window::set_visible(false);
+        }
+        _ => {}
+    }
+    if name == "fixed" || name == "maximized" {
+        let (size, scale) = (window::size(), window::scale());
+        let (width, height) = (size.width, size.height);
+        let (maximized, resizable) = (window::maximized(), window::resizable());
+        println!(
+            "{name} builds {width}x{height} at {scale}, maximized {maximized}, resizable {resizable}"
+        );
+    }
     let on = name;
     RenderEffect::new(move || {
         if let Some(output) = window::output() {
@@ -2025,6 +2082,14 @@ fn follow(line: &str) -> bool {
             window::set_fullscreen(true);
             window::set_visible(false);
         }),
+        ["hide", name, "maximize"] => within(name, || {
+            window::set_visible(false);
+            window::toggle_maximize();
+        }),
+        ["maximize", name, "hide"] => within(name, || {
+            window::toggle_maximize();
+            window::set_visible(false);
+        }),
         ["show", name] => within(name, || window::set_visible(true)),
         ["cover", name, covers] => within(name, || window::set_fullscreen(covers == "true")),
         ["fixed", name, fixed] => within(name, || window::set_resizable(fixed != "true")),
@@ -2072,10 +2137,11 @@ pub(crate) fn frame(content: AnyElement) -> AnyElement {
 pub(crate) fn client(name: &str) -> Option<ExitCode> {
     ROOT.set(match name {
         "opens" | "opens-framed" | "opens-last" | "opens-usual" => "strip",
-        "first" | "first-framed" | "first-hidden" | "first-hidden-last" | "first-hides" => "plain",
+        "first" | "first-framed" | "first-hidden" | "first-hidden-last" | "first-hides"
+        | "first-hides-covers" | "first-covers-hides" => "plain",
         "first-bare-framed" => "bare",
         "first-maximized" => "maximized",
-        "first-hidden-fixed" => "fixed",
+        "first-fixed" | "first-hidden-fixed" => "fixed",
         "first-icon" => "icon",
         _ => return None,
     });
@@ -2096,13 +2162,21 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
         ..WindowOptions::default()
     };
     let tells = name == "first";
-    let hides = name == "first-hides";
+    let hides = name.starts_with("first-hides");
+    let covers = name.contains("-covers");
+    let covers_first = name.starts_with("first-covers");
     let build = move || {
         if starts_hidden {
             RenderEffect::new(|| println!("{} monitors", window::outputs().len()));
         }
-        if hides {
+        if covers_first {
+            window::set_fullscreen(true);
+        }
+        if hides || covers_first {
             window::set_visible(false);
+        }
+        if covers && !covers_first {
+            window::set_fullscreen(true);
         }
         if tells {
             tell_connection();

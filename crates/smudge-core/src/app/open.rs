@@ -5,12 +5,12 @@ use std::rc::Rc;
 use super::surfaces::{Slot, Surface, SurfaceOwner};
 use super::{App, AppConfig};
 use crate::element::{AnyElement, IntoElement};
-use crate::geometry::Point;
+use crate::geometry::{Point, Size};
 use crate::input::GesturePhase;
 use crate::reactive::{DeferredWakes, Owner, prelude::*};
 use crate::window::{
     Capability, SurfaceError, SurfaceId, SurfaceRole, SurfaceState, ToplevelKind, WindowAttributes,
-    WindowChange, WindowHandle,
+    WindowChange, WindowHandle, WindowState,
 };
 
 impl App {
@@ -99,6 +99,21 @@ impl App {
         );
         crate::window::show_title(&surface.window, attributes.title.clone());
         crate::window::report_role(&surface.window, &attributes.role);
+        let mut state = WindowState::default().with_resizable(attributes.resizable);
+        if let SurfaceRole::Toplevel(_) = attributes.role {
+            let least = attributes.min_size.unwrap_or_default();
+            let most = attributes
+                .max_size
+                .unwrap_or(Size::new(f32::INFINITY, f32::INFINITY));
+            state = state
+                .with_size(Size::new(
+                    attributes.size.width.max(least.width).min(most.width),
+                    attributes.size.height.max(least.height).min(most.height),
+                ))
+                .with_maximized(attributes.maximized)
+                .with_fullscreen(attributes.fullscreen);
+        }
+        crate::window::set_state(&surface.window, state);
         if let SurfaceRole::Popup(place) = attributes.role {
             surface.place = Some(place);
         }

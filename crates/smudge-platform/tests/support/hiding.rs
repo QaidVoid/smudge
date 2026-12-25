@@ -12,11 +12,11 @@ use wayland_server::protocol::wl_pointer::ButtonState;
 
 use crate::data::{FILES, compositor, pipe};
 use crate::keys::skip_to;
-use crate::layers::{enter, press, settle, start_with};
+use crate::layers::{WIDE, enter, press, settle, start_with};
 use crate::linux::{Check, this};
 use crate::scripted::Scripted;
 use crate::server::screen::Picture;
-use crate::server::{Client, Wayland, wait_for};
+use crate::server::{BACKEND, Client, Wayland, wait_for};
 use crate::toplevels::{fronts, still, typed};
 
 /// A window system that an ordinary app can run on.
@@ -82,6 +82,26 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_hidden_wayland_window_keeps_its_dialog_and_closes",
         || keeps_its_dialog(On::Wayland),
+    ),
+    (
+        "a_wayland_window_that_hides_keeps_what_the_app_just_asked_of_it",
+        a_wayland_window_that_hides_keeps_what_the_app_just_asked_of_it,
+    ),
+    (
+        "a_later_window_opens_maximized_and_hidden_when_its_build_asks",
+        a_later_window_opens_maximized_and_hidden_when_its_build_asks,
+    ),
+    (
+        "a_window_that_is_toggled_twice_is_maximized_no_more",
+        a_window_that_is_toggled_twice_is_maximized_no_more,
+    ),
+    (
+        "an_app_with_a_hidden_window_hears_of_a_new_monitor",
+        an_app_with_a_hidden_window_hears_of_a_new_monitor,
+    ),
+    (
+        "a_late_drop_of_a_window_that_hid_leaves_the_next_drag_alone",
+        a_late_drop_of_a_window_that_hid_leaves_the_next_drag_alone,
     ),
     (
         "a_wayland_window_hides_often_and_leaves_nothing_behind",
@@ -246,7 +266,26 @@ fn comes_back_large(on: On) -> Result<(), String> {
         client.say("cover plain false");
         sees(&session, BLUE, (300, 200));
     }
+    for both in ["hide plain maximize", "maximize plain hide"] {
+        client.say(both);
+        lists(&session, &[]);
+        client.say("show plain");
+        typed(&client, "plain is maximized");
+        client.say("maximize plain");
+        sees(&session, BLUE, (300, 200));
+    }
     assert!(client.finish());
+
+    for name in ["first-hides-covers", "first-covers-hides"] {
+        let mut client = on.start(&session, name)?;
+        typed(&client, on.can());
+        stays_away(&session);
+        client.say("show plain");
+        sees(&session, BLUE, (1280, 720));
+        client.say("cover plain false");
+        sees(&session, BLUE, (300, 200));
+        assert!(client.finish());
+    }
 
     let mut client = on.start(&session, "first-maximized")?;
     typed(&client, "maximized is maximized");
@@ -283,9 +322,16 @@ fn starts_hidden(on: On) -> Result<(), String> {
         assert!(ended.is_some(), "the last window closed");
         assert!(client.finish());
     }
-    let client = on.start(&session, "first-hidden-fixed")?;
-    typed(&client, "fixed resizable false");
-    assert!(client.finish());
+    for name in ["first-hidden-fixed", "first-fixed"] {
+        let client = on.start(&session, name)?;
+        let (_, built) = client.until(|line| line.starts_with("fixed builds"));
+        let built = built.expect("the app builds");
+        assert_eq!(
+            built,
+            "fixed builds 300x200 at 1, maximized false, resizable false"
+        );
+        assert!(client.finish());
+    }
     Ok(())
 }
 
@@ -510,6 +556,141 @@ fn a_window_stays_as_large_as_the_compositor_opens_it() -> Result<(), String> {
     Ok(())
 }
 
+/// The compositor answers none of the requests, so nothing but the app knows them.
+fn a_wayland_window_that_hides_keeps_what_the_app_just_asked_of_it() -> Result<(), String> {
+    let asks = |compositor: &Scripted, client: &mut Client, what: &str| {
+        no_window(compositor);
+        client.say("show plain");
+        let at = window(compositor);
+        let trace = compositor.with(move |desk| desk.surfaces[at].trace.clone());
+        assert!(trace.iter().any(|one| one.starts_with(what)), "{trace:#?}");
+    };
+    for name in ["first-hides-covers", "first-covers-hides"] {
+        let compositor = compositor("hides-covering", 1);
+        let mut client = start_with(&compositor, name, |_| {});
+        settle(&compositor, &mut client);
+        asks(&compositor, &mut client, "set_fullscreen");
+        assert!(client.finish());
+    }
+    let compositor = compositor("hides-asking", 1);
+    let mut client = start_with(&compositor, "first", |_| {});
+    for (both, what) in [
+        ("hide plain maximize", "set_maximized"),
+        ("maximize plain hide", "set_maximized"),
+        ("hide plain cover", "set_fullscreen"),
+        ("cover plain hide", "set_fullscreen"),
+    ] {
+        window(&compositor);
+        settle(&compositor, &mut client);
+        client.say(both);
+        asks(&compositor, &mut client, what);
+    }
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_later_window_opens_maximized_and_hidden_when_its_build_asks() -> Result<(), String> {
+    for backend in ["", "native"] {
+        for name in ["hides-maximizes", "maximizes-hides"] {
+            let compositor = compositor("builds-large", 1);
+            let mut client = start_with(&compositor, "first", |command| {
+                command.env(BACKEND, backend);
+            });
+            let first = window(&compositor);
+            client.say(&format!("open {name}"));
+            settle(&compositor, &mut client);
+            let shows = move |desk: &crate::scripted::Desk| {
+                let mut all = desk.surfaces.iter().enumerate();
+                let other = all.find(|(at, one)| {
+                    *at != first && one.alive && one.toplevel.is_some() && one.picture.is_some()
+                });
+                other.map(|(_, one)| one.trace.clone())
+            };
+            assert_eq!(
+                compositor.with(move |desk| shows(desk)),
+                None,
+                "{name} starts hidden"
+            );
+            client.say(&format!("show {name}"));
+            let trace = compositor.wait("no window", shows);
+            let asked = trace.iter().rfind(|one| one.ends_with("set_maximized"));
+            let asked = asked.map(String::as_str);
+            assert_eq!(asked, Some("set_maximized"), "{backend} {name}: {trace:#?}");
+            assert!(client.finish());
+        }
+    }
+    Ok(())
+}
+
+/// The compositor answers neither request, so nothing but the app knows the first.
+fn a_window_that_is_toggled_twice_is_maximized_no_more() -> Result<(), String> {
+    for backend in ["", "native"] {
+        let compositor = compositor("toggles", 1);
+        let mut client = start_with(&compositor, "first", |command| {
+            command.env(BACKEND, backend);
+        });
+        let at = window(&compositor);
+        settle(&compositor, &mut client);
+        for _ in 0..3 {
+            client.say("maximize plain");
+        }
+        settle(&compositor, &mut client);
+        let trace = compositor.with(move |desk| desk.surfaces[at].trace.clone());
+        let asked = trace.iter().filter(|one| one.ends_with("set_maximized"));
+        let asked: Vec<&str> = asked.map(String::as_str).collect();
+        let turns = ["set_maximized", "unset_maximized", "set_maximized"];
+        assert_eq!(asked, turns, "{backend}");
+        assert!(client.finish());
+    }
+    Ok(())
+}
+
+fn an_app_with_a_hidden_window_hears_of_a_new_monitor() -> Result<(), String> {
+    for backend in ["", "native"] {
+        let compositor = compositor("hides-monitors", 1);
+        let client = start_with(&compositor, "first-hidden-last", |command| {
+            command.env(BACKEND, backend);
+        });
+        typed(&client, "1 monitors");
+        compositor.with(|desk| desk.plug(WIDE));
+        typed(&client, "2 monitors");
+        assert!(client.finish());
+    }
+    Ok(())
+}
+
+fn a_late_drop_of_a_window_that_hid_leaves_the_next_drag_alone() -> Result<(), String> {
+    let compositor = compositor("hides-hover", 1);
+    let mut client = start_with(&compositor, "hides-files", |_| {});
+    let first = window(&compositor);
+    settle(&compositor, &mut client);
+    compositor.with(move |desk| desk.drag(first, &[FILES], (5.0, 6.0)));
+    skip_to(&client, "window hears of []");
+    let mut early = pipe(&compositor);
+    compositor.with(|desk| desk.let_go());
+    settle(&compositor, &mut client);
+    client.say("hide");
+    no_window(&compositor);
+    client.say("show");
+    let again = window(&compositor);
+    settle(&compositor, &mut client);
+    compositor.with(move |desk| desk.drag(again, &[FILES], (7.0, 8.0)));
+    skip_to(&client, "window hears of []");
+    let mut late = pipe(&compositor);
+    let sent = early.write_all(b"file:///tmp/early.txt\r\n");
+    sent.expect("the app reads");
+    drop(early);
+    thread::sleep(Duration::from_millis(300));
+    let sent = late.write_all(b"file:///tmp/late.txt\r\n");
+    sent.expect("the app reads");
+    drop(late);
+    let (heard, last) = client.until(|line| line.contains("late.txt"));
+    assert!(last.is_some(), "{heard:#?}");
+    assert_eq!(heard, Vec::<String>::new());
+    assert!(client.finish());
+    Ok(())
+}
+
 fn a_wayland_window_takes_files_and_copies_after_it_hid() -> Result<(), String> {
     let compositor = compositor("hides-files", 1);
     let mut client = start_with(&compositor, "hides-files", |_| {});
@@ -544,8 +725,17 @@ fn a_wayland_window_takes_files_and_copies_after_it_hid() -> Result<(), String> 
 }
 
 fn a_wayland_window_that_hid_gets_no_files_of_an_earlier_drop() -> Result<(), String> {
+    for backend in ["", "native"] {
+        gets_no_files_of_an_earlier_drop(backend)?;
+    }
+    Ok(())
+}
+
+fn gets_no_files_of_an_earlier_drop(backend: &str) -> Result<(), String> {
     let compositor = compositor("hides-drops", 1);
-    let mut client = start_with(&compositor, "hides-files", |_| {});
+    let mut client = start_with(&compositor, "hides-files", |command| {
+        command.env(BACKEND, backend);
+    });
     let first = window(&compositor);
     settle(&compositor, &mut client);
     let drops = |client: &Client, at: usize| {

@@ -208,6 +208,10 @@ impl Toplevel {
         if changed.contains(&true) {
             self.limit(toplevel);
         }
+        let maximized = attributes.maximized;
+        if self.maximized.replace(maximized) != maximized {
+            maximize(toplevel, maximized);
+        }
         let fullscreen = attributes.fullscreen;
         if self.fullscreen.replace(fullscreen) != fullscreen {
             cover(toplevel, fullscreen);
@@ -308,12 +312,9 @@ impl Toplevel {
                 toplevel.show_window_menu(&press.seat, press.serial, x, y);
             }
             WindowCommand::ToggleMaximize => {
-                self.maximized.set(!now.maximized);
-                if now.maximized {
-                    toplevel.unset_maximized();
-                } else {
-                    toplevel.set_maximized();
-                }
+                let maximized = !self.maximized.get();
+                self.maximized.set(maximized);
+                maximize(toplevel, maximized);
             }
             WindowCommand::Minimize => toplevel.set_minimized(),
             WindowCommand::MoveTo(output) if now.fullscreen => {
@@ -389,6 +390,15 @@ impl Toplevel {
     /// Returns whether the window opens over a whole screen.
     pub(super) fn starts_fullscreen(&self) -> bool {
         self.fullscreen.get()
+    }
+}
+
+/// Asks the compositor to maximize the window or not to.
+fn maximize(toplevel: &XdgToplevel, maximized: bool) {
+    if maximized {
+        toplevel.set_maximized();
+    } else {
+        toplevel.unset_maximized();
     }
 }
 

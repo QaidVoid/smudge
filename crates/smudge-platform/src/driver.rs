@@ -560,6 +560,7 @@ pub(crate) fn opens_so(attributes: &mut WindowAttributes, command: &WindowComman
         WindowCommand::SetMinSize(size) => attributes.min_size = size,
         WindowCommand::SetMaxSize(size) => attributes.max_size = size,
         WindowCommand::SetFullscreen(fullscreen) => attributes.fullscreen = fullscreen,
+        WindowCommand::ToggleMaximize => attributes.maximized = !attributes.maximized,
         WindowCommand::SetResizable(resizable) => attributes.resizable = resizable,
         WindowCommand::MoveTo(output) => attributes.output = Some(output),
         WindowCommand::SetLayer(ref layer) if matches!(attributes.role, SurfaceRole::Layer(_)) => {
@@ -827,6 +828,7 @@ impl Driver {
             app.set_role(&options.window.role);
             app.set_languages(&options.languages);
             app.set_outputs(outputs.clone());
+            app.set_window_state(geometry);
             if let Some(surface) = &surface {
                 app.set_output(surface.output);
             }
@@ -868,7 +870,6 @@ impl Driver {
         });
         #[cfg(all(feature = "window", not(target_os = "android")))]
         backend.lend_handles(app.root_surface());
-        app.set_window_state(geometry);
         app.set_clipboard(backend.clipboard());
         app.configure(setup.configure);
 

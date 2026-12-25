@@ -768,8 +768,9 @@ pub fn supports(capability: Capability) -> bool {
 ///
 /// While maximized, this is the last unmaximized size, or the requested
 /// restore size if the window opened maximized. On the web it is the canvas
-/// size. It reads as zero until the windowing layer reports a size and
-/// outside a live application.
+/// size. An ordinary window reads the size it asks for until the windowing layer
+/// reports one. This reads as zero where nothing reports a size, as in the first
+/// window of a headless app, and outside a live application.
 ///
 /// A binding that reads this reruns when the reported size changes.
 ///

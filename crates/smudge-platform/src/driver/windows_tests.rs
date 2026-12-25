@@ -1821,3 +1821,36 @@ fn a_closed_first_window_is_on_no_monitor() {
     system.settle(&mut driver);
     assert_eq!(on.take(), [None]);
 }
+
+#[test]
+fn the_build_of_a_later_window_knows_how_it_opens() {
+    type Read = (Size, bool, bool, bool);
+    let (mut system, mut driver) = start(RunUntil::default(), pad);
+    let mut reads = |attributes| -> Option<Read> {
+        let read = Rc::new(Cell::new(None));
+        let seen = Rc::clone(&read);
+        open(&mut system, &mut driver, attributes, move || {
+            let (maximized, fullscreen) = (window::maximized(), window::fullscreen());
+            seen.set(Some((
+                window::size(),
+                window::resizable(),
+                maximized,
+                fullscreen,
+            )));
+            pad()
+        });
+        read.get()
+    };
+    let size = Size::new(80.0, 60.0);
+    let fixed = small("Fixed").resizable(false);
+    assert_eq!(reads(fixed), Some((size, false, false, false)));
+    let large = small("Large").maximized(true);
+    assert_eq!(reads(large), Some((size, true, true, false)));
+    let covers = small("Covers").fullscreen(true);
+    assert_eq!(reads(covers), Some((size, true, false, true)));
+    let limited = small("Limited")
+        .min_size(Size::new(100.0, 10.0))
+        .max_size(Size::new(200.0, 50.0));
+    let within = Size::new(100.0, 50.0);
+    assert_eq!(reads(limited), Some((within, true, false, false)));
+}

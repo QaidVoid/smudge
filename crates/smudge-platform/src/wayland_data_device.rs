@@ -827,22 +827,24 @@ impl State {
         }
     }
 
-    /// Applies data only to the matching live offer or pending drop.
+    /// Applies data only to the matching live offer or pending drop. A drop without
+    /// a surface ends like one without files. One that ends without files leaves the
+    /// hover alone that a later drag or drop of its seat shows.
     fn complete_transfer(&mut self, completion: Completion) {
         let Completion { id, paths } = completion;
         if let Some(drop) = self.drops.remove(&id) {
-            let files = paths.unwrap_or_default();
+            let files = drop.surface.and(paths).unwrap_or_default();
             let files = files.into_iter().map(DroppedFile::from_path).collect();
             let (event, offer) = finish_drop(drop.offer, files, drop.position);
             self.dropped
                 .extend(offer.map(|offer| (drop.surface, offer)));
-            if !matches!(event, InputEvent::FileHoverCancelled)
-                || self
-                    .seats
-                    .get(&drop.seat)
-                    .and_then(|seat| seat.drag.hover())
-                    .is_none()
-            {
+            let hovers = self
+                .seats
+                .get(&drop.seat)
+                .is_some_and(|seat| seat.drag.hover().is_some());
+            let mut later = self.drops.range(id..);
+            let is_last = !hovers && later.all(|(_, other)| other.seat != drop.seat);
+            if is_last || !matches!(event, InputEvent::FileHoverCancelled) {
                 self.publish_drag_events(drop.seat, drop.surface, vec![event]);
             }
             return;

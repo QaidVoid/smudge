@@ -948,6 +948,7 @@ fn start_hover(
     writer: &mut Option<std::io::PipeWriter>,
 ) {
     let seat = state.seats.get_mut(&7).expect("seat");
+    let over = Some(*seat.drag.surface.get_or_insert_with(surface));
     let mut events = Vec::new();
     seat.drag.enter(
         DragOffer {
@@ -966,7 +967,7 @@ fn start_hover(
         },
         &mut events,
     );
-    state.publish_drag_events(7, None, events);
+    state.publish_drag_events(7, over, events);
 }
 
 fn pump_drag_result(reader: &mut super::Reader) {
@@ -1285,8 +1286,8 @@ fn files_that_arrive_late_stay_with_the_window_they_were_dropped_on() {
     state.transfers = Some(transfers);
     let [dropped_on, later] = [surface(), surface()].map(Some);
     let mut writer = None;
-    start_hover(&mut state, &conn, true, &mut writer);
     state.seats.get_mut(&7).expect("seat").drag.surface = dropped_on;
+    start_hover(&mut state, &conn, true, &mut writer);
     state.events.clear();
     state.drags.push((7, wl_data_device::Event::Drop));
     state.dispatch_drags(|_| (later, true));
@@ -1296,6 +1297,43 @@ fn files_that_arrive_late_stay_with_the_window_they_were_dropped_on() {
     assert!(matches!(
         state.events.as_slice(),
         [(over, InputEvent::FileDropped { .. })] if *over == dropped_on
+    ));
+}
+
+#[test]
+fn a_drop_of_a_window_that_hid_leaves_the_next_drop_alone() {
+    let Some((conn, mut state)) = inert_seats() else {
+        return;
+    };
+    let (transfers, mut reader) = super::Transfers::pair().expect("transfer link");
+    state.transfers = Some(transfers);
+    let [first, second] = [surface(), surface()].map(Some);
+    let mut drop_on = |over| {
+        let mut writer = None;
+        state.seats.get_mut(&7).expect("seat").drag.surface = over;
+        start_hover(&mut state, &conn, true, &mut writer);
+        state.drags.push((7, wl_data_device::Event::Drop));
+        state.dispatch_drags(|_| (over, true));
+        writer.expect("prefetch writer")
+    };
+    let [early, late] = [first, second].map(&mut drop_on);
+    for dropping in state.drops.values_mut() {
+        dropping.surface.take_if(|over| Some(*over) == first);
+    }
+    state.events.clear();
+
+    write_short_uri(early);
+    pump_drag_result(&mut reader);
+    state.finish_transfers();
+    assert!(state.events.is_empty(), "{:?}", state.events);
+    assert_eq!(state.drops.len(), 1);
+
+    write_short_uri(late);
+    pump_drag_result(&mut reader);
+    state.finish_transfers();
+    assert!(matches!(
+        state.events.as_slice(),
+        [(over, InputEvent::FileDropped { .. })] if *over == second
     ));
 }
 

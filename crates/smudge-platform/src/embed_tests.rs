@@ -1575,13 +1575,14 @@ fn the_state_the_host_reports_outlives_a_resize_and_a_request_to_change_it() {
         })
         .expect("the app shows several surfaces");
     let floating = TiledEdges::default();
-    assert_eq!(*state.borrow(), Some((false, floating, true)));
-    app.configure(bar.id(), SIZE, 1.0);
+    let fixed = Some((false, floating, false));
     assert_eq!(
         *state.borrow(),
-        Some((false, floating, false)),
-        "a surface that asked not to be resized starts that way"
+        fixed,
+        "a surface that asked not to be resized is built that way"
     );
+    app.configure(bar.id(), SIZE, 1.0);
+    assert_eq!(*state.borrow(), fixed);
 
     let left = TiledEdges {
         left: true,

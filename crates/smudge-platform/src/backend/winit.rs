@@ -820,7 +820,7 @@ fn open_window(
             fullscreen,
         })),
         #[cfg(not(target_arch = "wasm32"))]
-        asked: None,
+        asked: Asked::default(),
         #[cfg(not(target_arch = "wasm32"))]
         resized: false,
         translator: EventTranslator::new().with_touch_echo(x11),
@@ -862,6 +862,36 @@ fn open_window(
 fn remember_size(opens: &mut WindowAttributes, window: &Window, size: (u32, u32)) {
     if !window.is_maximized() && window.fullscreen().is_none() {
         opens.size = logical_size(size, window.scale_factor() as f32);
+    }
+}
+
+/// What the app asked of a window that the window system has not done yet. A window
+/// that hides before that still comes back that way.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Asked {
+    fullscreen: Option<bool>,
+    maximized: Option<bool>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Asked {
+    /// Maximizes `window`, or turns that around if it is so or was just asked to be.
+    fn toggle_maximize(&mut self, window: &Window) {
+        let pending = self.maximized.take();
+        let maximized = !pending.unwrap_or_else(|| window.is_maximized());
+        window.set_maximized(maximized);
+        if pending.is_some() || window.is_maximized() != maximized {
+            self.maximized = Some(maximized);
+        }
+    }
+
+    /// Forgets what `window` is by now.
+    fn settle(&mut self, window: &Window) {
+        self.fullscreen
+            .take_if(|covers| *covers == window.fullscreen().is_some());
+        self.maximized
+            .take_if(|maximized| *maximized == window.is_maximized());
     }
 }
 
@@ -921,10 +951,9 @@ pub(crate) struct WinitWindow {
     opens: Option<Box<WindowAttributes>>,
     /// How the window shows next, while it is off the screen.
     hidden: Option<Box<Hidden>>,
-    /// Whether the app last asked the window to cover a screen or not to, until it
-    /// has another size. A window that hides before that still comes back that way.
+    /// What the window system has yet to do.
     #[cfg(not(target_arch = "wasm32"))]
-    asked: Option<bool>,
+    asked: Asked,
     /// Whether the window took a new size at once, which no event tells.
     #[cfg(not(target_arch = "wasm32"))]
     resized: bool,
@@ -1028,7 +1057,8 @@ impl WinitWindow {
         if let Some(opens) = &mut self.opens {
             remember_size(opens, window, window.inner_size().into());
         }
-        let fullscreen = match (self.asked.take(), window.fullscreen()) {
+        let asked = std::mem::take(&mut self.asked);
+        let fullscreen = match (asked.fullscreen, window.fullscreen()) {
             (Some(true), None) => Some(Fullscreen::Borderless(None)),
             (Some(false), _) => None,
             (_, fullscreen) => fullscreen,
@@ -1038,7 +1068,7 @@ impl WinitWindow {
             if window.fullscreen().is_some() {
                 window.set_fullscreen(None);
             }
-            if is_maximized {
+            if is_maximized || asked.maximized == Some(true) {
                 window.set_maximized(false);
             }
         }
@@ -1055,7 +1085,7 @@ impl WinitWindow {
         ))]
         let is_maximized = self.show_after_hold.take().unwrap_or(is_maximized);
         self.hidden = Some(Box::new(Hidden {
-            maximized: is_maximized,
+            maximized: asked.maximized.unwrap_or(is_maximized),
             fullscreen,
         }));
         if let Some(opens) = &mut self.opens {
@@ -1297,9 +1327,12 @@ impl WinitWindow {
         match &mut self.hidden {
             Some(next) => next.fullscreen = fullscreen,
             None => {
-                self.asked = Some(fullscreen.is_some());
+                let covers = fullscreen.is_some();
                 if let Some(window) = &self.window {
                     window.set_fullscreen(fullscreen);
+                    if self.asked.fullscreen.is_some() || window.fullscreen().is_some() != covers {
+                        self.asked.fullscreen = Some(covers);
+                    }
                 }
             }
         }
@@ -1433,7 +1466,8 @@ impl WinitWindow {
                 return window.drag_resize_window(resize_direction(edge)).is_ok();
             }
             SurfaceRequest::Command(WindowCommand::ToggleMaximize) => {
-                window.set_maximized(!window.is_maximized());
+                #[cfg(not(target_arch = "wasm32"))]
+                self.asked.toggle_maximize(window);
             }
             SurfaceRequest::Command(WindowCommand::Focus) => window.focus_window(),
             SurfaceRequest::Command(WindowCommand::Minimize) => window.set_minimized(true),
@@ -1705,11 +1739,15 @@ impl ApplicationHandler<PlatformEvent> for Platform {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let WindowEvent::Resized(size) = event {
-            backend.asked = None;
-            if let Some(opens) = &mut backend.opens {
-                remember_size(opens, window, size.into());
-            }
+        if matches!(
+            event,
+            WindowEvent::Resized(_) | WindowEvent::RedrawRequested
+        ) {
+            backend.asked.settle(window);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (WindowEvent::Resized(size), Some(opens)) = (&event, &mut backend.opens) {
+            remember_size(opens, window, (*size).into());
         }
         let event = match event {
             WindowEvent::CloseRequested | WindowEvent::Destroyed => BackendEvent::Closed,
@@ -1813,15 +1851,8 @@ impl ApplicationHandler<PlatformEvent> for Platform {
         for (surface, resized) in take_resized(driver) {
             driver.event(surface, resized);
         }
-        // On Wayland no event tells that a window reached its first monitor.
         #[cfg(not(target_arch = "wasm32"))]
-        if std::mem::take(&mut self.monitors_may_change)
-            || driver
-                .panes
-                .iter_mut()
-                .map(|pane| pane.backend.winit())
-                .any(|window| window.window.is_some() && window.on.get().is_none())
-        {
+        if std::mem::take(&mut self.monitors_may_change) || misses_monitors(driver) {
             follow_monitors(&self.monitors, event_loop.available_monitors());
             report_monitors(driver, &self.monitors);
         }
@@ -1848,6 +1879,20 @@ impl ApplicationHandler<PlatformEvent> for Platform {
             self.error = driver.finish().err();
         }
     }
+}
+
+/// Returns whether the monitors may be others than the windows of `driver` know. On
+/// Wayland no event tells that a window reached its first monitor, and no window
+/// hears of a new monitor while all of them are hidden.
+#[cfg(not(target_arch = "wasm32"))]
+fn misses_monitors(driver: &mut Driver) -> bool {
+    let mut windows = driver.panes.iter_mut().map(|pane| pane.backend.winit());
+    let mut all_hide = true;
+    let unplaced = windows.any(|window| {
+        all_hide &= window.hidden.is_some();
+        window.window.is_some() && window.on.get().is_none()
+    });
+    unplaced || all_hide
 }
 
 /// Tells the app the monitors, and each window the one it is on.

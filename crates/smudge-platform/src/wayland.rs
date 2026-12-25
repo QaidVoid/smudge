@@ -738,6 +738,9 @@ impl Run {
             Some(News::Hides) => {
                 driver.event(surface, BackendEvent::SurfaceLost);
                 window.hide();
+                if let Some(data) = &window.shell.data {
+                    data.forget(surface);
+                }
             }
             Some(News::Shows) => window.open(),
             Some(News::Reopens) => {
