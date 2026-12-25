@@ -9,10 +9,10 @@ version.workspace = true
 
 [dependencies]
 futures-executor = { version = "0.3.34", optional = true }
-smudge-core = { version = "0.7.0", path = "../smudge-core", default-features = false }
-smudge-cpu = { version = "0.7.0", path = "../smudge-cpu" }
-smudge-devtools = { version = "0.7.0", path = "../smudge-devtools", default-features = false, optional = true }
-smudge-gpu = { version = "0.7.0", path = "../smudge-gpu", optional = true }
+smudge-core = { version = "0.8.0", path = "../smudge-core", default-features = false }
+smudge-cpu = { version = "0.8.0", path = "../smudge-cpu" }
+smudge-devtools = { version = "0.8.0", path = "../smudge-devtools", default-features = false, optional = true }
+smudge-gpu = { version = "0.8.0", path = "../smudge-gpu", optional = true }
 web-time = "1.1.0"
 
 [lints]
@@ -77,7 +77,7 @@ _devtools = ["dep:smudge-devtools", "smudge-core/devtools"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 accesskit = { version = "0.25.2", default-features = false, optional = true }
-smudge-a11y = { version = "0.7.0", path = "../smudge-a11y", optional = true }
+smudge-a11y = { version = "0.8.0", path = "../smudge-a11y", optional = true }
 
 [target.wasm32-unknown-unknown.dependencies]
 wasm-bindgen = "0.2.129"

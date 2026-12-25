@@ -1,4 +1,46 @@
 
+## [0.8.0](https://github.com/QaidVoid/smudge/compare/v0.7.0...v0.8.0) - 2026-12-25
+
+### ⛰️  Features
+
+- *(core)* Let stylesheets fade popups in and out - ([1bbf9cf](https://github.com/QaidVoid/smudge/commit/1bbf9cf3caeb355a8f98b3c454727769a6242ce3))
+- *(core)* Let apps and elements set the tooltip delay - ([881bf4d](https://github.com/QaidVoid/smudge/commit/881bf4d9b48c4aae11651ebe49423a61483daf64))
+- *(core)* Let stylesheets name the shapes and signs of widgets - ([52f5be6](https://github.com/QaidVoid/smudge/commit/52f5be66aa889cf1ab71a907f5e1804bb65c73f2))
+- *(core)* [**breaking**] Let stylesheets set the strokes of widgets - ([aa3f8e3](https://github.com/QaidVoid/smudge/commit/aa3f8e33a6ffe3bc7c03696a3bb4804ac4784896))
+- *(core)* Put a frame around a mounted window - ([4ccc171](https://github.com/QaidVoid/smudge/commit/4ccc171d4ea193b893129bb8329343d417a0fb54))
+- *(markdown)* Let stylesheets replace the bullet and other signs - ([117174a](https://github.com/QaidVoid/smudge/commit/117174ac8da7eea1dcab1b1bedcf438045424382))
+- *(platform)* [**breaking**] Let features work without a window system - ([1688b5a](https://github.com/QaidVoid/smudge/commit/1688b5a02656f6bf972ebe0be610197c9f8c0f4f))
+- *(platform)* Build for X11 without the Wayland libraries - ([1b973a2](https://github.com/QaidVoid/smudge/commit/1b973a25aa1f4a4b5959fbb2e70750445cf95d04))
+- *(platform)* Lend a window's Wayland surface as a native handle - ([f0a6498](https://github.com/QaidVoid/smudge/commit/f0a6498e9219dbd330cabfa554cdb054acd1a663))
+- *(platform)* Build for Wayland without the X11 libraries - ([fbfb632](https://github.com/QaidVoid/smudge/commit/fbfb632a0b134ba8d56eb6a32649d2107e9be32a))
+- *(platform)* Draw a frame when the compositor leaves it to the app - ([1b06c67](https://github.com/QaidVoid/smudge/commit/1b06c679092d1f7efc01d0e47f65ddc521d59432))
+- *(platform)* Lock the pointer beside a desktop shell - ([20b6f68](https://github.com/QaidVoid/smudge/commit/20b6f689ad629a2ec6729a9c9929ad5e96e47f1d))
+- *(platform)* Let screen readers read the windows of a shell - ([7fd78a8](https://github.com/QaidVoid/smudge/commit/7fd78a84ed39346a7b833016ef47991b74f07cff))
+- *(text)* Let stylesheets size the caret of a field - ([4ade31d](https://github.com/QaidVoid/smudge/commit/4ade31d78816ecb16777abb2ed5d9eb67e453e8d))
+- *(widgets)* Let stylesheets size the scrollbars - ([c487731](https://github.com/QaidVoid/smudge/commit/c487731aefded6c3da7d3ec8356638e80739375f))
+- *(widgets)* Let stylesheets size the header of a table - ([b03bf37](https://github.com/QaidVoid/smudge/commit/b03bf373f0f2ce802471d423b88b5bdb1abe62d7))
+- *(widgets)* Let stylesheets size the divider of a split - ([8211300](https://github.com/QaidVoid/smudge/commit/821130013f11cdd6997f818d0a1169db233e48d0))
+- *(widgets)* Let stylesheets replace marks and signs - ([eb9367c](https://github.com/QaidVoid/smudge/commit/eb9367c3e2a6728b40b3e9071b459a11690c12d0))
+- *(widgets)* Slide the thumb of a switch under a transition - ([0f3ff37](https://github.com/QaidVoid/smudge/commit/0f3ff3749a8a469e7a753caabbc42c4085f115c7))
+- *(widgets)* Let stylesheets size the parts of a dock - ([91cc345](https://github.com/QaidVoid/smudge/commit/91cc3456b482c3921d8cec9ac5130d5dc557267b))
+- *(widgets)* Let stylesheets size the sliders - ([f46a3ad](https://github.com/QaidVoid/smudge/commit/f46a3ad912546988b2d49f571a41ad116163d99c))
+- Frame the windows of an app where nobody else does - ([b52db05](https://github.com/QaidVoid/smudge/commit/b52db05c0ac3040c302f5d339704dfcf90bad47e))
+- Let stylesheets set the pace of repeated motion - ([b73edaa](https://github.com/QaidVoid/smudge/commit/b73edaa31b8cb4dadf2ef8c39ba6edbc5360c57e))
+
+### 🐛 Bug Fixes
+
+- *(platform)* Keep what the app asks right before a window hides - ([5f42a8d](https://github.com/QaidVoid/smudge/commit/5f42a8d44cf99fbce08c3a286f160a7217181dcc))
+- *(platform)* Keep a maximize toggle around a hidden window - ([9c6ccb5](https://github.com/QaidVoid/smudge/commit/9c6ccb500394cd28ac68b98aea1ba7a6bf58ebb1))
+- *(platform)* Let an idle Wayland window sleep - ([5bf73ad](https://github.com/QaidVoid/smudge/commit/5bf73ad3d279210636d2a56cae1dc859046c8e4e))
+- *(widgets)* Settle a slider whose thumb has a fractional width - ([9c14a26](https://github.com/QaidVoid/smudge/commit/9c14a261458b1d928c7882ffe448314cb554fe07))
+- *(widgets)* Point a closed section the way its key opens it - ([23ea126](https://github.com/QaidVoid/smudge/commit/23ea12697254c6d9943de6bb256d46e1efb6a94f))
+- *(widgets)* Show the window behind the content of a frame - ([a25bb1d](https://github.com/QaidVoid/smudge/commit/a25bb1dc3b3ab1d4f687e45a6b9fd9f87534b635))
+
+### 🧪 Testing
+
+- *(cargo-smudge)* Keep the LTO flag from procedural macros - ([2e18565](https://github.com/QaidVoid/smudge/commit/2e185650493f5ef09048e83cd2cd94bc149aa27a))
+- *(platform)* Let a blur come before the first picture - ([f6e2baf](https://github.com/QaidVoid/smudge/commit/f6e2bafd149c059233d93ab76d7c0f7a3b690d67))
+
 ## [0.7.0](https://github.com/QaidVoid/smudge/compare/v0.6.0...v0.7.0) - 2026-12-24
 
 ### ⛰️  Features
