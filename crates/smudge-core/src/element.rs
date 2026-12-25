@@ -4852,6 +4852,28 @@ impl<W: Widget> Element<W> {
         )
     }
 
+    /// Sets how long the pointer rests on this node before its
+    /// [`tooltip`](Self::tooltip) shows, in place of the delay that
+    /// [`App::set_tooltip_delay`](crate::app::App::set_tooltip_delay) sets for
+    /// the whole app. It can come before or after the tooltip.
+    ///
+    /// With a delay of zero the tooltip shows in the next frame.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let save = panel()
+    ///     .tooltip(panel)
+    ///     .tooltip_delay(Duration::from_millis(150));
+    /// ```
+    pub fn tooltip_delay(mut self, delay: std::time::Duration) -> Self {
+        let watchers = self.handlers.watchers.get_or_insert_default();
+        let own = watchers.tooltip_delay.get_or_insert_default();
+        own.set(Some(delay));
+        self
+    }
+
     /// Adds the hover and press watchers of a tooltip and the overlay that
     /// shows it at `placement`, for [`tooltip`](Self::tooltip) and
     /// [`tooltip_at`](Self::tooltip_at).
@@ -4866,6 +4888,7 @@ impl<W: Widget> Element<W> {
         let wait = Rc::new(std::cell::Cell::new(0u64));
         let (shows, hover_wait) = (open.clone(), Rc::clone(&wait));
         let watchers = self.handlers.watchers.get_or_insert_default();
+        let delay = Rc::clone(watchers.tooltip_delay.get_or_insert_default());
         watchers.hover.push(Box::new(move |inside| {
             hover_wait.set(hover_wait.get() + 1);
             if !inside {
@@ -4876,7 +4899,8 @@ impl<W: Widget> Element<W> {
             }
             let (expected, current, opens) =
                 (hover_wait.get(), Rc::clone(&hover_wait), shows.clone());
-            crate::timer::after(TOOLTIP_DELAY, move || {
+            let delay = delay.get().unwrap_or_else(crate::timer::tooltip_delay);
+            crate::timer::after(delay, move || {
                 if current.get() == expected {
                     opens.set(true);
                 }
@@ -5784,7 +5808,9 @@ pub(crate) fn mount(
 }
 
 /// How long the pointer rests on a node before its
-/// [`tooltip`](Element::tooltip) shows.
+/// [`tooltip`](Element::tooltip) shows, unless
+/// [`App::set_tooltip_delay`](crate::app::App::set_tooltip_delay) or
+/// [`Element::tooltip_delay`] sets another time.
 pub const TOOLTIP_DELAY: std::time::Duration = std::time::Duration::from_millis(600);
 
 /// Where a mounted element's node goes.

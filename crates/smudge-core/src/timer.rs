@@ -213,6 +213,8 @@ pub(crate) struct TimerBook {
     /// The timers, in no particular order. Canceled timers are pruned after
     /// each round of firing.
     timers: Vec<Rc<TimerEntry>>,
+    /// How long the pointer rests before a tooltip shows.
+    pub(crate) tooltip_delay: Duration,
 }
 
 impl TimerBook {
@@ -221,6 +223,7 @@ impl TimerBook {
         TimerBook {
             clock,
             timers: Vec::new(),
+            tooltip_delay: crate::element::TOOLTIP_DELAY,
         }
     }
 
@@ -379,6 +382,15 @@ fn run_entry(entry: &TimerEntry) -> bool {
 pub fn now() -> Instant {
     runtime::app_service(|root| &root.timer_book)
         .map_or_else(Instant::now, |(_, book)| book.borrow().clock.now())
+}
+
+/// Returns how long the pointer rests before a tooltip of the app that owns
+/// the running code shows.
+pub(crate) fn tooltip_delay() -> Duration {
+    runtime::app_service(|root| &root.timer_book)
+        .map_or(crate::element::TOOLTIP_DELAY, |(_, book)| {
+            book.borrow().tooltip_delay
+        })
 }
 
 /// Runs `fun` once, after `duration` has passed on the app's clock.

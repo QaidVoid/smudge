@@ -1128,6 +1128,17 @@ impl App {
         self.refresh_reduced_motion();
     }
 
+    /// Sets how long the pointer rests on a node before its
+    /// [`tooltip`](crate::element::Element::tooltip) shows, which is
+    /// [`TOOLTIP_DELAY`](crate::element::TOOLTIP_DELAY) otherwise.
+    ///
+    /// It holds for every surface, also for one that opens later, from the
+    /// next time the pointer enters a node. A node with a
+    /// [`tooltip_delay`](crate::element::Element::tooltip_delay) keeps its own.
+    pub fn set_tooltip_delay(&mut self, delay: Duration) {
+        self.timers.borrow_mut().tooltip_delay = delay;
+    }
+
     /// Sets how long a finger rests before it is a long press, which is half a
     /// second otherwise. It holds for every surface, also for one that opens
     /// later.

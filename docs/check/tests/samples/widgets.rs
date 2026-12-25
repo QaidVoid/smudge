@@ -663,3 +663,14 @@ fn custom_component() {
             .child(label(move || value.get().to_string()).font_size(24.0))
     }
 }
+
+#[test]
+fn tooltip_delay_sample() {
+    use std::time::Duration;
+    use smudge::widgets::TooltipExt;
+
+    let undo = button("Undo")
+        .tooltip_text("Take back the last stroke")
+        .tooltip_delay(Duration::from_millis(200));
+    let _ = undo;
+}

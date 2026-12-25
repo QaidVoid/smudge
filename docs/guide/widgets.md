@@ -705,6 +705,17 @@ Under them is `navigate_with_arrows(direction)`, which any container can use, so
 
 `tooltip_text(text)` shows a short text below any element once the pointer has rested on it for a moment, and hides it when the pointer leaves, on a press, and on Escape. The pointer passes through a tooltip to whatever lies under it, and a screen reader hears the text as the element's description. `tooltip(build)`, on any element, shows an element of your own the same way.
 
+The pointer rests for 600 milliseconds. `App::set_tooltip_delay` sets another time for the whole app, and `tooltip_delay` one for a single element, which goes before that of the app:
+
+```rust
+use std::time::Duration;
+use smudge::widgets::TooltipExt;
+
+let undo = button("Undo")
+    .tooltip_text("Take back the last stroke")
+    .tooltip_delay(Duration::from_millis(200));
+```
+
 `dropdown(choices, selected)` shows the choice `selected` picks and opens the list of choices below it:
 
 ```rust
