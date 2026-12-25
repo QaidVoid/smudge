@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -47,7 +47,7 @@ use winit::window::{CursorGrabMode, CursorIcon, Fullscreen, ResizeDirection, Win
 use super::monitors::{Monitor, Monitors};
 use super::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker};
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-use crate::a11y_delivery::ReaderEvent;
+use crate::a11y_delivery::ReaderLink;
 #[cfg(all(
     unix,
     not(any(
@@ -82,54 +82,6 @@ use crate::wayland_data_device::WaylandDataDevice;
 
 #[cfg(target_arch = "wasm32")]
 mod web;
-
-#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-#[derive(Clone)]
-struct A11yHandler {
-    generation: Arc<AtomicUsize>,
-    waker: Waker,
-}
-
-#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-impl A11yHandler {
-    fn send(&self, generation: usize, event: ReaderEvent) {
-        let readers = Arc::clone(&self.generation);
-        self.waker
-            .post(PlatformEvent::A11y(readers, generation, event));
-    }
-}
-
-#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-impl accesskit::ActivationHandler for A11yHandler {
-    fn request_initial_tree(&mut self) -> Option<accesskit::TreeUpdate> {
-        let next = self
-            .generation
-            .fetch_add(1, Ordering::AcqRel)
-            .wrapping_add(1);
-        self.send(next, ReaderEvent::InitialTreeRequested);
-        None
-    }
-}
-
-#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-impl accesskit::ActionHandler for A11yHandler {
-    fn do_action(&mut self, request: accesskit::ActionRequest) {
-        self.send(
-            self.generation.load(Ordering::Acquire),
-            ReaderEvent::ActionRequested(request),
-        );
-    }
-}
-
-#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-impl accesskit::DeactivationHandler for A11yHandler {
-    fn deactivate_accessibility(&mut self) {
-        self.send(
-            self.generation.load(Ordering::Acquire),
-            ReaderEvent::AccessibilityDeactivated,
-        );
-    }
-}
 
 /// An app and the event loop it is about to run on.
 pub(crate) struct Prepared {
@@ -1146,17 +1098,14 @@ impl WinitWindow {
         let (Some(window), None) = (&self.window, &self.adapter) else {
             return;
         };
-        self.reader_generation = Arc::default();
-        let handler = A11yHandler {
-            generation: Arc::clone(&self.reader_generation),
-            waker: waker.clone(),
-        };
+        let (link, readers) = ReaderLink::new(waker);
+        self.reader_generation = readers;
         self.adapter = Some(accesskit_winit::Adapter::with_direct_handlers(
             event_loop,
             window,
-            handler.clone(),
-            handler.clone(),
-            handler,
+            link.clone(),
+            link.clone(),
+            link,
         ));
     }
 

@@ -20,9 +20,11 @@ Apps see only `run` and its options. The parts that [another crate's window](#a-
 
 On Linux, the first window chooses the backend of the run. A layer surface starts the Wayland backend of `smudge-platform` itself, in `wayland.rs`, and an ordinary window starts winit. With `SMUDGE_BACKEND=native` in the environment, an ordinary first window starts the Wayland backend too, and the app can then open layer surfaces beside it. An unset or empty variable changes nothing, and any other value ends the run with an error, as an unknown value of `SMUDGE_RENDERER` does. Only the chosen backend connects to the window system. Without a Wayland session, `native` fails and does not fall back.
 
-The variable is for work on this backend. An ordinary first window still lacks some parts there: screen readers, the GPU renderer, the native handles that `with_window_handles` lends, tablets, and a frame where neither the compositor nor the app draws one.
+The variable is for work on this backend. An ordinary first window still lacks some parts there: the GPU renderer, the native handles that `with_window_handles` lends, tablets, and a frame where neither the compositor nor the app draws one.
 
 Everything in the left column that belongs to one window lives in a `Pane`, in `driver/pane.rs`: the presenter, the pacing, the accessibility tree and the devtools overlay. The driver keeps the panes of the open windows in a list, and [several windows](#several-windows) says how it runs them.
+
+On Wayland, the backend behind layer surfaces decides which of its windows a screen reader gets. A window has an adapter from its first surface until it hides, and while the session is locked only the surfaces of the lock have one. An adapter that ends first replaces its tree by an empty window, because it leaves the message bus on a thread of its own and could be read until then. A request names the adapter that it came through, so one that was meant for an earlier adapter reaches no window. While the app waits for a lock, the loop reads what the compositor sent before it serves a request, or the request could overtake the answer.
 
 ## What crosses the seam
 

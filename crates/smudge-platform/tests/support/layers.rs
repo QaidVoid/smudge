@@ -248,6 +248,12 @@ pub(crate) fn said(compositor: &Scripted, client: &mut Client) -> Vec<String> {
     let tasks = format!("/proc/{}/task", client.id());
     let watching = || count(&tasks, |task| is_thread(task, "smudge-color")) > 0;
     wait_for(|| (!watching()).then_some(())).expect("the desktop's colors are known");
+    answers(compositor, client)
+}
+
+/// Does what [`said`] does on a desktop with a message bus, where the client goes on
+/// watching the colors.
+pub(crate) fn answers(compositor: &Scripted, client: &mut Client) -> Vec<String> {
     compositor.with(|_| ());
     client.say("hello");
     let (said, answer) = client.until(|line| line == "hello");
@@ -1628,12 +1634,14 @@ fn shelf(there: &RwSignal<bool>, home: &RwSignal<bool>) -> WindowHandle {
 }
 
 /// Prints how many descriptors and threads of the last run are left, once they
-/// had the time to go.
+/// had the time to go. The library that talks to the message bus for screen readers
+/// keeps one thread with one descriptor for the whole process, which do not count.
 fn print_rest() {
     let is_ring =
         |fd: &Path| std::fs::read_link(fd).is_ok_and(|to| to.to_string_lossy().contains("eventfd"));
     let left = || {
-        let rings = count("/proc/self/fd", is_ring);
+        let kept = count("/proc/self/task", |task| is_thread(task, "async-io")).min(1);
+        let rings = count("/proc/self/fd", is_ring).saturating_sub(kept);
         (
             rings,
             count("/proc/self/task", |task| is_thread(task, "smudge-")),

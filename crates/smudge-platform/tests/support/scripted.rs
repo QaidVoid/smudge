@@ -105,6 +105,8 @@ use crate::data::Data;
 use crate::primary::Primary;
 use wayland_protocols::wp::primary_selection::zv1::server::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1;
 use crate::input_methods::TextInput;
+#[cfg(feature = "a11y")]
+use crate::server::{Server, start_bus};
 use crate::server::{PATIENCE, private, private_dir, wait_for};
 
 /// The name of the compositor's socket.
@@ -241,6 +243,18 @@ impl Scripted {
             thread: Some(thread),
             dir,
         }
+    }
+
+    /// Starts a message bus that the clients find, or returns what is missing.
+    #[cfg(feature = "a11y")]
+    pub(crate) fn start_bus(&self) -> Result<Server, String> {
+        start_bus(&self.dir)
+    }
+
+    /// Returns the socket of the message bus, which is there once it started.
+    #[cfg(feature = "a11y")]
+    pub(crate) fn bus(&self) -> PathBuf {
+        self.dir.join("bus")
     }
 
     /// Prepares `program` as a client.

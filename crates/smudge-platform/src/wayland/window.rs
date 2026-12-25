@@ -37,6 +37,8 @@ use super::outputs::SCALE_STEPS;
 use super::pointer::Heard;
 use super::popup::Popup;
 use super::present::ShmPresenter;
+#[cfg(feature = "a11y")]
+use super::reader::Reader;
 use super::toplevel::Toplevel;
 use super::{Shell, State};
 use crate::backend::{SurfaceInfo, SurfaceRequest};
@@ -194,6 +196,9 @@ pub(crate) struct Shown {
     visible: Cell<bool>,
     /// Missing while the window is hidden or opens again.
     objects: RefCell<Option<Objects>>,
+    /// What assistive technology reads it by, while it may.
+    #[cfg(feature = "a11y")]
+    pub(super) reader: RefCell<Option<Reader>>,
     /// What it is beside another window, if it belongs to one.
     pub(super) popup: Option<Popup>,
     /// What it is as an ordinary window, if it is one.
@@ -1066,6 +1071,8 @@ impl LayerWindow {
             shell: Rc::clone(shell),
             visible: Cell::new(attributes.visible),
             objects: RefCell::default(),
+            #[cfg(feature = "a11y")]
+            reader: RefCell::default(),
             popup,
             toplevel,
             guard,

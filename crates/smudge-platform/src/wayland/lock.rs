@@ -393,6 +393,13 @@ impl Shell {
         matches!(state, Some(LockState::Locked | LockState::Unlocking))
     }
 
+    /// Returns whether the app asked for the lock and the compositor has not answered.
+    #[cfg(feature = "a11y")]
+    pub(super) fn is_locking(&self) -> bool {
+        let state = self.lock.as_ref().map(|lock| &lock.state);
+        state.is_some_and(|state| state.read(|state| *state == LockState::Locking))
+    }
+
     /// Returns the window that events call `key`, if it is open and may hear of them.
     /// While the session is locked only what covers a monitor does.
     pub(super) fn hearing(&self, key: u64) -> Option<Rc<Shown>> {
@@ -421,6 +428,8 @@ impl Run {
         if let Answer::Locked = answer {
             self.take_desktop_away(driver);
             lock.state.set(LockState::Locked);
+            #[cfg(feature = "a11y")]
+            super::reader::follow(driver);
             return;
         }
         let Some(held) = lock.held.take() else {
@@ -437,6 +446,8 @@ impl Run {
             LockState::Refused
         });
         uncover(driver, held.covers);
+        #[cfg(feature = "a11y")]
+        super::reader::follow(driver);
         if granted {
             self.give_desktop_back(driver);
         }
@@ -462,6 +473,8 @@ impl Run {
         if lock.confirmed.get() {
             lock.held.take();
             lock.state.set(LockState::Unlocked);
+            #[cfg(feature = "a11y")]
+            super::reader::follow(driver);
             driver.release();
         } else if let Patience::Until(until) = lock.patience.get()
             && until <= self.heard

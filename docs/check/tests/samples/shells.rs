@@ -365,6 +365,7 @@ mod lock_screen {
             }
         };
         lock::lock(move |_monitor| {
+            commands::set_title("Lock screen");
             let (entered, check) = (password.clone(), check.clone());
             column()
                 .width(pct(100.0))

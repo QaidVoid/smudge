@@ -48,6 +48,9 @@ mod popups;
 #[cfg(target_os = "linux")]
 #[path = "support/primary.rs"]
 mod primary;
+#[cfg(all(target_os = "linux", feature = "a11y"))]
+#[path = "support/readers.rs"]
+mod readers;
 #[cfg(target_os = "linux")]
 #[path = "support/scripted.rs"]
 mod scripted;
@@ -100,6 +103,8 @@ mod linux {
     use smudge_text::label;
     use smudge_widgets::{button, column, row};
 
+    #[cfg(feature = "a11y")]
+    use crate::readers::{CHECKS as READERS, client as reader};
     use crate::server::{Client, NATIVE, Wayland, private, private_dir, required, wait_for};
 
     /// The argument that makes this program a client.
@@ -131,6 +136,15 @@ mod linux {
 
     /// A check, which returns why it could not run.
     pub(crate) type Check = fn() -> Result<(), String>;
+
+    /// Without accessibility nobody reads a window.
+    #[cfg(not(feature = "a11y"))]
+    const READERS: &[(&str, Check)] = &[];
+
+    #[cfg(not(feature = "a11y"))]
+    fn reader(_: &str) -> Option<ExitCode> {
+        None
+    }
 
     const CHECKS: &[(&str, Check)] = &[
         (
@@ -199,6 +213,7 @@ mod linux {
         "an_overlay_takes_the_keyboard_and_closes_with_escape",
         "a_menu_of_a_panel_takes_the_keys_and_gives_them_back",
         "a_started_program_comes_to_the_front",
+        "a_screen_reader_follows_a_wayland_window_that_hides",
     ];
 
     /// The checks that say nothing about a window without the windowing library,
@@ -262,7 +277,8 @@ mod linux {
             .chain(crate::locks::CHECKS)
             .chain(crate::touch::CHECKS)
             .chain(crate::own::CHECKS)
-            .chain(crate::pointer_locks::CHECKS);
+            .chain(crate::pointer_locks::CHECKS)
+            .chain(READERS);
         let mut count = 0;
         for (name, check) in checks.clone().filter(|(name, _)| is_picked(name)) {
             count += 1;
@@ -419,6 +435,7 @@ mod linux {
                 .or_else(|| crate::touch::client(name))
                 .or_else(|| crate::own::client(name))
                 .or_else(|| crate::pointer_locks::client(name))
+                .or_else(|| reader(name))
         };
         if let Some(ended) = shell() {
             return ended;

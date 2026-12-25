@@ -117,7 +117,7 @@ impl Drop for Process {
 /// It runs below a shell that waits for the end of its input and then kills
 /// it. The system closes that input however the test ends, so a test that is
 /// killed leaves no server behind either.
-struct Server(Child);
+pub(crate) struct Server(Child);
 
 impl Drop for Server {
     fn drop(&mut self) {
@@ -347,6 +347,12 @@ impl Wayland {
         (&self.connection, &self.globals)
     }
 
+    /// Returns the socket of the message bus.
+    #[cfg(feature = "a11y")]
+    pub(crate) fn bus(&self) -> PathBuf {
+        self.dir.join("bus")
+    }
+
     /// Prepares `program` as a client of this session.
     pub(crate) fn client(&self, program: &Command) -> Command {
         let mut command = private(program, &self.dir);
@@ -500,7 +506,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Watcher {
 }
 
 /// Starts a bus in `dir` that has no service to start.
-fn start_bus(dir: &Path) -> Result<Server, String> {
+pub(crate) fn start_bus(dir: &Path) -> Result<Server, String> {
     version("dbus-daemon", dir)?;
     let socket = dir.join("bus");
     let config = dir.join("bus.conf");

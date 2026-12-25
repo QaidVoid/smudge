@@ -812,12 +812,12 @@ fn a_broken_first_window_ends_the_run_after_the_lock() -> Result<(), String> {
     Ok(())
 }
 
-fn key(code: u32, state: KeyState) -> impl Fn(&WlKeyboard, &WlSurface) {
+pub(crate) fn key(code: u32, state: KeyState) -> impl Fn(&WlKeyboard, &WlSurface) {
     move |keyboard, _| keyboard.key(30, 0, code, state)
 }
 
 /// Gives the keyboard to a surface while the key `held` is down.
-fn enter(held: u32) -> impl Fn(&WlKeyboard, &WlSurface) {
+pub(crate) fn enter(held: u32) -> impl Fn(&WlKeyboard, &WlSurface) {
     move |keyboard, surface| {
         keyboard.enter(1, surface, held.to_ne_bytes().to_vec());
         keyboard.modifiers(1, 0, 0, 0, 0);
@@ -1679,12 +1679,12 @@ thread_local! {
     static LOCKED_BY: RefCell<Option<Owner>> = const { RefCell::new(None) };
 }
 
-fn note(name: &str) {
+pub(crate) fn note(name: &str) {
     let scope = Owner::current().expect("a build has a scope");
     SCOPES.with_borrow_mut(|all| all.insert(name.to_owned(), scope));
 }
 
-fn within<T>(name: &str, act: impl FnOnce() -> T) -> T {
+pub(crate) fn within<T>(name: &str, act: impl FnOnce() -> T) -> T {
     let scope = SCOPES.with_borrow(|all| all[name].clone());
     scope.with(act)
 }

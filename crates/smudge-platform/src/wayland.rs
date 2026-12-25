@@ -78,7 +78,7 @@ use rustix::io::Errno;
 use smudge_core::geometry::{Point, Size};
 use smudge_core::input::InputEvent;
 use smudge_core::window::{Capability, SurfaceError, SurfaceId, SurfaceRole, ToplevelKind};
-use wayland_client::backend::WaylandError;
+use wayland_client::backend::{ReadEventsGuard, WaylandError};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_compositor::{self, WlCompositor};
@@ -160,6 +160,8 @@ mod pointer;
 mod pointer_lock;
 mod popup;
 mod present;
+#[cfg(feature = "a11y")]
+mod reader;
 mod text_input;
 mod toplevel;
 mod touch;
@@ -186,6 +188,9 @@ const OUTPUT_VERSION: u32 = 4;
 /// The connection and its objects that all windows share.
 pub(crate) struct Shell {
     connection: Connection,
+    /// What ends the sleep of the run loop from another thread.
+    #[cfg(feature = "a11y")]
+    waker: Waker,
     /// What the app has for protocols of its own.
     own: Own,
     queue: QueueHandle<State>,
@@ -445,8 +450,17 @@ impl Prepared {
             .map_err(|error| BackendError::new("the event loop could not be created", error))?;
         let bell = Arc::new(bell);
         let ringer = Arc::new(Ringer(Arc::downgrade(&bell)));
+        let bell_ringer = Arc::clone(&ringer);
+        let (post, posted) = channel();
+        let waker = Waker::new(move |event| {
+            if post.send(event).is_ok() {
+                bell_ringer.ring();
+            }
+        });
         let shell = Rc::new(Shell {
             connection: connection.clone(),
+            #[cfg(feature = "a11y")]
+            waker: waker.clone(),
             own: Own::default(),
             registry: globals.registry().clone(),
             compositor: globals.bind(&queue, COMPOSITOR, ()).map_err(lacks)?,
@@ -499,13 +513,6 @@ impl Prepared {
         events
             .roundtrip(&mut State(Rc::clone(&shell)))
             .map_err(broken)?;
-
-        let (post, posted) = channel();
-        let waker = Waker::new(move |event| {
-            if post.send(event).is_ok() {
-                ringer.ring();
-            }
-        });
         Ok(Prepared {
             setup,
             shell,
@@ -677,6 +684,10 @@ impl Run {
             {
                 if matches!(event, PlatformEvent::AppearanceChanged(_)) {
                     self.hold = None;
+                }
+                #[cfg(feature = "a11y")]
+                if matches!(event, PlatformEvent::A11y(..)) && self.state.0.is_locking() {
+                    self.catch_up(driver)?;
                 }
                 driver.service(event);
             }
@@ -1135,18 +1146,50 @@ impl Run {
         let news = PollFlags::IN | PollFlags::HUP | PollFlags::ERR;
         let [has_news, _, own_has_news] = watched.map(|fd| fd.revents().intersects(news));
         if has_news {
-            match guard.read() {
-                Err(WaylandError::Io(error)) if error.kind() == ErrorKind::WouldBlock => {}
-                read => {
-                    read.map_err(|error| broken(DispatchError::Backend(error)))?;
-                }
-            }
+            read(guard)?;
         }
         if let Some(own) = own.filter(|_| own_has_news) {
             shell.own.read(own);
         }
         let _ = rustix::io::read(&self.bell, &mut [0; 8]);
         Ok(())
+    }
+
+    /// Hears what the compositor sent until now, so that what a reader asks for next
+    /// does not overtake the answer to a lock. The next round looks at the rest of it.
+    #[cfg(feature = "a11y")]
+    fn catch_up(&mut self, driver: &mut Driver) -> Result<(), PlatformError> {
+        self.heard = Instant::now();
+        if let Some(guard) = self.events.prepare_read()
+            && has_news(&guard)
+        {
+            read(guard)?;
+        }
+        let heard = self.events.dispatch_pending(&mut self.state);
+        if heard.map_err(broken)? > 0 {
+            self.ringer.wake_by_ref();
+        }
+        self.hand_over_input(driver);
+        Ok(())
+    }
+}
+
+/// Returns whether the compositor sent something. A read without that waits for every
+/// other thread that is about to read the connection.
+#[cfg(feature = "a11y")]
+fn has_news(guard: &ReadEventsGuard) -> bool {
+    let news = PollFlags::IN | PollFlags::HUP | PollFlags::ERR;
+    let socket = guard.connection_fd();
+    let mut watched = [PollFd::from_borrowed_fd(socket, news)];
+    poll(&mut watched, Some(&Timespec::default())).is_ok_and(|ready| ready > 0)
+}
+
+/// Reads what the compositor sent.
+fn read(guard: ReadEventsGuard) -> Result<(), PlatformError> {
+    match guard.read() {
+        Err(WaylandError::Io(error)) if error.kind() == ErrorKind::WouldBlock => Ok(()),
+        Err(error) => Err(broken(DispatchError::Backend(error))),
+        Ok(_) => Ok(()),
     }
 }
 

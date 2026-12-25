@@ -3473,6 +3473,7 @@ name = "smudge-platform"
 version = "0.7.0"
 dependencies = [
  "accesskit",
+ "accesskit_unix",
  "accesskit_winit",
  "arboard",
  "bytemuck",
@@ -3504,6 +3505,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "winit",
  "xcursor",
+ "zbus",
 ]
 
 [[package]]

@@ -1,9 +1,14 @@
 //! What the reader of the accessibility tree has been sent, and when it is
 //! due more.
 
+#[cfg(not(target_os = "android"))]
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use smudge_core::app::App;
+
+#[cfg(not(target_os = "android"))]
+use crate::backend::{PlatformEvent, Waker};
 
 /// What the window does about the tree now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +33,64 @@ pub(crate) enum ReaderEvent {
     ActionRequested(accesskit::ActionRequest),
     /// The last reader left.
     AccessibilityDeactivated,
+}
+
+/// Brings what the readers of one window ask for to the run loop, from the thread
+/// of the adapter.
+#[cfg(not(target_os = "android"))]
+#[derive(Clone)]
+pub(crate) struct ReaderLink {
+    readers: Arc<AtomicUsize>,
+    waker: Waker,
+}
+
+#[cfg(not(target_os = "android"))]
+impl ReaderLink {
+    /// Creates a link that posts through `waker`, and returns it with the count of
+    /// the readers that arrived, by which the window knows what is meant for it.
+    pub(crate) fn new(waker: &Waker) -> (ReaderLink, Arc<AtomicUsize>) {
+        let readers = Arc::<AtomicUsize>::default();
+        let link = ReaderLink {
+            readers: Arc::clone(&readers),
+            waker: waker.clone(),
+        };
+        (link, readers)
+    }
+
+    fn send(&self, generation: usize, event: ReaderEvent) {
+        let readers = Arc::clone(&self.readers);
+        self.waker
+            .post(PlatformEvent::A11y(readers, generation, event));
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+impl accesskit::ActivationHandler for ReaderLink {
+    fn request_initial_tree(&mut self) -> Option<accesskit::TreeUpdate> {
+        let next = self.readers.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        self.send(next, ReaderEvent::InitialTreeRequested);
+        None
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+impl accesskit::ActionHandler for ReaderLink {
+    fn do_action(&mut self, request: accesskit::ActionRequest) {
+        self.send(
+            self.readers.load(Ordering::Acquire),
+            ReaderEvent::ActionRequested(request),
+        );
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+impl accesskit::DeactivationHandler for ReaderLink {
+    fn deactivate_accessibility(&mut self) {
+        self.send(
+            self.readers.load(Ordering::Acquire),
+            ReaderEvent::AccessibilityDeactivated,
+        );
+    }
 }
 
 /// The reader being served and what it still has to hear.

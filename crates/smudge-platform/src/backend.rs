@@ -909,7 +909,7 @@ impl Backend {
             ))]
             Backend::Embedded(_) => drop(update),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
-            Backend::Layer(_) => drop(update),
+            Backend::Layer(ref window) => window.tell_readers(update),
             #[cfg(all(test, feature = "wayland", not(target_arch = "wasm32")))]
             Backend::Fake(_) => drop(update),
         }

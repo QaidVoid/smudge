@@ -484,6 +484,7 @@ fn lock_session() -> Result<(), LockError> {
         }
     };
     lock::lock(move |_monitor| {
+        commands::set_title("Lock screen");
         let (entered, check) = (password.clone(), check.clone());
         column()
             .width(pct(100.0))
@@ -529,6 +530,7 @@ Call `lock_session` in the build closure of a [hidden first window](#starting-wi
 - The closure runs once for each monitor, and again for one that comes later. The surfaces share the signals of the app, so here every monitor shows what somebody types on one.
 - A surface of the lock is always opaque, and no popup opens beside it. Show a message or a menu inside of it. No other menu of the app opens until the session is unlocked.
 - No input method hears of a password field on the lock, so nobody can compose text in one. Other fields work as in any window.
+- **A screen reader reads the lock screen from its first frame,** so somebody who cannot see it can unlock the session. Of a password it only gets how many characters there are. Once the state is `LockState::Locked`, it can read and press nothing in the other windows of the app until the session is unlocked.
 - Open menus of the app close with the lock, and a key or a button that was held down does nothing on the other side. The other windows of the app take no dropped files and do not come to the front while the session is locked.
 
 | State | Meaning |
@@ -541,6 +543,10 @@ Call `lock_session` in the build closure of a [hidden first window](#starting-wi
 | `LockState::Ended` | The compositor ended the lock on its own. |
 
 `commands::supports(Capability::SessionLock)` tells whether the compositor has the protocol. Without it, `lock::lock` returns `LockError::Unsupported`. Smudge has no lock on other systems. While you work on a lock screen, start it in a nested compositor and not in your own session.
+
+## Screen readers
+
+A screen reader reads strips, popups and ordinary windows as [in any window](./accessibility), while they show. It announces a surface by its title, although nobody sees one on a strip. Give each surface one with `title` in its attributes, or with `commands::set_title` in the closure that builds it, which is the only way for a surface of the lock.
 
 ## Protocols of your own
 
@@ -731,5 +737,4 @@ fn taskbar() -> Element<Panel> {
 - **A pen does nothing** unless the compositor makes a mouse of it.
 - **The cursor needs `cursor-shape-v1` or a cursor theme.** Without the protocol, Smudge reads the theme that `XCURSOR_THEME` and `XCURSOR_SIZE` name, or the one called `default`, and shows the first picture of an animated cursor. Without either, the compositor decides what the cursor looks like, and `Cursor::Hidden` does not hide it.
 - **Only the CPU renderer draws them.** Asking for the GPU renderer ends the run with an error before the first window opens. A small change is cheap, but one that repaints a whole monitor in every frame is expensive.
-- **Screen readers do not see them.**
 - **A layer surface keeps the size it was opened with.** Only the compositor changes it.

@@ -790,6 +790,9 @@ fn an_app_with_a_clipboard_sleeps() -> Result<(), String> {
         each.sort();
         each
     };
+    let works = |(name, _): &(String, String)| name.starts_with("blocking-");
+    let rests = wait_for(|| (!all(&client).iter().any(works)).then_some(()));
+    assert!(rests.is_some(), "a thread for the message bus stays");
     thread::sleep(QUIET);
     let before = (wakes(&client), all(&client));
     thread::sleep(Duration::from_secs(2));
