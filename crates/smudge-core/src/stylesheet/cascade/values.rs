@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use crate::geometry::{Color as Rgba, Point};
 use crate::path::Dash;
-use crate::style::{EdgeValues, Edges, Length, Shadow, Signs, Style, WritingDirection};
+use crate::style::{EdgeValues, Edges, Length, Rare, Shadow, Style, WritingDirection};
 use crate::theme::{ColorValue, CornerRadii, LengthValue, RadiusValue, Theme};
 
 use super::{CssLength, CssValue, Declaration, Property};
@@ -87,14 +87,10 @@ fn corner_slot<'a>(corners: &'a mut CornerRadii, property: &Property) -> &'a mut
     }
 }
 
-/// Writes one sign of `style`, which allocates only for a value.
-fn set_sign<T: ?Sized>(
-    style: &mut Style,
-    value: Option<Rc<T>>,
-    slot: fn(&mut Signs) -> &mut Option<Rc<T>>,
-) {
-    if value.is_some() || style.paint.signs.is_some() {
-        *slot(Rc::make_mut(style.paint.signs.get_or_insert_default())) = value;
+/// Writes one rare property of `style`, which allocates only for a value.
+fn set_rare<T>(style: &mut Style, value: Option<T>, slot: fn(&mut Rare) -> &mut Option<T>) {
+    if value.is_some() || style.paint.rare.is_some() {
+        *slot(Rc::make_mut(style.paint.rare.get_or_insert_default())) = value;
     }
 }
 
@@ -271,7 +267,7 @@ pub(super) fn apply(
                 (None, CssValue::Mark(mark)) => Some(mark.clone()),
                 _ => return,
             };
-            set_sign(style, mark, |signs| &mut signs.mark);
+            set_rare(style, mark, |rare| &mut rare.mark);
         }
         Content => {
             let content = match (from, value) {
@@ -279,7 +275,15 @@ pub(super) fn apply(
                 (None, CssValue::Text(content)) => Some(content.clone()),
                 _ => return,
             };
-            set_sign(style, content, |signs| &mut signs.content);
+            set_rare(style, content, |rare| &mut rare.content);
+        }
+        AnimationDuration => {
+            let duration = match (from, value) {
+                (Some((source, _)), _) => source.paint.animation_duration(),
+                (None, CssValue::Duration(duration)) => Some(*duration),
+                _ => return,
+            };
+            set_rare(style, duration, |rare| &mut rare.animation_duration);
         }
         BoxShadow => {
             if let Some((source, _)) = from {

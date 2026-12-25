@@ -109,8 +109,16 @@ pub(crate) struct InputChrome {
     /// When and where the last click landed, for double click detection.
     pub(crate) last_click: Cell<Option<(Instant, Point)>>,
     /// The handle of the blink timer, present only while the widget is
-    /// active, as [`InputChrome::track_active`] last saw it.
+    /// active, as [`InputChrome::track_active`] last saw it, and the caret
+    /// blinks.
     pub(crate) blink: RefCell<Option<TimerHandle>>,
+    /// The time a stylesheet gives a whole blink.
+    pub(crate) blink_time: RwSignal<Option<Duration>>,
+    /// How long the caret stays visible or hidden in one blink, or zero for a
+    /// caret that is always visible.
+    pub(crate) blink_half: Cell<Duration>,
+    /// When the current half of the blink began.
+    pub(crate) blink_since: Rc<Cell<Instant>>,
     /// Whether placing the caret scrolls the text to keep it visible. A
     /// wheel turns this off, so the paint after it keeps the scroll the
     /// wheel chose, and the next caret change turns it back on.
@@ -228,6 +236,9 @@ impl InputChrome {
             dragging: Cell::new(false),
             last_click: Cell::new(None),
             blink: RefCell::new(None),
+            blink_time: RwSignal::new(None),
+            blink_half: Cell::new(BLINK_PERIOD),
+            blink_since: Rc::new(Cell::new(timer::now())),
             follow_caret: Cell::new(true),
             password: Cell::new(false),
             selection: RefCell::new(Vec::new()),
@@ -254,12 +265,9 @@ impl InputChrome {
     pub(crate) fn moved(&self) {
         self.follow_caret.set(true);
         self.caret_on.set(true);
-        let mut blink = self.blink.borrow_mut();
-        if blink.is_some() {
-            let on = self.caret_on.clone();
-            *blink = Some(blink_timer(on));
+        if self.blink.borrow().is_some() {
+            self.run_blink(self.blink_half.get());
         }
-        drop(blink);
         self.edits.update(|edits| *edits += 1);
     }
 
@@ -316,11 +324,65 @@ impl InputChrome {
 
     /// Starts the blink timer, when none runs yet.
     pub(crate) fn start_blink(&self) {
-        let mut blink = self.blink.borrow_mut();
-        if blink.is_some() {
+        if self.blink.borrow().is_none() {
+            self.run_blink(self.blink_half.get());
+        }
+    }
+
+    /// Runs the timer that toggles the blink phase, with `left` until the
+    /// current half ends. A caret that is always visible has no timer.
+    fn run_blink(&self, left: Duration) {
+        let half = self.blink_half.get();
+        let timer = (!half.is_zero()).then(|| {
+            let now = timer::now();
+            let begun = now.checked_sub(half.saturating_sub(left));
+            self.blink_since.set(begun.unwrap_or(now));
+            let (on, since) = (self.caret_on.clone(), Rc::clone(&self.blink_since));
+            timer::every_after(left, half, move || {
+                since.set(timer::now());
+                on.update(|shown| *shown = !*shown);
+            })
+        });
+        *self.blink.borrow_mut() = timer;
+    }
+
+    /// Makes each half of a blink take `half` from now on, or leaves the caret
+    /// visible for zero. A blink that runs keeps the share of its half that is
+    /// left.
+    fn set_blink_half(&self, half: Duration) {
+        let old = self.blink_half.replace(half);
+        if old == half || !self.active.get() {
             return;
         }
-        *blink = Some(blink_timer(self.caret_on.clone()));
+        if half.is_zero() {
+            self.stop_blink();
+            self.caret_on.set(true);
+            return;
+        }
+        let share = if old.is_zero() {
+            0.0
+        } else {
+            let ran = timer::now().saturating_duration_since(self.blink_since.get());
+            ran.div_duration_f64(old).min(1.0)
+        };
+        self.run_blink(half.saturating_sub(half.mul_f64(share)));
+    }
+
+    /// Follows the time a stylesheet gives a blink. Reduced motion lets it
+    /// slow the blink down or stop it, and never speed it up.
+    fn track_blink(&self) {
+        let half = match self.blink_time.get() {
+            None => BLINK_PERIOD,
+            Some(time) => {
+                let half = time / 2;
+                if !half.is_zero() && window::reduced_motion() {
+                    half.max(BLINK_PERIOD)
+                } else {
+                    half
+                }
+            }
+        };
+        self.set_blink_half(half);
     }
 
     /// Stops the blink timer.
@@ -588,13 +650,6 @@ impl InputChrome {
     }
 }
 
-/// Builds the timer that toggles the blink phase.
-fn blink_timer(on: RwSignal<bool>) -> TimerHandle {
-    timer::every(BLINK_PERIOD, move || {
-        on.update(|shown| *shown = !*shown);
-    })
-}
-
 /// A widget that paints the caret of a focused editing widget.
 ///
 /// An edit or a layout round places the caret before either node paints.
@@ -628,6 +683,10 @@ impl Widget for Caret {
                 color,
             });
         }
+    }
+
+    fn animation_duration_changed(&mut self, duration: Option<Duration>) {
+        self.chrome.blink_time.set(duration);
     }
 
     fn layout_style_changed(&mut self, layout: &LayoutProps) {
@@ -664,6 +723,9 @@ struct CaretPaintKey;
 /// The key of the caret's blink state binding.
 struct CaretShownKey;
 
+/// The key of the binding that follows the time of a blink.
+struct CaretBlinkKey;
+
 /// Builds the caret node of one editing widget.
 ///
 /// The node measures nothing and lies along the widget's bottom edge from its
@@ -673,6 +735,7 @@ struct CaretShownKey;
 pub(crate) fn caret_node(chrome: &Rc<InputChrome>) -> Element<Caret> {
     let paint_chrome = Rc::clone(chrome);
     let shown_chrome = Rc::clone(chrome);
+    let blink_chrome = Rc::clone(chrome);
     Element::new(Caret {
         chrome: Rc::clone(chrome),
         shown: false,
@@ -699,6 +762,11 @@ pub(crate) fn caret_node(chrome: &Rc<InputChrome>) -> Element<Caret> {
                 && !shown_chrome.holds_press()
         },
         apply_caret_shown,
+    )
+    .bind(
+        CaretBlinkKey,
+        move || blink_chrome.track_blink(),
+        |_, ()| Dirty::Clean,
     )
 }
 

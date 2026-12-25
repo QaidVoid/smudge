@@ -938,6 +938,8 @@ The bound value is a share in hand or a closure that reads signals, so the bar f
 
 `spinner()` is an arc that turns once a second, measured to a line of the text around it, so it sits in a row beside a button or a label without extra sizing. Under reduced motion the stripe and the arc stand still and pulse slowly instead. A screen reader hears the spinner as busy too, and either control can take a name with `accessible_label` where the task it shows needs one.
 
+An `animation-duration` in a stylesheet sets [how fast](/guide/themes#change-how-a-control-moves) the arc and the stripe move, and `0s` rests them.
+
 The arc has round ends, and its line is an eighth of its size. A stylesheet changes both, and a `width` and a `height` together resize the arc:
 
 ```css

@@ -418,9 +418,15 @@ pub fn after_cancellable(duration: Duration, fun: impl FnMut() + 'static) -> Tim
 /// long as the timer should run; see [`TimerHandle`]. When no timer can be
 /// created, the handle that comes back is inert and cancels nothing.
 pub fn every(period: Duration, fun: impl FnMut() + 'static) -> TimerHandle {
-    let entry = register(Some(period), period, Box::new(crate::hot::wrap_mut(fun)));
+    every_after(period, period, fun)
+}
+
+/// Runs `fun` as [`every`] does, but the first time after `delay`.
+#[doc(hidden)]
+pub fn every_after(delay: Duration, period: Duration, fun: impl FnMut() + 'static) -> TimerHandle {
+    let entry = register(Some(period), delay, Box::new(crate::hot::wrap_mut(fun)));
     TimerHandle {
-        entry: Some(entry.unwrap_or_else(|| inactive_entry(period))),
+        entry: Some(entry.unwrap_or_else(|| inactive_entry(delay))),
     }
 }
 

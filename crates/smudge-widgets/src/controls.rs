@@ -1613,8 +1613,12 @@ pub fn radio_group<T: PartialEq + Clone + 'static>(selected: RwSignal<T>) -> Rad
     }
 }
 
+/// The seconds a spinner's arc needs for a turn, unless a stylesheet sets
+/// `animation-duration`.
+const TURN_PERIOD: f64 = 1.0;
+
 /// The seconds an unknown-length task's stripe needs to cross the track
-/// once.
+/// once, unless a stylesheet sets `animation-duration`.
 const STRIPE_PERIOD: f64 = 2.0;
 
 /// The share of the track a stripe is long.
@@ -1637,16 +1641,58 @@ const PULSE_HALF: f64 = 0.6;
 /// The dim phase's share of the ink's alpha, in 255ths.
 const PULSE_DIM: u8 = 90;
 
+/// Where a control is in the motion it repeats.
+#[derive(Default)]
+struct Rounds {
+    /// The seconds a round took at the last paint, and the share of a round
+    /// the control is ahead of the frame's clock.
+    pace: Cell<Option<(f64, f64)>>,
+}
+
+impl Rounds {
+    /// Returns how far the control is in its round, from 0 to 1, or `None`
+    /// while it rests. A round takes `own` seconds, unless the stylesheet sets
+    /// another time, and one that changes goes on from where it is.
+    fn at(&self, cx: &PaintCx<'_>, own: f64) -> Option<f64> {
+        let duration = cx.style.paint.animation_duration();
+        let period = duration.map_or(own, |duration| duration.as_secs_f64());
+        let (before, ahead) = self.pace.get().unwrap_or((period, 0.0));
+        if period == 0.0 {
+            self.pace.set(Some((period, 0.0)));
+            return None;
+        }
+        let turns = cx.now / period;
+        let ahead = if before == period {
+            ahead
+        } else if before == 0.0 {
+            -turns
+        } else {
+            (cx.now / before + ahead).rem_euclid(1.0) - turns
+        };
+        self.pace.set(Some((period, ahead)));
+        Some((turns + ahead).rem_euclid(1.0))
+    }
+}
+
+/// Returns whether a stylesheet stops the motion a widget repeats.
+fn rests(cx: &PaintCx<'_>) -> bool {
+    let duration = cx.style.paint.animation_duration();
+    duration.is_some_and(|duration| duration.is_zero())
+}
+
 /// The wake an animated control keeps for its pulse: a timer that fires
 /// once a pulse phase and counts the flips, which a paint binding tracks,
 /// so a flip repaints the control and its paint reads the new alpha off
 /// the frame's time. The timer lives only while the control pulses: it
 /// arms when reduced motion turns on, or a bar of unknown length mounts
 /// under it, and retires when that ends, because the window paces the
-/// control itself while its widget reports that it animates.
+/// control itself while its widget reports that it animates. A control that
+/// a stylesheet rests has no pulse.
 struct Pulse {
     /// The flips the timer has counted.
     flips: RwSignal<u32>,
+    /// Whether a stylesheet rests the control.
+    rests: RwSignal<bool>,
     /// The live timer, held while the control pulses. Dropping it takes
     /// the timer's deadline with it.
     timer: RefCell<Option<TimerHandle>>,
@@ -1657,6 +1703,7 @@ impl Pulse {
     fn new() -> Rc<Pulse> {
         Rc::new(Pulse {
             flips: RwSignal::new(0),
+            rests: RwSignal::new(false),
             timer: RefCell::new(None),
         })
     }
@@ -1682,6 +1729,21 @@ impl Pulse {
     /// that armed it calls this when the control no longer pulses.
     fn disarm(&self) {
         *self.timer.borrow_mut() = None;
+    }
+
+    /// Arms the timer while the control pulses, and retires it otherwise.
+    fn follow(self: &Rc<Self>, moves: bool) {
+        if moves && window::reduced_motion() && !self.rests.get() {
+            self.arm();
+        } else {
+            self.disarm();
+        }
+    }
+
+    /// Takes the time a stylesheet gives the control's motion.
+    fn set_duration(&self, duration: Option<Duration>) {
+        self.rests
+            .set(duration.is_some_and(|duration| duration.is_zero()));
     }
 
     /// Counts one flip, whose repaint shows the pulse's next phase. The
@@ -1757,13 +1819,18 @@ pub struct Progress {
     /// The share of the task done, clamped to 0.0 to 1.0, or `None` while
     /// the length of the task is unknown.
     fraction: Option<f32>,
+    /// Where the stripe is.
+    rounds: Rounds,
+    /// The pulse under reduced motion.
+    pulse: Rc<Pulse>,
 }
 
 impl Widget for Progress {
     /// Paints the fill over the track the style painted: the share of the
     /// task done from the left, or a stripe that rides the clock while the
     /// share is unknown. Under reduced motion the stripe stands at the
-    /// track's start and pulses. Only the part of the stripe over the
+    /// track's start and pulses, and it stands there without a pulse where a
+    /// stylesheet rests it. Only the part of the stripe over the
     /// track draws, so the damage a tick costs stays the size of the
     /// track.
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
@@ -1783,14 +1850,13 @@ impl Widget for Progress {
             )),
             None => {
                 let stripe = track.width() * STRIPE_SHARE;
-                let (start, color) = if cx.reduced_motion {
-                    (track.x0, pulsed(accent, cx.now))
-                } else {
-                    let traveled = (cx.now % STRIPE_PERIOD) / STRIPE_PERIOD;
-                    (
+                let (start, color) = match self.rounds.at(cx, STRIPE_PERIOD) {
+                    None => (track.x0, accent),
+                    Some(_) if cx.reduced_motion => (track.x0, pulsed(accent, cx.now)),
+                    Some(traveled) => (
                         track.x0 - stripe + (track.width() + stripe) * traveled as f32,
                         accent,
-                    )
+                    ),
                 };
                 let over = start.max(track.x0)..(start + stripe).min(track.x1);
                 (over.end > over.start)
@@ -1823,7 +1889,11 @@ impl Widget for Progress {
     /// at full, since the stripe rides the frame's time. A known share
     /// shows no motion, and a reduced pulse repaints through its timer.
     fn animating(&self, cx: &PaintCx<'_>) -> bool {
-        self.fraction.is_none() && !cx.reduced_motion
+        self.fraction.is_none() && !cx.reduced_motion && !rests(cx)
+    }
+
+    fn animation_duration_changed(&mut self, duration: Option<Duration>) {
+        self.pulse.set_duration(duration);
     }
 }
 
@@ -1837,6 +1907,9 @@ impl Widget for Progress {
 /// stripe stands still and pulses. The bar takes no press and no keys,
 /// because it shows and changes nothing. Give it a name with
 /// [`accessible_label`](Element::accessible_label).
+///
+/// The stripe crosses the track in two seconds, unless a stylesheet sets
+/// `animation-duration`. A time of `0s` rests it at the start of the track.
 ///
 /// The bound value is either a share in hand or a closure that reads
 /// signals, so a bar whose task moves shows the move.
@@ -1864,7 +1937,12 @@ pub fn progress(fraction: impl Into<Value<Option<f32>>>) -> Element<Progress> {
         Value::Static(share) => share.is_none(),
         Value::Dynamic(get) => get().is_none(),
     };
-    Element::new(Progress { fraction: None })
+    let bar = Progress {
+        fraction: None,
+        rounds: Rounds::default(),
+        pulse,
+    };
+    Element::new(bar)
         .style_name("progress")
         .class("own-ink")
         .default_stylesheet(crate::default_stylesheet())
@@ -1873,17 +1951,7 @@ pub fn progress(fraction: impl Into<Value<Option<f32>>>) -> Element<Progress> {
         // A known share pulses nothing, and with motion at full the
         // window paces the control, so the pulse arms only while the
         // share is unknown under reduced motion, and retires otherwise.
-        .bind(
-            PulseKey,
-            move || {
-                if unknown() && window::reduced_motion() {
-                    arm.arm();
-                } else {
-                    arm.disarm();
-                }
-            },
-            |_, _| Dirty::Clean,
-        )
+        .bind(PulseKey, move || arm.follow(unknown()), |_, _| Dirty::Clean)
         .bind(FlipKey, move || read.flips.get(), repaint_progress)
 }
 
@@ -1891,6 +1959,10 @@ pub fn progress(fraction: impl Into<Value<Option<f32>>>) -> Element<Progress> {
 pub struct Spinner {
     /// The diameter the ambient text gives the spinner, in logical pixels.
     size: f32,
+    /// Where the arc is.
+    rounds: Rounds,
+    /// The pulse under reduced motion.
+    pulse: Rc<Pulse>,
 }
 
 impl Widget for Spinner {
@@ -1912,8 +1984,9 @@ impl Widget for Spinner {
     }
 
     /// Paints the arc: three quarters of a circle that turns once a
-    /// second. Under reduced motion the arc stands at its start and
-    /// pulses. It fits the content box where the style sets a width or a
+    /// second, or in the time a stylesheet sets. Under reduced motion the arc
+    /// stands at its start and pulses, and it stands there without a pulse
+    /// where a stylesheet rests it. It fits the content box where the style sets a width or a
     /// height, and has the size of the text around it otherwise. A line wider
     /// than half of it would leave the circle, so it stops there.
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
@@ -1932,11 +2005,13 @@ impl Widget for Spinner {
             y: (box_.y0 + box_.y1) / 2.0,
         };
         let mut color = cx.text().color;
-        let start = if cx.reduced_motion {
-            color = pulsed(color, cx.now);
-            0.0
-        } else {
-            (cx.now.fract() * std::f64::consts::TAU) as f32
+        let start = match self.rounds.at(cx, TURN_PERIOD) {
+            None => 0.0,
+            Some(_) if cx.reduced_motion => {
+                color = pulsed(color, cx.now);
+                0.0
+            }
+            Some(turned) => (turned * std::f64::consts::TAU) as f32,
         };
         let mut stroke = cx.style.paint.styled_stroke(
             Stroke::new((size / ARC_OF_SIZE).max(1.0), color)
@@ -1970,7 +2045,11 @@ impl Widget for Spinner {
     /// turns with the frame's time. A reduced pulse repaints through its
     /// timer.
     fn animating(&self, cx: &PaintCx<'_>) -> bool {
-        !cx.reduced_motion
+        !cx.reduced_motion && !rests(cx)
+    }
+
+    fn animation_duration_changed(&mut self, duration: Option<Duration>) {
+        self.pulse.set_duration(duration);
     }
 }
 
@@ -1985,7 +2064,8 @@ impl Widget for Spinner {
 /// The `spinner` paints its arc in `color`. Its `own-ink` class keeps the
 /// accent color even at the app root. The arc has round ends and an eighth of
 /// its size as its width, unless a stylesheet sets `stroke-linecap` or
-/// `stroke-width`. A `width` and a `height` resize it.
+/// `stroke-width`. A `width` and a `height` resize it. An `animation-duration`
+/// sets the time of a turn, and `0s` rests the arc.
 ///
 /// ```
 /// use smudge_widgets::{button, row, spinner};
@@ -1997,22 +2077,17 @@ pub fn spinner() -> Element<Spinner> {
     let pulse = Pulse::new();
     let arm = Rc::clone(&pulse);
     let read = Rc::clone(&pulse);
-    Element::new(Spinner { size: 0.0 })
+    let arc = Spinner {
+        size: 0.0,
+        rounds: Rounds::default(),
+        pulse,
+    };
+    Element::new(arc)
         .style_name("spinner")
         .class("own-ink")
         .default_stylesheet(crate::default_stylesheet())
         // With motion at full the window paces the arc, so the pulse runs
         // only while motion is reduced.
-        .bind(
-            PulseKey,
-            move || {
-                if window::reduced_motion() {
-                    arm.arm();
-                } else {
-                    arm.disarm();
-                }
-            },
-            |_, _| Dirty::Clean,
-        )
+        .bind(PulseKey, move || arm.follow(true), |_, _| Dirty::Clean)
         .bind(FlipKey, move || read.flips.get(), repaint_spinner)
 }

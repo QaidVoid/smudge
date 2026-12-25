@@ -226,6 +226,13 @@ pub trait Widget: Any + type_name::TypeName {
         Dirty::Clean
     }
 
+    /// Receives the time that `animation-duration` sets for this node whenever
+    /// it changes, or `None` where no declaration applies. The node repaints
+    /// by itself. A widget needs this only for a timer it keeps between its
+    /// paints. The default does nothing.
+    #[doc(hidden)]
+    fn animation_duration_changed(&mut self, _duration: Option<std::time::Duration>) {}
+
     /// Parts whose styles the widget needs before measuring, fixed for
     /// the lifetime of the widget. The default is none. A widget that
     /// only paints a part can just call [`PaintCx::part`].

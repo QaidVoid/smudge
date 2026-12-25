@@ -170,6 +170,21 @@ let underscore = Element::new(Underscore)
     .height(px(8.0));
 ```
 
+## Change how a control moves
+
+`animation-duration` sets how long a turn of a spinner, a pass of the stripe
+of a progress bar and a whole blink of the caret take. This theme has a calm
+spinner and a caret that does not blink:
+
+```css
+spinner { animation-duration: 2s; }
+progress { animation-duration: 3s; }
+text-caret { animation-duration: 0s; }
+```
+
+`0s` rests the motion and leaves no timer behind. Reduced motion goes before
+these rules, as the [reference](/reference/stylesheets#repeated-motion) tells.
+
 ## Bring your own marks and signs
 
 `mark-path` puts a shape of your own in the place of a check mark, an arrow

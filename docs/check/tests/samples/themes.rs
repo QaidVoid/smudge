@@ -390,3 +390,26 @@ fn a_theme_brings_its_own_check_mark_and_close_sign() {
     assert_ne!(glyphs, own.1, "the close sign differs");
     assert_eq!(names(&mut app), said);
 }
+
+#[test]
+fn a_theme_sets_how_controls_move() {
+    use smudge::core::stylesheet::Stylesheet;
+    use smudge::prelude::*;
+    use smudge::widgets::spinner;
+
+    let theme = Stylesheet::parse(
+        "theme.css",
+        "spinner { animation-duration: 2s; }
+        progress { animation-duration: 3s; }
+        text-caret { animation-duration: 0s; }",
+    );
+    assert!(theme.diagnostics().is_empty(), "{:?}", theme.diagnostics());
+    let mut app = smudge::core::App::new(config(), || panel().child(spinner()));
+    app.set_desktop_stylesheets(vec![theme]);
+    app.frame();
+    assert!(app.is_animating());
+    let still = Stylesheet::parse("still.css", "spinner { animation-duration: 0s; }");
+    app.set_desktop_stylesheets(vec![still]);
+    app.frame();
+    assert!(!app.is_animating());
+}

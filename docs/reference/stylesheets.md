@@ -210,6 +210,7 @@ Default, desktop and app sheets can set these properties.
 | `line-height` | Nonnegative number multiplying the font size | Yes |
 | `text-align` | `start`, `center`, `end`, which follow the writing direction. The default stylesheets set `start` on controls: text fields, buttons, tabs, menus, dropdowns, tables, trees, toasts, code views and diff views among them. A text area ignores other values | Yes |
 | `transition` | `none`, `spring(snappy)`, `spring(smooth)`, `spring(bouncy)` or `spring(stiffness damping mass)` with three positive numbers | No |
+| `animation-duration` | A time in `s` or `ms`, such as `0.8s` or `800ms`. `0s` stops the motion. [Only for repeated motion](#repeated-motion) | No |
 | `--name` | Custom component values as above | Yes |
 
 The three stroke properties change the lines that a `spinner`, a `mark`, a
@@ -271,6 +272,25 @@ Both properties return to the built-in look with `initial`.
 The spring animates background, border and text colors, radii and opacity.
 Strokes, marks, signs, layout, text metrics and alignment change immediately. Reduced motion skips the
 transition.
+
+#### Repeated motion
+
+`animation-duration` sets the time of one round of what a widget repeats:
+
+| Selector | One round | Built-in time | With `0s` |
+| --- | --- | --- | --- |
+| `spinner` | A turn of the arc | `1s` | The arc rests |
+| `progress` | A pass of the stripe, while the share is unknown | `2s` | The stripe rests at the start of the track |
+| `text-caret` | A blink, visible and hidden | `1060ms` | The caret is always visible |
+
+A new time takes effect while the widget moves, and the motion goes on from
+where it is. `0s` leaves no timer and asks for no frames. `initial` returns
+to the built-in time. Zero needs its unit too, and a negative time is an
+error.
+
+Reduced motion goes first. The arc and the stripe stand still and pulse at a
+fixed pace, or do not pulse with `0s`. The caret blinks no faster than it does
+on its own, while a slower blink and `0s` still apply.
 
 ### Structural
 

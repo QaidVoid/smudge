@@ -10,6 +10,7 @@
 //! [`ComputedText`] after inheritance. Writing direction is inherited separately.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use crate::geometry::{Color, Point, Rect};
 use crate::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
@@ -997,9 +998,8 @@ pub struct PaintProps {
     /// or `None` for the width each shape has of its own. A width that is not
     /// finite and positive draws no line.
     pub stroke_width: Option<f32>,
-    /// The shape and the text that replace the ones of the node's widget, in
-    /// one allocation because hardly any node has them.
-    pub(crate) signs: Option<Rc<Signs>>,
+    /// What a stylesheet sets on hardly any node, in one allocation.
+    pub(crate) rare: Option<Rc<Rare>>,
     /// Corner radii of the background and the border, one per corner.
     pub corner_radius: CornerValues,
     /// Whether the node's text draws an underline. A widget's text paints
@@ -1048,13 +1048,22 @@ impl PaintProps {
     /// Returns the shape a stylesheet sets with `mark-path`, or `None` for
     /// the one the widget has of its own.
     pub fn mark_path(&self) -> Option<&Rc<MarkPath>> {
-        self.signs.as_ref()?.mark.as_ref()
+        self.rare.as_ref()?.mark.as_ref()
     }
 
     /// Returns the text a stylesheet sets with `content`, or `None` for the
     /// sign the widget has of its own.
     pub fn content(&self) -> Option<&Rc<str>> {
-        self.signs.as_ref()?.content.as_ref()
+        self.rare.as_ref()?.content.as_ref()
+    }
+
+    /// Returns the time a stylesheet gives one round of the widget's repeated
+    /// motion with `animation-duration`, or `None` for the time the widget has
+    /// of its own.
+    ///
+    /// Zero asks the widget to rest, without a timer and without frames.
+    pub fn animation_duration(&self) -> Option<Duration> {
+        self.rare.as_ref()?.animation_duration
     }
 
     /// Returns `own`, the shape a mark has without a style, or the shape of
@@ -1122,11 +1131,12 @@ pub struct MarkPath {
     pub(crate) filled: Option<bool>,
 }
 
-/// What a stylesheet puts in the place of the shapes and signs of a widget.
+/// The properties that hardly any node has.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Signs {
+pub(crate) struct Rare {
     pub(crate) mark: Option<Rc<MarkPath>>,
     pub(crate) content: Option<Rc<str>>,
+    pub(crate) animation_duration: Option<Duration>,
 }
 
 /// The opacity a node's subtree draws at for the prop `opacity`: clamped to
@@ -1150,7 +1160,7 @@ impl Default for PaintProps {
             stroke_cap: None,
             stroke_join: None,
             stroke_width: None,
-            signs: None,
+            rare: None,
             corner_radius: CornerValues::default(),
             underline: false,
             opacity: 1.0,

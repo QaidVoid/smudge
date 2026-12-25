@@ -3185,6 +3185,8 @@ impl WidgetTree {
         }
         let node = &mut self.nodes[id];
         let content_changed = resolved.paint.content() != node.resolved.paint.content();
+        let duration = resolved.paint.animation_duration();
+        let duration_changed = duration != node.resolved.paint.animation_duration();
         if let Some(transition) = &mut node.transition {
             transition.text_paint = text_paint;
             if !radius_changes.is_empty() {
@@ -3207,6 +3209,11 @@ impl WidgetTree {
         } else {
             requested
         };
+        if duration_changed {
+            let node = &mut self.nodes[id];
+            node.owner
+                .with(|| node.widget.animation_duration_changed(duration));
+        }
         if layout_changed {
             let node = &mut self.nodes[id];
             let layout = &node.resolved.layout;

@@ -174,6 +174,31 @@ fn stroke_properties_take_their_keywords_and_a_length() {
 }
 
 #[test]
+fn a_time_needs_its_unit_and_no_sign() {
+    let time = |value: &str| match parse_property("animation-duration", value).unwrap()[0].1 {
+        CssValue::Duration(duration) => duration,
+        ref other => panic!("{other:?}"),
+    };
+    let ms = std::time::Duration::from_millis;
+    assert_eq!(time("0.8s"), ms(800));
+    assert_eq!(time("530ms"), ms(530));
+    assert_eq!(time(" 1.5E3MS "), ms(1500));
+    assert_eq!(time("0s"), ms(0));
+    for (value, message) in [
+        ("0", "expected a time in s or ms"),
+        ("1", "expected a time in s or ms"),
+        ("1px", "expected a time in s or ms"),
+        ("none", "expected a time in s or ms"),
+        ("1s 2s", "expected a time in s or ms"),
+        ("-1s", "cannot be negative"),
+        ("1e300s", "too long"),
+    ] {
+        let error = parse_property("animation-duration", value).unwrap_err();
+        assert!(error.contains(message), "{value}: {error}");
+    }
+}
+
+#[test]
 fn a_mark_path_takes_path_data_and_how_to_draw_it() {
     let filled = |value: &str| {
         let declarations = parse_property("mark-path", value).unwrap();

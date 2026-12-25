@@ -31,8 +31,8 @@ A dot always indicates a class.
 | `separator` | Divider | |
 | `field` | A named control and its supporting text | `.error` while invalid. The labels use `.name` and `.message` |
 | `mark` | Painted glyph, for example a check or arrow | Paints with `color` and the [stroke properties](./stylesheets#appearance) |
-| `progress` | Track and painted fill | `.own-ink` and `.indeterminate` when the share is unknown |
-| `spinner` | Painted arc, which follows `width` and `height` and the stroke properties | `.own-ink` keeps accent ink at the root |
+| `progress` | Track and painted fill. [`animation-duration`](/reference/stylesheets#repeated-motion) sets the time the stripe takes | `.own-ink` and `.indeterminate` when the share is unknown |
+| `spinner` | Painted arc, which follows `width` and `height` and the stroke properties. [`animation-duration`](/reference/stylesheets#repeated-motion) sets the time of a turn | `.own-ink` keeps accent ink at the root |
 | `live-line` | Live chart, whose line paints with `color` and the stroke properties | `.own-ink` keeps accent ink at the root |
 | `toast-host`, `toast` | Notification stack and individual card, with a label and optional button | `.success`, `.info`, `.warning` or `.error` on the card when a kind is set |
 
@@ -119,7 +119,7 @@ from `TableView::row_height`.
 | `label` | Plain text and captions | `.caption` on button text, `.name` and `.message` in a field |
 | `rich-text` | Paragraph of styled spans | See Markdown below for heading and code classes |
 | `text-input`, `text-area` | Single-line and multiline editors | `:invalid` changes the border color. These controls have no border width by default. The picker uses `text-input.hex` |
-| `text-caret` | Editor insertion bar | Follows text ink until given a background. [`width`](/guide/themes#change-the-sizes-of-a-control) is one pixel by default |
+| `text-caret` | Editor insertion bar | Follows text ink until given a background. [`width`](/guide/themes#change-the-sizes-of-a-control) is one pixel by default. [`animation-duration`](/reference/stylesheets#repeated-motion) sets the time of a blink |
 | `tooltip` | Hint containing a label | |
 
 Use these pseudo-elements at the **end** of a selector. They have no

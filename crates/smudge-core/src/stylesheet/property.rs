@@ -123,6 +123,7 @@ properties! {
     LineHeight => ("line-height", true, true),
     TextAlign => ("text-align", true, true),
     Transition => ("transition", true, false),
+    AnimationDuration => ("animation-duration", true, false),
     Display => ("display", false, false),
     FlexDirection => ("flex-direction", false, false),
     FlexWrap => ("flex-wrap", false, false),
@@ -179,6 +180,7 @@ pub(crate) enum CssValue {
     Text(Rc<str>),
     Shadows(Rc<[CssShadow]>),
     Spring(Option<Spring>),
+    Duration(std::time::Duration),
     Display(LayoutDisplay),
     Direction(Direction),
     Align(Option<Align>),
@@ -618,6 +620,24 @@ fn spring(input: &str) -> Result<CssValue, &'static str> {
     Ok(CssValue::Spring(Some(value)))
 }
 
+fn duration(input: &str) -> Result<CssValue, &'static str> {
+    const EXPECTED: &str = "expected a time in s or ms, such as 0.8s or 800ms";
+    let (value, unit) = numeric_prefix(input).ok_or(EXPECTED)?;
+    let seconds = if unit.eq_ignore_ascii_case("s") {
+        value
+    } else if unit.eq_ignore_ascii_case("ms") {
+        value / 1000.0
+    } else {
+        return Err(EXPECTED);
+    };
+    if seconds < 0.0 {
+        return Err("a time cannot be negative");
+    }
+    std::time::Duration::try_from_secs_f64(seconds)
+        .map(CssValue::Duration)
+        .map_err(|_| "the time is too long")
+}
+
 fn track_size(input: &str) -> Result<TrackSize, &'static str> {
     if input.eq_ignore_ascii_case("auto") {
         return Ok(TrackSize::Auto);
@@ -819,6 +839,7 @@ fn parse_non_global(prop: &Property, input: &str) -> Result<Values, String> {
             V::Number(value)
         }
         Transition => spring(input)?,
+        AnimationDuration => duration(input)?,
         Display => {
             if input.eq_ignore_ascii_case("none") {
                 return Err("display: none is unsupported; use Element::hidden".into());
