@@ -58,7 +58,7 @@ The diagram shows the main paths; most crates also depend on `smudge-core` direc
 | `smudge::text` | `smudge-text` |
 | `smudge::widgets` | `smudge-widgets` |
 | `smudge::commands` | The window commands, the window state and the cursors, which is `smudge::core::window` under a name apart from `smudge::window` |
-| `smudge::window` | `smudge-platform`, with the `window` feature (on by default) |
+| `smudge::window` | `smudge-platform`, with the `window` feature (on by default). On Linux with the `wayland` feature, its functions that run an app also set the [frame](/guide/shells#a-frame-that-the-app-draws) for windows that nobody else frames |
 | `smudge::permissions` | What the person has to allow, such as the camera, with the `window` feature |
 | `smudge::notify` | Notifications that an app posts by itself, with the `window` feature |
 | `smudge::files` | Saving, sharing and opening a file through screens of the system, which only Android does. With the `window` feature |

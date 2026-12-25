@@ -20,7 +20,7 @@ Apps see only `run` and its options. The parts that [another crate's window](#a-
 
 On Linux, the first window chooses the backend of the run. A layer surface starts the Wayland backend of `smudge-platform` itself, in `wayland.rs`, and an ordinary window starts winit. With `SMUDGE_BACKEND=native` in the environment, an ordinary first window starts the Wayland backend too, and the app can then open layer surfaces beside it. An unset or empty variable changes nothing, and any other value ends the run with an error, as an unknown value of `SMUDGE_RENDERER` does. Only the chosen backend connects to the window system. Without a Wayland session, `native` fails and does not fall back.
 
-The variable is for work on this backend. An ordinary first window still lacks some parts there: the GPU renderer, the native handles that `with_window_handles` lends, tablets, and a frame where neither the compositor nor the app draws one.
+The variable is for work on this backend. An ordinary first window still lacks some parts there: the GPU renderer, the native handles that `with_window_handles` lends, and tablets.
 
 Everything in the left column that belongs to one window lives in a `Pane`, in `driver/pane.rs`: the presenter, the pacing, the accessibility tree and the devtools overlay. The driver keeps the panes of the open windows in a list, and [several windows](#several-windows) says how it runs them.
 

@@ -323,7 +323,7 @@ fn settings_button() -> impl IntoElement {
 - **It closes with the code that opened it.** A window that a button of a strip opens goes with that strip. Open it from the first window of the app when it has to outlive the strip, and choose `RunUntil::LastWindowCloses` when the app ends with its windows.
 - **The compositor chooses the place,** and may choose the size. Without a wish of its own it takes the `size`, `min_size` and `max_size` of the app. `output` counts only for a window that starts with `fullscreen(true)`.
 - **A dialog names its parent.** `ToplevelKind::Dialog` stays above the window whose code opened it, and closes with it. One that a layer surface opens stands alone, because a layer surface cannot be the parent of a window.
-- **The compositor draws the frame** where it offers `zxdg_decoration_manager_v1`. With `decorations(false)` it draws none. A compositor that offers the protocol and still leaves the frame to the app shows the window without one, which a tiling window manager may want. On a compositor without the protocol, the app [draws the frame](#a-frame-that-the-app-draws).
+- **The compositor draws the frame** where it offers `zxdg_decoration_manager_v1`. With `decorations(false)` it draws none. Where the compositor lacks the protocol or leaves the frame to the app, the app [draws the frame](#a-frame-that-the-app-draws).
 - **The window commands work as in any window.** `start_move`, `start_resize` and `show_menu` need something that is pressed, so call them in the handler of the press. Without one nothing happens, and a line on the standard error output says so. `commands::supports` tells whether the compositor maximizes, minimizes, lets a window cover the screen and has a menu, which a tiling window manager may not do.
 - **`set_size` counts at once** while the window stands on its own. One that is maximized, covers the screen or touches an edge takes the size when it stands on its own again.
 - **The compositor decides who has the keyboard after a window closed.** A strip with `KeyboardInteractivity::OnDemand` may get it only with the next click on it.
@@ -425,24 +425,31 @@ fn open_blurred_bar(attributes: WindowAttributes) -> WindowHandle {
 
 ### A frame that the app draws
 
-Some compositors draw no frames. There, an ordinary window gets the one of `WindowOptions::client_frame`, and none without that option:
+Some compositors draw no frames, or leave the frame of a window to the app. There, an ordinary window gets a [`window_frame`](./styling#window-frames) without code of your own. `WindowOptions::client_frame` puts another one in its place, such as one with a title bar without buttons:
 
 ```rust
 use std::rc::Rc;
 
-use smudge::widgets::window_frame;
+use smudge::commands;
+use smudge::widgets::{title_area, window_frame};
 
 let options = WindowOptions {
     window: WindowAttributes::new().layer(LayerAttributes::new()).visible(false),
-    client_frame: Some(Rc::new(|content| window_frame(content).into_any())),
+    client_frame: Some(Rc::new(|content| {
+        let bar = title_area().child(label(commands::title));
+        window_frame(content).title_bar(bar).into_any()
+    })),
     ..WindowOptions::default()
 };
 ```
 
-- The frame is a part of the window and takes its room from the `size`.
-- Windows with `decorations(false)`, layer surfaces and popups have none.
-- A dialog with `modal: true` also blocks the frame of its parent, so nobody moves or closes the parent meanwhile.
-- Whether the compositor draws frames is known when the app starts. One that can, but leaves the frame of a window to the app, does not get this one.
+- **The frame takes its room from the `size`,** also when it comes later. A window of 800 by 600 stays that large, and its content gets what the frame leaves.
+- **The content looks as it does without a frame.** It fills what the frame leaves, over the `clear_color` of the window or, in a [transparent window](./rendering#transparent-windows), over what is behind it.
+- **The window is measured with its frame.** `commands::size` counts the frame in, and the parts for [clicks](#letting-clicks-through) and [blur](#blurring-what-is-behind) start at its corner.
+- **The compositor can change its mind** while the window is open. The frame comes or goes then, and the content keeps its state, its focus and what is pressed in it.
+- **Windows with `decorations(false)`, layer surfaces and popups have none.** For an app whose windows never have one, return the content as it is, with `Rc::new(|content| content)`.
+- **A dialog with `modal: true` also blocks the frame of its parent,** so nobody moves or closes the parent meanwhile.
+- **An app that runs through `smudge-platform` alone** gets no frame unless it sets one, because that crate has no widgets.
 
 ## Clipboard and dropped files
 

@@ -132,8 +132,21 @@ pub use smudge_core::window as commands;
 
 /// Window creation, input and presentation, available with the `window` or the
 /// `wayland` feature.
-#[cfg(all(feature = "wayland", not(target_os = "android")))]
+#[cfg(all(
+    feature = "wayland",
+    not(any(target_os = "android", target_os = "linux"))
+))]
 pub use smudge_platform as window;
+
+/// Window creation, input and presentation, available with the `window` or the
+/// `wayland` feature.
+///
+/// The functions here that run an app put a
+/// [`window_frame`](crate::widgets::window_frame) in
+/// [`WindowOptions::client_frame`](self::window::WindowOptions::client_frame)
+/// if the app leaves it empty.
+#[cfg(all(feature = "wayland", target_os = "linux"))]
+pub mod window;
 
 #[cfg(all(
     feature = "embed",

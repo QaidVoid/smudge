@@ -43,7 +43,7 @@ replaces the earlier patch. Other fields still come from the cascade.
 | --- | --- |
 | `button`, `*` | Element with this style name or slot name, or any element including unnamed ones |
 | `.primary`, `button.primary.compact` | A class, or a named element with both classes |
-| `:root` | App root |
+| `:root` | App root, or the [frame that the app draws](/guide/shells#a-frame-that-the-app-draws) around it |
 | `:hover` | Pointer hover, including over a descendant in the hover chain |
 | `:drop-target` | Active drop target for the current drag |
 | `:invalid` | Value flagged invalid |
