@@ -121,7 +121,8 @@ fn fills(rects: &[[i32; 4]], frame: [i32; 4], radius: i32) -> bool {
 }
 
 /// Waits until the surface numbered `at` shows a picture of `size`, whose commit
-/// brought a blur that [fills](fills) `frame`.
+/// brought a blur that [fills](fills) `frame`. The blur of the first picture may come
+/// in an earlier commit, because nothing shows before that picture.
 fn wait_for_blur(compositor: &Scripted, at: usize, size: (i32, i32), frame: [i32; 4], radius: i32) {
     let there = compositor.wait("no picture of the size", move |desk| {
         let surface = desk.surfaces.get(at)?;
@@ -133,7 +134,9 @@ fn wait_for_blur(compositor: &Scripted, at: usize, size: (i32, i32), frame: [i32
     let picture = format!("attach {} {}", size.0, size.1);
     let first = trace.iter().position(|one| *one == picture);
     let first = first.expect("a picture of the size");
-    let since = trace[..first].iter().rposition(|one| one == "commit");
+    let before = &trace[..first];
+    let since = before.iter().rposition(|one| one == "commit");
+    let since = since.filter(|_| before.iter().any(|one| one.starts_with("attach")));
     let since = since.map_or(0, |at| at + 1);
     assert!(
         trace[since..first].contains(&String::from("set_blur_region")),
