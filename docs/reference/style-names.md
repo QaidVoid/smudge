@@ -34,7 +34,7 @@ A dot always indicates a class.
 | `progress` | Track and painted fill. [`animation-duration`](/reference/stylesheets#repeated-motion) sets the time the stripe takes | `.own-ink` and `.indeterminate` when the share is unknown |
 | `spinner` | Painted arc, which follows `width` and `height` and the stroke properties. [`animation-duration`](/reference/stylesheets#repeated-motion) sets the time of a turn | `.own-ink` keeps accent ink at the root |
 | `live-line` | Live chart, whose line paints with `color` and the stroke properties | `.own-ink` keeps accent ink at the root |
-| `toast-host`, `toast` | Notification stack and individual card, with a label and optional button | `.success`, `.info`, `.warning` or `.error` on the card when a kind is set |
+| `toast-host`, `toast` | Notification stack and individual card, with a label and optional button. [`fade`](/reference/stylesheets#fade) on `toast` fades it in and out | `.success`, `.info`, `.warning` or `.error` on the card when a kind is set |
 
 `.own-ink` gives the default color rule enough specificity to apply at
 the app root. Use `.indeterminate` for an unknown progress value.
@@ -53,7 +53,7 @@ the app root. Use `.indeterminate` for an unknown progress value.
 | `number-field`, `number-editor` | Numeric field and editor region containing a `text-input` | |
 | `number-divider`, `number-steppers`, `number-stepper` | Separator, stepper pair and each button with a mark | `.up` and `.down` on the buttons |
 | `dropdown` | Current option label and a mark | `:expanded` when open |
-| `listbox`, `option` | Dropdown popup, a scroll view, and the option rows in its content | `:selected` on the chosen option |
+| `listbox`, `option` | Dropdown popup, a scroll view, and the option rows in its content. [`fade`](/reference/stylesheets#fade) on `listbox` fades it in and out | `:selected` on the chosen option |
 | `color-picker`, `color-swatch` | Color control and swatch | `:expanded` on the open control |
 | `color-popup` | Editor with a color square, sliders and a text input | `slider.hue`, `slider.alpha` and `text-input.hex` |
 | `color-square`, `color-gradient`, `color-marker` | Picking area, gradient and marker | |
@@ -69,7 +69,7 @@ as other sliders. Scope their rules under `color-popup`.
 | `collapsible`, `collapsible-header`, `disclosure`, `collapsible-content` | Foldable group, header, triangle and body. [`mark-path`](/reference/stylesheets#marks-and-signs) replaces the triangle | `:expanded` on the header |
 | `backdrop`, `dialog` | Modal cover and dialog content | `dialog` is a slot on the supplied content itself. Its own name still matches |
 | `menu-bar`, `menu-title` | Menu bar and top-level trigger | `:expanded` on the open trigger |
-| `menu`, `menu-item`, `menu-separator` | Popup, a scroll view, and the rows and dividers in its content | `:checked` on a checked item and `:expanded` on an open submenu item |
+| `menu`, `menu-item`, `menu-separator` | Popup, a scroll view, and the rows and dividers in its content. [`fade`](/reference/stylesheets#fade) on `menu` fades it in and out | `:checked` on a checked item and `:expanded` on an open submenu item |
 | `menu-check-space`, `menu-shortcut`, `menu-arrow` | Reserved check space, shortcut and submenu arrow. [`content`](/reference/stylesheets#marks-and-signs) replaces the arrow | A check uses `mark` |
 | `tabs`, `tab-list`, `tab`, `tab-panel` | Container, tab strip, choice and content | `:selected` on the chosen tab |
 
@@ -120,7 +120,7 @@ from `TableView::row_height`.
 | `rich-text` | Paragraph of styled spans | See Markdown below for heading and code classes |
 | `text-input`, `text-area` | Single-line and multiline editors | `:invalid` changes the border color. These controls have no border width by default. The picker uses `text-input.hex` |
 | `text-caret` | Editor insertion bar | Follows text ink until given a background. [`width`](/guide/themes#change-the-sizes-of-a-control) is one pixel by default. [`animation-duration`](/reference/stylesheets#repeated-motion) sets the time of a blink |
-| `tooltip` | Hint containing a label | |
+| `tooltip` | Hint containing a label. [`fade`](/reference/stylesheets#fade) on `tooltip` fades it in and out | |
 
 Use these pseudo-elements at the **end** of a selector. They have no
 separate child box.

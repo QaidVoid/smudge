@@ -1066,6 +1066,12 @@ impl PaintProps {
         self.rare.as_ref()?.animation_duration
     }
 
+    /// Returns the spring a stylesheet fades the node in and out under with
+    /// `fade`, or `None` when it sets none.
+    pub fn fade(&self) -> Option<crate::animation::Spring> {
+        self.rare.as_ref()?.fade
+    }
+
     /// Returns `own`, the shape a mark has without a style, or the shape of
     /// `mark-path` in its place, stretched from its box of 12 by 12 over
     /// `area`.
@@ -1137,6 +1143,7 @@ pub(crate) struct Rare {
     pub(crate) mark: Option<Rc<MarkPath>>,
     pub(crate) content: Option<Rc<str>>,
     pub(crate) animation_duration: Option<Duration>,
+    pub(crate) fade: Option<crate::animation::Spring>,
 }
 
 /// The opacity a node's subtree draws at for the prop `opacity`: clamped to

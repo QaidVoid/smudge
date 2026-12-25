@@ -746,16 +746,21 @@ impl Transition {
 /// far along it is.
 ///
 /// A node whose element called [`Element::enter`](crate::element::Element::enter)
-/// or [`Element::exit`](crate::element::Element::exit) owns one. Its factor,
-/// from 0.0 to 1.0, multiplies the opacity the node's subtree draws at.
+/// or [`Element::exit`](crate::element::Element::exit), or that a stylesheet
+/// fades, owns one. Its factor, from 0.0 to 1.0, multiplies the opacity the
+/// node's subtree draws at.
 #[derive(Debug)]
 pub(crate) struct Presence {
     /// The spring the node fades in under, or `None` to show it at once.
     enter: Option<Spring>,
-    /// The spring the node fades out under, or `None` to remove it at once.
+    /// The spring the element fades the node out under, or `None` when it asks
+    /// for no exit.
     exit: Option<Spring>,
-    /// Whether the node is fading out of a parent that removed it.
-    exiting: bool,
+    /// The spring of the fade out of a parent that removed the node, while it
+    /// runs.
+    exiting: Option<Spring>,
+    /// The factor of the first paint.
+    start: f32,
     /// The motion of the factor, once the node has painted.
     factor: Option<Motion<1>>,
 }
@@ -766,23 +771,38 @@ impl Presence {
         Presence {
             enter,
             exit,
-            exiting: false,
+            exiting: None,
+            start: if enter.is_some() { 0.0 } else { 1.0 },
             factor: None,
         }
     }
 
-    /// Whether the node fades out when it is removed.
-    pub(crate) fn exits(&self) -> bool {
-        self.exit.is_some()
+    /// The spring the element fades the node out under when it is removed.
+    pub(crate) fn exit(&self) -> Option<Spring> {
+        self.exit
+    }
+
+    /// Makes a node that fades in begin at `factor` instead of at nothing.
+    pub(crate) fn begin_at(&mut self, factor: f32) {
+        if self.enter.is_some() {
+            self.start = factor;
+        }
+    }
+
+    /// The factor at `now`, without moving it.
+    pub(crate) fn at(&self, now: Instant) -> f32 {
+        let factor = self.factor.map(|motion| motion.at(now).0[0]);
+        factor.map_or(self.start, |factor| factor.clamp(0.0, 1.0) as f32)
     }
 
     /// Whether the node is fading out.
     pub(crate) fn exiting(&self) -> bool {
-        self.exiting
+        self.exiting.is_some()
     }
 
-    /// Starts the node fading out, or fading in again, from where it is.
-    pub(crate) fn set_exiting(&mut self, exiting: bool) {
+    /// Starts the node fading out under a spring, or fading in again, from
+    /// where it is.
+    pub(crate) fn set_exiting(&mut self, exiting: Option<Spring>) {
         self.exiting = exiting;
     }
 
@@ -790,17 +810,13 @@ impl Presence {
     /// and returns it at `now` with whether it is still moving. With `jump`
     /// set, the factor is at its target at once.
     ///
-    /// The first update starts at 0.0 when the node fades in, and at 1.0
-    /// otherwise.
+    /// The first update starts at 0.0 when the node fades in, unless
+    /// [`Presence::begin_at`] names another start, and at 1.0 otherwise.
     pub(crate) fn update(&mut self, now: Instant, jump: bool) -> (f32, bool) {
-        let fallback = Spring::SMOOTH;
-        let spring = if self.exiting {
-            self.exit.or(self.enter).unwrap_or(fallback)
-        } else {
-            self.enter.or(self.exit).unwrap_or(fallback)
-        };
-        let target = if self.exiting { 0.0 } else { 1.0 };
-        let start = if self.enter.is_some() { 0.0 } else { 1.0 };
+        let spring = self.exiting.or(self.enter).or(self.exit);
+        let spring = spring.unwrap_or(Spring::SMOOTH);
+        let target = if self.exiting() { 0.0 } else { 1.0 };
+        let start = f64::from(self.start);
         let motion = self
             .factor
             .get_or_insert_with(|| Motion::rest(spring, [start], now, VALUE));

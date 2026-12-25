@@ -199,6 +199,16 @@ fn a_time_needs_its_unit_and_no_sign() {
 }
 
 #[test]
+fn a_fade_takes_a_spring_as_a_transition_does() {
+    for value in ["none", "spring(smooth)", "spring(200 20 1)"] {
+        let [fade, transition] =
+            ["fade", "transition"].map(|name| parse_property(name, value).unwrap()[0].1.clone());
+        assert_eq!(fade, transition, "{value}");
+    }
+    assert!(parse_property("fade", "0.3s").is_err());
+}
+
+#[test]
 fn a_mark_path_takes_path_data_and_how_to_draw_it() {
     let filled = |value: &str| {
         let declarations = parse_property("mark-path", value).unwrap();

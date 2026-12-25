@@ -4990,13 +4990,12 @@ impl<W: Widget> Element<W> {
                         let mut exiting = exiting.borrow_mut();
                         match (visible, mounted.take()) {
                             (true, None) => {
-                                let back = exiting.take().and_then(|top| {
-                                    let owner = tree.cancel_exit(top)?;
-                                    tree.reopen_overlay(top);
-                                    tree.set_overlay_placement(top, placement);
-                                    Some((top, owner))
-                                });
-                                *mounted = back.or_else(|| {
+                                let back = bring_back(exiting.take(), tree);
+                                if let Ok((top, _)) = &back {
+                                    tree.reopen_overlay(*top);
+                                    tree.set_overlay_placement(*top, placement);
+                                }
+                                *mounted = or_mount(back, tree, |tree| {
                                     let opening = Opening {
                                         placement,
                                         open,
@@ -5946,9 +5945,6 @@ fn mount_named(
     if let Some(signal) = pointer_lock {
         tree.add_pointer_lock(id, signal);
     }
-    if enter.is_some() || exit.is_some() {
-        tree.set_presence(id, enter, exit);
-    }
     tree.set_a11y_role(id, a11y_role);
     tree.set_handlers(id, handlers);
     let mut bindings = match a11y_label {
@@ -6045,6 +6041,10 @@ fn mount_named(
     }
     let defaults_changed = style_tags.is_some_and(|tags| (tags.install)(tree, id, *tags));
     tree.match_mounted_node(id, defaults_changed);
+    let enter = enter.or_else(|| tree.styled_fade(id));
+    if enter.is_some() || exit.is_some() {
+        tree.set_presence(id, enter, exit);
+    }
     let owner = tree.owner(id).expect("the node was just inserted").clone();
     for binding in bindings {
         owner.with(|| (binding.install)(id, queue));
@@ -6142,6 +6142,34 @@ fn mount_overlay(
     Some((top, owner))
 }
 
+/// Brings back `child`, which fades out, with the owner its build ran in, or
+/// tells from which share of its opacity a new one goes on.
+fn bring_back(
+    child: Option<WidgetId>,
+    tree: &mut WidgetTree,
+) -> Result<(WidgetId, Owner), Option<f32>> {
+    let child = child.ok_or(None)?;
+    let owner = tree.cancel_exit(child).map_err(Some)?;
+    Ok((child, owner))
+}
+
+/// Returns the child that came `back`, or the one `mount` mounts in its place.
+fn or_mount(
+    back: Result<(WidgetId, Owner), Option<f32>>,
+    tree: &mut WidgetTree,
+    mount: impl FnOnce(&mut WidgetTree) -> Option<(WidgetId, Owner)>,
+) -> Option<(WidgetId, Owner)> {
+    let share = match back {
+        Ok(back) => return Some(back),
+        Err(share) => share,
+    };
+    let mounted = mount(tree)?;
+    if let Some(share) = share {
+        tree.fade_in_from(mounted.0, share);
+    }
+    Some(mounted)
+}
+
 /// Removes a child that [`mount_under_slot`] mounted and disposes the owner
 /// its build ran in.
 ///
@@ -6198,10 +6226,8 @@ pub fn show<E: IntoElement>(
                     let mut exiting = exiting.borrow_mut();
                     match (visible, mounted.take()) {
                         (true, None) => {
-                            let back = exiting.take().and_then(|child| {
-                                tree.cancel_exit(child).map(|owner| (child, owner))
-                            });
-                            *mounted = back.or_else(|| {
+                            let back = bring_back(exiting.take(), tree);
+                            *mounted = or_mount(back, tree, |tree| {
                                 mount_under_slot(id, tree, child_queue, None, || build())
                             });
                         }
@@ -6455,22 +6481,17 @@ where
                                 let back = exiting
                                     .iter()
                                     .position(|(key, _)| key == item_key)
-                                    .map(|at| exiting.remove(at).1)
-                                    .and_then(|child| {
-                                        tree.cancel_exit(child).map(|owner| (child, owner))
-                                    });
-                                let mounted_now = match back {
-                                    Some((child, owner)) => {
-                                        name_row(tree, child, &owner, name);
-                                        Some((child, owner))
-                                    }
-                                    None => {
-                                        let row = Rc::clone(&row);
-                                        mount_under_slot(slot, tree, child_queue, name, move || {
-                                            row(item)
-                                        })
-                                    }
-                                };
+                                    .map(|at| exiting.remove(at).1);
+                                let back = bring_back(back, tree);
+                                if let Ok((child, owner)) = &back {
+                                    name_row(tree, *child, owner, name.clone());
+                                }
+                                let mounted_now = or_mount(back, tree, |tree| {
+                                    let row = Rc::clone(&row);
+                                    mount_under_slot(slot, tree, child_queue, name, move || {
+                                        row(item)
+                                    })
+                                });
                                 let Some((child, owner)) = mounted_now else {
                                     continue;
                                 };

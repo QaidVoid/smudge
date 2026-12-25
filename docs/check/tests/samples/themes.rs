@@ -402,7 +402,8 @@ fn a_theme_sets_how_controls_move() {
         "spinner { animation-duration: 2s; }
         progress { animation-duration: 3s; }
         text-caret { animation-duration: 0s; }
-        switch-thumb { transition: spring(snappy); }",
+        switch-thumb { transition: spring(snappy); }
+        menu, listbox, tooltip, toast { fade: spring(snappy); }",
     );
     assert!(theme.diagnostics().is_empty(), "{:?}", theme.diagnostics());
     let mut app = smudge::core::App::new(config(), || panel().child(spinner()));

@@ -124,6 +124,7 @@ properties! {
     TextAlign => ("text-align", true, true),
     Transition => ("transition", true, false),
     AnimationDuration => ("animation-duration", true, false),
+    Fade => ("fade", true, false),
     Display => ("display", false, false),
     FlexDirection => ("flex-direction", false, false),
     FlexWrap => ("flex-wrap", false, false),
@@ -838,7 +839,7 @@ fn parse_non_global(prop: &Property, input: &str) -> Result<Values, String> {
             }
             V::Number(value)
         }
-        Transition => spring(input)?,
+        Transition | Fade => spring(input)?,
         AnimationDuration => duration(input)?,
         Display => {
             if input.eq_ignore_ascii_case("none") {

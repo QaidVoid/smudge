@@ -210,6 +210,7 @@ Default, desktop and app sheets can set these properties.
 | `line-height` | Nonnegative number multiplying the font size | Yes |
 | `text-align` | `start`, `center`, `end`, which follow the writing direction. The default stylesheets set `start` on controls: text fields, buttons, tabs, menus, dropdowns, tables, trees, toasts, code views and diff views among them. A text area ignores other values | Yes |
 | `transition` | `none`, `spring(snappy)`, `spring(smooth)`, `spring(bouncy)` or `spring(stiffness damping mass)` with three positive numbers | No |
+| `fade` | The values of `transition`. [Fades an element in and out](#fade) | No |
 | `animation-duration` | A time in `s` or `ms`, such as `0.8s` or `800ms`. `0s` stops the motion. [Only for repeated motion](#repeated-motion) | No |
 | `--name` | Custom component values as above | Yes |
 
@@ -292,6 +293,18 @@ error.
 Reduced motion goes first. The arc and the stripe stand still and pulse at a
 fixed pace, or do not pulse with `0s`. The caret blinks no faster than it does
 on its own, while a slower blink and `0s` still apply.
+
+#### Fade
+
+`fade` fades an element and its content in when it mounts and out when it is
+removed. Menus, dropdown lists, tooltips and toasts take it, and so do the
+`backdrop` of a dialog and what `show` and `for_each` mount. Nothing fades
+without a rule or a fade in code.
+
+From the moment it closes, an element that fades out takes no input, gives
+the focus back and is gone for assistive technology. When it opens again
+during the fade, it is built anew and goes on from the opacity it had. An
+`enter` or `exit` in code goes before the rule. Reduced motion skips the fade.
 
 ### Structural
 

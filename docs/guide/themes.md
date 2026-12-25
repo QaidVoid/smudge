@@ -195,6 +195,15 @@ switch-thumb { transition: spring(snappy); }
 A press reaches the thumb where it will be. With reduced motion it does not
 slide.
 
+Menus, dropdown lists, tooltips and toasts appear and go at once. `fade` fades
+them in and out:
+
+```css
+menu, listbox, tooltip, toast { fade: spring(snappy); }
+```
+
+One that fades out no longer takes input. With reduced motion there is no fade.
+
 ## Bring your own marks and signs
 
 `mark-path` puts a shape of your own in the place of a check mark, an arrow

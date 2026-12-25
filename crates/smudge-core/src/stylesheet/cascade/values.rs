@@ -285,6 +285,14 @@ pub(super) fn apply(
             };
             set_rare(style, duration, |rare| &mut rare.animation_duration);
         }
+        Fade => {
+            let fade = match (from, value) {
+                (Some((source, _)), _) => source.paint.fade(),
+                (None, CssValue::Spring(spring)) => *spring,
+                _ => return,
+            };
+            set_rare(style, fade, |rare| &mut rare.fade);
+        }
         BoxShadow => {
             if let Some((source, _)) = from {
                 style.paint.shadows = source.paint.shadows.as_ref().map(|layers| {

@@ -93,6 +93,8 @@ let toast = show(
 
 The fade goes through the node's opacity, so its whole subtree fades as one. A node that fades out keeps its place while it fades, so nothing slides under or over it, and the rows after it move up once it is gone. It takes no input, loses the focus, and leaves the accessibility tree straight away, and it is removed once its fade ends. A key or a condition that comes back before then brings the same node back, fading in again from where it is. With reduced motion, nodes appear and go at once. A list can mount and remove rows all the time, as the virtual lists do, so only the nodes that ask for a fade get one.
 
+A stylesheet can fade a node too, with [`fade`](/reference/stylesheets#fade). It changes only the look, so a node that comes back during its fade is built again, as it is without the rule. `enter` and `exit` go before it.
+
 ## Very long lists
 
 `for_each` mounts every item. For thousands of rows of one height, use [`virtual_list`](./widgets#virtual-list), which mounts only the rows near the viewport.

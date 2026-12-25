@@ -588,6 +588,9 @@ struct Exit {
     /// The owner of what the node's build created, cleaned up when the node
     /// is finally removed.
     owner: Owner,
+    /// Whether a stylesheet alone asked for the fade, so a node that comes
+    /// back is built again as it is without the fade.
+    rebuilds: bool,
 }
 
 /// Returns whether two child lists that hold the same nodes in a different
@@ -2386,8 +2389,23 @@ impl WidgetTree {
         self.nodes.contains_key(id)
     }
 
+    /// The spring a stylesheet fades the node `id` in and out under.
+    pub(crate) fn styled_fade(&self, id: WidgetId) -> Option<Spring> {
+        self.nodes.get(id)?.resolved.paint.fade()
+    }
+
+    /// Makes the node `id`, which just mounted, fade in from the share of its
+    /// opacity that the one it replaces had.
+    pub(crate) fn fade_in_from(&mut self, id: WidgetId, share: f32) {
+        if let Some(node) = self.nodes.get_mut(id)
+            && let Some(presence) = node.presence.as_deref_mut()
+        {
+            presence.begin_at(share);
+        }
+    }
+
     /// Starts the node `id` fading out instead of removing it, when its
-    /// element asked for an exit, and keeps `owner` to clean up when the
+    /// element or a stylesheet asked for it, and keeps `owner` to clean up when the
     /// exit finishes. Hands `owner` back when the node has no exit, so the
     /// caller removes it at once.
     ///
@@ -2401,13 +2419,13 @@ impl WidgetTree {
         let Some(node) = self.nodes.get(id) else {
             return Err(owner);
         };
-        let exits = node
-            .presence
-            .as_ref()
-            .is_some_and(|presence| presence.exits());
-        if !exits || node.exit.is_some() {
+        let own = node.presence.as_ref().and_then(|presence| presence.exit());
+        let Some(spring) = own
+            .or(node.resolved.paint.fade())
+            .filter(|_| node.exit.is_none())
+        else {
             return Err(owner);
-        }
+        };
         // The press ends while the node still takes input, so the pressed
         // node hears its release and lets go of a grab it holds.
         if self
@@ -2418,11 +2436,15 @@ impl WidgetTree {
             self.release_press();
         }
         let node = self.nodes.get_mut(id).expect("the node is live");
-        if let Some(presence) = node.presence.as_deref_mut() {
-            presence.set_exiting(true);
-        }
-        node.exit = Some(Box::new(Exit { owner }));
+        node.presence
+            .get_or_insert_with(|| Box::new(Presence::new(None, None)))
+            .set_exiting(Some(spring));
+        node.exit = Some(Box::new(Exit {
+            owner,
+            rebuilds: own.is_none(),
+        }));
         let parent = node.parent;
+        self.transitions_mounted = true;
         // Marked for layout, though nothing moves, so the next frame paints
         // the fade and its layout pass resolves the focus traps.
         self.mark(id, Dirty::Layout);
@@ -2438,15 +2460,26 @@ impl WidgetTree {
 
     /// Stops the exit of the node `id`, which fades in again from where it
     /// is and takes the back action first, and returns the owner the exit
-    /// kept, or `None` when the node is not exiting.
-    pub(crate) fn cancel_exit(&mut self, id: WidgetId) -> Option<Owner> {
-        let node = self.nodes.get_mut(id)?;
-        let exit = node.exit.take()?;
-        if let Some(presence) = node.presence.as_deref_mut() {
-            presence.set_exiting(false);
+    /// kept.
+    ///
+    /// Returns an error when the node is gone or fades for a stylesheet alone,
+    /// whose exit ends here. The caller then mounts another node, which goes
+    /// on from the share of its opacity in the error.
+    pub(crate) fn cancel_exit(&mut self, id: WidgetId) -> Result<Owner, f32> {
+        let node = self.nodes.get_mut(id).ok_or(0.0_f32)?;
+        let exit = node.exit.take().ok_or(0.0_f32)?;
+        self.exited.retain(|exited| *exited != id);
+        let presence = node.presence.as_deref_mut();
+        if exit.rebuilds {
+            let share = presence.map_or(0.0, |presence| presence.at(self.now));
+            self.remove(id);
+            exit.owner.cleanup();
+            return Err(share);
+        }
+        if let Some(presence) = presence {
+            presence.set_exiting(None);
         }
         let parent = node.parent;
-        self.exited.retain(|exited| *exited != id);
         // Marked for layout, though nothing moves, so the next frame paints
         // the fade and its layout pass resolves the focus traps.
         self.mark(id, Dirty::Layout);
@@ -2456,7 +2489,7 @@ impl WidgetTree {
             self.push_a11y(parent);
         }
         crate::back::renew(self, id, &exit.owner);
-        Some(exit.owner)
+        Ok(exit.owner)
     }
 
     /// Removes every node whose exit finished at its last paint, and cleans
