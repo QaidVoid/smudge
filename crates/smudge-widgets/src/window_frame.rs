@@ -284,8 +284,11 @@ pub struct WindowFrame {
 /// or close the window by it until then.
 ///
 /// The `window-frame` contains a `window-body`, which has the border, and four
-/// `window-edge` nodes over it. In the body are the title bar and a
-/// `window-content` around `content`. The edges have the classes `.top`,
+/// `window-edge` nodes over it. In the body are a `window-bar` around the title
+/// bar and a `window-content` around `content`, which share the padding. Nothing of
+/// the frame is behind `content`, so the
+/// [`clear_color`](smudge_core::window::WindowAttributes::clear_color) of the window
+/// shows there, or what is behind a transparent window. The edges have the classes `.top`,
 /// `.right`, `.bottom` and `.left`. Each has two `window-corner` children, with
 /// the class of the side they are on, which resize in both directions. The frame has the classes `.active`, `.maximized`,
 /// `.fullscreen`, `.fixed-size`, `.tiled-top`, `.tiled-right`, `.tiled-bottom`
@@ -333,8 +336,7 @@ impl IntoElement for WindowFrame {
                     .style_name("window-body")
                     .child(
                         panel()
-                            .column()
-                            .shrink(0.0)
+                            .style_name("window-bar")
                             .hidden(window::fullscreen)
                             .child(self.bar),
                     )

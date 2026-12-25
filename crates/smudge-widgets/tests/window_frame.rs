@@ -6,16 +6,17 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use smudge_core::element::IntoElement;
-use smudge_core::geometry::{Point, Rect, Size};
-use smudge_core::input::{InputEvent, Key, PointerButton};
+use smudge_core::geometry::{Color, Point, Rect, Size};
+use smudge_core::input::{InputEvent, Key, Modifiers, PointerButton};
+use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
-use smudge_core::style::{WritingDirection, px};
+use smudge_core::style::{WritingDirection, pct, px};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::{ColorScheme, ColorToken};
 use smudge_core::widget::panel;
 use smudge_core::window::{Capability, Cursor, ResizeEdge, TiledEdges, WindowCommand, WindowState};
 use smudge_test::Harness;
-use smudge_text::{TextSystem, label};
+use smudge_text::{TextSystem, label, text_input};
 use smudge_widgets::{
     WindowButton, button, column, scroll, title_area, title_bar, window_button,
     window_button_with_icon, window_frame,
@@ -690,5 +691,121 @@ fn a_frame_tiled_on_each_side_in_both_themes() {
             let name = format!("tiled_{side:?}_{theme}").to_lowercase();
             insta::assert_binary_snapshot!(&format!("{name}.png"), picture(scheme, state, true));
         }
+    }
+}
+
+/// A frame around nothing, with a bar without a look, in a window that starts from
+/// `clear`.
+fn hollow(clear: Color) -> Harness {
+    TextSystem::bundled_only().install();
+    Harness::with_clear_color(WIDTH, HEIGHT, 1.0, clear, || {
+        window_frame(panel()).title_bar(panel().height(px(30.0)))
+    })
+}
+
+#[test]
+fn a_translucent_frame_counts_once_around_the_title_and_the_content() {
+    let mut harness = hollow(Color::WHITE);
+    let rules = "window-frame { --frame-background: rgba(255, 0, 0, 0.5); }";
+    let sheet = Stylesheet::parse("frame", rules);
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    harness.app().add_stylesheet(sheet);
+    let (right, bottom) = (WIDTH as u32 - 3, HEIGHT as u32 - 3);
+    for active in [true, false] {
+        harness.event(InputEvent::WindowFocus(active));
+        harness.frame();
+        for (x, y) in [
+            (2, 2),
+            (100, 2),
+            (right, 2),
+            (2, 20),
+            (100, 20),
+            (right, 20),
+            (2, 80),
+            (right, 80),
+            (2, bottom),
+            (100, bottom),
+        ] {
+            let pixel = harness.pixel(x, y).expect("a pixel of the frame");
+            let near = |(one, other): (u8, u8)| one.abs_diff(other) <= 1;
+            assert!(
+                pixel.into_iter().zip([255, 127, 127, 255]).all(near),
+                "{pixel:?} at {x} {y}, active {active}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_window_shows_behind_the_content_of_a_frame() {
+    let green = Color::rgb(0, 200, 0);
+    for (clear, wanted) in [(green, [0, 200, 0, 255]), (Color::TRANSPARENT, [0; 4])] {
+        let mut harness = hollow(clear);
+        for active in [true, false] {
+            harness.event(InputEvent::WindowFocus(active));
+            harness.frame();
+            for (x, y) in [(6, 36), (120, 80), (234, 134)] {
+                let pixel = harness.pixel(x, y);
+                assert_eq!(pixel, Some(wanted), "at {x} {y}, active {active}");
+            }
+            let frame = harness.pixel(2, 80).expect("a pixel of the frame");
+            assert!(frame[3] == 255 && frame != wanted, "the frame is solid");
+        }
+    }
+}
+
+#[test]
+fn a_frame_that_comes_later_keeps_what_a_person_did() {
+    let text = RwSignal::new(String::new());
+    let typed = text.clone();
+    let mut harness = window(move || {
+        let rows = (0..12).map(|at| {
+            let row = panel().height(px(20.0)).role(Role::Group);
+            row.accessible_label(format!("Row {at}"))
+        });
+        column()
+            .grow(1.0)
+            .width(pct(100.0))
+            .child(text_input(typed).width(px(120.0)).autofocus())
+            .child(button("Shopping"))
+            .child(scroll(column().children(rows)).grow(1.0).width(pct(100.0)))
+    });
+    harness.type_text("Milk, eggs");
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    for _ in 0..4 {
+        harness.press_key_with(Key::ArrowLeft, shift);
+    }
+    harness.event(InputEvent::ModifiersChanged(Modifiers::default()));
+    harness.move_to(Point { x: 40.0, y: 120.0 });
+    harness.event(InputEvent::Wheel {
+        delta: Point { x: 0.0, y: 50.0 },
+    });
+    harness.settle();
+    let row = |harness: &mut Harness| {
+        let list = named(harness, "Row 3").bounds.y0;
+        list - named(harness, "Shopping").bounds.y0
+    };
+    let scrolled = row(&mut harness);
+    assert!(scrolled < 60.0, "the list scrolled");
+    let focused = harness.app().focused();
+    assert!(focused.is_some());
+
+    let frame = || Some(Rc::new(|content| window_frame(content).into_any()) as Rc<dyn Fn(_) -> _>);
+    for (frame, new, wanted) in [
+        (frame(), "bread", "Milk, bread"),
+        (None, "!", "Milk, bread!"),
+    ] {
+        let is_framed = frame.is_some();
+        harness.app().set_window_frame(frame);
+        harness.settle();
+        harness.assert_matches_full_repaint();
+        assert_eq!(harness.app().focused(), focused);
+        assert_eq!(row(&mut harness), scrolled, "the list scrolled");
+        assert_eq!(buttons(&mut harness).contains(&"Close".into()), is_framed);
+        harness.type_text(new);
+        assert_eq!(text.read(Clone::clone), wanted);
     }
 }

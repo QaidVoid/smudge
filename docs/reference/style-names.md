@@ -78,7 +78,8 @@ as other sliders. Scope their rules under `color-popup`.
 | Name | Role | Classes and conditions |
 | --- | --- | --- |
 | `window-frame` | The whole window | `.active` while the window has the focus, `.maximized`, `.fullscreen`, `.fixed-size` when it cannot be resized, and `.tiled-top`, `.tiled-right`, `.tiled-bottom` or `.tiled-left` |
-| `window-body`, `window-content` | The border with everything inside, and the area below the title bar | |
+| `window-body` | The border with everything inside | |
+| `window-bar`, `window-content` | The areas of the title bar and of the content, which hold the padding of the frame | |
 | `title-bar` | Title bar, with a direct `label` for the title | `.active` and `.maximized` |
 | `window-button` | Button in the title bar, with a `mark` | `.minimize`, `.maximize` or `.close` |
 | `window-edge`, `window-corner` | Strips over the border that resize the window, and the ends of each | `.top`, `.right`, `.bottom` or `.left` |

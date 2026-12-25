@@ -1,33 +1,50 @@
 window-frame { width: 100%; height: 100%; }
-window-body, window-content { flex-direction: column; }
+window-body, window-bar, window-content { flex-direction: column; }
 window-body {
     flex-grow: 1;
     flex-shrink: 1;
     flex-basis: 0;
     min-width: 0;
-    padding: var(--frame-padding, 4px);
     border: var(--frame-border-width, 1px) solid var(--frame-border-color, var(--border));
+}
+window-bar {
+    flex-shrink: 0;
+    padding: var(--frame-padding, 4px);
+    padding-bottom: 0;
     background: var(--frame-background, var(--surface));
 }
-window-frame.active > window-body { background: var(--frame-background, var(--surface-hover)); }
-window-frame.fixed-size > window-body { padding: 0; }
-window-frame.maximized > window-body, window-frame.fullscreen > window-body {
-    padding: 0;
-    border-width: 0;
-}
-window-frame.tiled-top > window-body { padding-top: 0; border-top-width: 0; }
-window-frame.tiled-right > window-body { padding-right: 0; border-right-width: 0; }
-window-frame.tiled-bottom > window-body { padding-bottom: 0; border-bottom-width: 0; }
-window-frame.tiled-left > window-body { padding-left: 0; border-left-width: 0; }
-
 window-content {
     flex-grow: 1;
     flex-shrink: 1;
     flex-basis: 0;
     min-height: 0;
     overflow: clip;
-    background: var(--window);
+    border: var(--frame-padding, 4px) solid var(--frame-background, var(--surface));
+    border-top-width: 0;
 }
+window-frame.active > window-body > window-bar {
+    background: var(--frame-background, var(--surface-hover));
+}
+window-frame.active > window-body > window-content {
+    border-color: var(--frame-background, var(--surface-hover));
+}
+window-frame.fixed-size > window-body > window-bar,
+window-frame.maximized > window-body > window-bar { padding: 0; }
+window-frame.fixed-size > window-body > window-content,
+window-frame.maximized > window-body,
+window-frame.maximized > window-body > window-content,
+window-frame.fullscreen > window-body,
+window-frame.fullscreen > window-body > window-content { border-width: 0; }
+window-frame.tiled-top > window-body { border-top-width: 0; }
+window-frame.tiled-top > window-body > window-bar { padding-top: 0; }
+window-frame.tiled-right > window-body > window-bar { padding-right: 0; }
+window-frame.tiled-right > window-body,
+window-frame.tiled-right > window-body > window-content { border-right-width: 0; }
+window-frame.tiled-bottom > window-body,
+window-frame.tiled-bottom > window-body > window-content { border-bottom-width: 0; }
+window-frame.tiled-left > window-body > window-bar { padding-left: 0; }
+window-frame.tiled-left > window-body,
+window-frame.tiled-left > window-body > window-content { border-left-width: 0; }
 
 window-edge { position: absolute; }
 window-edge.top, window-edge.bottom {
