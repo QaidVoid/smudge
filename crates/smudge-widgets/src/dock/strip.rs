@@ -16,10 +16,6 @@ use super::{Branch, DockLayout, DockNode, GroupPath, floating, keyboard};
 use crate::scroll::scroll_with_layout_width;
 use crate::{ContextMenuExt, ScrollAxis, ScrollExt, signal};
 
-/// The default height of a tab strip, in logical pixels, while the person
-/// wants no larger text.
-const STRIP: f32 = 36.0;
-
 struct Tab {
     boxes: RwSignal<Option<(Rect, Rect)>>,
     width: Rc<Cell<f32>>,
@@ -76,7 +72,7 @@ pub(super) fn strip(
     let mut strip = panel()
         .style_name("dock-strip")
         .row()
-        .height(|| px(crate::height_for_text(STRIP)))
+        .height_follows_text()
         .min_width(px(0.0))
         .shrink(0.0)
         .on_drag_over(move |_at| clear_state.clear_zone());

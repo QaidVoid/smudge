@@ -6,15 +6,16 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use smudge_core::element::IntoElement;
-use smudge_core::geometry::{Color, Point, Size};
+use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::{InputEvent, Key};
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::style::{Align, Direction, WritingDirection, px};
+use smudge_core::style::{Align, Direction, WritingDirection, pct, px};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::text::TextScale;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::TextSystem;
+use smudge_widgets::dock::{DockLayout, DockNode, DockPanel, dock};
 use smudge_widgets::{
     Column, ScrollAxis, ScrollExt, SplitExt, column, range_slider, scroll, slider, split, table,
 };
@@ -588,4 +589,132 @@ fn the_borders_of_a_table_leave_the_handles_at_the_columns() {
         assert_eq!(view.pixel(x, 10), Some(yellow), "the handle came along");
         assert_ne!(view.pixel(if rtl { 159 } else { 133 }, 10), Some(yellow));
     }
+}
+
+/// A dock of 300 by 200 pixels with the panels `One` and `Two`, blue strips
+/// and white content. `floating` floats `One` at a rectangle.
+fn docked(css: &str, floating: Option<Rect>) -> (Harness, RwSignal<DockLayout>) {
+    let base = "dock-strip { background: #0000ff; border-width: 0; }
+        dock-tab, dock-tab:hover { background: transparent; border-width: 0; }
+        dock-floating { background: #00ff00; border: 2px solid #ff0000; border-radius: 0; }";
+    let mut layout = DockLayout::new(DockNode::Group {
+        panels: vec!["One".into(), "Two".into()],
+        active: "Two".into(),
+    })
+    .expect("a layout");
+    if let Some(rect) = floating {
+        layout.float("One", rect).expect("the panel floats");
+    }
+    let model = RwSignal::new(layout);
+    let shown = model.clone();
+    let mut view = window([300.0, 200.0], &format!("{base} {css}"), move || {
+        let content = |key: &str| {
+            DockPanel::new(key.to_owned(), || {
+                panel()
+                    .background(Color::WHITE)
+                    .width(pct(100.0))
+                    .height(pct(100.0))
+            })
+        };
+        dock(shown.clone(), content)
+            .width(px(300.0))
+            .height(px(200.0))
+    });
+    view.settle();
+    (view, model)
+}
+
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+#[test]
+fn a_dock_follows_the_height_of_its_strip() {
+    let twice = TextScale::sampled(TextScale::SAMPLED.map(|size| size * 2.0));
+    for (rules, height) in [
+        ("", 36),
+        ("dock-strip { height: 50px; }", 50),
+        ("dock-strip { height: 20px; }", 20),
+    ] {
+        let (mut view, model) = docked(rules, None);
+        assert_eq!(down(&view, 290, BLUE), [0, height]);
+        assert_eq!(down(&view, 290, WHITE), [height, 200]);
+        view.click(at(20.0, height as f32 - 2.0));
+        view.settle();
+        let active = model.read(|layout| match layout.root() {
+            Some(DockNode::Group { active, .. }) => active.clone(),
+            _ => String::new(),
+        });
+        assert_eq!(active, "One", "the tab is as high as the strip");
+        view.app().set_text_scale(twice);
+        view.settle();
+        assert_eq!(down(&view, 290, BLUE), [0, height * 2]);
+    }
+    let (view, _) = docked("dock-strip { height: 0; }", None);
+    assert_eq!(down(&view, 290, WHITE), [0, 200]);
+}
+
+fn floating(model: &RwSignal<DockLayout>) -> Rect {
+    model.read(|layout| layout.floating()[0].rect())
+}
+
+#[test]
+fn a_floating_panel_resizes_by_the_whole_of_its_padding() {
+    let base = Rect::new(50.0, 20.0, 230.0, 160.0);
+    let rules = "dock-floating { padding: 12px 24px 16px 20px; }";
+    for (from, to, expected) in [
+        (
+            at(70.0, 90.0),
+            at(60.0, 95.0),
+            Rect::new(40.0, 20.0, 230.0, 160.0),
+        ),
+        (
+            at(206.0, 90.0),
+            at(216.0, 95.0),
+            Rect::new(50.0, 20.0, 240.0, 160.0),
+        ),
+        (
+            at(140.0, 32.0),
+            at(145.0, 27.0),
+            Rect::new(50.0, 15.0, 230.0, 160.0),
+        ),
+        (
+            at(140.0, 143.0),
+            at(145.0, 153.0),
+            Rect::new(50.0, 20.0, 230.0, 170.0),
+        ),
+        (
+            at(206.0, 143.0),
+            at(216.0, 153.0),
+            Rect::new(50.0, 20.0, 240.0, 170.0),
+        ),
+        (
+            at(70.0, 32.0),
+            at(60.0, 27.0),
+            Rect::new(40.0, 15.0, 230.0, 160.0),
+        ),
+    ] {
+        let (mut view, model) = docked(rules, Some(base));
+        assert_eq!(across(&view, 100, GREEN), [52, 228], "inside the border");
+        assert_eq!(view.pixel(71, 100), Some(GREEN));
+        assert_eq!(view.pixel(72, 100), Some(WHITE), "20 pixels of padding");
+        assert_eq!(view.pixel(203, 100), Some(WHITE));
+        assert_eq!(view.pixel(204, 100), Some(GREEN), "24 pixels of padding");
+        drag(&mut view, from, to);
+        assert_eq!(floating(&model), expected, "from {from:?}");
+    }
+}
+
+#[test]
+fn a_floating_panel_without_padding_still_resizes_at_its_edges() {
+    let base = Rect::new(50.0, 20.0, 230.0, 160.0);
+    let (mut view, model) = docked("dock-floating { padding: 0; }", Some(base));
+    assert_eq!(
+        across(&view, 100, WHITE)[0],
+        0,
+        "the docked panel around it"
+    );
+    assert_eq!(view.pixel(52, 100), Some(WHITE), "up to the border");
+    drag(&mut view, at(56.0, 100.0), at(46.0, 100.0));
+    assert_eq!(floating(&model), Rect::new(40.0, 20.0, 230.0, 160.0));
+    drag(&mut view, at(60.0, 100.0), at(80.0, 100.0));
+    assert_eq!(floating(&model).x0, 40.0, "past the five pixels");
 }

@@ -99,10 +99,10 @@ as other sliders. Scope their rules under `color-popup`.
 | `table-heading`, `table-sort-arrow`, `table-resize-handle` | Heading text, sort indication and resize grip | The arrow uses `color` |
 | `table-row`, `table-cell` | Body row and cell | `:selected` on a selected row |
 | `tree`, `tree-item` | Tree and visible entries | `:selected` and `:expanded` on the item |
-| `dock`, `dock-strip`, `dock-panel` | Dock layout, tab strip and panel | |
+| `dock`, `dock-strip`, `dock-panel` | Dock layout, tab strip and panel. [`height`](/guide/themes#change-the-sizes-of-a-control) sizes the strip | |
 | `dock-tab`, `dock-close` | Panel selector and its close button | `:selected` on the chosen tab |
 | `dock-drag-preview`, `dock-drop-zone` | Dragged title preview and destination | |
-| `dock-floating`, `dock-grip` | Floating panel and drag handle | |
+| `dock-floating`, `dock-grip` | Floating panel and drag handle. The [`padding`](/guide/themes#change-the-sizes-of-a-control) of the panel resizes it | |
 
 The token `--scrollbar-width` sets the thickness of the scrollbars, 8
 logical pixels by default, and the `padding` of a `scrollbar` the inset of

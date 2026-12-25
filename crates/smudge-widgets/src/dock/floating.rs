@@ -5,7 +5,7 @@ use smudge_core::element::{Element, KeepAlive, Layer, Placement, Slot, for_each}
 use smudge_core::geometry::{Point, Rect};
 use smudge_core::input::{Handled, Key, KeyEvent};
 use smudge_core::paint::PaintOp;
-use smudge_core::reactive::{Memo, RenderEffect, prelude::*};
+use smudge_core::reactive::{Memo, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Edges, Length, Overflow, px};
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
@@ -17,6 +17,8 @@ use super::widget::{State, fill};
 use super::{keyboard, strip};
 use crate::signal;
 
+/// How far the edges of a floating panel reach inward at least, in logical
+/// pixels, so a panel without padding can still be resized.
 const EDGE: f32 = 5.0;
 const STEP: f32 = 8.0;
 
@@ -179,7 +181,61 @@ impl Widget for Frame {
     }
 }
 
-fn shell(state: Rc<State>, store: &KeepAlive, key: String) -> Element<Frame> {
+/// The box of a floating panel.
+struct Shell {
+    frame: Frame,
+    edges: Rc<FrameEdges>,
+}
+
+impl Widget for Shell {
+    fn laid_out(&mut self, _rect: Rect, content: Rect) {
+        self.edges.content.set(content);
+        self.edges.measure();
+    }
+
+    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        self.frame.paint(cx, out);
+    }
+}
+
+/// Measures the padding of a floating panel, which its edges take the presses
+/// of.
+struct FrameEdges {
+    /// The box of the frame's content.
+    content: Cell<Rect>,
+    /// The top left corner inside the frame's border.
+    start: Cell<Point>,
+    /// The bottom right corner inside the frame's border.
+    end: Cell<Point>,
+    /// How far each edge reaches inward.
+    reach: RwSignal<Edges<f32>>,
+}
+
+impl FrameEdges {
+    fn new() -> Self {
+        Self {
+            content: Cell::default(),
+            start: Cell::default(),
+            end: Cell::default(),
+            reach: signal(Edges::all(EDGE)),
+        }
+    }
+
+    fn measure(&self) {
+        let (content, start, end) = (self.content.get(), self.start.get(), self.end.get());
+        let reach = Edges {
+            top: (content.y0 - start.y).max(EDGE),
+            right: (end.x - content.x1).max(EDGE),
+            bottom: (end.y - content.y1).max(EDGE),
+            left: (content.x0 - start.x).max(EDGE),
+        };
+        if self.reach.read(|current| *current != reach) {
+            self.reach.set(reach);
+        }
+    }
+}
+
+fn shell(state: Rc<State>, store: &KeepAlive, key: String) -> Element<Shell> {
     let window = Rc::new(Window {
         state: Rc::clone(&state),
         key: key.clone(),
@@ -202,62 +258,122 @@ fn shell(state: Rc<State>, store: &KeepAlive, key: String) -> Element<Frame> {
     let height = Rc::clone(&window);
     let title = Rc::clone(&window);
     let focus = Rc::clone(&window);
-    let mut frame = Element::new(Frame(Rc::clone(&window.frame)))
-        .column()
-        .width(move || {
-            px(width
-                .state
-                .floating_rect(&width.key)
-                .unwrap_or_default()
-                .width())
-        })
-        .height(move || {
-            px(height
-                .state
-                .floating_rect(&height.key)
-                .unwrap_or_default()
-                .height())
-        })
-        .overflow(Overflow::Clip)
-        .style_name("dock-floating")
-        .padding(px(EDGE))
-        .role(Role::Group)
-        .accessible_label(move || title.state.title(&title.key))
-        .on_unhandled_key(move |event| {
-            keyboard::group_key(&focus.state, None, Some(&focus.key), event)
-        })
-        .child(strip::strip(None, state, keys, Some(Rc::clone(&window))))
-        .child(fill(store.slot(key)));
-    for (edge, [top, right, bottom, left]) in [
-        (ResizeEdge::North, [0.0, EDGE, -1.0, EDGE]),
-        (ResizeEdge::South, [-1.0, EDGE, 0.0, EDGE]),
-        (ResizeEdge::West, [EDGE, -1.0, EDGE, 0.0]),
-        (ResizeEdge::East, [EDGE, 0.0, EDGE, -1.0]),
-        (ResizeEdge::NorthWest, [0.0, -1.0, -1.0, 0.0]),
-        (ResizeEdge::NorthEast, [0.0, 0.0, -1.0, -1.0]),
-        (ResizeEdge::SouthWest, [-1.0, -1.0, 0.0, 0.0]),
-        (ResizeEdge::SouthEast, [-1.0, 0.0, 0.0, -1.0]),
+    let edges = Rc::new(FrameEdges::new());
+    let mut frame = Element::new(Shell {
+        frame: Frame(Rc::clone(&window.frame)),
+        edges: Rc::clone(&edges),
+    })
+    .column()
+    .width(move || {
+        px(width
+            .state
+            .floating_rect(&width.key)
+            .unwrap_or_default()
+            .width())
+    })
+    .height(move || {
+        px(height
+            .state
+            .floating_rect(&height.key)
+            .unwrap_or_default()
+            .height())
+    })
+    .overflow(Overflow::Clip)
+    .style_name("dock-floating")
+    .role(Role::Group)
+    .accessible_label(move || title.state.title(&title.key))
+    .on_unhandled_key(move |event| keyboard::group_key(&focus.state, None, Some(&focus.key), event))
+    .child(strip::strip(None, state, keys, Some(Rc::clone(&window))))
+    .child(fill(store.slot(key)));
+    for edge in [
+        ResizeEdge::North,
+        ResizeEdge::South,
+        ResizeEdge::West,
+        ResizeEdge::East,
+        ResizeEdge::NorthWest,
+        ResizeEdge::NorthEast,
+        ResizeEdge::SouthWest,
+        ResizeEdge::SouthEast,
     ] {
-        let inset = |n| if n < 0.0 { Length::Auto } else { px(n) };
-        let mut handle = window
+        let (across, down) = (edges.reach.clone(), edges.reach.clone());
+        let inset = edges.reach.clone();
+        let corner = Rc::clone(&edges);
+        let handle = window
             .handle(Some(edge))
             .absolute()
             .cursor(Cursor::Resize(edge))
-            .inset(Edges {
-                top: inset(top),
-                right: inset(right),
-                bottom: inset(bottom),
-                left: inset(left),
+            .inset(move || handle_inset(edge, inset.get()))
+            .width(move || match sides(edge).0 {
+                Side::Start => px(across.get().left),
+                Side::End => px(across.get().right),
+                Side::Between => Length::Auto,
+            })
+            .height(move || match sides(edge).1 {
+                Side::Start => px(down.get().top),
+                Side::End => px(down.get().bottom),
+                Side::Between => Length::Auto,
+            })
+            .on_layout(move |rect| {
+                match edge {
+                    ResizeEdge::NorthWest => corner.start.set(rect.origin()),
+                    ResizeEdge::SouthEast => corner.end.set(Point {
+                        x: rect.x1,
+                        y: rect.y1,
+                    }),
+                    _ => return,
+                }
+                corner.measure();
             });
-        if left < 0.0 || right < 0.0 {
-            handle = handle.width(px(EDGE));
-        }
-        if top < 0.0 || bottom < 0.0 {
-            handle = handle.height(px(EDGE));
-        }
         frame = frame.child(handle);
     }
     frame
+}
+
+/// Where a resize handle sits along one axis of its floating panel.
+enum Side {
+    /// At the left or the top.
+    Start,
+    /// At the right or the bottom.
+    End,
+    /// From one corner to the other.
+    Between,
+}
+
+/// Returns where the handle of `edge` sits across and down the panel.
+fn sides(edge: ResizeEdge) -> (Side, Side) {
+    use ResizeEdge::*;
+    let across = match edge {
+        West | NorthWest | SouthWest => Side::Start,
+        East | NorthEast | SouthEast => Side::End,
+        North | South => Side::Between,
+    };
+    let down = match edge {
+        North | NorthWest | NorthEast => Side::Start,
+        South | SouthWest | SouthEast => Side::End,
+        West | East => Side::Between,
+    };
+    (across, down)
+}
+
+/// Places the handle of `edge`, with the sides between the corners.
+fn handle_inset(edge: ResizeEdge, reach: Edges<f32>) -> Edges<Length> {
+    let (across, down) = sides(edge);
+    let (left, right) = match across {
+        Side::Start => (px(0.0), Length::Auto),
+        Side::End => (Length::Auto, px(0.0)),
+        Side::Between => (px(reach.left), px(reach.right)),
+    };
+    let (top, bottom) = match down {
+        Side::Start => (px(0.0), Length::Auto),
+        Side::End => (Length::Auto, px(0.0)),
+        Side::Between => (px(reach.top), px(reach.bottom)),
+    };
+    Edges {
+        top,
+        right,
+        bottom,
+        left,
+    }
 }
 
 fn change_rect(mut rect: Rect, edge: Option<ResizeEdge>, delta: Point) -> Rect {

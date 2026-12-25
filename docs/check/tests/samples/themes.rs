@@ -274,3 +274,33 @@ fn a_table_draws_its_lines_below_a_higher_header() {
     });
     assert_eq!(parts, [(0.0, 40.0, 2.0), (40.0, 68.0, 1.0), (68.0, 96.0, 1.0)]);
 }
+
+#[test]
+fn a_dock_has_a_lower_strip_and_a_thinner_frame() {
+    use smudge::core::semantics::Role;
+    use smudge::prelude::*;
+    use smudge::widgets::dock::{DockLayout, DockPanel, dock};
+
+    let mut app = sized(
+        "dock-strip { height: 28px; }
+        dock-floating { padding: 2px; border-width: 2px; }",
+        || {
+            let mut layout = DockLayout::default();
+            layout.add("files", &[]).expect("a new panel");
+            layout.add("log", &[]).expect("a new panel");
+            layout
+                .float("log", Rect::new(100.0, 60.0, 340.0, 240.0))
+                .expect("a floating panel");
+            dock(RwSignal::new(layout), |key| DockPanel::new(key.to_owned(), panel))
+                .height(px(300.0))
+        },
+    );
+    app.frame();
+    let tops: Vec<f32> = app
+        .semantics_nodes()
+        .into_iter()
+        .filter(|node| node.role == Role::TabPanel)
+        .map(|node| node.bounds.y0)
+        .collect();
+    assert_eq!(tops, [28.0, 60.0 + 4.0 + 28.0]);
+}

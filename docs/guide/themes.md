@@ -228,6 +228,17 @@ table-row { border-width: 0 0 1px; }
 table-header-cell, table-cell { border-width: 0 1px 0 0; }
 ```
 
+- **Docks.** `height` sets the height of `dock-strip`, which grows with the
+  text that a person wants. A strip with no height hides the tabs and the
+  grip of a floating panel, so leave room for them. The `padding` of
+  `dock-floating` is where a drag resizes the panel, and at least five pixels
+  at each edge do so, also without padding:
+
+```css
+dock-strip { height: 28px; }
+dock-floating { padding: 2px; border-width: 2px; }
+```
+
 ## Follow the color scheme
 
 ```css

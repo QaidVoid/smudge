@@ -532,6 +532,8 @@ dock-strip, dock-drag-preview {
     border-color: var(--border);
 }
 
+dock-strip { height: 36px; }
+
 dock-tab, dock-drag-preview {
     padding: 6px var(--space-large);
 }
@@ -568,6 +570,7 @@ dock-drop-zone {
 }
 
 dock-floating {
+    padding: 5px;
     background: var(--surface);
     border: 1px solid var(--border);
 }
