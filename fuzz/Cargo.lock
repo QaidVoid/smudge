@@ -872,7 +872,7 @@ checksum = "d0d5d4b1981b8bbbb7aed204cae5726d683d5d6ac7e74ec54122ea28f315e7c8"
 
 [[package]]
 name = "smudge-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "js-sys",
  "rustix",
@@ -900,7 +900,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-image"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "gif",
  "image-webp",
@@ -914,7 +914,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-text"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "crop",
  "fontique",
@@ -928,7 +928,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-widgets"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "serde",
  "smudge-core",
