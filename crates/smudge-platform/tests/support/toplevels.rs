@@ -2244,6 +2244,10 @@ fn follow(line: &str) -> bool {
             window::set_visible(false);
         }),
         ["show", name] => within(name, || window::set_visible(true)),
+        ["show", name, "maximize"] => within(name, || {
+            window::set_visible(true);
+            window::toggle_maximize();
+        }),
         ["cover", name, covers] => within(name, || window::set_fullscreen(covers == "true")),
         ["fixed", name, fixed] => within(name, || window::set_resizable(fixed != "true")),
         ["size", name, width, height] => {

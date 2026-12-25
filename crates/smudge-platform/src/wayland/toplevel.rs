@@ -260,9 +260,19 @@ impl Toplevel {
         (!is_fitted).then(|| self.own.get())
     }
 
+    /// Notes how a hidden window shows next after `command`, and returns whether the
+    /// command is about that.
+    pub(super) fn keep_hidden(&self, command: &WindowCommand) -> bool {
+        if let WindowCommand::ToggleMaximize = command {
+            self.maximized.set(!self.maximized.get());
+            return true;
+        }
+        self.keep(command)
+    }
+
     /// Notes for the next time that the window shows how `command` wants it to be,
     /// and returns whether it is about that.
-    pub(super) fn keep(&self, command: &WindowCommand) -> bool {
+    fn keep(&self, command: &WindowCommand) -> bool {
         match *command {
             WindowCommand::SetSize(size) if size.width.is_finite() && size.height.is_finite() => {
                 let own = (whole(size.width) as u32, whole(size.height) as u32);

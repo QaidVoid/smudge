@@ -1063,6 +1063,7 @@ impl Pane {
                 | WindowCommand::SetMinSize(_)
                 | WindowCommand::SetMaxSize(_)
                 | WindowCommand::SetFullscreen(_)
+                | WindowCommand::ToggleMaximize
                 | WindowCommand::SetResizable(_)
         );
         if !self.is_shown() && !(places && self.backend.keeps_its_place()) {
@@ -1076,8 +1077,10 @@ impl Pane {
             }
             WindowCommand::ToggleMaximize => {
                 self.backend.request(SurfaceRequest::Command(command));
-                self.geometry.maximized = self.backend.maximized();
-                app.set_window_state(self.geometry);
+                if self.is_shown() {
+                    self.geometry.maximized = self.backend.maximized();
+                    app.set_window_state(self.geometry);
+                }
             }
             #[cfg(not(target_arch = "wasm32"))]
             WindowCommand::SetVisible(visible) => {

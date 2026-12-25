@@ -1309,7 +1309,7 @@ impl WinitWindow {
             if hold.is_some() {
                 self.show_after_hold = Some(maximize);
             } else {
-                show_x11(window, maximize);
+                show_x11(window, maximize, &mut self.asked);
             }
         }
         if !self.x11 {
@@ -1491,7 +1491,7 @@ impl WinitWindow {
                 if self.visible
                     && let Some(maximize) = self.show_after_hold.take()
                 {
-                    show_x11(window, maximize);
+                    show_x11(window, maximize, &mut self.asked);
                 }
             }
             SurfaceRequest::Title(title) => window.set_title(&without_zeros(title)),
@@ -1500,9 +1500,13 @@ impl WinitWindow {
             SurfaceRequest::Command(WindowCommand::Resize(edge)) => {
                 return window.drag_resize_window(resize_direction(edge)).is_ok();
             }
-            SurfaceRequest::Command(WindowCommand::ToggleMaximize) => {
+            SurfaceRequest::Command(WindowCommand::ToggleMaximize) =>
+            {
                 #[cfg(not(target_arch = "wasm32"))]
-                self.asked.toggle_maximize(window);
+                match &mut self.hidden {
+                    Some(next) => next.maximized = !next.maximized,
+                    None => self.asked.toggle_maximize(window),
+                }
             }
             SurfaceRequest::Command(WindowCommand::Focus) => window.focus_window(),
             SurfaceRequest::Command(WindowCommand::Minimize) => window.set_minimized(true),
@@ -1582,6 +1586,11 @@ impl WinitWindow {
                 WindowCommand::SetVisible(visible) => self.visible = visible,
                 WindowCommand::SetFullscreen(fullscreen) => {
                     self.cover(fullscreen.then_some(Fullscreen::Borderless(None)));
+                }
+                WindowCommand::ToggleMaximize => {
+                    if let Some(next) = &mut self.hidden {
+                        next.maximized = !next.maximized;
+                    }
                 }
                 WindowCommand::MoveTo(output) => return self.move_to(output),
                 WindowCommand::SetSize(_)
@@ -2435,7 +2444,8 @@ pub(super) fn frame_period(window: &Window) -> Option<Duration> {
 }
 
 /// Shows the window on X11 and maximizes it right after when `maximize` is
-/// set, since X11 maximizes only a mapped window.
+/// set, since X11 maximizes only a mapped window. The window manager does that in
+/// its own time, so `asked` notes it until then.
 #[cfg(all(
     unix,
     not(any(
@@ -2446,10 +2456,11 @@ pub(super) fn frame_period(window: &Window) -> Option<Duration> {
         target_os = "macos"
     ))
 ))]
-fn show_x11(window: &Window, maximize: bool) {
+fn show_x11(window: &Window, maximize: bool, asked: &mut Asked) {
     window.set_visible(true);
     if maximize {
         window.set_maximized(true);
+        asked.maximized = Some(true);
     }
 }
 

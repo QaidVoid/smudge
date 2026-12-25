@@ -53,6 +53,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         "an_x11_window_comes_back_maximized_and_over_the_screen",
         || comes_back_large(On::X11),
     ),
+    (
+        "an_x11_window_is_restored_before_the_window_manager_maximized_it",
+        an_x11_window_is_restored_before_the_window_manager_maximized_it,
+    ),
     ("a_first_x11_window_stays_hidden_until_it_is_shown", || {
         starts_hidden(On::X11)
     }),
@@ -169,13 +173,37 @@ fn part(pictures: &[Picture], color: [u8; 3]) -> Option<[u32; 4]> {
 
 /// Waits until the monitor on the left shows `color` in a part of this extent, and
 /// returns its edges.
+///
+/// It takes no picture before the compositor lists a window. A busy compositor can
+/// hear of the first picture of an X11 window before it knows whose it is, and
+/// some versions then never show the window.
 fn sees(session: &Wayland, color: [u8; 3], extent: (u32, u32)) -> [u32; 4] {
+    let listed = wait_for(|| (!session.titles().is_empty()).then_some(()));
+    assert!(listed.is_some(), "the compositor lists no window");
     let mut last = None;
     let seen = wait_for(|| {
         last = part(&session.pictures(), color);
         last.filter(|[left, top, right, bottom]| (right - left, bottom - top) == extent)
     });
     seen.unwrap_or_else(|| panic!("{last:?} has no extent of {extent:?}"))
+}
+
+/// Waits until a maximized window fills the monitor on the left but for its title bar.
+fn fills(session: &Wayland) {
+    let listed = wait_for(|| (!session.titles().is_empty()).then_some(()));
+    assert!(listed.is_some(), "the compositor lists no window");
+    let large = |edges: &[u32; 4]| edges[2] - edges[0] == 1280 && edges[3] - edges[1] > 600;
+    let seen = wait_for(|| part(&session.pictures(), BLUE).filter(large));
+    assert!(seen.is_some(), "{:?}", part(&session.pictures(), BLUE));
+}
+
+/// Waits until the monitors change no more, and checks that a part of this extent is
+/// blue then.
+fn stays(session: &Wayland, extent: (u32, u32)) {
+    sees(session, BLUE, extent);
+    let last = part(&still(session), BLUE).expect("the window shows");
+    let [left, top, right, bottom] = last;
+    assert_eq!((right - left, bottom - top), extent, "at {last:?}");
 }
 
 /// Waits until the compositor lists the windows `titles`.
@@ -270,10 +298,21 @@ fn comes_back_large(on: On) -> Result<(), String> {
         client.say(both);
         lists(&session, &[]);
         client.say("show plain");
-        typed(&client, "plain is maximized");
+        fills(&session);
         client.say("maximize plain");
         sees(&session, BLUE, (300, 200));
     }
+    client.say("maximize plain");
+    fills(&session);
+    client.say("hide plain");
+    lists(&session, &[]);
+    client.say("show plain maximize");
+    stays(&session, (300, 200));
+    client.say("hide plain");
+    lists(&session, &[]);
+    client.say("maximize plain");
+    client.say("show plain");
+    fills(&session);
     assert!(client.finish());
 
     for name in ["first-hides-covers", "first-covers-hides"] {
@@ -293,11 +332,49 @@ fn comes_back_large(on: On) -> Result<(), String> {
     lists(&session, &[]);
     client.say("show maximized");
     lists(&session, &["Settings"]);
-    let large = |edges: &[u32; 4]| edges[2] - edges[0] == 1280 && edges[3] - edges[1] > 600;
-    let seen = wait_for(|| part(&session.pictures(), BLUE).filter(large));
-    assert!(seen.is_some(), "{:?}", part(&session.pictures(), BLUE));
+    fills(&session);
     client.say("maximize maximized");
     sees(&session, BLUE, (300, 200));
+    assert!(client.finish());
+    Ok(())
+}
+
+/// Sends `signal` to the compositor of `session`, whose X server goes on.
+fn signal(session: &Wayland, signal: &str) {
+    let config = session.temporary().with_file_name("compositor");
+    let config = config.to_str().expect("a path of the test");
+    let mut signalled = 0;
+    for entry in fs::read_dir("/proc").expect("the list of processes") {
+        let path = entry.expect("a process").path();
+        let arguments = fs::read_to_string(path.join("cmdline")).unwrap_or_default();
+        if arguments.split('\0').any(|argument| argument == config) {
+            let process = path.file_name().expect("a number");
+            let sent = Command::new("kill").arg(signal).arg(process).status();
+            assert!(sent.expect("kill runs").success());
+            signalled += 1;
+        }
+    }
+    assert!(signalled > 0, "the compositor does not run");
+}
+
+fn an_x11_window_is_restored_before_the_window_manager_maximized_it() -> Result<(), String> {
+    let session = Wayland::start("hides-early", NEEDS)?;
+    let mut client = On::X11.start(&session, "first")?;
+    sees(&session, BLUE, (300, 200));
+    client.say("maximize plain");
+    fills(&session);
+    client.say("hide plain");
+    lists(&session, &[]);
+    signal(&session, "-STOP");
+    client.say("show plain");
+    client.say("later maximize plain");
+    let (_, asked) = client.until(|line| line == "later");
+    client.say("later title plain Sound");
+    let (_, told) = client.until(|line| line == "later");
+    signal(&session, "-CONT");
+    assert!(asked.is_some() && told.is_some(), "the app goes on");
+    lists(&session, &["Sound"]);
+    stays(&session, (300, 200));
     assert!(client.finish());
     Ok(())
 }

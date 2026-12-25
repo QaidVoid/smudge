@@ -456,7 +456,7 @@ impl Shown {
                 self.output.set(Some(output));
                 return true;
             }
-            return own.keep(&command);
+            return own.keep_hidden(&command);
         };
         let Role::Toplevel { toplevel, .. } = &objects.role else {
             return false;
