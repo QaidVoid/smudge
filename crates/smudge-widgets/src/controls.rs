@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use smudge_core::animation::{Spring, SpringState};
 use smudge_core::element::{AnyElement, Element, IntoElement, Value};
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::{ButtonEvent, Drag, Handled, Key, PointerButton};
@@ -23,6 +24,7 @@ use smudge_core::tree::Dirty;
 use smudge_core::widget::{MeasureInput, PaintCx, Panel, Widget, panel};
 use smudge_core::window::{self, Cursor};
 use smudge_text::{PressHold, TextInputExt, label, select_all_by_touch, text_input};
+use web_time::Instant;
 
 use crate::containers::{column, row};
 use crate::marks::{Shape, mark};
@@ -38,7 +40,7 @@ fn toggle_row(
     text: String,
     role: Role,
     on: RwSignal<bool>,
-    indicator: Element<Panel>,
+    indicator: impl IntoElement,
 ) -> Element<Panel> {
     let (state, flip) = (on.clone(), on);
     row()
@@ -83,7 +85,9 @@ pub fn checkbox(text: impl Into<String>, checked: RwSignal<bool>) -> Element<Pan
 /// The `switch` contains a `switch-track` with a `switch-thumb`, and a `label`.
 /// The row matches `:checked` while on and `:disabled` when disabled.
 /// The thumb uses `--accent-text` on the checked track and `--surface`
-/// on the unchecked track.
+/// on the unchecked track. It goes to the other end at once, and slides there
+/// when a rule gives `switch-thumb` a `transition`. Reduced motion skips the
+/// slide.
 ///
 /// ```
 /// use smudge_core::reactive::RwSignal;
@@ -94,10 +98,94 @@ pub fn checkbox(text: impl Into<String>, checked: RwSignal<bool>) -> Element<Pan
 /// ```
 #[track_caller]
 pub fn switch(text: impl Into<String>, on: RwSignal<bool>) -> Element<Panel> {
-    let indicator = row()
+    let left = Rc::new(Cell::new(0.0));
+    let thumb = SwitchThumb {
+        track: Rc::clone(&left),
+        started: timer::now(),
+        at: Cell::default(),
+        spring: Cell::default(),
+        moving: Cell::new(false),
+    };
+    let indicator = Element::new(SwitchTrack { left })
+        .row()
         .style_name("switch-track")
-        .child(panel().style_name("switch-thumb"));
+        .child(Element::new(thumb).style_name("switch-thumb"));
     toggle_row("switch", text.into(), Role::Switch, on, indicator)
+}
+
+/// The track of a switch, which tells its thumb where it starts.
+struct SwitchTrack {
+    /// The left side of the track in paint coordinates.
+    left: Rc<Cell<f32>>,
+}
+
+impl Widget for SwitchTrack {
+    fn laid_out(&mut self, rect: Rect, _content: Rect) {
+        self.left.set(rect.x0);
+    }
+
+    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        Panel.paint(cx, out);
+    }
+}
+
+/// The thumb of a switch. Layout puts it at its new end at once, and it paints
+/// on the way there while its `transition` moves it.
+struct SwitchThumb {
+    /// The left side of the track.
+    track: Rc<Cell<f32>>,
+    /// The time the seconds of its springs count from.
+    started: Instant,
+    /// How far from the left side of the track it last painted.
+    at: Cell<Option<f32>>,
+    /// The spring that moves it, and where that is.
+    spring: Cell<Option<(Spring, SpringState)>>,
+    /// Whether it had not arrived at its last paint.
+    moving: Cell<bool>,
+}
+
+impl Widget for SwitchThumb {
+    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        Panel.paint(cx, out);
+        let target = cx.rect.x0 - self.track.get();
+        let from = self.at.get().unwrap_or(target);
+        let spring = cx.style.paint.transition.filter(|_| !cx.reduced_motion);
+        let Some(spring) = spring else {
+            self.at.set(Some(target));
+            self.spring.set(None);
+            self.moving.set(false);
+            return;
+        };
+        let now = self.started + Duration::from_secs_f64(cx.now);
+        let mut state = match self.spring.get() {
+            Some((before, state)) if before == spring => state,
+            _ => SpringState::new(spring, from, now),
+        };
+        let (at, _, settled) = state.step(target, now);
+        self.at.set(Some(at));
+        self.spring.set(Some((spring, state)));
+        self.moving.set(!settled);
+        let by = Point {
+            x: at - target,
+            y: 0.0,
+        };
+        for op in out.iter_mut().filter(|_| by.x != 0.0) {
+            match op {
+                PaintOp::FillRect { rect, .. }
+                | PaintOp::StrokeRect { rect, .. }
+                | PaintOp::StrokeSides { rect, .. }
+                | PaintOp::Shadow { rect, .. } => *rect = rect.translated(by),
+                PaintOp::Path(path) => {
+                    *path = Arc::new(PathPaint::clone(path).translated(by));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn animating(&self, _cx: &PaintCx<'_>) -> bool {
+        self.moving.get()
+    }
 }
 
 /// Returns `value` moved onto the nearest step of `step` that lies in

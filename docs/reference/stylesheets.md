@@ -269,7 +269,8 @@ menu-arrow { content: "\bb"; }
 
 Both properties return to the built-in look with `initial`.
 
-The spring animates background, border and text colors, radii and opacity.
+The spring animates background, border and text colors, radii and opacity,
+and the way of a `switch-thumb` along its track.
 Strokes, marks, signs, layout, text metrics and alignment change immediately. Reduced motion skips the
 transition.
 

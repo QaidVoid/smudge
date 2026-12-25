@@ -45,7 +45,7 @@ the app root. Use `.indeterminate` for an unknown progress value.
 | Name | Role | Classes and conditions |
 | --- | --- | --- |
 | `checkbox`, `checkbox-box` | Check control and its box containing a `mark`, beside a label | `:checked` on the control |
-| `switch`, `switch-track`, `switch-thumb` | Switch, track and moving thumb, with a label | `:checked` on the switch |
+| `switch`, `switch-track`, `switch-thumb` | Switch, track and moving thumb, with a label. The thumb slides when a rule gives it a [`transition`](/guide/themes#change-how-a-control-moves) | `:checked` on the switch |
 | `radio-group` | Group of choices | `.horizontal` for a row |
 | `radio`, `radio-circle`, `radio-dot` | Choice, ring and dot, with a label | `:checked` and `:selected` on the chosen radio |
 | `slider`, `range-slider` | Single value or pair of values | `.hue` and `.alpha` on the color picker's sliders |

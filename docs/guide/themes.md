@@ -185,6 +185,16 @@ text-caret { animation-duration: 0s; }
 `0s` rests the motion and leaves no timer behind. Reduced motion goes before
 these rules, as the [reference](/reference/stylesheets#repeated-motion) tells.
 
+The thumb of a switch goes to its other end at once. A `transition` makes it
+slide there, along with its colors:
+
+```css
+switch-thumb { transition: spring(snappy); }
+```
+
+A press reaches the thumb where it will be. With reduced motion it does not
+slide.
+
 ## Bring your own marks and signs
 
 `mark-path` puts a shape of your own in the place of a check mark, an arrow
