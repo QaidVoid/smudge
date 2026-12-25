@@ -7,6 +7,7 @@
 | Feature | Default | What it adds |
 |---|---|---|
 | `window` | yes | Windows, input and presentation through `smudge-platform`, and `run`. A headless build that only uses `App` leaves it out and keeps a font feature: `default-features = false, features = ["bundled-fonts"]`. |
+| `wayland` | no | The same as `window`, but on Linux and the BSDs its windows open on Wayland alone, and the application loads no X11 library. `window` includes it and adds X11, so it has an effect only while no crate of the build asks for `window`, which the defaults, `a11y`, `gpu`, `devtools` and `hot-reload` do. On other systems it is the same as `window`. New in 0.7.1. See [what it takes](/guide/small-binary#wayland). |
 | `a11y` | yes | The accessibility projection that screen readers read, forwarded to the `a11y` feature of `smudge-platform`. Implies `window`. It has no effect on the web. Building without it drops the whole accessibility stack. New in 0.3: before, `window` alone brought it in, so a build that lists features after `default-features = false` must now name `a11y` to keep screen reader support. |
 | `embed` | no | Runs an application inside a host program that brings the clock, the input and the pixels, through `smudge::embed`. Does not need `window`, and without it the build links no window system. It has no effect on the web and on Android. See [Inside another program](/guide/embedding). |
 | `bundled-fonts` | yes | Embeds Noto Sans in regular, bold, italic and bold italic, and Noto Sans Mono, so text never depends on the machine. Forwarded to the same feature of `smudge-text` and `smudge-widgets`. On wasm this and `app-fonts` are the font sources. |
@@ -77,6 +78,7 @@ bundled-fonts = ["smudge/bundled-fonts"]
 | Feature | Default | What it adds |
 |---|---|---|
 | `window` | yes | The windows of this crate, with `run`, the `handle` module, the clipboard and the desktop's styles. An application that a host program draws leaves it out and links no window system. The web needs it. It has no effect on Android, whose window comes from `smudge-android`. The `smudge` feature of the same name turns this on. New in 0.7: before, the crate always had them, so a build with `default-features = false` that opens a window must now name `window`. |
+| `wayland` | no | The same as `window`, but on Linux and the BSDs for Wayland alone, without the X11 libraries. `window` includes it and adds X11. The `smudge` feature of the same name turns this on. New in 0.7.1. |
 | `a11y` | yes | The accessibility projection for screen readers on the desktop and on Android. Implies `window`. It has no effect on the web. |
 | `embed` | no | The `embed` module. The `smudge` feature of the same name turns this on. |
 | `gpu` | no | The GPU renderer. Implies `window`. The `smudge` feature of the same name turns this on. |

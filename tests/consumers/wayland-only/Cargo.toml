@@ -1,0 +1,27 @@
+[package]
+name = "consumer-wayland-only"
+description = "An app for Wayland alone, which loads no X11 library"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+smudge = { path = "../../../crates/smudge", default-features = false, features = ["wayland", "bundled-fonts"] }
+
+[features]
+# What a dependency does that asks for `window`: the app gets X11 back.
+x11 = ["smudge/window"]
+# What a dependency does that turns on X11 in the windowing library itself: the
+# app stays on Wayland.
+winit-x11 = ["dep:winit"]
+
+# Standalone, so this build has the features it names and no others.
+[workspace]
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-client = { version = "0.31.15", default-features = false }
+wayland-protocols-misc = { version = "0.3.12", default-features = false, features = ["client"] }
+wayland-protocols-wlr = { version = "0.3.12", default-features = false, features = ["client"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["x11"], optional = true }

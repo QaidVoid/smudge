@@ -10,7 +10,9 @@
 //!
 //! The `window` feature, on by default, holds all of that. Without it the
 //! crate links no window system, and an app runs in a host program through the
-//! `embed` module or in a window of another crate through [`backend`].
+//! `embed` module or in a window of another crate through [`backend`]. The
+//! `wayland` feature alone holds the same, but its windows open on Wayland and
+//! not on X11, and it loads no X11 library.
 //!
 //! On Android the crate builds without a windowing library, a clipboard, an
 //! accessibility adapter or desktop styles. Another crate provides the window
@@ -28,9 +30,9 @@
 #![cfg_attr(
     not(any(
         all(feature = "hot-reload", target_os = "linux"),
-        all(feature = "window", target_os = "windows"),
+        all(feature = "wayland", target_os = "windows"),
         all(
-            feature = "window",
+            feature = "wayland",
             unix,
             not(any(
                 target_os = "redox",
@@ -46,9 +48,9 @@
 #![cfg_attr(
     any(
         all(feature = "hot-reload", target_os = "linux"),
-        all(feature = "window", target_os = "windows"),
+        all(feature = "wayland", target_os = "windows"),
         all(
-            feature = "window",
+            feature = "wayland",
             unix,
             not(any(
                 target_os = "redox",
@@ -61,7 +63,7 @@
     ),
     deny(unsafe_code)
 )]
-#[cfg(all(target_arch = "wasm32", not(feature = "window")))]
+#[cfg(all(target_arch = "wasm32", not(feature = "wayland")))]
 compile_error!(
     "smudge-platform needs its `window` feature on the web, where no other crate provides a window"
 );
@@ -72,12 +74,12 @@ mod backend;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod backend;
 #[cfg(all(
-    feature = "window",
+    feature = "wayland",
     not(any(target_arch = "wasm32", target_os = "android"))
 ))]
 mod clipboard;
 #[cfg(all(
-    feature = "window",
+    feature = "wayland",
     unix,
     not(any(
         target_os = "redox",
@@ -90,7 +92,7 @@ mod clipboard;
 mod color_scheme;
 mod cover;
 #[cfg(all(
-    feature = "window",
+    feature = "wayland",
     not(any(target_family = "wasm", target_os = "android"))
 ))]
 mod desktop_theme;
@@ -103,24 +105,24 @@ mod driver;
 ))]
 pub mod embed;
 mod error;
-#[cfg(all(feature = "window", not(target_os = "android")))]
+#[cfg(all(feature = "wayland", not(target_os = "android")))]
 mod events;
 pub mod files;
 #[cfg(feature = "gpu")]
 #[cfg_attr(
-    not(all(feature = "window", not(target_os = "android"))),
+    not(all(feature = "wayland", not(target_os = "android"))),
     expect(
         dead_code,
         reason = "no window there presents through the GPU renderer"
     )
 )]
 mod gpu;
-#[cfg(all(feature = "window", not(target_os = "android")))]
+#[cfg(all(feature = "wayland", not(target_os = "android")))]
 pub mod handle;
-#[cfg(all(feature = "window", target_os = "linux"))]
+#[cfg(all(feature = "wayland", target_os = "linux"))]
 mod keymap;
 #[cfg(any(
-    all(feature = "window", target_os = "linux"),
+    all(feature = "wayland", target_os = "linux"),
     all(
         feature = "embed",
         not(any(target_arch = "wasm32", target_os = "android"))
@@ -128,7 +130,7 @@ mod keymap;
 ))]
 mod keysym;
 #[cfg(all(
-    feature = "window",
+    feature = "wayland",
     unix,
     not(any(
         target_os = "redox",
@@ -153,7 +155,7 @@ mod locale;
 pub mod notify;
 pub mod permissions;
 #[cfg_attr(
-    not(all(feature = "window", not(target_os = "android"))),
+    not(all(feature = "wayland", not(target_os = "android"))),
     expect(
         dead_code,
         unused_variables,
@@ -166,21 +168,21 @@ mod present;
 mod a11y_actions;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 mod a11y_delivery;
-#[cfg(all(feature = "window", any(target_os = "windows", target_os = "macos")))]
+#[cfg(all(feature = "wayland", any(target_os = "windows", target_os = "macos")))]
 #[cfg_attr(target_os = "windows", allow(unsafe_code))]
 mod reduced_motion;
 mod renderer;
 #[cfg(any(
-    all(feature = "window", target_os = "linux"),
+    all(feature = "wayland", target_os = "linux"),
     all(
         feature = "embed",
         not(any(target_arch = "wasm32", target_os = "android"))
     )
 ))]
 mod secret;
-#[cfg(all(feature = "window", target_os = "linux"))]
+#[cfg(all(feature = "wayland", target_os = "linux"))]
 mod shm;
-#[cfg(all(feature = "window", target_os = "linux"))]
+#[cfg(all(feature = "wayland", target_os = "linux"))]
 pub mod wayland;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod web_appearance;
@@ -194,7 +196,7 @@ pub use error::{BackendError, PlatformError};
 pub use present::{PresentStats, PresentStatsHandle, RasterCoverage};
 pub use renderer::{RENDERER_ENVIRONMENT, RendererChoice};
 pub use window::{ClientFrame, EventHook, FrameHook, RunUntil, WindowOptions};
-#[cfg(all(feature = "window", not(target_os = "android")))]
+#[cfg(all(feature = "wayland", not(target_os = "android")))]
 pub use window::{run, run_view, run_view_with, run_with, run_with_frame_script};
 
 #[cfg(all(feature = "hot-reload", target_os = "linux"))]

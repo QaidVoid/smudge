@@ -10,14 +10,16 @@
 # app-font ones build on wasm, wasm with system fonts alone fails, an app that
 # forbids unsafe code checks for Android, so does an app with a crate that
 # brings Android parts and one with ads, a window from another crate shows an app through public
-# items only, an app uses a Wayland protocol of its own, and a build with no
+# items only, an app uses a Wayland protocol of its own, an app for Wayland
+# alone loads no X11 library, and a build with no
 # font source fails instead of drawing no text. One builds and matches every
 # pointer event as an application crate does, and one has a text editor of its
 # own that input methods read and edit. Another is a small Wayland compositor
 # that draws its title bars through the `embed` feature. It needs the pixman
 # and xkbcommon development files and is skipped without them, except in CI.
 # Its window opens on a headless desktop, which needs labwc and bwrap and is
-# skipped without them, as is the app with a protocol of its own. The check
+# skipped without them, as are the app with a protocol of its own and the
+# window of the one for Wayland alone. The check
 # also reads the IR of generic reactive and text code compiled in an
 # application crate, which must reach the runtime and the text system through
 # calls into the core and the text crate and never address their thread-locals,
@@ -199,6 +201,15 @@ echo 'consumer: a window from another crate shows an app'
 
 echo 'consumer: an app uses a Wayland protocol of its own'
 ( cd wayland-protocols && cargo test -q )
+
+echo 'consumer: an app for Wayland alone loads no X11 library'
+wayland_deps="$(cd wayland-only && cargo tree --edges normal --prefix none --target x86_64-unknown-linux-gnu)"
+if printf '%s\n' "$wayland_deps" | grep -E '^(as-raw-xcb-connection|tiny-xlib|x11-dl) v'; then
+    echo 'the consumer for Wayland alone depends on the X11 libraries' >&2
+    exit 1
+fi
+( cd wayland-only && cargo test -q && cargo test -q --features x11 && cargo test -q --features winit-x11 )
+( cd wayland-only && RUSTFLAGS="-D warnings" cargo check -q --target wasm32-unknown-unknown )
 
 echo 'consumer: application code reaches the runtime and the text system through calls'
 for profile in dev release; do

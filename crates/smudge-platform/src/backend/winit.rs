@@ -23,7 +23,6 @@ use softbuffer::{Context, SoftBufferError, Surface};
 use web_time::Instant;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
-#[cfg(not(target_arch = "wasm32"))]
 use winit::error::EventLoopError;
 use winit::event::{DeviceEvent, DeviceId, Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -158,9 +157,21 @@ pub(crate) fn prepare(setup: Setup) -> Result<Prepared, PlatformError> {
         .map(web_canvas)
         .transpose()?;
 
-    let event_loop = EventLoop::<PlatformEvent>::with_user_event()
+    let mut builder = EventLoop::<PlatformEvent>::with_user_event();
+    #[cfg(all(
+        not(feature = "window"),
+        any(
+            target_os = "linux",
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd"
+        )
+    ))]
+    winit::platform::wayland::EventLoopBuilderExtWayland::with_wayland(&mut builder);
+    let event_loop = builder
         .build()
-        .map_err(|error| BackendError::new("the event loop could not be created", error))?;
+        .map_err(|error| BackendError::new(why_not_started(&error), error))?;
     let proxy = event_loop.create_proxy();
     Ok(Prepared {
         setup,
@@ -242,6 +253,26 @@ impl Prepared {
                 None => lost.or(platform.error).map_or(Ok(()), Err),
             }
         }
+    }
+}
+
+/// Says what failed when the event loop could not be created because of `error`. A
+/// build without X11 cannot run where no compositor answers.
+fn why_not_started(error: &EventLoopError) -> &'static str {
+    let wayland_only = cfg!(all(
+        not(feature = "window"),
+        any(
+            target_os = "linux",
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd"
+        )
+    ));
+    if wayland_only && matches!(error, EventLoopError::Os(_)) {
+        "this build runs on Wayland only and found no compositor"
+    } else {
+        "the event loop could not be created"
     }
 }
 
@@ -690,12 +721,15 @@ fn open_window(
         )),
         None => attributes,
     };
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
+    #[cfg(all(
+        feature = "window",
+        any(
+            target_os = "linux",
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd"
+        )
     ))]
     let attributes = {
         use smudge_core::window::{SurfaceRole, ToplevelKind};
@@ -2343,10 +2377,12 @@ fn with_app_name(attributes: WinitAttributes, app_id: String) -> WinitAttributes
         use winit::platform::wayland::WindowAttributesExtWayland as _;
         attributes.with_name(app_id.clone(), app_id.clone())
     };
-    {
+    #[cfg(feature = "window")]
+    let attributes = {
         use winit::platform::x11::WindowAttributesExtX11 as _;
         attributes.with_name(app_id.clone(), app_id)
-    }
+    };
+    attributes
 }
 
 /// Returns `text` without its zero bytes, at which the window systems end a name

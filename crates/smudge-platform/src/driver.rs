@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(all(
-    any(feature = "window", feature = "embed"),
+    any(feature = "wayland", feature = "embed"),
     not(any(target_arch = "wasm32", target_os = "android"))
 ))]
 use smudge_core::app::RepaintMode;
@@ -31,7 +31,7 @@ use smudge_core::timer::Clock;
 ))]
 use smudge_core::widget::panel;
 #[cfg(all(
-    feature = "window",
+    feature = "wayland",
     not(any(target_arch = "wasm32", target_os = "android"))
 ))]
 use smudge_core::window::OutputId;
@@ -45,14 +45,14 @@ use web_time::Instant;
 
 use crate::backend::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, Waker};
 #[cfg(all(
-    feature = "window",
+    feature = "wayland",
     not(any(target_family = "wasm", target_os = "android"))
 ))]
 use crate::desktop_theme::{Locations, watch::DesktopTheme};
 use crate::error::PlatformError;
 use crate::present::{Attempt, PresentStats, PresentedFrame};
 use crate::renderer::RendererChoice;
-#[cfg(all(feature = "window", target_os = "linux"))]
+#[cfg(all(feature = "wayland", target_os = "linux"))]
 use crate::wayland::lock::{self, LockState};
 #[cfg(target_arch = "wasm32")]
 use crate::web_appearance;
@@ -67,7 +67,7 @@ use crate::{
     present::Presenter,
 };
 #[cfg(all(
-    any(feature = "window", feature = "embed"),
+    any(feature = "wayland", feature = "embed"),
     not(any(target_arch = "wasm32", target_os = "android"))
 ))]
 use crate::{present::PresentStatsHandle, window::FrameHook};
@@ -95,7 +95,7 @@ pub struct Setup {
     /// Theme locations resolved before the app can change its working
     /// directory, when the app follows the desktop's theme.
     #[cfg(all(
-        feature = "window",
+        feature = "wayland",
         not(any(target_family = "wasm", target_os = "android"))
     ))]
     pub(crate) desktop_theme: Option<Locations>,
@@ -139,7 +139,7 @@ impl Setup {
         Ok(Setup {
             renderer: options.renderer,
             #[cfg(all(
-                feature = "window",
+                feature = "wayland",
                 not(any(target_family = "wasm", target_os = "android"))
             ))]
             desktop_theme: None,
@@ -371,7 +371,7 @@ impl Pacing {
                 self.misses = self.misses.saturating_add(1);
                 Ok(None)
             }
-            #[cfg(any(feature = "gpu", all(test, feature = "window")))]
+            #[cfg(any(feature = "gpu", all(test, feature = "wayland")))]
             Attempt::Covered => {
                 self.cover();
                 Ok(None)
@@ -480,7 +480,7 @@ impl Pacing {
     }
 
     /// Takes the window being covered, which then owes the frame it hides.
-    #[cfg(any(feature = "gpu", all(test, feature = "window")))]
+    #[cfg(any(feature = "gpu", all(test, feature = "wayland")))]
     pub(crate) fn cover(&mut self) {
         self.covered = true;
         self.owed = true;
@@ -489,7 +489,7 @@ impl Pacing {
 
     /// Takes the window coming back into view, and returns whether it owes a
     /// frame, which the caller asks for.
-    #[cfg(any(feature = "gpu", all(test, feature = "window")))]
+    #[cfg(any(feature = "gpu", all(test, feature = "wayland")))]
     pub(crate) fn uncovered(&mut self) -> bool {
         self.covered = false;
         self.misses = 0;
@@ -550,7 +550,7 @@ pub(crate) fn require_ordinary(
 /// Lets a window that has not opened yet open with `attributes` that `command`
 /// changes. Returns whether the command is about how a window opens.
 #[cfg(all(
-    any(feature = "window", feature = "embed"),
+    any(feature = "wayland", feature = "embed"),
     not(any(target_arch = "wasm32", target_os = "android"))
 ))]
 pub(crate) fn opens_so(attributes: &mut WindowAttributes, command: &WindowCommand) -> bool {
@@ -584,9 +584,9 @@ fn is_translucent(attributes: &WindowAttributes) -> bool {
 /// Returns whether the app holds the lock of the session.
 #[cfg(not(target_arch = "wasm32"))]
 fn is_locked() -> bool {
-    #[cfg(all(feature = "window", target_os = "linux"))]
+    #[cfg(all(feature = "wayland", target_os = "linux"))]
     return lock::holds_run();
-    #[cfg(not(all(feature = "window", target_os = "linux")))]
+    #[cfg(not(all(feature = "wayland", target_os = "linux")))]
     false
 }
 
@@ -594,9 +594,9 @@ fn is_locked() -> bool {
 /// no window of the app's own.
 #[cfg(not(target_arch = "wasm32"))]
 fn is_cover(surface: SurfaceId) -> bool {
-    #[cfg(all(feature = "window", target_os = "linux"))]
+    #[cfg(all(feature = "wayland", target_os = "linux"))]
     return lock::covers(surface);
-    #[cfg(not(all(feature = "window", target_os = "linux")))]
+    #[cfg(not(all(feature = "wayland", target_os = "linux")))]
     {
         let _ = surface;
         false
@@ -625,7 +625,7 @@ pub(crate) type Remount = Box<dyn FnMut(&mut App) -> Result<smudge_core::app::Re
 /// deadline costs only a desktop that answers nothing: a window that shows
 /// nothing for this long.
 #[cfg(all(
-    feature = "window",
+    feature = "wayland",
     unix,
     not(any(
         target_os = "redox",
@@ -654,7 +654,7 @@ pub(crate) struct Driver {
     wanted: VecDeque<Wanted>,
     /// What every window takes over from the options of the run.
     #[cfg(all(
-        any(feature = "window", feature = "embed"),
+        any(feature = "wayland", feature = "embed"),
         not(any(target_arch = "wasm32", target_os = "android"))
     ))]
     shared: Shared,
@@ -673,13 +673,13 @@ pub(crate) struct Driver {
     /// Whether the app hid or showed a window that is open since the backend last
     /// looked.
     #[cfg(all(
-        feature = "window",
+        feature = "wayland",
         not(any(target_arch = "wasm32", target_os = "android"))
     ))]
     pub(crate) turns: bool,
     /// Follows desktop sheets for the user's app, never for the devtools panel.
     #[cfg(all(
-        feature = "window",
+        feature = "wayland",
         not(any(target_family = "wasm", target_os = "android"))
     ))]
     desktop_theme: Option<DesktopTheme>,
@@ -703,7 +703,7 @@ pub(crate) struct Driver {
     /// Whether the run is over.
     closing: bool,
     /// Whether the run ends once the lock of the session is over.
-    #[cfg(all(feature = "window", target_os = "linux"))]
+    #[cfg(all(feature = "wayland", target_os = "linux"))]
     put_off: bool,
     /// The first error that stopped the run.
     error: Option<PlatformError>,
@@ -718,20 +718,26 @@ pub(crate) struct Wanted {
     pub(crate) surface: SurfaceId,
     /// The surface whose code asked.
     #[cfg_attr(
-        not(all(feature = "window", any(target_os = "windows", target_os = "linux"))),
+        not(all(feature = "wayland", any(target_os = "windows", target_os = "linux"))),
         expect(dead_code, reason = "elsewhere a window cannot be told its parent")
     )]
     pub(crate) parent: SurfaceId,
     /// What it opens with.
     #[cfg_attr(
-        not(all(any(feature = "window", feature = "embed"), not(target_os = "android"))),
+        not(all(
+            any(feature = "wayland", feature = "embed"),
+            not(target_os = "android")
+        )),
         expect(dead_code, reason = "no backend there opens a second window")
     )]
     pub(crate) attributes: Box<WindowAttributes>,
     /// The last command for the parts that take clicks and the last one for those
     /// that blur, which no attribute names.
     #[cfg_attr(
-        not(all(any(feature = "window", feature = "embed"), not(target_os = "android"))),
+        not(all(
+            any(feature = "wayland", feature = "embed"),
+            not(target_os = "android")
+        )),
         expect(dead_code, reason = "no backend there opens a second window")
     )]
     pub(crate) regions: [Option<WindowCommand>; 2],
@@ -739,7 +745,7 @@ pub(crate) struct Wanted {
 
 /// The options of the run that hold for every window.
 #[cfg(all(
-    any(feature = "window", feature = "embed"),
+    any(feature = "wayland", feature = "embed"),
     not(any(target_arch = "wasm32", target_os = "android"))
 ))]
 struct Shared {
@@ -836,7 +842,7 @@ impl Driver {
             app.set_system_locale(crate::locale::system());
             #[cfg(not(target_arch = "wasm32"))]
             backend.prepare(app);
-            #[cfg(all(feature = "window", target_os = "linux"))]
+            #[cfg(all(feature = "wayland", target_os = "linux"))]
             if let Backend::Layer(window) = &backend
                 && let Some(frame) = &options.client_frame
                 && !window.has_frames()
@@ -854,7 +860,7 @@ impl Driver {
             window.open_first(app.root_surface(), &options.window);
         }
         #[cfg(all(
-            feature = "window",
+            feature = "wayland",
             not(any(target_family = "wasm", target_os = "android"))
         ))]
         let desktop_theme = setup.desktop_theme.map(|locations| {
@@ -868,7 +874,7 @@ impl Driver {
                 },
             )
         });
-        #[cfg(all(feature = "window", not(target_os = "android")))]
+        #[cfg(all(feature = "wayland", not(target_os = "android")))]
         backend.lend_handles(app.root_surface());
         app.set_clipboard(backend.clipboard());
         app.configure(setup.configure);
@@ -885,7 +891,7 @@ impl Driver {
         app.set_remote_waker(move || remote.wake());
 
         #[cfg(all(
-            any(feature = "window", feature = "embed"),
+            any(feature = "wayland", feature = "embed"),
             not(any(target_arch = "wasm32", target_os = "android"))
         ))]
         let shared = Shared {
@@ -914,7 +920,7 @@ impl Driver {
             #[cfg(not(target_arch = "wasm32"))]
             wanted: VecDeque::new(),
             #[cfg(all(
-                any(feature = "window", feature = "embed"),
+                any(feature = "wayland", feature = "embed"),
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             shared,
@@ -927,12 +933,12 @@ impl Driver {
             #[cfg(not(target_arch = "wasm32"))]
             any_shown,
             #[cfg(all(
-                feature = "window",
+                feature = "wayland",
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             turns: false,
             #[cfg(all(
-                feature = "window",
+                feature = "wayland",
                 not(any(target_family = "wasm", target_os = "android"))
             ))]
             desktop_theme,
@@ -947,7 +953,7 @@ impl Driver {
             #[cfg(not(target_arch = "wasm32"))]
             requests: Requests::default(),
             closing: false,
-            #[cfg(all(feature = "window", target_os = "linux"))]
+            #[cfg(all(feature = "wayland", target_os = "linux"))]
             put_off: false,
             error: None,
             waker,
@@ -1395,7 +1401,7 @@ impl Driver {
                     self.stop();
                 }
                 #[cfg(all(
-                    any(feature = "window", feature = "embed"),
+                    any(feature = "wayland", feature = "embed"),
                     not(any(target_arch = "wasm32", target_os = "android"))
                 ))]
                 command
@@ -1423,7 +1429,7 @@ impl Driver {
                 }
                 command => {
                     #[cfg(all(
-                        feature = "window",
+                        feature = "wayland",
                         not(any(target_arch = "wasm32", target_os = "android"))
                     ))]
                     {
@@ -1445,7 +1451,7 @@ impl Driver {
     /// unlock that anymore, so the run ends once the lock is over. Returns whether
     /// it ends now.
     fn stop(&mut self) -> bool {
-        #[cfg(all(feature = "window", target_os = "linux"))]
+        #[cfg(all(feature = "wayland", target_os = "linux"))]
         if is_locked() {
             let before = std::mem::replace(&mut self.put_off, true);
             if !before && lock::state() != LockState::Unlocking {
@@ -1460,7 +1466,7 @@ impl Driver {
     /// Ends the run now if a lock of the session kept it from that and none does
     /// anymore. The app can ask for another one in answer to the end of the last, so
     /// its effects run first.
-    #[cfg(all(feature = "window", target_os = "linux"))]
+    #[cfg(all(feature = "wayland", target_os = "linux"))]
     pub(crate) fn release(&mut self) {
         self.app.run_waiting_work();
         if !is_locked() {
@@ -1577,7 +1583,7 @@ impl Driver {
     }
 
     /// Returns the next window the app asked for that `waits` does not hold back.
-    #[cfg(all(feature = "window", target_os = "linux"))]
+    #[cfg(all(feature = "wayland", target_os = "linux"))]
     pub(crate) fn next_wanted(&self, waits: impl Fn(&Wanted) -> bool) -> Option<&Wanted> {
         let mut wanted = self.wanted.iter().filter(|_| !self.closing);
         wanted.find(|wanted| !waits(wanted))
@@ -1585,7 +1591,7 @@ impl Driver {
 
     /// Returns what the window that shows `surface` opens with, as long as the
     /// app wants it and it has not opened yet.
-    #[cfg(all(feature = "window", target_os = "linux"))]
+    #[cfg(all(feature = "wayland", target_os = "linux"))]
     pub(crate) fn wanted_attributes(&self, surface: SurfaceId) -> Option<&WindowAttributes> {
         let mut wanted = self.wanted.iter();
         let found = wanted.find(|wanted| wanted.surface == surface)?;
@@ -1595,7 +1601,7 @@ impl Driver {
     /// Takes the window the app asked for that shows `surface`, as
     /// [`Driver::take_wanted`] takes the next one.
     #[cfg(any(
-        all(feature = "window", target_os = "linux"),
+        all(feature = "wayland", target_os = "linux"),
         all(
             feature = "embed",
             not(any(target_arch = "wasm32", target_os = "android"))
@@ -1635,7 +1641,7 @@ impl Driver {
 
     /// Tells the app the monitors, and each window the one it is on.
     #[cfg(all(
-        feature = "window",
+        feature = "wayland",
         not(any(target_arch = "wasm32", target_os = "android"))
     ))]
     pub(crate) fn follow_outputs(
@@ -1650,7 +1656,7 @@ impl Driver {
     /// Takes the window the backend opened for `wanted`, and shows its
     /// surface in it. One that stays hidden has no `info`.
     #[cfg(all(
-        any(feature = "window", feature = "embed"),
+        any(feature = "wayland", feature = "embed"),
         not(any(target_arch = "wasm32", target_os = "android"))
     ))]
     pub(crate) fn opened(&mut self, wanted: Wanted, backend: Backend, info: Option<SurfaceInfo>) {
@@ -1665,7 +1671,7 @@ impl Driver {
             ..WindowOptions::default()
         };
         let shown = self.app.surface_mut(surface).map(|mut app| {
-            #[cfg(feature = "window")]
+            #[cfg(feature = "wayland")]
             backend.lend_handles(surface);
             let placed = placed(info.as_ref(), &options.window);
             app.set_window_state(placed.2);
@@ -1729,7 +1735,7 @@ impl Driver {
     /// change draw.
     pub(crate) fn service(&mut self, event: PlatformEvent) {
         match event {
-            #[cfg(all(feature = "window", target_os = "linux"))]
+            #[cfg(all(feature = "wayland", target_os = "linux"))]
             PlatformEvent::DesktopThemeChanged => {
                 if let Some(theme) = &mut self.desktop_theme
                     && theme.reload(&mut self.app)
@@ -1748,7 +1754,7 @@ impl Driver {
                 });
             }
             #[cfg(all(
-                feature = "window",
+                feature = "wayland",
                 unix,
                 not(any(
                     target_os = "redox",
@@ -1774,7 +1780,7 @@ impl Driver {
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]
             PlatformEvent::HotBuild(build) => self.hot_build(build),
             #[cfg(all(
-                feature = "window",
+                feature = "wayland",
                 unix,
                 not(any(
                     target_os = "redox",
@@ -1812,7 +1818,7 @@ impl Driver {
             #[cfg(any(
                 target_arch = "wasm32",
                 all(
-                    feature = "window",
+                    feature = "wayland",
                     unix,
                     not(any(
                         target_os = "redox",
@@ -1841,7 +1847,7 @@ impl Driver {
 
     /// Does what [`Driver::turn`] does, and returns as well whether code of the
     /// app may have run with it.
-    #[cfg(all(feature = "window", target_os = "linux"))]
+    #[cfg(all(feature = "wayland", target_os = "linux"))]
     pub(crate) fn turn_watched(&mut self) -> (Option<Instant>, bool) {
         let panes = self.panes.len();
         let due = earliest(self.next_deadline(), self.await_late_work());
@@ -2029,7 +2035,7 @@ impl Driver {
     ///
     /// Deadlines that are due together run in the order of their instants.
     #[cfg_attr(
-        not(all(test, feature = "window")),
+        not(all(test, feature = "wayland")),
         expect(dead_code, reason = "the services still sleep on threads of their own")
     )]
     pub(crate) fn add_deadline(
@@ -2047,7 +2053,7 @@ impl Driver {
     /// Takes back a deadline, which then never runs. One that ran already is
     /// gone, so this does nothing.
     #[cfg_attr(
-        not(all(test, feature = "window")),
+        not(all(test, feature = "wayland")),
         expect(dead_code, reason = "the services still sleep on threads of their own")
     )]
     pub(crate) fn cancel_deadline(&mut self, id: DeadlineId) {
@@ -2077,7 +2083,7 @@ impl Driver {
 
     /// Returns the surface with a widget that holds the pointer lock and wants
     /// raw motion.
-    #[cfg(all(feature = "window", not(target_os = "android")))]
+    #[cfg(all(feature = "wayland", not(target_os = "android")))]
     pub(crate) fn pointer_lock(&self) -> Option<SurfaceId> {
         let mut panes = self.panes.iter();
         panes.find(|pane| pane.pointer_locked).map(|pane| pane.id)
@@ -2126,7 +2132,7 @@ impl Driver {
     /// `surface` has now.
     fn returned_to(&mut self, surface: SurfaceId) {
         #[cfg(all(
-            feature = "window",
+            feature = "wayland",
             not(any(target_family = "wasm", target_os = "android"))
         ))]
         if let Some(theme) = &mut self.desktop_theme
@@ -2258,7 +2264,7 @@ pub(crate) fn observe_frame_attempt(
 
 /// Installs the whole report before the first frame is released or a new one requested.
 #[cfg(all(
-    feature = "window",
+    feature = "wayland",
     unix,
     not(any(
         target_os = "redox",
@@ -2324,7 +2330,7 @@ pub(crate) fn next_frame_at(started: Instant, period: Duration, now: Instant) ->
 /// What the window does about the next timer while its first frame may be
 /// held.
 #[cfg(all(
-    feature = "window",
+    feature = "wayland",
     unix,
     not(any(
         target_os = "redox",
@@ -2348,7 +2354,7 @@ pub(crate) enum HoldDecision {
 /// is held until `hold`. The timer plays no part: nothing of the app runs
 /// until the hold ends.
 #[cfg(all(
-    feature = "window",
+    feature = "wayland",
     unix,
     not(any(
         target_os = "redox",
@@ -2429,10 +2435,10 @@ pub(crate) fn frame_record(
     }
 }
 
-#[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
+#[cfg(all(test, feature = "wayland", not(target_arch = "wasm32")))]
 #[path = "driver_tests.rs"]
 mod tests;
 
-#[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
+#[cfg(all(test, feature = "wayland", not(target_arch = "wasm32")))]
 #[path = "driver/windows_tests.rs"]
 mod windows_tests;

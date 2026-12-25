@@ -144,9 +144,9 @@ pub use smudge_widgets::{
 #[cfg(feature = "grid")]
 pub use smudge_widgets::grid;
 
-#[cfg(feature = "window")]
+#[cfg(feature = "wayland")]
 pub use crate::window::{run, run_view, run_view_with, run_with};
-#[cfg(feature = "window")]
+#[cfg(feature = "wayland")]
 pub use smudge_platform::{
     PlatformError, PresentStats, PresentStatsHandle, RendererChoice, RunUntil, WindowOptions,
 };

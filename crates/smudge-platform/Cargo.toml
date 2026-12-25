@@ -35,7 +35,10 @@ default = ["window", "a11y"]
 # program draws needs none of it, and without it no window system is linked.
 # The web cannot do without it. It has no effect on Android, whose window
 # comes from another crate.
-window = ["dep:arboard", "dep:bytemuck", "dep:kbvm", "dep:objc2-app-kit", "dep:raw-window-handle", "dep:rustix", "dep:softbuffer", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-wlr", "dep:windows-sys", "dep:winit", "dep:xcursor"]
+window = ["wayland", "softbuffer?/x11", "softbuffer?/x11-dlopen", "winit?/x11"]
+# The same windows, on Linux and the BSDs for Wayland alone, so that no X11
+# library is loaded. Elsewhere it is the same as `window`.
+wayland = ["dep:arboard", "dep:bytemuck", "dep:kbvm", "dep:objc2-app-kit", "dep:raw-window-handle", "dep:rustix", "dep:softbuffer", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-wlr", "dep:windows-sys", "dep:winit", "dep:xcursor"]
 # The GPU renderer and its wgpu presentation path. futures-executor blocks on
 # wgpu's adapter and device requests, which are immediately ready on native.
 # It presents to the windows of this crate, so it implies `window`.
@@ -97,8 +100,8 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 raw-window-handle = { version = "0.6.2", default-features = false, optional = true }
-softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"], optional = true }
-winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"], optional = true }
+softbuffer = { version = "0.4", default-features = false, features = ["wayland", "wayland-dlopen"], optional = true }
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen"], optional = true }
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 accesskit_winit = { version = "0.34.2", default-features = false, features = ["accesskit_unix", "async-io", "rwh_06"], optional = true }

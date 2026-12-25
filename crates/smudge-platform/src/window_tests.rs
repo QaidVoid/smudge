@@ -17,7 +17,7 @@ use super::{WindowOptions, run_view, run_with};
 use crate::PlatformError;
 use crate::backend::winit::{opening_size, prepare, straight_rgba};
 #[cfg(all(
-    feature = "window",
+    feature = "wayland",
     unix,
     not(any(
         target_os = "redox",
@@ -41,7 +41,7 @@ fn options(clear_color: Color) -> WindowOptions {
 }
 
 #[cfg(all(
-    feature = "window",
+    feature = "wayland",
     unix,
     not(any(
         target_os = "redox",
@@ -187,7 +187,7 @@ fn no_timer_waits_for_events() {
 }
 
 #[cfg(all(
-    feature = "window",
+    feature = "wayland",
     unix,
     not(any(
         target_os = "redox",
@@ -218,7 +218,7 @@ fn a_held_first_frame_waits_for_its_deadline_whatever_timer_is_due() {
 }
 
 #[cfg(all(
-    feature = "window",
+    feature = "wayland",
     unix,
     not(any(
         target_os = "redox",
@@ -243,7 +243,7 @@ fn a_held_first_frame_whose_deadline_has_passed_ends_the_hold() {
 }
 
 #[cfg(all(
-    feature = "window",
+    feature = "wayland",
     unix,
     not(any(
         target_os = "redox",

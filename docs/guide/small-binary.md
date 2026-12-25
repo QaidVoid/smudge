@@ -118,6 +118,12 @@ A headless application, one that drives `App` without a window, leaves out `wind
 smudge = { version = "0.7", default-features = false, features = ["bundled-fonts"] }
 ```
 
+An application for Linux that only runs on Wayland names `wayland` in place of `window`, as [`wayland`](#wayland) describes:
+
+```toml
+smudge = { version = "0.7", default-features = false, features = ["wayland", "bundled-fonts"] }
+```
+
 An application that wants these switchable at build time forwards the features through its own:
 
 ```toml
@@ -134,6 +140,12 @@ app-fonts = ["smudge/app-fonts"]
 ```
 
 With this manifest, `cargo build --release` builds the defaults, `--no-default-features --features bundled-fonts` leaves out `a11y`, `--no-default-features --features system-fonts` leaves out both and finds the machine's fonts instead, and `--no-default-features --features app-fonts` leaves out both and draws with the fonts the application registers. Each of these also leaves out `grid`, unless the command names it. A plain `--no-default-features` leaves no font source, so it fails to build on purpose: nothing could draw text.
+
+### `wayland`
+
+The windows of `window`, on Linux and the BSDs for Wayland alone, new in 0.7.1. The application then loads none of the X11 libraries. What is lost: the application does not start where there is only an X server. Started there, `run` returns an error that says so, also when another crate of the build turns on X11 in the windowing library. On Windows, macOS, Android and the web, `wayland` is the same as `window`.
+
+`window` includes `wayland` and adds X11, and it is on by default, so the dependency needs `default-features = false`. Cargo joins the features that all crates of a build ask for. When a library that the application depends on asks for `window`, the application gets X11 again. `a11y`, `gpu`, `devtools` and `hot-reload` ask for `window` too, so an application for Wayland alone does without them, which includes the support for screen readers. To see whether something brings X11 back, look for `x11-dl` in the output of `cargo tree`.
 
 ### `a11y`
 

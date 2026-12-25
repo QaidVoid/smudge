@@ -1,32 +1,32 @@
 //! The window, its run loop and the frames it presents.
 
-#[cfg(all(feature = "window", not(target_os = "android")))]
+#[cfg(all(feature = "wayland", not(target_os = "android")))]
 use std::ops::ControlFlow as ScriptFlow;
 use std::rc::Rc;
 
 use smudge_core::app::{App, FrameStats, RepaintMode};
 use smudge_core::element::AnyElement;
-#[cfg(all(feature = "window", not(target_os = "android")))]
+#[cfg(all(feature = "wayland", not(target_os = "android")))]
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::Size;
-#[cfg(all(feature = "window", target_os = "linux"))]
+#[cfg(all(feature = "wayland", target_os = "linux"))]
 use smudge_core::window::SurfaceRole;
 use smudge_core::window::WindowAttributes;
 
-#[cfg(all(feature = "window", not(target_os = "android")))]
+#[cfg(all(feature = "wayland", not(target_os = "android")))]
 use crate::backend::winit;
 #[cfg(all(feature = "hot-reload", target_os = "linux"))]
 use crate::backend::{PlatformEvent, Waker};
 #[cfg(all(
-    feature = "window",
+    feature = "wayland",
     not(any(target_family = "wasm", target_os = "android"))
 ))]
 use crate::desktop_theme::Locations;
-#[cfg(all(feature = "window", not(target_os = "android")))]
+#[cfg(all(feature = "wayland", not(target_os = "android")))]
 use crate::driver::{FrameScript, Setup};
-#[cfg(all(feature = "window", target_os = "linux"))]
+#[cfg(all(feature = "wayland", target_os = "linux"))]
 use crate::error::BackendError;
-#[cfg(all(feature = "window", not(target_os = "android")))]
+#[cfg(all(feature = "wayland", not(target_os = "android")))]
 use crate::error::PlatformError;
 use crate::present::{PresentStats, PresentStatsHandle};
 use crate::renderer::RendererChoice;
@@ -335,7 +335,7 @@ impl std::fmt::Debug for WindowOptions {
 /// )?;
 /// # Ok::<(), smudge_platform::PlatformError>(())
 /// ```
-#[cfg(all(feature = "window", not(target_os = "android")))]
+#[cfg(all(feature = "wayland", not(target_os = "android")))]
 pub fn run<E: IntoElement + 'static>(
     options: impl Into<WindowOptions>,
     build: impl FnOnce() -> E + 'static,
@@ -402,7 +402,7 @@ pub fn run<E: IntoElement + 'static>(
 /// )?;
 /// # Ok::<(), smudge_platform::PlatformError>(())
 /// ```
-#[cfg(all(feature = "window", not(target_os = "android")))]
+#[cfg(all(feature = "wayland", not(target_os = "android")))]
 pub fn run_with<E: IntoElement + 'static>(
     options: impl Into<WindowOptions>,
     build: impl FnOnce() -> E + 'static,
@@ -439,7 +439,7 @@ pub fn run_with<E: IntoElement + 'static>(
 /// )?;
 /// # Ok::<(), smudge_platform::PlatformError>(())
 /// ```
-#[cfg(all(feature = "window", not(target_os = "android")))]
+#[cfg(all(feature = "wayland", not(target_os = "android")))]
 pub fn run_with_frame_script<E: IntoElement + 'static>(
     options: impl Into<WindowOptions>,
     build: impl FnOnce() -> E + 'static,
@@ -556,7 +556,7 @@ pub fn run_with_frame_script<E: IntoElement + 'static>(
 /// )?;
 /// # Ok::<(), smudge_platform::PlatformError>(())
 /// ```
-#[cfg(all(feature = "window", not(target_os = "android")))]
+#[cfg(all(feature = "wayland", not(target_os = "android")))]
 pub fn run_view<S: 'static>(
     options: impl Into<WindowOptions>,
     state: S,
@@ -635,7 +635,7 @@ pub fn run_view<S: 'static>(
 /// )?;
 /// # Ok::<(), smudge_platform::PlatformError>(())
 /// ```
-#[cfg(all(feature = "window", not(target_os = "android")))]
+#[cfg(all(feature = "wayland", not(target_os = "android")))]
 pub fn run_view_with<S: 'static>(
     options: impl Into<WindowOptions>,
     state: S,
@@ -678,7 +678,7 @@ pub fn run_view_with<S: 'static>(
 }
 
 /// An app and the event loop that its first window asks for.
-#[cfg(all(feature = "window", not(target_os = "android")))]
+#[cfg(all(feature = "wayland", not(target_os = "android")))]
 enum Prepared {
     /// The loop of the windowing library, for ordinary windows.
     Winit(Box<winit::Prepared>),
@@ -688,7 +688,7 @@ enum Prepared {
     Layer(Box<crate::wayland::Prepared>),
 }
 
-#[cfg(all(feature = "window", not(target_os = "android")))]
+#[cfg(all(feature = "wayland", not(target_os = "android")))]
 impl Prepared {
     /// Creates the event loop that runs `setup`.
     fn new(setup: Setup) -> Result<Prepared, PlatformError> {
@@ -720,7 +720,7 @@ impl Prepared {
 
 /// The environment variable that lets an app with an ordinary first window run
 /// without the windowing library.
-#[cfg(all(feature = "window", target_os = "linux"))]
+#[cfg(all(feature = "wayland", target_os = "linux"))]
 const BACKEND_ENVIRONMENT: &str = "SMUDGE_BACKEND";
 
 /// Returns whether ordinary windows open on a Wayland connection of this crate.
@@ -729,7 +729,7 @@ const BACKEND_ENVIRONMENT: &str = "SMUDGE_BACKEND";
 /// # Errors
 ///
 /// Returns [`PlatformError::Backend`] when the variable holds an unknown value.
-#[cfg(all(feature = "window", target_os = "linux"))]
+#[cfg(all(feature = "wayland", target_os = "linux"))]
 fn wants_native() -> Result<bool, PlatformError> {
     match std::env::var(BACKEND_ENVIRONMENT).ok().as_deref() {
         None | Some("") => Ok(false),
@@ -744,7 +744,7 @@ fn wants_native() -> Result<bool, PlatformError> {
 
 /// Gathers what the app runs with on a window of this crate, where the
 /// environment can choose the renderer and the desktop its theme.
-#[cfg(all(feature = "window", not(target_os = "android")))]
+#[cfg(all(feature = "wayland", not(target_os = "android")))]
 fn setup<E: IntoElement + 'static>(
     options: WindowOptions,
     build: impl FnOnce() -> E + 'static,
@@ -759,6 +759,6 @@ fn setup<E: IntoElement + 'static>(
     Ok(setup)
 }
 
-#[cfg(all(test, feature = "window"))]
+#[cfg(all(test, feature = "wayland"))]
 #[path = "window_tests.rs"]
 mod tests;

@@ -399,6 +399,17 @@ fn the_small_binary_forwarding_sample_matches_the_built_consumer() {
     );
 }
 
+#[test]
+fn the_wayland_sample_of_the_small_binary_guide_matches_the_built_consumer() {
+    let page = include_str!("../../../guide/small-binary.md");
+    let consumer = include_str!("../../../../tests/consumers/wayland-only/Cargo.toml");
+    let sample = page
+        .split("```toml")
+        .find(|block| block.contains("\"wayland\""))
+        .expect("the page shows how to build for Wayland alone");
+    assert_eq!(smudge_dependency(sample), smudge_dependency(consumer));
+}
+
 /// `bytes` with a comma between groups of three digits, as the guide writes
 /// sizes.
 fn grouped(bytes: u64) -> String {
