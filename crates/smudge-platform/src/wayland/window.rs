@@ -579,9 +579,8 @@ impl Shown {
 
     /// Returns what happened since the last call, if anything did.
     ///
-    /// A `configure` of the size that shows, such as one that only moves a popup,
-    /// counts from the next commit on. No frame brings that, so it happens here.
-    /// Any other one is answered with the first frame that has its size.
+    /// A `configure` is answered with the first frame that has its size, or with
+    /// [`answer_as_it_is`](Self::answer_as_it_is) if no frame comes.
     pub(super) fn news(&self) -> Option<News> {
         if self.closed.take() {
             return Some(News::Closed);
@@ -624,10 +623,6 @@ impl Shown {
                         object.set_exclusive_zone(zone);
                     }
                 }
-                if objects.drawn.get() && objects.shows.get() == (size, self.scale.get()) {
-                    objects.answer();
-                    objects.surface.commit();
-                }
             }
         } else if !outdated || self.logical.get().0 == 0 {
             // A scale alone says nothing before the first size.
@@ -641,6 +636,24 @@ impl Shown {
             scale as f32 / SCALE_STEPS as f32,
         );
         Some(News::Configured(size, scale))
+    }
+
+    /// Answers a `configure` of the size that shows, such as one that only moves a
+    /// popup, without a new picture. It counts from the next commit on.
+    pub(super) fn answer_as_it_is(&self) {
+        if let Some(objects) = self.objects.borrow().as_ref()
+            && objects.unanswered.get().is_some()
+            && objects.drawn.get()
+            && objects.shows.get() == (self.logical.get(), self.scale.get())
+        {
+            objects.answer();
+            objects.surface.commit();
+        }
+    }
+
+    /// Returns whether the app draws a frame around the window.
+    pub(super) fn is_framed(&self) -> bool {
+        self.toplevel.as_ref().is_some_and(Toplevel::is_framed)
     }
 
     /// Describes the window at `size` physical pixels and `scale`.
@@ -1101,11 +1114,6 @@ impl LayerWindow {
     /// Returns whether the window has the input focus.
     pub(crate) fn focused(&self) -> bool {
         self.0.has_keyboard()
-    }
-
-    /// Returns whether the compositor draws frames around ordinary windows.
-    pub(crate) fn has_frames(&self) -> bool {
-        self.0.shell.decorations.is_some()
     }
 
     /// Returns what the windows of this module can do.

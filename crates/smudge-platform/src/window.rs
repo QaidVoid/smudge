@@ -194,10 +194,18 @@ pub struct WindowOptions {
     /// system leaves to the app.
     ///
     /// An app whose first window is a layer surface draws it around its ordinary
-    /// windows where the compositor has no frames for them, as long as
-    /// [`WindowAttributes::decorations`] is on. The size of the window includes
-    /// it. With `None` such a window has no frame. Everywhere else the window
-    /// system draws the frame, and this has no effect.
+    /// windows where the compositor draws no frame for them, as long as
+    /// [`WindowAttributes::decorations`] is on. A compositor can change its mind
+    /// while the window is open. The frame comes or goes then, and the content
+    /// stays mounted and keeps its state.
+    ///
+    /// The frame takes its room from the size of the window, also when it comes
+    /// later. A window of 800 by 600 stays that large, and its content fills what
+    /// the frame leaves.
+    ///
+    /// With `None` such a window has no frame. The functions of the `smudge` crate
+    /// that run an app put its `window_frame` here if the app sets nothing.
+    /// Everywhere else the window system draws the frame, and this has no effect.
     pub client_frame: Option<ClientFrame>,
     /// The id of a `<canvas>` element on the page that the window draws
     /// into, on the web.

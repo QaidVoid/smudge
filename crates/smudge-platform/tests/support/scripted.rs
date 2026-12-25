@@ -388,6 +388,8 @@ pub(crate) struct Desk {
     effects: Vec<EffectManager>,
     /// Whether nobody tells the clients when to draw the next frame.
     pub(crate) holds_frames: bool,
+    /// Whether it leaves the frame of a window to a client that asks it for one.
+    pub(crate) leaves_frames: bool,
     /// Whether the compositor keeps every buffer it gets.
     pub(crate) keeps_buffers: bool,
     /// Whether a new layer surface gets no size.
@@ -747,6 +749,7 @@ impl Desk {
             blurs: offer.blurs == Some(true),
             effects: Vec::new(),
             holds_frames: false,
+            leaves_frames: false,
             keeps_buffers: false,
             windowing: 0,
             silent: false,
@@ -896,6 +899,21 @@ impl Desk {
         self.allows = allows;
         let toplevel = self.surfaces[at].toplevel.as_ref();
         toplevel.expect("an ordinary window").allow(&self.allows);
+    }
+
+    /// Says who draws the frame of the ordinary window numbered `at` from now on,
+    /// which stays as large as it is.
+    pub(crate) fn leave_frame(&mut self, at: usize, is_left: bool) {
+        let toplevel = self.surfaces[at].toplevel.as_ref();
+        let decoration = toplevel.and_then(|toplevel| toplevel.decoration.as_ref());
+        decoration
+            .expect("a window with a frame")
+            .configure(if is_left {
+                Mode::ClientSide
+            } else {
+                Mode::ServerSide
+            });
+        self.tell(at, (0, 0), &[]);
     }
 
     /// Asks the ordinary window numbered `at` to close.
@@ -2674,7 +2692,12 @@ requests!(
     |desk, object, request, toplevel, _| {
         if let zxdg_toplevel_decoration_v1::Request::SetMode { mode } = request {
             let mode = mode.into_result().expect("a known mode");
-            object.configure(mode);
+            let answer = if desk.leaves_frames {
+                Mode::ClientSide
+            } else {
+                mode
+            };
+            object.configure(answer);
             let surface = desk.toplevel(toplevel);
             let toplevel = surface.toplevel.as_mut().expect("an ordinary window");
             toplevel.decorated = Some(mode == Mode::ServerSide);

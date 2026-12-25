@@ -56,6 +56,8 @@ use crate::renderer::RendererChoice;
 use crate::wayland::lock::{self, LockState};
 #[cfg(target_arch = "wasm32")]
 use crate::web_appearance;
+#[cfg(all(feature = "wayland", target_os = "linux"))]
+use crate::window::ClientFrame;
 use crate::window::{RunUntil, WindowOptions};
 #[cfg(all(
     feature = "embed",
@@ -665,6 +667,9 @@ pub(crate) struct Driver {
         not(any(target_arch = "wasm32", target_os = "android"))
     ))]
     host: Option<Rc<Host>>,
+    /// What the app draws around the windows that nobody else frames.
+    #[cfg(all(feature = "wayland", target_os = "linux"))]
+    client_frame: Option<ClientFrame>,
     /// When closing a window ends the run.
     run_until: RunUntil,
     /// Whether the app has or had a window that shows.
@@ -842,15 +847,6 @@ impl Driver {
             app.set_system_locale(crate::locale::system());
             #[cfg(not(target_arch = "wasm32"))]
             backend.prepare(app);
-            #[cfg(all(feature = "wayland", target_os = "linux"))]
-            if let Backend::Layer(window) = &backend
-                && let Some(frame) = &options.client_frame
-                && !window.has_frames()
-            {
-                let first = &options.window;
-                let is_ordinary = matches!(first.role, SurfaceRole::Toplevel(_));
-                app.set_client_frame(frame.clone(), is_ordinary && first.decorations);
-            }
         });
         #[cfg(all(
             feature = "embed",
@@ -902,6 +898,8 @@ impl Driver {
             on_frame: options.on_frame.clone(),
         };
         let run_until = options.run_until;
+        #[cfg(all(feature = "wayland", target_os = "linux"))]
+        let client_frame = options.client_frame.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let any_shown = options.window.visible;
         let pane = Pane::new(
@@ -929,6 +927,8 @@ impl Driver {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             host,
+            #[cfg(all(feature = "wayland", target_os = "linux"))]
+            client_frame,
             run_until,
             #[cfg(not(target_arch = "wasm32"))]
             any_shown,
@@ -969,6 +969,20 @@ impl Driver {
         }
         driver.run_requests();
         Ok(driver)
+    }
+
+    /// Draws the app's frame around the content of `surface` if it is `framed`, and
+    /// takes the frame away otherwise. Returns whether that changes what the window
+    /// shows, which it then draws.
+    #[cfg(all(feature = "wayland", target_os = "linux"))]
+    pub(crate) fn set_framed(&mut self, surface: SurfaceId, framed: bool) -> bool {
+        let frame = self.client_frame.clone().filter(|_| framed);
+        let app = self.app.surface_mut(surface);
+        let changes = app.is_some_and(|mut app| app.set_window_frame(frame));
+        if changes && let Some(pane) = self.pane(surface) {
+            pane.request_redraw();
+        }
+        changes
     }
 
     /// Returns the name of the first window's surface.

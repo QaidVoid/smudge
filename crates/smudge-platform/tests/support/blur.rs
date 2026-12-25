@@ -4,18 +4,20 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::time::Duration;
 
-use smudge_core::element::Element;
+use smudge_core::element::{Element, IntoElement};
 use smudge_core::geometry::{Color, Corners, Rect, Size};
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::style::{pct, px};
 use smudge_core::timer;
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window::{
-    self, BlurRegion, Capability, PopupPlace, SurfaceRole, WindowAttributes, WindowHandle,
+    self, BlurRegion, Capability, PopupPlace, SurfaceRole, WindowAttributes,
 };
-use smudge_platform::run_with;
+use smudge_platform::{ClientFrame, WindowOptions, run_with};
+use smudge_widgets::window_frame;
 use wayland_server::protocol::wl_shm::Format;
 
 use crate::layers::{PLAIN, exit, listen_for, offer, settle, shown, strip};
@@ -49,6 +51,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_transparent_first_window_blurs_from_its_first_picture_on",
         a_transparent_first_window_blurs_from_its_first_picture_on,
+    ),
+    (
+        "a_transparent_window_blurs_and_shows_through_inside_of_a_frame",
+        a_transparent_window_blurs_and_shows_through_inside_of_a_frame,
     ),
     (
         "a_blur_without_sense_does_not_end_the_app",
@@ -304,6 +310,45 @@ fn a_transparent_first_window_blurs_from_its_first_picture_on() -> Result<(), St
     Ok(())
 }
 
+fn a_transparent_window_blurs_and_shows_through_inside_of_a_frame() -> Result<(), String> {
+    let offer = Offer {
+        decorations: false,
+        ..effects(true)
+    };
+    let compositor = Scripted::start("blur-framed", offer);
+    let mut client = start_native(&compositor, "blurs-framed");
+    let looks = |client: &mut Client, at: usize, size: (i32, i32)| {
+        wait_for_blur(&compositor, at, size, [0, 0, size.0, size.1], 8);
+        settle(&compositor, client);
+        let picture = compositor.with(move |desk| desk.surfaces[at].picture.clone());
+        let picture = picture.expect("it shows something");
+        assert!(!picture.opaque);
+        let pixels = picture.pixels.as_chunks::<4>().0;
+        let pixel = |x: i32, y: i32| pixels[(y * size.0 + x) as usize];
+        let (right, bottom) = (size.0 - 1, size.1 - 1);
+        for (x, y) in [
+            (0, 0),
+            (right, 0),
+            (3, 20),
+            (3, bottom - 20),
+            (right, bottom),
+        ] {
+            assert_eq!(pixel(x, y)[3], 255, "the frame at {x} {y} of {size:?}");
+        }
+        assert_eq!(pixel(60, 50), [128, 0, 0, 128], "the color of the app");
+        assert_eq!(pixel(right - 10, bottom - 10), [0; 4], "nothing is there");
+    };
+    looks(&mut client, 0, (300, 200));
+    compositor.with(|desk| desk.tell(0, (320, 240), &[]));
+    looks(&mut client, 0, (320, 240));
+    client.say("hide glass");
+    gone(&compositor, 0);
+    client.say("show glass");
+    looks(&mut client, 1, (320, 240));
+    assert!(client.finish());
+    Ok(())
+}
+
 /// Returns what each commit of `trace` brought, without those that brought nothing.
 fn commits(trace: &[String]) -> Vec<Vec<&str>> {
     let each = trace.split(|one| one == "commit").map(|commit| {
@@ -400,7 +445,6 @@ thread_local! {
     static WINDOWS: RefCell<HashMap<String, Shown>> = RefCell::default();
     /// The step in which the strip grows.
     static GROWN: RefCell<Option<RwSignal<u8>>> = const { RefCell::new(None) };
-    static HANDLES: RefCell<HashMap<String, WindowHandle>> = RefCell::default();
 }
 
 /// The content of the window `name`.
@@ -476,11 +520,10 @@ fn open(name: &str) {
     };
     let own = name.to_owned();
     within("strip", || {
-        let handle = window::open(attributes, move || {
+        window::open(attributes, move || {
             blur_all("8");
             content(&own)
         });
-        HANDLES.with_borrow_mut(|all| all.insert(name.to_owned(), handle));
     });
 }
 
@@ -505,7 +548,7 @@ fn follow(line: &str) -> bool {
         (edges, Corners::all(next()))
     };
     let blur_parts = |parts| window::set_background_blur(Some(BlurRegion::Parts(parts)));
-    let show = |name: &str, shows| HANDLES.with_borrow(|all| all[name].set_visible(shows));
+    let show = |name: &str, shows| within(name, || window::set_visible(shows));
     match line.split(' ').collect::<Vec<_>>()[..] {
         ["open", name] => open(name),
         ["hide", name] => show(name, false),
@@ -536,12 +579,18 @@ fn follow(line: &str) -> bool {
 
 /// Runs the client `name`, if it is the one of this file.
 pub(crate) fn client(name: &str) -> Option<ExitCode> {
-    if name == "blurs-first" {
+    if name == "blurs-first" || name == "blurs-framed" {
         let build = || {
             blur_all("8");
             content("glass")
         };
-        return Some(exit(run_with(glass(), build, |_| listen_for(follow))));
+        let options = WindowOptions {
+            window: glass(),
+            client_frame: (name == "blurs-framed")
+                .then(|| Rc::new(|content| window_frame(content).into_any()) as ClientFrame),
+            ..WindowOptions::default()
+        };
+        return Some(exit(run_with(options, build, |_| listen_for(follow))));
     }
     if name != "blurs" {
         return None;

@@ -203,6 +203,18 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         the_app_draws_the_frame_that_nobody_else_does,
     ),
     (
+        "the_frame_changes_hands_when_the_compositor_says_so",
+        the_frame_changes_hands_when_the_compositor_says_so,
+    ),
+    (
+        "an_app_without_a_frame_answers_who_draws_it_at_once",
+        an_app_without_a_frame_answers_who_draws_it_at_once,
+    ),
+    (
+        "a_framed_window_comes_back_with_its_frame_and_its_size",
+        a_framed_window_comes_back_with_its_frame_and_its_size,
+    ),
+    (
         "a_resize_gives_the_pixels_of_a_window_that_starts_so",
         a_resize_gives_the_pixels_of_a_window_that_starts_so,
     ),
@@ -1379,8 +1391,148 @@ fn the_app_draws_the_frame_that_nobody_else_does() -> Result<(), String> {
         assert_eq!(corner(&compositor, 2), BLUE, "it wants none");
         client.say("open popup plain");
         assert_eq!(corner(&compositor, 3), BLUE, "a popup has none");
+        client.say("open dialog plain");
+        assert_eq!(corner(&compositor, 4), wanted, "a dialog is a window");
         assert!(client.finish());
     }
+    Ok(())
+}
+
+fn the_frame_changes_hands_when_the_compositor_says_so() -> Result<(), String> {
+    const BLUE: [u8; 3] = [255, 0, 0];
+    const GREEN: [u8; 3] = [0, 255, 0];
+    for first in [false, true] {
+        let compositor = Scripted::start("leaves", offer(&[PLAIN]));
+        compositor.with(|desk| desk.leaves_frames = true);
+        let (mut client, at) = with_plain(&compositor, true, first);
+        assert_eq!(corner(&compositor, at), GREEN);
+        settle(&compositor, &mut client);
+        let drawn = |desk: &mut Desk, at: usize| {
+            let trace = desk.surfaces[at].trace.iter();
+            trace.filter(|one| one.starts_with("attach")).count()
+        };
+        let pictures = compositor.with(move |desk| drawn(desk, at));
+        assert_eq!(pictures, 1, "the first picture has the frame");
+
+        for (is_left, wanted) in [(false, BLUE), (true, GREEN), (false, BLUE)] {
+            compositor.with(move |desk| {
+                desk.surfaces[at].trace.clear();
+                desk.leave_frame(at, is_left);
+            });
+            compositor.wait("another frame", move |desk| {
+                let picture = desk.surfaces[at].picture.as_ref()?;
+                (picture.pixels[..3] == wanted).then_some(())
+            });
+            settle(&compositor, &mut client);
+            let trace = compositor.with(move |desk| desk.surfaces[at].trace.clone());
+            let steps = trace.iter().map(String::as_str);
+            let answer = steps.skip_while(|one| *one != "ack_configure").take(4);
+            let whole = ["ack_configure", "frame", "attach 300 200", "commit"];
+            assert!(answer.eq(whole), "the new picture is the answer: {trace:?}");
+        }
+        assert!(client.finish());
+    }
+
+    let compositor = Scripted::start("leaves-bare", offer(&[PLAIN]));
+    compositor.with(|desk| desk.leaves_frames = true);
+    let client = start_native(&compositor, "first-bare-framed");
+    assert_eq!(corner(&compositor, 0), BLUE, "it wants none");
+    assert!(client.finish());
+    Ok(())
+}
+
+fn an_app_without_a_frame_answers_who_draws_it_at_once() -> Result<(), String> {
+    for first in [false, true] {
+        let compositor = Scripted::start("no-frame", offer(&[PLAIN]));
+        let (mut client, at) = with_plain(&compositor, false, first);
+        shown(&compositor, at);
+        settle(&compositor, &mut client);
+        for is_left in [true, false] {
+            compositor.with(move |desk| {
+                desk.surfaces[at].trace.clear();
+                desk.leave_frame(at, is_left);
+            });
+            settle(&compositor, &mut client);
+            let trace = compositor.with(move |desk| desk.surfaces[at].trace.clone());
+            let at_once = trace
+                .windows(2)
+                .any(|two| two == ["ack_configure", "commit"]);
+            if !at_once {
+                return Err(format!("first {first}, left {is_left}: {trace:?}"));
+            }
+        }
+        assert!(client.finish());
+    }
+    Ok(())
+}
+
+/// Waits until the window numbered `at` shows a picture of `size`, which has the bar
+/// of [`frame`] above the content if it is `framed`.
+fn stands(compositor: &Scripted, at: usize, size: (i32, i32), framed: bool) {
+    const BLUE: [u8; 4] = [255, 0, 0, 255];
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    let wanted = if framed {
+        [GREEN, GREEN, BLUE, BLUE]
+    } else {
+        [BLUE; 4]
+    };
+    compositor.wait(&format!("never {size:?}, framed {framed}"), move |desk| {
+        let picture = desk.surfaces.get(at)?.picture.as_ref()?;
+        let pixels = picture.pixels.as_chunks::<4>().0;
+        let row = |y: i32| pixels.get((y * picture.size.0) as usize).copied();
+        let rows = [row(0), row(19), row(20), pixels.last().copied()];
+        (picture.size == size && rows == wanted.map(Some)).then_some(())
+    });
+}
+
+fn a_framed_window_comes_back_with_its_frame_and_its_size() -> Result<(), String> {
+    for (decorations, first) in [(false, false), (false, true), (true, false), (true, true)] {
+        let offer = Offer {
+            decorations,
+            ..offer(&[PLAIN])
+        };
+        let compositor = Scripted::start("hides-bar", offer);
+        compositor.with(|desk| desk.leaves_frames = true);
+        let (mut client, at) = with_plain(&compositor, true, first);
+        stands(&compositor, at, (300, 200), true);
+        compositor.with(move |desk| desk.tell(at, (320, 240), &[]));
+        stands(&compositor, at, (320, 240), true);
+        client.say("hide plain");
+        gone(&compositor, at);
+        client.say("show plain");
+        stands(&compositor, at + 1, (320, 240), true);
+
+        compositor.with(move |desk| desk.tell(at + 1, (800, 600), &[State::Maximized]));
+        stands(&compositor, at + 1, (800, 600), true);
+        client.say("hide plain");
+        gone(&compositor, at + 1);
+        compositor.with(|desk| desk.starts = ((800, 600), vec![State::Maximized]));
+        client.say("show plain");
+        stands(&compositor, at + 2, (800, 600), true);
+        compositor.with(move |desk| desk.tell(at + 2, (0, 0), &[]));
+        stands(&compositor, at + 2, (320, 240), true);
+
+        client.say("hide plain");
+        gone(&compositor, at + 2);
+        compositor.with(|desk| {
+            desk.starts = ((0, 0), Vec::new());
+            desk.leaves_frames = false;
+        });
+        client.say("show plain");
+        stands(&compositor, at + 3, (320, 240), !decorations);
+        assert!(client.finish());
+    }
+
+    let bare = Offer {
+        decorations: false,
+        ..offer(&[PLAIN])
+    };
+    let compositor = Scripted::start("late-bar", bare);
+    let mut client = start_native(&compositor, "first-hidden-framed");
+    settle(&compositor, &mut client);
+    client.say("show plain");
+    stands(&compositor, 0, (300, 200), true);
+    assert!(client.finish());
     Ok(())
 }
 
@@ -2137,12 +2289,18 @@ pub(crate) fn frame(content: AnyElement) -> AnyElement {
 pub(crate) fn client(name: &str) -> Option<ExitCode> {
     ROOT.set(match name {
         "opens" | "opens-framed" | "opens-last" | "opens-usual" => "strip",
-        "first" | "first-framed" | "first-hidden" | "first-hidden-last" | "first-hides"
-        | "first-hides-covers" | "first-covers-hides" => "plain",
+        "first"
+        | "first-framed"
+        | "first-hidden"
+        | "first-hidden-framed"
+        | "first-hidden-last"
+        | "first-hides"
+        | "first-hides-covers"
+        | "first-covers-hides" => "plain",
         "first-bare-framed" => "bare",
         "first-maximized" => "maximized",
         "first-fixed" | "first-hidden-fixed" => "fixed",
-        "first-icon" => "icon",
+        "first-icon" | "first-icon-hidden" => "icon",
         _ => return None,
     });
     let client_frame: Option<ClientFrame> = match name {

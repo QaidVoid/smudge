@@ -220,6 +220,12 @@ fn a_first_window_shows_its_icon() -> Result<(), String> {
     client.say("icon icon none");
     shows_icon(&compositor, 0, Vec::new());
     assert!(client.finish());
+
+    let mut client = start_native(&compositor, "first-icon-hidden");
+    settle(&compositor, &mut client);
+    client.say("show icon");
+    shows_icon(&compositor, 1, striped(RED, RED));
+    assert!(client.finish());
     Ok(())
 }
 

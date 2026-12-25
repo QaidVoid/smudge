@@ -11,7 +11,7 @@ use smudge_core::window::{
 };
 use wayland_client::protocol::wl_output::WlOutput;
 use wayland_client::protocol::wl_surface::WlSurface;
-use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::{
     self, Mode, ZxdgToplevelDecorationV1,
 };
@@ -33,8 +33,10 @@ pub(super) struct Toplevel {
     /// The least and the most that a person can make of the window.
     least: Cell<Option<Size>>,
     most: Cell<Option<Size>>,
-    /// Whether the compositor is asked to draw the frame.
+    /// Whether the window wants a frame, which the compositor is asked to draw.
     decorated: bool,
+    /// Whether the compositor leaves the frame to the app.
+    bare: Cell<bool>,
     resizable: Cell<bool>,
     /// Whether it starts maximized or over a whole screen the next time it shows.
     maximized: Cell<bool>,
@@ -114,6 +116,7 @@ impl Toplevel {
             least: Cell::new(least),
             most: Cell::new(most),
             decorated: attributes.decorations,
+            bare: Cell::default(),
             resizable: Cell::new(attributes.resizable),
             maximized: Cell::new(attributes.maximized),
             fullscreen: Cell::new(attributes.fullscreen),
@@ -157,8 +160,9 @@ impl Toplevel {
         if self.fullscreen.get() {
             toplevel.set_fullscreen(output);
         }
+        self.bare.set(shell.decorations.is_none());
         let decoration = shell.decorations.as_ref().map(|all| {
-            let decoration = all.get_toplevel_decoration(&toplevel, queue, ());
+            let decoration = all.get_toplevel_decoration(&toplevel, queue, key);
             decoration.set_mode(if self.decorated {
                 Mode::ServerSide
             } else {
@@ -172,6 +176,11 @@ impl Toplevel {
             toplevel,
             decoration,
         })
+    }
+
+    /// Returns whether the app draws the frame, which the compositor leaves to it.
+    pub(super) fn is_framed(&self) -> bool {
+        self.decorated && self.bare.get()
     }
 
     /// Returns the ordinary window that a dialog belongs to, also when one of its
@@ -539,15 +548,22 @@ impl Dispatch<XdgToplevel, u64> for State {
     }
 }
 
-impl Dispatch<ZxdgToplevelDecorationV1, ()> for State {
+impl Dispatch<ZxdgToplevelDecorationV1, u64> for State {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         _: &ZxdgToplevelDecorationV1,
-        _: zxdg_toplevel_decoration_v1::Event,
-        (): &(),
+        event: zxdg_toplevel_decoration_v1::Event,
+        key: &u64,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let zxdg_toplevel_decoration_v1::Event::Configure { mode } = event
+            && let Some(window) = state.0.window(*key)
+            && let Some(toplevel) = &window.toplevel
+        {
+            let is_ours = mode == WEnum::Value(Mode::ClientSide);
+            toplevel.bare.set(is_ours);
+        }
     }
 }
 

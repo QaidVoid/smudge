@@ -47,18 +47,6 @@ impl App {
         handle
     }
 
-    /// Puts `frame` around the content of every ordinary window that opens from
-    /// now on and wants decorations. The windowing layer calls this where the
-    /// window system draws none.
-    ///
-    /// `first` says whether the first window is such a window. It has the frame
-    /// when this is called in the setup of [`App::prepared`].
-    #[doc(hidden)]
-    pub fn set_client_frame(&mut self, frame: Rc<dyn Fn(AnyElement) -> AnyElement>, first: bool) {
-        self.client_frame = Some(frame);
-        self.frames_first = first;
-    }
-
     /// Puts `frame` around the content of the surface, or takes the one there is
     /// away with `None`, and returns whether that changes what the surface shows.
     /// The content stays mounted and keeps its state. The surface keeps its size,
@@ -137,13 +125,7 @@ impl App {
         if let SurfaceRole::Popup(place) = attributes.role {
             surface.place = Some(place);
         }
-        let frame = self.client_frame.clone().filter(|_| {
-            matches!(attributes.role, SurfaceRole::Toplevel(_)) && attributes.decorations
-        });
-        match frame {
-            Some(frame) => surface.mount(|| frame(build().into_any())),
-            None => surface.mount(build),
-        }
+        surface.mount(build);
         if attributes.role == SurfaceRole::Toplevel(ToplevelKind::Dialog { modal: true })
             && let Some(mut parent) = self.surface_mut(parent)
         {

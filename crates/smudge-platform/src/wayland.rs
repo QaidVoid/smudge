@@ -548,6 +548,7 @@ impl Prepared {
         } else {
             None
         };
+        let framed = window.0.is_framed();
         let outputs = {
             let mut outputs = self.shell.outputs.borrow_mut();
             outputs.take_changed();
@@ -560,6 +561,7 @@ impl Prepared {
             outputs,
             surface,
         )?;
+        driver.set_framed(driver.root(), framed);
         let mut run = Run {
             connection: connection.clone(),
             events,
@@ -770,6 +772,9 @@ impl Run {
                 window.open();
             }
             Some(News::Configured(size, scale)) => {
+                if !driver.set_framed(surface, window.is_framed()) {
+                    window.answer_as_it_is();
+                }
                 let shown = driver.pane(surface).is_some_and(|pane| pane.is_shown());
                 let event = if shown {
                     BackendEvent::Configured {
@@ -968,6 +973,7 @@ impl Run {
                 News::Configured(size, scale) => {
                     if let Some(wanted) = driver.take_wanted_for(surface) {
                         tell_position(driver, surface, &window.0);
+                        driver.set_framed(surface, window.0.is_framed());
                         let info = window.0.info(size, scale, self.hold);
                         driver.opened(wanted, Backend::Layer(window), Some(info));
                     }
