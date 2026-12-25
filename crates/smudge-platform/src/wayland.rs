@@ -100,8 +100,14 @@ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1:
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::{
     self, WpFractionalScaleManagerV1,
 };
+use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::{
+    self, ZwpPointerConstraintsV1,
+};
 use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::{
     self, ZwpPointerGesturesV1,
+};
+use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_manager_v1::{
+    self, ZwpRelativePointerManagerV1,
 };
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::{
     self, ZwpTextInputManagerV3,
@@ -128,6 +134,7 @@ use self::events::{Look, Own, Reading};
 use self::lock::SessionLock;
 use self::outputs::Outputs;
 use self::pointer::{Heard, Press, Said, Seats};
+use self::pointer_lock::PointerLocks;
 use self::popup::{POPUPS, Popup};
 use self::toplevel::{Offered, Toplevel};
 use self::window::{News, Shown};
@@ -150,6 +157,7 @@ mod keyboard;
 pub mod lock;
 mod outputs;
 mod pointer;
+mod pointer_lock;
 mod popup;
 mod present;
 mod text_input;
@@ -211,6 +219,7 @@ pub(crate) struct Shell {
     shapes: Option<WpCursorShapeManagerV1>,
     /// Missing where nobody tells of the gestures on a touchpad.
     gestures: Option<ZwpPointerGesturesV1>,
+    pointer_locks: PointerLocks,
     /// Missing where no program gets a token.
     activation: Option<XdgActivationV1>,
     /// Missing where no app can lock the session.
@@ -459,6 +468,7 @@ impl Prepared {
             output_details: globals.bind(&queue, 1..=3, ()).ok(),
             shapes: globals.bind(&queue, 1..=1, ()).ok(),
             gestures: globals.bind(&queue, 1..=1, ()).ok(),
+            pointer_locks: PointerLocks::new(&globals, &queue),
             activation,
             lock: locks.map(SessionLock::new),
             theme: RefCell::default(),
@@ -1218,6 +1228,8 @@ ignore!(
     ZwlrLayerShellV1 in zwlr_layer_shell_v1,
     WpCursorShapeManagerV1 in wp_cursor_shape_manager_v1,
     ZwpPointerGesturesV1 in zwp_pointer_gestures_v1,
+    ZwpPointerConstraintsV1 in zwp_pointer_constraints_v1,
+    ZwpRelativePointerManagerV1 in zwp_relative_pointer_manager_v1,
     ZxdgDecorationManagerV1 in zxdg_decoration_manager_v1,
     WpViewporter in wp_viewporter,
     XdgActivationV1 in xdg_activation_v1,

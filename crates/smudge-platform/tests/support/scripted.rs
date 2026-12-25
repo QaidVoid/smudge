@@ -35,10 +35,18 @@ use wayland_protocols::wp::fractional_scale::v1::server::{
     wp_fractional_scale_manager_v1::{self, WpFractionalScaleManagerV1},
     wp_fractional_scale_v1::{self, WpFractionalScaleV1},
 };
+use wayland_protocols::wp::pointer_constraints::zv1::server::{
+    zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
+    zwp_pointer_constraints_v1::{self, Lifetime, ZwpPointerConstraintsV1},
+};
 use wayland_protocols::wp::pointer_gestures::zv1::server::{
     zwp_pointer_gesture_pinch_v1::{self, ZwpPointerGesturePinchV1},
     zwp_pointer_gesture_swipe_v1::{self, ZwpPointerGestureSwipeV1},
     zwp_pointer_gestures_v1::{self, ZwpPointerGesturesV1},
+};
+use wayland_protocols::wp::relative_pointer::zv1::server::{
+    zwp_relative_pointer_manager_v1::{self, ZwpRelativePointerManagerV1},
+    zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
 };
 use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::viewporter::server::{
@@ -141,6 +149,10 @@ pub(crate) struct Offer {
     pub(crate) shapes: bool,
     /// Whether it tells of the gestures on a touchpad.
     pub(crate) gestures: bool,
+    /// Whether it can keep the pointer in place.
+    pub(crate) constraints: bool,
+    /// Whether it tells how far a mouse moves.
+    pub(crate) motions: bool,
     /// Whether it has input methods.
     pub(crate) text_inputs: bool,
     /// The version of what carries the clipboard and drags, or 0 where nothing does.
@@ -403,6 +415,9 @@ pub(crate) struct Desk {
     offered: Vec<GlobalId>,
     seats: Vec<WlSeat>,
     pointers: Vec<WlPointer>,
+    /// The locks of pointers that clients asked for, each with its surface.
+    aims: Vec<(WlSurface, ZwpLockedPointerV1)>,
+    motions: Vec<ZwpRelativePointerV1>,
     swipes: Vec<ZwpPointerGestureSwipeV1>,
     pinches: Vec<ZwpPointerGesturePinchV1>,
     keyboards: Vec<WlKeyboard>,
@@ -667,6 +682,12 @@ impl Desk {
         display.create_global::<Desk, ZxdgOutputManagerV1, ()>(3, ());
         let seat = |at| display.create_global::<Desk, WlSeat, usize>(offer.seat, at);
         let offered = (0..offer.seats as usize).map(seat).collect();
+        if offer.constraints {
+            display.create_global::<Desk, ZwpPointerConstraintsV1, ()>(1, ());
+        }
+        if offer.motions {
+            display.create_global::<Desk, ZwpRelativePointerManagerV1, ()>(1, ());
+        }
         if offer.gestures {
             display.create_global::<Desk, ZwpPointerGesturesV1, ()>(1, ());
         }
@@ -739,6 +760,8 @@ impl Desk {
             offered,
             seats: Vec::new(),
             pointers: Vec::new(),
+            aims: Vec::new(),
+            motions: Vec::new(),
             swipes: Vec::new(),
             pinches: Vec::new(),
             clients: 0,
@@ -972,6 +995,22 @@ impl Desk {
         for pinch in self.pinches.iter().filter(|one| one.is_alive()) {
             event(pinch, &self.surfaces[at].object);
         }
+    }
+
+    /// Returns the locks of pointers that clients want, each with the number of its
+    /// surface.
+    pub(crate) fn aims(&self) -> impl Iterator<Item = (usize, &ZwpLockedPointerV1)> {
+        let there = self.aims.iter().filter(|(_, lock)| lock.is_alive());
+        there.map(|(surface, lock)| {
+            let mut each = self.surfaces.iter();
+            let at = each.position(|one| one.object == *surface);
+            (at.expect("a surface"), lock)
+        })
+    }
+
+    /// Returns what tells clients how far the mouse moves.
+    pub(crate) fn motions(&self) -> impl Iterator<Item = &ZwpRelativePointerV1> {
+        self.motions.iter().filter(|one| one.is_alive())
     }
 
     /// Does what [`Desk::pinch`] does with a swipe.
@@ -1440,7 +1479,9 @@ offer!(
     WpViewporter,
     WpFractionalScaleManagerV1,
     WpCursorShapeManagerV1,
+    ZwpPointerConstraintsV1,
     ZwpPointerGesturesV1,
+    ZwpRelativePointerManagerV1,
     XdgActivationV1,
     ZxdgDecorationManagerV1,
     ExtSessionLockManagerV1,
@@ -1732,6 +1773,50 @@ requests!(
 requests!(WlKeyboard, usize, wl_keyboard, |_, _, request, _, _| {
     let _ = request;
 });
+requests!(
+    ZwpPointerConstraintsV1,
+    (),
+    zwp_pointer_constraints_v1,
+    |desk, _, request, _, init| {
+        if let zwp_pointer_constraints_v1::Request::LockPointer {
+            id,
+            surface,
+            lifetime,
+            ..
+        } = request
+        {
+            assert_eq!(lifetime.into_result().ok(), Some(Lifetime::Persistent));
+            desk.aims.push((surface, init.init(id, ())));
+        }
+    }
+);
+requests!(
+    ZwpLockedPointerV1,
+    (),
+    zwp_locked_pointer_v1,
+    |_, _, request, _, _| {
+        let _ = request;
+    }
+);
+requests!(
+    ZwpRelativePointerManagerV1,
+    (),
+    zwp_relative_pointer_manager_v1,
+    |desk, _, request, _, init| {
+        use zwp_relative_pointer_manager_v1::Request;
+        if let Request::GetRelativePointer { id, .. } = request {
+            desk.motions.push(init.init(id, ()));
+        }
+    }
+);
+requests!(
+    ZwpRelativePointerV1,
+    (),
+    zwp_relative_pointer_v1,
+    |_, _, request, _, _| {
+        let _ = request;
+    }
+);
 requests!(
     ZwpPointerGesturesV1,
     (),

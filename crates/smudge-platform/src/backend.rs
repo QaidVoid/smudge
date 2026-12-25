@@ -648,6 +648,16 @@ impl Backend {
         }
     }
 
+    /// Returns whether the backend itself hides the pointer that the app locks, once
+    /// the system keeps it in place, and shows it when the system lets go.
+    pub(crate) fn hides_locked_pointer(&self) -> bool {
+        match *self {
+            #[cfg(all(feature = "wayland", target_os = "linux"))]
+            Backend::Layer(_) => true,
+            _ => false,
+        }
+    }
+
     /// Returns whether the window has the input focus now. A window from
     /// another crate has it from the start, and reports later changes as input.
     pub(crate) fn focused(&self) -> bool {

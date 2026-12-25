@@ -17,6 +17,7 @@ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::
 use super::gestures::Gestures;
 use super::keyboard::Keyboard;
 use super::lock::Answer;
+use super::pointer_lock::PointerLock;
 use super::text_input::{self, TextInput};
 use super::touch::Screen;
 use super::window::Shown;
@@ -81,7 +82,7 @@ pub(super) struct Seat {
     /// The number of the seat's global.
     pub(super) global: u32,
     pub(super) handle: WlSeat,
-    mouse: Option<Mouse>,
+    pub(super) mouse: Option<Mouse>,
     /// Missing while the seat has none.
     pub(super) screen: Option<Screen>,
     /// Missing while the seat has none.
@@ -101,7 +102,9 @@ impl Drop for Seat {
 
 /// The pointer of a seat.
 pub(super) struct Mouse {
-    pointer: WlPointer,
+    pub(super) pointer: WlPointer,
+    /// What keeps it in place, once a window under it wants that.
+    pub(super) lock: Option<PointerLock>,
     /// Missing where the compositor tells of no gestures.
     pub(super) gestures: Option<Gestures>,
     /// What shows a cursor by its name, from a compositor that can.
@@ -109,7 +112,7 @@ pub(super) struct Mouse {
     /// What shows a picture of the cursor otherwise.
     picture: Option<WlSurface>,
     /// The window under it.
-    over: Option<u64>,
+    pub(super) over: Option<u64>,
     /// The serial of the event that put it there.
     entered: u32,
     position: Point,
@@ -121,6 +124,7 @@ pub(super) struct Mouse {
 
 impl Drop for Mouse {
     fn drop(&mut self) {
+        self.lock = None;
         self.gestures = None;
         if let Some(shapes) = &self.shapes {
             shapes.destroy();
@@ -316,12 +320,14 @@ impl Seats {
 }
 
 impl Mouse {
-    /// Shows the cursor of `window`, or none if it hides. Without
-    /// names and without a theme the compositor decides what shows, and nothing
-    /// hides, because no picture could bring the cursor back.
-    fn show(&mut self, window: &Shown) {
+    /// Shows the cursor of `window`, or none if it hides or the pointer is locked there.
+    /// Without names and without a theme the compositor decides what shows, and
+    /// nothing hides, because no picture could bring the cursor back.
+    pub(super) fn show(&mut self, window: &Shown) {
         let shell = &*window.shell;
-        let cursor = window.cursor();
+        let holds = |lock: &PointerLock| lock.holds && self.over == Some(lock.window);
+        let locked = self.lock.as_ref().is_some_and(holds);
+        let cursor = window.cursor().filter(|_| !locked);
         if let Some(shapes) = &self.shapes {
             return match cursor {
                 Some(cursor) => shapes.set_shape(self.entered, shape(cursor)),
@@ -458,6 +464,7 @@ impl Dispatch<WlSeat, u32> for State {
                 shapes: shapes.map(|all| all.get_pointer(&pointer, queue, ())),
                 picture: None,
                 pointer,
+                lock: None,
                 over: None,
                 entered: 0,
                 position: Point::default(),
@@ -489,7 +496,7 @@ impl Dispatch<WlPointer, u32> for State {
             return;
         };
         let framed = pointer.version() >= wl_pointer::EVT_FRAME_SINCE;
-        let mut press = None;
+        let press;
         let input = match event {
             wl_pointer::Event::Enter {
                 serial,
@@ -500,10 +507,14 @@ impl Dispatch<WlPointer, u32> for State {
                 mouse.over = shell.owner(&surface);
                 mouse.entered = serial;
                 mouse.position = point(surface_x, surface_y);
-                if let Some(window) = mouse.over.and_then(|key| shell.window(key)) {
+                let (over, position) = (mouse.over, mouse.position);
+                if let Some((key, window)) = over.and_then(|key| Some((key, shell.window(key)?))) {
                     mouse.show(&window);
+                    seats.follow_pointer_lock(key, &window);
                 }
-                InputEvent::pointer_moved(mouse.position)
+                return over.into_iter().for_each(|key| {
+                    seats.hear(key, InputEvent::pointer_moved(position));
+                });
             }
             wl_pointer::Event::Leave { .. } => return seats.leave(*global),
             wl_pointer::Event::Motion {

@@ -1163,7 +1163,8 @@ impl Pane {
         {
             self.pointer_locked = requested;
         }
-        let visible = !self.pointer_locked && cursor != Cursor::Hidden;
+        let locked = self.pointer_locked && !self.backend.hides_locked_pointer();
+        let visible = !locked && cursor != Cursor::Hidden;
         if visible != self.cursor_visible {
             self.cursor_visible = visible;
             self.backend.request(SurfaceRequest::CursorVisible(visible));

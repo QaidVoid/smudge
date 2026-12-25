@@ -233,6 +233,8 @@ pub(crate) struct Shown {
     /// The cursor over the window, which can be hidden.
     cursor: Cell<Cursor>,
     cursor_visible: Cell<bool>,
+    /// Whether the app wants to keep the pointer in place over the window.
+    pub(super) locks_pointer: Cell<bool>,
     /// Whether a frame is asked for.
     redraw: Cell<bool>,
     /// Whether the compositor will tell when to draw the next frame.
@@ -362,7 +364,11 @@ impl Shown {
             popup.hide();
             popup.closed.set(true);
         }
+        self.locks_pointer.set(false);
         if let Some(objects) = self.objects.take() {
+            let mut seats = self.shell.seats.borrow_mut();
+            seats.follow_pointer_lock(objects.key, self);
+            drop(seats);
             self.give_back(objects);
         }
         self.entered.take();
@@ -1079,6 +1085,7 @@ impl LayerWindow {
             reserved: Cell::default(),
             cursor: Cell::default(),
             cursor_visible: Cell::new(true),
+            locks_pointer: Cell::new(false),
             redraw: Cell::default(),
             waits: Cell::default(),
         }))
@@ -1169,6 +1176,13 @@ impl LayerWindow {
             SurfaceRequest::Cursor(cursor) => {
                 shown.cursor.set(cursor);
                 shown.change_cursor();
+            }
+            SurfaceRequest::PointerLock(locks) => {
+                shown.locks_pointer.set(locks);
+                if let Some(objects) = shown.objects.borrow().as_ref() {
+                    let mut seats = shown.shell.seats.borrow_mut();
+                    seats.follow_pointer_lock(objects.key, shown);
+                }
             }
             SurfaceRequest::CursorVisible(visible) => {
                 shown.cursor_visible.set(visible);
