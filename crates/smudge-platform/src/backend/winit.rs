@@ -10,6 +10,11 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+#[cfg(all(
+    feature = "a11y",
+    any(target_os = "windows", target_os = "macos", target_os = "ios")
+))]
+use accesskit_winit::Adapter;
 use smudge_core::app::{App, FrameOutput};
 use smudge_core::clipboard::Clipboard;
 #[cfg(not(target_arch = "wasm32"))]
@@ -81,8 +86,33 @@ use crate::renderer::RendererChoice;
 ))]
 use crate::wayland_data_device::WaylandDataDevice;
 
+#[cfg(all(
+    feature = "a11y",
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+mod reader;
 #[cfg(target_arch = "wasm32")]
 mod web;
+
+#[cfg(all(
+    feature = "a11y",
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+use reader::Adapter;
 
 /// An app and the event loop it is about to run on.
 pub(crate) struct Prepared {
@@ -150,7 +180,7 @@ pub(crate) fn prepare(setup: Setup) -> Result<Prepared, PlatformError> {
 
 impl Prepared {
     /// Returns what posts to the event loop.
-    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+    #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
     pub(crate) fn waker(&self) -> Waker {
         self.waker.clone()
     }
@@ -968,7 +998,7 @@ pub(crate) struct WinitWindow {
     /// The bridge that maps the app's accessibility projection onto the
     /// platform's, when the platform builds with accessibility.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-    pub(super) adapter: Option<accesskit_winit::Adapter>,
+    pub(super) adapter: Option<Adapter>,
     /// Counts the readers of the adapter's tree as they arrive.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     pub(super) reader_generation: Arc<AtomicUsize>,
@@ -1120,7 +1150,7 @@ impl WinitWindow {
         };
         let (link, readers) = ReaderLink::new(waker);
         self.reader_generation = readers;
-        self.adapter = Some(accesskit_winit::Adapter::with_direct_handlers(
+        self.adapter = Some(Adapter::with_direct_handlers(
             event_loop,
             window,
             link.clone(),
@@ -1674,7 +1704,7 @@ impl ApplicationHandler<PlatformEvent> for Platform {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) {
         let Some(driver) = self.driver.as_mut() else {
-            #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+            #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
             if let PlatformEvent::HotPatch(patch) = event {
                 patch.refuse("the window is not open yet");
             }

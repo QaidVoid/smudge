@@ -1,13 +1,13 @@
 //! What the reader of the accessibility tree has been sent, and when it is
 //! due more.
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use smudge_core::app::App;
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 use crate::backend::{PlatformEvent, Waker};
 
 /// What the window does about the tree now.
@@ -23,7 +23,7 @@ pub(crate) enum A11yWork {
 
 /// What the reader's side of the accessibility bridge asks of the window.
 #[cfg_attr(
-    target_os = "android",
+    any(not(feature = "_window"), target_os = "android"),
     expect(dead_code, reason = "the backend asks for the tree there")
 )]
 pub(crate) enum ReaderEvent {
@@ -37,14 +37,14 @@ pub(crate) enum ReaderEvent {
 
 /// Brings what the readers of one window ask for to the run loop, from the thread
 /// of the adapter.
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 #[derive(Clone)]
 pub(crate) struct ReaderLink {
     readers: Arc<AtomicUsize>,
     waker: Waker,
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 impl ReaderLink {
     /// Creates a link that posts through `waker`, and returns it with the count of
     /// the readers that arrived, by which the window knows what is meant for it.
@@ -64,7 +64,7 @@ impl ReaderLink {
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 impl accesskit::ActivationHandler for ReaderLink {
     fn request_initial_tree(&mut self) -> Option<accesskit::TreeUpdate> {
         let next = self.readers.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
@@ -73,7 +73,7 @@ impl accesskit::ActivationHandler for ReaderLink {
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 impl accesskit::ActionHandler for ReaderLink {
     fn do_action(&mut self, request: accesskit::ActionRequest) {
         self.send(
@@ -83,7 +83,7 @@ impl accesskit::ActionHandler for ReaderLink {
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 impl accesskit::DeactivationHandler for ReaderLink {
     fn deactivate_accessibility(&mut self) {
         self.send(

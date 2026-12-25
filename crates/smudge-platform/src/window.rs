@@ -15,7 +15,7 @@ use smudge_core::window::WindowAttributes;
 
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 use crate::backend::winit;
-#[cfg(all(feature = "hot-reload", target_os = "linux"))]
+#[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
 use crate::backend::{PlatformEvent, Waker};
 #[cfg(all(
     feature = "_window",
@@ -650,11 +650,11 @@ pub fn run_view_with<S: 'static>(
     view: fn(&S) -> AnyElement,
     configure: impl FnOnce(&mut App) + 'static,
 ) -> Result<(), PlatformError> {
-    #[cfg(not(all(feature = "hot-reload", target_os = "linux")))]
+    #[cfg(not(all(feature = "hot-reload", feature = "_window", target_os = "linux")))]
     {
         run_with(options, move || view(&state), configure)
     }
-    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+    #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
     {
         let state = Rc::new(state);
         let first = Rc::clone(&state);
@@ -708,7 +708,7 @@ impl Prepared {
     }
 
     /// Returns what posts to the event loop.
-    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+    #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
     fn waker(&self) -> Waker {
         match self {
             Prepared::Winit(prepared) => prepared.waker(),

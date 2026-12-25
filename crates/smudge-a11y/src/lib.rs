@@ -2,7 +2,7 @@
 //! AccessKit.
 //!
 //! [`Projection`] turns what an [`App`] reports about its
-//! widgets into the [`TreeUpdate`]s an `accesskit_winit::Adapter` sends to
+//! widgets into the [`TreeUpdate`]s an AccessKit adapter sends to
 //! the platform's accessibility APIs. The platform layer owns the adapter
 //! and the window; this crate owns only the mapping, so it needs no window,
 //! no event loop and no thread, and everything it does can be tested in

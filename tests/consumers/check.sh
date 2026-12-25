@@ -130,9 +130,11 @@ for target in x86_64-unknown-linux-gnu aarch64-linux-android wasm32-unknown-unkn
     fi
 done
 
-echo 'consumer: an app in a host program links no window system'
+echo 'consumer: an app in a host program links no window system on Linux'
 ( cd headless && RUSTFLAGS="-D warnings" cargo check -q --features smudge/embed )
-embed_deps="$(cd headless && cargo tree --edges normal --prefix none --features smudge/embed)"
+neutral=smudge/embed,smudge/a11y,smudge/gpu,smudge/devtools,smudge/hot-reload
+( cd headless && RUSTFLAGS="-D warnings" cargo check -q --features "$neutral" )
+embed_deps="$(cd headless && cargo tree --edges normal --prefix none --target x86_64-unknown-linux-gnu --features "$neutral")"
 if printf '%s\n' "$embed_deps" | grep -E '^(arboard|softbuffer|tiny-xlib|wayland-client|winit|x11-dl|x11rb) v'; then
     echo 'the embedded consumer depends on the window stack' >&2
     exit 1
@@ -203,21 +205,21 @@ echo 'consumer: an app uses a Wayland protocol of its own'
 ( cd wayland-protocols && cargo test -q )
 
 echo 'consumer: an app for Wayland alone loads no X11 library'
-wayland_deps="$(cd wayland-only && cargo tree --edges normal --prefix none --target x86_64-unknown-linux-gnu)"
+wayland_deps="$(cd wayland-only && cargo tree --features smudge/a11y,smudge/gpu --edges normal --prefix none --target x86_64-unknown-linux-gnu)"
 if printf '%s\n' "$wayland_deps" | grep -E '^(as-raw-xcb-connection|tiny-xlib|x11-dl) v'; then
     echo 'the consumer for Wayland alone depends on the X11 libraries' >&2
     exit 1
 fi
-( cd wayland-only && cargo test -q && cargo test -q --features x11 && cargo test -q --features winit-x11 )
+( cd wayland-only && cargo test -q --features smudge/a11y && cargo test -q --features x11 && cargo test -q --features winit-x11 )
 ( cd wayland-only && RUSTFLAGS="-D warnings" cargo check -q --target wasm32-unknown-unknown )
 
 echo 'consumer: an app for X11 alone loads no Wayland library'
-x11_deps="$(cd x11-only && cargo tree --edges normal --prefix none --target x86_64-unknown-linux-gnu)"
+x11_deps="$(cd x11-only && cargo tree --features smudge/a11y,smudge/gpu --edges normal --prefix none --target x86_64-unknown-linux-gnu)"
 if printf '%s\n' "$x11_deps" | grep -E '^(smithay|wayland)-[a-z-]+ v'; then
     echo 'the consumer for X11 alone depends on Wayland crates' >&2
     exit 1
 fi
-( cd x11-only && cargo test -q && cargo test -q --features wayland && cargo test -q --features winit-wayland )
+( cd x11-only && cargo test -q --features smudge/a11y && cargo test -q --features wayland && cargo test -q --features winit-wayland )
 ( cd x11-only && RUSTFLAGS="-D warnings" cargo check -q --target wasm32-unknown-unknown )
 
 echo 'consumer: application code reaches the runtime and the text system through calls'

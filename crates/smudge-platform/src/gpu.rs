@@ -5,30 +5,30 @@
 //! and an adapter that is not a software rasterizer can present to it. The
 //! frames are full redraws; the CPU path stays in charge of damage.
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 use std::cell::RefCell;
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 use std::rc::{Rc, Weak};
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 use futures_executor::block_on;
 use smudge_core::app::FrameOutput;
 use smudge_gpu::AdapterSummary;
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 use smudge_gpu::GpuDevice;
 use smudge_gpu::GpuSurface;
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 use smudge_gpu::wgpu;
 use smudge_gpu::wgpu::{AdapterInfo, DeviceType};
 use web_time::Instant;
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 use winit::window::Window;
 
 use super::present::{Attempt, PresentStats, present_skipped};
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 use crate::backend::winit::SharedWindow;
 use crate::error::PlatformError;
 
@@ -65,20 +65,20 @@ pub(crate) fn adapter_is_software(info: &AdapterInfo) -> bool {
 
 /// The device that the windows of a run share, and the instance their
 /// surfaces come from. It lives as long as a window draws with it.
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 struct Shared {
     instance: wgpu::Instance,
     device: GpuDevice,
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 thread_local! {
     /// The device of the windows open on this thread.
     static SHARED: RefCell<Weak<Shared>> = const { RefCell::new(Weak::new()) };
 }
 
 /// Creates a surface for `window` on `instance`, or says why there is none.
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 fn create_surface(
     instance: &wgpu::Instance,
     window: &Arc<Window>,
@@ -90,7 +90,7 @@ fn create_surface(
 
 /// Creates a surface for `window` on `instance` and requests an adapter that
 /// can present to it, or says why there is none.
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
 fn connect(
     instance: &wgpu::Instance,
     window: &Arc<Window>,
@@ -111,12 +111,12 @@ pub(crate) struct GpuPath {
     /// The presenter that draws the frames onto the surface.
     surface: GpuSurface,
     /// The window whose frames are presented, notified before every present.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(all(feature = "_window", not(target_os = "android")))]
     window: Arc<Window>,
     /// The adapter the surface presents through, read once at creation.
     summary: AdapterSummary,
     /// Keeps the device for the windows that open next.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(all(feature = "_window", not(target_os = "android")))]
     _shared: Rc<Shared>,
 }
 
@@ -138,7 +138,7 @@ impl GpuPath {
     ///
     /// Returns [`PlatformError::Renderer`] when `explicit` is set and the
     /// setup fails.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(all(feature = "_window", not(target_os = "android")))]
     pub(crate) fn new(
         window: &Arc<Window>,
         width: u32,
@@ -207,7 +207,7 @@ impl GpuPath {
 
     /// Sets the path up for `window` on a device that exists, or says why the
     /// window cannot present with it.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(all(feature = "_window", not(target_os = "android")))]
     fn on(
         shared: Rc<Shared>,
         surface: wgpu::Surface<'static>,
@@ -282,7 +282,7 @@ impl GpuPath {
             }
         };
         let acquire = acquire_start.elapsed();
-        #[cfg(not(target_os = "android"))]
+        #[cfg(all(feature = "_window", not(target_os = "android")))]
         self.window.pre_present_notify();
         let start = Instant::now();
         let drawn = match over {

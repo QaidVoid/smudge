@@ -98,9 +98,9 @@ jobs:
       - name: Test an app with a protocol of its own
         run: cp Cargo.lock tests/consumers/wayland-protocols/ && cargo test --manifest-path tests/consumers/wayland-protocols/Cargo.toml
       - name: Test an app for Wayland alone
-        run: cp Cargo.lock tests/consumers/wayland-only/ && cargo test --manifest-path tests/consumers/wayland-only/Cargo.toml && cargo test --manifest-path tests/consumers/wayland-only/Cargo.toml --features x11 && cargo test --manifest-path tests/consumers/wayland-only/Cargo.toml --features winit-x11
+        run: cp Cargo.lock tests/consumers/wayland-only/ && cargo test --manifest-path tests/consumers/wayland-only/Cargo.toml --features smudge/a11y && cargo test --manifest-path tests/consumers/wayland-only/Cargo.toml --features x11 && cargo test --manifest-path tests/consumers/wayland-only/Cargo.toml --features winit-x11
       - name: Test an app for X11 alone
-        run: cp Cargo.lock tests/consumers/x11-only/ && cargo test --manifest-path tests/consumers/x11-only/Cargo.toml && cargo test --manifest-path tests/consumers/x11-only/Cargo.toml --features wayland && cargo test --manifest-path tests/consumers/x11-only/Cargo.toml --features winit-wayland
+        run: cp Cargo.lock tests/consumers/x11-only/ && cargo test --manifest-path tests/consumers/x11-only/Cargo.toml --features smudge/a11y && cargo test --manifest-path tests/consumers/x11-only/Cargo.toml --features wayland && cargo test --manifest-path tests/consumers/x11-only/Cargo.toml --features winit-wayland
       # The app of this test builds without a network and needs crates that
       # nothing before it does.
       - name: Test hot reload in a window

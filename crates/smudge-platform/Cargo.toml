@@ -47,13 +47,16 @@ x11 = ["_window", "softbuffer?/x11", "softbuffer?/x11-dlopen", "winit?/x11"]
 _window = ["dep:arboard", "dep:objc2-app-kit", "dep:raw-window-handle", "dep:rustix", "dep:softbuffer", "dep:windows-sys", "dep:winit"]
 # The GPU renderer and its wgpu presentation path. futures-executor blocks on
 # wgpu's adapter and device requests, which are immediately ready on native.
-# It presents to the windows of this crate, so it implies `window`.
-gpu = ["window", "dep:smudge-gpu", "dep:futures-executor"]
+# It presents to the windows of this crate, so without one of the features
+# above it adds nothing.
+gpu = ["dep:smudge-gpu", "dep:futures-executor"]
 # The accessibility projection, fed to AccessKit's adapters. The
 # dependencies live in the non-wasm target table, so this feature is a no-op
-# on wasm, which has no accessibility backend. Implies `window`, since the
-# adapter does not build without a window system.
-a11y = ["window", "dep:smudge-a11y", "dep:accesskit", "dep:accesskit_unix", "dep:accesskit_winit"]
+# on wasm, which has no accessibility backend. A window hands the projection to
+# the screen reader, and with `embed` the host program does. On Linux and the
+# BSDs the adapter needs no window system. `accesskit_winit` would bring the
+# windowing library, which does not compile there without one.
+a11y = ["dep:smudge-a11y", "dep:accesskit", "dep:accesskit_unix", "dep:accesskit_winit"]
 # The `embed` module, which runs an app inside a host program that draws its
 # surfaces. It has no effect on the web and on Android.
 embed = []
@@ -61,8 +64,9 @@ embed = []
 # applies the patches a patch builder sends, and the window remounts its root
 # through the patched view. The dependency lives in the Linux target table, so
 # this feature is a no-op everywhere else. Never on by default: with it off,
-# no patching code is compiled in. Implies `window`.
-hot-reload = ["window", "dep:subsecond", "smudge-core/hot-reload"]
+# no patching code is compiled in. Without a window there is no run to patch, so
+# the receiver never starts.
+hot-reload = ["dep:subsecond", "smudge-core/hot-reload"]
 # The devtools overlay: a key shows the panel of `smudge-devtools` over the
 # app, in an app of its own the window draws on top. Taken without its font
 # defaults, so the app's font choice applies. Never on by default. The
@@ -80,6 +84,7 @@ wasm-bindgen = "0.2.129"
 web-sys = { version = "0.3.106", default-features = false, features = ["std", "Window", "MediaQueryList", "MediaQueryListEvent", "HtmlCanvasElement", "Event", "EventTarget", "KeyboardEvent", "ClipboardEvent", "DataTransfer", "Document", "Element", "Navigator", "Clipboard", "DragEvent", "CssStyleDeclaration", "File", "FileList", "Blob"] }
 
 [target.'cfg(all(unix, not(any(target_os = "redox", target_family = "wasm", target_os = "android", target_os = "ios", target_os = "macos"))))'.dependencies]
+accesskit_unix = { version = "0.24.1", default-features = false, features = ["async-io"], optional = true }
 rustix = { version = "1.1.5", default-features = false, features = ["event", "fs", "process", "std"], optional = true }
 wayland-client = { version = "0.31.15", default-features = false, features = ["system"], optional = true }
 wayland-protocols = { version = "0.32.13", default-features = false, features = ["client", "staging", "unstable"], optional = true }
@@ -87,7 +92,6 @@ wayland-protocols-wlr = { version = "0.3.12", default-features = false, features
 xcursor = { version = "0.3.11", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-accesskit_unix = { version = "0.24.1", default-features = false, features = ["async-io"], optional = true }
 bytemuck = { version = "1.25.2", default-features = false, optional = true }
 kbvm = { version = "0.2.0", default-features = false, features = ["compose"], optional = true }
 subsecond = { version = "=0.7.10", default-features = false, optional = true }
@@ -113,14 +117,14 @@ raw-window-handle = { version = "0.6.2", default-features = false, optional = tr
 softbuffer = { version = "0.4", default-features = false, optional = true }
 winit = { version = "0.30", default-features = false, features = ["rwh_06"], optional = true }
 
-[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
-accesskit_winit = { version = "0.34.2", default-features = false, features = ["accesskit_unix", "async-io", "rwh_06"], optional = true }
-
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 arboard = { version = "3.7.0", default-features = false, optional = true }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 sys-locale = { version = "0.3.2", default-features = false }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "ios"))'.dependencies]
+accesskit_winit = { version = "0.34.2", default-features = false, features = ["rwh_06"], optional = true }
 
 # The checks start this program again as the client, whose event loop needs
 # the main thread.

@@ -34,10 +34,10 @@ x11 = ["_window", "smudge-platform/x11"]
 # What `wayland` and `x11` share. No build names it, because it opens no window
 # on Linux without one of the two.
 _window = ["dep:smudge-platform", "dep:smudge-android"]
-# The accessibility projection that screen readers read. Implies `window`,
-# which feeds it. It has no effect on the web, which has no accessibility
-# backend.
-a11y = ["window", "smudge-platform/a11y", "smudge-android/a11y"]
+# The accessibility projection that screen readers read, of the windows and of
+# the surfaces of `embed`. Without either it adds nothing. It has no effect on
+# the web, which has no accessibility backend.
+a11y = ["smudge-platform?/a11y", "smudge-android?/a11y"]
 # Running an app inside a host program that draws its surfaces, through the
 # `embed` module. It has no effect on the web and on Android.
 embed = ["dep:smudge-platform", "smudge-platform/embed"]
@@ -51,8 +51,9 @@ bundled-fonts = ["smudge-text/bundled-fonts", "smudge-widgets/bundled-fonts"]
 # feature of the same name in the text crate describes.
 app-fonts = ["smudge-text/app-fonts"]
 # The vello-based GPU renderer, with the window's GPU presentation path, so a
-# window can choose or auto-detect it.
-gpu = ["window", "dep:smudge-gpu", "smudge-platform/gpu"]
+# window can choose or auto-detect it. Without a window it adds the renderer
+# alone.
+gpu = ["dep:smudge-gpu", "smudge-platform?/gpu"]
 # Word and line break dictionaries for scripts without spaces between words,
 # as the feature of the same name in the text crate describes.
 complex-scripts = ["smudge-text/complex-scripts"]
@@ -60,9 +61,9 @@ complex-scripts = ["smudge-text/complex-scripts"]
 # the same name in the text crate describes. Unavailable on wasm.
 system-fonts = ["smudge-text/system-fonts"]
 # Hot reload for apps started with `run_view` or `run_view_with`, on Linux.
-# Implies `window`. Elsewhere both stay plain runs. Never on by default, and
-# meant for development builds only.
-hot-reload = ["window", "smudge-platform/hot-reload", "smudge-widgets/hot-reload"]
+# Elsewhere both stay plain runs, and without a window neither exists. Never on
+# by default, and meant for development builds only.
+hot-reload = ["smudge-platform?/hot-reload", "smudge-widgets/hot-reload"]
 # Markdown rendered from a source that grows while it shows, through the
 # `markdown` module.
 markdown = ["dep:smudge-markdown"]
@@ -70,9 +71,10 @@ syntax-highlighting = ["markdown", "smudge-markdown/syntax-highlighting"]
 # Dock layout serialization through the widgets crate, with storage left to the app.
 serde = ["smudge-widgets/serde"]
 # Devtools drawn over the running app: a key shows the panel over the
-# window, and the `devtools` module re-exports the crate. Implies `window`.
-# Never on by default, and meant for development builds only.
-devtools = ["window", "dep:smudge-devtools", "smudge-platform/_devtools"]
+# window, and the `devtools` module re-exports the crate. Without a window there
+# is that module alone. Never on by default, and meant for development builds
+# only.
+devtools = ["dep:smudge-devtools", "smudge-platform?/_devtools"]
 # The development setup: the devtools and hot reload together, so the
 # devtools show each patch as it lands.
 dev = ["devtools", "hot-reload"]

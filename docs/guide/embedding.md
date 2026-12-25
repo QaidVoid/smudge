@@ -2,7 +2,7 @@
 
 <p class="lead">A compositor, a game or a plugin can run a Smudge app without giving it a window. The host brings the clock, the input and the pixels, and draws the app's surfaces wherever it wants them.</p>
 
-Turn on the `embed` feature. An app that opens no window of its own needs neither `window` nor `a11y`, and without them the program links no window system:
+Turn on the `embed` feature. An app that opens no window of its own does not need `window`, and without it the program links no window system. `gpu`, `devtools` and `hot-reload` change nothing about that, and neither does `a11y` on Linux and the BSDs. On Windows and macOS `a11y` also compiles the windowing library, because the accessibility adapter there depends on it:
 
 ```toml
 [dependencies]

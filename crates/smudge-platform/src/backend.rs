@@ -132,19 +132,19 @@ pub(crate) enum PlatformEvent {
     WaylandDataDevice,
     /// A patch arrived: apply it, remount the root through the patched view
     /// and redraw, then answer the builder.
-    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+    #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
     HotPatch(crate::hot::Patch),
     /// The patch builder started a patch, or could not build one: show it
     /// in the devtools.
-    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+    #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
     HotBuild(crate::hot::Build),
     /// An event from the accessibility adapter: a request for the initial
     /// tree, an action a user ran in an assistive tool, or a notice that the
     /// platform stopped reading the tree.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     #[cfg_attr(
-        target_os = "android",
-        expect(dead_code, reason = "no adapter runs there yet")
+        any(not(feature = "_window"), target_os = "android"),
+        expect(dead_code, reason = "no adapter runs without a window of this crate")
     )]
     ///
     /// The count of arrived readers tells the window, and the number is the

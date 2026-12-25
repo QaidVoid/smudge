@@ -270,7 +270,7 @@ impl Embedded {
             }),
             configure: Box::new(|_| {}),
             script: None,
-            #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+            #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
             remount: None,
         };
         let window = EmbeddedWindow::new(Rc::clone(&host), None, &attributes);

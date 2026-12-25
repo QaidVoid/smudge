@@ -740,13 +740,13 @@ impl Devtools {
     }
 
     /// Returns whether hot patches apply without remounting the root.
-    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+    #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
     pub(crate) fn keeps_tree(&self) -> bool {
         self.tools.switches().keep_tree
     }
 
     /// Records one step of hot reload for the live tab.
-    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+    #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
     pub(crate) fn record_hot(&self, event: smudge_devtools::HotEvent) {
         self.tools.record_hot(event);
     }

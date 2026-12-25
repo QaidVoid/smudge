@@ -151,13 +151,13 @@ With this manifest, `cargo build --release` builds the defaults, `--no-default-f
 
 The windows of `window`, on Linux and the BSDs for Wayland alone, new in 0.8. The application then loads none of the X11 libraries. What is lost: the application does not start where there is only an X server. Started there, `run` returns an error that says so, also when another crate of the build turns on X11 in the windowing library. On Windows, macOS, Android and the web, `wayland` is the same as `window`.
 
-`window` includes `wayland` and adds X11, and it is on by default, so the dependency needs `default-features = false`. Cargo joins the features that all crates of a build ask for. When a library that the application depends on asks for `window`, the application gets X11 again. `a11y`, `gpu`, `devtools` and `hot-reload` ask for `window` too, so an application for Wayland alone does without them, which includes the support for screen readers. To see whether something brings X11 back, look for `x11-dl` in the output of `cargo tree`.
+`window` includes `wayland` and adds X11, and it is on by default, so the dependency needs `default-features = false`. Cargo joins the features that all crates of a build ask for. When a library that the application depends on asks for `window`, the application gets X11 again. `a11y`, `gpu`, `devtools` and `hot-reload` ask for no window system, so an application adds the ones it needs beside `wayland`, such as `features = ["wayland", "a11y", "bundled-fonts"]` to keep the support for screen readers. To see whether something brings X11 back, look for `x11-dl` in the output of `cargo tree`.
 
 ### `x11`
 
 The windows of `window`, on Linux and the BSDs for X11 alone, new in 0.8. The application then compiles no Wayland crate and loads no Wayland library. In a Wayland session it runs on the X server that the compositor brings, as programs without Wayland support do. Where there is no X server, `run` returns an error that says so. What is lost is what only Wayland has: [desktop shells](/guide/shells) and the module `smudge::window::wayland`. On Windows, macOS, Android and the web, `x11` is the same as `window`.
 
-The dependency needs `default-features = false` here too, and a library that asks for `window` or `wayland` brings Wayland back. To see whether something does, look for `wayland-client` in the output of `cargo tree`.
+`a11y`, `gpu`, `devtools` and `hot-reload` work beside `x11` as well. With `gpu`, a window that asks for the GPU renderer starts the Vulkan drivers of the machine, and these load the libraries of X11 and Wayland on their own, whichever of the two the application was built for. A window on the CPU renderer, which is the default, starts no driver. The dependency needs `default-features = false` here too, and a library that asks for `window` or `wayland` brings Wayland back. To see whether something does, look for `wayland-client` in the output of `cargo tree`.
 
 ### `a11y`
 
@@ -223,7 +223,7 @@ strip -o lists target/release/lists-size
 stat -c %s lists
 ```
 
-The first command lists the features of `smudge-text`, which name the font sources, and those of `smudge-platform`, which include `a11y` when it is on. In this row they are `system-fonts` alone and `window` alone. The release profile strips debug information but keeps the symbol table, so the binary is stripped before it is measured. For the size-profile column, set the environment variables from the top of this page for the build.
+The first command lists the features of `smudge-text`, which name the font sources, and those of `smudge-platform`, which include `a11y` when it is on. In this row they are `system-fonts` alone, and `window` with the features it consists of. The release profile strips debug information but keeps the symbol table, so the binary is stripped before it is measured. For the size-profile column, set the environment variables from the top of this page for the build.
 
 ### SVG on WebAssembly
 

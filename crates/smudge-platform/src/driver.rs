@@ -109,7 +109,7 @@ pub struct Setup {
     pub(crate) script: Option<FrameScript>,
     /// What rebuilds the root after a hot patch, when the app was started
     /// from a view.
-    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+    #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
     pub(crate) remount: Option<Remount>,
 }
 
@@ -151,7 +151,7 @@ impl Setup {
             }),
             configure: Box::new(configure),
             script: None,
-            #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+            #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
             remount: None,
         })
     }
@@ -612,7 +612,7 @@ pub(crate) fn earliest(one: Option<Instant>, other: Option<Instant>) -> Option<I
 
 /// What rebuilds an app's root after a hot patch, or says why the patched
 /// view must not run.
-#[cfg(all(feature = "hot-reload", target_os = "linux"))]
+#[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
 pub(crate) type Remount = Box<dyn FnMut(&mut App) -> Result<smudge_core::app::Remounted, String>>;
 
 /// How long a window holds its first frame for the desktop's first appearance report.
@@ -691,7 +691,7 @@ pub(crate) struct Driver {
     /// Whether the watcher of the system's reduced-motion setting runs.
     motion_watcher_started: bool,
     /// What rebuilds the root after a hot patch.
-    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+    #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
     remount: Option<Remount>,
     /// What the services of this crate run later, soonest first.
     deadlines: VecDeque<Deadline>,
@@ -946,7 +946,7 @@ impl Driver {
             ))]
             desktop_theme,
             motion_watcher_started,
-            #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+            #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
             remount: setup.remount,
             deadlines: VecDeque::new(),
             deadlines_added: 0,
@@ -1792,9 +1792,9 @@ impl Driver {
                     });
                 }
             }
-            #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+            #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
             PlatformEvent::HotPatch(patch) => self.hot_patch(patch),
-            #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+            #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
             PlatformEvent::HotBuild(build) => self.hot_build(build),
             #[cfg(all(
                 feature = "_window",
@@ -2198,7 +2198,7 @@ impl Driver {
     ///
     /// A patch that arrives once the run is closing is refused, because a
     /// close request or a close command queued before it has ended the app.
-    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+    #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
     fn hot_patch(&mut self, patch: crate::hot::Patch) {
         if self.closing {
             patch.refuse("the app is closing");
@@ -2242,7 +2242,12 @@ impl Driver {
 
     /// Shows `event` in the devtools of the first window, whose root a patch
     /// builds again.
-    #[cfg(all(feature = "_devtools", feature = "hot-reload", target_os = "linux"))]
+    #[cfg(all(
+        feature = "_devtools",
+        feature = "hot-reload",
+        feature = "_window",
+        target_os = "linux"
+    ))]
     fn record_hot(&mut self, event: smudge_devtools::HotEvent) {
         if let Some(pane) = self.pane(self.root()) {
             pane.devtools.record_hot(event);
@@ -2251,7 +2256,7 @@ impl Driver {
 
     /// Shows in the devtools that the patch builder started a patch or
     /// could not build one.
-    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+    #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
     fn hot_build(&mut self, build: crate::hot::Build) {
         #[cfg(feature = "_devtools")]
         self.record_hot(match build {

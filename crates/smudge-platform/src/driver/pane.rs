@@ -419,7 +419,7 @@ impl Pane {
             handle.set_adapter(presenter.adapter_summary());
         }
         self.presenter = Some(presenter);
-        #[cfg(all(feature = "a11y", target_os = "linux"))]
+        #[cfg(all(feature = "a11y", feature = "wayland", target_os = "linux"))]
         self.follow_readers(app);
         self.pacing.drawable = surface.size.0 > 0 && surface.size.1 > 0;
         self.pacing.frame_period = self.backend.frame_period();
@@ -467,7 +467,7 @@ impl Pane {
             self.backend.request(SurfaceRequest::InhibitIdle(false));
         }
         self.presenter = None;
-        #[cfg(all(feature = "a11y", target_os = "linux"))]
+        #[cfg(all(feature = "a11y", feature = "wayland", target_os = "linux"))]
         self.follow_readers(app);
         self.pacing.lose_surface();
         #[cfg(all(
@@ -906,7 +906,7 @@ impl Pane {
     /// input was its key. While a modal dialog blocks the window, neither
     /// hears of it.
     pub(crate) fn dispatch(&mut self, app: &mut App, input: InputEvent) {
-        #[cfg(all(feature = "a11y", target_os = "linux"))]
+        #[cfg(all(feature = "a11y", feature = "wayland", target_os = "linux"))]
         if let (Backend::Layer(window), &InputEvent::WindowFocus(focused)) = (&self.backend, &input)
         {
             window.tell_focus(focused);
@@ -1391,7 +1391,7 @@ impl Pane {
 
     /// Lets assistive technology read the window while it shows and may be read, on
     /// the backend that decides that for each window.
-    #[cfg(all(feature = "a11y", target_os = "linux"))]
+    #[cfg(all(feature = "a11y", feature = "wayland", target_os = "linux"))]
     pub(crate) fn follow_readers(&mut self, app: &App) {
         let Backend::Layer(window) = &self.backend else {
             return;

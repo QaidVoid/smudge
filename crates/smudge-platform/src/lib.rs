@@ -32,7 +32,7 @@
 
 #![cfg_attr(
     not(any(
-        all(feature = "hot-reload", target_os = "linux"),
+        all(feature = "hot-reload", feature = "_window", target_os = "linux"),
         all(feature = "_window", target_os = "windows"),
         all(
             feature = "wayland",
@@ -50,7 +50,7 @@
 )]
 #![cfg_attr(
     any(
-        all(feature = "hot-reload", target_os = "linux"),
+        all(feature = "hot-reload", feature = "_window", target_os = "linux"),
         all(feature = "_window", target_os = "windows"),
         all(
             feature = "wayland",
@@ -150,7 +150,7 @@ mod keysym;
 mod wayland_data_device;
 // Loading a patch library and calling the patched view are unsafe by nature,
 // and the receiver is the one module that does either.
-#[cfg(all(feature = "hot-reload", target_os = "linux"))]
+#[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
 #[allow(unsafe_code)]
 mod hot;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -159,7 +159,7 @@ pub mod notify;
 pub mod permissions;
 #[cfg_attr(
     not(all(feature = "_window", not(target_os = "android"))),
-    expect(
+    allow(
         dead_code,
         unused_variables,
         reason = "a window from another crate brings its own presenter"
@@ -208,7 +208,7 @@ pub use window::{ClientFrame, EventHook, FrameHook, RunUntil, WindowOptions};
 #[cfg(all(any(feature = "wayland", feature = "x11"), not(target_os = "android")))]
 pub use window::{run, run_view, run_view_with, run_with, run_with_frame_script};
 
-#[cfg(all(feature = "hot-reload", target_os = "linux"))]
+#[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
 pub use hot::{HOT_BUILD_ENVIRONMENT, HOT_SOCKET_ENVIRONMENT};
 
 /// The GPU adapter a window presents through, as plain strings.
