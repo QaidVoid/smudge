@@ -32,7 +32,7 @@ fontique = { version = "0.13.0", default-features = false }
 icu_segmenter = { version = "2.3.0", default-features = false, features = ["compiled_data"] }
 parley = { version = "0.13.0", default-features = false, features = ["std"] }
 skrifa = "0.49.0"
-smudge-core = { version = "0.7.0", path = "../smudge-core", default-features = false }
+smudge-core = { version = "0.8.0-alpha.1", path = "../smudge-core", default-features = false }
 web-time = "1.1.0"
 
 [lints]
