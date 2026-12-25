@@ -61,7 +61,8 @@ const COPY_TAG_PREFIX: &str = "text/x-smudge-selection-";
 /// How long a released drag may wait for its file list.
 const READ_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// How long the reading thread waits before it checks whether its client lives.
+/// How long the reading thread waits for the window to take the events that are
+/// already there, during which it cannot watch the display.
 const READ_POLL: Duration = Duration::from_millis(200);
 
 /// The size of each read from the pipe a drop receives its list through.
@@ -448,7 +449,8 @@ impl CoreClipboard {
     }
 }
 
-/// Follows winit's display and the drag pipes in one bounded reader loop.
+/// Follows winit's display and the drag pipes in one reader loop, which sleeps while
+/// nothing arrives.
 fn read_socket(
     connection: Connection,
     wake: impl Fn() + Send + Sync + 'static,
@@ -474,7 +476,7 @@ fn read_socket(
         let ready = match reader.poll(
             guard.as_ref().map(|guard| guard.connection_fd()),
             watch_write,
-            Some(READ_POLL),
+            guard.is_none().then_some(READ_POLL),
         ) {
             Ok(ready) => ready,
             Err(error) => {

@@ -641,15 +641,11 @@ mod linux {
     }
 
     /// Returns how often each thread of `process` went to sleep, by its number and
-    /// its name. The thread that reads the display for the clipboard is left out,
-    /// because it looks five times a second whether the window is still there.
+    /// its name.
     fn sleeps(process: &str) -> BTreeMap<String, u64> {
         let tasks = fs::read_dir(format!("{process}/task")).expect("the client runs");
         let each = tasks.flatten().filter_map(|task| {
             let name = fs::read_to_string(task.path().join("comm")).ok()?;
-            if name.trim() == "smudge-data-dev" {
-                return None;
-            }
             let status = fs::read_to_string(task.path().join("status")).ok()?;
             let mut lines = status.lines();
             let count = lines.find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))?;
