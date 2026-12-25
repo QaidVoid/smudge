@@ -13,10 +13,15 @@
 //! to it.
 //!
 //! The handles are lent, never kept, so they cannot hold the window open
-//! past the run. A dialog library copies the raw handle when it takes its
-//! parent, which is all a dialog needs. Use the handles on the window's
-//! thread, or hand them to a dialog library that documents how it uses them
-//! on its own threads.
+//! past the run. A dialog that took them as its parent may live only as long as
+//! the closure, because a dialog library copies the raw pointers and would use
+//! freed memory once the window is gone. So open the dialog and wait for its
+//! answer inside of the closure, and return the answer, never the dialog or a
+//! future of it.
+//!
+//! The windows of the app stand still while the closure waits. A dialog beside
+//! which the app goes on, on another thread or as a future, opens without a
+//! parent.
 //!
 //! On the web there is no native window to parent a dialog to, so
 //! [`with_window_handles`] answers [`HandleError::NotSupported`] there.
@@ -94,6 +99,9 @@ impl HasDisplayHandle for WindowHandles {
 
 /// Runs `lend` with the handles of the window the calling code runs in, and
 /// returns what it returns.
+///
+/// Nothing that remembers the window may leave `lend`, such as a dialog that
+/// took the handles as its parent. The [module documentation](self) says why.
 ///
 /// # Errors
 ///

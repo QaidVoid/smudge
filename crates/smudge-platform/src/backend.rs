@@ -546,7 +546,7 @@ impl Backend {
             ))]
             Backend::Embedded(_) => {}
             #[cfg(all(feature = "wayland", target_os = "linux"))]
-            Backend::Layer(_) => {}
+            Backend::Layer(ref window) => window.lend_handles(surface),
             #[cfg(all(test, feature = "wayland", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.lend_handles(surface),
         }

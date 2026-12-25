@@ -61,6 +61,9 @@ pub(crate) struct ShmPresenter {
     behind: bool,
     /// Scratch for what a buffer misses.
     missing: Vec<PixelRect>,
+    /// What keeps the handle of the window as another renderer would.
+    #[cfg(test)]
+    _keeper: Option<crate::raw_handle::tests::Keeper>,
 }
 
 impl ShmPresenter {
@@ -80,6 +83,10 @@ impl ShmPresenter {
             history: DamageHistory::default(),
             behind: false,
             missing: Vec::new(),
+            #[cfg(test)]
+            _keeper: crate::raw_handle::tests::Keeper::of(
+                shown.handles().and_then(|surface| surface.upgrade()),
+            ),
         })
     }
 

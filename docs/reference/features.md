@@ -78,7 +78,7 @@ bundled-fonts = ["smudge/bundled-fonts"]
 | Feature | Default | What it adds |
 |---|---|---|
 | `window` | yes | The windows of this crate, with `run`, the `handle` module, the clipboard and the desktop's styles. An application that a host program draws leaves it out and links no window system. The web needs it. It has no effect on Android, whose window comes from `smudge-android`. The `smudge` feature of the same name turns this on. New in 0.7: before, the crate always had them, so a build with `default-features = false` that opens a window must now name `window`. |
-| `wayland` | no | The same as `window`, but on Linux and the BSDs for Wayland alone, without the X11 libraries. `window` includes it and adds X11. The `smudge` feature of the same name turns this on. New in 0.7.1. |
+| `wayland` | no | The same as `window`, but on Linux and the BSDs for Wayland alone, without the X11 libraries. The `handle` module is part of it, so a window lends its native handles without X11 too. `window` includes `wayland` and adds X11. The `smudge` feature of the same name turns this on. New in 0.7.1. |
 | `a11y` | yes | The accessibility projection for screen readers on the desktop and on Android. Implies `window`. It has no effect on the web. |
 | `embed` | no | The `embed` module. The `smudge` feature of the same name turns this on. |
 | `gpu` | no | The GPU renderer. Implies `window`. The `smudge` feature of the same name turns this on. |

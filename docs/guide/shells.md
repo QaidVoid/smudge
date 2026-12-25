@@ -565,7 +565,7 @@ Smudge knows only the protocols it needs itself. A shell needs more, such as the
 The windows of Smudge are on another connection, which decides what you can do here:
 
 - **What needs none of these windows works,** such as the windows of other apps, the outputs, workspaces, or a clipboard manager on a data control protocol.
-- **Smudge's surfaces are unknown there.** No event names one, so you cannot use a protocol that changes a surface of Smudge, such as one that names the kind of its content.
+- **Smudge's surfaces are unknown there.** No event names one, so you cannot use a protocol that changes a surface of Smudge, such as one that names the kind of its content. For such a protocol an app needs `unsafe` code of its own, with the raw pointers that `smudge::window::handle::with_window_handles` lends. They are good only until its closure returns.
 - **Serials of input on Smudge's windows are not valid there.** A request that needs the serial of a press fails or does nothing.
 - **What only the program with the focus gets does not come,** such as the plain clipboard. The compositor gives the focus to the connection that has the window.
 

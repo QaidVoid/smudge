@@ -908,9 +908,9 @@ impl Run {
         }
     }
 
-    /// Closes `menu` and tells the app.
+    /// Closes `menu` and tells the app. Its surface goes last, after what draws
+    /// to it.
     fn close_menu(&mut self, driver: &mut Driver, menu: &Rc<Shown>) {
-        menu.hide();
         let mut opening = self.opening.iter();
         let at = opening.position(|(_, window)| Rc::ptr_eq(&window.0, menu));
         let opening = at.map(|at| self.opening.remove(at).0);
@@ -922,6 +922,7 @@ impl Run {
         if let Some(surface) = opening.or(pane.map(|pane| pane.id)) {
             driver.event(surface, BackendEvent::Closed);
         }
+        menu.hide();
     }
 
     /// Hands to `driver` what waited for the first frame of a window, and returns
@@ -1286,3 +1287,7 @@ ignore!(
     ZxdgOutputManagerV1 in zxdg_output_manager_v1,
     ZwpTextInputManagerV3 in zwp_text_input_manager_v3,
 );
+
+#[cfg(test)]
+#[path = "wayland_tests.rs"]
+mod tests;

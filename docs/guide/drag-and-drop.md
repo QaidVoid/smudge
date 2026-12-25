@@ -106,7 +106,7 @@ Drag a row over the top or bottom half of another row to move it before or after
 
 ## Opening a file picker
 
-From a press handler on the window thread, call `smudge::window::handle::with_window_handles` and pass the borrowed handles as the dialog's parent inside the closure. The `pick_file` function in `crates/smudge/examples/files.rs` shows the complete call. The **Open a file** button pauses the window because its press handler waits for the dialog to close. See [Windows and renderers](/guide/rendering) for when the handles are available.
+From a press handler on the window thread, call `smudge::window::handle::with_window_handles` and pass the borrowed handles as the dialog's parent inside the closure. The `pick_file` function in `crates/smudge/examples/files.rs` shows the complete call. The **Open a file** button pauses the app's windows because its press handler waits for the dialog to close. See [Windows and renderers](/guide/rendering) for when the handles are available.
 
 Return the picked path from the closure, never the dialog. A dialog that took the handles as its parent may live only as long as the closure, because the dialog library copies the raw pointers and would use freed memory once the window is gone. The same holds for the future of an asynchronous dialog.
 

@@ -92,7 +92,8 @@ fn main() -> Result<(), PlatformError> {
 /// obtain a window identifier. The Zenity fallback does not use the parent.
 ///
 /// The call blocks until the dialog closes, so the press handler that calls it
-/// holds the window's thread for the dialog's lifetime. An error from
+/// holds the window's thread for the dialog's lifetime. The dialog remembers the
+/// window, so only the path may leave the closure. An error from
 /// `with_window_handles`, such as a run before the window opened, answers
 /// `None` like a cancelled dialog.
 fn pick_file() -> Option<PathBuf> {
@@ -107,9 +108,9 @@ fn pick_file() -> Option<PathBuf> {
 /// on the main thread, preventing normal interaction with the window until the
 /// panel closes.
 ///
-/// The window's handles are lent on the window's thread only, so this picker
-/// has no parent. There is no parent-relative stacking, and whether the window
-/// takes input depends on the dialog's modality.
+/// The window's handles are lent on the window's thread and only until the
+/// closure returns, so this picker has no parent. There is no parent-relative
+/// stacking, and whether the window takes input depends on the dialog's modality.
 ///
 /// The worker sends the chosen path through `picked`, or `None` on cancellation.
 /// On cancellation the handler leaves the list unchanged. Closing the window

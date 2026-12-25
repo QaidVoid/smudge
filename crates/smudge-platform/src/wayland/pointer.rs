@@ -8,7 +8,6 @@ use smudge_core::input::{GesturePhase, InputEvent, Pointer, PointerButton};
 use smudge_core::window::{Cursor, ResizeEdge};
 use wayland_client::protocol::wl_pointer::{self, Axis, ButtonState, WlPointer};
 use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
-use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
     self, Shape, WpCursorShapeDeviceV1,
@@ -22,6 +21,7 @@ use super::text_input::{self, TextInput};
 use super::touch::Screen;
 use super::window::Shown;
 use super::{Shell, State};
+use crate::raw_handle::OwnedSurface;
 
 /// The newest version of a seat that this module knows.
 const SEAT_VERSION: u32 = 9;
@@ -110,7 +110,7 @@ pub(super) struct Mouse {
     /// What shows a cursor by its name, from a compositor that can.
     shapes: Option<WpCursorShapeDeviceV1>,
     /// What shows a picture of the cursor otherwise.
-    picture: Option<WlSurface>,
+    picture: Option<OwnedSurface>,
     /// The window under it.
     pub(super) over: Option<u64>,
     /// The serial of the event that put it there.
@@ -128,9 +128,6 @@ impl Drop for Mouse {
         self.gestures = None;
         if let Some(shapes) = &self.shapes {
             shapes.destroy();
-        }
-        if let Some(picture) = &self.picture {
-            picture.destroy();
         }
         if self.pointer.version() >= wl_pointer::REQ_RELEASE_SINCE {
             self.pointer.release();
@@ -342,9 +339,9 @@ impl Mouse {
         if cursor.is_none() {
             return self.pointer.set_cursor(self.entered, None, 0, 0);
         }
-        let surface = self
-            .picture
-            .get_or_insert_with(|| shell.compositor.create_surface(&shell.queue, 0));
+        let surface = self.picture.get_or_insert_with(|| {
+            OwnedSurface::new(shell.compositor.create_surface(&shell.queue, 0))
+        });
         let tip = |pixel: u32| (pixel / picture.scale) as i32;
         let (width, height) = (picture.size.0 as i32, picture.size.1 as i32);
         surface.set_buffer_scale(picture.scale as i32);

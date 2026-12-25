@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::sync::{self, Arc};
 
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
 use smudge_core::geometry::{PixelRect, Point, Rect, Size};
@@ -9,8 +10,8 @@ use smudge_core::input::InputEvent;
 use smudge_core::style::Edges;
 use smudge_core::window::{
     BlurRegion, Capability, Cursor, ExclusiveZone, KeyboardInteractivity as Keyboard,
-    LayerAttributes, OutputId, PopupPlace, ShellLayer, SurfaceRole, TiledEdges, WindowAttributes,
-    WindowCommand,
+    LayerAttributes, OutputId, PopupPlace, ShellLayer, SurfaceId, SurfaceRole, TiledEdges,
+    WindowAttributes, WindowCommand,
 };
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_callback::{self, WlCallback};
@@ -46,6 +47,7 @@ use crate::color_scheme::Watch;
 use crate::driver::usable;
 use crate::error::PlatformError;
 use crate::present::Presenter;
+use crate::raw_handle::OwnedSurface;
 use crate::wayland_data_device::WaylandDataDevice;
 
 /// How many keys wait for the first frame of a window. Those that come after them
@@ -97,7 +99,8 @@ impl Role {
 struct Objects {
     /// Names them in the events of the compositor.
     key: u64,
-    surface: WlSurface,
+    /// Outlives the role while somebody still holds its handle.
+    surface: Arc<OwnedSurface>,
     role: Role,
     /// Whether the compositor knows that nothing shows through.
     opaque: Cell<bool>,
@@ -145,7 +148,6 @@ impl Drop for Objects {
             }
             Role::Lock(object) => object.destroy(),
         }
-        self.surface.destroy();
     }
 }
 
@@ -268,7 +270,7 @@ impl Shown {
         let shell = &self.shell;
         let queue = &shell.queue;
         let key = shell.name(self);
-        let surface = shell.compositor.create_surface(queue, key);
+        let surface = OwnedSurface::new(shell.compositor.create_surface(queue, key));
         let role = match (&self.guard, &self.popup, &self.toplevel) {
             (Some(guard), _, _) => guard.show(&surface, shell, key),
             (None, Some(popup), _) => popup.show(&surface, queue, key),
@@ -281,7 +283,6 @@ impl Shown {
             (None, None, None) => self.show_layer(&surface, key),
         };
         let Some(role) = role else {
-            surface.destroy();
             self.closed.set(true);
             return;
         };
@@ -304,7 +305,7 @@ impl Shown {
         });
         self.objects.replace(Some(Objects {
             key,
-            surface,
+            surface: Arc::new(surface),
             role,
             opaque: Cell::new(false),
             blurred: RefCell::default(),
@@ -1033,19 +1034,29 @@ impl Shown {
             .is_some_and(|objects| seats.has_keyboard(objects.key))
     }
 
+    /// Returns what lends the handles of the window, while it has a surface.
+    pub(super) fn handles(&self) -> Option<sync::Weak<OwnedSurface>> {
+        let objects = self.objects.borrow();
+        objects
+            .as_ref()
+            .map(|objects| Arc::downgrade(&objects.surface))
+    }
+
     /// Returns the name of the protocol objects if `surface` is one of them.
     pub(super) fn name_of(&self, surface: &WlSurface) -> Option<u64> {
         let objects = self.objects.borrow();
         let objects = objects.as_ref();
         objects
-            .filter(|objects| objects.surface == *surface)
+            .filter(|objects| **objects.surface == *surface)
             .map(|objects| objects.key)
     }
 
     /// Returns the surface of the window, while it has one.
     pub(super) fn surface(&self) -> Option<WlSurface> {
         let objects = self.objects.borrow();
-        objects.as_ref().map(|objects| objects.surface.clone())
+        objects
+            .as_ref()
+            .map(|objects| WlSurface::clone(&objects.surface))
     }
 
     /// Returns whether the protocol objects are those called `key`.
@@ -1109,6 +1120,14 @@ impl LayerWindow {
             redraw: Cell::default(),
             waits: Cell::default(),
         }))
+    }
+
+    /// Lends the handles of the window to the code of `surface`, until the window
+    /// hides or opens again.
+    pub(crate) fn lend_handles(&self, surface: SurfaceId) {
+        if let Some(handles) = self.0.handles() {
+            crate::handle::opened(surface, handles);
+        }
     }
 
     /// Returns whether the window has the input focus.

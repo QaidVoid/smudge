@@ -20,7 +20,7 @@ Apps see only `run` and its options. The parts that [another crate's window](#a-
 
 On Linux, the first window chooses the backend of the run. A layer surface starts the Wayland backend of `smudge-platform` itself, in `wayland.rs`, and an ordinary window starts winit. With `SMUDGE_BACKEND=native` in the environment, an ordinary first window starts the Wayland backend too, and the app can then open layer surfaces beside it. An unset or empty variable changes nothing, and any other value ends the run with an error, as an unknown value of `SMUDGE_RENDERER` does. Only the chosen backend connects to the window system. Without a Wayland session, `native` fails and does not fall back.
 
-The variable is for work on this backend. An ordinary first window still lacks some parts there: the GPU renderer, the native handles that `with_window_handles` lends, and tablets.
+The variable is for work on this backend. An ordinary first window still lacks some parts there: the GPU renderer and tablets.
 
 Everything in the left column that belongs to one window lives in a `Pane`, in `driver/pane.rs`: the presenter, the pacing, the accessibility tree and the devtools overlay. The driver keeps the panes of the open windows in a list, and [several windows](#several-windows) says how it runs them.
 
@@ -117,6 +117,17 @@ Effects and messages normally run in a frame. A covered window may draw none, so
 When a window closes, its pane goes first, with the presenter, and then the surface with everything its code owned. The first surface is the exception. It lives as long as the app, so where the run goes on without its window it only loses the presenter. `RunUntil` decides whether the run goes on.
 
 The windows that draw on the GPU share one device and one renderer, which hold the compiled pipelines. The last of these windows drops them. A window that this device cannot present to draws on the CPU, or fails when the options ask for the GPU, so a run never has two devices. On Wayland one data device serves all windows, and a file drag goes to the window whose surface it entered. Files that arrive after that window closed go nowhere.
+
+### The surface behind a native handle
+
+`with_window_handles` lends raw pointers, and a dialog library or a renderer uses them without a check. On Wayland the pointer names the `wl_surface` of the window. The backend in `wayland.rs` owns each surface in an `OwnedSurface`, in `raw_handle.rs`, which stands between that pointer and freed memory:
+
+- **One owner destroys the surface.** `OwnedSurface` sends `destroy` when the last holder of its `Arc` lets go. A lint forbids that call and `Backend::destroy_object` everywhere else in the workspace. No lint sees a `destroy` that goes through `Backend::send_request`, so nothing may send one that way.
+- **The owner keeps the connection.** A connection that closes frees every surface on it.
+- **The protocol objects of the window hold the `Arc` while it shows.** `with_window_handles` finds it through a `Weak` and holds it until the closure returns. A window that hides, opens again on another monitor or covers a monitor for a lock gets a new surface each time, so it lends another pointer after that and none in between.
+- **The role may go first.** The protocol lets a surface outlive the object that makes it a window. A popup that goes with its parent uses this: its role ends before its presenter hears of it, and the surface waits for whoever holds the `Arc`.
+
+In every other case the presenter goes first, then the role and then the surface. An app that uses a protocol of its own does so on a second connection, whose events never name a surface of Smudge, so its safe code cannot destroy one.
 
 ## A window from another crate
 

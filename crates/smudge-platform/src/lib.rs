@@ -24,8 +24,10 @@
 //! builder sends, the one system call that reads the reduced-motion
 //! setting on Windows, and the one foreign-display call of the Wayland
 //! drag-and-drop client, which adopts the display the windowing library
-//! owns because a file drop reaches no other connection. Every other build
-//! forbids unsafe code.
+//! owns because a file drop reaches no other connection, and the one line
+//! that lends a window's Wayland surface to a dialog library, because its
+//! handle type can be made from a pointer only with unsafe code. Every other
+//! build forbids unsafe code.
 
 #![cfg_attr(
     not(any(
@@ -163,6 +165,12 @@ pub mod permissions;
     )
 )]
 mod present;
+#[cfg(all(feature = "wayland", target_os = "linux"))]
+#[allow(
+    unsafe_code,
+    reason = "a window handle can be made from the pointer of a surface only with unsafe code"
+)]
+mod raw_handle;
 // Windows answers the reduced-motion setting only through a system call.
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 mod a11y_actions;

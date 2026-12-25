@@ -1,2 +1,6 @@
 allow-unwrap-in-tests = true
 allow-print-in-tests = true
+disallowed-methods = [
+    { path = "wayland_client::protocol::wl_surface::WlSurface::destroy", reason = "only `OwnedSurface` of `smudge-platform` destroys a surface, because it lends the pointer" },
+    { path = "wayland_backend::client::Backend::destroy_object", reason = "it destroys a surface whose pointer is lent" },
+]

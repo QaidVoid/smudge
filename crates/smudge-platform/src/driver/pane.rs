@@ -404,6 +404,8 @@ impl Pane {
     /// Starts presenting to a surface the window system opened. The app is
     /// laid out for its size already.
     pub(super) fn attach(&mut self, app: &mut App, surface: SurfaceInfo, presenter: Presenter) {
+        #[cfg(all(feature = "wayland", not(target_os = "android")))]
+        self.backend.lend_handles(self.id);
         self.geometry = surface.geometry;
         app.set_window_state(self.geometry);
         #[cfg(feature = "_devtools")]
