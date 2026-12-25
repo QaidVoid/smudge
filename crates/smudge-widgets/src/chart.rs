@@ -267,8 +267,9 @@ struct Pen {
     path: Path,
     top: f64,
     bottom: f64,
-    /// How long the line of a lone sample is. Its round ends make it a dot,
-    /// and without a length some renderers would leave it out.
+    /// How long the line of a lone sample is. Round and square ends make it a
+    /// dot, and without a length some renderers would leave it out. Without
+    /// ends that reach past it, it is as long as the line is wide.
     dot: f64,
     /// Where the line began and where it is.
     line: Option<[(f64, f64); 2]>,
@@ -336,7 +337,6 @@ pub struct LiveLine {
     series: LiveSeries,
     /// The range the app chose.
     range: Option<(f64, f64)>,
-    width: f32,
     /// The range that was chosen last from the samples.
     chosen: Cell<Option<(f64, f64)>>,
 }
@@ -403,9 +403,17 @@ impl Widget for LiveLine {
         });
         let [x0, y0, x1, y1] =
             [cx.content.x0, cx.content.y0, cx.content.x1, cx.content.y1].map(f64::from);
-        let line = f64::from(self.width);
+        let stroke = cx.style.paint.styled_stroke(
+            Stroke::new(LINE_WIDTH, cx.text().color)
+                .with_join(LineJoin::Round)
+                .with_cap(LineCap::Round),
+        );
+        if !stroke.draws() {
+            return;
+        }
+        let line = f64::from(stroke.width);
         let (width, height) = (x1 - x0 - line, y1 - y0 - line);
-        if width <= 0.0 || height <= 0.0 || line <= 0.0 {
+        if width <= 0.0 || height <= 0.0 {
             return;
         }
         let scale = f64::from(window::scale());
@@ -417,7 +425,12 @@ impl Widget for LiveLine {
             path: Path::with_capacity(ring.values.min(points as usize)),
             top: f64::from(cx.rect.y0) - line,
             bottom: f64::from(cx.rect.y1) + line,
-            dot: line * 0.02,
+            dot: line
+                * if stroke.cap == LineCap::Butt {
+                    1.0
+                } else {
+                    0.02
+                },
             line: None,
             reach: 0.0,
             end: None,
@@ -428,11 +441,9 @@ impl Widget for LiveLine {
             |number| right - (newest - number) as f64 * step,
             |value| base - (f64::from(value) - low) / (high - low) * height,
         );
-        let path = pen.path;
-        let stroke = Stroke::new(self.width, cx.text().color)
-            .with_join(LineJoin::Round)
-            .with_cap(LineCap::Round);
-        out.push(PaintOp::Path(Arc::new(PathPaint::stroked(path, stroke))));
+        out.push(PaintOp::Path(Arc::new(PathPaint::stroked(
+            pen.path, stroke,
+        ))));
     }
 }
 
@@ -454,6 +465,10 @@ pub trait LiveLineExt: Sized {
     /// Sets how wide the line is, in logical pixels. It is 2 pixels wide
     /// otherwise, and one without a positive finite width draws nothing.
     ///
+    /// This sets the [`stroke_width`](Element::stroke_width) of the chart. A
+    /// stylesheet that sets `stroke-width` for a state such as `:hover`, or as
+    /// `!important`, takes precedence, as over any value a builder sets.
+    ///
     /// ```
     /// use smudge_widgets::chart::{LiveLineExt, LiveSeries, live_line};
     ///
@@ -463,7 +478,6 @@ pub trait LiveLineExt: Sized {
 }
 
 struct RangeKey;
-struct WidthKey;
 
 impl LiveLineExt for Element<LiveLine> {
     fn range(self, range: RangeInclusive<f32>) -> Self {
@@ -476,14 +490,7 @@ impl LiveLineExt for Element<LiveLine> {
     }
 
     fn line_width(self, width: f32) -> Self {
-        self.bind(WidthKey, Value::Static(width), |chart, width| {
-            chart.width = if width.is_finite() {
-                width.max(0.0)
-            } else {
-                0.0
-            };
-            Dirty::Paint
-        })
+        self.stroke_width(width)
     }
 }
 
@@ -517,7 +524,8 @@ impl LiveLineExt for Element<LiveLine> {
 /// The chart takes no size of its own, so give it one, or let its parent
 /// stretch it.
 ///
-/// Its style name is `live-line`, and the line has its `color`. Its `own-ink`
+/// Its style name is `live-line`, and the line has its `color`. A stylesheet
+/// can also set `stroke-width`, `stroke-linecap` and `stroke-linejoin`. Its `own-ink`
 /// class keeps the accent color even at the app root.
 ///
 /// Assistive technology hears an image with the newest sample as its value. It
@@ -544,7 +552,6 @@ pub fn live_line(series: &LiveSeries) -> Element<LiveLine> {
     Element::new(LiveLine {
         series: series.clone(),
         range: None,
-        width: LINE_WIDTH,
         chosen: Cell::new(None),
     })
     .style_name("live-line")

@@ -41,7 +41,7 @@ use std::rc::Rc;
 
 use crate::animation::Spring;
 use crate::geometry::Size;
-use crate::path::Dash;
+use crate::path::{Dash, LineCap, LineJoin};
 use crate::style::{
     Align, Direction, Display, EdgeValues, Edges, FontFamilies, Justify, Length, Overflow,
     Position, PropSet, Shadow, Style, StyleField, TextAlign, Track,
@@ -403,6 +403,30 @@ impl PatchBuilder {
         let dash = dash.into().map(Rc::new);
         self.push(StyleField::BorderDash, move |style| {
             style.paint.border_dash.clone_from(&dash);
+        })
+    }
+
+    /// Sets how the lines the widget draws end, for a widget that follows the
+    /// stroke of its style.
+    pub fn stroke_cap(self, cap: LineCap) -> Self {
+        self.push(StyleField::StrokeCap, move |style| {
+            style.paint.stroke_cap = Some(cap)
+        })
+    }
+
+    /// Sets how the lines the widget draws turn a corner, for a widget that
+    /// follows the stroke of its style.
+    pub fn stroke_join(self, join: LineJoin) -> Self {
+        self.push(StyleField::StrokeJoin, move |style| {
+            style.paint.stroke_join = Some(join)
+        })
+    }
+
+    /// Sets how wide the lines the widget draws are, in logical pixels, for a
+    /// widget that follows the stroke of its style.
+    pub fn stroke_width(self, width: f32) -> Self {
+        self.push(StyleField::StrokeWidth, move |style| {
+            style.paint.stroke_width = Some(width)
         })
     }
 

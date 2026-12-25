@@ -3,6 +3,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use pulldown_cmark::Alignment;
 
@@ -10,11 +11,12 @@ use smudge_core::element::{
     AnyElement, Element, FocusTarget, IntoElement, RevealOrder, Slot, for_each,
 };
 use smudge_core::geometry::{Point, Rect, Size};
-use smudge_core::path::{LineCap, LineJoin, Path, Stroke};
+use smudge_core::paint::PaintOp;
+use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
 use smudge_core::reactive::{Memo, Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Announcer, Politeness, Role};
 use smudge_core::style::{Align, Display, EdgeValues, Justify, Track, TrackSize, lh, pct, px};
-use smudge_core::widget::{Panel, Widget, panel};
+use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_core::window;
 use smudge_image::ImageSource;
 use smudge_text::{
@@ -23,7 +25,7 @@ use smudge_text::{
     selection_scope_appending_revealing,
 };
 use smudge_widgets::{
-    SCROLLBAR_WIDTH, ScrollAxis, ScrollExt, button, canvas, image, row, scroll,
+    SCROLLBAR_WIDTH, ScrollAxis, ScrollExt, button, image, row, scroll,
     virtual_column_keyed_revealing,
 };
 
@@ -309,7 +311,8 @@ const ESTIMATE: f32 = 32.0;
 /// first row) and `footnotes` with `footnote-list` and `footnote` rows.
 /// A `markdown-list` contains `markdown-list-item` or read-only `task-item`
 /// rows. Use `task-item:checked` for a checked row. Its `task-box` contains
-/// the `task-check` mark.
+/// the `task-check` mark, which follows `width`, `height` and the stroke
+/// properties.
 ///
 /// # Panics
 ///
@@ -1841,6 +1844,32 @@ fn sideways(scroller: impl IntoElement) -> Element<Panel> {
         .child(panel().child(scroller))
 }
 
+/// The check of a done task, drawn across its content box, or nothing for an
+/// open one.
+struct TaskCheck {
+    checked: bool,
+}
+
+impl Widget for TaskCheck {
+    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        if !self.checked {
+            return;
+        }
+        let area = cx.content;
+        let at = |x: f32, y: f32| Point {
+            x: area.x0 + x * area.width() / 12.0,
+            y: area.y0 + y * area.height() / 12.0,
+        };
+        let stroke = cx.style.paint.styled_stroke(
+            Stroke::new(1.8, cx.text().color)
+                .with_cap(LineCap::Round)
+                .with_join(LineJoin::Round),
+        );
+        let path = Path::polyline([at(2.0, 6.0), at(5.0, 9.0), at(10.0, 3.0)]);
+        out.push(PaintOp::Path(Arc::new(PathPaint::stroked(path, stroke))));
+    }
+}
+
 /// A read-only task indicator, matching the checkbox colors without its actions.
 fn task_marker(checked: bool) -> Element<Panel> {
     panel().width(px(22.0)).shrink(0.0).child(
@@ -1848,24 +1877,7 @@ fn task_marker(checked: bool) -> Element<Panel> {
             .style_name("task-box")
             .justify_content(Justify::Center)
             .align_items(Align::Center)
-            .child(
-                canvas(move |painter| {
-                    if checked {
-                        let color = painter.color();
-                        let path = Path::new()
-                            .move_to(Point { x: 2.0, y: 6.0 })
-                            .line_to(Point { x: 5.0, y: 9.0 })
-                            .line_to(Point { x: 10.0, y: 3.0 });
-                        painter.stroke(
-                            &path,
-                            Stroke::new(1.8, color)
-                                .with_cap(LineCap::Round)
-                                .with_join(LineJoin::Round),
-                        );
-                    }
-                })
-                .style_name("task-check"),
-            ),
+            .child(Element::new(TaskCheck { checked }).style_name("task-check")),
     )
 }
 

@@ -315,6 +315,18 @@ pub(crate) fn style_lines(style: &Style) -> Vec<(&'static str, String)> {
             value.map_or_else(|| String::from("none"), color),
         );
     }
+    for (name, value) in [
+        ("stroke cap", paint.stroke_cap.map(|cap| format!("{cap:?}"))),
+        (
+            "stroke join",
+            paint.stroke_join.map(|join| format!("{join:?}")),
+        ),
+        ("stroke width", paint.stroke_width.map(pixels)),
+    ] {
+        if let Some(value) = value {
+            add(name, true, value);
+        }
+    }
     add(
         "underline",
         paint.underline != was.underline,

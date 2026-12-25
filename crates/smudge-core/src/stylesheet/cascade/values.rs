@@ -251,6 +251,9 @@ pub(super) fn apply(
                 style.paint.border_dash = (!values.is_empty()).then(|| Rc::new(Dash::new(values)));
             }
         }
+        StrokeLinecap => scalar!(paint.stroke_cap, LineCap, |cap| Some(Some(cap))),
+        StrokeLinejoin => scalar!(paint.stroke_join, LineJoin, |join| Some(Some(join))),
+        StrokeWidth => scalar!(paint.stroke_width, Length, |width| pixels(width).map(Some)),
         BoxShadow => {
             if let Some((source, _)) = from {
                 style.paint.shadows = source.paint.shadows.as_ref().map(|layers| {

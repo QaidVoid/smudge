@@ -105,3 +105,49 @@ fn the_badge_registers_a_default_that_the_app_can_override() {
     app.frame();
     assert_eq!(background(&app), Color::rgb(255, 0, 0));
 }
+
+#[test]
+fn a_widget_of_the_app_follows_the_stroke_of_a_sheet() {
+    use std::sync::Arc;
+    use smudge::core::paint::PaintOp;
+    use smudge::core::path::{Path, PathPaint, Stroke};
+    use smudge::core::widget::{PaintCx, Widget};
+    use smudge::prelude::*;
+
+    struct Underscore;
+
+    impl Widget for Underscore {
+        fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+            let area = cx.content;
+            let y = (area.y0 + area.y1) / 2.0;
+            let line = Path::line(Point { x: area.x0, y }, Point { x: area.x1, y });
+            let own = Stroke::new(1.0, cx.text().color);
+            let stroke = cx.style.paint.styled_stroke(own);
+            out.push(PaintOp::Path(Arc::new(PathPaint::stroked(line, stroke))));
+        }
+    }
+
+    let underscore = Element::new(Underscore)
+        .style_name("mail-underscore")
+        .width(px(40.0))
+        .height(px(8.0));
+
+    let sheet = smudge::core::stylesheet::Stylesheet::parse(
+        "lines.css",
+        "mail-underscore { stroke-width: 3px; }",
+    );
+    let mut app = smudge::core::App::new(config(), || underscore);
+    app.add_stylesheet(sheet);
+    app.frame();
+    let widths: Vec<f32> = app
+        .display_list()
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            smudge::core::paint::DisplayItem::Op(PaintOp::Path(path)) => path.stroke.as_ref(),
+            _ => None,
+        })
+        .map(|stroke| stroke.width)
+        .collect();
+    assert_eq!(widths, [3.0]);
+}

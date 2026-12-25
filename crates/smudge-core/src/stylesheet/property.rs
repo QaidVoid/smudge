@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use crate::animation::Spring;
+use crate::path::{LineCap, LineJoin};
 use crate::style::{
     Align, Direction, Display as LayoutDisplay, FontFamily as CssFamily, Justify,
     Overflow as LayoutOverflow, Position as LayoutPosition, Track, TrackSize,
@@ -83,6 +84,9 @@ properties! {
     BorderStyle => ("border-style", true, false),
     BorderDash => ("border-dash", true, false),
     Border => ("border", true, false),
+    StrokeLinecap => ("stroke-linecap", true, false),
+    StrokeLinejoin => ("stroke-linejoin", true, false),
+    StrokeWidth => ("stroke-width", true, false),
     BorderRadius => ("border-radius", true, false),
     BorderTopLeftRadius => ("border-top-left-radius", true, false),
     BorderTopRightRadius => ("border-top-right-radius", true, false),
@@ -165,6 +169,8 @@ pub(crate) enum CssValue {
     TextAlign(crate::style::TextAlign),
     FontFamilies(Rc<[CssFamily]>),
     Dash(Rc<[CssLength]>),
+    LineCap(LineCap),
+    LineJoin(LineJoin),
     Shadows(Rc<[CssShadow]>),
     Spring(Option<Spring>),
     Display(LayoutDisplay),
@@ -678,7 +684,26 @@ fn parse_non_global(prop: &Property, input: &str) -> Result<Values, String> {
         | BorderTopLeftRadius
         | BorderTopRightRadius
         | BorderBottomLeftRadius
-        | BorderBottomRightRadius => V::Length(length(input, false, false, false)?),
+        | BorderBottomRightRadius
+        | StrokeWidth => V::Length(length(input, false, false, false)?),
+        StrokeLinecap => V::LineCap(keyword(
+            input,
+            &[
+                ("butt", LineCap::Butt),
+                ("round", LineCap::Round),
+                ("square", LineCap::Square),
+            ],
+            "expected butt, round or square",
+        )?),
+        StrokeLinejoin => V::LineJoin(keyword(
+            input,
+            &[
+                ("miter", LineJoin::Miter),
+                ("round", LineJoin::Round),
+                ("bevel", LineJoin::Bevel),
+            ],
+            "expected miter, round or bevel",
+        )?),
         BoxShadow => shadows(input)?,
         Opacity => V::Number(number(input)?.clamp(0.0, 1.0)),
         TextDecorationLine => V::Bool(keyword(

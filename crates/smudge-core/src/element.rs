@@ -48,6 +48,7 @@ use crate::dropped_file::DroppedFile;
 use crate::geometry::{Color, Corners, Point, Rect, Size};
 use crate::input::{ButtonEvent, ClipboardAction, GestureEvent, Handled, KeyEvent};
 use crate::paint::PaintOp;
+use crate::path::{LineCap, LineJoin};
 use crate::reactive::{
     Owner, RenderEffect, RwSignal,
     prelude::{Get, Set},
@@ -597,6 +598,8 @@ static_values!(
     Justify,
     Overflow,
     TextAlign,
+    LineCap,
+    LineJoin,
     Vec<Track>,
     Point,
     Placement,
@@ -853,6 +856,9 @@ pub(crate) enum Prop {
     Shadows,
     BorderColor,
     BorderDash,
+    StrokeCap,
+    StrokeJoin,
+    StrokeWidth,
     TextColor,
     FontSize,
     FontFamily,
@@ -905,6 +911,9 @@ impl Prop {
             Self::Background => StyleField::Background,
             Self::BorderColor => StyleField::BorderColor,
             Self::BorderDash => StyleField::BorderDash,
+            Self::StrokeCap => StyleField::StrokeCap,
+            Self::StrokeJoin => StyleField::StrokeJoin,
+            Self::StrokeWidth => StyleField::StrokeWidth,
             Self::TextColor => StyleField::TextColor,
             Self::FontSize => StyleField::FontSize,
             Self::FontFamily => StyleField::FontFamily,
@@ -2636,6 +2645,43 @@ impl<W: Widget> Element<W> {
     pub fn border_dash(self, dash: impl Into<Value<Option<crate::path::Dash>>>) -> Self {
         self.paint_value(Prop::BorderDash, dash, |paint, dash| {
             paint.border_dash = dash.map(Rc::new)
+        })
+    }
+
+    /// Sets how the lines the widget draws end, for a widget that follows the
+    /// stroke of its style, such as a spinner or a live line. Without it each
+    /// shape has ends of its own. This repaints the node without laying it out
+    /// again.
+    ///
+    /// ```
+    /// use smudge_core::element::Element;
+    /// use smudge_core::path::LineCap;
+    /// use smudge_core::widget::Widget;
+    ///
+    /// fn square_ends<W: Widget>(shape: Element<W>) -> Element<W> {
+    ///     shape.stroke_cap(LineCap::Butt)
+    /// }
+    /// ```
+    pub fn stroke_cap(self, cap: impl Into<Value<LineCap>>) -> Self {
+        self.paint_value(Prop::StrokeCap, cap, |paint, cap| {
+            paint.stroke_cap = Some(cap)
+        })
+    }
+
+    /// Sets how the lines the widget draws turn a corner, as
+    /// [`Element::stroke_cap`] sets how they end.
+    pub fn stroke_join(self, join: impl Into<Value<LineJoin>>) -> Self {
+        self.paint_value(Prop::StrokeJoin, join, |paint, join| {
+            paint.stroke_join = Some(join)
+        })
+    }
+
+    /// Sets how wide the lines the widget draws are, in logical pixels, as
+    /// [`Element::stroke_cap`] sets how they end. A width that is not finite
+    /// and positive draws no line.
+    pub fn stroke_width(self, width: impl Into<Value<f32>>) -> Self {
+        self.paint_value(Prop::StrokeWidth, width, |paint, width| {
+            paint.stroke_width = Some(width)
         })
     }
 

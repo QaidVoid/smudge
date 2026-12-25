@@ -1892,19 +1892,24 @@ impl Widget for Spinner {
 
     /// Paints the arc: three quarters of a circle that turns once a
     /// second. Under reduced motion the arc stands at its start and
-    /// pulses.
+    /// pulses. It fits the content box where the style sets a width or a
+    /// height, and has the size of the text around it otherwise. A line wider
+    /// than half of it would leave the circle, so it stops there.
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
-        let size = self.size;
+        let box_ = cx.content;
+        let layout = &cx.style.layout;
+        let size = if layout.width == Length::Auto && layout.height == Length::Auto {
+            self.size
+        } else {
+            box_.width().min(box_.height())
+        };
         if !size.is_finite() || size <= 0.0 {
             return;
         }
-        let box_ = cx.rect;
         let center = Point {
             x: (box_.x0 + box_.x1) / 2.0,
             y: (box_.y0 + box_.y1) / 2.0,
         };
-        let width = (size / ARC_OF_SIZE).max(1.0);
-        let radius = (size - width) / 2.0;
         let mut color = cx.text().color;
         let start = if cx.reduced_motion {
             color = pulsed(color, cx.now);
@@ -1912,6 +1917,16 @@ impl Widget for Spinner {
         } else {
             (cx.now.fract() * std::f64::consts::TAU) as f32
         };
+        let mut stroke = cx.style.paint.styled_stroke(
+            Stroke::new((size / ARC_OF_SIZE).max(1.0), color)
+                .with_join(LineJoin::Round)
+                .with_cap(LineCap::Round),
+        );
+        if !stroke.draws() {
+            return;
+        }
+        stroke.width = stroke.width.min(size / 2.0);
+        let radius = (size - stroke.width) / 2.0;
         let arc = Path::new().arc(
             center,
             Point {
@@ -1921,12 +1936,7 @@ impl Widget for Spinner {
             start,
             ARC_SWEEP,
         );
-        out.push(PaintOp::Path(Arc::new(PathPaint::stroked(
-            arc,
-            Stroke::new(width, color)
-                .with_join(LineJoin::Round)
-                .with_cap(LineCap::Round),
-        ))));
+        out.push(PaintOp::Path(Arc::new(PathPaint::stroked(arc, stroke))));
     }
 
     /// Reports a progress bar with no range, which a screen reader reads
@@ -1952,7 +1962,9 @@ impl Widget for Spinner {
 /// [`accessible_label`](Element::accessible_label).
 ///
 /// The `spinner` paints its arc in `color`. Its `own-ink` class keeps the
-/// accent color even at the app root.
+/// accent color even at the app root. The arc has round ends and an eighth of
+/// its size as its width, unless a stylesheet sets `stroke-linecap` or
+/// `stroke-width`. A `width` and a `height` resize it.
 ///
 /// ```
 /// use smudge_widgets::{button, row, spinner};

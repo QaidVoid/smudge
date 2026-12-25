@@ -1,4 +1,5 @@
 use smudge_core::geometry::Color;
+use smudge_core::path::{LineCap, LineJoin};
 use smudge_core::style::{Align, Edges, Length, Style};
 use smudge_core::theme::{ColorToken, CornerRadii, SpaceToken, Spacing};
 
@@ -27,6 +28,9 @@ fn only_the_properties_that_differ_from_the_default_are_listed() {
     style.paint.background = Some(Color::rgba(16, 32, 48, 128).into());
     style.text.color = Some(ColorToken::ACCENT.into());
     style.paint.underline = true;
+    style.paint.stroke_cap = Some(LineCap::Butt);
+    style.paint.stroke_join = Some(LineJoin::Bevel);
+    style.paint.stroke_width = Some(2.5);
     style.paint.corner_radius = CornerRadii::all(6.0).into();
     assert_eq!(
         style_lines(&style),
@@ -39,6 +43,9 @@ fn only_the_properties_that_differ_from_the_default_are_listed() {
             ("border", String::from("1px")),
             ("background", String::from("#10203080")),
             ("text color", String::from("theme accent")),
+            ("stroke cap", String::from("Butt")),
+            ("stroke join", String::from("Bevel")),
+            ("stroke width", String::from("2.5px")),
             ("underline", String::from("on")),
             ("radius", String::from("6px")),
         ]

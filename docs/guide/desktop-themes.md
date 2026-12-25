@@ -128,7 +128,7 @@ support.
 
 ## What you can change
 
-Use colors, borders, corner radii, outer shadows, opacity, spacing,
+Use colors, borders, corner radii, the strokes of marks and spinners, outer shadows, opacity, spacing,
 minimum sizes, fonts, text decoration and transitions. You can also set
 custom properties. Structural declarations such as `display`, `width`,
 positioning and grid placement are diagnosed and dropped, even with

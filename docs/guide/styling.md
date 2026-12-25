@@ -23,6 +23,7 @@ let card = panel()
 | `border_edges` | An `Edges<f32>` with the width of each side, such as a bottom border alone under a header. |
 | `border_color` | Same as `background`. |
 | `border_dash` | A `Dash` pattern, `None` for a solid border, or a closure returning an `Option<Dash>`. |
+| `stroke_cap`, `stroke_join`, `stroke_width` | A `LineCap`, a `LineJoin` and an `f32` in logical pixels, or a closure returning one, for the lines that a [spinner, a mark or a live chart](/guide/themes#change-the-lines-a-control-draws) draws. |
 | `corner_radius` | An `f32`, a `RadiusToken`, or a closure, the same on all four corners. |
 | `corner_radii` | A `Corners` of `f32` radii, a `CornerRadii` with an `f32` or a `RadiusToken` per corner, or a closure returning a `CornerRadii`, such as a card whose top corners are square under a header. |
 | `shadows` | An `Rc<[Shadow]>`, or a closure returning one, with outer shadow layers in paint order. |

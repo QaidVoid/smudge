@@ -115,6 +115,65 @@ fn text_align_takes_the_sides_that_follow_the_writing_direction() {
 }
 
 #[test]
+fn stroke_properties_take_their_keywords_and_a_length() {
+    use crate::path::{LineCap, LineJoin};
+
+    for (name, value, parsed) in [
+        ("stroke-linecap", "butt", CssValue::LineCap(LineCap::Butt)),
+        ("stroke-linecap", "ROUND", CssValue::LineCap(LineCap::Round)),
+        (
+            "stroke-linecap",
+            "square",
+            CssValue::LineCap(LineCap::Square),
+        ),
+        (
+            "stroke-linejoin",
+            "miter",
+            CssValue::LineJoin(LineJoin::Miter),
+        ),
+        (
+            "stroke-linejoin",
+            "round",
+            CssValue::LineJoin(LineJoin::Round),
+        ),
+        (
+            "stroke-linejoin",
+            "bevel",
+            CssValue::LineJoin(LineJoin::Bevel),
+        ),
+        (
+            "stroke-width",
+            "2.5px",
+            CssValue::Length(CssLength::Px(2.5)),
+        ),
+        (
+            "stroke-width",
+            "0.2em",
+            CssValue::Length(CssLength::Em(0.2)),
+        ),
+    ] {
+        let declarations = parse_property(name, value).unwrap();
+        assert_eq!(declarations.len(), 1);
+        assert_eq!(
+            (declarations[0].0.name(), &declarations[0].1),
+            (name, &parsed)
+        );
+    }
+    for (name, value, message) in [
+        ("stroke-linecap", "flat", "expected butt, round or square"),
+        ("stroke-linecap", "buttt", "did you mean 'butt'"),
+        ("stroke-linejoin", "arcs", "expected miter, round or bevel"),
+        ("stroke-width", "-1px", "stroke-width"),
+        ("stroke-width", "10%", "stroke-width"),
+        ("stroke-width", "thin", "stroke-width"),
+    ] {
+        let error = parse_property(name, value).unwrap_err();
+        assert!(error.contains(message), "{error}");
+        assert!(error.contains(name), "{error}");
+    }
+}
+
+#[test]
 fn arbitrary_css_spellings_get_diagnostics_instead_of_silent_fallbacks() {
     assert!(
         parse_property("display", "none")

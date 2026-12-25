@@ -218,6 +218,59 @@ fn checked_boxes_follow_their_own_read_only_task() {
 }
 
 #[test]
+fn the_check_of_a_task_follows_its_size_and_its_stroke() {
+    let mut view = document("- [x] done\n");
+    let area = |view: &Scene| {
+        let mut rows = Vec::new();
+        let mut columns = Vec::new();
+        for (x, y) in (0..240).flat_map(|y| (0..360).map(move |x| (x, y))) {
+            if view.marked(x, y) {
+                rows.push(y);
+                columns.push(x);
+            }
+        }
+        let size = |at: &[u32]| at.iter().max().unwrap() - at.iter().min().unwrap() + 1;
+        (size(&columns), size(&rows))
+    };
+    let ink = "task-check { color: #ff00ff !important; }";
+    view.apply(ink);
+    let own = area(&view);
+    assert!(own.0 <= 12 && own.1 <= 12, "{own:?}");
+
+    let mut css = format!(
+        "{ink} task-box {{ width: 80px; height: 80px; }}
+         task-check {{ width: 60px; height: 60px; }}"
+    );
+    view.apply(&css);
+    let large = area(&view);
+    assert!(large.0 >= 40 && large.1 >= 30, "{large:?}");
+
+    let mut shown = vec![view.window.png()];
+    let mut height = Vec::new();
+    for stroke in [
+        "stroke-width: 12px",
+        "stroke-linejoin: bevel",
+        "stroke-linejoin: miter",
+        "stroke-linecap: butt",
+        "stroke-linecap: square",
+    ] {
+        css.push_str(&format!("task-check {{ {stroke}; }}"));
+        view.css.set(css.clone());
+        let report = view.window.frame();
+        assert!(!report.layout_ran, "{stroke}");
+        assert_eq!(report.nodes_painted, 1, "{stroke}");
+        view.window.assert_matches_full_repaint();
+        let picture = view.window.png();
+        assert!(!shown.contains(&picture), "{stroke}");
+        shown.push(picture);
+        height.push(area(&view).1);
+    }
+    assert!(height[0] > large.1, "the line is wider");
+    assert!(height[1] < height[0], "a bevel cuts the corner off");
+    assert!(height[2] > height[0], "a miter reaches further");
+}
+
+#[test]
 fn lists_quotes_tables_and_footnotes_expose_their_own_parts() {
     let mut view = document("> Quote\n\n---\n\n- Item[^a]\n\n[^a]: Note\n");
     for name in [

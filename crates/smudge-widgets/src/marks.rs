@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use smudge_core::element::Element;
-use smudge_core::geometry::{Color, Point, Rect};
+use smudge_core::geometry::{Point, Rect};
 use smudge_core::paint::PaintOp;
 use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
 use smudge_core::widget::{PaintCx, Widget};
@@ -33,20 +33,30 @@ pub(crate) enum Shape {
 pub(crate) struct Mark {
     /// What the mark draws.
     shape: Shape,
-    /// The mark drawn last, with the box and the color it was drawn for,
-    /// which a paint of the same box and color draws again.
-    drawn: RefCell<Option<(Rect, Color, PaintOp)>>,
+    /// The mark drawn last, with the box and the stroke it was drawn for,
+    /// which a paint of the same box and stroke draws again.
+    drawn: RefCell<Option<(Rect, Stroke, PaintOp)>>,
 }
 
 impl Widget for Mark {
-    /// Strokes the mark in the node's computed text color.
+    /// Strokes the mark in the node's computed text color, with the width,
+    /// the cap and the join of its style.
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
-        let color = cx.text().color;
+        let own = match self.shape {
+            Shape::Check => 1.8,
+            Shape::Down | Shape::Up => 1.5,
+            _ => 1.2,
+        };
+        let stroke = cx.style.paint.styled_stroke(
+            Stroke::new(own, cx.text().color)
+                .with_cap(LineCap::Round)
+                .with_join(LineJoin::Round),
+        );
         let area = cx.content;
         let mut drawn = self.drawn.borrow_mut();
-        if let Some((rect, ink, op)) = &*drawn
+        if let Some((rect, line, op)) = &*drawn
             && *rect == area
-            && *ink == color
+            && *line == stroke
         {
             out.push(op.clone());
             return;
@@ -56,20 +66,17 @@ impl Widget for Mark {
             y: area.y0 + y * area.height(),
         };
         let line = |points: &[Point]| Path::polyline(points.iter().copied());
-        let (path, width) = match self.shape {
-            Shape::Check => (line(&[at(0.15, 0.55), at(0.4, 0.78), at(0.85, 0.25)]), 1.8),
-            Shape::Down => (line(&[at(0.2, 0.35), at(0.5, 0.65), at(0.8, 0.35)]), 1.5),
-            Shape::Up => (line(&[at(0.2, 0.65), at(0.5, 0.35), at(0.8, 0.65)]), 1.5),
-            Shape::Minimize => (line(&[at(0.15, 0.5), at(0.85, 0.5)]), 1.2),
-            Shape::Maximize => {
-                let corners = [
-                    at(0.15, 0.15),
-                    at(0.85, 0.15),
-                    at(0.85, 0.85),
-                    at(0.15, 0.85),
-                ];
-                (Path::polygon(corners), 1.2)
-            }
+        let path = match self.shape {
+            Shape::Check => line(&[at(0.15, 0.55), at(0.4, 0.78), at(0.85, 0.25)]),
+            Shape::Down => line(&[at(0.2, 0.35), at(0.5, 0.65), at(0.8, 0.35)]),
+            Shape::Up => line(&[at(0.2, 0.65), at(0.5, 0.35), at(0.8, 0.65)]),
+            Shape::Minimize => line(&[at(0.15, 0.5), at(0.85, 0.5)]),
+            Shape::Maximize => Path::polygon([
+                at(0.15, 0.15),
+                at(0.85, 0.15),
+                at(0.85, 0.85),
+                at(0.15, 0.85),
+            ]),
             Shape::Restore => {
                 let front = Path::polygon([
                     at(0.15, 0.35),
@@ -78,22 +85,16 @@ impl Widget for Mark {
                     at(0.15, 0.85),
                 ]);
                 let behind = front.move_to(at(0.35, 0.15)).line_to(at(0.85, 0.15));
-                (behind.line_to(at(0.85, 0.65)), 1.2)
+                behind.line_to(at(0.85, 0.65))
             }
             Shape::Close => {
                 let falling = line(&[at(0.18, 0.18), at(0.82, 0.82)]);
-                let rising = falling.move_to(at(0.82, 0.18)).line_to(at(0.18, 0.82));
-                (rising, 1.2)
+                falling.move_to(at(0.82, 0.18)).line_to(at(0.18, 0.82))
             }
         };
-        let op = PaintOp::Path(Arc::new(PathPaint::stroked(
-            path,
-            Stroke::new(width, color)
-                .with_cap(LineCap::Round)
-                .with_join(LineJoin::Round),
-        )));
+        let op = PaintOp::Path(Arc::new(PathPaint::stroked(path, stroke.clone())));
         out.push(op.clone());
-        *drawn = Some((area, color, op));
+        *drawn = Some((area, stroke, op));
     }
 }
 

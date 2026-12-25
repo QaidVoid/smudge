@@ -184,6 +184,9 @@ Default, desktop and app sheets can set these properties.
 | `border-top-width`, `border-right-width`, `border-bottom-width`, `border-left-width` | Length | No |
 | `border-style` | `solid` clears the dash pattern. `none` sets widths to zero | No |
 | `border-dash` | `none` or lengths separated by spaces or commas, at least one positive | No |
+| `stroke-linecap` | `butt`, `round`, `square` | No |
+| `stroke-linejoin` | `miter`, `round`, `bevel` | No |
+| `stroke-width` | Length. Zero draws no line | No |
 | `border` | Width, `solid` or `none`, and color in any order. Also `none` alone | No |
 | `border-radius` | One to four lengths | No |
 | `border-top-left-radius`, `border-top-right-radius`, `border-bottom-right-radius`, `border-bottom-left-radius` | Length | No |
@@ -207,8 +210,18 @@ Default, desktop and app sheets can set these properties.
 | `transition` | `none`, `spring(snappy)`, `spring(smooth)`, `spring(bouncy)` or `spring(stiffness damping mass)` with three positive numbers | No |
 | `--name` | Custom component values as above | Yes |
 
+The three stroke properties change the lines that a `spinner`, a `mark`, a
+`task-check` and a `live-line` draw. Without a declaration, and with
+`initial`, each shape keeps the width, the ends and the corners it has of
+its own, so no single default applies to all of them. Set them on the
+element that draws, because its children do not inherit them.
+
+```css
+spinner { stroke-linecap: butt; }
+```
+
 The spring animates background, border and text colors, radii and opacity.
-Layout, text metrics and alignment change immediately. Reduced motion skips the
+Strokes, layout, text metrics and alignment change immediately. Reduced motion skips the
 transition.
 
 ### Structural

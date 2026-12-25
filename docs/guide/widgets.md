@@ -938,6 +938,25 @@ The bound value is a share in hand or a closure that reads signals, so the bar f
 
 `spinner()` is an arc that turns once a second, measured to a line of the text around it, so it sits in a row beside a button or a label without extra sizing. Under reduced motion the stripe and the arc stand still and pulse slowly instead. A screen reader hears the spinner as busy too, and either control can take a name with `accessible_label` where the task it shows needs one.
 
+The arc has round ends, and its line is an eighth of its size. A stylesheet changes both, and a `width` and a `height` together resize the arc:
+
+```css
+spinner { stroke-linecap: butt; }
+spinner.large { width: 48px; height: 48px; stroke-width: 4px; }
+```
+
+In code, the same values are `stroke_cap` and `stroke_width`:
+
+```rust
+use smudge::core::path::LineCap;
+use smudge::widgets::spinner;
+
+let loading = spinner()
+    .size(Size::new(48.0, 48.0))
+    .stroke_width(4.0)
+    .stroke_cap(LineCap::Butt);
+```
+
 ## Tabs
 
 `tabs(selected)` builds a row of tabs over their panels, and shows the panel of the tab `selected` names by index:

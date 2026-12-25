@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use crate::inspect::{CustomProperty, NodeStyles, StyleDeclaration, StyleRule, StyleSource};
+use crate::path::{LineCap, LineJoin};
 use crate::style::{Length, PropSet, Style, StyleField};
 use crate::stylesheet::property::{PROPERTY_NAMES, invalid_at_computed_value};
 use crate::stylesheet::selector::Compound;
@@ -353,6 +354,35 @@ impl Priority {
         field!(Background, BackgroundColor, color(paint.background));
         field!(BorderColor, BorderColor, color(paint.border_color));
         field!(BorderDash, BorderDash, format!("{:?}", paint.border_dash));
+        field!(
+            StrokeCap,
+            StrokeLinecap,
+            match paint.stroke_cap {
+                None => "initial",
+                Some(LineCap::Butt) => "butt",
+                Some(LineCap::Round) => "round",
+                Some(LineCap::Square) => "square",
+            }
+            .to_owned()
+        );
+        field!(
+            StrokeJoin,
+            StrokeLinejoin,
+            match paint.stroke_join {
+                None => "initial",
+                Some(LineJoin::Miter) => "miter",
+                Some(LineJoin::Round) => "round",
+                Some(LineJoin::Bevel) => "bevel",
+            }
+            .to_owned()
+        );
+        field!(
+            StrokeWidth,
+            StrokeWidth,
+            paint
+                .stroke_width
+                .map_or_else(|| "initial".to_owned(), |width| format!("{width}px"))
+        );
         field!(TextColor, Color, color(text.color));
         field!(FontFamily, FontFamily, format!("{:?}", text.family));
         field!(

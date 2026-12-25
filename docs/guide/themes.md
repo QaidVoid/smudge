@@ -126,6 +126,50 @@ input paints itself. Each part starts with the input's computed text,
 then gets its own rules. Look up [names, conditions and painted
 parts](/reference/style-names) before choosing a selector.
 
+## Change the lines a control draws
+
+A spinner, a check mark, an arrow and the line of a live chart are strokes.
+`stroke-width`, `stroke-linecap` and `stroke-linejoin` change how wide they
+are, how they end and how they turn a corner:
+
+```css
+spinner { stroke-linecap: butt; }
+mark, task-check { stroke-width: 2px; stroke-linejoin: miter; }
+live-line { stroke-width: 1px; }
+```
+
+What a theme leaves out stays as the shape has it. These properties do not
+inherit, so select the element that draws the line.
+
+A widget of your own follows them when it passes its stroke through
+`cx.style.paint.styled_stroke` before it paints:
+
+```rust
+use std::sync::Arc;
+use smudge::core::paint::PaintOp;
+use smudge::core::path::{Path, PathPaint, Stroke};
+use smudge::core::widget::{PaintCx, Widget};
+use smudge::prelude::*;
+
+struct Underscore;
+
+impl Widget for Underscore {
+    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        let area = cx.content;
+        let y = (area.y0 + area.y1) / 2.0;
+        let line = Path::line(Point { x: area.x0, y }, Point { x: area.x1, y });
+        let own = Stroke::new(1.0, cx.text().color);
+        let stroke = cx.style.paint.styled_stroke(own);
+        out.push(PaintOp::Path(Arc::new(PathPaint::stroked(line, stroke))));
+    }
+}
+
+let underscore = Element::new(Underscore)
+    .style_name("mail-underscore")
+    .width(px(40.0))
+    .height(px(8.0));
+```
+
 ## Follow the color scheme
 
 ```css

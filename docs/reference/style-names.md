@@ -30,10 +30,10 @@ A dot always indicates a class.
 | `hyperlink` | A label with its own name, activated as a link | `.own-ink` keeps link color at the root |
 | `separator` | Divider | |
 | `field` | A named control and its supporting text | `.error` while invalid. The labels use `.name` and `.message` |
-| `mark` | Painted glyph, for example a check or arrow | Paints with `color` |
+| `mark` | Painted glyph, for example a check or arrow | Paints with `color` and the [stroke properties](./stylesheets#appearance) |
 | `progress` | Track and painted fill | `.own-ink` and `.indeterminate` when the share is unknown |
-| `spinner` | Painted arc | `.own-ink` keeps accent ink at the root |
-| `live-line` | Live chart, whose line paints with `color` | `.own-ink` keeps accent ink at the root |
+| `spinner` | Painted arc, which follows `width` and `height` and the stroke properties | `.own-ink` keeps accent ink at the root |
+| `live-line` | Live chart, whose line paints with `color` and the stroke properties | `.own-ink` keeps accent ink at the root |
 | `toast-host`, `toast` | Notification stack and individual card, with a label and optional button | `.success`, `.info`, `.warning` or `.error` on the card when a kind is set |
 
 `.own-ink` gives the default color rule enough specificity to apply at
@@ -136,7 +136,7 @@ separate child box.
 | --- | --- | --- |
 | `markdown`, `markdown-block` | Document and block | `.top-level` on top-level blocks |
 | `markdown-list`, `markdown-list-item` | List and ordinary item | |
-| `task-item`, `task-box`, `task-check` | Task row, painted box and check | `:checked` on the task row. An unnamed wrapper surrounds the box |
+| `task-item`, `task-box`, `task-check` | Task row, painted box and check. The check follows `width` and `height` and the stroke properties | `:checked` on the task row. An unnamed wrapper surrounds the box |
 | `code-block`, `code-header` | Fenced code and header with its label and copy button | |
 | `thematic-break` | Horizontal rule | |
 | `blockquote`, `blockquote-bar` | Quote and vertical rule | |

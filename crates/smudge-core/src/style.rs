@@ -12,6 +12,7 @@
 use std::rc::Rc;
 
 use crate::geometry::{Color, Point};
+use crate::path::{LineCap, LineJoin, Stroke};
 use crate::text::{TextRole, TextScale};
 use crate::theme::{ColorToken, ColorValue, CornerValues, LengthValue, Spacing, Theme};
 
@@ -487,6 +488,9 @@ pub(crate) enum StyleField {
     Background,
     BorderColor,
     BorderDash,
+    StrokeCap,
+    StrokeJoin,
+    StrokeWidth,
     TextColor,
     FontSize,
     FontFamily,
@@ -567,6 +571,9 @@ impl PropSet {
         copy!(Background, paint.background);
         copy!(BorderColor, paint.border_color);
         clone_field!(BorderDash, paint.border_dash);
+        copy!(StrokeCap, paint.stroke_cap);
+        copy!(StrokeJoin, paint.stroke_join);
+        copy!(StrokeWidth, paint.stroke_width);
         copy!(TextColor, text.color);
         copy!(FontSize, text.size);
         if self.contains(StyleField::FontSize) {
@@ -956,7 +963,18 @@ impl Shadow {
 /// [`RadiusValue`](crate::theme::RadiusValue), so a style can name a theme
 /// token. They resolve to concrete values when the node paints, against the
 /// theme that is current then.
+///
+/// Start from the default and set the fields that differ:
+///
+/// ```
+/// use smudge_core::path::LineCap;
+/// use smudge_core::style::PaintProps;
+///
+/// let mut paint = PaintProps::default();
+/// paint.stroke_cap = Some(LineCap::Butt);
+/// ```
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct PaintProps {
     /// Outer shadow layers, in paint order with the first lowest, or `None`
     /// for no shadow.
@@ -969,6 +987,16 @@ pub struct PaintProps {
     /// Dash pattern of the border, or `None` for a solid border. A dashed
     /// border is as wide as its widest side.
     pub border_dash: Option<Rc<crate::path::Dash>>,
+    /// How the lines the node's widget strokes end, or `None` for the ends
+    /// each shape has of its own. See [`PaintProps::styled_stroke`].
+    pub stroke_cap: Option<LineCap>,
+    /// How the lines the node's widget strokes turn a corner, or `None` for
+    /// the corners each shape has of its own.
+    pub stroke_join: Option<LineJoin>,
+    /// How wide the lines the node's widget strokes are, in logical pixels,
+    /// or `None` for the width each shape has of its own. A width that is not
+    /// finite and positive draws no line.
+    pub stroke_width: Option<f32>,
     /// Corner radii of the background and the border, one per corner.
     pub corner_radius: CornerValues,
     /// Whether the node's text draws an underline. A widget's text paints
@@ -985,6 +1013,34 @@ pub struct PaintProps {
     /// The spring used for changes to animated paint values. None applies
     /// changes immediately.
     pub transition: Option<crate::animation::Spring>,
+}
+
+impl PaintProps {
+    /// Returns `own`, the stroke a shape has without a style, with the width,
+    /// the cap and the join this style sets. What the style leaves unset stays
+    /// as it is in `own`.
+    ///
+    /// A widget passes each line through it that a theme may change.
+    ///
+    /// ```
+    /// use smudge_core::geometry::Color;
+    /// use smudge_core::path::{LineCap, Stroke};
+    /// use smudge_core::style::PaintProps;
+    ///
+    /// let mut paint = PaintProps::default();
+    /// paint.stroke_width = Some(3.0);
+    /// let own = Stroke::new(1.5, Color::BLACK).with_cap(LineCap::Round);
+    /// let shown = paint.styled_stroke(own);
+    /// assert_eq!((shown.width, shown.cap), (3.0, LineCap::Round));
+    /// ```
+    pub fn styled_stroke(&self, own: Stroke) -> Stroke {
+        Stroke {
+            width: self.stroke_width.unwrap_or(own.width),
+            cap: self.stroke_cap.unwrap_or(own.cap),
+            join: self.stroke_join.unwrap_or(own.join),
+            ..own
+        }
+    }
 }
 
 /// The opacity a node's subtree draws at for the prop `opacity`: clamped to
@@ -1005,6 +1061,9 @@ impl Default for PaintProps {
             background: None,
             border_color: None,
             border_dash: None,
+            stroke_cap: None,
+            stroke_join: None,
+            stroke_width: None,
             corner_radius: CornerValues::default(),
             underline: false,
             opacity: 1.0,

@@ -632,6 +632,17 @@ fn progress_sample() {
 }
 
 #[test]
+fn spinner_stroke_sample() {
+    use smudge::core::path::LineCap;
+    use smudge::widgets::spinner;
+
+    let loading = spinner()
+        .size(Size::new(48.0, 48.0))
+        .stroke_width(4.0)
+        .stroke_cap(LineCap::Butt);
+}
+
+#[test]
 fn tabs_sample() {
     use smudge::widgets::tabs;
 
