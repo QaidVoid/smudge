@@ -10,6 +10,8 @@ use web_time::Instant;
 use super::pictures::{Holders, Shown};
 use super::{App, AppConfig, FrameStats};
 use crate::damage::DamageAccumulator;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::element::{AnyElement, placeholder};
 use crate::element::{IntoElement, UpdateQueue, mount_app_root};
 use crate::geometry::Color;
 use crate::input::{InputEvent, Modifiers};
@@ -58,6 +60,12 @@ pub(super) struct Surface {
     pub(super) blocks: Option<SurfaceId>,
     /// Where a popup goes beside the surface that opened it.
     pub(super) place: Option<PopupPlace>,
+    /// What the app draws around the content.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) frame: Option<Rc<dyn Fn(AnyElement) -> AnyElement>>,
+    /// What the frame that shows created.
+    #[cfg(not(target_arch = "wasm32"))]
+    frame_owner: Option<Owner>,
     /// The overlay of another surface that this one shows instead of a tree of
     /// its own.
     #[cfg(not(target_arch = "wasm32"))]
@@ -145,6 +153,10 @@ impl Surface {
             blocks: None,
             place: None,
             #[cfg(not(target_arch = "wasm32"))]
+            frame: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            frame_owner: None,
+            #[cfg(not(target_arch = "wasm32"))]
             picture: None,
             #[cfg(not(target_arch = "wasm32"))]
             holders: Holders::default(),
@@ -168,6 +180,40 @@ impl Surface {
         #[cfg(all(feature = "hot-reload", target_os = "linux"))]
         let _mounting = crate::reactive::carry::Mounting::enter(self.build_owner.data());
         mount_app_root(build, &mut self.tree, &self.queue, &self.build_owner);
+    }
+
+    /// Puts the frame around the content, or takes it away, as the surface has one
+    /// or none.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn show_frame(&mut self) {
+        self.queue.apply(&mut self.tree, false);
+        if let Some(owner) = self.frame_owner.take() {
+            self.tree.unframe();
+            owner.cleanup();
+        }
+        if let Some(frame) = self.frame.clone()
+            && let Some(content) = self.tree.lift_content()
+        {
+            let (place, owner) = (Rc::default(), self.owner.0.child());
+            let build = || frame(placeholder(&place));
+            mount_app_root(build, &mut self.tree, &self.queue, &owner);
+            self.queue.apply(&mut self.tree, false);
+            if self.tree.frame_content(content, place.get()) {
+                self.frame_owner = Some(owner);
+            } else {
+                owner.cleanup();
+            }
+        }
+        self.tree.finish_kept_moves();
+        self.force_full = true;
+    }
+
+    /// Forgets the frame that shows, whose nodes are gone.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn drop_frame(&mut self) {
+        if let Some(owner) = self.frame_owner.take() {
+            owner.cleanup();
+        }
     }
 
     /// Whether the owner that opened the surface is gone.

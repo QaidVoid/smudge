@@ -31,7 +31,7 @@ pub(super) struct Retained {
 
 impl WidgetTree {
     pub(crate) fn root_owner(&self) -> Option<&Owner> {
-        self.owner(self.root?)
+        self.owner(self.app_root()?)
     }
 
     pub(crate) fn kept_child(&self, store: &Rc<KeptContent>, key: &str) -> Option<WidgetId> {

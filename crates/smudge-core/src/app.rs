@@ -600,6 +600,8 @@ impl App {
             .remounted_externals
             .get_or_insert_with(|| self.surface.tree.externals().clone());
         self.surface.tree.unmount_root();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.surface.drop_frame();
         self.surface.build_owner.cleanup();
         self.surface.tree.retire_stale_reveals();
         self.surface.build_owner = self.surface.owner.0.child();
@@ -613,6 +615,8 @@ impl App {
             let _mounting =
                 crate::reactive::carry::Mounting::enter(self.surface.build_owner.data());
             self.mount_root(build);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.surface.show_frame();
             self.surface.queue.apply(&mut self.surface.tree, false);
         }
         self.surface.tree.finish_kept_moves();

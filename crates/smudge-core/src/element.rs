@@ -5948,6 +5948,22 @@ impl Widget for Slot {
     fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
 }
 
+/// Returns an element that paints nothing and writes its node to `place` when it
+/// mounts.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn placeholder(place: &Rc<Cell<Option<WidgetId>>>) -> AnyElement {
+    let place = Rc::clone(place);
+    let mut element = Element::new(Slot);
+    element.bindings.push(Binding {
+        key: None,
+        install: Box::new(move |id, _| {
+            place.set(Some(id));
+            RenderEffect::new_unwrapped(|| {})
+        }),
+    });
+    element.into_any()
+}
+
 /// Mounts the element that `build` returns as a child of `slot`, inside an
 /// owner of its own.
 ///

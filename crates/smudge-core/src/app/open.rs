@@ -59,6 +59,26 @@ impl App {
         self.frames_first = first;
     }
 
+    /// Puts `frame` around the content of the surface, or takes the one there is
+    /// away with `None`, and returns whether that changes what the surface shows.
+    /// The content stays mounted and keeps its state. The surface keeps its size,
+    /// so the frame takes its room from the content.
+    ///
+    /// The windowing layer calls this when the window system says who draws the
+    /// frame of a window. While there is a frame, another one changes nothing.
+    #[doc(hidden)]
+    pub fn set_window_frame(
+        &mut self,
+        frame: Option<Rc<dyn Fn(AnyElement) -> AnyElement>>,
+    ) -> bool {
+        let changes = frame.is_some() != self.surface.frame.is_some();
+        if changes {
+            self.surface.frame = frame;
+            self.surface.show_frame();
+        }
+        changes
+    }
+
     /// Adds the surface `id`, which shares the services and the look of the
     /// others.
     fn mount_surface<E: IntoElement>(

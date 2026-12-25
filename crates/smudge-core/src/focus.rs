@@ -158,14 +158,15 @@ impl WidgetTree {
         // that parent is inside a hidden or fading subtree, above the
         // subtree, whose handlers hear nothing. With no anchor either,
         // because nothing ever held the focus or a press consumed the last
-        // one, the key starts at the root.
+        // one, the key starts at the root of the app, also inside a frame.
         let start = match self.focused() {
             Some(focused) => Some(focused),
             None => self
                 .stale_focus
                 .take()
+                .filter(|anchor| Some(*anchor) != self.app_root())
                 .and_then(|anchor| self.nodes.get(anchor)?.parent)
-                .or(self.root),
+                .or(self.app_root()),
         };
         let start = self.outside_withdrawn(start);
         // An active trap holds the keyboard: a key that would start outside

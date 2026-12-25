@@ -50,6 +50,9 @@ mod display_list_pass;
 mod editor;
 #[path = "focus.rs"]
 pub(crate) mod focus;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "framing.rs"]
+mod framing;
 #[path = "interaction.rs"]
 pub(crate) mod interaction;
 #[path = "layout.rs"]
@@ -1074,6 +1077,9 @@ pub(crate) struct WidgetTree {
     /// The width and height that the root resolves to by itself, which those
     /// of the viewport replace in its resolved style.
     root_size: (Length, Length),
+    /// Where the app's own view starts while a frame is around it.
+    #[cfg(not(target_arch = "wasm32"))]
+    framed: Option<WidgetId>,
     /// The painted bounds the next frame must repaint: the nodes removed
     /// since the last frame, and the subtrees a child reorder restacked.
     pending_damage: Vec<PaintedBounds>,
@@ -1386,6 +1392,8 @@ impl WidgetTree {
             layout_dirty: false,
             wanted: None,
             root_size: (Length::Auto, Length::Auto),
+            #[cfg(not(target_arch = "wasm32"))]
+            framed: None,
             pending_damage: Vec::new(),
             pieces: None,
             laid_out: Vec::new(),
@@ -1944,6 +1952,8 @@ impl WidgetTree {
             self.projected_eligibility_clips.get_mut().remove(&current);
             self.hover_response_changes.remove(current);
             self.nodes.remove(current);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.framed.take_if(|framed| *framed == current);
             removed_taffy.push(taffy);
         }
 
@@ -2928,8 +2938,15 @@ impl WidgetTree {
 
     /// Gives the root and an overlay that covers the window the size of the
     /// window, over whatever size their base asks for. An overlay gets that one
-    /// back once it stops covering, and a window can ask the root for it.
+    /// back once it stops covering, and a window can ask the root for it. The
+    /// content of a frame fills what the frame leaves in the same way.
     fn take_window_size(&self, id: WidgetId, style: &mut Style) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.framed == Some(id) {
+            style.layout.width = Length::pct(100.0);
+            style.layout.height = Length::pct(100.0);
+            return;
+        }
         if let Some(viewport) = self.viewport
             && (self.root == Some(id)
                 || self.overlays.iter().any(|overlay| {
@@ -3250,8 +3267,18 @@ impl WidgetTree {
         }
     }
 
-    pub(crate) fn root_theme(&self) -> &Theme {
+    /// Returns where the app's own view starts, which is the root unless a frame is
+    /// around it.
+    pub(crate) fn app_root(&self) -> Option<WidgetId> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.framed.is_some() {
+            return self.framed;
+        }
         self.root
+    }
+
+    pub(crate) fn root_theme(&self) -> &Theme {
+        self.app_root()
             .and_then(|id| self.nodes.get(id))
             .map_or(&self.theme, |node| &node.theme)
     }
