@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use smudge_core::element::{Element, FocusTarget, IntoElement, Value};
 use smudge_core::geometry::{Point, Rect, Size};
-use smudge_core::input::{Drag, Handled, Key, KeyEvent, by_finger};
+use smudge_core::input::{Drag, Handled, Key, KeyEvent};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{Memo, RwSignal, prelude::*};
 use smudge_core::semantics::{Role, ValueRange};
@@ -151,15 +151,15 @@ impl SplitState {
         }
     }
 
-    /// Returns the area that takes the presses of a divider too thin to grab,
-    /// or `None` while the divider is thick enough or collapsed.
-    fn grab_area(&self) -> Option<Rect> {
+    /// Returns the area `size` thick around a divider too thin to grab, or
+    /// `None` while the divider is thick enough or collapsed.
+    fn grab_area(&self, size: f32) -> Option<Rect> {
         let divider = self.divider.get();
         if self.collapsed_first.get() || self.collapsed_second.get() || self.across(divider) >= GRAB
         {
             return None;
         }
-        let half = if by_finger() { FINGER_GRAB } else { GRAB } / 2.0;
+        let half = size / 2.0;
         let mut area = divider;
         match self.direction {
             Direction::Row => {
@@ -387,7 +387,7 @@ pub fn split(
         .on_pointer_up(move |_| up.grab.set(None))
         .on_key(move |event: &KeyEvent| divider_key(&keys, event));
 
-    let grab = grab_area(&state, cursor, &focus);
+    let grab = grab_areas(&state, cursor, &focus);
     let drag = Rc::clone(&state);
     // The split clips its panes, so minimums longer than the split never
     // paint past it.
@@ -426,20 +426,12 @@ pub fn split(
     }
 }
 
-/// Creates the area that takes the presses for a divider too thin to grab. It
-/// lies over the panes, and gives the divider the focus as a press on it does.
-fn grab_area(state: &Rc<SplitState>, cursor: Cursor, focus: &FocusTarget) -> Element<impl Widget> {
-    let area = {
-        let state = Rc::clone(state);
-        Memo::new(move || state.grab_area())
-    };
-    let (shown, sized) = (area.clone(), area.clone());
-    let from = Rc::new(Cell::new(Point::default()));
-    let start = Rc::clone(&from);
-    let corner = state.corner.clone();
-    let (down, up) = (Rc::clone(state), Rc::clone(state));
-    let (hovered, measured_corner) = (state.hovered.clone(), state.corner.clone());
-    measured(move |rect, _| measured_corner.set(rect.origin()))
+/// Creates the areas that take the presses for a divider too thin to grab,
+/// one for every pointer and a thicker one that only fingers meet. They lie
+/// over the panes in a box without a size, which tells where they start from.
+fn grab_areas(state: &Rc<SplitState>, cursor: Cursor, focus: &FocusTarget) -> Element<impl Widget> {
+    let (corner, thin) = (state.corner.clone(), Rc::clone(state));
+    measured(move |rect, _| corner.set(rect.origin()))
         .absolute()
         .inset(Edges {
             left: px(0.0),
@@ -448,32 +440,52 @@ fn grab_area(state: &Rc<SplitState>, cursor: Cursor, focus: &FocusTarget) -> Ele
             bottom: Length::Auto,
         })
         .size(Size::default())
-        .hidden(move || shown.with(Option::is_none))
-        .child(
-            measured(move |rect, _| start.set(rect.origin()))
-                .absolute()
-                .inset(move || {
-                    let (area, corner) = (area.get().unwrap_or_default(), corner.get());
-                    Edges {
-                        left: px(area.x0 - corner.x),
-                        top: px(area.y0 - corner.y),
-                        right: Length::Auto,
-                        bottom: Length::Auto,
-                    }
-                })
-                .size(move || sized.get().unwrap_or_default().size())
-                .cursor(cursor)
-                .focus_on_press(focus)
-                .on_hover(move |over| hovered.set(over))
-                .on_pointer_down(move |at| {
-                    let (from, divider) = (from.get(), down.divider.get());
-                    down.press(Point {
-                        x: at.x + from.x - divider.x0,
-                        y: at.y + from.y - divider.y0,
-                    });
-                })
-                .on_pointer_up(move |_| up.grab.set(None)),
-        )
+        .hidden(move || thin.grab_area(GRAB).is_none())
+        .child(grab_area(state, FINGER_GRAB, cursor, focus).only_fingers())
+        .child(grab_area(state, GRAB, cursor, focus))
+}
+
+/// Creates one area `size` thick, which gives the divider the focus as a
+/// press on it does.
+fn grab_area(
+    state: &Rc<SplitState>,
+    size: f32,
+    cursor: Cursor,
+    focus: &FocusTarget,
+) -> Element<impl Widget> {
+    let area = {
+        let state = Rc::clone(state);
+        Memo::new(move || state.grab_area(size))
+    };
+    let sized = area.clone();
+    let from = Rc::new(Cell::new(Point::default()));
+    let start = Rc::clone(&from);
+    let corner = state.corner.clone();
+    let (down, up) = (Rc::clone(state), Rc::clone(state));
+    let hovered = state.hovered.clone();
+    measured(move |rect, _| start.set(rect.origin()))
+        .absolute()
+        .inset(move || {
+            let (area, corner) = (area.get().unwrap_or_default(), corner.get());
+            Edges {
+                left: px(area.x0 - corner.x),
+                top: px(area.y0 - corner.y),
+                right: Length::Auto,
+                bottom: Length::Auto,
+            }
+        })
+        .size(move || sized.get().unwrap_or_default().size())
+        .cursor(cursor)
+        .focus_on_press(focus)
+        .on_hover(move |over| hovered.set(over))
+        .on_pointer_down(move |at| {
+            let (from, divider) = (from.get(), down.divider.get());
+            down.press(Point {
+                x: at.x + from.x - divider.x0,
+                y: at.y + from.y - divider.y0,
+            });
+        })
+        .on_pointer_up(move |_| up.grab.set(None))
 }
 
 /// Creates an empty pane, which clips its content and makes it fill the pane:

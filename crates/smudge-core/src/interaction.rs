@@ -17,7 +17,7 @@ use crate::animation::ClipCorners;
 use crate::dropped_file::DroppedFile;
 use crate::editor::EditorOrigin;
 use crate::element::GestureOrder;
-use crate::geometry::{Corners, Point, Rect};
+use crate::geometry::{Corners, Point, Rect, Size};
 use crate::input::{
     ButtonEvent, ClipboardAction, Drag, FingerDrag, GestureEvent, Handled, Key, KeyEvent, Pointer,
     PointerButton, PointerId, TextTouch, TouchSelection, set_finger_drag,
@@ -370,6 +370,14 @@ pub(crate) struct PanHandlers {
     pub(crate) scroll: Box<dyn FnMut(Point)>,
 }
 
+/// A handler of the size that layout gave a node before rounding.
+pub(crate) struct ExactSize {
+    /// The size the handler heard last.
+    pub(crate) heard: Size,
+    /// Runs with a size that differs from that one.
+    pub(crate) handler: Box<dyn FnMut(Size)>,
+}
+
 /// Input and layout observers and fallback handlers that leave ordinary
 /// handlers in place.
 #[derive(Default)]
@@ -380,6 +388,9 @@ pub(crate) struct Watchers {
     pub(crate) keep_pointer_drag: bool,
     /// Leaves fingers to what is below the node and its descendants.
     pub(crate) passes_fingers: bool,
+    /// Leaves everything but fingers to what is below the node and its
+    /// descendants.
+    pub(crate) only_fingers: bool,
     /// Lets the height of the node grow with the text the person wants.
     pub(crate) height_follows_text: bool,
     /// Clears state armed by a cancelled primary press.
@@ -413,6 +424,8 @@ pub(crate) struct Watchers {
     /// Runs with the node's rectangle in paint coordinates after a layout
     /// pass that changed it.
     pub(crate) on_layout: Option<Box<dyn FnMut(Rect)>>,
+    /// Hears the size before rounding.
+    pub(crate) on_exact_size: Option<ExactSize>,
 }
 
 /// The drag a held primary press makes, from the press until its release,
@@ -2273,10 +2286,15 @@ impl WidgetTree {
         let node = self.nodes.get(id)?;
         let passes = || {
             let watchers = node.handlers.watchers.as_ref();
-            watchers.is_some_and(|watchers| watchers.passes_fingers)
+            watchers.is_some_and(|watchers| {
+                if self.touch.by_finger() {
+                    watchers.passes_fingers
+                } else {
+                    watchers.only_fingers
+                }
+            })
         };
-        if node.withdrawn() || !node.clip.contains(position) || (self.touch.by_finger() && passes())
-        {
+        if node.withdrawn() || !node.clip.contains(position) || passes() {
             return None;
         }
         let animating_style = node.resolved.paint.transition.is_some() && !self.reduced_motion;

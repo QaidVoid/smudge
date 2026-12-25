@@ -3344,6 +3344,32 @@ impl<W: Widget> Element<W> {
         self
     }
 
+    /// Leaves a mouse and a pen to what lies below the node, as if the node
+    /// and its descendants were not there. Fingers still reach them.
+    #[doc(hidden)]
+    pub fn only_fingers(mut self) -> Self {
+        let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
+        watchers.only_fingers = true;
+        self
+    }
+
+    /// Runs `handler` with the size that layout gave the node before it
+    /// rounded the edges to whole pixels, whenever that size changes.
+    ///
+    /// The rounded size also depends on where the node starts, so a handler
+    /// of [`on_layout`](Self::on_layout) that moves the node by its size can
+    /// change that size again without end. This size stays the same wherever
+    /// the node lies.
+    #[doc(hidden)]
+    pub fn on_exact_size(mut self, handler: impl FnMut(Size) + 'static) -> Self {
+        let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
+        watchers.on_exact_size = Some(crate::tree::interaction::ExactSize {
+            heard: Size::default(),
+            handler: Box::new(crate::hot::wrap1_mut(handler)),
+        });
+        self
+    }
+
     /// Makes a `height` and a `min-height` in pixels as much higher as the
     /// person wants body text larger, wherever they come from. This suits a
     /// box around one line of text whose height a stylesheet sets.

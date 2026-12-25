@@ -5,6 +5,8 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
+use proptest::prelude::*;
+use proptest::test_runner::FileFailurePersistence;
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::{InputEvent, Key};
@@ -17,7 +19,8 @@ use smudge_test::Harness;
 use smudge_text::TextSystem;
 use smudge_widgets::dock::{DockLayout, DockNode, DockPanel, dock};
 use smudge_widgets::{
-    Column, ScrollAxis, ScrollExt, SplitExt, column, range_slider, scroll, slider, split, table,
+    Column, ScrollAxis, ScrollExt, SplitExt, color_picker, column, range_slider, scroll, slider,
+    split, table,
 };
 
 const GREEN: [u8; 4] = [0, 255, 0, 255];
@@ -296,14 +299,53 @@ fn divider_color(view: &Harness, direction: Direction, color: [u8; 4]) -> [u32; 
 fn a_finger_grabs_a_thin_divider_from_further_away() {
     let ratio = RwSignal::new(0.5);
     let mut view = halves(Direction::Row, THIN, &ratio);
-    view.touch_down(1, at(5.0, 5.0));
-    view.touch_up(1, at(5.0, 5.0));
+    view.click(at(5.0, 5.0));
     view.settle();
-    view.touch_down(2, at(90.0, 50.0));
-    view.touch_move(2, at(50.0, 50.0));
-    view.touch_up(2, at(50.0, 50.0));
+    view.touch_down(1, at(90.0, 50.0));
+    view.touch_move(1, at(50.0, 50.0));
+    view.touch_up(1, at(50.0, 50.0));
     view.settle();
-    assert_eq!(ratio.get(), 0.3);
+    assert_eq!(ratio.get(), 0.3, "the first touch after a mouse");
+}
+
+#[test]
+fn a_mouse_reaches_the_panes_under_the_area_for_a_finger() {
+    use smudge_core::window::Cursor;
+
+    for finger_first in [false, true] {
+        let (presses, hovered) = (RwSignal::new(0), RwSignal::new(false));
+        let at_offset = RwSignal::new(0.0);
+        let bound = (presses.clone(), hovered.clone(), at_offset.clone());
+        let mut view = window([200.0, 200.0], THIN, move || {
+            let (presses, hovered, at_offset) = bound.clone();
+            let content = panel()
+                .height(px(900.0))
+                .shrink(0.0)
+                .cursor(Cursor::Pointer)
+                .on_hover(move |over| hovered.set(over))
+                .on_press(move || presses.update(|n| *n += 1));
+            split(Direction::Row, panel(), scroll(content).offset(at_offset)).height(px(200.0))
+        });
+        if finger_first {
+            view.touch_down(1, at(5.0, 5.0));
+            view.touch_up(1, at(5.0, 5.0));
+            view.settle();
+        }
+        view.move_to(at(108.0, 50.0));
+        view.settle();
+        assert!(hovered.get());
+        assert_eq!(view.app().cursor(), Cursor::Pointer);
+        view.click(at(108.0, 50.0));
+        view.event(InputEvent::Wheel {
+            delta: at(0.0, 40.0),
+        });
+        view.settle();
+        assert_eq!((presses.get(), at_offset.get()), (1, 40.0));
+        view.move_to(at(102.0, 50.0));
+        view.settle();
+        assert!(!hovered.get());
+        assert_eq!(view.app().cursor(), Cursor::ColumnResize);
+    }
 }
 
 #[test]
@@ -717,4 +759,169 @@ fn a_floating_panel_without_padding_still_resizes_at_its_edges() {
     assert_eq!(floating(&model), Rect::new(40.0, 20.0, 230.0, 160.0));
     drag(&mut view, at(60.0, 100.0), at(80.0, 100.0));
     assert_eq!(floating(&model).x0, 40.0, "past the five pixels");
+}
+
+/// The number of cases each property test runs when `PROPTEST_CASES` is unset.
+const DEFAULT_CASES: u32 = 64;
+
+/// A failure is written to `tests/proptest-regressions/`, which is kept under
+/// version control.
+fn config() -> ProptestConfig {
+    ProptestConfig {
+        cases: DEFAULT_CASES,
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/proptest-regressions/sizes.txt"
+        )))),
+        ..ProptestConfig::default()
+    }
+}
+
+/// Opens a window at `scale` whose content starts `place` from its corner and
+/// asks for a frame that nothing follows, before and after `change`.
+fn settles<E: IntoElement + 'static>(
+    scale: f32,
+    place: f32,
+    css: &str,
+    build: impl Fn() -> E + 'static,
+    change: impl FnOnce(),
+) {
+    TextSystem::bundled_only().install();
+    let mut view = Harness::new(300.0, 240.0, scale, move || {
+        panel()
+            .column()
+            .align_items(Align::Stretch)
+            .padding(px(place))
+            .child(build())
+    });
+    view.app().add_stylesheet(sheet(css));
+    view.settle();
+    assert!(!view.woken(), "still drawing: {css}");
+    change();
+    view.settle();
+    assert!(!view.woken(), "still drawing after the change: {css}");
+}
+
+fn scales() -> impl Strategy<Value = f32> {
+    prop::sample::select(vec![1.0_f32, 1.25, 1.5, 2.0])
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    #[test]
+    fn sliders_settle_at_any_size(
+        scale in scales(),
+        place in 0.0_f32..4.0,
+        thumbs in [0.0_f32..60.0, 0.0_f32..60.0],
+        percent in 0.0_f32..150.0,
+        track in 0.0_f32..30.0,
+        values in [0.0_f64..100.0, 0.0_f64..100.0],
+    ) {
+        for thumb in [
+            format!(".low, slider-thumb {{ width: {}px; }} .high {{ width: {}px; }}", thumbs[0], thumbs[1]),
+            format!("slider-thumb {{ width: {percent}%; height: {percent}%; }}"),
+        ] {
+            let css = format!("{thumb} slider-track {{ height: {track}px; }}");
+            let value = RwSignal::new(values[0]);
+            let shown = value.clone();
+            settles(scale, place, &css, move || {
+                column()
+                    .child(slider(shown.clone(), 0.0..=100.0, 0.1))
+                    .child(range_slider(
+                        shown.clone(),
+                        RwSignal::new(100.0),
+                        0.0..=100.0,
+                    ))
+                    .child(color_picker(RwSignal::new(Color::rgb(20, 90, 200))))
+            }, || value.set(values[1]));
+        }
+    }
+
+    #[test]
+    fn splits_and_scrollbars_settle_at_any_size(
+        scale in scales(),
+        place in 0.0_f32..4.0,
+        size in 0.0_f32..40.0,
+        padding in 0.0_f32..12.0,
+        least in 0.0_f32..150.0,
+        ratios in [0.0_f32..1.0, 0.0_f32..1.0],
+        length in 100.0_f32..900.0,
+    ) {
+        let css = format!(
+            "split-divider {{ flex-basis: {size}px; }}
+            scroll-view {{ --scrollbar-width: {size}px; }}
+            scrollbar {{ padding: {padding}px; }}
+            scrollbar-thumb {{ min-width: {least}px; min-height: {least}px; }}"
+        );
+        for direction in [Direction::Row, Direction::Column] {
+            let ratio = RwSignal::new(ratios[0]);
+            let shown = ratio.clone();
+            settles(scale, place, &css, move || {
+                let content = panel().size(Size::new(length, length)).shrink(0.0);
+                split(direction, scroll(content).axis(ScrollAxis::Both), panel())
+                    .ratio(shown.clone())
+                    .height(px(200.0))
+            }, || ratio.set(ratios[1]));
+        }
+    }
+
+    #[test]
+    fn tables_and_docks_settle_at_any_size(
+        scale in scales(),
+        place in 0.0_f32..4.0,
+        height in 0.0_f32..60.0,
+        border in 0.0_f32..12.0,
+        padding in 0.0_f32..30.0,
+        widths in [10.0_f32..150.0, 10.0_f32..150.0],
+    ) {
+        let css = format!(
+            "table-header, dock-strip {{ height: {height}px; }}
+            table-header-cell, table-cell, dock-floating {{ border-width: {border}px; }}
+            dock-floating {{ padding: {padding}px; }}"
+        );
+        let resized = Rc::new(std::cell::RefCell::new(None));
+        let kept = Rc::clone(&resized);
+        settles(scale, place, &css, move || {
+            let rows: Rc<[u32]> = (0..9).collect();
+            let view = table(
+                [Column::new("One", widths[0], 10.0, Align::Start, true)],
+                move || Rc::clone(&rows),
+                |row| *row,
+                |_, _| panel(),
+            );
+            *kept.borrow_mut() = Some(view.widths());
+            view.height(px(200.0))
+        }, || {
+            let widths_now = resized.borrow().clone().expect("the table was built");
+            widths_now.set(vec![widths[1]]);
+        });
+
+        let mut layout = DockLayout::new(DockNode::Group {
+            panels: vec!["One".into(), "Two".into()],
+            active: "Two".into(),
+        })
+        .expect("a layout");
+        let rect = Rect::new(20.0 + place, 30.0, 200.0 + widths[0], 190.0);
+        layout.float("One", rect).expect("the panel floats");
+        let model = RwSignal::new(layout);
+        let shown = model.clone();
+        settles(scale, place, &css, move || {
+            dock(shown.clone(), |key| DockPanel::new(key.to_owned(), panel)).height(px(200.0))
+        }, || {
+            let rect = Rect::new(20.0, 30.0 + place, 200.0 + widths[1], 190.0);
+            model.update(|layout| layout.move_floating("One", rect).expect("it floats"));
+        });
+    }
+}
+
+#[test]
+fn a_thumb_of_a_fractional_width_settles_in_the_middle() {
+    settles(
+        1.0,
+        0.0,
+        "slider { width: 200px; border-width: 0; padding: 0; } slider-thumb { width: 1.2em; }",
+        || slider(RwSignal::new(50.0), 0.0..=100.0, 1.0),
+        || {},
+    );
 }

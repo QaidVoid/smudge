@@ -409,11 +409,13 @@ impl WidgetTree {
         }
         if let Some((old_rect, old_content, old_place)) = previous.remove(&id)
             && let Some(owner) = self.owner(id).cloned()
-            && let Some(node) = self.nodes.get_mut(id)
         {
+            let engine = self.engine_layout(id);
+            let node = &mut self.nodes[id];
             let rect = node.paint_rect;
             let content = node.paint_content;
             let placed = rect.translated(node.paint_shift.place);
+            let exact = finite(engine).size;
             owner.with(|| {
                 if rect != old_rect || content != old_content {
                     node.widget.laid_out(rect, content);
@@ -426,6 +428,21 @@ impl WidgetTree {
                         .and_then(|watchers| watchers.on_layout.as_mut())
                 {
                     owner.with(|| on_layout(placed));
+                }
+                let exact = Size {
+                    width: exact.width,
+                    height: exact.height,
+                };
+                if let Some(watch) = node
+                    .handlers
+                    .watchers
+                    .as_mut()
+                    .and_then(|watchers| watchers.on_exact_size.as_mut())
+                    && !node.resolved.layout.hidden
+                    && watch.heard != exact
+                {
+                    watch.heard = exact;
+                    owner.with(|| (watch.handler)(exact));
                 }
             });
         }
@@ -1320,6 +1337,14 @@ impl WidgetTree {
             )
         };
 
+        let watchers = node.handlers.watchers.as_ref();
+        let resized = !hidden
+            && watchers
+                .and_then(|watchers| watchers.on_exact_size.as_ref())
+                .is_some_and(|watch| {
+                    let exact = finite(self.engine_layout(id)).size;
+                    (watch.heard.width, watch.heard.height) != (exact.width, exact.height)
+                });
         let node = self.nodes.get_mut(id).expect("the id is a live node");
         let moved = node.rect != rect || node.content != content;
         let changed = moved || node.clip != clip || node.canvas != self.walked;
@@ -1361,6 +1386,7 @@ impl WidgetTree {
         if node.paint_rect != paint_rect
             || node.paint_content != paint_content
             || (place != shift.place && watched())
+            || resized
         {
             self.laid_out
                 .push((id, node.paint_rect, node.paint_content, place));

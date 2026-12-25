@@ -192,7 +192,8 @@ fn short_decimal(value: f64, size: f64) -> Option<f64> {
 const WHEEL_LINE: f32 = 40.0;
 
 /// What layout gave a slider: its content box in the control's local
-/// coordinates and the widths of its thumbs.
+/// coordinates and the widths of its thumbs. The widths are the ones before
+/// rounding, which do not depend on where a thumb lies.
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Track {
     left: f32,
@@ -354,15 +355,15 @@ pub(crate) fn slider_with_track(
     slider_on_track(value, range, step, Some(gradient), track)
 }
 
-/// Keeps the track and thumb lane out of flow so other children neither
+/// Keeps the track and the thumbs out of flow so other children neither
 /// move them nor have to fit beside them. The frame centers both across the
-/// slider. The lane is as long as the track, and the middle of a thumb moves
-/// along it.
+/// slider. The thumbs hang in a box as wide as the frame, so a thumb whose
+/// width is a share of it keeps that width wherever the track ends.
 fn slider_content(
     geometry: RwSignal<Track>,
     gradient: Option<RwSignal<GradientLane>>,
     track: Element<impl Widget>,
-    lane: Element<Panel>,
+    thumbs: Element<Panel>,
 ) -> Element<Panel> {
     let sized = geometry.clone();
     let inset = move || {
@@ -374,45 +375,52 @@ fn slider_content(
             bottom: Length::Auto,
         }
     };
-    let full = |sides: Edges<Length>| Edges {
-        top: px(0.0),
-        bottom: px(0.0),
-        ..sides
-    };
     let frame = row()
         .align_items(Align::Center)
         .absolute()
         .size(move || sized.get().size)
-        .child(track.absolute().inset(inset.clone()));
-    let lane = lane.row().align_items(Align::Center).absolute();
+        .child(track.absolute().inset(inset));
+    let thumbs = thumbs.row().align_items(Align::Center).absolute();
     let Some(gradient) = gradient else {
-        return frame.child(lane.inset(move || full(inset())));
+        return frame.child(thumbs.inset(Edges::all(px(0.0))));
     };
     let measured = gradient.clone();
     frame
         .on_layout(move |rect| measured.update(|g| g.content = rect))
-        .child(lane.inset(move || {
+        .child(thumbs.inset(move || {
             let g = gradient.get();
             if g.image.is_empty() {
-                return full(inset());
+                return Edges::all(px(0.0));
             }
             Edges {
-                left: px(g.start_shift()),
-                right: px(g.content.x1 - g.image.x1),
+                left: px(0.0),
+                right: px(0.0),
                 top: px(g.image.y0 - g.content.y0),
                 bottom: px(g.content.y1 - g.image.y1),
             }
         }))
 }
 
-/// Places a thumb with its middle at `share` percent of the lane it hangs
-/// in, and reports its width as thumb `index` of `track`.
+/// Places a thumb with its middle at `share` percent of the track, or of the
+/// image of `gradient`, and reports its width as thumb `index` of `track`.
 fn slider_thumb(
     track: RwSignal<Track>,
+    gradient: Option<RwSignal<GradientLane>>,
     index: usize,
-    share: impl Fn() -> f32 + 'static,
+    share: impl Fn() -> f32 + Clone + 'static,
 ) -> Element<Panel> {
-    let width = track.clone();
+    let geometry = track.clone();
+    let along = share.clone();
+    let start = move || {
+        let geometry = geometry.get();
+        let gradient = gradient.as_ref().map(Get::get);
+        let (before, after) = match gradient.filter(|g| !g.image.is_empty()) {
+            Some(g) => (g.start_shift(), g.content.x1 - g.image.x1),
+            None => (geometry.inset(), geometry.inset()),
+        };
+        let share = along() / 100.0;
+        before - share * (before + after) - geometry.thumbs[index] / 2.0
+    };
     panel()
         .absolute()
         .inset(move || EdgeValues::Logical {
@@ -422,14 +430,14 @@ fn slider_thumb(
             bottom: Length::Auto,
         })
         .margin_edges(move || EdgeValues::Logical {
-            start: -width.get().thumbs[index] / 2.0,
+            start: start(),
             end: 0.0,
             top: 0.0,
             bottom: 0.0,
         })
-        .on_layout(move |rect| {
-            if track.read(|track| track.thumbs[index] != rect.width()) {
-                track.update(|track| track.thumbs[index] = rect.width());
+        .on_exact_size(move |size| {
+            if track.read(|track| track.thumbs[index] != size.width) {
+                track.update(|track| track.thumbs[index] = size.width);
             }
         })
         .style_name("slider-thumb")
@@ -500,6 +508,7 @@ fn slider_on_track(
     let (announced, key_value) = (value.clone(), value.clone());
     let reported = range.clone();
     let (geometry, thumb_track) = (track.clone(), track.clone());
+    let thumb_gradient = gradient.clone();
     Element::new(SliderArea { track, direction })
         .style_name("slider")
         .default_stylesheet(crate::default_stylesheet())
@@ -536,7 +545,7 @@ fn slider_on_track(
             track_element,
             panel()
                 .writing_direction(move || slider_direction(&thumb_direction))
-                .child(slider_thumb(thumb_track, 0, thumb_share)),
+                .child(slider_thumb(thumb_track, thumb_gradient, 0, thumb_share)),
         ))
 }
 
@@ -687,8 +696,8 @@ impl IntoElement for RangeSlider {
             move || share(false)
         };
         let high_share = move || share(true);
-        let low_thumb = slider_thumb(track.clone(), 0, low_share.clone()).class("low");
-        let high_thumb = slider_thumb(track.clone(), 1, high_share.clone()).class("high");
+        let low_thumb = slider_thumb(track.clone(), None, 0, low_share.clone()).class("low");
+        let high_thumb = slider_thumb(track.clone(), None, 1, high_share.clone()).class("high");
         let place = {
             let (low, high, range, track) =
                 (low.clone(), high.clone(), range.clone(), track.clone());
