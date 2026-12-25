@@ -8,8 +8,8 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
 
-use crate::canvas::{Canvas, canvas};
 use crate::containers::row;
+use crate::marks::{Mark, Shape, mark_showing};
 use crate::scroll::{ScrollAxis, ScrollExt, scroll};
 use crate::signal;
 use crate::virtual_list_keyed::{ListScroll, RowFocus, ViewMemo, keyed, view_effect};
@@ -19,7 +19,6 @@ use smudge_core::geometry::{Point, Size};
 use smudge_core::hot;
 use smudge_core::input::{Drag, Handled, Key, PointerButton};
 use smudge_core::paint::PaintOp;
-use smudge_core::path::Path;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SortDirection};
 use smudge_core::style::{
@@ -1085,42 +1084,18 @@ fn header_cell(
 }
 
 /// Draws the triangle that points the way the column sorts.
-fn sort_arrow(direction: impl Fn() -> Option<SortDirection> + 'static) -> Element<Canvas> {
-    canvas(move |painter| {
-        let Some(way) = direction() else {
-            return;
-        };
-        let size = painter.size();
-        let inset = 1.0;
-        let (left, right, top, bottom) = (inset, size.width - inset, inset, size.height - inset);
-        let middle = (top + bottom) / 2.0;
-        let points = match way {
-            SortDirection::Ascending | SortDirection::Other => [
-                Point { x: left, y: middle },
-                Point {
-                    x: right,
-                    y: middle,
-                },
-                Point {
-                    x: size.width / 2.0,
-                    y: top,
-                },
-            ],
-            SortDirection::Descending => [
-                Point { x: left, y: middle },
-                Point {
-                    x: right,
-                    y: middle,
-                },
-                Point {
-                    x: size.width / 2.0,
-                    y: bottom,
-                },
-            ],
-        };
-        painter.fill(&Path::polygon(points), painter.color());
-    })
-    .style_name("table-sort-arrow")
+fn sort_arrow(direction: impl Fn() -> Option<SortDirection> + 'static) -> Element<Mark> {
+    let shape = Rc::new(move || {
+        direction().map(|way| match way {
+            SortDirection::Ascending | SortDirection::Other => Shape::Ascending,
+            SortDirection::Descending => Shape::Descending,
+        })
+    });
+    let (up, down) = (Rc::clone(&shape), Rc::clone(&shape));
+    mark_showing(move || shape())
+        .style_name("table-sort-arrow")
+        .class_if("ascending", move || up() == Some(Shape::Ascending))
+        .class_if("descending", move || down() == Some(Shape::Descending))
 }
 
 /// Builds the strip at a header cell's inline end edge that drags the column's

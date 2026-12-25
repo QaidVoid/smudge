@@ -93,11 +93,15 @@ mod tooltip;
 
 pub use document::TextDocument;
 pub use input::{CaretRange, Editor, EditorParagraph};
+#[doc(hidden)]
+pub use label::sign;
 pub use label::{Label, LabelExt, label};
 pub use layout::TextLayout;
 pub use parley::FontFamily;
 pub use parley::FontWeight;
 pub use parley::GenericFamily;
+#[doc(hidden)]
+pub use rich_text::rich_sign;
 pub use rich_text::{
     InlineImage, RichText, RichTextExt, RichTextWrapExt, Span, SpanStyle, rich_text,
 };

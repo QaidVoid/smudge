@@ -10,7 +10,7 @@ use smudge_core::semantics::Role;
 use smudge_core::style::{Edges, Length, Overflow, px};
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_core::window::{Cursor, ResizeEdge};
-use smudge_text::label;
+use smudge_text::sign;
 
 use super::layout::{MIN_FLOAT_HEIGHT, MIN_FLOAT_WIDTH};
 use super::widget::{State, fill};
@@ -129,7 +129,7 @@ impl Window {
     }
 
     pub(super) fn grip(self: &Rc<Self>) -> Element<impl Widget> {
-        self.handle(None).style_name("dock-grip").child(label("⋮"))
+        self.handle(None).style_name("dock-grip").child(sign("⋮"))
     }
 
     fn handle(self: &Rc<Self>, edge: Option<ResizeEdge>) -> Element<Frame> {

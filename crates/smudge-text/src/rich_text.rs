@@ -314,6 +314,11 @@ pub struct RichText {
     upright: Option<Rc<[bool]>>,
     /// The text of every span, joined.
     text: String,
+    /// Whether the paragraph is a sign that a stylesheet can replace.
+    sign: bool,
+    /// What a stylesheet shows in the place of the only span, whose text
+    /// assistive technology goes on to read.
+    content: Option<Rc<str>>,
     /// The byte range of each span in [`RichText::text`].
     ranges: Vec<Range<usize>>,
     /// The paragraph's computed font and color.
@@ -616,6 +621,13 @@ impl RichText {
                         .content_width
                         .get()
                         .unwrap_or_else(|| layout.size().width);
+                    // A sign that shows nothing has no width, and its link
+                    // goes on to take the focus.
+                    let width = if self.content.is_some() {
+                        width.max(8.0)
+                    } else {
+                        width
+                    };
                     rect.x0 = rect.x0.clamp(0.0, (width - 8.0).max(0.0));
                     rect.x1 = (rect.x0 + 8.0).min(width);
                     if !rect.is_empty() {
@@ -667,6 +679,8 @@ impl RichText {
             spans: Rc::from([]),
             upright: None,
             text: String::new(),
+            sign: false,
+            content: None,
             ranges: Vec::new(),
             style: TextStyle::default(),
             metrics_observer: None,
@@ -743,8 +757,17 @@ impl RichText {
                 if let Some(upright) = &self.upright {
                     apply_upright(&mut fonts, upright);
                 }
+                let text = match &self.content {
+                    Some(content) => {
+                        for (range, _) in &mut fonts {
+                            *range = 0..content.len();
+                        }
+                        content
+                    }
+                    None => self.text.as_str(),
+                };
                 *layout = Some(RichLayout::new(
-                    &self.text,
+                    text,
                     &self.style,
                     &fonts,
                     max_width,
@@ -950,6 +973,15 @@ impl Widget for RichText {
         }
     }
 
+    fn content_changed(&mut self, content: Option<&Rc<str>>) -> Dirty {
+        if !self.sign {
+            return Dirty::Clean;
+        }
+        self.content = content.cloned();
+        self.invalidate_layout();
+        Dirty::Layout
+    }
+
     fn laid_out(&mut self, rect: Rect, content: Rect) {
         self.update_content_width(content.width().max(0.0));
         if !content.is_empty()
@@ -989,6 +1021,7 @@ impl Widget for RichText {
             .layout
             .borrow()
             .as_ref()
+            .filter(|_| self.content.is_none())
             .map(|layout| {
                 projected_text_runs(
                     &layout.layout,
@@ -1396,6 +1429,23 @@ impl RichText {
 #[track_caller]
 pub fn rich_text(spans: impl Into<Value<Rc<[Span]>>>) -> Element<RichText> {
     paragraph().bind(SpansKey, spans, set_spans)
+}
+
+struct SignKey;
+
+/// Creates a [`rich_text`] of one span that is the sign of a control, such as
+/// a link that is an arrow. The `content` of a stylesheet replaces what it
+/// shows, and assistive technology goes on to read the text of `span`.
+#[doc(hidden)]
+#[track_caller]
+pub fn rich_sign(span: Span) -> Element<RichText> {
+    let spans: Rc<[Span]> = Rc::from([span]);
+    paragraph()
+        .bind(SpansKey, Value::Static(spans), set_spans)
+        .bind(SignKey, Value::Static(true), |rich, sign| {
+            rich.sign = sign;
+            Dirty::Clean
+        })
 }
 
 #[track_caller]

@@ -43,6 +43,11 @@ use crate::system::TextSystem;
 pub struct Label {
     /// The text the label shows.
     text: String,
+    /// Whether the label is a sign that a stylesheet can replace.
+    sign: bool,
+    /// What a stylesheet shows in the place of [`Label::text`], which
+    /// assistive technology goes on to read.
+    content: Option<Rc<str>>,
     /// The font and color computed for this label.
     style: TextStyle,
     /// The most lines the label shows, or `None` for every line.
@@ -202,6 +207,8 @@ impl Label {
     fn new(text: String) -> Label {
         Label {
             text,
+            sign: false,
+            content: None,
             style: TextStyle::default(),
             max_lines: None,
             layout: LayoutSlot::Own(RefCell::default()),
@@ -216,10 +223,15 @@ impl Label {
         }
     }
 
+    /// Returns the text the label paints.
+    fn shown(&self) -> &str {
+        self.content.as_deref().unwrap_or(&self.text)
+    }
+
     /// Invalidates the layout and drops the cached glyph runs and size.
     fn invalidate_layout(&mut self) {
         self.layout
-            .with_mut(|layout| layout.invalidate(self.text.len()));
+            .with_mut(|layout| layout.invalidate(self.shown().len()));
         self.broken_width = None;
         self.placed.take();
         self.min_content = None;
@@ -241,6 +253,15 @@ impl Widget for Label {
         } else {
             Dirty::Paint
         }
+    }
+
+    fn content_changed(&mut self, content: Option<&Rc<str>>) -> Dirty {
+        if !self.sign {
+            return Dirty::Clean;
+        }
+        self.content = content.cloned();
+        self.invalidate_layout();
+        Dirty::Layout
     }
 
     fn laid_out(&mut self, rect: Rect, content: Rect) {
@@ -273,6 +294,7 @@ impl Widget for Label {
     fn semantics(&self) -> Option<Semantics> {
         let text_runs = self.layout.with(|layout| {
             layout
+                .filter(|_| self.content.is_none())
                 .map(|layout| {
                     let hidden = layout.truncation.as_ref().map(|truncation| Hidden {
                         kept_lines: truncation.kept_lines,
@@ -333,7 +355,7 @@ impl Widget for Label {
             if self.min_content.is_none() {
                 let painted = self.broken_width;
                 self.shape_and_break(Some(0.0));
-                let (max_lines, style, text) = (self.max_lines, &self.style, &self.text);
+                let (max_lines, style, text) = (self.max_lines, &self.style, self.shown());
                 let size = self.layout.with_mut(|layout| {
                     let layout = layout
                         .as_mut()
@@ -479,7 +501,7 @@ impl Label {
     /// the line positions in, are dropped here.
     fn shape_and_show(&mut self, max_width: Option<f32>) {
         self.shape_and_break(max_width);
-        let (max_lines, style, text) = (self.max_lines, &self.style, &self.text);
+        let (max_lines, style, text) = (self.max_lines, &self.style, self.shown());
         self.layout.with_mut(|layout| {
             if let Some(layout) = layout.as_mut() {
                 layout.truncate(text, max_lines, max_width, style);
@@ -494,7 +516,7 @@ impl Label {
     /// longest unbreakable word off the lines, which truncation would
     /// shorten, so it asks for the untruncated break.
     fn shape_and_break(&mut self, max_width: Option<f32>) {
-        let (text, style, direction) = (&self.text, &self.style, self.direction);
+        let (text, style, direction) = (self.shown(), &self.style, self.direction);
         self.layout.with_mut(|cache| {
             let layout = cache.storage.get_or_insert_with(TextLayout::empty);
             if !cache.valid {
@@ -543,6 +565,20 @@ pub fn label(text: impl Into<Value<String>>) -> Element<Label> {
             apply_font_generation,
         )
         .bind(TextKey, text, set_text)
+}
+
+struct SignKey;
+
+/// Creates a [`label`] that is the sign of a control, such as the cross that
+/// closes it. The `content` of a stylesheet replaces what it shows, and
+/// assistive technology goes on to read `text`.
+#[doc(hidden)]
+#[track_caller]
+pub fn sign(text: impl Into<Value<String>>) -> Element<Label> {
+    label(text).bind(SignKey, Value::Static(true), |label, sign| {
+        label.sign = sign;
+        Dirty::Clean
+    })
 }
 
 /// Sets the wrapping limit of a [`label`] element.

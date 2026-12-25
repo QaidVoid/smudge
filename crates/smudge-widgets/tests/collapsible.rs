@@ -92,11 +92,11 @@ fn the_disclosure_triangle_tracks_its_own_computed_color() {
         assert!(!harness.frame().layout_ran);
         let mut triangle = None;
         harness.app().visit_nodes(|_, name, rect| {
-            if name.ends_with("::Canvas") {
+            if name.ends_with("::Mark") {
                 triangle = Some(rect);
             }
         });
-        let bounds = triangle.expect("the disclosure canvas is visible");
+        let bounds = triangle.expect("the disclosure triangle is visible");
         let x = ((bounds.x0 + bounds.x1) / 2.0) as u32;
         let y = ((bounds.y0 + bounds.y1) / 2.0) as u32;
         assert_eq!(harness.pixel(x, y), Some([color.r, color.g, color.b, 255]));

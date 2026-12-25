@@ -1,13 +1,17 @@
 //! Small marks the widgets draw as paths, in the text color of their node: a
-//! check mark, chevrons and the symbols on the buttons of a window.
+//! check mark, chevrons, triangles and the symbols on the buttons of a window. A
+//! stylesheet puts a shape of its own in their place with `mark-path`.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use smudge_core::element::Element;
 use smudge_core::geometry::{Point, Rect};
 use smudge_core::paint::PaintOp;
 use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
+use smudge_core::style::MarkPath;
+use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Widget};
 
 /// The shape of a [`Mark`].
@@ -27,25 +31,40 @@ pub(crate) enum Shape {
     Restore,
     /// The cross of a close button.
     Close,
+    /// The triangle of a closed section, which points right.
+    Closed,
+    /// The triangle of an open section, which points down.
+    Opened,
+    /// The triangle of a column that sorts up.
+    Ascending,
+    /// The triangle of a column that sorts down.
+    Descending,
 }
 
-/// A small mark drawn as a stroked path across its content box.
+/// The mark drawn last, with what it was drawn for: the box, the stroke, whose
+/// color a filled mark has too, and the shape of the stylesheet.
+type Drawn = (Rect, Stroke, Option<Rc<MarkPath>>, PaintOp);
+
+/// A small mark drawn as a stroked or filled path across its content box.
 pub(crate) struct Mark {
-    /// What the mark draws.
-    shape: Shape,
-    /// The mark drawn last, with the box and the stroke it was drawn for,
-    /// which a paint of the same box and stroke draws again.
-    drawn: RefCell<Option<(Rect, Stroke, PaintOp)>>,
+    /// What the mark draws, or `None` for nothing.
+    shape: Option<Shape>,
+    /// What a paint for the same box, stroke and shape draws again.
+    drawn: RefCell<Option<Drawn>>,
 }
 
 impl Widget for Mark {
-    /// Strokes the mark in the node's computed text color, with the width,
-    /// the cap and the join of its style.
+    /// Draws the mark in the node's computed text color. A stroke has the
+    /// width, the cap and the join of its style, and the `mark-path` of the
+    /// style takes the place of the shape.
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
-        let own = match self.shape {
+        let Some(shape) = self.shape else {
+            return;
+        };
+        let own = match shape {
             Shape::Check => 1.8,
-            Shape::Down | Shape::Up => 1.5,
-            _ => 1.2,
+            Shape::Minimize | Shape::Maximize | Shape::Restore | Shape::Close => 1.2,
+            _ => 1.5,
         };
         let stroke = cx.style.paint.styled_stroke(
             Stroke::new(own, cx.text().color)
@@ -53,10 +72,12 @@ impl Widget for Mark {
                 .with_join(LineJoin::Round),
         );
         let area = cx.content;
+        let replaced = cx.style.paint.mark_path();
         let mut drawn = self.drawn.borrow_mut();
-        if let Some((rect, line, op)) = &*drawn
+        if let Some((rect, line, path, op)) = &*drawn
             && *rect == area
             && *line == stroke
+            && path.as_ref().map(Rc::as_ptr) == replaced.map(Rc::as_ptr)
         {
             out.push(op.clone());
             return;
@@ -65,8 +86,9 @@ impl Widget for Mark {
             x: area.x0 + x * area.width(),
             y: area.y0 + y * area.height(),
         };
+        let middle = at(0.5, 0.5);
         let line = |points: &[Point]| Path::polyline(points.iter().copied());
-        let path = match self.shape {
+        let path = match shape {
             Shape::Check => line(&[at(0.15, 0.55), at(0.4, 0.78), at(0.85, 0.25)]),
             Shape::Down => line(&[at(0.2, 0.35), at(0.5, 0.65), at(0.8, 0.35)]),
             Shape::Up => line(&[at(0.2, 0.65), at(0.5, 0.35), at(0.8, 0.65)]),
@@ -91,18 +113,98 @@ impl Widget for Mark {
                 let falling = line(&[at(0.18, 0.18), at(0.82, 0.82)]);
                 falling.move_to(at(0.82, 0.18)).line_to(at(0.18, 0.82))
             }
+            Shape::Closed => {
+                let ahead = if area.x1 < area.x0 { -1.0 } else { 1.0 };
+                let back = area.x0 + ahead + (area.width() - ahead - ahead) * 0.2;
+                Path::polygon([
+                    Point {
+                        x: back,
+                        y: area.y0 + 1.0,
+                    },
+                    Point {
+                        x: back,
+                        y: area.y1 - 1.0,
+                    },
+                    Point {
+                        x: area.x1 - ahead,
+                        y: middle.y,
+                    },
+                ])
+            }
+            Shape::Opened => {
+                let top = area.y0 + 1.0 + (area.height() - 2.0) * 0.2;
+                Path::polygon([
+                    Point {
+                        x: area.x0 + 1.0,
+                        y: top,
+                    },
+                    Point {
+                        x: area.x1 - 1.0,
+                        y: top,
+                    },
+                    Point {
+                        x: middle.x,
+                        y: area.y1 - 1.0,
+                    },
+                ])
+            }
+            Shape::Ascending | Shape::Descending => Path::polygon([
+                Point {
+                    x: area.x0 + 1.0,
+                    y: middle.y,
+                },
+                Point {
+                    x: area.x1 - 1.0,
+                    y: middle.y,
+                },
+                Point {
+                    x: middle.x,
+                    y: if shape == Shape::Ascending {
+                        area.y0 + 1.0
+                    } else {
+                        area.y1 - 1.0
+                    },
+                },
+            ]),
         };
-        let op = PaintOp::Path(Arc::new(PathPaint::stroked(path, stroke.clone())));
+        let own = if matches!(
+            shape,
+            Shape::Closed | Shape::Opened | Shape::Ascending | Shape::Descending
+        ) {
+            PathPaint::filled(path, stroke.brush.clone())
+        } else {
+            PathPaint::stroked(path, stroke.clone())
+        };
+        let op = PaintOp::Path(Arc::new(cx.style.paint.styled_mark(area, own)));
         out.push(op.clone());
-        *drawn = Some((area, stroke, op));
+        *drawn = Some((area, stroke, replaced.cloned(), op));
     }
 }
 
 /// Builds a `mark` of the given shape.
 pub(crate) fn mark(shape: Shape) -> Element<Mark> {
     Element::new(Mark {
-        shape,
+        shape: Some(shape),
         drawn: RefCell::new(None),
     })
     .style_name("mark")
+}
+
+struct ShapeKey;
+
+/// Builds a mark without a name that draws what `shape` returns.
+#[track_caller]
+pub(crate) fn mark_showing(shape: impl Fn() -> Option<Shape> + 'static) -> Element<Mark> {
+    Element::new(Mark {
+        shape: None,
+        drawn: RefCell::new(None),
+    })
+    .bind(ShapeKey, shape, |mark, shape| {
+        if mark.shape == shape {
+            return Dirty::Clean;
+        }
+        mark.shape = shape;
+        *mark.drawn.get_mut() = None;
+        Dirty::Paint
+    })
 }

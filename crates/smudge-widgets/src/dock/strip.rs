@@ -9,7 +9,7 @@ use smudge_core::reactive::{Memo, RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Direction, WritingDirection, pct, px};
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
-use smudge_text::label;
+use smudge_text::{label, sign};
 
 use super::widget::{Payload, State, node_at};
 use super::{Branch, DockLayout, DockNode, GroupPath, floating, keyboard};
@@ -158,7 +158,7 @@ fn tab(
                 .on_press(move || {
                     close.close(&close_key, false);
                 })
-                .child(label("×"))
+                .child(sign("×"))
         },
     );
     let width = Rc::new(Cell::new(0.0));

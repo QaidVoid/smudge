@@ -21,7 +21,7 @@ use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 use smudge_core::semantics::{Checked, Role};
 use smudge_core::style::Direction;
 use smudge_core::widget::{Panel, panel};
-use smudge_text::label;
+use smudge_text::{label, sign};
 
 use crate::containers::{column, row};
 use crate::marks::{Shape, mark};
@@ -315,7 +315,7 @@ fn entry(
                 bar: None,
                 owner: level.owner.clone(),
             };
-            item.child(label("\u{203a}").style_name("menu-arrow"))
+            item.child(sign("\u{203a}").style_name("menu-arrow"))
                 .accessible_expanded(move || expanded.get())
                 .on_press(move || press.set(true))
                 .on_expand(move |open| reader.set(open))

@@ -1,10 +1,8 @@
 //! A section that folds away under a header.
 
-use crate::canvas::{Canvas, canvas};
+use crate::marks::{Mark, Shape, mark_showing};
 use smudge_core::element::{Element, IntoElement, show};
-use smudge_core::geometry::Point;
 use smudge_core::input::{Handled, Key};
-use smudge_core::path::Path;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::widget::{Panel, panel};
@@ -22,7 +20,8 @@ use smudge_core::widget::{Panel, panel};
 /// and the supplied header, often a `label`. The header matches `:expanded`
 /// while open. The `collapsible-content` slot stays in the tree while its
 /// child exits or is absent, so styling the slot can paint its own box
-/// even when the section is closed.
+/// even when the section is closed. A stylesheet
+/// replaces the triangle with `mark-path`.
 ///
 /// A screen reader hears the header as a button whose expanded state
 /// follows `open`.
@@ -91,47 +90,13 @@ where
 /// Draws a triangle that points along the fold: right while closed, down
 /// while open.
 #[track_caller]
-fn disclosure(open: RwSignal<bool>) -> Element<Canvas> {
-    canvas(move |painter| {
-        let size = painter.size();
-        let (width, height) = (size.width, size.height);
-        let inset = 1.0;
-        let (left, top, right, bottom) = (inset, inset, width - inset, height - inset);
-        // A fifth of the way in from each leading edge keeps the point of
-        // the triangle from reaching the corner.
-        let lead = 0.2;
-        let points = if open.get() {
-            [
-                Point {
-                    x: left,
-                    y: top + (bottom - top) * lead,
-                },
-                Point {
-                    x: right,
-                    y: top + (bottom - top) * lead,
-                },
-                Point {
-                    x: (left + right) / 2.0,
-                    y: bottom,
-                },
-            ]
+fn disclosure(open: RwSignal<bool>) -> Element<Mark> {
+    mark_showing(move || {
+        Some(if open.get() {
+            Shape::Opened
         } else {
-            [
-                Point {
-                    x: left + (right - left) * lead,
-                    y: top,
-                },
-                Point {
-                    x: left + (right - left) * lead,
-                    y: bottom,
-                },
-                Point {
-                    x: right,
-                    y: (top + bottom) / 2.0,
-                },
-            ]
-        };
-        painter.fill(&Path::polygon(points), painter.color());
+            Shape::Closed
+        })
     })
     .style_name("disclosure")
 }
