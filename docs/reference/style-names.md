@@ -108,6 +108,9 @@ The token `--scrollbar-width` sets the thickness of the scrollbars, 8
 logical pixels by default, and the `padding` of a `scrollbar` the inset of
 its thumb, 2 logical pixels per side. See
 [the sizes of a control](/guide/themes#change-the-sizes-of-a-control).
+The `height` of `table-header` and the borders of the header, the rows and
+the cells are rules like any other. The height of the rows is not. It comes
+from `TableView::row_height`.
 
 ## Text and painted parts
 

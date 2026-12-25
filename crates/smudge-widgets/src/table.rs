@@ -29,10 +29,11 @@ use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_core::window::Cursor;
 use smudge_text::{LabelExt, label};
 
-/// The height of the header, and of every row unless
-/// [`TableView::row_height`] sets another, in logical pixels. When the person
-/// wants larger text, as [`text_scale`](smudge_core::text::text_scale) tells,
-/// the header and the rows are as much higher as body text is larger.
+/// The height of every row in logical pixels, unless
+/// [`TableView::row_height`] sets another. The header is as high by default,
+/// and a stylesheet sets its `height`. When the person wants larger text, as
+/// [`text_scale`](smudge_core::text::text_scale) tells, the header and the
+/// rows are as much higher as body text is larger.
 pub const ROW_HEIGHT: f32 = 28.0;
 
 /// How wide the strip at a header cell's right edge is, where a press
@@ -191,8 +192,10 @@ impl<K: Eq + Hash + Clone + 'static> TableView<K> {
 
     /// Sets the height of every row in logical pixels, [`ROW_HEIGHT`] by
     /// default. The rows grow with the text that the person wants, as the
-    /// header does, which keeps its own height. A height that is not positive
-    /// and finite changes nothing.
+    /// header does, whose own height is the `height` of `table-header` in a
+    /// stylesheet. The place of each row follows from this height, so a
+    /// stylesheet cannot set it. A height that is not positive and finite
+    /// changes nothing.
     pub fn row_height(self, height: f32) -> TableView<K> {
         if height.is_finite() && height > 0.0 {
             self.row_height.set(height);
@@ -378,8 +381,9 @@ where
         let direction = signal(WritingDirection::LeftToRight);
         let offset_direction = direction.clone();
         let resize_direction = direction.clone();
-        table_strip(Element::new(TableHeader(direction)), || ROW_HEIGHT)
+        table_strip(Element::new(TableHeader(direction)))
             .style_name("table-header")
+            .height_follows_text()
             // The titles slide sideways under an offset scope, the way the
             // body's scroll view moves its content, so a scroll repaints
             // neither the header's cells nor the body's rows. The offset is
@@ -466,6 +470,7 @@ where
     // would lay its content out at the content's own height instead, and
     // the list inside it would have no height to keep.
     let list = table_origin(list)
+        .border(0.0)
         .grow(1.0)
         // A focus the framework moves, such as Tab, writes the offset the list
         // scrolls with, so a focused row at the edge pulls the body to it.
@@ -500,6 +505,7 @@ where
             .child(panel().row().clip(true).shrink(0.0).child(header))
             .child(
                 table_origin(scroll(list))
+                    .border(0.0)
                     .axis(ScrollAxis::Horizontal)
                     .horizontal_offset(horizontal)
                     .grow(1.0),
@@ -513,25 +519,14 @@ fn table_origin<W: Widget>(element: Element<W>) -> Element<W> {
     element
         .padding(px(0.0))
         .margin(px(0.0))
-        .border(0.0)
         .inset(Edges::all(Length::Auto))
         .justify_content(Justify::Start)
 }
 
 /// Header and body measure each column from the same origin. Space between
 /// their cells would put the resize targets out of line with the rows.
-fn table_strip<W: Widget>(
-    element: Element<W>,
-    height: impl Fn() -> f32 + Clone + 'static,
-) -> Element<W> {
-    let least = height.clone();
-    table_origin(element)
-        .row()
-        .gap(Size::default())
-        .height(move || px(crate::height_for_text(height())))
-        .min_height(move || px(least()))
-        .max_height(Length::Auto)
-        .shrink(0.0)
+fn table_strip<W: Widget>(element: Element<W>) -> Element<W> {
+    table_origin(element).row().gap(Size::default()).shrink(0.0)
 }
 
 /// Reserve ten logical pixels beside the grip so a press can still
@@ -567,7 +562,6 @@ fn cell_box(alignment: Align) -> Element<Panel> {
         .grow(0.0)
         .shrink(0.0)
         .margin(px(0.0))
-        .border(0.0)
         .inset(Edges::all(Length::Auto))
         .justify_content(justify(alignment))
 }
@@ -744,9 +738,12 @@ where
     let move_key = indexed.key.clone();
     let navigation = Rc::clone(state);
     let mut move_hint = index;
-    let height = state.row_height.clone();
+    let (height, least) = (state.row_height.clone(), state.row_height.clone());
 
-    let row = table_strip(panel(), move || height.get())
+    let row = table_strip(panel())
+        .height(move || px(crate::height_for_text(height.get())))
+        .min_height(move || px(least.get()))
+        .max_height(Length::Auto)
         .style_name("table-row")
         .role(Role::Row)
         .accessible_row_index(index)
@@ -950,6 +947,44 @@ impl<T, K> PartialEq for RowOrder<T, K> {
     }
 }
 
+/// Measures the side borders of a header cell. The resize strip is placed
+/// inside them and has to stay at the end of the column.
+#[derive(Clone)]
+struct HeaderBorders {
+    /// Where the column starts and ends on the screen.
+    slot: Rc<Cell<(f32, f32)>>,
+    /// Where the space inside the borders starts and ends.
+    inside: Rc<Cell<(f32, f32)>>,
+    /// The widths of the left and the right border.
+    widths: RwSignal<(f32, f32)>,
+}
+
+impl HeaderBorders {
+    fn new() -> Self {
+        Self {
+            slot: Rc::default(),
+            inside: Rc::default(),
+            widths: signal((0.0, 0.0)),
+        }
+    }
+
+    fn measure(&self) {
+        let (slot, inside) = (self.slot.get(), self.inside.get());
+        let widths = (inside.0 - slot.0, slot.1 - inside.1);
+        if self.widths.read(|current| *current != widths) {
+            self.widths.set(widths);
+        }
+    }
+
+    fn at_start(&self, direction: WritingDirection) -> f32 {
+        let (left, right) = self.widths.get();
+        match direction {
+            WritingDirection::LeftToRight => left,
+            WritingDirection::RightToLeft => right,
+        }
+    }
+}
+
 /// Builds one header cell for the column at `index`, with the resize strip
 /// at its edge and the sort the column carries.
 fn header_cell(
@@ -965,7 +1000,13 @@ fn header_cell(
     let shown_sort = sort.clone();
     let cell_sort = sort.clone();
     let arrow_sort = sort.clone();
+    let borders = HeaderBorders::new();
+    let (slot_borders, inside_borders) = (borders.clone(), borders.clone());
     let slot = cell_slot(index, column.width, widths)
+        .on_layout(move |rect| {
+            slot_borders.slot.set((rect.x0, rect.x1));
+            slot_borders.measure();
+        })
         .role(Role::ColumnHeader)
         .accessible_column_index(index)
         .accessible_sort_direction(move || {
@@ -1018,7 +1059,28 @@ fn header_cell(
                     },
                 )),
         )
-        .child(resize_strip(index, widths, Rc::clone(columns), direction));
+        .child(
+            panel()
+                .absolute()
+                .inset(Edges {
+                    top: px(0.0),
+                    right: px(0.0),
+                    bottom: Length::Auto,
+                    left: px(0.0),
+                })
+                .height(px(0.0))
+                .on_layout(move |rect| {
+                    inside_borders.inside.set((rect.x0, rect.x1));
+                    inside_borders.measure();
+                }),
+        )
+        .child(resize_strip(
+            index,
+            widths,
+            Rc::clone(columns),
+            direction,
+            borders,
+        ));
     slot.child(face)
 }
 
@@ -1069,6 +1131,7 @@ fn resize_strip(
     widths: &RwSignal<Vec<f32>>,
     columns: Rc<[Column]>,
     direction: &RwSignal<WritingDirection>,
+    borders: HeaderBorders,
 ) -> Element<Panel> {
     let declared = columns[index].width;
     let min_width = columns[index].min_width;
@@ -1078,12 +1141,14 @@ fn resize_strip(
     let down_widths = widths.clone();
     let strip_widths = widths.clone();
     let direction = direction.clone();
+    let inset_direction = direction.clone();
     panel()
         .style_name("table-resize-handle")
         .absolute()
         .inset(move || EdgeValues::Logical {
             start: px(strip_widths
-                .with(|all| slot_width(requested_width(all, index, declared)) - RESIZE_ZONE)),
+                .with(|all| slot_width(requested_width(all, index, declared)) - RESIZE_ZONE)
+                - borders.at_start(inset_direction.get())),
             end: Length::Auto,
             top: px(0.0),
             bottom: px(0.0),
@@ -1096,7 +1161,6 @@ fn resize_strip(
         .max_height(pct(100.0))
         .margin(px(0.0))
         .padding(px(0.0))
-        .border(0.0)
         .shrink(0.0)
         .cursor(Cursor::ColumnResize)
         // The strip takes the press so a release over it never runs the

@@ -214,6 +214,20 @@ scrollbar.vertical { padding: 0 3px; }
 scrollbar.vertical > scrollbar-thumb { min-height: 40px; }
 ```
 
+- **Tables.** `height` sets the height of `table-header`, which grows with
+  the text that a person wants. The header, the rows and the cells take
+  borders, and the resize handles stay at the edges of the columns. A line
+  between columns belongs to `table-header-cell` and `table-cell`. A border
+  at the side of the header or of a row alone would move its cells away from
+  the others. The rows get their height
+  [from the app](./data-views#tables), and a line below a row is part of it:
+
+```css
+table-header { height: 40px; border-bottom-width: 2px; }
+table-row { border-width: 0 0 1px; }
+table-header-cell, table-cell { border-width: 0 1px 0 0; }
+```
+
 ## Follow the color scheme
 
 ```css

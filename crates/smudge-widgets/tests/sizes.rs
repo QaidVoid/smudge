@@ -1,6 +1,8 @@
 //! Sizes of widgets that ordinary rules of an app or a desktop theme change,
 //! and the pointer, the finger and the keyboard that follow them.
 
+use std::collections::HashSet;
+use std::rc::Rc;
 use std::time::Duration;
 
 use smudge_core::element::IntoElement;
@@ -9,11 +11,12 @@ use smudge_core::input::{InputEvent, Key};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Align, Direction, WritingDirection, px};
 use smudge_core::stylesheet::Stylesheet;
+use smudge_core::text::TextScale;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::TextSystem;
 use smudge_widgets::{
-    ScrollAxis, ScrollExt, SplitExt, column, range_slider, scroll, slider, split,
+    Column, ScrollAxis, ScrollExt, SplitExt, column, range_slider, scroll, slider, split, table,
 };
 
 const GREEN: [u8; 4] = [0, 255, 0, 255];
@@ -452,4 +455,137 @@ fn a_scrollbar_without_rules_is_as_wide_as_the_public_width_says() {
     view.settle();
     let edge = 200 - smudge_widgets::SCROLLBAR_WIDTH as u32;
     assert_eq!(across(&view, 100, BLUE), [edge, 200]);
+}
+
+/// What a pointer changes in a table.
+struct TableState {
+    widths: RwSignal<Vec<f32>>,
+    selection: RwSignal<HashSet<u32>>,
+}
+
+/// A table of 300 by 200 pixels with two columns of 100 pixels, a blue header
+/// and green rows of 28 pixels.
+fn grid(css: &str, direction: WritingDirection) -> (Harness, TableState) {
+    let base = "table-header { background: #0000ff; } table-row, table-row:selected { background: #00ff00; }";
+    let state = Rc::new(std::cell::RefCell::new(None));
+    let kept = Rc::clone(&state);
+    let rows: Rc<[u32]> = (0..50).collect();
+    let mut view = window([300.0, 200.0], &format!("{base} {css}"), move || {
+        let rows = Rc::clone(&rows);
+        let column = || Column::new("", 100.0, 20.0, Align::Start, false);
+        let view = table(
+            [column(), column()],
+            move || Rc::clone(&rows),
+            |row| *row,
+            |_, _| panel(),
+        )
+        .height(px(200.0));
+        *kept.borrow_mut() = Some(TableState {
+            widths: view.widths(),
+            selection: view.selection(),
+        });
+        panel().writing_direction(direction).column().child(view)
+    });
+    view.settle();
+    let state = state.borrow_mut().take().expect("the table was built");
+    (view, state)
+}
+
+#[test]
+fn a_table_starts_its_rows_below_a_header_of_any_height() {
+    for direction in [WritingDirection::LeftToRight, WritingDirection::RightToLeft] {
+        let along = |x: f32| match direction {
+            WritingDirection::LeftToRight => x,
+            WritingDirection::RightToLeft => 300.0 - x,
+        };
+        let (mut view, state) = grid("table-header { height: 50px; }", direction);
+        let probe = along(50.0) as u32;
+        assert_eq!(down(&view, probe, BLUE), [0, 50]);
+        assert_eq!(down(&view, probe, GREEN), [50, 200]);
+        view.click(at(along(50.0), 51.0));
+        view.settle();
+        assert_eq!(state.selection.get(), HashSet::from([0]));
+        view.click(at(along(50.0), 79.0));
+        view.settle();
+        assert_eq!(state.selection.get(), HashSet::from([1]));
+
+        drag(&mut view, at(along(97.0), 48.0), at(along(137.0), 48.0));
+        assert_eq!(state.widths.get()[0], 140.0, "grabbed low in the header");
+    }
+}
+
+#[test]
+fn a_header_grows_with_the_text_also_when_a_desktop_theme_sizes_it() {
+    let twice = TextScale::sampled(TextScale::SAMPLED.map(|size| size * 2.0));
+    for (app, desktop, height) in [
+        ("", "", 28),
+        ("table-header { height: 40px; }", "", 40),
+        ("", "table-header { min-height: 44px; }", 44),
+    ] {
+        let (mut view, _) = grid(app, WritingDirection::LeftToRight);
+        view.app().set_desktop_stylesheets(vec![sheet(desktop)]);
+        view.settle();
+        assert_eq!(down(&view, 50, BLUE), [0, height]);
+        view.app().set_text_scale(twice);
+        view.settle();
+        assert_eq!(down(&view, 50, BLUE), [0, height * 2]);
+        view.app().set_text_scale(TextScale::default());
+        view.settle();
+        assert_eq!(down(&view, 50, BLUE), [0, height]);
+    }
+}
+
+#[test]
+fn a_table_works_without_a_header_and_under_a_huge_one() {
+    let (mut view, state) = grid("table-header { height: 0; }", WritingDirection::LeftToRight);
+    assert_eq!(down(&view, 50, GREEN), [0, 200]);
+    view.click(at(50.0, 29.0));
+    view.settle();
+    assert_eq!(state.selection.get(), HashSet::from([1]));
+
+    let (mut view, state) = grid(
+        "table-header { height: 9000px; }",
+        WritingDirection::LeftToRight,
+    );
+    assert_eq!(down(&view, 50, BLUE), [0, 200]);
+    drag(&mut view, at(97.0, 100.0), at(117.0, 100.0));
+    assert_eq!(state.widths.get()[0], 120.0);
+}
+
+#[test]
+fn the_borders_of_a_table_leave_the_handles_at_the_columns() {
+    let rules = "table-header { border: 0 solid #ff0000; border-bottom-width: 4px; }
+        table-row { border: 0 solid #ffffff; border-bottom-width: 3px; }
+        table-header-cell, table-cell { border: 20px solid #ff00ff; border-width: 0 20px 0 30px; }
+        table-resize-handle { background: #ffff00; }";
+    let magenta = [255, 0, 255, 255];
+    let yellow = [255, 255, 0, 255];
+    for direction in [WritingDirection::LeftToRight, WritingDirection::RightToLeft] {
+        let rtl = direction == WritingDirection::RightToLeft;
+        let along = |x: f32| if rtl { 300.0 - x } else { x };
+        let (mut view, state) = grid(rules, direction);
+        assert_eq!(down(&view, along(50.0) as u32, [255, 0, 0, 255]), [24, 28]);
+        for bottom in [56, 84] {
+            assert_eq!(
+                view.pixel(along(50.0) as u32, bottom - 3),
+                Some([255, 255, 255, 255])
+            );
+            assert_eq!(view.pixel(along(50.0) as u32, bottom - 4), Some(GREEN));
+        }
+        let edges = if rtl { [100, 300] } else { [0, 200] };
+        assert_eq!(across(&view, 40, magenta), edges, "the cells");
+        let handles = (0..300).filter(|&x| view.pixel(x, 10) == Some(yellow));
+        let expected = if rtl {
+            (100..106).chain(200..206)
+        } else {
+            (94..100).chain(194..200)
+        };
+        assert!(handles.eq(expected), "six pixels at the end of each column");
+
+        drag(&mut view, at(along(97.0), 10.0), at(along(137.0), 10.0));
+        assert_eq!(state.widths.get()[0], 140.0);
+        let x = if rtl { 160 } else { 134 };
+        assert_eq!(view.pixel(x, 10), Some(yellow), "the handle came along");
+        assert_ne!(view.pixel(if rtl { 159 } else { 133 }, 10), Some(yellow));
+    }
 }

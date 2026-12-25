@@ -2994,6 +2994,15 @@ impl WidgetTree {
             .as_ref()
             .map_or(&crate::stylesheet::Ink::Independent, |paint| &paint.text);
         text.color = self.sample_text(id, &resolved, target, ink);
+        let watchers = node.handlers.watchers.as_ref();
+        if watchers.is_some_and(|watchers| watchers.height_follows_text) {
+            let growth = self.text_scale.line_box_growth();
+            for height in [&mut resolved.layout.height, &mut resolved.layout.min_height] {
+                if let Length::Px(height) = height {
+                    *height *= growth;
+                }
+            }
+        }
         resolved.layout.compute_lengths(&text);
         let missing_text = resolved.text.color.map_or_else(
             || {

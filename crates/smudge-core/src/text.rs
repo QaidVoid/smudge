@@ -105,6 +105,14 @@ impl TextScale {
         let (low, high) = (self.scaled[above - 1], self.scaled[above]);
         low + (high - low) * ((size - from) / (to - from))
     }
+
+    /// Returns how many times as high a box around one line of text has to
+    /// be, at least once, for the text the person wants.
+    #[doc(hidden)]
+    pub fn line_box_growth(&self) -> f32 {
+        const BODY: f32 = 14.0;
+        (self.scaled(BODY, TextRole::Body) / BODY).max(1.0)
+    }
 }
 
 impl Default for TextScale {

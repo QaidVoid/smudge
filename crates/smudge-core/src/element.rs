@@ -3344,6 +3344,16 @@ impl<W: Widget> Element<W> {
         self
     }
 
+    /// Makes a `height` and a `min-height` in pixels as much higher as the
+    /// person wants body text larger, wherever they come from. This suits a
+    /// box around one line of text whose height a stylesheet sets.
+    #[doc(hidden)]
+    pub fn height_follows_text(mut self) -> Self {
+        let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
+        watchers.height_follows_text = true;
+        self
+    }
+
     /// Records where a primary press began for the closest enclosing
     /// [`Self::on_drag_claim`] observer.
     ///

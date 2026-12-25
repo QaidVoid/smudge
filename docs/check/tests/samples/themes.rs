@@ -236,3 +236,41 @@ fn a_scrollbar_takes_its_width_and_its_shortest_thumb_from_a_sheet() {
     });
     assert_eq!(thumb, Some((8.0, 40.0)));
 }
+
+#[test]
+fn a_table_draws_its_lines_below_a_higher_header() {
+    use smudge::prelude::*;
+    use std::rc::Rc;
+
+    let mut app = sized(
+        "table-header { height: 40px; border-bottom-width: 2px; }
+        table-row { border-width: 0 0 1px; }
+        table-header-cell, table-cell { border-width: 0 1px 0 0; }",
+        || {
+            let rows: Rc<[u32]> = Rc::from([1, 2, 3]);
+            table(
+                [Column::new("Lap", 120.0, 60.0, Align::Start, false)],
+                move || Rc::clone(&rows),
+                |row| *row,
+                |row, _| label(row.to_string()),
+            )
+            .height(px(300.0))
+        },
+    );
+    app.frame();
+    let mut parts = Vec::new();
+    app.visit_tree(|node| {
+        let details = app.node_details(node.id).expect("the node is mounted");
+        let (rect, content) = (details.boxes.border, details.boxes.content);
+        match details.styles.name {
+            Some("table-header") => {
+                parts.push((rect.y0, rect.y1, rect.y1 - content.y1));
+            }
+            Some("table-row") if parts.len() < 3 => {
+                parts.push((rect.y0, rect.y1, rect.y1 - content.y1));
+            }
+            _ => {}
+        }
+    });
+    assert_eq!(parts, [(0.0, 40.0, 2.0), (40.0, 68.0, 1.0), (68.0, 96.0, 1.0)]);
+}

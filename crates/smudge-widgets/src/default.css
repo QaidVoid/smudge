@@ -449,6 +449,8 @@ split-divider:focus-visible {
     border-color: contrast-color(var(--accent));
 }
 
+table-header { height: 28px; }
+
 table-header-cell, table-cell {
     padding: 0 var(--space-medium);
     align-items: center;

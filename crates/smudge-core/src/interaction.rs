@@ -380,6 +380,8 @@ pub(crate) struct Watchers {
     pub(crate) keep_pointer_drag: bool,
     /// Leaves fingers to what is below the node and its descendants.
     pub(crate) passes_fingers: bool,
+    /// Lets the height of the node grow with the text the person wants.
+    pub(crate) height_follows_text: bool,
     /// Clears state armed by a cancelled primary press.
     pub(crate) pointer_cancel: Option<Box<dyn FnMut()>>,
     /// Scrolls the node under a finger, or leaves a drag to the ancestors.

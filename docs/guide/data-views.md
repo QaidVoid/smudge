@@ -147,7 +147,7 @@ let view = table(
 .height(px(400.0));
 ```
 
-The rows are keyed exactly as a keyed virtual list keys them, and only the rows near the viewport mount, so the table scrolls a hundred thousand rows as easily as twenty. All rows have the same height, 28 logical pixels unless `.row_height(height)` sets another, and they grow with the text size that the person wants.
+The rows are keyed exactly as a keyed virtual list keys them, and only the rows near the viewport mount, so the table scrolls a hundred thousand rows as easily as twenty. All rows have the same height, 28 logical pixels unless `.row_height(height)` sets another, and they grow with the text size that the person wants. The header takes its height and its lines [from a stylesheet](./themes#change-the-sizes-of-a-control).
 
 A drag on a header cell's right edge resizes its column, never below its minimum. Pressing a sortable header cycles its sort through ascending, descending and none. The table never reorders the rows: it writes the column and the direction to `view.sort()`, and the application sorts its rows to match before the next frame. `view.selection()` holds the keys of the selected rows, and `view.widths()` holds the widths the user dragged, which an application can persist:
 
