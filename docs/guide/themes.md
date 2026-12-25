@@ -170,6 +170,40 @@ let underscore = Element::new(Underscore)
     .height(px(8.0));
 ```
 
+## Bring your own marks and signs
+
+`mark-path` puts a shape of your own in the place of a check mark, an arrow
+or a triangle, and `content` replaces a sign that is text. This theme has a
+square check mark, an open triangle for sections and its own close signs:
+
+```css
+checkbox mark, menu-item mark, task-check {
+    mark-path: path("M2 6.5L5 9.5 10.5 3");
+    stroke-width: 2px;
+    stroke-linecap: butt;
+    stroke-linejoin: miter;
+}
+disclosure { mark-path: path("M4 2l4 4-4 4") stroke; }
+collapsible-header:expanded > disclosure { mark-path: path("M2 4l4 4 4-4") stroke; }
+window-button.close mark { mark-path: path("M3 3l6 6m0-6L3 9"); }
+dock-close > label { content: "\2715"; }
+```
+
+A path is SVG path data in a box of 12 by 12, which stretches over the
+element. To convert an icon with a box of 24, halve its numbers. The shape
+is stroked or filled as the one it replaces, unless `stroke` or `fill`
+follows the path. Name the elements you mean, because a rule for `mark` alone
+also changes the arrows of the dropdowns and the buttons of the window.
+
+The classes `.ascending` and `.descending` tell the marks of a sorted table
+apart, and `title-bar.maximized .maximize mark` is the button that restores
+the window. What a screen reader says stays the same. See
+[marks and signs](/reference/stylesheets#marks-and-signs) for the elements
+and the limits.
+
+A widget of your own takes a `mark-path` when it passes its shape through
+`cx.style.paint.styled_mark`.
+
 ## Change the sizes of a control
 
 The parts of a control have ordinary sizes, and the pointer, a finger and the

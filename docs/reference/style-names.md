@@ -66,11 +66,11 @@ as other sliders. Scope their rules under `color-popup`.
 
 | Name | Role | Classes and conditions |
 | --- | --- | --- |
-| `collapsible`, `collapsible-header`, `disclosure`, `collapsible-content` | Foldable group, header, triangle and body | `:expanded` on the header |
+| `collapsible`, `collapsible-header`, `disclosure`, `collapsible-content` | Foldable group, header, triangle and body. [`mark-path`](/reference/stylesheets#marks-and-signs) replaces the triangle | `:expanded` on the header |
 | `backdrop`, `dialog` | Modal cover and dialog content | `dialog` is a slot on the supplied content itself. Its own name still matches |
 | `menu-bar`, `menu-title` | Menu bar and top-level trigger | `:expanded` on the open trigger |
 | `menu`, `menu-item`, `menu-separator` | Popup, a scroll view, and the rows and dividers in its content | `:checked` on a checked item and `:expanded` on an open submenu item |
-| `menu-check-space`, `menu-shortcut`, `menu-arrow` | Reserved check space, shortcut and submenu arrow | A check uses `mark` |
+| `menu-check-space`, `menu-shortcut`, `menu-arrow` | Reserved check space, shortcut and submenu arrow. [`content`](/reference/stylesheets#marks-and-signs) replaces the arrow | A check uses `mark` |
 | `tabs`, `tab-list`, `tab`, `tab-panel` | Container, tab strip, choice and content | `:selected` on the chosen tab |
 
 ## Window frames
@@ -96,13 +96,13 @@ as other sliders. Scope their rules under `color-popup`.
 | `drop-indicator` | Insertion line in a reorderable list | Row contents keep the names their builder gives them |
 | `split`, `split-divider` | Split panes and their divider. [`width` in a row and `height` in a column](/guide/themes#change-the-sizes-of-a-control) set its thickness | `.row` or `.column` on the divider, and `.hover` while the pointer can grab it |
 | `table`, `table-header`, `table-header-cell` | Data view, header and header cell | |
-| `table-heading`, `table-sort-arrow`, `table-resize-handle` | Heading text, sort indication and resize grip | The arrow uses `color` |
+| `table-heading`, `table-sort-arrow`, `table-resize-handle` | Heading text, sort indication and resize grip. The arrow uses `color` and takes a [`mark-path`](/reference/stylesheets#marks-and-signs) | `.ascending` or `.descending` on the arrow |
 | `table-row`, `table-cell` | Body row and cell | `:selected` on a selected row |
 | `tree`, `tree-item` | Tree and visible entries | `:selected` and `:expanded` on the item |
 | `dock`, `dock-strip`, `dock-panel` | Dock layout, tab strip and panel. [`height`](/guide/themes#change-the-sizes-of-a-control) sizes the strip | |
-| `dock-tab`, `dock-close` | Panel selector and its close button | `:selected` on the chosen tab |
+| `dock-tab`, `dock-close` | Panel selector and its close button with a `label`, whose cross [`content`](/reference/stylesheets#marks-and-signs) replaces | `:selected` on the chosen tab |
 | `dock-drag-preview`, `dock-drop-zone` | Dragged title preview and destination | |
-| `dock-floating`, `dock-grip` | Floating panel and drag handle. The [`padding`](/guide/themes#change-the-sizes-of-a-control) of the panel resizes it | |
+| `dock-floating`, `dock-grip` | Floating panel and drag handle with a `label`, whose sign [`content`](/reference/stylesheets#marks-and-signs) replaces. The [`padding`](/guide/themes#change-the-sizes-of-a-control) of the panel resizes it | |
 
 The token `--scrollbar-width` sets the thickness of the scrollbars, 8
 logical pixels by default, and the `padding` of a `scrollbar` the inset of
@@ -139,13 +139,13 @@ separate child box.
 | Name | Role | Classes and conditions |
 | --- | --- | --- |
 | `markdown`, `markdown-block` | Document and block | `.top-level` on top-level blocks |
-| `markdown-list`, `markdown-list-item` | List and ordinary item | |
-| `task-item`, `task-box`, `task-check` | Task row, painted box and check. The check follows `width` and `height` and the stroke properties | `:checked` on the task row. An unnamed wrapper surrounds the box |
+| `markdown-list`, `markdown-list-item` | List and ordinary item, with its bullet or number in a direct `label`. [`content`](/reference/stylesheets#marks-and-signs) replaces the bullet | |
+| `task-item`, `task-box`, `task-check` | Task row, painted box and check. The check follows `width` and `height`, the stroke properties and [`mark-path`](/reference/stylesheets#marks-and-signs) | `:checked` on the task row. An unnamed wrapper surrounds the box |
 | `code-block`, `code-header` | Fenced code and header with its label and copy button | |
 | `thematic-break` | Horizontal rule | |
 | `blockquote`, `blockquote-bar` | Quote and vertical rule | |
 | `markdown-table`, `markdown-cell` | Table grid and cell | `.header` on the first row's cells |
-| `footnotes`, `footnote-list`, `footnote` | Notes section, list and entry | |
+| `footnotes`, `footnote-list`, `footnote` | Notes section, list and entry. [`content`](/reference/stylesheets#marks-and-signs) replaces the link back to the reference | |
 | `code-view` | Code viewer | |
 | `diff-view`, `diff-line`, `diff-line-number` | Diff, line and number | `.added`, `.removed`, `.context`, `.hunk` or `.file` on the line |
 

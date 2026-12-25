@@ -22,8 +22,8 @@ use smudge_core::window;
 use smudge_image::ImageSource;
 use smudge_text::{
     FontWeight, InlineImage, RichText, SelectableExt, Span, SpanStyle,
-    begin_selection_scope_reveal, label, rich_text, selection_scope_appending,
-    selection_scope_appending_revealing,
+    begin_selection_scope_reveal, label, rich_sign, rich_text, selection_scope_appending,
+    selection_scope_appending_revealing, sign,
 };
 use smudge_widgets::{
     ScrollAxis, ScrollExt, button, image, row, scroll, virtual_column_keyed_revealing,
@@ -312,7 +312,9 @@ const ESTIMATE: f32 = 32.0;
 /// A `markdown-list` contains `markdown-list-item` or read-only `task-item`
 /// rows. Use `task-item:checked` for a checked row. Its `task-box` contains
 /// the `task-check` mark, which follows `width`, `height` and the stroke
-/// properties.
+/// properties and which `mark-path` replaces. A `content` replaces the bullet
+/// of a `markdown-list-item` and the link of a `footnote` back to its
+/// reference.
 ///
 /// # Panics
 ///
@@ -933,12 +935,9 @@ fn notes_view(
                 .child(label(format!("{number}.")).min_width(px(22.0)).shrink(0.0))
                 .child(view.children(path).grow(1.0).shrink(1.0))
                 .child(clear_of_scrollbar(
-                    rich_text(move || {
-                        let back = Rc::clone(&back);
-                        Rc::from([Span::link(BACK, move || {
-                            back.go(Jump::Reference(number), key.generation)
-                        })])
-                    })
+                    rich_sign(Span::link(BACK, move || {
+                        back.go(Jump::Reference(number), key.generation)
+                    }))
                     .class("code-chips"),
                 ));
             jumps
@@ -1233,10 +1232,10 @@ impl View {
                     Some(checked) => task_marker(checked).into_any(),
                     None => {
                         let marker = match start {
-                            Some(first) => format!("{}.", first + u64::from(item)),
-                            None => String::from("•"),
+                            Some(first) => label(format!("{}.", first + u64::from(item))),
+                            None => sign("•"),
                         };
-                        label(marker).min_width(px(22.0)).shrink(0.0).into_any()
+                        marker.min_width(px(22.0)).shrink(0.0).into_any()
                     }
                 };
                 let mut inside: Vec<u32> = path.to_vec();
@@ -1869,7 +1868,11 @@ impl Widget for TaskCheck {
                 .with_join(LineJoin::Round),
         );
         let path = Path::polyline([at(2.0, 6.0), at(5.0, 9.0), at(10.0, 3.0)]);
-        out.push(PaintOp::Path(Arc::new(PathPaint::stroked(path, stroke))));
+        let shown = cx
+            .style
+            .paint
+            .styled_mark(area, PathPaint::stroked(path, stroke));
+        out.push(PaintOp::Path(Arc::new(shown)));
     }
 }
 

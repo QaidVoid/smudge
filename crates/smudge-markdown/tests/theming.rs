@@ -271,6 +271,101 @@ fn the_check_of_a_task_follows_its_size_and_its_stroke() {
 }
 
 #[test]
+fn a_stylesheet_replaces_the_check_of_a_task() {
+    let mut view = document("- [x] done\n- [ ] open\n");
+    let ink = "task-check { color: #ff00ff !important; stroke-width: 2px; stroke-linecap: butt;";
+    view.apply(format!("{ink} mark-path: path('M6 0V12'); }}"));
+    let count = |view: &Scene| {
+        let all = (0..240).flat_map(|y| (0..360).map(move |x| (x, y)));
+        all.filter(|&(x, y)| view.marked(x, y)).count()
+    };
+    assert_eq!(count(&view), 24, "a line in the done task alone");
+    view.css
+        .set(format!("{ink} mark-path: path('M0 0H12V3H0Z') fill; }}"));
+    assert!(!view.window.frame().layout_ran);
+    view.window.assert_matches_full_repaint();
+    assert_eq!(count(&view), 36);
+}
+
+#[test]
+fn a_stylesheet_replaces_the_bullet_and_not_the_numbers() {
+    let mut view = document("- Item\n\n1. First\n");
+    let said = |view: &mut Scene| -> Vec<_> {
+        let nodes = view.window.app().semantics_nodes();
+        nodes.into_iter().map(|node| node.value).collect()
+    };
+    let before = said(&mut view);
+    assert!(before.contains(&Some("\u{2022}".to_owned())));
+    let glyphs = |view: &mut Scene| -> usize {
+        let items = view.window.app().display_list().items();
+        items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.glyphs.len()),
+                _ => None,
+            })
+            .sum()
+    };
+    let own = glyphs(&mut view);
+    view.apply("markdown-list-item label { content: '-->'; }");
+    assert_eq!(glyphs(&mut view), own + 2, "one bullet of three glyphs");
+    assert_eq!(said(&mut view), before);
+    view.apply("markdown-list-item label { content: ''; }");
+    assert_eq!(glyphs(&mut view), own - 1);
+    assert_eq!(said(&mut view), before);
+}
+
+#[test]
+fn a_replaced_back_link_reads_and_works_as_before() {
+    let mut view = document("Item[^a]\n\n[^a]: Note\n");
+    let link = |view: &mut Scene| {
+        let nodes = view.window.app().semantics_nodes();
+        let node = nodes
+            .into_iter()
+            .find(|node| node.value.as_deref() == Some("^"));
+        let node = node.expect("the link reads as before");
+        assert_eq!(node.links.as_slice(), std::slice::from_ref(&(0..1)));
+        let stop = view.window.app().focus_stop_rect(node.id, 0);
+        (node.bounds, stop.expect("the link takes the focus"))
+    };
+    let (own, _) = link(&mut view);
+    for (content, wider) in [("back", true), ("", false)] {
+        view.apply(format!("footnote rich-text {{ content: '{content}'; }}"));
+        let (bounds, stop) = link(&mut view);
+        assert_eq!(bounds.width() > own.width(), wider, "{content}");
+        assert!(!stop.is_empty(), "{content}");
+    }
+}
+
+#[test]
+fn a_press_on_a_replaced_back_link_jumps_back() {
+    let text = format!("[^a] item\n\n{}[^a]: Note\n", "Filler\n\n".repeat(40));
+    let mut view = document(&text);
+    view.apply("footnote rich-text { content: 'back'; }");
+    let bounds = |view: &mut Scene, text: &str| {
+        let nodes = view.window.app().semantics_nodes();
+        let node = nodes
+            .into_iter()
+            .find(|node| node.value.as_deref() == Some(text));
+        node.map(|node| node.bounds)
+            .filter(|at| at.y0 >= 0.0 && at.y1 <= 240.0)
+    };
+    let press = |view: &mut Scene, x: f32, y: f32| {
+        view.window.click(Point { x, y });
+        view.window.settle();
+    };
+    let item = bounds(&mut view, "\u{b9} item").expect("the reference shows");
+    press(&mut view, item.x0 + 2.0, (item.y0 + item.y1) / 2.0);
+    let back = bounds(&mut view, "^").expect("the note shows");
+    assert_eq!(bounds(&mut view, "\u{b9} item"), None);
+    press(&mut view, back.x1 - 4.0, (back.y0 + back.y1) / 2.0);
+    assert!(
+        bounds(&mut view, "\u{b9} item").is_some(),
+        "the end of the sign works"
+    );
+}
+
+#[test]
 fn lists_quotes_tables_and_footnotes_expose_their_own_parts() {
     let mut view = document("> Quote\n\n---\n\n- Item[^a]\n\n[^a]: Note\n");
     for name in [

@@ -187,6 +187,8 @@ Default, desktop and app sheets can set these properties.
 | `stroke-linecap` | `butt`, `round`, `square` | No |
 | `stroke-linejoin` | `miter`, `round`, `bevel` | No |
 | `stroke-width` | Length. Zero draws no line | No |
+| `mark-path` | `path("...")` with SVG path data, then optionally `fill` or `stroke`. [Only for marks](#marks-and-signs) | No |
+| `content` | One quoted string of at most 64 characters. An empty one shows nothing. [Only for signs](#marks-and-signs) | No |
 | `border` | Width, `solid` or `none`, and color in any order. Also `none` alone | No |
 | `border-radius` | One to four lengths | No |
 | `border-top-left-radius`, `border-top-right-radius`, `border-bottom-right-radius`, `border-bottom-left-radius` | Length | No |
@@ -220,8 +222,54 @@ element that draws, because its children do not inherit them.
 spinner { stroke-linecap: butt; }
 ```
 
+#### Marks and signs
+
+`mark-path` replaces the shape that a `mark`, a `disclosure`, a
+`table-sort-arrow` and a `task-check` draw. The path lies in a box of 12 by
+12 units with the origin at the top left, which stretches over the content
+box of the element. One unit is one logical pixel at the default size of a
+`mark`, a `disclosure` and a `task-check`. A shape can reach past its box.
+
+- The data takes the commands `M`, `L`, `H`, `V`, `C`, `S`, `Q`, `T`, `A`
+  and `Z`, absolute in upper case and relative in lower case. It starts with
+  `M` or `m`. Numbers need only the space that tells them apart, so
+  `M.5-1 2 3` works. Empty data draws nothing.
+- The new shape is stroked where the built-in one is, in a `mark` and a
+  `task-check`, and filled in a `disclosure` and a `table-sort-arrow`. Add
+  `fill` or `stroke` after the path to choose. A stroke follows the stroke
+  properties, and in place of a filled shape it is 1.5 logical pixels wide
+  with round ends and corners. A fill uses the nonzero rule.
+- A right-to-left layout mirrors the shape of a closed `disclosure`, so draw
+  the one that points right.
+- Data of more than 4,096 bytes, or with a point more than 1,000,000 units
+  from the origin, is an error like any other wrong value.
+
+`content` replaces the text of these signs and has no effect on any other
+element:
+
+| Selector | Sign |
+| --- | --- |
+| `menu-arrow` | The arrow of an item with a submenu |
+| `dock-close > label` | The cross that closes a dock panel |
+| `dock-grip > label` | The grip of a floating panel |
+| `markdown-list-item > label` | The bullet of a list. The numbers of a numbered list stay |
+| `footnote rich-text` | The link from a footnote back to its reference |
+
+Assistive technology goes on to read the built-in sign and the name of its
+control. A new sign changes the layout. Pick a character that the fonts of
+the app have. In a right-to-left layout `menu-arrow` points left with a
+character that Unicode mirrors, such as `\203a` or `>`, and not with an
+arrow such as `\2192`.
+
+```css
+collapsible-header:expanded > disclosure { mark-path: path("M2 4l4 4 4-4") stroke; }
+menu-arrow { content: "\bb"; }
+```
+
+Both properties return to the built-in look with `initial`.
+
 The spring animates background, border and text colors, radii and opacity.
-Strokes, layout, text metrics and alignment change immediately. Reduced motion skips the
+Strokes, marks, signs, layout, text metrics and alignment change immediately. Reduced motion skips the
 transition.
 
 ### Structural

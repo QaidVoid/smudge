@@ -325,3 +325,68 @@ fn the_caret_of_a_field_is_two_pixels_wide() {
         .count();
     assert_eq!(carets, 1);
 }
+
+#[test]
+fn a_theme_brings_its_own_check_mark_and_close_sign() {
+    use smudge::core::paint::{DisplayItem, PaintOp};
+    use smudge::core::stylesheet::Stylesheet;
+    use smudge::prelude::*;
+    use smudge::widgets::checkbox;
+    use smudge::widgets::dock::{DockLayout, DockNode, DockPanel, dock};
+
+    let theme = Stylesheet::parse(
+        "theme.css",
+        r#"checkbox mark, menu-item mark, task-check {
+            mark-path: path("M2 6.5L5 9.5 10.5 3");
+            stroke-width: 2px;
+            stroke-linecap: butt;
+            stroke-linejoin: miter;
+        }
+        disclosure { mark-path: path("M4 2l4 4-4 4") stroke; }
+        collapsible-header:expanded > disclosure { mark-path: path("M2 4l4 4 4-4") stroke; }
+        window-button.close mark { mark-path: path("M3 3l6 6m0-6L3 9"); }
+        dock-close > label { content: "\2715"; }"#,
+    );
+    assert!(theme.diagnostics().is_empty(), "{:?}", theme.diagnostics());
+
+    TextSystem::bundled_only().install();
+    let layout = DockLayout::new(DockNode::Group {
+        panels: vec!["Mail".into()],
+        active: "Mail".into(),
+    });
+    let layout = RwSignal::new(layout.expect("one panel is a layout"));
+    let mut app = smudge::core::App::new(config(), move || {
+        let mail = |key: &str| DockPanel::new(key.to_owned(), || label("Mail"));
+        column()
+            .child(checkbox("Unread", RwSignal::new(true)))
+            .child(dock(layout.clone(), mail).width(px(120.0)).height(px(48.0)))
+    });
+    app.frame();
+    let shown = |app: &smudge::core::App| {
+        let (mut shapes, mut glyphs) = (Vec::new(), Vec::new());
+        for item in app.display_list().items() {
+            match item {
+                DisplayItem::Op(PaintOp::Path(path)) => {
+                    let stroke = path.stroke.as_ref().map(|stroke| stroke.width);
+                    shapes.push((path.path.bounds().width(), stroke));
+                }
+                DisplayItem::Op(PaintOp::Glyphs(run)) => {
+                    glyphs.extend(run.glyphs.iter().map(|glyph| glyph.id));
+                }
+                _ => {}
+            }
+        }
+        (shapes, glyphs)
+    };
+    let names = |app: &mut smudge::core::App| -> Vec<_> {
+        let nodes = app.semantics_nodes().into_iter();
+        nodes.map(|node| (node.label, node.value)).collect()
+    };
+    let (own, said) = (shown(&app), names(&mut app));
+    app.set_desktop_stylesheets(vec![theme]);
+    app.frame();
+    let (shapes, glyphs) = shown(&app);
+    assert_eq!(shapes, [(8.5, Some(2.0))]);
+    assert_ne!(glyphs, own.1, "the close sign differs");
+    assert_eq!(names(&mut app), said);
+}
