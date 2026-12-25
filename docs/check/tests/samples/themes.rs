@@ -151,3 +151,39 @@ fn a_widget_of_the_app_follows_the_stroke_of_a_sheet() {
         .collect();
     assert_eq!(widths, [3.0]);
 }
+
+/// Shows `view` in a window of 400 by 300 pixels with the rules of `css` and
+/// returns the window after its first frame.
+fn sized<E: smudge::prelude::IntoElement + 'static>(
+    css: &str,
+    view: impl Fn() -> E + 'static,
+) -> smudge::core::App {
+    let sheet = smudge::core::stylesheet::Stylesheet::parse("sizes.css", css);
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    let mut app = smudge::core::App::new(config(), view);
+    app.set_viewport(smudge::prelude::Size::new(400.0, 300.0), 1.0);
+    app.add_stylesheet(sheet);
+    app.frame();
+    app
+}
+
+#[test]
+fn a_slider_takes_the_sizes_of_a_sheet() {
+    use smudge::core::semantics::Role;
+    use smudge::prelude::*;
+    use smudge::widgets::range_slider;
+
+    let app = sized(
+        "slider, range-slider { height: 32px; }
+        slider-track { height: 8px; border-radius: 4px; }
+        slider-thumb { width: 24px; height: 24px; border-radius: 12px; }",
+        || range_slider(RwSignal::new(0.0), RwSignal::new(1.0), 0.0..=1.0),
+    );
+    let thumbs: Vec<Size> = app
+        .semantics_nodes()
+        .iter()
+        .filter(|node| node.role == Role::Slider)
+        .map(|node| node.bounds.size())
+        .collect();
+    assert_eq!(thumbs, [Size::new(24.0, 24.0); 2]);
+}

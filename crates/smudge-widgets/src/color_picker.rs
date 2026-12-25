@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use smudge_core::element::{Element, Placement};
-use smudge_core::geometry::{Color, Point, Rect};
+use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::image::Image;
 use smudge_core::input::{Drag, Handled, Key, KeyEvent};
 use smudge_core::reactive::{Memo, RwSignal, prelude::*};
@@ -16,8 +16,8 @@ use smudge_core::window::Cursor;
 use smudge_text::{TextInputExt, text_input};
 
 use crate::containers::column;
-use crate::controls::{RING, TRACK_INSET, slider_with_track};
-use crate::image::{ImageView, image};
+use crate::controls::{RING, slider_with_track};
+use crate::image::image;
 
 /// The side the swatch image is sampled for, including the default ring.
 const SWATCH: f32 = 32.0;
@@ -28,8 +28,8 @@ const SQUARE: f32 = 200.0;
 /// The side of the square's marker, its outline included.
 const MARKER: f32 = 14.0;
 
-/// The height of a slider's track, as the slider paints it.
-const TRACK: f32 = 4.0;
+/// The rows of pixels in the picture of the hues.
+const HUE_ROWS: u32 = 4;
 
 /// The two colors of the checkerboard that shows how opaque a color is.
 const CHECKER: [Color; 2] = [Color::rgb(255, 255, 255), Color::rgb(204, 204, 204)];
@@ -175,7 +175,7 @@ fn square_image(hue: f64) -> Image {
 /// back to red, one pixel per degree.
 fn hue_track() -> Image {
     let degrees = 360_u32;
-    let rows = TRACK as u32;
+    let rows = HUE_ROWS;
     let mut pixels = Vec::with_capacity((degrees * rows * 4) as usize);
     for _ in 0..rows {
         for degree in 0..degrees {
@@ -195,12 +195,11 @@ fn hue_track() -> Image {
 
 /// The track of the alpha slider: `color` over the checkerboard, with
 /// nothing of it at the left and all of it at the right. Its pixels are
-/// twice the track's size, so the checkerboard keeps squares of two logical
-/// pixels at the scale of one and of two.
-fn alpha_track(color: Color) -> Image {
-    let width = 2.0 * (SQUARE - 2.0 * TRACK_INSET);
-    let height = 2.0 * TRACK;
-    let (width, height) = (width as u32, height as u32);
+/// twice the `size` layout gave the track, so the checkerboard keeps squares
+/// of two logical pixels at the scale of one and of two.
+fn alpha_track(color: Color, size: Size) -> Image {
+    let pixels = |length: f32| (length.round() * 2.0).clamp(2.0, 4096.0) as u32;
+    let (width, height) = (pixels(size.width), pixels(size.height));
     let mut pixels = Vec::with_capacity((width * height * 4) as usize);
     for y in 0..height {
         for x in 0..width {
@@ -474,7 +473,9 @@ fn popup(parts: Parts) -> Element<Panel> {
         Memo::new(move || square_image(hue.get()))
     };
     let hue_image = hue_track();
+    let alpha_size = crate::signal(Size::default());
     let alpha_image = {
+        let size = alpha_size.clone();
         let (hue, saturation, value) = (hue.clone(), saturation.clone(), value.clone());
         Memo::new(move || {
             alpha_track(
@@ -485,6 +486,7 @@ fn popup(parts: Parts) -> Element<Panel> {
                     alpha: 1.0,
                 }
                 .to_color(),
+                size.get(),
             )
         })
     };
@@ -619,7 +621,7 @@ fn popup(parts: Parts) -> Element<Panel> {
                 hue,
                 0.0..=360.0,
                 1.0,
-                track(image(move || Some(hue_image.clone()))),
+                image(move || Some(hue_image.clone())).style_name("slider-track"),
             )
             .class("hue")
             .accessible_label("Hue"),
@@ -629,7 +631,13 @@ fn popup(parts: Parts) -> Element<Panel> {
                 alpha,
                 0.0..=1.0,
                 0.01,
-                track(image(move || Some(alpha_image.get()))),
+                image(move || Some(alpha_image.get()))
+                    .style_name("slider-track")
+                    .on_layout(move |rect| {
+                        if alpha_size.read(|size| *size != rect.size()) {
+                            alpha_size.set(rect.size());
+                        }
+                    }),
             )
             .class("alpha")
             .accessible_label("Alpha"),
@@ -643,17 +651,6 @@ fn popup(parts: Parts) -> Element<Panel> {
                 .accessible_description("A color as #rrggbb or #rrggbbaa")
                 .placeholder("#rrggbb"),
         )
-}
-
-/// A slider's track, which fills the rectangle the slider paints its own
-/// track in.
-fn track(paint: Element<ImageView>) -> Element<ImageView> {
-    paint.style_name("slider-track").absolute().inset(Edges {
-        left: Length::px(TRACK_INSET),
-        right: Length::px(TRACK_INSET),
-        top: Length::px(6.0),
-        bottom: Length::Auto,
-    })
 }
 
 #[cfg(test)]

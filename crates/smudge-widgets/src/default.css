@@ -222,6 +222,8 @@ slider-fill {
 }
 
 slider-thumb {
+    width: 16px;
+    height: 16px;
     border-radius: 8px;
     background-color: var(--surface);
     border: 1.5px solid var(--accent);

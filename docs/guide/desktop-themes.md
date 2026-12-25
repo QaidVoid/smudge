@@ -132,7 +132,8 @@ Use colors, borders, corner radii, the strokes of marks and spinners, outer shad
 minimum sizes, fonts, text decoration and transitions. You can also set
 custom properties. Structural declarations such as `display`, `width`,
 positioning and grid placement are diagnosed and dropped, even with
-`!important`. See the [property tables](/reference/stylesheets#properties)
+`!important`. To enlarge a part, such as the thumb of a slider, use
+`min-width` and `min-height`. See the [property tables](/reference/stylesheets#properties)
 and [control names](/reference/style-names).
 
 An app can override the theme. For an accessibility need, mark the

@@ -49,7 +49,7 @@ the app root. Use `.indeterminate` for an unknown progress value.
 | `radio-group` | Group of choices | `.horizontal` for a row |
 | `radio`, `radio-circle`, `radio-dot` | Choice, ring and dot, with a label | `:checked` and `:selected` on the chosen radio |
 | `slider`, `range-slider` | Single value or pair of values | `.hue` and `.alpha` on the color picker's sliders |
-| `slider-track`, `slider-fill`, `slider-thumb` | Shared rail, fill and thumb names | `.low` and `.high` on the two range thumbs |
+| `slider-track`, `slider-fill`, `slider-thumb` | Shared rail, fill and thumb names. The [size](/guide/themes#change-the-sizes-of-a-control) of the thumb and the `height` of the track are yours to set | `.low` and `.high` on the two range thumbs |
 | `number-field`, `number-editor` | Numeric field and editor region containing a `text-input` | |
 | `number-divider`, `number-steppers`, `number-stepper` | Separator, stepper pair and each button with a mark | `.up` and `.down` on the buttons |
 | `dropdown` | Current option label and a mark | `:expanded` when open |

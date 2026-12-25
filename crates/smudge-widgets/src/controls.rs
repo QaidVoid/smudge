@@ -15,7 +15,9 @@ use smudge_core::paint::PaintOp;
 use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Checked, Role, Semantics, ValueRange};
-use smudge_core::style::{ComputedText, EdgeValues, Edges, Length, WritingDirection, pct, px};
+use smudge_core::style::{
+    Align, ComputedText, EdgeValues, Edges, Length, WritingDirection, pct, px,
+};
 use smudge_core::timer::{self, TimerHandle};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{MeasureInput, PaintCx, Panel, Widget, panel};
@@ -189,26 +191,33 @@ fn short_decimal(value: f64, size: f64) -> Option<f64> {
 /// mouse wheel, in logical pixels.
 const WHEEL_LINE: f32 = 40.0;
 
-/// How far the track of a slider stays from its sides, half the thumb, so
-/// the thumb stays inside at both ends, in logical pixels.
-pub(crate) const TRACK_INSET: f32 = 8.0;
-
-/// A slider's track in the control's local coordinates.
+/// What layout gave a slider: its content box in the control's local
+/// coordinates and the widths of its thumbs.
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Track {
-    start: f32,
+    left: f32,
     size: Size,
+    thumbs: [f32; 2],
 }
 
 impl Track {
+    /// How far the track stays from the sides of the content box, half the
+    /// wider thumb, so a thumb stays inside at both ends. A thumb wider than
+    /// half the slider reaches past the ends instead, so there is always a
+    /// track to drag along.
+    fn inset(self) -> f32 {
+        let [first, second] = self.thumbs;
+        (first.max(second) / 2.0).min(self.size.width / 4.0)
+    }
+
     /// The distance between the thumb's two resting places.
     fn length(self) -> f32 {
-        self.size.width - 2.0 * TRACK_INSET
+        self.size.width - 2.0 * self.inset()
     }
 
     /// Returns the distance from the reading start to the pointer.
     fn along(self, x: f32, direction: WritingDirection) -> f32 {
-        let offset = x - self.start;
+        let offset = x - self.left - self.inset();
         if direction == WritingDirection::RightToLeft {
             self.length() - offset
         } else {
@@ -233,12 +242,13 @@ impl Widget for SliderArea {
     }
 
     fn laid_out(&mut self, rect: Rect, content: Rect) {
-        let track = Track {
-            start: content.x0 - rect.x0 + TRACK_INSET,
+        let measured = Track {
+            left: content.x0 - rect.x0,
             size: content.size(),
+            ..self.track.get()
         };
-        if self.track.read(|current| *current != track) {
-            self.track.set(track);
+        if self.track.read(|current| *current != measured) {
+            self.track.set(measured);
         }
     }
 
@@ -279,6 +289,13 @@ fn value_share(value: &RwSignal<f64>, range: &RangeInclusive<f64>) -> f32 {
 /// The `slider` contains a `slider-track` with a `slider-fill`, and a
 /// `slider-thumb`. It matches `:disabled` when disabled.
 ///
+/// The `width` and the `height` of the thumb and the `height` of the track
+/// are ordinary rules, and the pointer follows them. Both sit in the middle
+/// of the slider's height. The middle of the thumb moves along the track,
+/// which stays half a thumb from each side but never gets shorter than half
+/// the slider, so a wider thumb reaches past the sides. The whole slider
+/// takes presses, however small the thumb is.
+///
 /// ```
 /// use smudge_core::reactive::RwSignal;
 /// use smudge_widgets::slider;
@@ -294,26 +311,17 @@ pub fn slider(value: RwSignal<f64>, range: RangeInclusive<f64>, step: f64) -> El
         range,
         step,
         None,
-        panel()
-            .absolute()
-            .inset(Edges {
-                left: Length::px(TRACK_INSET),
-                right: Length::px(TRACK_INSET),
-                top: Length::px(6.0),
-                bottom: Length::Auto,
-            })
-            .style_name("slider-track")
-            .child(
-                panel()
-                    .height(pct(100.0))
-                    .width(move || pct(value_share(&filled, &spanned)))
-                    .style_name("slider-fill"),
-            ),
+        panel().style_name("slider-track").child(
+            panel()
+                .height(pct(100.0))
+                .width(move || pct(value_share(&filled, &spanned)))
+                .style_name("slider-fill"),
+        ),
     )
 }
 
 /// The slider content box and the gradient painted inside it, in the
-/// same coordinates. The thumb's left edge trails its center by half a thumb.
+/// same coordinates.
 #[derive(Clone, Copy, Default)]
 struct GradientLane {
     content: Rect,
@@ -322,7 +330,7 @@ struct GradientLane {
 
 impl GradientLane {
     fn start_shift(self) -> f32 {
-        self.image.x0 - self.content.x0 - TRACK_INSET
+        self.image.x0 - self.content.x0
     }
 }
 
@@ -347,42 +355,84 @@ pub(crate) fn slider_with_track(
 }
 
 /// Keeps the track and thumb lane out of flow so other children neither
-/// move them nor have to fit beside them. Auto insets anchor the lane in
-/// the content box, but percentage sizes would include the padding.
+/// move them nor have to fit beside them. The frame centers both across the
+/// slider. The lane is as long as the track, and the middle of a thumb moves
+/// along it.
 fn slider_content(
     geometry: RwSignal<Track>,
     gradient: Option<RwSignal<GradientLane>>,
-    track: impl IntoElement,
+    track: Element<impl Widget>,
     lane: Element<Panel>,
 ) -> Element<Panel> {
-    let frame = panel()
-        .absolute()
-        .size(move || geometry.get().size)
-        .child(track);
-    let inset = EdgeValues::Logical {
-        start: px(0.0),
-        end: px(2.0 * TRACK_INSET),
+    let sized = geometry.clone();
+    let inset = move || {
+        let side = px(geometry.get().inset());
+        Edges {
+            left: side,
+            right: side,
+            top: Length::Auto,
+            bottom: Length::Auto,
+        }
+    };
+    let full = |sides: Edges<Length>| Edges {
         top: px(0.0),
         bottom: px(0.0),
+        ..sides
     };
+    let frame = row()
+        .align_items(Align::Center)
+        .absolute()
+        .size(move || sized.get().size)
+        .child(track.absolute().inset(inset.clone()));
+    let lane = lane.row().align_items(Align::Center).absolute();
     let Some(gradient) = gradient else {
-        return frame.child(lane.absolute().inset(inset));
+        return frame.child(lane.inset(move || full(inset())));
     };
     let measured = gradient.clone();
     frame
         .on_layout(move |rect| measured.update(|g| g.content = rect))
-        .child(lane.absolute().inset(move || {
+        .child(lane.inset(move || {
             let g = gradient.get();
             if g.image.is_empty() {
-                return inset;
+                return full(inset());
             }
-            EdgeValues::Physical(Edges {
+            Edges {
                 left: px(g.start_shift()),
-                right: px(g.content.x1 - g.image.x1 + TRACK_INSET),
-                top: px(g.image.y0 - g.content.y0 + g.image.height() / 2.0 - TRACK_INSET),
-                bottom: px(0.0),
-            })
+                right: px(g.content.x1 - g.image.x1),
+                top: px(g.image.y0 - g.content.y0),
+                bottom: px(g.content.y1 - g.image.y1),
+            }
         }))
+}
+
+/// Places a thumb with its middle at `share` percent of the lane it hangs
+/// in, and reports its width as thumb `index` of `track`.
+fn slider_thumb(
+    track: RwSignal<Track>,
+    index: usize,
+    share: impl Fn() -> f32 + 'static,
+) -> Element<Panel> {
+    let width = track.clone();
+    panel()
+        .absolute()
+        .inset(move || EdgeValues::Logical {
+            start: Length::Percent(share()),
+            end: Length::Auto,
+            top: Length::Auto,
+            bottom: Length::Auto,
+        })
+        .margin_edges(move || EdgeValues::Logical {
+            start: -width.get().thumbs[index] / 2.0,
+            end: 0.0,
+            top: 0.0,
+            bottom: 0.0,
+        })
+        .on_layout(move |rect| {
+            if track.read(|track| track.thumbs[index] != rect.width()) {
+                track.update(|track| track.thumbs[index] = rect.width());
+            }
+        })
+        .style_name("slider-thumb")
 }
 
 #[track_caller]
@@ -391,7 +441,7 @@ fn slider_on_track(
     range: RangeInclusive<f64>,
     step: f64,
     gradient: Option<RwSignal<GradientLane>>,
-    track_element: impl IntoElement,
+    track_element: Element<impl Widget>,
 ) -> Element<SliderArea> {
     let direction = gradient
         .is_none()
@@ -413,7 +463,7 @@ fn slider_on_track(
                 if g.image.is_empty() {
                     return;
                 }
-                (x - track.start - g.start_shift(), g.image.width())
+                (x - track.left - g.start_shift(), g.image.width())
             } else {
                 (
                     track.along(x, slider_direction(&pointer_direction)),
@@ -449,7 +499,7 @@ fn slider_on_track(
     };
     let (announced, key_value) = (value.clone(), value.clone());
     let reported = range.clone();
-    let geometry = track.clone();
+    let (geometry, thumb_track) = (track.clone(), track.clone());
     Element::new(SliderArea { track, direction })
         .style_name("slider")
         .default_stylesheet(crate::default_stylesheet())
@@ -484,23 +534,9 @@ fn slider_on_track(
             geometry,
             gradient,
             track_element,
-            // The thumb moves along a lane as long as the track, so its middle sits
-            // over the track's point for the value.
             panel()
                 .writing_direction(move || slider_direction(&thumb_direction))
-                .child(
-                    panel()
-                        .absolute()
-                        .inset(move || EdgeValues::Logical {
-                            start: Length::Percent(thumb_share()),
-                            top: Length::px(0.0),
-                            end: Length::Auto,
-                            bottom: Length::Auto,
-                        })
-                        .width(px(2.0 * TRACK_INSET))
-                        .height(px(2.0 * TRACK_INSET))
-                        .style_name("slider-thumb"),
-                ),
+                .child(slider_thumb(thumb_track, 0, thumb_share)),
         ))
 }
 
@@ -510,27 +546,16 @@ fn slider_direction(direction: &Option<RwSignal<WritingDirection>>) -> WritingDi
         .map_or(WritingDirection::LeftToRight, Get::get)
 }
 
-/// Builds one thumb of a [`RangeSlider`] at `share` percent of the way
-/// along the lane both thumbs share.
+/// Makes `thumb` one of the two of a [`RangeSlider`].
 fn range_thumb(
-    share: impl Fn() -> f32 + 'static,
+    thumb: Element<Panel>,
     label: Value<String>,
     announced: impl Fn() -> ValueRange + 'static,
     mut steps_with: impl FnMut(&Key) -> bool + 'static,
     mut grabs: impl FnMut(f32) + 'static,
     disabled: Value<bool>,
 ) -> Element<Panel> {
-    panel()
-        .absolute()
-        .inset(move || EdgeValues::Logical {
-            start: Length::Percent(share()),
-            top: px(0.0),
-            end: Length::Auto,
-            bottom: Length::Auto,
-        })
-        .width(px(2.0 * TRACK_INSET))
-        .height(px(2.0 * TRACK_INSET))
-        .style_name("slider-thumb")
+    thumb
         .role(Role::Slider)
         .accessible_label(label)
         .accessible_range(announced)
@@ -662,8 +687,8 @@ impl IntoElement for RangeSlider {
             move || share(false)
         };
         let high_share = move || share(true);
-        let low_lane = low_share.clone();
-        let high_lane = high_share.clone();
+        let low_thumb = slider_thumb(track.clone(), 0, low_share.clone()).class("low");
+        let high_thumb = slider_thumb(track.clone(), 1, high_share.clone()).class("high");
         let place = {
             let (low, high, range, track) =
                 (low.clone(), high.clone(), range.clone(), track.clone());
@@ -773,14 +798,15 @@ impl IntoElement for RangeSlider {
         );
         // A thumb hears its press in its own frame, where its center
         // sits half a thumb in from the left.
+        let (low_width, high_width) = (track.clone(), track.clone());
         let (low_grab, high_grab) = (
             move |pointer_x: f32| {
                 low_grab_src.set(Some(false));
-                low_offset_src.set(pointer_x - TRACK_INSET);
+                low_offset_src.set(pointer_x - low_width.get().thumbs[0] / 2.0);
             },
             move |pointer_x: f32| {
                 high_grab_src.set(Some(true));
-                high_offset_src.set(pointer_x - TRACK_INSET);
+                high_offset_src.set(pointer_x - high_width.get().thumbs[1] / 2.0);
             },
         );
         // The ring shows around the focused thumb, so the reserve stays
@@ -844,58 +870,43 @@ impl IntoElement for RangeSlider {
         .child(slider_content(
             track,
             None,
-            panel()
-                .absolute()
-                .inset(Edges {
-                    left: px(TRACK_INSET),
-                    right: px(TRACK_INSET),
-                    top: px(6.0),
-                    bottom: Length::Auto,
-                })
-                .style_name("slider-track")
-                .child(
-                    panel()
-                        .absolute()
-                        .inset(move || EdgeValues::Logical {
-                            start: Length::Percent(low_share()),
-                            end: Length::Percent(100.0 - high_share()),
-                            top: px(0.0),
-                            bottom: px(0.0),
-                        })
-                        .style_name("slider-fill"),
-                ),
+            panel().style_name("slider-track").child(
+                panel()
+                    .absolute()
+                    .inset(move || EdgeValues::Logical {
+                        start: Length::Percent(low_share()),
+                        end: Length::Percent(100.0 - high_share()),
+                        top: px(0.0),
+                        bottom: px(0.0),
+                    })
+                    .style_name("slider-fill"),
+            ),
             panel()
                 // One lane for both circles, so a press lands on the circle under the pointer.
-                .child(
-                    range_thumb(
-                        low_lane,
-                        low_label,
-                        move || ValueRange {
-                            value: low_report.get(),
-                            min: *low_span.start(),
-                            max: high_bound.get(),
-                        },
-                        low_steps,
-                        low_grab,
-                        disabled.clone(),
-                    )
-                    .class("low"),
-                )
-                .child(
-                    range_thumb(
-                        high_lane,
-                        high_label,
-                        move || ValueRange {
-                            value: high_report.get(),
-                            min: low_bound.get(),
-                            max: *high_span.end(),
-                        },
-                        high_steps,
-                        high_grab,
-                        disabled,
-                    )
-                    .class("high"),
-                ),
+                .child(range_thumb(
+                    low_thumb,
+                    low_label,
+                    move || ValueRange {
+                        value: low_report.get(),
+                        min: *low_span.start(),
+                        max: high_bound.get(),
+                    },
+                    low_steps,
+                    low_grab,
+                    disabled.clone(),
+                ))
+                .child(range_thumb(
+                    high_thumb,
+                    high_label,
+                    move || ValueRange {
+                        value: high_report.get(),
+                        min: low_bound.get(),
+                        max: *high_span.end(),
+                    },
+                    high_steps,
+                    high_grab,
+                    disabled,
+                )),
         ))
         .into_any()
     }
@@ -928,7 +939,8 @@ impl IntoElement for RangeSlider {
 ///
 /// The `range-slider` contains a `slider-track` with a `slider-fill`,
 /// plus `slider-thumb.low` and `slider-thumb.high`. The group and both
-/// thumbs match `:disabled` when disabled.
+/// thumbs match `:disabled` when disabled. Rules set their sizes as they do
+/// for a [`slider`], and the two thumbs can differ.
 ///
 /// ```
 /// use smudge_core::reactive::RwSignal;

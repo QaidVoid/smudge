@@ -1112,22 +1112,22 @@ fn check_gradient(name: &str, start: f32, first: f64, end: f32, last: f64) {
         ",
         );
         harness.frame();
-        selected(&mut harness, point(32.0 + start, 12.0), first);
-        let drag = point(32.0 + end, 12.0);
+        selected(&mut harness, point(32.0 + start, 10.0), first);
+        let drag = point(32.0 + end, 10.0);
         paint(&harness, drag, last);
         harness.move_to(drag);
         harness.frame();
         selected(&mut harness, drag, last);
         harness.assert_matches_full_repaint();
-        let beyond = point(-30.0, 12.0);
+        let beyond = point(-30.0, 10.0);
         harness.move_to(beyond);
         harness.button_up(beyond);
         harness.frame();
-        selected(&mut harness, point(32.0, 12.0), 0.0);
+        selected(&mut harness, point(32.0, 10.0), 0.0);
         harness.press_key(Key::End);
         harness.frame();
         let max = if name == "Hue" { 360.0 } else { 1.0 };
-        selected(&mut harness, point(176.0, 12.0), max);
+        selected(&mut harness, point(176.0, 10.0), max);
         for collapse in [
             "color-popup slider-track { padding-left: 300px; }",
             "color-popup slider-track { padding: 0; border-width: 0; width: 0; }",
@@ -1148,7 +1148,7 @@ fn check_gradient(name: &str, start: f32, first: f64, end: f32, last: f64) {
         } else {
             70.0
         };
-        let again = point(left + start, 12.0);
+        let again = point(left + start, 10.0);
         harness.click(again);
         harness.frame();
         selected(&mut harness, again, if name == "Hue" { 144.0 } else { 0.3 });

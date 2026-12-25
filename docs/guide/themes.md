@@ -170,6 +170,25 @@ let underscore = Element::new(Underscore)
     .height(px(8.0));
 ```
 
+## Change the sizes of a control
+
+The parts of a control have ordinary sizes, and the pointer, a finger and the
+keyboard follow the ones you set. This gives a slider a thicker track and a
+thumb that is easier to hold:
+
+```css
+slider, range-slider { height: 32px; }
+slider-track { height: 8px; border-radius: 4px; }
+slider-thumb { width: 24px; height: 24px; border-radius: 12px; }
+```
+
+A [desktop theme](./desktop-themes#what-you-can-change) cannot set `width`
+and `height`. It enlarges a part with `min-width` and `min-height`.
+
+- **Sliders.** The track and the thumb sit in the middle of the slider, which
+  takes presses over its whole box, also with a small thumb or none. The track
+  keeps at least half the slider's width, so a huge thumb still moves.
+
 ## Follow the color scheme
 
 ```css

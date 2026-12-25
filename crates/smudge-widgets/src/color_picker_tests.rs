@@ -89,7 +89,7 @@ fn the_hue_track_runs_the_wheel() {
 /// The alpha track and the swatch lay the color over the checkerboard.
 #[test]
 fn the_alpha_track_fades_the_color_over_the_checkerboard() {
-    let track = alpha_track(Color::rgb(255, 0, 0));
+    let track = alpha_track(Color::rgb(255, 0, 0), Size::new(184.0, 4.0));
     let width = track.width();
     let at = |x: u32, y: u32| pixel(&track, (y * width + x) * 4);
     assert_eq!(at(0, 0), [255, 255, 255, 255], "nothing of it at the left");
