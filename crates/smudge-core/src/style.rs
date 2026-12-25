@@ -11,8 +11,8 @@
 
 use std::rc::Rc;
 
-use crate::geometry::{Color, Point};
-use crate::path::{LineCap, LineJoin, Stroke};
+use crate::geometry::{Color, Point, Rect};
+use crate::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
 use crate::text::{TextRole, TextScale};
 use crate::theme::{ColorToken, ColorValue, CornerValues, LengthValue, Spacing, Theme};
 
@@ -997,6 +997,9 @@ pub struct PaintProps {
     /// or `None` for the width each shape has of its own. A width that is not
     /// finite and positive draws no line.
     pub stroke_width: Option<f32>,
+    /// The shape and the text that replace the ones of the node's widget, in
+    /// one allocation because hardly any node has them.
+    pub(crate) signs: Option<Rc<Signs>>,
     /// Corner radii of the background and the border, one per corner.
     pub corner_radius: CornerValues,
     /// Whether the node's text draws an underline. A widget's text paints
@@ -1041,6 +1044,89 @@ impl PaintProps {
             ..own
         }
     }
+
+    /// Returns the shape a stylesheet sets with `mark-path`, or `None` for
+    /// the one the widget has of its own.
+    pub fn mark_path(&self) -> Option<&Rc<MarkPath>> {
+        self.signs.as_ref()?.mark.as_ref()
+    }
+
+    /// Returns the text a stylesheet sets with `content`, or `None` for the
+    /// sign the widget has of its own.
+    pub fn content(&self) -> Option<&Rc<str>> {
+        self.signs.as_ref()?.content.as_ref()
+    }
+
+    /// Returns `own`, the shape a mark has without a style, or the shape of
+    /// `mark-path` in its place, stretched from its box of 12 by 12 over
+    /// `area`.
+    ///
+    /// The new shape is filled or stroked as `own` is, in the same color,
+    /// unless the stylesheet names one of the two. A line in the place of a
+    /// filled shape follows the stroke properties, and is 1.5 logical pixels
+    /// wide with round ends and corners without them. An `area` whose left and
+    /// right sides are swapped mirrors the shape.
+    ///
+    /// ```
+    /// use smudge_core::geometry::{Color, Point, Rect};
+    /// use smudge_core::path::{Path, PathPaint};
+    /// use smudge_core::style::PaintProps;
+    ///
+    /// let area = Rect::new(0.0, 0.0, 12.0, 12.0);
+    /// let dot = Path::circle(Point { x: 6.0, y: 6.0 }, 4.0);
+    /// let own = PathPaint::filled(dot, Color::BLACK);
+    /// let shown = PaintProps::default().styled_mark(area, own.clone());
+    /// assert_eq!(shown, own);
+    /// ```
+    pub fn styled_mark(&self, area: Rect, own: PathPaint) -> PathPaint {
+        let Some(mark) = self.mark_path() else {
+            return own;
+        };
+        let (width, height) = (area.width() / MARK_BOX, area.height() / MARK_BOX);
+        let path = mark.path.mapped(|point| Point {
+            x: area.x0 + point.x * width,
+            y: area.y0 + point.y * height,
+        });
+        let filled = mark.filled.unwrap_or(own.fill.is_some());
+        let mut shown = PathPaint { path, ..own };
+        if filled {
+            if let Some(stroke) = shown.stroke.take() {
+                shown.fill.get_or_insert(stroke.brush);
+            }
+        } else if let Some(brush) = shown.fill.take()
+            && shown.stroke.is_none()
+        {
+            shown.stroke = Some(
+                self.styled_stroke(
+                    Stroke::new(1.5, brush)
+                        .with_cap(LineCap::Round)
+                        .with_join(LineJoin::Round),
+                ),
+            );
+        }
+        shown
+    }
+}
+
+/// How wide and how high the box of a `mark-path` is, in its own units.
+const MARK_BOX: f32 = 12.0;
+
+/// The shape a stylesheet sets with `mark-path`, which every node with the
+/// same declaration shares. [`PaintProps::styled_mark`] draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarkPath {
+    /// The path in a box of 12 by 12.
+    pub(crate) path: Path,
+    /// Whether the shape is filled or stroked, or `None` to follow the shape
+    /// it replaces.
+    pub(crate) filled: Option<bool>,
+}
+
+/// What a stylesheet puts in the place of the shapes and signs of a widget.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Signs {
+    pub(crate) mark: Option<Rc<MarkPath>>,
+    pub(crate) content: Option<Rc<str>>,
 }
 
 /// The opacity a node's subtree draws at for the prop `opacity`: clamped to
@@ -1064,6 +1150,7 @@ impl Default for PaintProps {
             stroke_cap: None,
             stroke_join: None,
             stroke_width: None,
+            signs: None,
             corner_radius: CornerValues::default(),
             underline: false,
             opacity: 1.0,

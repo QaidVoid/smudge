@@ -217,6 +217,15 @@ pub trait Widget: Any + type_name::TypeName {
     #[doc(hidden)]
     fn layout_style_changed(&mut self, _layout: &crate::style::LayoutProps) {}
 
+    /// Receives the text that `content` sets for this node whenever it
+    /// changes, or `None` where no declaration applies. Return
+    /// [`Dirty::Layout`] if this changes the size the widget measures. The
+    /// default does nothing.
+    #[doc(hidden)]
+    fn content_changed(&mut self, _content: Option<&std::rc::Rc<str>>) -> Dirty {
+        Dirty::Clean
+    }
+
     /// Parts whose styles the widget needs before measuring, fixed for
     /// the lifetime of the widget. The default is none. A widget that
     /// only paints a part can just call [`PaintCx::part`].

@@ -3184,6 +3184,7 @@ impl WidgetTree {
             self.transitions_mounted = true;
         }
         let node = &mut self.nodes[id];
+        let content_changed = resolved.paint.content() != node.resolved.paint.content();
         if let Some(transition) = &mut node.transition {
             transition.text_paint = text_paint;
             if !radius_changes.is_empty() {
@@ -3199,6 +3200,12 @@ impl WidgetTree {
             node.owner.with(|| node.widget.text_changed(&node.text))
         } else {
             Dirty::Clean
+        };
+        let requested = if content_changed {
+            let content = node.resolved.paint.content();
+            requested.max(node.owner.with(|| node.widget.content_changed(content)))
+        } else {
+            requested
         };
         if layout_changed {
             let node = &mut self.nodes[id];

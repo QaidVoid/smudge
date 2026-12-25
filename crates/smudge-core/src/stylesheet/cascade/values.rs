@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use crate::geometry::{Color as Rgba, Point};
 use crate::path::Dash;
-use crate::style::{EdgeValues, Edges, Length, Shadow, Style, WritingDirection};
+use crate::style::{EdgeValues, Edges, Length, Shadow, Signs, Style, WritingDirection};
 use crate::theme::{ColorValue, CornerRadii, LengthValue, RadiusValue, Theme};
 
 use super::{CssLength, CssValue, Declaration, Property};
@@ -84,6 +84,17 @@ fn corner_slot<'a>(corners: &'a mut CornerRadii, property: &Property) -> &'a mut
         BorderTopRightRadius => &mut corners.top_right,
         BorderBottomRightRadius => &mut corners.bottom_right,
         _ => &mut corners.bottom_left,
+    }
+}
+
+/// Writes one sign of `style`, which allocates only for a value.
+fn set_sign<T: ?Sized>(
+    style: &mut Style,
+    value: Option<Rc<T>>,
+    slot: fn(&mut Signs) -> &mut Option<Rc<T>>,
+) {
+    if value.is_some() || style.paint.signs.is_some() {
+        *slot(Rc::make_mut(style.paint.signs.get_or_insert_default())) = value;
     }
 }
 
@@ -254,6 +265,22 @@ pub(super) fn apply(
         StrokeLinecap => scalar!(paint.stroke_cap, LineCap, |cap| Some(Some(cap))),
         StrokeLinejoin => scalar!(paint.stroke_join, LineJoin, |join| Some(Some(join))),
         StrokeWidth => scalar!(paint.stroke_width, Length, |width| pixels(width).map(Some)),
+        MarkPath => {
+            let mark = match (from, value) {
+                (Some((source, _)), _) => source.paint.mark_path().cloned(),
+                (None, CssValue::Mark(mark)) => Some(mark.clone()),
+                _ => return,
+            };
+            set_sign(style, mark, |signs| &mut signs.mark);
+        }
+        Content => {
+            let content = match (from, value) {
+                (Some((source, _)), _) => source.paint.content().cloned(),
+                (None, CssValue::Text(content)) => Some(content.clone()),
+                _ => return,
+            };
+            set_sign(style, content, |signs| &mut signs.content);
+        }
         BoxShadow => {
             if let Some((source, _)) = from {
                 style.paint.shadows = source.paint.shadows.as_ref().map(|layers| {

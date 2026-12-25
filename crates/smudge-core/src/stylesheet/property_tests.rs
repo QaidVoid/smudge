@@ -174,6 +174,58 @@ fn stroke_properties_take_their_keywords_and_a_length() {
 }
 
 #[test]
+fn a_mark_path_takes_path_data_and_how_to_draw_it() {
+    let filled = |value: &str| {
+        let declarations = parse_property("mark-path", value).unwrap();
+        match &declarations[0].1 {
+            CssValue::Mark(mark) => {
+                assert_eq!(mark.path.segments().len(), 2, "{value}");
+                mark.filled
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(filled("path(\"M1 2 3 4\")"), None);
+    assert_eq!(filled("PATH( /* a line */ 'M1 2\\a 3 4' )"), None);
+    assert_eq!(filled("path('M1 2 3 4') fill"), Some(true));
+    assert_eq!(filled("path('M1 2 3 4')  Stroke"), Some(false));
+    for (value, message) in [
+        ("none", "expected path("),
+        ("M1 2", "expected path("),
+        ("url('check.svg')", "expected path("),
+        ("path()", "expected a quoted string"),
+        ("path(M1 2)", "expected a quoted string"),
+        ("path('M1 2', 'M1 2')", "end of the value after the string"),
+        ("path('M1 2') dashed", "expected path("),
+        ("path('M1 2') fill stroke", "expected path("),
+        ("path('L1 2')", "starts with M"),
+    ] {
+        let error = parse_property("mark-path", value).unwrap_err();
+        assert!(error.contains(message), "{value}: {error}");
+        assert!(error.contains("mark-path"), "{error}");
+    }
+}
+
+#[test]
+fn content_takes_one_short_string() {
+    let text = |value: &str| match &parse_property("content", value).unwrap()[0].1 {
+        CssValue::Text(text) => text.to_string(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(text("'\\2715'"), "\u{2715}");
+    assert_eq!(text("\"\""), "");
+    assert_eq!(text(&format!("'{}'", "é".repeat(64))), "é".repeat(64));
+    for (value, message) in [
+        ("none", "expected a quoted string"),
+        ("'a' 'b'", "end of the value after the string"),
+        (&*format!("'{}'", "é".repeat(65)), "64 characters"),
+    ] {
+        let error = parse_property("content", value).unwrap_err();
+        assert!(error.contains(message), "{value}: {error}");
+    }
+}
+
+#[test]
 fn arbitrary_css_spellings_get_diagnostics_instead_of_silent_fallbacks() {
     assert!(
         parse_property("display", "none")

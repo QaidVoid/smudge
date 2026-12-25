@@ -7,6 +7,8 @@ use crate::style::{
     Overflow as LayoutOverflow, Position as LayoutPosition, Track, TrackSize,
 };
 
+use super::path_data;
+
 use super::color::{CssColor, color_hint, parse_color};
 use super::selector::unknown_name;
 
@@ -87,6 +89,8 @@ properties! {
     StrokeLinecap => ("stroke-linecap", true, false),
     StrokeLinejoin => ("stroke-linejoin", true, false),
     StrokeWidth => ("stroke-width", true, false),
+    MarkPath => ("mark-path", true, false),
+    Content => ("content", true, false),
     BorderRadius => ("border-radius", true, false),
     BorderTopLeftRadius => ("border-top-left-radius", true, false),
     BorderTopRightRadius => ("border-top-right-radius", true, false),
@@ -171,6 +175,8 @@ pub(crate) enum CssValue {
     Dash(Rc<[CssLength]>),
     LineCap(LineCap),
     LineJoin(LineJoin),
+    Mark(Rc<crate::style::MarkPath>),
+    Text(Rc<str>),
     Shadows(Rc<[CssShadow]>),
     Spring(Option<Spring>),
     Display(LayoutDisplay),
@@ -545,6 +551,37 @@ fn families(input: &str) -> Result<CssValue, &'static str> {
     Ok(CssValue::FontFamilies(families.into()))
 }
 
+fn mark_path(input: &str) -> Result<CssValue, &'static str> {
+    const EXPECTED: &str = "expected path(\"...\") and optionally fill or stroke";
+    let parts = space_values(input)?;
+    let (shape, filled) = match *parts.as_slice() {
+        [shape] => (shape, None),
+        [shape, paint] if paint.eq_ignore_ascii_case("fill") => (shape, Some(true)),
+        [shape, paint] if paint.eq_ignore_ascii_case("stroke") => (shape, Some(false)),
+        _ => return Err(EXPECTED),
+    };
+    let Some((_, data)) = function(shape).filter(|(name, _)| name.eq_ignore_ascii_case("path"))
+    else {
+        return Err(EXPECTED);
+    };
+    let path = path_data::parse(&parse_css_string(skip_trivia(data)?.0)?)?;
+    Ok(CssValue::Mark(Rc::new(crate::style::MarkPath {
+        path,
+        filled,
+    })))
+}
+
+/// The most characters `content` holds, which is plenty for a sign.
+const CONTENT_LIMIT: usize = 64;
+
+fn content(input: &str) -> Result<CssValue, &'static str> {
+    let text = parse_css_string(input)?;
+    if text.chars().nth(CONTENT_LIMIT).is_some() {
+        return Err("the content of a sign exceeds 64 characters");
+    }
+    Ok(CssValue::Text(text.into()))
+}
+
 fn spring(input: &str) -> Result<CssValue, &'static str> {
     if input.eq_ignore_ascii_case("none") {
         return Ok(CssValue::Spring(None));
@@ -704,6 +741,8 @@ fn parse_non_global(prop: &Property, input: &str) -> Result<Values, String> {
             ],
             "expected miter, round or bevel",
         )?),
+        MarkPath => mark_path(input)?,
+        Content => content(input)?,
         BoxShadow => shadows(input)?,
         Opacity => V::Number(number(input)?.clamp(0.0, 1.0)),
         TextDecorationLine => V::Bool(keyword(

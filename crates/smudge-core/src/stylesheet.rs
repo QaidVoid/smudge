@@ -23,6 +23,7 @@ pub(crate) mod cascade;
 mod color;
 mod ink;
 pub(crate) mod media;
+mod path_data;
 mod property;
 mod selector;
 mod token_builder;

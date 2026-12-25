@@ -300,10 +300,15 @@ impl Path {
 
     /// Returns the path moved by `by`.
     pub fn translated(&self, by: Point) -> Path {
-        let moved = |point: Point| Point {
+        self.mapped(|point| Point {
             x: point.x + by.x,
             y: point.y + by.y,
-        };
+        })
+    }
+
+    /// Returns the path with every point, control points included, where
+    /// `moved` puts it.
+    pub(crate) fn mapped(&self, moved: impl Fn(Point) -> Point) -> Path {
         Path {
             segments: self
                 .segments

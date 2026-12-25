@@ -322,6 +322,11 @@ pub(crate) fn style_lines(style: &Style) -> Vec<(&'static str, String)> {
             paint.stroke_join.map(|join| format!("{join:?}")),
         ),
         ("stroke width", paint.stroke_width.map(pixels)),
+        (
+            "mark path",
+            paint.mark_path().map(|_| String::from("from a sheet")),
+        ),
+        ("content", paint.content().map(|text| format!("{text:?}"))),
     ] {
         if let Some(value) = value {
             add(name, true, value);
