@@ -20,6 +20,7 @@
 | S14 | Twenty bytes append to one open fenced code block per frame, growing to 2,000 lines. |
 | S15 | A coding-agent transcript: a keyed list of 5,000 replies, code replies, tool cards and diffs follows its end. Twenty bytes append to the newest reply per frame, and a new reply starts every 120 frames. |
 | S16 | Exactly 50 of 500 seeded, nonoverlapping 20 by 20 boxes scattered across the surface change color, cycling through ten groups. |
+| S22 | 20,000 mounted rows in a scroll view that scrolls in every other frame, and a marker beside it that changes color in every frame. |
 | S23 | A form of 24 cards of wrapped text gets 3 pixels wider for 100 frames and narrower for the next 100, as in a live resize. |
 | S24 | All 300 labels change text, and 30 of them show each of ten values. |
 | S26 | One value in a dashboard of 40 panels of a fixed size gets another width. |

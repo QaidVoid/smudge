@@ -31,7 +31,8 @@ use crate::widget::Widget;
 
 use super::{
     ClipCauses, ClipFootprint, ClipRetest, Dirty, EarlyRelease, HoverClipRoots, HoverClipSample,
-    HoverResponseChanges, HoverRetarget, Node, PointerPresence, WidgetId, WidgetTree, touch,
+    HoverResponseChanges, HoverRetarget, Node, PointerPresence, WidgetId, WidgetTree,
+    display_list_pass::Sight, touch,
 };
 
 pub(super) struct PendingPressHover {
@@ -2095,6 +2096,7 @@ impl WidgetTree {
             return;
         }
         node.keep_eligibility_clip_corners(node.eligibility_clip_corners.get().union(corners));
+        self.forget_extent(id);
         self.armed_clip_footprints
             .borrow_mut()
             .entry(id)
@@ -2457,7 +2459,12 @@ impl WidgetTree {
                 note(witness);
             }
         };
+        let mut sight = Sight::default();
+        let at = Rect::new(position.x, position.y, position.x, position.y);
         for child in node.children.iter().rev().filter(|_| reaches_children) {
+            if eligibility.is_none() && self.misses(*child, at, &mut sight) {
+                continue;
+            }
             if let Some(hit) = self.hit::<PROJECTED, PENDING, RECORD>(
                 *child,
                 position,

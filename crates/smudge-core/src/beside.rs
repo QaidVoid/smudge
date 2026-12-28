@@ -552,7 +552,7 @@ impl WidgetTree {
             });
             for overlay in &self.overlays {
                 if self.nodes[overlay.root].canvas == canvas && self.overlay_shown(overlay) {
-                    self.emit(overlay.root, list, None);
+                    self.emit(overlay.root, list, None, true);
                 }
             }
             list.pop_offset();

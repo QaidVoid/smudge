@@ -675,6 +675,11 @@ impl App {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn tree(&self) -> &WidgetTree {
+        &self.surface.tree
+    }
+
     /// Changes how much of the surface each frame repaints, and makes the next
     /// frame repaint the whole surface.
     pub fn set_repaint_mode(&mut self, mode: RepaintMode) {

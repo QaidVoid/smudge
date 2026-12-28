@@ -599,8 +599,12 @@ impl WidgetTree {
             if animating && !node.stalled {
                 self.animating.push(id);
             }
+            let extends = node.painted != old;
             node.dirty = Dirty::Clean;
             painted += damage.painted(node.canvas);
+            if extends {
+                self.forget_extent(id);
+            }
             self.redrawn(id);
         }
         queue.clear();

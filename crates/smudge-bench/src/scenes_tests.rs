@@ -66,6 +66,7 @@ fn changing_all_text_widths_reflows_the_grid() {
 #[test]
 fn changing_text_color_repaints_all_labels_without_layout() {
     let (scene, driver, mut app) = mount("s11");
+    app.mark_pieces();
     let mut colors = Vec::new();
     for frame in 0..2 {
         scene.step(&driver, &mut app, frame);
@@ -416,6 +417,7 @@ fn the_transcript_paints_bundled_color_glyphs_in_initial_and_streamed_replies() 
     }
 
     let (scene, driver, mut app) = mount("s15");
+    app.mark_pieces();
     assert!(
         (0..5).any(|_| has_emoji(&mut app)),
         "initial replies paint emoji"
@@ -689,4 +691,24 @@ fn a_sample_repaints_the_live_chart_with_one_path() {
         assert_eq!(output.damage.len(), 1);
         assert_eq!(app.stats().nodes_painted, 1);
     }
+}
+
+#[test]
+fn the_long_scroll_view_lists_the_rows_in_view_at_rest_and_while_it_scrolls() {
+    let (scene, driver, mut app) = mount("s22");
+    let mut drawn = Vec::new();
+    for frame in 0..4 {
+        scene.step(&driver, &mut app, frame);
+        let output = app.frame();
+        let texts = output.list.items().iter().filter_map(|item| match item {
+            DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.ink_bounds.y0 as i64),
+            _ => None,
+        });
+        drawn.push(texts.collect::<Vec<_>>());
+        let scrolls = output.damage.iter().any(|rect| rect.height > 700);
+        assert_eq!(scrolls, frame % 2 == 0);
+    }
+    assert!(drawn.iter().all(|rows| (30..40).contains(&rows.len())));
+    assert_eq!(drawn[0], drawn[1]);
+    assert_ne!(drawn[1], drawn[2]);
 }

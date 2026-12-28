@@ -163,6 +163,21 @@ impl PaintedBounds {
         damage.add_clipped_inside(shown(self.inner), clip, shown(self.inside));
     }
 
+    /// Returns whether any of these bounds reaches the clip, or comes within
+    /// `room` of it. Two pixels of room hold every pixel that they damage.
+    fn near_clip(&self, room: f32) -> bool {
+        let (clip, by) = (self.clip, self.shift.point(Point::default()));
+        let far = (by.x.abs() + by.y.abs()) * f32::EPSILON;
+        let room = room + 2.0 * far;
+        let near = |rect: Rect| {
+            rect.x0 + by.x <= clip.x1 + room
+                && rect.x1 + by.x >= clip.x0 - room
+                && rect.y0 + by.y <= clip.y1 + room
+                && rect.y1 + by.y >= clip.y0 - room
+        };
+        near(self.bounds) || (!self.inner.is_empty() && near(self.inner))
+    }
+
     /// Returns whether any of these bounds shows inside the clip.
     fn shows(&self) -> bool {
         let shown = |rect, clip| !self.shift.rect(rect).intersect(clip).is_empty();
@@ -414,6 +429,9 @@ struct Node {
     eligibility_clip_corners: Cell<ClipCorners>,
     /// The bounds the node painted last frame and the clip it painted under.
     painted: Option<PaintedBounds>,
+    /// What [`WidgetTree::extent`] returned last. It starts at a number that is
+    /// not one while something the answer depends on has changed since.
+    extent: Cell<Rect>,
     /// Whether the widget reported motion at its last paint while nothing
     /// it painted showed, so it asked for no frames, and a move that shows
     /// it again repaints it.
@@ -1826,6 +1844,7 @@ impl WidgetTree {
             clip_retest: Cell::new(ClipRetest::Idle),
             eligibility_clip_corners: Cell::default(),
             painted: None,
+            extent: Cell::new(display_list_pass::UNKNOWN),
             stalled: false,
             transition,
             opacity: 1.0,
@@ -1833,6 +1852,9 @@ impl WidgetTree {
             exit: None,
         };
         let id = self.nodes.insert(node);
+        if let Some(parent) = parent {
+            self.forget_extent(parent);
+        }
         self.taffy
             .set_node_context(taffy, Some(id))
             .expect("the new layout node is live");
@@ -2252,6 +2274,7 @@ impl WidgetTree {
         self.taffy
             .insert_child_at_index(parent_taffy, index, taffy)
             .expect("the parent and child are live and the index fits");
+        self.forget_extent(new_parent);
         self.taffy
             .set_style(taffy, self.node_taffy_style(id))
             .expect("the moved layout node is live");
@@ -2364,6 +2387,7 @@ impl WidgetTree {
             self.queue_subtree_damage(id);
         }
         self.nodes[id].children = children;
+        self.forget_extent(id);
         self.mark(id, Dirty::Layout);
         self.push_a11y(id);
     }
@@ -2895,6 +2919,7 @@ impl WidgetTree {
         self.taffy
             .set_style(taffy, style)
             .expect("every widget node has a live layout node");
+        self.forget_extent(id);
         self.mark(id, Dirty::Layout);
         if was_block != is_block {
             for at in 0..self.nodes[id].children.len() {

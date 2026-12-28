@@ -23,7 +23,7 @@ use super::paint_pass::inner_radii;
 use super::picture::Canvas;
 use super::{
     ClipCauses, ClipRetest, Dirty, HoverResponseChanges, HoverRetarget, Interaction,
-    MeasuredBounds, Node, PaintedBounds, WidgetId, WidgetTree, retain_inset_clip_outer,
+    MeasuredBounds, Node, WidgetId, WidgetTree, retain_inset_clip_outer,
 };
 
 /// The space of something laid out against no box of its own, such as an
@@ -514,6 +514,9 @@ impl WidgetTree {
         }
         node.scroll_offset = offset;
         let parent = node.parent;
+        if !node.resolved.layout.overflow.clips() {
+            self.forget_extent(id);
+        }
         self.mark_scroll_room(id);
         self.redrawn(id);
         if let Some((target, _, geometry)) = &self.measured_reveal
@@ -1505,7 +1508,8 @@ impl WidgetTree {
     /// bounds reach the damage of the frame. A node that only moved in the
     /// window or changed its clip, which is how a scroll moves its flowing
     /// children, keeps its operations, because they hold neither: its painted
-    /// bounds are queued as damage at the old and the new shift and clip, and
+    /// bounds are queued as damage at the old and the new shift and clip,
+    /// where they come near that clip, and
     /// the display list pass later wraps the moved children in an offset
     /// scope so renderers draw them at the moved position without repainting
     /// them. A move that brings back into its clip a node whose motion
@@ -1563,17 +1567,16 @@ impl WidgetTree {
             && super::visible_part(rect, node.clip) != super::visible_part(rect, clip);
         if !repaint
             && changed
-            && let Some(painted) = node.painted
+            && let Some(painted) = &mut node.painted
         {
-            let moved = PaintedBounds {
-                clip,
-                shift,
-                canvas: self.walked,
-                ..painted
-            };
-            node.painted = Some(moved);
-            self.pending_damage.push(painted);
-            self.pending_damage.push(moved);
+            let room = 2.0 / self.scale;
+            if painted.near_clip(room) {
+                self.pending_damage.push(*painted);
+            }
+            (painted.clip, painted.shift, painted.canvas) = (clip, shift, self.walked);
+            if painted.near_clip(room) {
+                self.pending_damage.push(*painted);
+            }
         }
         let node = self.nodes.get_mut(id).expect("the id is a live node");
         let shift = Shift {
@@ -1613,6 +1616,7 @@ impl WidgetTree {
         }
         node.paint_shift = shift;
         let placed = shift.place;
+        let extends = node.paint_rect != paint_rect || place != placed;
         node.paint_rect = paint_rect;
         node.paint_content = paint_content;
         if matches!(
@@ -1655,6 +1659,9 @@ impl WidgetTree {
             shift,
         );
         let pins = node.pin.is_some();
+        if extends {
+            self.forget_extent(id);
+        }
         if repaint {
             self.mark_render(id, Dirty::Paint);
         }

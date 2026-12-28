@@ -497,7 +497,8 @@ proptest! {
     })]
 
     /// A piece that comes again draws the same, whatever changed since, and the
-    /// list around the pieces is the one of an app without them.
+    /// list around the pieces has all that the list of an app without them has,
+    /// which leaves out what lies outside its clip.
     #[test]
     fn pieces_change_nothing(overflow in prop::sample::select(vec![Overflow::Clip, Overflow::Scroll]), steps in prop::collection::vec(prop::collection::vec(change(), 0..3), 1..24)) {
         let (knobs, plain) = (Knobs::new(4), Knobs::new(4));
@@ -513,7 +514,11 @@ proptest! {
             }
             let list = kept.app.frame().list;
             kept.pieces.check(list);
-            prop_assert_eq!(&without_pieces(list), app.frame().list);
+            let whole = without_pieces(list);
+            let mut items = whole.items().iter();
+            for item in app.frame().list.items() {
+                prop_assert!(items.any(|other| other == item), "{:?} is new", item);
+            }
         }
     }
 }

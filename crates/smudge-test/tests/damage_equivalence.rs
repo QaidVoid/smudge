@@ -10,7 +10,9 @@
 //! that no work is left pending after a frame fails when the tree would need
 //! another frame to settle, which the second layout pass after a hover
 //! recompute exists to prevent. A difference in any of them is a stale pixel
-//! on screen.
+//! on screen. The fresh app marks the pieces of its lists, which then leave
+//! nothing out, so the comparison also fails when the scene leaves out
+//! something that shows.
 //!
 //! Scenes carry style variants, and the second half of every case drives
 //! pointer and keyboard events into them, so hover, press, focus and disabled
@@ -1999,6 +2001,7 @@ fn assert_matches_fresh_mount(
         build_node(&built, 0)
     });
     mount.app().add_stylesheet(sheet.clone());
+    mount.app().mark_pieces();
     mount.frame();
     assert_settled(&mut mount);
     settle(&mut mount);

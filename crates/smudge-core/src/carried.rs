@@ -126,7 +126,7 @@ impl WidgetTree {
             x: -rect.x0 - area.x0,
             y: -rect.y0 - area.y0,
         });
-        self.emit(overlay.root, list, None);
+        self.emit(overlay.root, list, None, false);
         list.pop_offset();
         list.finish();
         Some(area)

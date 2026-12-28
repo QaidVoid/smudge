@@ -12,8 +12,8 @@
 
 use slotmap::SecondaryMap;
 
-use crate::geometry::{Corners, Point};
-use crate::paint::{DisplayList, PaintOp};
+use crate::geometry::{Corners, Point, Rect};
+use crate::paint::{DisplayList, PaintOp, Shift};
 use crate::style::{Overflow, Position};
 
 use super::picture::Canvas;
@@ -23,6 +23,32 @@ use super::{WidgetId, WidgetTree};
 /// a long list therefore stay pieces of their own while the list rests, and
 /// are not made again when it moves on.
 const JOINED: usize = 32;
+
+/// The extent of a node that has to be found again.
+pub(super) const UNKNOWN: Rect = Rect {
+    x0: f32::NAN,
+    y0: 0.0,
+    x1: 0.0,
+    y1: 0.0,
+};
+
+/// Returns the rectangle around both. One without area counts too, because its
+/// edges take the pointer.
+fn around(one: Rect, other: Rect) -> Rect {
+    Rect::new(
+        one.x0.min(other.x0),
+        one.y0.min(other.y0),
+        one.x1.max(other.x1),
+        one.y1.max(other.y1),
+    )
+}
+
+/// A rectangle of the window in the paint coordinates of a node.
+#[derive(Default)]
+pub(super) struct Sight {
+    shift: Option<Shift>,
+    area: Rect,
+}
 
 /// What the lists know about pieces.
 pub(super) struct Pieces {
@@ -109,6 +135,9 @@ impl WidgetTree {
     /// [`DisplayList::finish`] runs at the end to check that the clips and
     /// offsets balance.
     ///
+    /// A subtree that lies outside its clip is left out, until the lists have
+    /// pieces.
+    ///
     /// Once [`WidgetTree::mark_pieces`] has run, a subtree whose drawing has
     /// not changed since a list before is announced by a
     /// [`Piece`](crate::paint::DisplayItem::Piece), unless something in it can
@@ -118,8 +147,9 @@ impl WidgetTree {
     pub(crate) fn build_display_list(&mut self, list: &mut DisplayList) {
         list.clear();
         let mut pieces = self.pieces.take();
+        let skips = pieces.is_none();
         if let Some(root) = self.root {
-            self.emit(root, list, pieces.as_mut());
+            self.emit(root, list, pieces.as_mut(), skips);
         }
         // Every overlay draws over the main tree, in the order they opened,
         // with no clip or offset around it.
@@ -128,7 +158,7 @@ impl WidgetTree {
             #[cfg(not(target_arch = "wasm32"))]
             let is_here = is_here && !self.is_lifted(overlay);
             if is_here && self.overlay_shown(overlay) {
-                self.emit(overlay.root, list, pieces.as_mut());
+                self.emit(overlay.root, list, pieces.as_mut(), skips);
             }
         }
         list.finish();
@@ -136,6 +166,111 @@ impl WidgetTree {
             pieces.next += 1;
         }
         self.pieces = pieces;
+    }
+
+    /// Returns a rectangle around everything that `id` and its subtree draw,
+    /// and around every box in it that can take the pointer, in the paint
+    /// coordinates of `id`. The children of a node that clips add nothing.
+    ///
+    /// A scroll leaves it as it is, so only the way to the root from a node that
+    /// was laid out or painted differently is found again.
+    fn extent(&self, id: WidgetId) -> Rect {
+        let node = &self.nodes[id];
+        let known = node.extent.get();
+        if !known.x0.is_nan() {
+            return known;
+        }
+        let mut extent = node.paint_rect;
+        if let Some(painted) = node.painted {
+            let inner = painted.inner.intersect(painted.inside);
+            for ink in [painted.bounds, inner] {
+                if !ink.is_empty() {
+                    extent = around(extent, ink);
+                }
+            }
+        }
+        if !node.resolved.layout.overflow.clips() {
+            let watched = node.clip_retest.get().is_eligibility();
+            if watched || node.scroll_offset != Point::default() {
+                extent = Rect::new(
+                    f32::NEG_INFINITY,
+                    f32::NEG_INFINITY,
+                    f32::INFINITY,
+                    f32::INFINITY,
+                );
+            }
+            let from = node.paint_shift.place;
+            for &child in &node.children {
+                let place = self.nodes[child].paint_shift.place;
+                let by = Point {
+                    x: place.x - from.x,
+                    y: place.y - from.y,
+                };
+                let reach = self.extent(child).translated(by);
+                if !self.nodes[child].resolved.layout.hidden {
+                    extent = around(extent, reach);
+                }
+            }
+        }
+        node.extent.set(extent);
+        extent
+    }
+
+    /// Notes that the extent of `id` may differ, and with it that of the
+    /// ancestors that it reaches out of.
+    pub(super) fn forget_extent(&self, id: WidgetId) {
+        let mut next = self.nodes.get(id);
+        while let Some(node) = next
+            && !node.extent.replace(UNKNOWN).x0.is_nan()
+        {
+            next = node.parent.and_then(|id| self.nodes.get(id));
+            next = next.filter(|parent| !parent.resolved.layout.overflow.clips());
+        }
+    }
+
+    /// Returns whether everything of `child` and its subtree lies apart from
+    /// `area`, a rectangle in the window. `sight` holds the area for the last
+    /// child that asked, since most children of a node lie in the same
+    /// coordinates.
+    pub(super) fn misses(&self, child: WidgetId, area: Rect, sight: &mut Sight) -> bool {
+        let shift = self.nodes[child].paint_shift;
+        if sight.shift != Some(shift) {
+            *sight = Sight {
+                shift: Some(shift),
+                area: self.paint_area(area, shift),
+            };
+        }
+        let (extent, area) = (self.extent(child), sight.area);
+        extent.x0 > area.x1 || extent.x1 < area.x0 || extent.y0 > area.y1 || extent.y1 < area.y0
+    }
+
+    /// Returns whether no child of `id` can lie outside its clip, which saves
+    /// the look at each of them. A node that clips does not know it.
+    fn shows_whole(&self, id: WidgetId) -> bool {
+        let node = &self.nodes[id];
+        if node.resolved.layout.overflow.clips() {
+            return false;
+        }
+        let area = self.paint_area(node.clip, node.paint_shift);
+        around(area, self.extent(id)) == area
+    }
+
+    /// Returns `area` of the window in the paint coordinates that `shift` leads
+    /// from, with room for the pixels that two edges share and for what the
+    /// rounding of far coordinates takes away.
+    fn paint_area(&self, area: Rect, shift: Shift) -> Rect {
+        let back = |at: f32, place: f32, offset: f32, side: f32| {
+            let at = at - offset - place;
+            let far = (offset.abs() + place.abs() + at.abs()) * f32::EPSILON;
+            at + side * (2.0 / self.scale + 2.0 * far)
+        };
+        let Shift { place, offset } = shift;
+        Rect::new(
+            back(area.x0, place.x, offset.x, -1.0),
+            back(area.y0, place.y, offset.y, -1.0),
+            back(area.x1, place.x, offset.x, 1.0),
+            back(area.y1, place.y, offset.y, 1.0),
+        )
     }
 
     /// Makes the lists from the next one on hold pieces.
@@ -160,19 +295,22 @@ impl WidgetTree {
     /// Appends `id` and its subtree to `list` in paint order, as one of the
     /// `pieces` when it can be one. Returns whether the subtree can be part of
     /// a piece. There are no pieces inside of one, and none at all until
-    /// [`WidgetTree::mark_pieces`] runs.
+    /// [`WidgetTree::mark_pieces`] runs. With `skips`, the parts of the subtree
+    /// that lie outside their clip are left out, which a piece cannot do,
+    /// because it stays the same while it scrolls.
     pub(super) fn emit(
         &self,
         id: WidgetId,
         list: &mut DisplayList,
         pieces: Option<&mut Pieces>,
+        skips: bool,
     ) -> bool {
         let Some(pieces) = pieces else {
-            return self.emit_subtree(id, list, None);
+            return self.emit_subtree(id, list, None, skips);
         };
         if let Some(version) = pieces.version(id) {
             let place = list.start_piece(id, version);
-            self.emit_subtree(id, list, None);
+            self.emit_subtree(id, list, None, skips);
             list.end_piece(place);
             return true;
         }
@@ -181,7 +319,7 @@ impl WidgetTree {
             .get(id)
             .map_or(0, |node| node.ops.len() + node.inner_ops.len());
         let most = list.len() + own + JOINED;
-        let whole = self.emit_subtree(id, list, Some(pieces)) && list.len() <= most;
+        let whole = self.emit_subtree(id, list, Some(pieces), skips) && list.len() <= most;
         pieces.visited(id, whole);
         whole
     }
@@ -193,6 +331,7 @@ impl WidgetTree {
         id: WidgetId,
         list: &mut DisplayList,
         mut pieces: Option<&mut Pieces>,
+        skips: bool,
     ) -> bool {
         let Some(style) = self.style(id) else {
             return true;
@@ -232,6 +371,15 @@ impl WidgetTree {
             list.extend_ops(&node.inner_ops);
             list.pop_clip();
         }
+        if node.children.is_empty() {
+            if clips {
+                list.pop_clip();
+            }
+            if grouped {
+                list.pop_group();
+            }
+            return whole;
+        }
         // The runs of children the scroll offset moves share one offset
         // scope, and an absolutely positioned child between them is emitted
         // outside it, because the scroll does not move it.
@@ -241,11 +389,15 @@ impl WidgetTree {
             y: -scroll.y,
         };
         let mut offset_open = false;
+        let mut sight = Sight::default();
+        let skips_children = skips && !self.shows_whole(id);
         for &child in &node.children {
             let Some(child_style) = self.style(child) else {
                 continue;
             };
-            if child_style.layout.hidden {
+            if child_style.layout.hidden
+                || (skips_children && self.misses(child, self.nodes[child].clip, &mut sight))
+            {
                 continue;
             }
             let flowing = child_style.layout.position == Position::Relative;
@@ -264,10 +416,10 @@ impl WidgetTree {
                 y: place.y - node.paint_shift.place.y,
             };
             if place == Point::default() {
-                whole &= self.emit(child, list, pieces.as_deref_mut());
+                whole &= self.emit(child, list, pieces.as_deref_mut(), skips);
             } else {
                 list.push_place(place);
-                whole &= self.emit(child, list, pieces.as_deref_mut());
+                whole &= self.emit(child, list, pieces.as_deref_mut(), skips);
                 list.pop_place();
             }
         }
@@ -283,3 +435,7 @@ impl WidgetTree {
         whole
     }
 }
+
+#[cfg(test)]
+#[path = "display_list_pass_tests.rs"]
+mod tests;

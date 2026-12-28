@@ -767,7 +767,7 @@ fn a_scroll_frame_repaints_no_node_but_rebuilds_the_list() {
     });
     frame(&mut app);
 
-    offset.set(Point { x: 0.0, y: 30.0 });
+    offset.set(Point { x: 0.0, y: 10.0 });
     let scrolled = frame(&mut app);
 
     assert_eq!(
@@ -782,7 +782,7 @@ fn a_scroll_frame_repaints_no_node_but_rebuilds_the_list() {
     assert!(
         scrolled
             .items
-            .contains(&DisplayItem::PushOffset(Point { x: 0.0, y: -30.0 })),
+            .contains(&DisplayItem::PushOffset(Point { x: 0.0, y: -10.0 })),
         "the list carries the new offset, so renderers move the content"
     );
 }

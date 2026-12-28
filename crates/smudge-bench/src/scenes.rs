@@ -85,6 +85,9 @@ const SETTINGS_HOVER_FRAMES: u64 = 10;
 /// How many rows the scroll scene's content holds.
 const SCROLL_ROWS: usize = 1000;
 
+/// How many rows the long scroll scene mounts.
+const LONG_SCROLL_ROWS: usize = 20_000;
+
 /// How many rows the fixed list scene's list holds.
 const LIST_ROWS: usize = 100_000;
 
@@ -357,8 +360,11 @@ impl Scene {
 /// tool cards and diffs while its newest reply streams. The scattered boxes
 /// scene changes the colors of 50 boxes at a time across a large surface.
 /// The large static tree repaints one label and periodically adds or removes
-/// a shadow before a long run of unchanged operations.
-static SCENES: [Scene; 21] = [
+/// a shadow before a long run of unchanged operations. The live chart gets a
+/// sample in every frame. The long scroll view holds 20,000 mounted rows, and
+/// a marker beside it changes color in every frame while the rows scroll in
+/// every other one.
+static SCENES: [Scene; 22] = [
     Scene {
         key: "s1",
         viewport: Size {
@@ -514,6 +520,15 @@ static SCENES: [Scene; 21] = [
         viewport: Size::new(360.0, 160.0),
         mount: mount_live_chart,
         step: step_live_chart,
+    },
+    Scene {
+        key: "s22",
+        viewport: Size {
+            width: VIEWPORT.0,
+            height: VIEWPORT.1,
+        },
+        mount: mount_long_scroll,
+        step: step_long_scroll,
     },
     Scene {
         key: "s23",
@@ -748,9 +763,18 @@ fn step_one_live_label(driver: &Shared, _app: &mut App, frame: u64) {
 
 /// Mounts the scroll scene: a thousand mixed rows in a scroll view.
 fn mount_scroll(_driver: &mut Driver) -> Element<Panel> {
+    panel().child(
+        scroll(mixed_rows(SCROLL_ROWS))
+            .width(px(VIEWPORT.0))
+            .height(px(VIEWPORT.1)),
+    )
+}
+
+/// Returns a column of `rows` rows of a colored box and a label.
+fn mixed_rows(rows: usize) -> Element<Panel> {
     let mut rng = Xorshift::new(S5_SEED);
     let mut list = column();
-    for index in 0..SCROLL_ROWS {
+    for index in 0..rows {
         list = list.child(
             row()
                 .gap(Size {
@@ -769,7 +793,36 @@ fn mount_scroll(_driver: &mut Driver) -> Element<Panel> {
                 .child(label(format!("Row {index}"))),
         );
     }
-    panel().child(scroll(list).width(px(VIEWPORT.0)).height(px(VIEWPORT.1)))
+    list
+}
+
+/// Mounts the long scroll scene: twenty thousand mixed rows, all of them
+/// mounted, and a marker over the end of the view.
+fn mount_long_scroll(driver: &mut Driver) -> Element<Panel> {
+    let (color, set_color) = reactive::signal_local(SCATTERED_COLORS[0]);
+    driver.register_color(Box::new(move |color| set_color.set(color)));
+    panel()
+        .child(
+            scroll(mixed_rows(LONG_SCROLL_ROWS))
+                .width(px(VIEWPORT.0))
+                .height(px(VIEWPORT.1)),
+        )
+        .child(
+            panel()
+                .absolute()
+                .inset(display_list_inset(VIEWPORT.0 - 40.0, 8.0))
+                .width(px(16.0))
+                .height(px(16.0))
+                .background(move || color.get().into()),
+        )
+}
+
+/// Changes the marker, and scrolls the rows in every even frame.
+fn step_long_scroll(driver: &Shared, app: &mut App, frame: u64) {
+    driver.borrow().colors[0](SCATTERED_COLORS[(frame % 2) as usize]);
+    if frame.is_multiple_of(2) {
+        step_scroll(driver, app, frame / 2);
+    }
 }
 
 /// Scrolls the scroll scene with one scripted wheel event per frame.
