@@ -5904,12 +5904,12 @@ type RowKey = std::convert::Infallible;
 
 /// Gives the owners of the mounted row `child`, the one its build ran in
 /// and the one of its node, the names `row` stands for.
-fn name_row(tree: &WidgetTree, child: WidgetId, owner: &Owner, row: Option<RowKey>) {
+fn name_row(tree: &WidgetTree, child: WidgetId, owner: &Owner, row: Option<&RowKey>) {
     #[cfg(all(feature = "hot-reload", target_os = "linux"))]
     if let Some(row) = row {
-        crate::reactive::carry::name_owner(owner.data(), &row, false);
+        crate::reactive::carry::name_owner(owner.data(), row, false);
         if let Some(node_owner) = tree.owner(child) {
-            crate::reactive::carry::name_owner(node_owner.data(), &row, true);
+            crate::reactive::carry::name_owner(node_owner.data(), row, true);
         }
     }
     #[cfg(not(all(feature = "hot-reload", target_os = "linux")))]
@@ -6542,7 +6542,7 @@ where
                             Some((child, owner)) => {
                                 // A key another key of the list came to hash
                                 // like leaves the row it names unkeyed too.
-                                name_row(tree, *child, owner, name);
+                                name_row(tree, *child, owner, name.as_ref());
                                 *child
                             }
                             None => {
@@ -6552,7 +6552,7 @@ where
                                     .map(|at| exiting.remove(at).1);
                                 let back = bring_back(faded, tree);
                                 if let Ok((child, owner)) = &back {
-                                    name_row(tree, *child, owner, name.clone());
+                                    name_row(tree, *child, owner, name.as_ref());
                                 }
                                 let mounted_now = or_mount(back, tree, |tree| {
                                     let row = Rc::clone(&row);
