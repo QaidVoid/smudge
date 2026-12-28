@@ -17,6 +17,7 @@ use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Announcer, Politeness, Role};
 use smudge_core::style::{ComputedText, Edges, TextAlign, WritingDirection, px};
+use smudge_core::stylesheet::Stylesheet;
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_text::{Label, LabelExt, TextStyle, label, line_ranges};
@@ -527,6 +528,16 @@ struct Rank {
     is_older: bool,
     length: usize,
     at: usize,
+}
+
+/// Returns the default look of the fields and lists that filter choices, which
+/// only apps with one load.
+pub(crate) fn stylesheet() -> Stylesheet {
+    thread_local! {
+        static CHOICES: Stylesheet =
+            Stylesheet::parse_default("smudge-widgets/choices.css", include_str!("choices.css"));
+    }
+    CHOICES.with(Clone::clone)
 }
 
 /// Returns the places of the choices that match `query`, the best first. For

@@ -422,6 +422,7 @@ pub fn command_palette(
     Element::new(CommandPalette { config })
         .style_name("command-palette")
         .default_stylesheet(crate::default_stylesheet())
+        .default_stylesheet(crate::choices::stylesheet())
         .role(Role::Group)
         .child(
             row()

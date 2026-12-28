@@ -107,8 +107,9 @@ pub use window_frame::{
     window_frame,
 };
 
-/// Returns the default sheet that the controls register when they mount. The
-/// [`window_frame`] and its parts have one of their own beside it.
+/// Returns the default sheet that the controls register when they mount. A few,
+/// such as the [`window_frame`] and the [`combobox`], have one of their own
+/// beside it.
 ///
 /// The sheet is parsed once per thread. Each call shares the same rules.
 /// An app can override the controls' appearance with its own stylesheet.

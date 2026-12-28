@@ -13,6 +13,7 @@ button {
     border-radius: var(--radius-medium);
     background-color: var(--surface);
 }
+
 button:hover { background-color: var(--surface-hover); }
 button:active { background-color: var(--surface-pressed); }
 button:focus-visible { border-color: var(--focus-ring); }
@@ -36,6 +37,7 @@ field {
     row-gap: 4px;
     --field-message: var(--text-muted);
 }
+
 field.error { --field-message: var(--error); }
 field label.name { color: var(--text); }
 field label.message { color: var(--field-message); }
@@ -45,22 +47,26 @@ tab-list {
     border-bottom-width: 1px;
     border-color: var(--border);
 }
+
 tab {
     padding: 6px var(--space-large);
     border-bottom-width: 2px;
     border-color: transparent;
     color: var(--text-muted);
 }
+
 tab:selected {
     color: var(--text);
     border-color: var(--accent);
 }
+
 tab:hover, tab:focus-visible { background-color: var(--surface-hover); }
 
 toast-host {
     row-gap: 8px;
     margin: 16px;
 }
+
 toast {
     min-width: 160px;
     max-width: 360px;
@@ -71,18 +77,22 @@ toast {
     border-radius: var(--radius-large);
     background-color: var(--surface);
 }
+
 toast.success {
     border-color: var(--success);
     background-color: var(--success-surface);
 }
+
 toast.info {
     border-color: var(--info);
     background-color: var(--info-surface);
 }
+
 toast.warning {
     border-color: var(--warning);
     background-color: var(--warning-surface);
 }
+
 toast.error {
     border-color: var(--error);
     background-color: var(--error-surface);
@@ -319,41 +329,6 @@ option:hover, option:focus-visible {
     background: var(--surface-hover);
 }
 
-combobox {
-    min-width: 160px;
-    padding: 5px 28px 5px 10px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-medium);
-}
-
-combobox.mirrored {
-    padding: 5px 10px 5px 28px;
-}
-
-combobox:hover, combobox:hover > combobox-toggle {
-    background: var(--surface-hover);
-}
-
-combobox:focus-visible, combobox:expanded {
-    border-color: var(--focus-ring);
-}
-
-combobox:invalid {
-    border-color: var(--error);
-}
-
-combobox:disabled {
-    opacity: 0.5;
-}
-
-combobox-toggle {
-    width: 26px;
-    align-items: center;
-    justify-content: center;
-    color: var(--text-muted);
-}
-
 listbox.filtered {
     margin: 2px 0;
     max-height: 320px;
@@ -376,112 +351,12 @@ listbox.filtered option:disabled {
     opacity: 0.5;
 }
 
-option-title {
-    min-width: 0;
-    flex-grow: 1;
-}
-
-option-match {
-    border-bottom-width: 2px;
-    border-color: var(--accent);
-}
-
 option > mark {
     opacity: 0;
 }
 
 option:selected > mark {
     opacity: 1;
-}
-
-option-icon {
-    flex-shrink: 0;
-}
-
-option-detail, option-shortcut, option-group, option-empty {
-    color: var(--text-muted);
-}
-
-option-detail {
-    min-width: 0;
-    flex-grow: 1000;
-    flex-basis: 0;
-    overflow: clip;
-    text-align: end;
-}
-
-option-shortcut {
-    flex-shrink: 0;
-}
-
-option-shortcut, option-group {
-    font-size: 12px;
-}
-
-option-group {
-    padding: 8px var(--space-medium) var(--space-small);
-    font-weight: 600;
-}
-
-option-empty {
-    padding: var(--space-small) var(--space-medium);
-}
-
-command-palette {
-    flex-direction: column;
-    width: 560px;
-    max-width: 100%;
-    height: 400px;
-    max-height: 100%;
-    overflow: clip;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: calc(1.5 * var(--radius-large));
-}
-
-command-search {
-    flex-shrink: 0;
-    align-items: center;
-    column-gap: 10px;
-    padding: 12px 14px;
-    border-bottom-width: 1px;
-    border-color: var(--border);
-}
-
-command-search > mark {
-    width: 16px;
-    height: 16px;
-    color: var(--text-muted);
-}
-
-command-search text-input {
-    flex-grow: 1;
-    font-size: 16px;
-}
-
-command-search spinner {
-    width: 16px;
-    height: 16px;
-}
-
-command-palette listbox.filtered {
-    flex-grow: 1;
-    flex-basis: 0;
-    max-height: none;
-    margin: 0;
-    padding: 6px;
-    background: transparent;
-    border: none;
-}
-
-command-palette option {
-    border-radius: calc(1.5 * var(--radius-large) - 6px);
-    padding: 7px var(--space-medium);
-}
-
-command-palette option-empty {
-    padding: 24px var(--space-medium);
-    text-align: center;
 }
 
 collapsible-header {
@@ -621,6 +496,7 @@ scrollbar.vertical {
     max-width: 50%;
     padding: 0 2px;
 }
+
 scrollbar.horizontal {
     height: var(--scrollbar-width);
     max-height: 50%;
@@ -631,6 +507,7 @@ scrollbar-thumb {
     border-radius: 2px;
     background-color: var(--border);
 }
+
 scrollbar.vertical > scrollbar-thumb { min-height: 24px; }
 scrollbar.horizontal > scrollbar-thumb { min-width: 24px; }
 scrollbar-thumb:hover { background-color: var(--text-muted); }
@@ -646,10 +523,12 @@ split-divider.row {
     width: 6px;
     border-width: 0 1px;
 }
+
 split-divider.column {
     height: 6px;
     border-width: 1px 0;
 }
+
 split-divider:focus-visible {
     background-color: var(--accent);
     border-color: contrast-color(var(--accent));

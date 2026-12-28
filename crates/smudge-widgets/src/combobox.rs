@@ -126,6 +126,7 @@ pub(crate) fn with_toggle(
     let side = mirrored.clone();
     field
         .default_stylesheet(crate::default_stylesheet())
+        .default_stylesheet(crate::choices::stylesheet())
         .style_slot("combobox")
         .class_if("mirrored", move || side.get())
         .focus_on_descendant_press()
@@ -452,6 +453,7 @@ impl Combo {
         };
         let field = text_input(text)
             .default_stylesheet(crate::default_stylesheet())
+            .default_stylesheet(crate::choices::stylesheet())
             .role(Role::ComboBox)
             .accessible_expanded(is_open.clone())
             .bind(
