@@ -43,6 +43,11 @@ impl Containers {
         self.nodes.get(id).copied()
     }
 
+    /// Returns every node that is a container.
+    pub(super) fn ids(&self) -> impl Iterator<Item = WidgetId> + '_ {
+        self.nodes.keys()
+    }
+
     /// Drops what it knows of a removed node.
     pub(super) fn forget(&mut self, id: WidgetId) {
         self.nodes.remove(id);

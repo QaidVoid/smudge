@@ -1155,6 +1155,13 @@ pub(crate) struct WidgetTree {
     externals: ExternalTable,
     /// Whether any node needs a new layout pass.
     layout_dirty: bool,
+    /// The boxes of a fixed size around the nodes marked for layout since the
+    /// last pass, which lays out these alone unless `layout_dirty` is set.
+    dirty_boxes: Vec<WidgetId>,
+    /// Where each box that was laid out alone since the last whole pass starts
+    /// before rounding, and where its parent does. The engine only has the
+    /// place of a layout root for it.
+    box_places: slotmap::SecondaryMap<WidgetId, (layout::Place, layout::Place)>,
     /// The nodes whose widget asked for a layout that it may not need, which
     /// [`WidgetTree::compare_measures`] finds out before the next one.
     unmeasured: Vec<WidgetId>,
@@ -1491,6 +1498,8 @@ impl WidgetTree {
             paint_queue: Vec::new(),
             externals: ExternalTable::default(),
             layout_dirty: false,
+            dirty_boxes: Vec::new(),
+            box_places: slotmap::SecondaryMap::new(),
             unmeasured: Vec::new(),
             wanted: None,
             root_size: (Length::Auto, Length::Auto),
@@ -2728,9 +2737,12 @@ impl WidgetTree {
         if dirty == Dirty::Layout {
             node.measures.clear();
             node.forgot_measure = false;
-            self.layout_dirty = true;
+            let taffy = node.taffy;
+            if !self.layout_dirty {
+                self.request_layout(id);
+            }
             self.taffy
-                .mark_dirty(node.taffy)
+                .mark_dirty(taffy)
                 .expect("every widget node has a live layout node");
         }
     }
@@ -4540,7 +4552,7 @@ impl WidgetTree {
 
     /// Returns whether any node needs a new layout pass, or may need one.
     pub(crate) fn layout_is_dirty(&self) -> bool {
-        self.layout_dirty || !self.unmeasured.is_empty()
+        self.layout_dirty || !self.dirty_boxes.is_empty() || !self.unmeasured.is_empty()
     }
 
     /// Returns how many sizes the layout engine asked widgets for since the
@@ -4593,6 +4605,7 @@ impl WidgetTree {
         }
         self.paint_queue.clear();
         self.layout_dirty = false;
+        self.dirty_boxes.clear();
         self.pending_damage.clear();
     }
 }

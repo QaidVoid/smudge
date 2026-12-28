@@ -355,7 +355,7 @@ impl Scene {
 /// scene changes the colors of 50 boxes at a time across a large surface.
 /// The large static tree repaints one label and periodically adds or removes
 /// a shadow before a long run of unchanged operations.
-static SCENES: [Scene; 18] = [
+static SCENES: [Scene; 19] = [
     Scene {
         key: "s1",
         viewport: Size {
@@ -511,6 +511,12 @@ static SCENES: [Scene; 18] = [
         viewport: Size::new(360.0, 160.0),
         mount: mount_live_chart,
         step: step_live_chart,
+    },
+    Scene {
+        key: "s26",
+        viewport: Size::new(VIEWPORT.0, VIEWPORT.1),
+        mount: mount_dashboard,
+        step: step_dashboard,
     },
 ];
 
@@ -1659,3 +1665,41 @@ fn pulse_wave(at: u64) -> f32 {
 #[cfg(test)]
 #[path = "scenes_tests.rs"]
 mod tests;
+
+/// How many panels of a fixed size the dashboard shows.
+const DASHBOARD_PANELS: usize = 40;
+
+/// Mounts a grid of panels of a fixed size, each with a title, a live value
+/// and four rows of details.
+fn mount_dashboard(driver: &mut Driver) -> Element<Panel> {
+    let mut grid = row().wrap(true).gap(px(10.0)).padding(px(10.0));
+    for index in 0..DASHBOARD_PANELS {
+        let (text, set_text) = reactive::signal_local(reflow_label_text(index, 0));
+        driver.register_text(Box::new(move |text| set_text.set(text)));
+        let mut content = column()
+            .size(Size::new(145.0, 145.0))
+            .shrink(0.0)
+            .gap(px(4.0))
+            .padding(px(8.0))
+            .child(label(format!("Panel {index:02}")))
+            .child(label(move || text.get()));
+        for detail in 0..4 {
+            content = content.child(
+                row()
+                    .justify_content(smudge_core::style::Justify::SpaceBetween)
+                    .child(label(format!("Detail {detail}")))
+                    .child(label(format!("{}", index * 7 + detail))),
+            );
+        }
+        grid = grid.child(content);
+    }
+    grid
+}
+
+/// Gives the value of one panel another width, the next panel in each frame.
+fn step_dashboard(driver: &Shared, _app: &mut App, frame: u64) {
+    let driver = driver.borrow();
+    let index = frame as usize % driver.texts.len();
+    let round = frame / driver.texts.len() as u64;
+    (driver.texts[index])(reflow_label_text(index, round + 1));
+}

@@ -2292,3 +2292,480 @@ fn logical_padding_margin_border_and_child_local_inset_follow_direction() {
     assert_eq!(tree.rect(flow).expect("mirrored flow").x1, 82.0);
     assert_eq!(tree.rect(absolute).expect("RTL child in RTL host").x1, 88.0);
 }
+
+/// A text of a width the test sets, which wraps at the width it is offered.
+struct Wrapping(Rc<Cell<f32>>);
+
+impl Widget for Wrapping {
+    fn measure(&mut self, input: MeasureInput) -> Option<Size> {
+        let whole = self.0.get();
+        let offered = match (input.known_width, input.available_width) {
+            (Some(width), _) | (None, AvailableSpace::Definite(width)) => width,
+            (None, AvailableSpace::MinContent) => whole / 4.0,
+            (None, AvailableSpace::MaxContent) => whole,
+        };
+        let width = whole.min(offered.max(1.0));
+        Some(Size {
+            width,
+            height: 10.3 * (whole / width).ceil(),
+        })
+    }
+
+    fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+}
+
+/// Two trees with the same nodes and changes, where only the first may lay
+/// out a box of a fixed size on its own.
+struct Twins {
+    trees: [WidgetTree; 2],
+    nodes: Vec<WidgetId>,
+    texts: Vec<(WidgetId, Rc<Cell<f32>>)>,
+}
+
+impl Twins {
+    fn new(style: &Style) -> Twins {
+        let mut twins = Twins {
+            trees: [WidgetTree::new(), WidgetTree::new()],
+            nodes: Vec::new(),
+            texts: Vec::new(),
+        };
+        twins.insert(None, style);
+        twins
+    }
+
+    fn add(&mut self, parent: Option<WidgetId>, style: &Style, text: Option<f32>) -> WidgetId {
+        let width = Rc::new(Cell::new(text.unwrap_or_default()));
+        let ids = self.trees.each_mut().map(|tree| {
+            let widget: Box<dyn Widget> = match text {
+                Some(_) => Box::new(Wrapping(width.clone())),
+                None => Box::new(Empty),
+            };
+            tree.insert(parent, widget, style.clone())
+        });
+        assert_eq!(ids[0], ids[1]);
+        self.nodes.push(ids[0]);
+        if text.is_some() {
+            self.texts.push((ids[0], width));
+        }
+        ids[0]
+    }
+
+    fn insert(&mut self, parent: Option<WidgetId>, style: &Style) -> WidgetId {
+        self.add(parent, style, None)
+    }
+
+    fn text(&mut self, parent: WidgetId, width: f32) -> WidgetId {
+        self.add(Some(parent), &Style::default(), Some(width))
+    }
+
+    fn set_text(&mut self, at: usize, width: f32) {
+        let (id, text) = &self.texts[at];
+        text.set(width);
+        for tree in &mut self.trees {
+            tree.mark(*id, Dirty::Layout);
+        }
+    }
+
+    /// Lays both trees out and returns the rectangles, which must be the same.
+    /// Only a node without children may paint in one of them alone, which happens
+    /// when the engine asked it for other widths before.
+    fn layout(&mut self, viewport: Size) -> Vec<Rect> {
+        let [boxes, whole] = &mut self.trees;
+        if whole.layout_is_dirty() {
+            whole.layout_dirty = true;
+        }
+        assert_eq!(boxes.layout(viewport), whole.layout(viewport));
+        let mut rects = Vec::new();
+        for &id in &self.nodes {
+            let shown = |tree: &WidgetTree| {
+                tree.nodes.get(id).map(|node| {
+                    let end = tree.scroll_end_offset(id);
+                    let painted = (!node.rect.is_empty()).then_some((
+                        node.paint_rect,
+                        node.paint_content,
+                        node.paint_shift,
+                    ));
+                    (node.rect, node.content, node.clip, painted, end)
+                })
+            };
+            assert_eq!(shown(boxes), shown(whole), "{id:?}");
+            let paints = |tree: &WidgetTree| {
+                let node = tree.nodes.get(id);
+                node.is_some_and(|node| node.dirty != Dirty::Clean)
+            };
+            let is_leaf = whole.children(id).is_none_or(<[_]>::is_empty);
+            assert!(
+                is_leaf || paints(boxes) == paints(whole),
+                "{id:?} paints as it does after a whole layout"
+            );
+            rects.extend(boxes.rect(id));
+        }
+        for tree in &mut self.trees {
+            tree.clear_dirty();
+        }
+        rects
+    }
+}
+
+const TWIN_VIEWPORT: Size = Size {
+    width: 300.0,
+    height: 200.0,
+};
+
+/// A style whose box is of a fixed size about half the time.
+fn boxy_style() -> impl Strategy<Value = Style> {
+    let side = || {
+        prop_oneof![
+            4 => (20.0f32..180.0).prop_map(Length::px),
+            1 => Just(Length::Auto),
+            1 => (10.0f32..120.0).prop_map(Length::pct),
+        ]
+    };
+    let spacing = || {
+        prop_oneof![
+            3 => Just(Length::px(0.0)),
+            3 => (0.0f32..9.0).prop_map(Length::px),
+            1 => (9.0f32..40.0).prop_map(Length::px),
+            1 => (0.0f32..20.0).prop_map(Length::pct),
+        ]
+    };
+    let limit = || {
+        prop_oneof![
+            6 => Just(Length::Auto),
+            1 => (10.0f32..150.0).prop_map(Length::px),
+            1 => (10.0f32..100.0).prop_map(Length::pct),
+        ]
+    };
+    (
+        (side(), side(), limit(), limit(), limit(), limit()),
+        (spacing(), spacing(), 0.0f32..6.0, limit()),
+        (
+            prop_oneof![3 => Just(0.0f32), 1 => Just(1.0)],
+            prop_oneof![1 => Just(0.0f32), 3 => Just(0.0), 2 => Just(1.0)],
+        ),
+        (
+            any::<bool>(),
+            any::<bool>(),
+            0..12_u8,
+            prop_oneof![
+                Just(Overflow::Visible),
+                Just(Overflow::Clip),
+                Just(Overflow::Scroll)
+            ],
+            prop::option::of(prop_oneof![
+                Just(Align::Start),
+                Just(Align::End),
+                Just(Align::Center),
+                Just(Align::Stretch)
+            ]),
+        ),
+    )
+        .prop_map(
+            |(
+                (width, height, min_width, min_height, max_width, max_height),
+                (padding, margin, gap, basis),
+                (grow, shrink),
+                (column, wrap, kind, overflow, align),
+            )| {
+                let mut style = Style::default();
+                let layout = &mut style.layout;
+                (layout.width, layout.height) = (width, height);
+                (layout.min_width, layout.min_height) = (min_width, min_height);
+                (layout.max_width, layout.max_height) = (max_width, max_height);
+                layout.padding = Edges::all(padding.into()).into();
+                layout.margin = Edges::all(margin.into()).into();
+                layout.gap = (Size {
+                    width: gap,
+                    height: gap,
+                })
+                .into();
+                (layout.basis, layout.grow, layout.shrink) = (basis, grow, shrink);
+                layout.wrap = wrap;
+                layout.overflow = overflow;
+                layout.align_items = align;
+                if column {
+                    layout.direction = Direction::Column;
+                }
+                match kind {
+                    0 => layout.position = Position::Absolute,
+                    1 | 2 => layout.display = Display::Block,
+                    #[cfg(feature = "grid")]
+                    3 | 4 => {
+                        layout.display = Display::Grid;
+                        layout.grid_columns = vec![Track::Px(40.0), Track::Fr(1.0)];
+                    }
+                    5 => layout.hidden = true,
+                    _ => {}
+                }
+                style
+            },
+        )
+}
+
+#[derive(Clone, Debug)]
+enum TwinChange {
+    Text(usize, f32),
+    Add(usize, Box<Style>),
+    Remove(usize),
+    Padding(usize, f32),
+    Width(usize, f32),
+    Scroll(usize, f32),
+    Pin(usize, bool),
+    Resize(f32),
+    Frame,
+}
+
+fn twin_change() -> impl Strategy<Value = TwinChange> {
+    let at = || 0..64_usize;
+    prop_oneof![
+        8 => (at(), 1.0f32..260.0).prop_map(|(at, width)| TwinChange::Text(at, width)),
+        1 => (at(), boxy_style()).prop_map(|(at, style)| TwinChange::Add(at, Box::new(style))),
+        1 => at().prop_map(TwinChange::Remove),
+        1 => (at(), 0.0f32..12.0).prop_map(|(at, side)| TwinChange::Padding(at, side)),
+        1 => (at(), 10.0f32..200.0).prop_map(|(at, width)| TwinChange::Width(at, width)),
+        2 => (at(), 0.0f32..30.0).prop_map(|(at, y)| TwinChange::Scroll(at, y)),
+        1 => (at(), any::<bool>()).prop_map(|(at, pins)| TwinChange::Pin(at, pins)),
+        1 => (100.0f32..400.0).prop_map(TwinChange::Resize),
+        8 => Just(TwinChange::Frame),
+    ]
+}
+
+proptest! {
+    #[test]
+    fn a_box_laid_out_on_its_own_ends_where_the_whole_layout_puts_it(
+        nodes in proptest::collection::vec((0..64_usize, boxy_style(), 0..3_usize), 1..14),
+        changes in proptest::collection::vec(twin_change(), 1..24),
+    ) {
+        let mut twins = Twins::new(&Style::default());
+        for (parent, style, texts) in nodes {
+            let parent = twins.nodes[parent % twins.nodes.len()];
+            if twins.texts.iter().any(|(text, _)| *text == parent) {
+                continue;
+            }
+            let id = twins.insert(Some(parent), &style);
+            for text in 0..texts {
+                twins.text(id, 37.7 + 61.3 * text as f32);
+            }
+        }
+        let mut viewport = TWIN_VIEWPORT;
+        twins.layout(viewport);
+        for change in changes {
+            let count = twins.nodes.len();
+            match change {
+                TwinChange::Text(at, width) if !twins.texts.is_empty() => {
+                    twins.set_text(at % twins.texts.len(), width);
+                }
+                TwinChange::Add(at, style) => {
+                    let parent = twins.nodes[at % count];
+                    twins.insert(Some(parent), &style);
+                }
+                TwinChange::Remove(at) if at % count != 0 => {
+                    let id = twins.nodes[at % count];
+                    for tree in &mut twins.trees {
+                        tree.remove(id);
+                    }
+                    let live = &twins.trees[0].nodes;
+                    twins.nodes.retain(|id| live.contains_key(*id));
+                    twins.texts.retain(|(id, _)| live.contains_key(*id));
+                }
+                TwinChange::Padding(at, side) => {
+                    let id = twins.nodes[at % count];
+                    for tree in &mut twins.trees {
+                        tree.nodes[id].base.layout.padding =
+                            Edges::all(Length::px(side).into()).into();
+                        tree.re_resolve(id);
+                    }
+                }
+                TwinChange::Width(at, width) if at % count != 0 => {
+                    let id = twins.nodes[at % count];
+                    for tree in &mut twins.trees {
+                        tree.nodes[id].base.layout.width = Length::px(width);
+                        tree.re_resolve(id);
+                    }
+                }
+                TwinChange::Scroll(at, y) => {
+                    let id = twins.nodes[at % count];
+                    for tree in &mut twins.trees {
+                        tree.set_scroll_offset(id, Point { x: 0.0, y });
+                    }
+                }
+                TwinChange::Pin(at, pins) => {
+                    let id = twins.nodes[at % count];
+                    for tree in &mut twins.trees {
+                        tree.set_pin(id, pins.then_some((0, 0.0)));
+                    }
+                }
+                TwinChange::Resize(width) => viewport.width = width,
+                TwinChange::Frame => {
+                    twins.layout(viewport);
+                }
+                _ => {}
+            }
+        }
+        twins.layout(viewport);
+    }
+}
+
+#[test]
+fn a_change_inside_a_box_of_a_fixed_size_lays_out_that_box_alone() {
+    let mut twins = Twins::new(&Style::default());
+    let mut panel = fixed(80.0, 60.0);
+    panel.layout.shrink = 0.0;
+    panel.layout.direction = Direction::Column;
+    let panel = twins.insert(Some(twins.nodes[0]), &panel);
+    twins.text(panel, 60.0);
+    twins.text(panel, 30.0);
+    let before = twins.layout(TWIN_VIEWPORT);
+
+    twins.set_text(0, 150.0);
+    assert!(!twins.trees[0].layout_dirty);
+    assert!(twins.trees[0].layout_is_dirty());
+    let after = twins.layout(TWIN_VIEWPORT);
+    assert_eq!(after[1], before[1]);
+    assert_ne!(after[2], before[2]);
+    assert!(after[3].y0 > before[3].y0, "the second text moves down");
+}
+
+#[cfg(feature = "grid")]
+#[test]
+fn a_cell_with_one_fixed_side_still_moves_the_cells_after_it() {
+    for transposed in [false, true] {
+        let mut grid = Style::default();
+        grid.layout.display = Display::Grid;
+        grid.layout.align_items = Some(Align::Start);
+        grid.layout.justify_content = Some(Justify::Start);
+        let mut cell = Style::default();
+        cell.layout.shrink = 0.0;
+        if transposed {
+            grid.layout.display = Display::Flex;
+            cell.layout.height = Length::px(40.0);
+        } else {
+            grid.layout.grid_columns = vec![Track::Px(80.0)];
+            cell.layout.width = Length::px(80.0);
+        }
+        let mut twins = Twins::new(&Style::default());
+        let grid = twins.insert(Some(twins.nodes[0]), &grid);
+        let first = twins.insert(Some(grid), &cell);
+        twins.text(first, 60.0);
+        let second = twins.insert(Some(grid), &cell);
+        twins.text(second, 60.0);
+        let before = twins.layout(TWIN_VIEWPORT);
+
+        twins.set_text(0, 150.0);
+        let after = twins.layout(TWIN_VIEWPORT);
+        assert_ne!(after[4], before[4], "the second cell moves");
+    }
+}
+
+/// The style of a column of a fixed size.
+fn fixed_box(width: f32, height: f32) -> Style {
+    let mut style = fixed(width, height);
+    style.layout.shrink = 0.0;
+    style.layout.direction = Direction::Column;
+    style
+}
+
+#[test]
+fn a_box_in_a_box_starts_where_the_outer_one_moved_it() {
+    let mut twins = Twins::new(&Style::default());
+    let outer = twins.insert(Some(twins.nodes[0]), &fixed_box(80.0, 90.0));
+    twins.text(outer, 60.0);
+    let inner = twins.insert(Some(outer), &fixed_box(60.0, 40.0));
+    twins.text(inner, 40.0);
+    let before = twins.layout(TWIN_VIEWPORT);
+    twins.set_text(1, 90.0);
+    twins.layout(TWIN_VIEWPORT);
+    twins.set_text(0, 150.0);
+    let moved = twins.layout(TWIN_VIEWPORT);
+    assert!(moved[3].y0 > before[3].y0, "the inner box moves");
+    twins.set_text(1, 40.0);
+    twins.layout(TWIN_VIEWPORT);
+}
+
+#[test]
+fn a_change_of_hidden_content_leaves_the_box_around_it_in_its_place() {
+    let mut twins = Twins::new(&Style::default());
+    let mut row = fixed_box(200.0, 90.0);
+    row.layout.direction = Direction::Row;
+    let row = twins.insert(Some(twins.nodes[0]), &row);
+    twins.text(row, 60.0);
+    let shown = twins.insert(Some(row), &fixed_box(60.0, 40.0));
+    let mut hidden = Style::default();
+    hidden.layout.hidden = true;
+    let hidden = twins.insert(Some(shown), &hidden);
+    twins.text(hidden, 40.0);
+    twins.layout(TWIN_VIEWPORT);
+    twins.set_text(1, 90.0);
+    twins.layout(TWIN_VIEWPORT);
+    let root = twins.nodes[0];
+    twins.text(root, 20.0);
+    twins.layout(TWIN_VIEWPORT);
+}
+
+#[test]
+fn a_box_smaller_than_its_padding_ends_where_the_whole_layout_puts_it() {
+    let mut block = Style::default();
+    block.layout.display = Display::Block;
+    let mut twins = Twins::new(&block);
+    let mut small = fixed_box(20.0, 20.0);
+    small.layout.padding = Edges::all(Length::px(15.0).into()).into();
+    let small = twins.insert(Some(twins.nodes[0]), &small);
+    twins.text(small, 60.0);
+    twins.layout(TWIN_VIEWPORT);
+    twins.set_text(0, 90.0);
+    twins.layout(TWIN_VIEWPORT);
+}
+
+/// Changes the texts in the rows of the pinning `column` after its first row
+/// went.
+fn change_texts_in_pinned_rows(mut twins: Twins, column: WidgetId, row: &Style) {
+    let rows: Vec<_> = (0..4)
+        .map(|_| {
+            let row = twins.insert(Some(column), row);
+            twins.text(row, 30.0);
+            row
+        })
+        .collect();
+    for tree in &mut twins.trees {
+        tree.set_pin(column, Some((2, 7.3)));
+    }
+    twins.layout(TWIN_VIEWPORT);
+    for tree in &mut twins.trees {
+        tree.remove(rows[0]);
+        tree.set_pin(column, Some((1, 7.3)));
+    }
+    let live = &twins.trees[0].nodes;
+    twins.nodes.retain(|id| live.contains_key(*id));
+    twins.texts.remove(0);
+    twins.layout(TWIN_VIEWPORT);
+    for at in 0..3 {
+        twins.set_text(at, 120.0);
+        twins.layout(TWIN_VIEWPORT);
+    }
+}
+
+#[test]
+fn a_box_in_a_pinning_column_keeps_the_fraction_of_its_row() {
+    let mut column = Style::default();
+    column.layout.direction = Direction::Column;
+    let twins = Twins::new(&column);
+    let root = twins.nodes[0];
+    change_texts_in_pinned_rows(twins, root, &fixed_box(80.0, 20.4));
+}
+
+#[test]
+fn a_box_around_a_pinning_column_ends_where_its_rows_end() {
+    let mut twins = Twins::new(&Style::default());
+    let mut around = Style::default();
+    around.layout.align_self = Some(Align::Start);
+    let around = twins.insert(Some(twins.nodes[0]), &around);
+    let fixed = twins.insert(Some(around), &fixed_box(80.0, 61.2));
+    let mut column = Style::default();
+    column.layout.direction = Direction::Column;
+    column.layout.shrink = 0.0;
+    let column = twins.insert(Some(fixed), &column);
+    let mut row = Style::default();
+    row.layout.height = Length::px(20.4);
+    row.layout.shrink = 0.0;
+    change_texts_in_pinned_rows(twins, column, &row);
+}

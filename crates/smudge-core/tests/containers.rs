@@ -303,3 +303,35 @@ fn a_press_and_the_pointer_find_what_a_query_moved() {
     harness.click(Point { x: 70.0, y: 10.0 });
     assert_eq!(pressed.get(), 2);
 }
+
+#[test]
+fn a_container_in_a_box_of_a_fixed_size_follows_what_changes_beside_it() {
+    let css = ".x { width: 100%; background: red; }
+        @container side (min-width: 50px) { .x { background: blue; } }";
+    let bar = RwSignal::new(20.0);
+    let shown = bar.clone();
+    let mut harness = harness(200.0, 1.0, css, move || {
+        let bar = shown.clone();
+        panel().child(
+            panel()
+                .row()
+                .width(px(100.0))
+                .height(px(40.0))
+                .shrink(0.0)
+                .child(panel().width(move || px(bar.get())).shrink(0.0))
+                .child(
+                    panel()
+                        .container("side", ContainerAxis::Inline)
+                        .grow(1.0)
+                        .child(panel().class("x").height(px(10.0))),
+                ),
+        )
+    });
+    assert_eq!(color(&harness, 95, 5), BLUE);
+    for (width, expected) in [(60.0, RED), (40.0, BLUE)] {
+        bar.set(width);
+        harness.frame();
+        assert_eq!(color(&harness, 95, 5), expected);
+        harness.assert_matches_full_repaint();
+    }
+}

@@ -20,6 +20,7 @@
 | S14 | Twenty bytes append to one open fenced code block per frame, growing to 2,000 lines. |
 | S15 | A coding-agent transcript: a keyed list of 5,000 replies, code replies, tool cards and diffs follows its end. Twenty bytes append to the newest reply per frame, and a new reply starts every 120 frames. |
 | S16 | Exactly 50 of 500 seeded, nonoverlapping 20 by 20 boxes scattered across the surface change color, cycling through ten groups. |
+| S26 | One value in a dashboard of 40 panels of a fixed size gets another width |
 
 The benchmark offers two modes. **Damage** is the default: repaint only what changed. **Full** repaints the whole surface every frame, which is what a renderer without damage tracking does. Each run is 30 warm-up frames and 300 measured frames, repeated three times, and the tables give the median frame time and, where noted, the 95th percentile (p95). These measurements track performance trends. CI does not use them as pass or fail thresholds.
 

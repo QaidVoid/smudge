@@ -6,13 +6,14 @@
 //! so a layout rectangle never carries a fraction of a pixel.
 
 use taffy::{
-    AvailableSpace as TaffySpace, LayoutInput, LayoutOutput, ResolveOrZero, Size as TaffySize,
+    AvailableSpace as TaffySpace, LayoutInput, LayoutOutput, MaybeResolve, ResolveOrZero,
+    Size as TaffySize,
 };
 
 use crate::geometry::{Corners, Point, Rect, Size};
 use crate::paint::Shift;
 use crate::reactive::{Read, RwSignal};
-use crate::style::{Length, Overflow, Position, WritingDirection, bounded_or};
+use crate::style::{Display, Length, Overflow, Position, WritingDirection, bounded_or};
 use crate::theme::LengthValue;
 use crate::widget::{AvailableSpace, MeasureInput};
 use slotmap::SlotMap;
@@ -200,7 +201,7 @@ impl WidgetTree {
         // pass settles them all in this frame.
         self.compare_measures();
         let settled_geometry = self
-            .layout_dirty
+            .layout_is_dirty()
             .then(|| self.layout_pass(viewport))
             .flatten();
         let settled = settled_geometry.is_some();
@@ -959,8 +960,15 @@ impl WidgetTree {
     fn layout_pass(&mut self, viewport: Size) -> Option<bool> {
         let viewport_changed = self.viewport != Some(viewport);
         if !self.layout_dirty && !viewport_changed {
-            return None;
+            if self.dirty_boxes.is_empty() {
+                return None;
+            }
+            if let Some(rects_changed) = self.layout_boxes() {
+                return Some(rects_changed);
+            }
         }
+        self.dirty_boxes.clear();
+        self.box_places.clear();
         #[cfg(not(target_arch = "wasm32"))]
         self.reconsider_leaving(viewport);
         self.viewport = Some(viewport);
@@ -1003,6 +1011,7 @@ impl WidgetTree {
                 tree.run_engine(overlay.root, space);
             }
         });
+        self.dirty_boxes.clear();
         self.round_child(root, Place::default());
         for at in 0..self.overlays.len() {
             self.round_child(self.overlays[at].root, Place::default());
@@ -1018,13 +1027,7 @@ impl WidgetTree {
         let settled: Vec<WidgetId> = self
             .nodes
             .iter_mut()
-            .filter_map(|(id, node)| {
-                let layout = engine
-                    .layout(node.taffy)
-                    .expect("every node has a live layout node");
-                let exact = finite(*layout).content_box_width();
-                node.settle_measure(exact).then_some(id)
-            })
+            .filter_map(|(id, node)| settle(engine, node).then_some(id))
             .collect();
         for id in settled {
             self.mark(id, Dirty::Paint);
@@ -1033,23 +1036,193 @@ impl WidgetTree {
         self.layout_dirty = false;
         let mut revealing = Vec::new();
         for (id, node) in &mut self.nodes {
-            if node.handlers.on_reveal.is_some()
-                && !node.owner.data().cleaned.get()
-                && let Some(limit) = node.widget.scroll_range_child_limit()
-            {
+            if let Some(limit) = end_layout(node) {
                 revealing.push((id, limit));
-            }
-            if node.dirty == Dirty::Layout {
-                node.dirty = Dirty::Paint;
             }
         }
         for (id, limit) in revealing {
-            let node = &self.nodes[id];
-            let end = scroll_end(&self.nodes, node, limit);
-            let offset = node.with_widget(|widget| widget.scroll_end_laid_out(end));
-            self.range_offsets.extend(offset.map(|offset| (id, offset)));
+            self.measure_range(id, limit);
         }
         Some(rects_changed)
+    }
+
+    /// Lets the widget of `id`, which measures the range of its first `limit`
+    /// children, choose an offset for the range of this layout.
+    fn measure_range(&mut self, id: WidgetId, limit: usize) {
+        let node = &self.nodes[id];
+        let end = scroll_end(&self.nodes, node, limit);
+        let offset = node.with_widget(|widget| widget.scroll_end_laid_out(end));
+        self.range_offsets.extend(offset.map(|offset| (id, offset)));
+    }
+
+    /// Notes that `id` needs layout: the box of a fixed size around it alone
+    /// when there is one, or else the whole tree.
+    pub(super) fn request_layout(&mut self, id: WidgetId) {
+        let mut around = self.parent_in_layout(id);
+        while let Some(parent) = around {
+            if self.dirty_boxes.contains(&parent) {
+                return;
+            }
+            if self.is_fixed_box(parent) {
+                break;
+            }
+            around = self.parent_in_layout(parent);
+        }
+        match around {
+            Some(fixed) if self.dirty_boxes.len() < MAX_DIRTY_BOXES => self.dirty_boxes.push(fixed),
+            _ => self.layout_dirty = true,
+        }
+    }
+
+    /// The node whose layout places `id`, which the root and the top node of
+    /// an overlay do not have.
+    fn parent_in_layout(&self, id: WidgetId) -> Option<WidgetId> {
+        let node = &self.nodes[id];
+        self.taffy
+            .parent(node.taffy)
+            .and(node.parent)
+            .filter(|parent| self.nodes.contains_key(*parent))
+    }
+
+    /// Whether nothing inside `id` can change its size or what is around it.
+    ///
+    /// Both sides are fixed by its own style, with room for the padding and the
+    /// border, and it neither grows nor shrinks, because a box shrinks no
+    /// further than its content.
+    fn is_fixed_box(&self, id: WidgetId) -> bool {
+        let layout = &self.nodes[id].resolved.layout;
+        let is_auto = |length: Length| length == Length::Auto;
+        if layout.shrink != 0.0
+            || layout.grow != 0.0
+            || layout.hidden
+            || layout.display == Display::Block
+            || layout.position == Position::Absolute
+            || !is_auto(layout.basis)
+            || !is_auto(layout.min_width)
+            || !is_auto(layout.min_height)
+            || !is_auto(layout.max_width)
+            || !is_auto(layout.max_height)
+        {
+            return false;
+        }
+        let style = self.engine_style(self.nodes[id].taffy);
+        let (Some(width), Some(height), Some(padding)) = (
+            style.size.width.maybe_resolve(None, |_, _| 0.0),
+            style.size.height.maybe_resolve(None, |_, _| 0.0),
+            super::fixed_padding(style),
+        ) else {
+            return false;
+        };
+        let edges = (padding + style.border.resolve_or_zero(None, |_, _| 0.0)).sum_axes();
+        edges.width <= width && edges.height <= height && self.parent_in_layout(id).is_some()
+    }
+
+    /// Lays out only the boxes of a fixed size that hold every node marked for
+    /// layout, and returns whether any rectangle or clip changed. Returns
+    /// `None`, with nothing laid out, when one of them cannot be laid out
+    /// without the nodes around it.
+    fn layout_boxes(&mut self) -> Option<bool> {
+        if !self.covered_shares().is_empty() {
+            return None;
+        }
+        let mut boxes = std::mem::take(&mut self.dirty_boxes);
+        boxes.retain(|id| self.nodes.contains_key(*id));
+        let alone = boxes.iter().all(|&id| self.lays_out_alone(id));
+        let mut changed = false;
+        if alone {
+            for &id in &boxes {
+                if !boxes
+                    .iter()
+                    .any(|&other| other != id && self.is_within(id, other))
+                {
+                    changed |= self.layout_box(id);
+                }
+            }
+            self.layout_runs += 1;
+            changed |= self.place_overlays(true);
+        }
+        boxes.clear();
+        self.dirty_boxes = boxes;
+        alone.then_some(changed)
+    }
+
+    /// Whether the box `id` still has a fixed size, shows in the main tree,
+    /// has no part in how a pinning column rounds its rows, and holds no
+    /// container, whose rules take a layout of their own.
+    fn lays_out_alone(&self, id: WidgetId) -> bool {
+        let mut top = id;
+        while let Some(parent) = self.parent_in_layout(top) {
+            let node = &self.nodes[parent];
+            if node.pin.is_some() || node.resolved.layout.hidden {
+                return false;
+            }
+            top = parent;
+        }
+        let mut contained = self.containers.iter().flat_map(|all| all.ids());
+        Some(top) == self.root
+            && self.is_fixed_box(id)
+            && !contained.any(|inner| inner != id && self.is_within(inner, id))
+            && !self
+                .pinned
+                .iter()
+                .any(|&pinned| self.nodes.contains_key(pinned) && self.is_within(pinned, id))
+    }
+
+    /// Lays out the box `id` from its fixed size and walks what is in it.
+    ///
+    /// The engine treats it as a root, which loses its place in the parent. The
+    /// parent stays marked there, so the next layout of it puts the box back.
+    fn layout_box(&mut self, id: WidgetId) -> bool {
+        let (start, parent_start) = self.place_of(id);
+        let mut places = std::mem::take(&mut self.box_places);
+        places.retain(|inner, _| self.nodes.contains_key(inner) && !self.is_within(inner, id));
+        places.insert(id, (start, parent_start));
+        self.box_places = places;
+
+        let parent = self.nodes[id].parent.expect("a fixed box has a parent");
+        self.taffy
+            .mark_dirty(self.nodes[parent].taffy)
+            .expect("every node has a live layout node");
+        let size = self.engine_layout(id).size;
+        let space = Size {
+            width: size.width,
+            height: size.height,
+        };
+        self.run_engine(id, definite(space));
+        self.round_subtree(id, start, parent_start);
+        let frame = self.child_frame(parent);
+        let (origin, shift) = frame.child(&self.nodes[id], false);
+        let changed = self.update_subtree(id, origin, frame.clip, false, shift);
+        self.end_box(id);
+        changed
+    }
+
+    /// Where `id` and its parent start before rounding.
+    fn place_of(&self, id: WidgetId) -> (Place, Place) {
+        if let Some(&places) = self.box_places.get(id) {
+            return places;
+        }
+        let parent = self
+            .parent_in_layout(id)
+            .map_or(Place::default(), |parent| self.place_of(parent).0);
+        let location = self.engine_layout(id).location;
+        (parent.plus(location.x, location.y), parent)
+    }
+
+    /// Ends the layout of `id` and everything in it as the pass over the whole
+    /// tree does for every node.
+    fn end_box(&mut self, id: WidgetId) {
+        if settle(&self.taffy, &mut self.nodes[id]) {
+            self.mark(id, Dirty::Paint);
+        }
+        if let Some(limit) = end_layout(&mut self.nodes[id]) {
+            self.measure_range(id, limit);
+        }
+        let mut index = 0;
+        while let Some(&child) = self.nodes[id].children.get(index) {
+            self.end_box(child);
+            index += 1;
+        }
     }
 
     /// Returns the style that the layout engine has for `node`.
@@ -1779,6 +1952,32 @@ fn scroll_end(nodes: &SlotMap<WidgetId, Node>, node: &Node, limit: usize) -> Poi
             0.0
         },
     }
+}
+
+/// The most boxes of a fixed size that one pass lays out on their own. More of
+/// them are not worth telling apart from the whole tree.
+const MAX_DIRTY_BOXES: usize = 64;
+
+/// Lets a node whose layout ended keep the measure of its final width, and
+/// returns whether its widget laid itself out again for it.
+fn settle(engine: &taffy::TaffyTree<WidgetId>, node: &mut Node) -> bool {
+    let layout = engine
+        .layout(node.taffy)
+        .expect("every node has a live layout node");
+    let exact = finite(*layout).content_box_width();
+    node.settle_measure(exact)
+}
+
+/// Takes the layout mark off a node that is laid out, which still has to
+/// paint. Returns how many children its widget measures its range by, when it
+/// does.
+fn end_layout(node: &mut Node) -> Option<usize> {
+    if node.dirty == Dirty::Layout {
+        node.dirty = Dirty::Paint;
+    }
+    (node.handlers.on_reveal.is_some() && !node.owner.data().cleaned.get())
+        .then(|| node.widget.scroll_range_child_limit())
+        .flatten()
 }
 
 /// Where the walk places the children of one node, what it clips them to and
