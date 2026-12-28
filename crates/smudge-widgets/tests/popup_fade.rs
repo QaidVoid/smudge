@@ -13,8 +13,10 @@ use smudge_core::style::{Align, px};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
-use smudge_text::TextSystem;
-use smudge_widgets::{Toasts, TooltipExt, button, column, dropdown, menu, menu_item, toast_host};
+use smudge_text::{TextSystem, text_input};
+use smudge_widgets::{
+    Toast, Toasts, TooltipExt, button, column, dropdown, menu, menu_bar, menu_item, toast_host,
+};
 
 const MS: Duration = Duration::from_millis(1);
 
@@ -62,6 +64,10 @@ impl Scene {
 
     fn named(&mut self, name: &str) -> Option<SemanticsNode> {
         self.node(|node| node.label.as_deref() == Some(name))
+    }
+
+    fn focused(&mut self) -> Option<String> {
+        self.node(|node| node.focused)?.label
     }
 
     fn middle(&mut self, name: &str) -> Point {
@@ -262,5 +268,79 @@ fn popups_without_the_rule_and_with_reduced_motion_open_and_close_at_once() {
         scene.window.advance(MS * 500);
         assert_eq!(scene.window.png(), closed);
         assert_ne!(open, closed);
+    }
+}
+
+#[test]
+fn the_action_of_a_toast_gives_the_focus_back_as_the_toast_closes() {
+    for css in ["", FADES] {
+        let toasts = Toasts::new();
+        let host = toasts.clone();
+        let mut scene = scene(css, move || {
+            let name = text_input(RwSignal::new(String::new()));
+            column()
+                .child(name.accessible_label("Name").autofocus())
+                .child(toast_host(&host))
+        });
+        toasts.show_toast(Toast::new("Deleted").action("Undo", || {}));
+        scene.window.settle();
+        scene.window.press_key(Key::Tab);
+        scene.window.settle();
+        assert_eq!(scene.focused().as_deref(), Some("Undo"));
+        scene.window.press_key(Key::Enter);
+        scene.window.settle();
+        assert_eq!(scene.focused().as_deref(), Some("Name"), "{css}");
+        scene.play();
+        assert_eq!(scene.focused().as_deref(), Some("Name"), "{css}");
+    }
+}
+
+#[test]
+fn a_press_on_an_empty_area_while_a_popup_fades_leaves_the_focus_cleared() {
+    let empty = Point { x: 290.0, y: 190.0 };
+    for css in ["", FADES] {
+        for name in ["Edit", "Fruit"] {
+            let mut scene = scene(css, || {
+                let choices = || ["Apple", "Banana"].map(String::from).to_vec();
+                column()
+                    .align_items(Align::Start)
+                    .child(menu("Edit", || vec![menu_item("Cut", || {})]))
+                    .child(dropdown(choices, RwSignal::new(0)).accessible_label("Fruit"))
+            });
+            let title = scene.middle(name);
+            scene.window.click(title);
+            scene.window.settle();
+            scene.play();
+            scene.window.press_key(Key::Escape);
+            scene.window.settle();
+            assert_eq!(scene.focused().as_deref(), Some(name));
+            scene.window.click(empty);
+            scene.window.settle();
+            assert_eq!(scene.focused(), None);
+            scene.play();
+            assert_eq!(scene.focused(), None, "{name}: {css}");
+        }
+    }
+}
+
+#[test]
+fn escape_soon_after_moving_across_a_menu_bar_ends_on_the_title_of_the_open_menu() {
+    for css in ["", FADES] {
+        let mut scene = scene(css, || {
+            menu_bar()
+                .menu("File", || vec![menu_item("New", || {})])
+                .menu("Edit", || vec![menu_item("Cut", || {})])
+        });
+        let file = scene.middle("File");
+        scene.window.click(file);
+        scene.window.settle();
+        scene.play();
+        scene.window.press_key(Key::ArrowRight);
+        scene.window.frame();
+        assert_eq!(scene.focused().as_deref(), Some("Cut"));
+        scene.window.press_key(Key::Escape);
+        scene.window.settle();
+        scene.play();
+        assert_eq!(scene.focused().as_deref(), Some("Edit"), "{css}");
     }
 }

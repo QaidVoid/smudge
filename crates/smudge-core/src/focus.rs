@@ -676,13 +676,75 @@ impl WidgetTree {
         }
     }
 
-    /// Returns where the focus goes when `focused`, inside the nodes
-    /// `removed`, is removed: the node it came from into the innermost
-    /// overlay around it that recorded one still alive, and otherwise none.
-    pub(super) fn overlay_return(
+    /// Returns where the focus goes when the nodes that `leaves` names go,
+    /// and whether the opener of an overlay among them has scrolled out of
+    /// sight.
+    ///
+    /// The first active trap among them decides, and without one the overlay
+    /// that the focus is in. A trap enabled again since the last layout pass
+    /// counts as active, since only that pass records it.
+    pub(super) fn focus_back_from(
+        &self,
+        leaves: impl Fn(WidgetId) -> bool,
+    ) -> (Option<FocusPoint>, bool) {
+        let back = self
+            .focus_traps
+            .iter()
+            .find(|trap| leaves(trap.node) && (trap.active || self.can_hold_focus(trap.node)))
+            .and_then(|trap| {
+                self.trap_return(trap.node, trap.restore)
+                    .filter(|back| !leaves(back.id))
+                    .or(trap.restore)
+            })
+            .filter(|back| !leaves(back.id))
+            .or_else(|| {
+                let focused = self.focused().filter(|&focused| leaves(focused))?;
+                self.overlay_return(focused, &leaves)
+            });
+        let opener_is_away = self
+            .overlays
+            .iter()
+            .any(|overlay| leaves(overlay.root) && self.lost_its_opener(overlay));
+        (back, opener_is_away)
+    }
+
+    /// Focuses the node that [`WidgetTree::focus_back_from`] returned, when
+    /// nothing holds the focus and the node is not behind a trap.
+    pub(super) fn give_focus_back(&mut self, (back, opener_is_away): (Option<FocusPoint>, bool)) {
+        if self.focused.is_none()
+            && let Some(back) = back.filter(|back| !self.behind_trap(back.id))
+        {
+            self.restore_focus_point(back);
+            if opener_is_away {
+                self.reveal_focus = false;
+            }
+        }
+    }
+
+    /// Ends every trap inside `id`, which fades out, so none gives the focus
+    /// back later. While the focus is still inside, on kept content that may
+    /// yet move, the next layout pass ends them.
+    pub(super) fn end_focus_traps(&mut self, id: WidgetId) {
+        if self
+            .focused()
+            .is_some_and(|focused| self.is_within(focused, id))
+        {
+            return;
+        }
+        for at in 0..self.focus_traps.len() {
+            if self.is_within(self.focus_traps[at].node, id) {
+                self.focus_traps[at].active = false;
+            }
+        }
+    }
+
+    /// Returns where the focus goes when `focused` goes with the nodes that
+    /// `leaves` names: the node it came from into the innermost overlay
+    /// around it that recorded one still alive, and otherwise none.
+    fn overlay_return(
         &self,
         focused: WidgetId,
-        removed: &[WidgetId],
+        leaves: impl Fn(WidgetId) -> bool,
     ) -> Option<FocusPoint> {
         let mut next = Some(focused);
         while let Some(current) = next {
@@ -691,7 +753,7 @@ impl WidgetTree {
                 .iter()
                 .find(|overlay| overlay.root == current)
                 .and_then(|overlay| overlay.entered_from)
-                .filter(|back| self.nodes.contains_key(back.id) && !removed.contains(&back.id));
+                .filter(|back| self.nodes.contains_key(back.id) && !leaves(back.id));
             if back.is_some() {
                 return back;
             }

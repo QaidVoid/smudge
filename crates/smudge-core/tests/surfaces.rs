@@ -822,6 +822,53 @@ fn a_surface_without_frames_keeps_no_rows_that_left() {
 }
 
 #[test]
+fn a_fade_that_ends_in_a_surface_without_frames_leaves_the_focus_cleared() {
+    let open = RwSignal::new(false);
+    let tick = RwSignal::new(0);
+    let mut app = App::new(config(), panel);
+    let hidden = app.open_surface(small(), || {
+        let (open, tick) = (open.clone(), tick.clone());
+        let square = |x: f32| panel().width(px(x)).height(px(10.0)).focusable();
+        panel()
+            .column()
+            .child(square(10.0).autofocus())
+            .child(bar(&RwSignal::new(20.0)).opacity(move || 1.0 / (1 + tick.get()) as f32))
+            .child(show(
+                move || open.get(),
+                move || {
+                    let dialog = panel().trap_focus().exit(Spring::SMOOTH);
+                    dialog.child(square(20.0).autofocus())
+                },
+            ))
+    });
+    let mut other = app.surface_mut(hidden.id()).expect("it is open");
+    other.frame();
+    let opener = other.focused();
+    open.set(true);
+    other.frame();
+    assert_ne!(other.focused(), opener);
+    open.set(false);
+    other.frame();
+    assert!(opener.is_some() && other.focused() == opener);
+    click(&mut other, Point { x: 70.0, y: 50.0 });
+    assert_eq!(other.focused(), None);
+    let count = |app: &App| {
+        let mut nodes = 0;
+        app.visit_nodes(|_, _, _| nodes += 1);
+        nodes
+    };
+    let fading = count(&other);
+    drop(other);
+    for next in 1..=2000 {
+        tick.set(next);
+        app.frame();
+    }
+    let other = app.surface_mut(hidden.id()).expect("it is open");
+    assert!(count(&other) < fading, "the fade ended");
+    assert_eq!(other.focused(), None);
+}
+
+#[test]
 fn a_row_still_fades_out_where_every_surface_draws() {
     let step = RwSignal::new(0);
     let built = Rc::new(Cell::new(0));

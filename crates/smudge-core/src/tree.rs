@@ -1825,29 +1825,8 @@ impl WidgetTree {
             }
         }
         // Where the focus goes back to is read while the removed overlays
-        // still name their hosts. A trap enabled again since the last
-        // layout pass counts as active, since only that pass records it.
-        let restore = self
-            .focus_traps
-            .iter()
-            .find(|trap| {
-                order.contains(&trap.node) && (trap.active || self.can_hold_focus(trap.node))
-            })
-            .and_then(|trap| {
-                let opener = self
-                    .trap_return(trap.node, trap.restore)
-                    .filter(|back| !order.contains(&back.id));
-                opener.or(trap.restore)
-            })
-            .filter(|restore| !order.contains(&restore.id))
-            .or_else(|| {
-                let focused = self.focused().filter(|focused| order.contains(focused))?;
-                self.overlay_return(focused, &order)
-            });
-        let opener_is_away = self
-            .overlays
-            .iter()
-            .any(|overlay| order.contains(&overlay.root) && self.lost_its_opener(overlay));
+        // still name their hosts.
+        let back = self.focus_back_from(|id| order.contains(&id));
         if self.hover_hit.is_some_and(|hit| order.contains(&hit)) {
             self.hover_hit = None;
             self.hover_retarget = self.hover_retarget.max(HoverRetarget::Layout);
@@ -1970,14 +1949,7 @@ impl WidgetTree {
         if overlay && self.pointer_inside() && !self.holds_pointer() {
             self.refresh_hover();
         }
-        if self.focused.is_none()
-            && let Some(restore) = restore.filter(|restore| !self.behind_trap(restore.id))
-        {
-            self.restore_focus_point(restore);
-            if opener_is_away {
-                self.reveal_focus = false;
-            }
-        }
+        self.give_focus_back(back);
     }
 
     /// Removes the root and every node below it, leaving the tree empty for a
@@ -2413,8 +2385,8 @@ impl WidgetTree {
     /// nothing moves into it while it fades. A held press inside it ends
     /// first, as [`WidgetTree::release_press`] ends it. Its subtree then
     /// counts as withdrawn, as a hidden one does: it takes no input, the
-    /// hover and the focus leave it, a trap inside it hands the focus back,
-    /// and the accessibility projection drops it.
+    /// hover and the focus leave it, the focus goes back to where its removal
+    /// would send it, and the accessibility projection drops it.
     pub(crate) fn begin_exit(&mut self, id: WidgetId, owner: Owner) -> Result<(), Owner> {
         let Some(node) = self.nodes.get(id) else {
             return Err(owner);
@@ -2435,6 +2407,7 @@ impl WidgetTree {
         {
             self.release_press();
         }
+        let back = self.focus_back_from(|other| self.is_within(other, id));
         let node = self.nodes.get_mut(id).expect("the node is live");
         node.presence
             .get_or_insert_with(|| Box::new(Presence::new(None, None)))
@@ -2452,6 +2425,8 @@ impl WidgetTree {
             self.push_a11y(parent);
         }
         self.drop_focus_after_kept_moves();
+        self.end_focus_traps(id);
+        self.give_focus_back(back);
         if self.pointer_inside() && !self.holds_pointer() && !self.defer_kept_hover(id) {
             self.refresh_hover();
         }
@@ -2467,15 +2442,15 @@ impl WidgetTree {
     /// on from the share of its opacity in the error.
     pub(crate) fn cancel_exit(&mut self, id: WidgetId) -> Result<Owner, f32> {
         let node = self.nodes.get_mut(id).ok_or(0.0_f32)?;
-        let exit = node.exit.take().ok_or(0.0_f32)?;
+        let rebuilds = node.exit.as_ref().ok_or(0.0_f32)?.rebuilds;
         self.exited.retain(|exited| *exited != id);
         let presence = node.presence.as_deref_mut();
-        if exit.rebuilds {
+        if rebuilds {
             let share = presence.map_or(0.0, |presence| presence.at(self.now));
             self.remove(id);
-            exit.owner.cleanup();
             return Err(share);
         }
+        let exit = node.exit.take().ok_or(0.0_f32)?;
         if let Some(presence) = presence {
             presence.set_exiting(None);
         }
@@ -2493,15 +2468,15 @@ impl WidgetTree {
     }
 
     /// Removes every node whose exit finished at its last paint, and cleans
-    /// up the owner each exit kept.
+    /// up the owner each exit kept. The nodes stay withdrawn until they are
+    /// gone, so the focus, which left them as they began to fade, stays where
+    /// it is.
     pub(crate) fn finish_exits(&mut self) {
         let mut exited = std::mem::take(&mut self.exited);
         for id in exited.drain(..) {
-            let Some(exit) = self.nodes.get_mut(id).and_then(|node| node.exit.take()) else {
-                continue;
-            };
-            self.remove(id);
-            exit.owner.cleanup();
+            if self.nodes.get(id).is_some_and(|node| node.exit.is_some()) {
+                self.remove(id);
+            }
         }
         self.exited = exited;
     }
