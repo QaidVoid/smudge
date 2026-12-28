@@ -390,6 +390,10 @@ impl Widget for Label {
         }))
     }
 
+    fn layout_mark_keeps_size_if_measure_does(&self) -> bool {
+        true
+    }
+
     fn set_measured_aside(&mut self) -> Option<Box<dyn Any>> {
         Some(Box::new(LabelAside {
             layout: self.layout.with_mut(LabelLayout::set_aside),

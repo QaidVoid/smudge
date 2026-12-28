@@ -70,6 +70,7 @@ impl WidgetTree {
         self.forget_wanted_size();
         for (_, node) in self.nodes.iter_mut() {
             node.measures.clear();
+            node.forgot_measure = false;
             self.taffy
                 .mark_dirty(node.taffy)
                 .expect("every widget node has a live layout node");
@@ -113,6 +114,7 @@ impl WidgetTree {
     /// invariant: every node in the tree owns exactly one layout node.
     pub(crate) fn layout_round(&mut self, viewport: Size) -> bool {
         self.resolve_focus_requests();
+        let kept_size = self.compare_measures();
         self.pair_related_eligibility_clips();
         let mut deferred_hover = self.hover_updates_wait_for_layout();
         let sheet_hover = std::mem::take(&mut self.sheet_hover_dirty);
@@ -160,6 +162,9 @@ impl WidgetTree {
                 true
             }
             None => {
+                if kept_size {
+                    self.resolve_follow();
+                }
                 if !deferred_hover {
                     self.reconcile_frame_hover(HoverRetarget::None, sheet_hover, false);
                 }
@@ -193,6 +198,7 @@ impl WidgetTree {
         // pick up a hover, can carry variant patches that change the layout,
         // and nothing would ask for another frame to apply them. One more
         // pass settles them all in this frame.
+        self.compare_measures();
         let settled_geometry = self
             .layout_dirty
             .then(|| self.layout_pass(viewport))
@@ -616,7 +622,7 @@ impl WidgetTree {
         if switched {
             self.mark(id, Dirty::Layout);
         }
-        if !self.layout_dirty {
+        if !self.layout_is_dirty() {
             self.apply_pin(id);
         }
     }
@@ -1209,6 +1215,11 @@ impl WidgetTree {
             .map(|(id, node)| (id, node.set_measures_aside(shown)))
             .collect();
         let engine = self.taffy.clone();
+        for node in self.unmeasured.iter().filter_map(|id| self.nodes.get(*id)) {
+            self.taffy
+                .mark_dirty(node.taffy)
+                .expect("every node has a live layout node");
+        }
         for node in late.iter().filter_map(|id| self.nodes.get(*id)) {
             for id in &node.children {
                 self.taffy

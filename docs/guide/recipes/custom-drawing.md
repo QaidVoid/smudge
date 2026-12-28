@@ -129,4 +129,6 @@ let read = samples.clone();
 let chart = sparkline(move || read.get()).height(px(32.0));
 ```
 
+`measure` has to return the same size for the same input until the node is marked for layout, because the layout keeps its answers. A widget that often returns `Dirty::Layout` for a content of the same size can return `true` from `layout_mark_keeps_size_if_measure_does`. The frame then asks `measure` for the inputs of the last layout again, and only repaints the widget when no answer changed. Leave it `false` when the widget needs a layout for something besides its size, such as scrolling a caret into view.
+
 A write to `samples` reruns the binding, and the next frame repaints exactly this node. To see what a change repaints and what it costs, open [the devtools](/guide/devtools) and read the frames and the reactive panel while the drawing moves.

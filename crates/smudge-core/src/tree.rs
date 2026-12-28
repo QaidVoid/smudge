@@ -302,6 +302,11 @@ struct Node {
     /// than before since the last layout pass ended, so the lines it holds may
     /// not be those it painted.
     broke_again: bool,
+    /// Whether an answer was dropped from [`Node::measures`] since the last
+    /// layout mark, so the layout engine may rest on one that is gone.
+    forgot_measure: bool,
+    /// Whether the node waits in [`WidgetTree::unmeasured`].
+    unmeasured: bool,
     /// The reactive owner that every binding of this node runs under.
     ///
     /// Cleaning the owner up stops the node's bindings, so removal cleans it
@@ -495,9 +500,34 @@ impl Node {
         self.measures.retain(|(kept, _)| *kept != input);
         if self.measures.len() == MEASURES_KEPT {
             self.measures.remove(0);
+            self.forgot_measure = true;
         }
         self.measures.push((input, size));
         size
+    }
+
+    /// Whether every answer the layout engine rests on can be asked for again.
+    fn can_compare_measures(&self) -> bool {
+        !self.forgot_measure
+            && !self.measures.is_empty()
+            && self.with_widget(|widget| widget.layout_mark_keeps_size_if_measure_does())
+    }
+
+    /// Asks the widget again for every kept input, in the order they were
+    /// kept, and returns whether each answer is the one it gave before.
+    fn measures_the_same(&mut self) -> bool {
+        let bits = |size: Option<Size>| size.map(|at| (at.width.to_bits(), at.height.to_bits()));
+        let Node {
+            owner,
+            widget,
+            measures,
+            ..
+        } = self;
+        owner.with(|| {
+            measures
+                .iter()
+                .all(|&(input, before)| bits(widget.measure(input)) == bits(before))
+        })
     }
 
     /// Sets aside the answers of the widget, and what they left in it where a
@@ -1125,6 +1155,9 @@ pub(crate) struct WidgetTree {
     externals: ExternalTable,
     /// Whether any node needs a new layout pass.
     layout_dirty: bool,
+    /// The nodes whose widget asked for a layout that it may not need, which
+    /// [`WidgetTree::compare_measures`] finds out before the next one.
+    unmeasured: Vec<WidgetId>,
     /// The room that the size of the content was last asked for, and the
     /// answer while nothing changed it.
     wanted: Option<(Size, Option<Size>)>,
@@ -1458,6 +1491,7 @@ impl WidgetTree {
             paint_queue: Vec::new(),
             externals: ExternalTable::default(),
             layout_dirty: false,
+            unmeasured: Vec::new(),
             wanted: None,
             root_size: (Length::Auto, Length::Auto),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1740,6 +1774,8 @@ impl WidgetTree {
             top: f64::NAN,
             measures: Vec::new(),
             broke_again: false,
+            forgot_measure: false,
+            unmeasured: false,
             owner,
             dirty: Dirty::Clean,
             rect: Rect::default(),
@@ -2631,6 +2667,49 @@ impl WidgetTree {
         }
     }
 
+    /// Marks what a widget returned for a change of its own.
+    ///
+    /// A layout mark of a widget that vouches for its measure waits until the
+    /// widget measured again, because only another size concerns the nodes
+    /// around it.
+    pub(crate) fn mark_from_widget(&mut self, id: WidgetId, dirty: Dirty) {
+        let node = self.nodes.get_mut(id).filter(|node| {
+            dirty == Dirty::Layout && node.dirty < dirty && node.can_compare_measures()
+        });
+        let Some(node) = node else {
+            self.mark(id, dirty);
+            return;
+        };
+        if !std::mem::replace(&mut node.unmeasured, true) {
+            self.unmeasured.push(id);
+        }
+        self.forget_wanted_size();
+        self.mark_render(id, Dirty::Paint);
+        self.mark_a11y(id, true);
+    }
+
+    /// Measures the nodes again whose widget asked for a layout, and marks
+    /// those for layout that have another size now. Returns whether one kept
+    /// its size.
+    pub(super) fn compare_measures(&mut self) -> bool {
+        let mut kept = false;
+        let mut waiting = std::mem::take(&mut self.unmeasured);
+        for id in waiting.drain(..) {
+            let Some(node) = self.nodes.get_mut(id) else {
+                continue;
+            };
+            node.unmeasured = false;
+            if node.dirty == Dirty::Layout {
+                continue;
+            }
+            let same = !node.measures.is_empty() && node.measures_the_same();
+            kept |= same;
+            self.mark_render(id, if same { Dirty::Paint } else { Dirty::Layout });
+        }
+        self.unmeasured = waiting;
+        kept
+    }
+
     /// Marks rendering work alone, for a change that no description tells of.
     pub(crate) fn mark_render(&mut self, id: WidgetId, dirty: Dirty) {
         if dirty == Dirty::Layout {
@@ -2648,6 +2727,7 @@ impl WidgetTree {
         node.dirty = dirty;
         if dirty == Dirty::Layout {
             node.measures.clear();
+            node.forgot_measure = false;
             self.layout_dirty = true;
             self.taffy
                 .mark_dirty(node.taffy)
@@ -2667,7 +2747,7 @@ impl WidgetTree {
         if dirty == Dirty::Clean && was_projected != Self::query_role(&self.nodes[id]).is_some() {
             self.push_a11y(id);
         } else {
-            self.mark(id, dirty);
+            self.mark_from_widget(id, dirty);
         }
     }
 
@@ -3122,7 +3202,7 @@ impl WidgetTree {
         self.take_window_size(id, &mut resolved);
         if resolved == node.resolved && !scope_changed && !text_changed && !links_changed {
             let parts = self.refresh_parts(id);
-            self.mark(id, parts);
+            self.mark_from_widget(id, parts);
             return (parts, false);
         }
         let became_hidden = resolved.layout.hidden && !node.resolved.layout.hidden;
@@ -3325,7 +3405,7 @@ impl WidgetTree {
             } else {
                 requested
             };
-            self.mark(id, dirty);
+            self.mark_from_widget(id, dirty);
             dirty
         };
         if !clip_changes.is_empty() && paired_clip {
@@ -3382,7 +3462,7 @@ impl WidgetTree {
             for id in ids {
                 let node = &mut self.nodes[id];
                 let dirty = node.owner.with(|| node.widget.text_changed(&node.text));
-                self.mark(id, dirty);
+                self.mark_from_widget(id, dirty);
             }
             self.rematch_all();
         }
@@ -4458,9 +4538,9 @@ impl WidgetTree {
         }
     }
 
-    /// Returns whether any node needs a new layout pass.
+    /// Returns whether any node needs a new layout pass, or may need one.
     pub(crate) fn layout_is_dirty(&self) -> bool {
-        self.layout_dirty
+        self.layout_dirty || !self.unmeasured.is_empty()
     }
 
     /// Returns how many sizes the layout engine asked widgets for since the

@@ -1337,7 +1337,7 @@ impl WidgetTree {
 
     /// Returns whether work waits that concerns the whole tree.
     pub(super) fn has_shared_work(&self) -> bool {
-        self.layout_dirty
+        self.layout_is_dirty()
             || ((self.hover_membership_dirty
                 || !self.hover_clip_roots.is_empty()
                 || !self.hover_response_changes.is_empty()
@@ -1654,7 +1654,7 @@ impl WidgetTree {
     }
 
     fn hover_event_waits_for_layout(&self) -> bool {
-        self.hover_retarget == HoverRetarget::Pointer && self.layout_dirty
+        self.hover_retarget == HoverRetarget::Pointer && self.layout_is_dirty()
     }
 
     fn hover_ancestry(&self, raw: Option<WidgetId>) -> Vec<(WidgetId, bool)> {
@@ -1733,7 +1733,7 @@ impl WidgetTree {
     }
 
     pub(super) fn settle_pending_press_hover(&mut self) {
-        if self.layout_dirty {
+        if self.layout_is_dirty() {
             return;
         }
         let Some(press) = self.pending_press_hover.take() else {
@@ -2590,7 +2590,7 @@ impl WidgetTree {
         if !self.holds_pointer() {
             self.pair_eligibility_clips |=
                 self.pointer_inside() && !self.eligibility_clip_observations.is_empty();
-            if self.hover_membership_dirty || self.layout_dirty {
+            if self.hover_membership_dirty || self.layout_is_dirty() {
                 if self.hover_membership_dirty {
                     self.clear_disabled_hover_membership();
                 }
@@ -2840,7 +2840,7 @@ impl WidgetTree {
             }
             old
         };
-        if self.layout_dirty {
+        if self.layout_is_dirty() {
             let after_leaves = self.hover_entry_start(&path);
             if after_leaves > start {
                 self.hover_retarget = self.hover_retarget.max(HoverRetarget::Layout);

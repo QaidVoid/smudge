@@ -1116,6 +1116,10 @@ impl Widget for RichText {
         self.layout.borrow().as_ref().map(RichLayout::size)
     }
 
+    fn layout_mark_keeps_size_if_measure_does(&self) -> bool {
+        true
+    }
+
     fn set_measured_aside(&mut self) -> Option<Box<dyn Any>> {
         let mut layout = self.layout.borrow_mut();
         let copy = layout.clone();

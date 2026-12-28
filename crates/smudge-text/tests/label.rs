@@ -398,6 +398,45 @@ fn a_label_reports_its_wrapped_lines_where_it_draws_them() {
     }
 }
 
+/// Mounts a row of a bound label and a box, and draws it.
+fn row_of_label(text: &'static str) -> (Harness, smudge_core::reactive::WriteSignal<String>) {
+    TextSystem::bundled_only().install();
+    let (text, set_text) = signal_local(text.to_owned());
+    let mut harness = Harness::new(320.0, 100.0, 1.0, move || {
+        panel()
+            .child(label(move || text.get()))
+            .child(panel().width(px(40.0)).height(px(20.0)))
+    });
+    harness.frame();
+    (harness, set_text)
+}
+
+#[test]
+fn a_text_of_the_same_size_skips_layout_and_shows() {
+    let (mut harness, set_text) = row_of_label("12");
+    set_text.set("34".to_owned());
+    let report = harness.frame();
+    assert!(!report.layout_ran, "the digits are all as wide");
+    let (mut fresh, _) = row_of_label("34");
+    harness.assert_matches(&fresh);
+    harness.assert_matches_full_repaint();
+    assert_eq!(
+        harness.app().semantics_nodes(),
+        fresh.app().semantics_nodes()
+    );
+}
+
+#[test]
+fn a_text_of_another_size_lays_its_siblings_out() {
+    let (mut harness, set_text) = row_of_label("1");
+    let before = node_rects(&mut harness);
+    set_text.set("111".to_owned());
+    assert!(harness.frame().layout_ran);
+    let after = node_rects(&mut harness);
+    assert!(after[2].x0 > before[2].x0, "the box moves right");
+    harness.assert_matches(&row_of_label("111").0);
+}
+
 #[test]
 fn a_label_wraps_like_a_new_one_after_the_window_changes_its_width_in_steps() {
     TextSystem::bundled_only().install();

@@ -111,6 +111,20 @@ pub trait Widget: Any + type_name::TypeName {
         None
     }
 
+    /// Returns whether [`Dirty::Layout`] from this widget may count as
+    /// [`Dirty::Paint`] while [`Widget::measure`] goes on to return the same
+    /// sizes.
+    ///
+    /// The tree then measures the widget again for the inputs of the last
+    /// layout, and lays the nodes around it out only when a size differs. A
+    /// widget can return `true` when nothing but its measured size reaches
+    /// other nodes, which is so for a plain text. One that scrolls something
+    /// into view from its new content, such as a text field, needs the
+    /// layout. The default returns `false`.
+    fn layout_mark_keeps_size_if_measure_does(&self) -> bool {
+        false
+    }
+
     /// Takes out what [`Widget::measure`] left in this widget for paint and for
     /// its handlers, such as the lines of a text, and returns it.
     ///

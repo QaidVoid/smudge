@@ -12,8 +12,9 @@ use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect, Size};
 use smudge_core::paint::{DisplayItem, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*, signal_local};
 use smudge_core::style::{Edges, Length, px};
+use smudge_core::theme::LengthValue;
 use smudge_core::tree::Dirty;
-use smudge_core::widget::{PaintCx, Panel, Widget, panel};
+use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Panel, Widget, panel};
 
 /// The viewport every test lays its tree out for, at a scale of one.
 const VIEWPORT: Size = Size {
@@ -1172,4 +1173,173 @@ fn a_measured_query_that_posts_a_fresh_activation_obeys_the_round_limit() {
     }
     assert_eq!(count.get(), 20);
     assert!(!app.needs_frame());
+}
+
+/// A widget of a size of its own, which vouches for its measure.
+struct Sized {
+    /// What it shows, which the size alone does not tell.
+    shade: u8,
+    size: Size,
+}
+
+/// The key of the binding that changes a [`Sized`].
+struct SizedKey;
+
+impl Widget for Sized {
+    fn measure(&mut self, input: MeasureInput) -> Option<Size> {
+        let width = match input.available_width {
+            AvailableSpace::Definite(width) => self.size.width.min(width),
+            _ => self.size.width,
+        };
+        Some(Size::new(width, self.size.height))
+    }
+
+    fn layout_mark_keeps_size_if_measure_does(&self) -> bool {
+        true
+    }
+
+    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        out.push(fill(cx.rect, Color::rgb(self.shade, 0, 0)));
+    }
+}
+
+/// An app with a [`Sized`] above a box, and what changes the widget and the
+/// margin around it.
+fn sized_app() -> (App, RwSignal<(u8, Size)>, RwSignal<f32>) {
+    let content = RwSignal::new((0, Size::new(30.0, 10.0)));
+    let margin = RwSignal::new(0.0);
+    let (read, left) = (content.clone(), margin.clone());
+    let app = App::new(config(RepaintMode::Damage), move || {
+        let sized = Element::new(Sized {
+            shade: 0,
+            size: Size::default(),
+        });
+        let sized = sized.bind(
+            SizedKey,
+            move || read.get(),
+            |sized, (shade, size)| {
+                (sized.shade, sized.size) = (shade, size);
+                Dirty::Layout
+            },
+        );
+        let sized = sized.margin(move || LengthValue::from(px(left.get())));
+        panel()
+            .column()
+            .child(sized)
+            .child(panel().height(px(10.0)).background(Color::BLACK))
+    });
+    (app, content, margin)
+}
+
+/// The rectangles of the nodes below the root.
+fn below_root(app: &App) -> Vec<Rect> {
+    let mut rects = Vec::new();
+    app.visit_nodes(|depth, _, rect| rects.extend((depth > 0).then_some(rect)));
+    rects
+}
+
+#[test]
+fn a_layout_mark_with_the_same_measure_only_repaints() {
+    let (mut app, content, _) = sized_app();
+    app.frame();
+    content.set((9, Size::new(30.0, 10.0)));
+    let shown = frame(&mut app);
+    assert!(!app.stats().layout_ran);
+    assert_eq!(app.stats().nodes_painted, 1);
+    assert!(shown.items.iter().any(|item| matches!(
+        item,
+        DisplayItem::Op(PaintOp::FillRect { color, .. }) if *color == Color::rgb(9, 0, 0)
+    )));
+
+    content.set((9, Size::new(30.0, 25.0)));
+    app.frame();
+    assert!(app.stats().layout_ran);
+    assert_eq!(below_root(&app)[1].y0, 25.0);
+    content.set((8, Size::new(30.0, 25.0)));
+    app.frame();
+    assert!(!app.stats().layout_ran);
+}
+
+/// A widget that says nothing about its measure, which never changes.
+struct Steady;
+
+impl Widget for Steady {
+    fn measure(&mut self, _input: MeasureInput) -> Option<Size> {
+        Some(Size::new(30.0, 10.0))
+    }
+
+    fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+}
+
+#[test]
+fn a_layout_mark_of_a_widget_that_does_not_vouch_lays_out() {
+    let (value, set_value) = signal_local(0);
+    let mut app = App::new(config(RepaintMode::Damage), move || {
+        let steady = Element::new(Steady);
+        panel()
+            .column()
+            .child(steady.bind(SizedKey, move || value.get(), |_, _| Dirty::Layout))
+    });
+    app.frame();
+    set_value.set(1);
+    app.frame();
+    assert!(app.stats().layout_ran);
+}
+
+#[test]
+fn a_style_that_changes_with_the_same_measure_lays_out() {
+    let (mut app, content, margin) = sized_app();
+    app.frame();
+    content.set((9, Size::new(30.0, 10.0)));
+    margin.set(12.0);
+    app.frame();
+    assert!(app.stats().layout_ran);
+    assert_eq!(below_root(&app)[0].x0, 12.0);
+}
+
+#[test]
+fn a_layout_mark_after_a_forgotten_measure_lays_out() {
+    let (mut app, content, _) = sized_app();
+    app.frame();
+    for width in 0..17 {
+        app.set_viewport(Size::new(100.0 + width as f32, 100.0), 1.0);
+        app.frame();
+    }
+    content.set((9, Size::new(30.0, 10.0)));
+    app.frame();
+    assert!(app.stats().layout_ran, "not every answer can be compared");
+    content.set((8, Size::new(30.0, 10.0)));
+    app.frame();
+    assert!(!app.stats().layout_ran, "the layout asked again");
+}
+
+#[test]
+fn a_view_follows_its_end_again_with_a_text_that_keeps_its_size() {
+    let content = RwSignal::new((0, Size::new(30.0, 300.0)));
+    let follows = RwSignal::new(false);
+    let (read, signal) = (content.clone(), follows.clone());
+    let mut app = App::new(config(RepaintMode::Damage), move || {
+        let sized = Element::new(Sized {
+            shade: 0,
+            size: Size::default(),
+        });
+        let sized = sized.bind(
+            SizedKey,
+            move || read.get(),
+            |sized, (shade, size)| {
+                (sized.shade, sized.size) = (shade, size);
+                Dirty::Layout
+            },
+        );
+        panel()
+            .column()
+            .clip(true)
+            .follow(signal)
+            .child(sized.shrink(0.0))
+    });
+    app.frame();
+    follows.set(true);
+    content.set((9, Size::new(30.0, 300.0)));
+    app.frame();
+    assert_eq!(below_root(&app)[0].y1, 100.0);
 }

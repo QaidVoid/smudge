@@ -23,6 +23,8 @@ The frame then applies the queued updates to the tree. Each update marks its nod
 
 If any node was marked for layout, the tree is laid out with flexbox and block rules. Nodes whose size inputs did not change keep their cached measurements, so a text change in one label measures that label and the containers around it.
 
+A text that changes often can keep its size, such as a clock or a counter with digits of one width. The frame first measures such a text again for every size the last layout asked it for. When all the answers are the same, the layout of the nodes around it still holds, so the text only repaints and no layout runs. This holds for labels and rich text, and for a widget that [says so of itself](/guide/recipes/custom-drawing#a-reusable-widget). A change of a style that the layout reads always lays the tree out.
+
 After layout, the frame computes each node's rectangle in window coordinates. A node whose rectangle moved is marked for paint; a node that stayed put is not.
 
 A scroll is special. Widgets paint in coordinates that leave out their ancestors' scroll offsets, so a scrolled node's paint does not change when it moves. Only its window rectangle changes, and the scroll container wraps its content in an offset. Scrolling a thousand rows therefore repaints none of them.
