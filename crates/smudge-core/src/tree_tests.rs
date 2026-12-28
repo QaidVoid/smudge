@@ -968,18 +968,20 @@ fn a_modal_does_not_make_a_labeled_background_button_look_roleless() {
 /// they add for tracing must sit behind the feature. This bound catches one
 /// that lands outside it, and with the feature on it allows the devtools'
 /// own fields and no more. A field the node needs anyway raises it on
-/// purpose.
+/// purpose. Only the tests check it, so a compiler that lays a type out in
+/// another way never breaks the build of an app.
 #[cfg(target_pointer_width = "64")]
-#[test]
-fn a_tree_node_keeps_its_size() {
+const _: () = {
     let devtools = if cfg!(feature = "devtools") {
-        std::mem::size_of::<Option<&'static std::panic::Location<'static>>>()
+        size_of::<Option<&'static std::panic::Location<'static>>>()
     } else {
         0
     };
-    let size = std::mem::size_of::<super::Node>();
-    assert!(size <= 2264 + devtools, "a node takes {size} bytes");
-}
+    assert!(
+        size_of::<super::Node>() <= 2264 + devtools,
+        "a node of the tree has grown"
+    );
+};
 
 #[test]
 fn the_cascade_keeps_only_winning_live_paint_sources() {

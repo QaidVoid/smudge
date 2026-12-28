@@ -3,6 +3,16 @@
 use crate::geometry::{Color, Corners, Point, Rect};
 use crate::paint::{DisplayList, PaintOp, Shift};
 
+/// Every frame keeps one item for each thing it draws, so a field that makes
+/// all of them larger raises this on purpose.
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(
+        size_of::<super::DisplayItem>() <= 56,
+        "an item of the display list has grown"
+    );
+};
+
 fn fill() -> PaintOp {
     PaintOp::FillRect {
         rect: Rect::new(0.0, 0.0, 10.0, 10.0),

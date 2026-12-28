@@ -4,6 +4,29 @@ use crate::style::{
 };
 use crate::theme::Theme;
 
+/// A node keeps two styles, so a field that makes them larger raises this on
+/// purpose.
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(size_of::<super::Style>() <= 616, "a style has grown");
+    assert!(
+        size_of::<super::LayoutProps>() <= 360,
+        "the layout part of a style has grown"
+    );
+    assert!(
+        size_of::<super::PaintProps>() <= 184,
+        "the paint part of a style has grown"
+    );
+    assert!(
+        size_of::<super::TextProps>() <= 64,
+        "the text part of a style has grown"
+    );
+    assert!(
+        size_of::<super::ComputedText>() <= 32,
+        "the resolved text of a node has grown"
+    );
+};
+
 #[test]
 fn to_taffy_converts_px_percent_and_auto() {
     let props = LayoutProps {

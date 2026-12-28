@@ -2,6 +2,16 @@
 
 use super::Modifiers;
 
+/// Every event is moved through dispatch, so a field that makes all of them
+/// larger raises this on purpose.
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(
+        size_of::<super::InputEvent>() <= 104,
+        "an input event has grown"
+    );
+};
+
 #[test]
 fn command_follows_the_platform_modifier() {
     let control = Modifiers {

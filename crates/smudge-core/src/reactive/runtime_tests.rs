@@ -3,10 +3,10 @@
 /// bound catches one that lands outside it. A field the node needs anyway
 /// raises it on purpose.
 #[cfg(target_pointer_width = "64")]
-#[test]
-fn a_reactive_node_keeps_its_size() {
-    assert!(std::mem::size_of::<super::Node>() <= 80);
-}
+const _: () = assert!(
+    size_of::<super::Node>() <= 80,
+    "a node of the reactive graph has grown"
+);
 
 #[test]
 fn hover_feedback_survives_effects_and_memos() {
