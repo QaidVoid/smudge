@@ -192,7 +192,31 @@ pub(crate) struct OwnerData {
     pub(crate) counted: Cell<bool>,
 }
 
-fn attempt(action: impl FnOnce()) -> std::thread::Result<()> {
+/// Runs code of the app. The closest [`catch_error`](crate::element::catch_error)
+/// around the owner that `owner` returns takes a panic of it, and the result
+/// is the default one then.
+#[cfg(panic = "unwind")]
+pub(crate) fn guarded<R: Default>(
+    owner: impl FnOnce() -> Option<Rc<OwnerData>>,
+    run: impl FnOnce() -> R,
+) -> R {
+    catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|payload| {
+        crate::element::report(owner(), payload);
+        R::default()
+    })
+}
+
+/// Runs code of the app, whose panic ends the program.
+#[cfg(not(panic = "unwind"))]
+#[inline(always)]
+pub(crate) fn guarded<R: Default>(
+    _owner: impl FnOnce() -> Option<Rc<OwnerData>>,
+    run: impl FnOnce() -> R,
+) -> R {
+    run()
+}
+
+pub(crate) fn attempt(action: impl FnOnce()) -> std::thread::Result<()> {
     catch_unwind(AssertUnwindSafe(action))
 }
 
@@ -209,7 +233,7 @@ fn release<T>(value: T) -> std::thread::Result<()> {
 
 /// Release a superseded panic payload. If its own destructor panics,
 /// relinquish that final payload instead of starting another unwind.
-fn discard_failure(failure: std::thread::Result<()>) {
+pub(crate) fn discard_failure(failure: std::thread::Result<()>) {
     if let Err(payload) = failure {
         std::mem::forget(release(payload));
     }
@@ -1918,8 +1942,18 @@ fn drain(
         return false;
     }
     let guard = FlushGuard(&finish);
+    let mut failed = None;
     while let Some(id) = with_runtime(&mut next) {
-        run_effect(id);
+        guarded(
+            || {
+                let owner = with_runtime(|runtime| runtime.creation_owner(id));
+                owner.inspect(|_| failed = Some(id))
+            },
+            || run_effect(id),
+        );
+        if let Some(id) = failed.take() {
+            discard_failure(attempt(|| dispose(id)));
+        }
     }
     std::mem::forget(guard);
     let (ran, woken) = with_runtime(|runtime| (runtime.flush_ran(), finish(runtime)));

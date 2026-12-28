@@ -534,12 +534,14 @@ impl TaskBook {
             return false;
         };
         let waker = Waker::from(waker);
-        if future
-            .as_mut()
-            .poll(&mut Context::from_waker(&waker))
-            .is_pending()
-            && let Some(task) = self.tasks.borrow_mut().get_mut(id)
-        {
+        let pending = runtime::guarded(
+            || owner.upgrade(),
+            || {
+                let mut context = Context::from_waker(&waker);
+                future.as_mut().poll(&mut context).is_pending()
+            },
+        );
+        if pending && let Some(task) = self.tasks.borrow_mut().get_mut(id) {
             task.future = Some(future);
             std::mem::forget(ended);
         }

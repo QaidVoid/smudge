@@ -76,3 +76,25 @@ fn row_builder() {
         label(move || if done.get() { "done" } else { "open" }.to_owned())
     };
 }
+
+#[test]
+fn a_failing_part() {
+    use smudge::core::element::catch_error;
+    
+    let page = column()
+        .child(label("Report"))
+        .child(catch_error(
+            report_table,
+            |failure, reset| {
+                let reason = failure.message().unwrap_or("unknown reason").to_owned();
+                column()
+                    .child(label(format!("The table failed: {reason}")))
+                    .child(button("Try again").on_press(move || reset.reset()))
+            },
+        ));
+}
+
+/// A table of the app.
+fn report_table() -> Element<Panel> {
+    column()
+}

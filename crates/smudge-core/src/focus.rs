@@ -217,7 +217,9 @@ impl WidgetTree {
         let (Some(index), Some(owner)) = (point.stop, self.owner(point.id).cloned()) else {
             return Handled::No;
         };
-        owner.with(|| self.nodes[point.id].widget.key_at_stop(index, event))
+        let mut handled = Handled::No;
+        owner.call(|| handled = self.nodes[point.id].widget.key_at_stop(index, event));
+        handled
     }
 
     /// Delivers the event to the capture handlers on the path from the top
@@ -266,7 +268,7 @@ impl WidgetTree {
             let Some(owner) = self.owner(id).cloned() else {
                 continue;
             };
-            let handled = owner.with(|| {
+            let handled = owner.call(|| {
                 self.nodes[id]
                     .handlers
                     .watchers
@@ -347,7 +349,7 @@ impl WidgetTree {
                 continue;
             };
             let mut handled = Handled::No;
-            owner.with(|| {
+            owner.call(|| {
                 if let Some(node) = self.nodes.get_mut(id)
                     && let Some(on_key) = node.handlers.on_key.as_mut()
                 {
@@ -445,7 +447,7 @@ impl WidgetTree {
             let Some(owner) = self.owner(id).cloned() else {
                 continue;
             };
-            let handled = owner.with(|| {
+            let handled = owner.call(|| {
                 self.nodes[id]
                     .handlers
                     .watchers
@@ -578,7 +580,7 @@ impl WidgetTree {
                 continue;
             };
             let mut ran = false;
-            owner.with(|| {
+            owner.call(|| {
                 ran = deliver(self, id);
             });
             if ran {
@@ -795,7 +797,7 @@ impl WidgetTree {
                 && Some(id) != keeps
                 && !removed.contains(&id)
             {
-                node.owner.with(|| selection.end(false));
+                node.owner.call(|| selection.end(false));
             }
         }
         let left = before
@@ -812,7 +814,7 @@ impl WidgetTree {
             let Some(owner) = self.owner(id).cloned() else {
                 continue;
             };
-            owner.with(|| {
+            owner.call(|| {
                 if let Some(handler) = self
                     .nodes
                     .get_mut(id)
@@ -944,7 +946,7 @@ impl WidgetTree {
                 self.pending_focus_requests.push((id, claim, order));
                 continue;
             }
-            if owner.with(|| claim()) && !self.behind_trap(id) {
+            if owner.call(|| claim()) && !self.behind_trap(id) {
                 self.request_focus_point(FocusPoint::node(id), order);
             }
         }
@@ -1177,7 +1179,7 @@ impl WidgetTree {
         }
         if let Some(node) = self.focused().and_then(|id| self.nodes.get_mut(id)) {
             let owner = node.owner.clone();
-            owner.with(|| node.widget.close_text_menu());
+            owner.call(|| node.widget.close_text_menu());
         }
     }
 
@@ -1722,7 +1724,7 @@ impl WidgetTree {
         };
         let landing = order[target];
         if let Some(owner) = self.owner(landing.id).cloned() {
-            owner.with(|| {
+            owner.call(|| {
                 if let Some(on_arrow_focus) = self
                     .nodes
                     .get_mut(landing.id)
@@ -2750,7 +2752,7 @@ impl WidgetTree {
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
-        owner.with(|| {
+        owner.call(|| {
             if let Some(on_reveal) = self
                 .nodes
                 .get_mut(id)

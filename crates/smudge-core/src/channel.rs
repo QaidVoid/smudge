@@ -472,9 +472,14 @@ pub(crate) fn drain_all(book: &Rc<RefCell<ChannelBook>>) -> bool {
         let Some(mut run) = receiver.run.take() else {
             continue;
         };
-        let closes_on_unwind = CloseOnUnwind(&*receiver.channel);
-        ChannelOwner::with_batch(&receiver.owner, &mut |owner| run(bound, owner));
-        std::mem::forget(closes_on_unwind);
+        runtime::guarded(
+            || receiver.owner.upgrade(),
+            || {
+                let closes_on_unwind = CloseOnUnwind(&*receiver.channel);
+                ChannelOwner::with_batch(&receiver.owner, &mut |owner| run(bound, owner));
+                std::mem::forget(closes_on_unwind);
+            },
+        );
         receiver.run.replace(Some(run));
         delivered = true;
         if receiver.channel.pending() > 0

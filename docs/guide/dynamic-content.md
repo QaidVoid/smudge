@@ -95,6 +95,41 @@ The fade goes through the node's opacity, so its whole subtree fades as one. A n
 
 A stylesheet can fade a node too, with [`fade`](/reference/stylesheets#fade). It changes only the look, so a node that comes back during its fade is built again, as it is without the rule. `enter` and `exit` go before it.
 
+## When part of the view fails
+
+A panic in a handler or a binding normally ends the app. `catch_error` limits it to one part of the view and shows something else there:
+
+```rust
+use smudge::core::element::catch_error;
+
+let page = column()
+    .child(label("Report"))
+    .child(catch_error(
+        report_table,
+        |failure, reset| {
+            let reason = failure.message().unwrap_or("unknown reason").to_owned();
+            column()
+                .child(label(format!("The table failed: {reason}")))
+                .child(button("Try again").on_press(move || reset.reset()))
+        },
+    ));
+```
+
+The first closure builds the view, here with a function `report_table` that returns an element. When something inside it panics, the next frame removes the view with its signals, timers and tasks, and mounts what the second closure returns. The label above it and the rest of the app run on. `reset` builds the view again.
+
+The boundary catches panics from:
+
+- the closure that builds the view, and those of `show` and `for_each` inside it,
+- bindings, effects and memos,
+- event handlers, timers and channel handlers,
+- tasks, also when the work of a `spawn_blocking` that they await panicked.
+
+Boundaries nest, and the closest one takes the panic. A panic in the fallback goes to the next boundary outside. Without a boundary around it, a panic ends the app as before.
+
+A signal from outside the view keeps what the failed code wrote to it, so a view that fails because of such a value fails again after a reset until the value changes.
+
+Use `catch_error` around parts that may contain bugs you cannot rule out, such as a plugin. For a failure you expect, such as a file that is missing, return a `Result` and show the error. The boundary needs panics that unwind, so it has no effect on the web or with [`panic = "abort"`](./small-binary#the-release-profile).
+
 ## Very long lists
 
 `for_each` mounts every item. For thousands of rows of one height, use [`virtual_list`](./widgets#virtual-list), which mounts only the rows near the viewport.

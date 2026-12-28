@@ -31,7 +31,7 @@ strip = true
 | `opt-level = "z"` | Optimizes for size instead of speed. | The generated code runs slower than at the default `opt-level = 3`. |
 | `lto = "fat"` | Optimizes across crate boundaries at link time, which lets the linker drop code no call path reaches. | Builds take longer. |
 | `codegen-units = 1` | Hands the optimizer the whole build in one unit instead of sixteen, so it sees more of the program at once. | Builds take longer. |
-| `panic = "abort"` | Ends the process at once when a panic happens, and drops the unwinding landing pads from the application's own code. | A panic cannot be recovered from, and destructors on the panicking call stack do not run. |
+| `panic = "abort"` | Ends the process at once when a panic happens, and drops the unwinding landing pads from the application's own code. | A panic cannot be recovered from, so [`catch_error`](./dynamic-content#when-part-of-the-view-fails) has no effect, and destructors on the panicking call stack do not run. |
 | `strip = true` | Removes symbol tables and debug information from the binary. | Backtraces lose their symbol names. |
 
 On the `lists` example (see [Measured sizes](#measured-sizes)), these settings took the stripped binary from 15,072,160 to 8,699,072 bytes.

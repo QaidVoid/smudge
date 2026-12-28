@@ -390,7 +390,7 @@ fn run_entry(entry: &TimerEntry) -> bool {
         return false;
     };
     let _context = context;
-    callback();
+    runtime::guarded(|| entry.owner.upgrade(), &mut callback);
     entry.run.replace(Some(callback));
     entry.period.is_some() && entry.active.get()
 }

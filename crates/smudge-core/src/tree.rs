@@ -1787,6 +1787,12 @@ impl WidgetTree {
         self.remove_subtree(id, true);
     }
 
+    /// Returns the node's children in paint order, or `None` when the id is
+    /// stale.
+    pub(crate) fn children(&self, id: WidgetId) -> Option<&[WidgetId]> {
+        self.nodes.get(id).map(|node| node.children.as_slice())
+    }
+
     fn remove_subtree(&mut self, id: WidgetId, park_kept: bool) {
         let Some(node) = self.nodes.get(id) else {
             return;
@@ -4397,12 +4403,6 @@ impl WidgetTree {
     /// Returns how many times the layout engine has run for this tree.
     pub(crate) fn layout_runs(&self) -> u64 {
         self.layout_runs
-    }
-
-    /// Returns the node's children in paint order, or `None` when the id is
-    /// stale.
-    pub(crate) fn children(&self, id: WidgetId) -> Option<&[WidgetId]> {
-        self.nodes.get(id).map(|node| node.children.as_slice())
     }
 
     /// Returns the number of nodes in the tree.

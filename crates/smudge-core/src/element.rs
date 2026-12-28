@@ -53,6 +53,7 @@ use crate::path::{LineCap, LineJoin};
 use crate::reactive::{
     Owner, RenderEffect, RwSignal,
     prelude::{Get, Set},
+    runtime,
 };
 use crate::semantics::{
     ANNOUNCEMENT_CAP, Announcer, Checked, PendingAnnouncement, Role, SortDirection, ValueRange,
@@ -73,9 +74,13 @@ use crate::tree::{Dirty, WidgetId, WidgetTree};
 use crate::variants::{PatchBuilder, StylePatch, Variants};
 use crate::widget::{PaintCx, Widget};
 
+mod boundary;
 mod focus_target;
 mod keep_alive;
 
+#[cfg(panic = "unwind")]
+pub(crate) use boundary::report;
+pub use boundary::{PanicInfo, Reset, catch_error};
 pub use focus_target::{FocusTarget, clear_focus};
 
 pub use keep_alive::KeepAlive;
@@ -470,7 +475,11 @@ impl UpdateQueue {
             if tree.contains(host)
                 && let Some(queue) = queue.upgrade()
             {
-                mount(tree, &UpdateQueue(queue));
+                let mounted = runtime::attempt(|| mount(tree, &UpdateQueue(queue)));
+                if let Err(payload) = mounted {
+                    let owner = tree.owner(host).map(|owner| Rc::clone(owner.data()));
+                    boundary::report(owner, payload);
+                }
             }
         }));
     }

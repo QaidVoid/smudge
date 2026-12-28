@@ -985,6 +985,13 @@ impl Owner {
         fun()
     }
 
+    /// Runs a handler of the app like [`with`](Self::with). A panic reaches
+    /// the caller only when no [`catch_error`](crate::element::catch_error)
+    /// surrounds the owner, and makes the result the default one otherwise.
+    pub(crate) fn call<R: Default>(&self, handler: impl FnOnce() -> R) -> R {
+        runtime::guarded(|| Some(Rc::clone(&self.inner)), || self.with(handler))
+    }
+
     /// Returns a handle that does not keep the owner alive, for work that
     /// comes back to it later.
     pub fn downgrade(&self) -> WeakOwner {
@@ -1154,7 +1161,7 @@ pub fn use_context<T: Clone + 'static>() -> Option<T> {
     None
 }
 
-fn clone_local_context<T: Clone + 'static>(owner: &OwnerData) -> Option<T> {
+pub(crate) fn clone_local_context<T: Clone + 'static>(owner: &OwnerData) -> Option<T> {
     let key = TypeId::of::<T>();
     let value = owner
         .state

@@ -540,7 +540,7 @@ fn clamp_into(point: Point, rect: Rect) -> Point {
 fn in_region(node: &super::Node, position: Point) -> bool {
     node.handlers.responds_at.as_ref().is_none_or(|region| {
         let origin = node.rect.origin();
-        node.owner.with(|| {
+        node.owner.call(|| {
             region(Point {
                 x: position.x - origin.x,
                 y: position.y - origin.y,
@@ -968,7 +968,7 @@ impl WidgetTree {
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
-        owner.with(|| {
+        owner.call(|| {
             if let Some(on_pointer_motion) = self
                 .nodes
                 .get_mut(id)
@@ -1195,7 +1195,7 @@ impl WidgetTree {
             return Handled::No;
         };
         let mut handled = Handled::No;
-        owner.with(|| {
+        owner.call(|| {
             if let Some(on_wheel) = self
                 .nodes
                 .get_mut(id)
@@ -2922,7 +2922,7 @@ impl WidgetTree {
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
-        owner.with(|| {
+        owner.call(|| {
             let Some(handlers) = self.nodes.get_mut(id).map(|node| &mut node.handlers) else {
                 return;
             };
@@ -2948,7 +2948,7 @@ impl WidgetTree {
                 }
                 if let Some(watchers) = handlers.watchers.as_deref_mut() {
                     for watcher in &mut watchers.hover {
-                        owner.with(|| watcher(hovered));
+                        owner.call(|| watcher(hovered));
                     }
                 }
             });
@@ -2963,7 +2963,7 @@ impl WidgetTree {
                 && let Some(watchers) = node.handlers.watchers.as_deref_mut()
             {
                 for watcher in &mut watchers.press {
-                    node.owner.with(watcher);
+                    node.owner.call(watcher);
                 }
             }
         }
@@ -2985,7 +2985,7 @@ impl WidgetTree {
                 && self.can_receive_input(id)
                 && let Some(owner) = self.owner(id).cloned()
             {
-                owner.with(|| {
+                owner.call(|| {
                     if let Some(handler) = self
                         .nodes
                         .get_mut(id)
@@ -3004,7 +3004,7 @@ impl WidgetTree {
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
-        owner.with(|| {
+        owner.call(|| {
             if let Some(on_focus) = self
                 .nodes
                 .get_mut(id)
@@ -3029,7 +3029,7 @@ impl WidgetTree {
             return false;
         };
         let mut ran = false;
-        owner.with(|| {
+        owner.call(|| {
             if let Some(on_press) = self
                 .nodes
                 .get_mut(id)
@@ -3059,7 +3059,7 @@ impl WidgetTree {
         let Some(owner) = self.owner(id).cloned() else {
             return false;
         };
-        owner.with(|| {
+        owner.call(|| {
             if let Some(expand) = self
                 .nodes
                 .get_mut(id)
@@ -3085,7 +3085,7 @@ impl WidgetTree {
         let Some(owner) = self.owner(id).cloned() else {
             return false;
         };
-        owner.with(|| action());
+        owner.call(|| action());
         true
     }
 
@@ -3119,7 +3119,7 @@ impl WidgetTree {
             return false;
         };
         let origin = self.editor_origin(EditorOrigin::Accessibility);
-        if !owner.with(|| edit(self.nodes[id].widget.as_mut())) {
+        if !owner.call(|| edit(self.nodes[id].widget.as_mut())) {
             return false;
         }
         drop(origin);
@@ -3208,7 +3208,7 @@ impl WidgetTree {
         if let Some((id, selection)) = self.dragged_selection()
             && let Some(owner) = self.owner(id)
         {
-            owner.with(|| selection.let_go(lifted));
+            owner.call(|| selection.let_go(lifted));
         }
         let Some(drag) = self.drag.take() else {
             return;
@@ -3244,7 +3244,7 @@ impl WidgetTree {
                 if let Some((_, selection)) = selection.as_ref().filter(|(scope, _)| *scope == id)
                     && let Some(owner) = self.owner(id)
                 {
-                    owner.with(|| selection.let_go(false));
+                    owner.call(|| selection.let_go(false));
                 }
                 self.run_drag(id, Drag::Ended);
             }
@@ -3504,7 +3504,7 @@ impl WidgetTree {
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
-        owner.with(|| {
+        owner.call(|| {
             if let Some(on_drag_over) = self
                 .nodes
                 .get_mut(id)
@@ -3570,7 +3570,7 @@ impl WidgetTree {
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
-        owner.with(|| {
+        owner.call(|| {
             if let Some(on_drag_leave) = self
                 .nodes
                 .get_mut(id)
@@ -3681,7 +3681,7 @@ impl WidgetTree {
             if let Some(accepts) = accepts
                 && !node.interaction.has(Interaction::DISABLED)
                 && !node.withdrawn()
-                && node.owner.with(|| accepts(payload))
+                && node.owner.call(|| accepts(payload))
             {
                 return Some(id);
             }
@@ -3701,7 +3701,7 @@ impl WidgetTree {
             .and_then(|node| node.handlers.dnd.as_ref())
             .and_then(|dnd| dnd.source.as_ref())?;
         let owner = self.owner(source).cloned()?;
-        Some(owner.with(build))
+        owner.call(|| Some(build()))
     }
 
     /// Returns the preview signals of the drag source `source`.
@@ -3844,7 +3844,7 @@ impl WidgetTree {
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
-        owner.with(|| {
+        owner.call(|| {
             if let Some(drop) = self
                 .nodes
                 .get_mut(id)
@@ -3863,7 +3863,7 @@ impl WidgetTree {
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
-        owner.with(|| {
+        owner.call(|| {
             if let Some(miss) = self
                 .nodes
                 .get_mut(id)
@@ -3880,7 +3880,7 @@ impl WidgetTree {
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
-        owner.with(|| {
+        owner.call(|| {
             if let Some(drag_end) = self
                 .nodes
                 .get_mut(id)
@@ -3898,7 +3898,7 @@ impl WidgetTree {
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
-        owner.with(|| {
+        owner.call(|| {
             if let Some(handler) = self
                 .nodes
                 .get_mut(id)
@@ -3970,7 +3970,7 @@ impl WidgetTree {
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
-        owner.with(|| {
+        owner.call(|| {
             if let Some(on_file_drop) = self
                 .nodes
                 .get_mut(id)
@@ -4002,7 +4002,7 @@ impl WidgetTree {
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
-        owner.with(|| {
+        owner.call(|| {
             if let Some(on_file_hover) = self
                 .nodes
                 .get_mut(id)
@@ -4035,7 +4035,7 @@ impl WidgetTree {
             return Handled::No;
         };
         let mut handled = Handled::No;
-        owner.with(|| {
+        owner.call(|| {
             if let Some(on_drag) = self
                 .nodes
                 .get_mut(id)
@@ -4064,7 +4064,7 @@ impl WidgetTree {
             .get_mut(id)
             .and_then(|node| node.handlers.watchers.as_mut())
             .and_then(|w| w.drag_claim.as_mut())
-            .is_some_and(|handler| owner.with(handler) == Handled::Yes)
+            .is_some_and(|handler| owner.call(|| handler() == Handled::Yes))
     }
 
     fn deliver_drag_origin(&mut self, origin: Option<WidgetId>, scope: WidgetId, position: Point) {
@@ -4100,7 +4100,7 @@ impl WidgetTree {
             .and_then(|node| node.handlers.drag_over.as_mut())
             .and_then(|h| h.origin.as_mut())
         {
-            owner.with(|| handler(local));
+            owner.call(|| handler(local));
         }
     }
 
@@ -4186,7 +4186,7 @@ impl WidgetTree {
             .and_then(|w| w.pointer_cancel.as_mut());
         let heard = handler.is_some();
         if let Some(handler) = handler {
-            owner.with(handler);
+            owner.call(handler);
         }
         heard
     }
@@ -4243,7 +4243,7 @@ impl WidgetTree {
             };
             let event = self.button_event(id, pointer, button, position);
             let mut handled = Handled::No;
-            owner.with(|| {
+            owner.call(|| {
                 if let Some(on_button_down) = self
                     .nodes
                     .get_mut(id)
@@ -4279,7 +4279,7 @@ impl WidgetTree {
                 continue;
             };
             let event = self.button_event(id, pointer, button, position);
-            owner.with(|| {
+            owner.call(|| {
                 if let Some(on_button_move) = self
                     .nodes
                     .get_mut(id)
@@ -4313,7 +4313,7 @@ impl WidgetTree {
             return;
         };
         let event = self.button_event(id, pointer, button, position);
-        owner.with(|| {
+        owner.call(|| {
             if let Some(on_button_up) = self
                 .nodes
                 .get_mut(id)
@@ -4341,7 +4341,7 @@ impl WidgetTree {
             return false;
         };
         let local = self.local_position(id, position);
-        owner.with(|| {
+        owner.call(|| {
             if let Some(on_context_menu) = self
                 .nodes
                 .get_mut(id)
@@ -4372,7 +4372,7 @@ impl WidgetTree {
             return;
         };
         let local = self.local_position(id, position);
-        owner.with(|| {
+        owner.call(|| {
             if let Some(on_pointer_down) = self
                 .nodes
                 .get_mut(id)
@@ -4389,7 +4389,7 @@ impl WidgetTree {
             return;
         };
         let local = self.local_position(id, position);
-        owner.with(|| {
+        owner.call(|| {
             if let Some(on_pointer_move) = self
                 .nodes
                 .get_mut(id)
@@ -4413,7 +4413,7 @@ impl WidgetTree {
             return;
         };
         let local = self.local_position(id, position);
-        owner.with(|| {
+        owner.call(|| {
             if let Some(on_pointer_up) = self
                 .nodes
                 .get_mut(id)
@@ -4449,7 +4449,7 @@ impl WidgetTree {
             let Some(owner) = self.owner(id).cloned() else {
                 continue;
             };
-            owner.with(|| {
+            owner.call(|| {
                 if let Some(on_press_outside) = self
                     .nodes
                     .get_mut(id)
