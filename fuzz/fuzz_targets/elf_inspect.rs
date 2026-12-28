@@ -3,7 +3,8 @@
 //!
 //! Most inputs get a valid start for one of the classes and byte orders, so
 //! that they reach the program headers. A file that is read must say of its
-//! load segments only what lies inside it.
+//! load segments only what lies inside it, and a report must take no more
+//! names from the file than its bytes can hold.
 
 #![no_main]
 
@@ -12,7 +13,7 @@ use libfuzzer_sys::fuzz_target;
 #[path = "../../crates/cargo-smudge/src/inspect.rs"]
 mod inspect;
 
-use inspect::Library;
+use inspect::{Binary, Library};
 
 fuzz_target!(|bytes: &[u8]| {
     check(bytes);
@@ -27,6 +28,17 @@ fuzz_target!(|bytes: &[u8]| {
 });
 
 fn check(bytes: &[u8]) {
+    match Binary::read(bytes) {
+        Ok(binary) => {
+            assert!(Library::read(bytes).is_ok());
+            assert!(binary.needed.len() <= bytes.len() / 8);
+            for name in &binary.embedded {
+                assert!(name.starts_with(b"lib"));
+            }
+            assert!(!binary.to_string().is_empty());
+        }
+        Err(problem) => assert!(!problem.is_empty()),
+    }
     match Library::read(bytes) {
         Ok(library) => {
             assert_eq!(library.is_64, bytes[4] == 2);

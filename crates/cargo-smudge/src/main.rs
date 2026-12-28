@@ -1,6 +1,7 @@
 //! The `cargo smudge` subcommand: `new` and `init` make a Smudge app from
-//! the template, `dev` builds, runs and hot-patches it, and the `android`
-//! commands make, pack and run one for Android.
+//! the template, `dev` builds, runs and hot-patches it, `inspect` says what a
+//! binary needs to run, and the `android` commands make, pack and run one for
+//! Android.
 //!
 //! Behind `dev`, one executable plays three roles, chosen by how it is
 //! invoked. The driver runs cargo with this executable as the rustc
@@ -66,6 +67,11 @@ fn main() -> ExitCode {
         }
         None => {}
     }
+    if let [name, file] = command
+        && name == "inspect"
+    {
+        return inspect_file(file);
+    }
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     return linux_main(command);
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
@@ -80,6 +86,27 @@ fn subcommand(args: &[String]) -> &[String] {
     match args.first().map(String::as_str) {
         Some("smudge") => &args[1..],
         _ => args,
+    }
+}
+
+/// Prints what the ELF file at `path` is and which libraries it can reach.
+fn inspect_file(path: &str) -> ExitCode {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("cargo smudge: {path} cannot be read: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match inspect::Binary::read(&bytes) {
+        Ok(binary) => {
+            println!("{binary}");
+            ExitCode::SUCCESS
+        }
+        Err(reason) => {
+            eprintln!("cargo smudge: {path}: {reason}");
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -143,6 +170,7 @@ fn usage() -> ExitCode {
          cargo smudge init [PATH] [--name NAME] [--vcs VCS] [--edition YEAR]\n       \
          cargo smudge dev [--bin NAME | --example NAME] [-p NAME] \
          [--features FEATURES] [--profile NAME]\n       \
+         cargo smudge inspect FILE\n       \
          cargo smudge android new PATH [--name NAME] [--vcs VCS] [--edition YEAR]\n       \
          cargo smudge android build [-p NAME] [--release] [--target ABI]...\n       \
          cargo smudge android run [-p NAME] [--release] [--device NAME]\n       \

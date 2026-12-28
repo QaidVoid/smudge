@@ -1,0 +1,27 @@
+[package]
+name = "consumer-entry-dialog"
+description = "A dialog that asks for a line of text, whose size the size check guards"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+smudge = { path = "../../../crates/smudge", default-features = false, features = ["window"] }
+
+[features]
+default = ["a11y", "bundled-fonts", "grid"]
+a11y = ["smudge/a11y"]
+bundled-fonts = ["smudge/bundled-fonts"]
+grid = ["smudge/grid"]
+system-fonts = ["smudge/system-fonts"]
+
+# The size profile of the small-binary guide.
+[profile.release]
+opt-level = "z"
+lto = "fat"
+panic = "abort"
+codegen-units = 1
+strip = true
+
+# Standalone, so this build has the features it names and no others.
+[workspace]

@@ -8,97 +8,15 @@
 //! cargo test -p cargo-smudge --test android_size -- --ignored --nocapture
 //! ```
 
+mod budget;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use budget::{Row, repository, run};
+
 /// How many bytes the app gets that its size has to show.
 const NOISE: usize = 300_000;
-
-/// A size as it was measured last, and how far it may grow.
-#[derive(Debug, PartialEq, Eq)]
-struct Row {
-    /// What was measured.
-    name: String,
-    /// The size in bytes.
-    bytes: u64,
-    /// How many percent larger it may get.
-    growth_percent: u64,
-}
-
-impl Row {
-    /// Reads every row of a budget file: a table for each, with a whole
-    /// number behind each of its two keys.
-    fn read_all(text: &str) -> Vec<Row> {
-        let mut rows: Vec<Row> = Vec::new();
-        for line in text.lines().map(str::trim) {
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some(name) = line
-                .strip_prefix('[')
-                .and_then(|rest| rest.strip_suffix(']'))
-            {
-                rows.push(Row {
-                    name: String::from(name),
-                    bytes: 0,
-                    growth_percent: 0,
-                });
-                continue;
-            }
-            let (key, value) = line.split_once(" = ").expect("a line is `key = number`");
-            let value = value.parse().expect("a value is a whole number");
-            let row = rows.last_mut().expect("a key follows the name of a row");
-            match key {
-                "bytes" => row.bytes = value,
-                "growth_percent" => row.growth_percent = value,
-                _ => panic!("{key} is no key of a row"),
-            }
-        }
-        rows
-    }
-
-    /// Compares `bytes`, measured now, with this row.
-    ///
-    /// # Errors
-    ///
-    /// Returns a message that names the row when it has grown too far.
-    fn check(&self, bytes: u64) -> Result<(), String> {
-        let most = self.bytes + self.bytes * self.growth_percent / 100;
-        if bytes <= most {
-            return Ok(());
-        }
-        Err(format!(
-            "{} has {bytes} bytes. It had {} when it was measured last and may have {most}",
-            self.name, self.bytes
-        ))
-    }
-}
-
-/// The repository's root.
-fn repository() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("the repository's root could not be resolved")
-}
-
-/// The rows of the repository's budget file.
-fn rows() -> Vec<Row> {
-    let path = repository().join("tests/consumers/size-budget.toml");
-    Row::read_all(&std::fs::read_to_string(path).expect("the budget file"))
-}
-
-/// Runs `command` and answers its output. Panics when it fails.
-fn run(command: &mut Command) -> Vec<u8> {
-    let output = command.output().expect("a command could not start");
-    assert!(
-        output.status.success(),
-        "{command:?} failed:\n{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output.stdout
-}
 
 /// Makes `length` bytes that no compressor makes smaller.
 fn noise(length: usize) -> Vec<u8> {
@@ -136,6 +54,7 @@ fn a_row_that_grows_too_far_fails_with_its_name() {
         name: String::from("library"),
         bytes: 1000,
         growth_percent: 2,
+        ..Row::default()
     };
     for bytes in [0, 1000, 1020] {
         assert_eq!(row.check(bytes), Ok(()));
@@ -147,13 +66,10 @@ fn a_row_that_grows_too_far_fails_with_its_name() {
 }
 
 #[test]
-fn every_row_of_the_budget_file_has_a_size_and_a_limit() {
-    let rows = rows();
+fn the_budget_file_has_a_row_for_each_size() {
+    let rows = budget::rows("android-");
     let names: Vec<_> = rows.iter().map(|row| &*row.name).collect();
     assert_eq!(names, ["android-library", "android-download"]);
-    for row in &rows {
-        assert!(row.bytes > 0 && row.growth_percent > 0, "{row:?}");
-    }
 }
 
 #[test]
@@ -202,7 +118,7 @@ fn a_new_android_app_stays_as_small_as_it_was_and_shows_what_is_added() {
     std::fs::remove_dir_all(&scratch).expect("the scratch directory");
 
     let mut errors = Vec::new();
-    for ((row, bytes), grown) in rows().iter().zip(sizes).zip(grown) {
+    for ((row, bytes), grown) in budget::rows("android-").iter().zip(sizes).zip(grown) {
         let more = grown - bytes;
         eprintln!(
             "{}: {bytes} bytes, {} before, and {more} more with {NOISE} bytes of noise",

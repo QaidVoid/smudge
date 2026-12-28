@@ -277,6 +277,75 @@ stripped native `lists` and 2,746,891 bytes to a standalone wasm module.
 Leave it off if you only need plain monospace code. Fenced code and the
 standalone viewer still scroll, wrap where requested, select and copy.
 
+## Inspecting a binary
+
+`cargo smudge inspect` says how the system starts a program and which libraries it can reach. It reads any ELF file, which is what Linux, the BSDs and Android run, on every system `cargo smudge` runs on.
+
+```sh
+cargo smudge inspect target/release/my-app
+```
+
+```text
+ELF type:       pie
+interpreter:    /lib64/ld-linux-x86-64.so.2
+needed:         libc.so.6, libgcc_s.so.1, libm.so.6
+embedded names: libX11.so.6, libfontconfig.so.1, libwayland-client.so.0
+load alignment: 0x1000 (every PT_LOAD)
+```
+
+| Line | What it says |
+|---|---|
+| `ELF type` | `pie`, `static-pie` or `exec` for a program, `shared-object` for a library, and `unknown` for anything else. |
+| `interpreter` | The loader that starts the program, or `none` when it needs no loader. |
+| `needed` | The libraries the loader maps before the program starts. It does not start on a machine without one of them. |
+| `embedded names` | Other library names in the program, which it may open while it runs. A name alone does not say that the program opens the library. |
+| `load alignment` | The alignment of the parts of the file that are mapped into memory. |
+
+## Size budgets
+
+Smudge builds a small dialog with a label, a text input and two buttons for every change, with the size profile above. The repository keeps its source in `tests/consumers/entry-dialog`. It refuses a change that makes the dialog more than 2 percent larger, or that makes it reach another library, unless the new numbers are recorded with a reason in `tests/consumers/size-budget.toml`. These are the sizes for `x86_64-unknown-linux-gnu`, measured on 2026-12-29 with Rust 1.101.0 and its own linker:
+
+| Feature set | Bytes | Gzip bytes |
+|---|---:|---:|
+| Defaults (`a11y`, `bundled-fonts` and `grid` on) | 10,003,000 | 4,607,287 |
+| `system-fonts` alone | 6,442,608 | 2,878,464 |
+
+This command, run in a checkout of the repository, prints the numbers of the current code:
+
+```sh
+cargo test -p cargo-smudge --test native_size -- --nocapture
+```
+
+The dialog with the default features splits into these crates, in bytes of their symbols. Each symbol counts toward the crate its name starts with, so generic code that a crate uses counts toward the crate that defines it. The bundled font faces, the unwind tables and the relocations have no symbols and are not in the table.
+
+| Crate | Bytes |
+|---|---:|
+| `smudge-core` | 532,902 |
+| `core` | 462,037 |
+| `zbus` | 344,208 |
+| `smudge-platform` | 337,861 |
+| `harfrust` | 332,476 |
+| `accesskit_unix` | 292,081 |
+| `wayland-client` | 273,901 |
+| `tiny-skia` | 251,637 |
+| `winit` | 225,837 |
+| `std` | 224,487 |
+| `kbvm` | 211,550 |
+| `read-fonts` | 210,685 |
+| `smudge-text` | 184,857 |
+| `taffy` | 183,785 |
+| `alloc` | 167,560 |
+| `skrifa` | 159,797 |
+
+To list the crates of your own app, build it with `strip = false` and sum its symbols:
+
+```sh
+nm -S -C target/release/my-app | awk 'NF >= 4 && $3 !~ /[bB]/ {
+    name = $4; gsub(/^[<&(*]+/, "", name); split(name, part, /::|[<>]/)
+    size[part[1]] += strtonum("0x" $2)
+} END { for (name in size) print size[name], name }' | sort -rn | head -20
+```
+
 ## Where the bytes go
 
 An earlier build of the example with the default features splits into these areas, in bytes of the stripped binary. It was built inside the repository on 2026-11-17 with Rust 1.99.0, so its totals differ from the defaults row above, and it serves to compare the areas with each other. Each symbol counts toward the area of the crate its name belongs to, and generic code compiled for a crate counts toward that crate. The clipboard row also takes Smudge's own Wayland clipboard client and the data-control protocol code it uses. The unwind tables, relocations and unnamed data are read from the binary's sections.

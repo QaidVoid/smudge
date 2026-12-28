@@ -1,11 +1,11 @@
 # Sizes in bytes as they were measured last, and how many percent each may
-# grow before the check fails.
+# grow before the check fails. A change that is meant to cost more, such as a
+# new compiler, records the new numbers with its reason.
 #
 # The Android rows are the app that `cargo smudge android new` makes, built for
 # arm64-v8a in release: its library without symbols, and the whole APK
 # compressed with gzip, which is close to what a phone downloads. The check is
-# crates/cargo-smudge/tests/android_size.rs. A change that is meant to cost
-# more, such as a new compiler, records the new numbers with its reason.
+# crates/cargo-smudge/tests/android_size.rs.
 #
 # Measured with Rust 1.100.1, NDK 28.2.13676358 and SDK build tools 36.1.0.
 
@@ -16,3 +16,24 @@ growth_percent = 2
 [android-download]
 bytes = 2224196
 growth_percent = 2
+
+# The Linux rows are tests/consumers/entry-dialog, built for x86-64 with the
+# size profile of the small-binary guide: once with the default features, and
+# once with the machine's fonts alone. `needed` and `embedded` are the
+# libraries it may load at its start and the names of others it may have. The
+# check is crates/cargo-smudge/tests/native_size.rs, which prints these rows
+# with the numbers of the current code.
+
+[linux-default]
+bytes = 10003000
+growth_percent = 2
+compiler = "rustc 1.101.0 (4fe83d837 2026-12-22)"
+needed = "libc.so.6 libgcc_s.so.1 libm.so.6"
+embedded = "libX11-xcb.so libX11-xcb.so.1 libX11.so libX11.so.6 libXcursor.so libXcursor.so.1 libXi.so libXi.so.6 libwayland-client.so libwayland-client.so.0 libxcb.so.1 libxkbcommon-x11.so libxkbcommon-x11.so.0 libxkbcommon.so libxkbcommon.so.0"
+
+[linux-system-fonts]
+bytes = 6442608
+growth_percent = 2
+compiler = "rustc 1.101.0 (4fe83d837 2026-12-22)"
+needed = "libc.so.6 libgcc_s.so.1 libm.so.6"
+embedded = "libX11-xcb.so libX11-xcb.so.1 libX11.so libX11.so.6 libXcursor.so libXcursor.so.1 libXi.so libXi.so.6 libfontconfig.so.1 libwayland-client.so libwayland-client.so.0 libxcb.so.1 libxkbcommon-x11.so libxkbcommon-x11.so.0 libxkbcommon.so libxkbcommon.so.0"
