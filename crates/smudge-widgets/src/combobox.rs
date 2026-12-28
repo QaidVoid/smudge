@@ -101,17 +101,33 @@ pub fn combobox(
     let text = crate::signal(String::new());
     let combo = Combo::new(options, text.clone(), Some(selected));
     let (press, toggle) = (combo.clone(), combo.clone());
+    let field = combo.field(text).on_press(move || {
+        if !press.open.read(|open| *open) {
+            press.show();
+        }
+    });
+    with_toggle(field, Shape::Down, move || {
+        if toggle.open.read(|open| *open) {
+            toggle.close();
+        } else {
+            toggle.show();
+        }
+    })
+}
+
+/// Gives `field` the look of a combobox, with a button with the mark `shape` at
+/// its end that runs `toggle`.
+pub(crate) fn with_toggle(
+    field: Element<TextInput>,
+    shape: Shape,
+    toggle: impl Fn() + 'static,
+) -> Element<TextInput> {
     let mirrored = crate::signal(false);
     let side = mirrored.clone();
-    combo
-        .field(text)
+    field
+        .default_stylesheet(crate::default_stylesheet())
         .style_slot("combobox")
         .class_if("mirrored", move || side.get())
-        .on_press(move || {
-            if !press.open.read(|open| *open) {
-                press.show();
-            }
-        })
         .focus_on_descendant_press()
         .child(
             Element::new(Toggle(mirrored))
@@ -124,14 +140,8 @@ pub fn combobox(
                     start: Length::Auto,
                     end: px(0.0),
                 })
-                .on_press(move || {
-                    if toggle.open.read(|open| *open) {
-                        toggle.close();
-                    } else {
-                        toggle.show();
-                    }
-                })
-                .child(mark(Shape::Down)),
+                .on_press(toggle)
+                .child(mark(shape)),
         )
 }
 

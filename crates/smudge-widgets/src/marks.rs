@@ -25,6 +25,12 @@ pub(crate) enum Shape {
     Up,
     /// A chevron that points back, to where a line starts.
     Back,
+    /// A chevron that points on, to where a line ends.
+    Forward,
+    /// The sheet of a calendar.
+    Calendar,
+    /// The face of a clock.
+    Clock,
     /// The line of a minimize button.
     Minimize,
     /// The window of a maximize button.
@@ -76,7 +82,7 @@ impl Widget for Mark {
                 .with_join(LineJoin::Round),
         );
         let mut area = cx.content;
-        if matches!(shape, Shape::Closed | Shape::Back)
+        if matches!(shape, Shape::Closed | Shape::Back | Shape::Forward)
             && cx.writing_direction == WritingDirection::RightToLeft
         {
             (area.x0, area.x1) = (area.x1, area.x0);
@@ -102,6 +108,21 @@ impl Widget for Mark {
             Shape::Down => line(&[at(0.2, 0.35), at(0.5, 0.65), at(0.8, 0.35)]),
             Shape::Up => line(&[at(0.2, 0.65), at(0.5, 0.35), at(0.8, 0.65)]),
             Shape::Back => line(&[at(0.65, 0.2), at(0.35, 0.5), at(0.65, 0.8)]),
+            Shape::Forward => line(&[at(0.35, 0.2), at(0.65, 0.5), at(0.35, 0.8)]),
+            Shape::Calendar => {
+                let sheet = Path::polygon([at(0.1, 0.2), at(0.9, 0.2), at(0.9, 0.9), at(0.1, 0.9)]);
+                let head = sheet.move_to(at(0.1, 0.45)).line_to(at(0.9, 0.45));
+                let left = head.move_to(at(0.32, 0.05)).line_to(at(0.32, 0.2));
+                left.move_to(at(0.68, 0.05)).line_to(at(0.68, 0.2))
+            }
+            Shape::Clock => {
+                let face = (0..=24).map(|step| {
+                    let turn = step as f32 * std::f32::consts::TAU / 24.0;
+                    at(0.5 + 0.42 * turn.cos(), 0.5 + 0.42 * turn.sin())
+                });
+                let hands = Path::polyline(face).move_to(at(0.5, 0.25));
+                hands.line_to(middle).line_to(at(0.68, 0.6))
+            }
             Shape::Minimize => line(&[at(0.15, 0.5), at(0.85, 0.5)]),
             Shape::Maximize => Path::polygon([
                 at(0.15, 0.15),

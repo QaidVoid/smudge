@@ -861,6 +861,70 @@ combobox > combobox-toggle > mark { mark-path: path("M2 5l4 4 4-4"); }
 
 The [style names](/reference/style-names) list all parts. For a filtered list of your own, `smudge::widgets::fuzzy` has the functions `score`, which ranks, and `matches`, which returns the matched letters.
 
+## Dates and times
+
+`date_field(date)` is a text field for a day with a calendar, and `time_field(time)` one for a time of the day with a list. `calendar(date)` is the calendar alone, for a page that always shows it. Each writes the signal it is given, which holds `None` while nothing is chosen:
+
+```rust
+use smudge::widgets::{CalendarExt, Date, Time, Weekday, calendar, date_field, field, time_field};
+
+let due = RwSignal::new(Date::new(2026, 3, 9));
+let at = RwSignal::new(Time::new(14, 30));
+let form = column()
+    .child(field(
+        "Due",
+        date_field(due.clone())
+            .today(|| Date::new(2026, 3, 12))
+            .allowed(|date| date.weekday() != Weekday::Sunday),
+    ))
+    .child(field("At", time_field(at)))
+    .child(calendar(due));
+```
+
+A person types a date or opens the calendar with the button at the end of the field or with Down. Enter, or leaving the field, takes the text. A text that is no date goes back to the last one, and an empty field sets the signal to `None`. A date is read in the form the field shows and also as `2026-03-09`.
+
+In the calendar the arrows go by days and weeks, Home and End to the ends of the week, Page Up and Page Down by months, and with Shift by years. Enter or a press picks. The name of the month opens the twelve months of the year. A screen reader hears the full date, whether it is chosen and whether it is today. `allowed` says which days can be picked, in the calendar and by typing. A typed time may leave out the colon, so `915p` is 9:15 PM. The list has every half hour.
+
+In a narrow window the calendar and the list open as a [sheet](./styling#sheets-in-a-narrow-window) with larger days.
+
+### Today
+
+The app says which day is today, because the system clock counts in UTC and does not tell the time zone. Without `today` no day is marked. Take the offset from the time zone library that your app uses:
+
+```rust
+use std::time::{SystemTime, UNIX_EPOCH};
+use smudge::widgets::Date;
+
+fn today(seconds_east_of_utc: i64) -> Option<Date> {
+    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let local = i64::try_from(seconds).ok()? + seconds_east_of_utc;
+    Date::from_unix_days(local.div_euclid(86_400))
+}
+```
+
+`today` is a closure. It runs again when a signal it reads changes, so an app that runs past midnight keeps a signal and sets it.
+
+### Names, order and format
+
+`CalendarLocale` holds every word a calendar shows or tells a screen reader, the first day of the week, the clock with 12 or 24 hours, and the form of a date. The default is English with weeks from Monday. Change what differs and give it to a field or a calendar:
+
+```rust
+use smudge::widgets::{CalendarExt, CalendarLocale, HourCycle, Weekday, date_field};
+
+let german = || {
+    let mut locale = CalendarLocale::default();
+    locale.first_weekday = Weekday::Monday;
+    locale.hour_cycle = HourCycle::Hours24;
+    locale.months[2] = "März".into();
+    locale.short_date = "{dd}.{mm}.{yyyy}".into();
+    locale.today = "Heute".into();
+    locale
+};
+let day = date_field(RwSignal::new(None)).locale(german);
+```
+
+`locale` takes a closure as well, so the names follow the language when it is a signal. The [style names](/reference/style-names) list the parts of the calendar for a stylesheet.
+
 ## Dialogs and toasts
 
 `modal(open, content)` shows the element `content` builds as a dialog, centered over the window on a dimmed backdrop, while `open` reads `true`:

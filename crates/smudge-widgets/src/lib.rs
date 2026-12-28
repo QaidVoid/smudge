@@ -28,6 +28,7 @@ use smudge_core::stylesheet::Stylesheet;
 use smudge_core::text::text_scale;
 
 mod button;
+mod calendar;
 mod canvas;
 pub mod chart;
 mod choices;
@@ -37,6 +38,8 @@ mod combobox;
 mod command_palette;
 mod containers;
 mod controls;
+mod date;
+mod date_field;
 pub mod dock;
 mod dropdown;
 mod field;
@@ -59,6 +62,7 @@ mod virtual_list_keyed;
 mod window_frame;
 
 pub use button::{ButtonExt, button};
+pub use calendar::{Calendar, CalendarExt, calendar};
 pub use canvas::{Canvas, CanvasExt, Painter, canvas};
 pub use collapsible::collapsible;
 pub use color_picker::color_picker;
@@ -71,6 +75,8 @@ pub use controls::{
     NumberField, Progress, RadioGroup, RangeSlider, SliderArea, Spinner, checkbox, number_field,
     progress, radio_group, range_slider, slider, spinner, switch,
 };
+pub use date::{CalendarLocale, Date, HourCycle, Time, Weekday};
+pub use date_field::{date_field, time_field};
 pub use dock::{Dock, DockExt, DockPanel, dock};
 pub use dropdown::{TooltipExt, dropdown};
 pub use field::{Field, FieldExt, field};

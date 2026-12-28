@@ -1008,7 +1008,7 @@ pub(crate) fn apply_move(chrome: &InputChrome, extend: bool, by_word: bool, dire
 
 /// Applies a clipboard action to the editor, leaving failed cuts untouched.
 pub(crate) fn handle_clipboard(chrome: &Rc<InputChrome>, action: ClipboardAction) -> Handled {
-    if chrome.holds_press() {
+    if chrome.holds_press() || !chrome.focused.read(|focused| *focused) {
         return Handled::No;
     }
     match action {
@@ -1091,12 +1091,16 @@ pub(crate) fn focus_by_click<W: Widget>(field: Element<W>, chrome: &InputChrome)
 }
 
 /// Runs `handle` for a key, and hands the selection to the system once the key
-/// that changed it comes up.
+/// that changed it comes up. A key that something inside the field had, such as
+/// a popup it opened, is not for the text.
 pub(crate) fn follow_selection(
     chrome: &InputChrome,
     event: &KeyEvent,
     handle: fn(&InputChrome, &KeyEvent) -> Handled,
 ) -> Handled {
+    if !chrome.focused.read(|focused| *focused) {
+        return Handled::No;
+    }
     let before = chrome.editor.selection();
     let handled = handle(chrome, event);
     if event.pressed {

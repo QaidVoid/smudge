@@ -255,7 +255,7 @@ fn the_choosers_section_in_the_light_theme() {
     let state = Gallery::new();
     assert_binary_snapshot!(
         ".png",
-        section_png(&state, ColorScheme::Light, 258.0, view::choosers_section)
+        section_png(&state, ColorScheme::Light, 320.0, view::choosers_section)
     );
 }
 
@@ -264,7 +264,7 @@ fn the_choosers_section_in_the_dark_theme() {
     let state = Gallery::new();
     assert_binary_snapshot!(
         ".png",
-        section_png(&state, ColorScheme::Dark, 258.0, view::choosers_section)
+        section_png(&state, ColorScheme::Dark, 320.0, view::choosers_section)
     );
 }
 
@@ -507,6 +507,33 @@ fn a_filtered_combobox_in_the_dark_theme() {
     harness.type_text("os");
     harness.settle();
     assert_overlay_outside(&harness, anchor, ColorScheme::Dark);
+    assert_binary_snapshot!(".png", harness.png());
+}
+
+#[test]
+fn an_open_calendar_in_the_light_theme() {
+    let state = Gallery::new();
+    let mut harness = specimen_harness(
+        &state,
+        ColorScheme::Light,
+        320.0,
+        340.0,
+        view::date_specimen,
+    );
+    harness.press_key(Key::Tab);
+    harness.press_key(Key::ArrowDown);
+    harness.settle();
+    assert_binary_snapshot!(".png", harness.png());
+}
+
+#[test]
+fn an_open_calendar_in_the_dark_theme() {
+    let state = Gallery::new();
+    let mut harness =
+        specimen_harness(&state, ColorScheme::Dark, 320.0, 340.0, view::date_specimen);
+    harness.press_key(Key::Tab);
+    harness.press_key(Key::ArrowDown);
+    harness.settle();
     assert_binary_snapshot!(".png", harness.png());
 }
 
@@ -945,7 +972,7 @@ fn asking_for_the_wanted_size_leaves_every_section_as_it_is() {
         (180.0, view::buttons_section),
         (440.0, view::toggles_section),
         (600.0, view::values_section),
-        (258.0, view::choosers_section),
+        (320.0, view::choosers_section),
         (541.0, view::overlays_section),
         (815.0, view::lists_section),
         (595.0, view::layout_section),

@@ -90,7 +90,18 @@ pub fn dropdown(
     let shown_value = current.clone();
     let list = {
         let (choices, selected, open) = (Rc::clone(&choices), selected.clone(), open.clone());
-        move || options(choices(), selected.clone(), open.clone())
+        move || {
+            let (picked, pick, open) = (selected.clone(), selected.clone(), open.clone());
+            options(
+                choices(),
+                selected.get(),
+                move |index| picked.get() == index,
+                move |index| {
+                    open.set(false);
+                    pick.set(index);
+                },
+            )
+        }
     };
     row()
         .style_name("dropdown")
@@ -120,36 +131,33 @@ pub fn dropdown(
         .overlay(open, Placement::Below, list)
 }
 
-/// Builds the open list of `choices`, the one `selected` picks focused and in
-/// the middle of the list.
-fn options(
+/// Builds the open list of `choices`, the one at `start` focused and in the
+/// middle of the list. `is_picked` tells which has the check mark, as a tracked
+/// read, and `pick` runs for the one the person takes.
+pub(crate) fn options(
     choices: Vec<String>,
-    selected: RwSignal<usize>,
-    open: RwSignal<bool>,
+    start: usize,
+    is_picked: impl Fn(usize) -> bool + 'static,
+    pick: impl Fn(usize) + 'static,
 ) -> Element<ScrollView> {
-    // The picked choice takes the focus, or the first one when the index
-    // names none.
+    // The first choice takes the focus when the index names none.
+    let (is_picked, pick) = (Rc::new(is_picked), Rc::new(pick));
     let count = choices.len();
-    let picked = Some(selected.get())
-        .filter(|picked| *picked < count)
-        .unwrap_or(0);
+    let picked = Some(start).filter(|picked| *picked < count).unwrap_or(0);
     let list = choices
         .into_iter()
         .enumerate()
         .fold(column(), |list, (index, choice)| {
-            let (choose, close, state) = (selected.clone(), open.clone(), selected.clone());
+            let (pick, is_picked) = (Rc::clone(&pick), Rc::clone(&is_picked));
             let mut option = row()
                 .style_name("option")
                 .role(Role::ListBoxOption)
                 .accessible_label(choice.clone())
-                .accessible_selected(move || state.get() == index)
+                .accessible_selected(move || is_picked(index))
                 .accessible_position(index)
                 .focusable()
                 .activate_on_keys()
-                .on_press(move || {
-                    close.set(false);
-                    choose.set(index);
-                })
+                .on_press(move || pick(index))
                 .child(label(choice).grow(1.0))
                 .child(mark(Shape::Check));
             if index == picked {

@@ -54,7 +54,11 @@ the app root. Use `.indeterminate` for an unknown progress value.
 | `number-divider`, `number-steppers`, `number-stepper` | Separator, stepper pair and each button with a mark | `.up` and `.down` on the buttons |
 | `dropdown` | Current option label and a mark | `:expanded` when open |
 | `listbox`, `option` | Popup of a dropdown or a combobox, a scroll view, and the option rows in its content. [`fade`](/reference/stylesheets#fade) on `listbox` fades it in and out | `:selected` on the chosen option. In a list that filters, `.filtered` on the `listbox` and `.active` on the highlighted option. `.sheet` on the `listbox` of a dropdown while it is a [sheet](/guide/styling#sheets-in-a-narrow-window) |
-| `combobox`, `combobox-toggle` | Text field that filters a list, which matches `text-input` too, and the button at its end with a mark | `:expanded` when open, `.mirrored` when the button lies on the left |
+| `combobox`, `combobox-toggle` | Text field that filters a list or opens a calendar or a list of times, which matches `text-input` too, and the button at its end with a mark | `:expanded` when open, `.date` and `.time` on the fields for them, `.mirrored` when the button lies on the left |
+| `calendar-popup`, `calendar` | Popup of a date field, and the calendar in it or on its own | `.sheet` on the popup while it is a [sheet](/guide/styling#sheets-in-a-narrow-window) |
+| `calendar-header`, `calendar-title`, `calendar-step` | Row over the days, its button with the month, and the buttons with a mark to the months beside it | `.previous` or `.next` on the steps |
+| `calendar-grid`, `calendar-months`, `calendar-week` | Days with the focus of the keyboard, the months of a year in their place, and a row of either | `:focus-visible` on the grid |
+| `calendar-weekday`, `calendar-day`, `calendar-month`, `calendar-text` | Name of a day over its column, a day, a month, and the text in the last two | `:selected`, `:disabled`, `.today` and `.active` on a day or a month, `.outside` on a day of the month before or after |
 | `option-title`, `option-match` | Text of an option, and the box around each stretch of matched letters | |
 | `option-icon`, `option-detail`, `option-shortcut` | Picture, muted text and keys of a command | |
 | `option-group`, `option-empty` | Heading over a section, and the text for a list without a match | |

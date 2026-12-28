@@ -760,3 +760,54 @@ fn tooltip_delay_sample() {
         .tooltip_delay(Duration::from_millis(200));
     let _ = undo;
 }
+
+#[test]
+fn dates_and_times_sample() {
+    use smudge::widgets::{CalendarExt, Date, Time, Weekday, calendar, date_field, field, time_field};
+
+    let due = RwSignal::new(Date::new(2026, 3, 9));
+    let at = RwSignal::new(Time::new(14, 30));
+    let form = column()
+        .child(field(
+            "Due",
+            date_field(due.clone())
+                .today(|| Date::new(2026, 3, 12))
+                .allowed(|date| date.weekday() != Weekday::Sunday),
+        ))
+        .child(field("At", time_field(at)))
+        .child(calendar(due));
+
+    let _ = form;
+}
+
+#[test]
+fn today_sample() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use smudge::widgets::Date;
+
+    fn today(seconds_east_of_utc: i64) -> Option<Date> {
+        let seconds = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+        let local = i64::try_from(seconds).ok()? + seconds_east_of_utc;
+        Date::from_unix_days(local.div_euclid(86_400))
+    }
+
+    assert!(today(3_600) >= Date::new(2026, 1, 1));
+}
+
+#[test]
+fn calendar_locale_sample() {
+    use smudge::widgets::{CalendarExt, CalendarLocale, HourCycle, Weekday, date_field};
+
+    let german = || {
+        let mut locale = CalendarLocale::default();
+        locale.first_weekday = Weekday::Monday;
+        locale.hour_cycle = HourCycle::Hours24;
+        locale.months[2] = "März".into();
+        locale.short_date = "{dd}.{mm}.{yyyy}".into();
+        locale.today = "Heute".into();
+        locale
+    };
+    let day = date_field(RwSignal::new(None)).locale(german);
+
+    let _ = day;
+}

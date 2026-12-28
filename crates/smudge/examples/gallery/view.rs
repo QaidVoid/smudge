@@ -15,9 +15,10 @@ use smudge::core::image::Image;
 use smudge::core::theme::ColorValue;
 use smudge::prelude::*;
 use smudge::widgets::{
-    Command, CommandPaletteExt, ContextMenuExt, TooltipExt, autocomplete, checkbox, combobox,
-    command, command_palette, dropdown, menu, menu_check_item, menu_item, menu_separator,
-    number_field, range_slider, slider, submenu, switch, tabs,
+    CalendarExt, Command, CommandPaletteExt, ContextMenuExt, Date, Time, TooltipExt, autocomplete,
+    checkbox, combobox, command, command_palette, date_field, dropdown, menu, menu_check_item,
+    menu_item, menu_separator, number_field, range_slider, slider, submenu, switch, tabs,
+    time_field,
 };
 
 /// The plan a radio group picks.
@@ -163,6 +164,10 @@ pub(crate) struct Gallery {
     pub(crate) brush: RwSignal<usize>,
     /// The city the combobox picks.
     pub(crate) city: RwSignal<Option<usize>>,
+    /// The day the date field holds.
+    pub(crate) day: RwSignal<Option<Date>>,
+    /// The time the time field holds.
+    pub(crate) hour: RwSignal<Option<Time>>,
     /// The text of the autocomplete field.
     pub(crate) tag: RwSignal<String>,
     /// The face the disabled dropdown picks.
@@ -224,6 +229,8 @@ impl Gallery {
             done: RwSignal::new(Some(0.45)),
             brush: RwSignal::new(1),
             city: RwSignal::new(Some(1)),
+            day: RwSignal::new(Date::new(2026, 3, 9)),
+            hour: RwSignal::new(Time::new(14, 30)),
             tag: RwSignal::new(String::new()),
             palette_open: RwSignal::new(false),
             recent: RwSignal::new(vec![String::from("file.save")]),
@@ -727,6 +734,16 @@ pub(crate) fn choosers_section(g: &Gallery) -> Element<Panel> {
                 ]),
             ),
             group(
+                "Dates and times",
+                spread([
+                    date_specimen(g).into_any(),
+                    time_field(g.hour.clone())
+                        .width(px(160.0))
+                        .accessible_label("Time")
+                        .into_any(),
+                ]),
+            ),
+            group(
                 "Color pickers",
                 spread([
                     color_specimen(g).into_any(),
@@ -768,6 +785,17 @@ pub(crate) fn combobox_specimen(g: &Gallery) -> Element<Panel> {
         .placeholder("City")
         .accessible_label("City")
         .width(px(200.0)),
+    )
+}
+
+/// The date field specimen, which opens its calendar on a press on its button.
+/// Its today is a fixed day, so that the pictures of the gallery stay the same.
+pub(crate) fn date_specimen(g: &Gallery) -> Element<Panel> {
+    panel().child(
+        date_field(g.day.clone())
+            .today(|| Date::new(2026, 3, 12))
+            .accessible_label("Date")
+            .width(px(200.0)),
     )
 }
 

@@ -4609,3 +4609,50 @@ fn a_hidden_text_of_any_length_is_one_empty_line_where_what_does_not_show_is_lef
     let field = node_with_role(&update, AccessKitRole::PasswordInput);
     assert_eq!(field.children(), lines);
 }
+
+#[test]
+fn a_calendar_names_the_day_its_keys_act_on() {
+    use smudge_widgets::{CalendarExt, CalendarLocale, Date, Weekday};
+
+    let mut app = app_with(|| {
+        smudge_widgets::calendar(RwSignal::new(Date::new(2026, 3, 9)))
+            .today(|| Date::new(2026, 3, 10))
+            .locale(|| {
+                let mut locale = CalendarLocale::default();
+                locale.first_weekday = Weekday::Sunday;
+                locale
+            })
+    });
+    let mut projection = Projection::new("Smudge");
+    update_after_frame(&mut app, &mut projection, true);
+    for key in [Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::ArrowRight] {
+        app.handle_event(InputEvent::Key(KeyEvent {
+            key,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: None,
+        }));
+        app.frame();
+    }
+    let update = projection.update(&mut app, 400.0, 200.0, 1.0, true);
+    let table = node_with_role(&update, AccessKitRole::Table);
+    assert_eq!(table.column_count(), Some(7));
+    let day = |wanted: &dyn Fn(NodeId, &accesskit::Node) -> bool| {
+        let found = update.nodes.iter().find(|(id, node)| wanted(*id, node));
+        let (_, node) = found.expect("the day is in the tree");
+        (node.label().map(str::to_owned), node.column_index())
+    };
+    assert_eq!(
+        day(&|id, _| Some(id) == table.active_descendant()),
+        (Some("Tuesday 10 March 2026".to_owned()), Some(2))
+    );
+    assert_eq!(
+        day(&|_, node| node.is_selected() == Some(true)),
+        (Some("Monday 9 March 2026".to_owned()), Some(1))
+    );
+    assert_eq!(
+        day(&|_, node| node.description() == Some("Today")).1,
+        Some(2)
+    );
+}
