@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc 4476a52fd7b89c0c502459a1e2d543ff61e385691a4c2cc4fd8f536b1a2d7a4b # shrinks to steps = [Frame, Write(1, 0), Ask(30.0, 20.0), Ask(167.74002, 20.0)]
 cc 9cf7bc52dc27b68b7da3cf5bcfcea970601c76b0c10d5dad89299445a56ade7d # shrinks to steps = [Frame, Write(3, 20), Ask(30.0, 20.0), Write(3, 30)]
+cc 1e0cddc89009c3654f02ec6f6d3e9e929a16d4755079ba24c95b3d656cfecd32

@@ -515,27 +515,37 @@ impl UpdateQueue {
     /// bindings run. Those run after the updates that were already waiting, in
     /// the same call, so one call settles everything the queue holds.
     ///
-    /// `ahead` of a frame, the last update of every late binding stays for
-    /// that frame.
+    /// The updates of late bindings run when no other update waits, because
+    /// they are worked out from what the others write. `ahead` of a frame, the
+    /// last one of every late binding stays for that frame.
     pub(crate) fn apply(&self, tree: &mut WidgetTree, ahead: bool) -> bool {
         tree.set_applying_updates(true);
-        let mut late: Vec<((WidgetId, Key), _, _)> = Vec::new();
+        let mut late: VecDeque<((WidgetId, Key), _, _)> = VecDeque::new();
         let mut applied = false;
         loop {
             let next = self.0.borrow_mut().pop_front();
             match next {
-                Some(Update::Late(target, update, trigger, waits)) if ahead => {
-                    if !waits {
-                        tree.forget_wanted_size();
+                Some(Update::Late(target, update, trigger, waits)) => {
+                    if ahead {
+                        if !waits {
+                            tree.forget_wanted_size();
+                        }
+                        late.retain(|(other, ..)| *other != target);
                     }
-                    late.retain(|(other, ..)| *other != target);
-                    late.push((target, update, trigger));
+                    late.push_back((target, update, trigger));
                 }
                 Some(update) => {
                     applied = true;
                     update.run(tree);
                 }
-                None => break,
+                None if ahead => break,
+                None => {
+                    let Some((_, update, trigger)) = late.pop_front() else {
+                        break;
+                    };
+                    applied = true;
+                    Update::Binding(update, trigger).run(tree);
+                }
             }
         }
         tree.set_applying_updates(false);
@@ -5779,7 +5789,8 @@ impl<W: Widget> Element<W> {
     /// Binds a property of the element's own widget that is worked out from
     /// the frame, such as the scroll that brings a caret into view.
     ///
-    /// It is [`Element::bind`], but `apply` runs in a frame alone.
+    /// It is [`Element::bind`], but `apply` runs in a frame alone, after the
+    /// bindings that are not late.
     /// [`App::apply_updates`](crate::app::App::apply_updates), which brings
     /// the widgets up to date between two frames, leaves it out, so what it
     /// costs is paid once a frame however often the value changes before it.

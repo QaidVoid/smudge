@@ -948,6 +948,39 @@ fn a_late_binding_runs_in_the_frame_alone_and_once() {
 }
 
 #[test]
+fn a_late_binding_runs_after_the_others_whichever_changed_first() {
+    struct FirstKey;
+    let note = Note::with_text("");
+    let field = note.clone();
+    let count = RwSignal::new(0);
+    let (late, bound) = (count.clone(), count.clone());
+    let mut harness = harness(move || {
+        field
+            .element()
+            .bind_late(
+                TextKey,
+                move || late.get(),
+                |widget, count| {
+                    widget.0.push(&format!("late {count}, "));
+                    Dirty::Paint
+                },
+            )
+            .bind(
+                FirstKey,
+                move || bound.get(),
+                |widget, count| {
+                    widget.0.push(&format!("first {count}, "));
+                    Dirty::Paint
+                },
+            )
+    });
+    harness.frame();
+    count.set(1);
+    harness.frame();
+    assert_eq!(note.text(), "first 0, late 0, first 1, late 1, ");
+}
+
+#[test]
 fn a_caret_move_reads_no_text() {
     let note = Note::with_text(&"é".repeat(1000));
     let field = note.clone();
