@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::app::FrameOutput;
 use crate::geometry::{Color, Corners, PixelRect, Point, Rect};
+use crate::moves;
 use crate::style::Edges;
 use crate::tree::WidgetId;
 
@@ -871,7 +872,7 @@ impl DisplayList {
     /// Lets `find` fill in the copies and the raster of the moves that lead to
     /// the recorded frame from the one before, from the items and the scopes.
     /// They count when it returns `true`.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub(crate) fn find_moves(
         &mut self,
         find: impl FnOnce(&[DisplayItem], &[(WidgetId, usize)], &mut FrameMoves) -> bool,
@@ -900,7 +901,7 @@ impl DisplayList {
     ///
     /// A frame has moves when a scroll container that nothing in the list clips
     /// to round corners or fades moves its content by whole physical pixels. A
-    /// frame on the web has none.
+    /// frame on the web or on Android has none.
     ///
     /// They hold only for an output that still has
     /// [the key](crate::app::FrameOutput::key) [`FrameMoves::to`], and for a
@@ -908,7 +909,7 @@ impl DisplayList {
     /// frame says what to draw.
     pub fn moves(&self) -> Option<&FrameMoves> {
         let record = &self.record;
-        let moved = !cfg!(target_arch = "wasm32") && record.key.is_some() && record.moved;
+        let moved = moves::FOUND && record.key.is_some() && record.moved;
         record.moves.as_deref().filter(|_| moved)
     }
 

@@ -2159,7 +2159,7 @@ fn finite(mut layout: taffy::Layout) -> taffy::Layout {
 /// Notes that `id` scrolls away from the offset `from`, and returns the number of
 /// its scroll, or 0 when more scroll than are kept.
 fn note_scroll(scrolls: &mut Vec<Scroll>, id: WidgetId, from: Point) -> u8 {
-    if cfg!(target_arch = "wasm32") {
+    if !moves::FOUND {
         return 0;
     }
     let known = scrolls.iter().position(|scroll| scroll.id == id);

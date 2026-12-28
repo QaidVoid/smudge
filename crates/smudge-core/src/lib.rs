@@ -30,8 +30,8 @@ pub mod input;
 #[cfg(feature = "devtools")]
 pub mod inspect;
 #[cfg_attr(
-    target_arch = "wasm32",
-    allow(dead_code, reason = "a frame on the web has no moves")
+    any(target_arch = "wasm32", target_os = "android"),
+    allow(dead_code, reason = "a frame there has no moves")
 )]
 mod moves;
 pub mod paint;

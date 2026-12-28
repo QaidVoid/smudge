@@ -45,7 +45,7 @@ pub(super) struct Surface {
     /// The key of the last frame that changed a pixel.
     pub(super) key: FrameKey,
     /// What finds the pixels that a scroll moves.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub(super) finder: crate::moves::Finder,
     /// The settings the frame uses.
     pub(super) config: AppConfig,
@@ -166,7 +166,7 @@ impl Surface {
                 epoch: 0,
                 frame: 0,
             },
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             finder: Default::default(),
             config,
             modifiers: Modifiers::default(),

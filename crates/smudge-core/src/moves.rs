@@ -12,6 +12,10 @@ use crate::paint::{DisplayItem, FrameMoves, PaintOp, PixelMove, Shift};
 use crate::style::Edges;
 use crate::tree::WidgetId;
 
+/// Whether frames say what a scroll moved. A window on the web draws all of its
+/// damage, and one on Android records what it draws and holds no pixels.
+pub(crate) const FOUND: bool = cfg!(not(any(target_arch = "wasm32", target_os = "android")));
+
 /// The most scroll containers whose content moves in one frame.
 pub(crate) const MOST: usize = 4;
 

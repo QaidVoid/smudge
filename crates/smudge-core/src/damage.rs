@@ -6,7 +6,7 @@
 //! identical runs in consecutive rows can share it too.
 
 use crate::geometry::{PixelRect, Rect};
-use crate::moves::MOST;
+use crate::moves::{self, MOST};
 use crate::sort::sort_by_key;
 
 const TILE_SIZE: u32 = 32;
@@ -182,7 +182,7 @@ impl DamageAccumulator {
         self.out.clear();
         self.grid.clear();
         self.pre_merge_pixels = 0;
-        if !cfg!(target_arch = "wasm32") {
+        if moves::FOUND {
             self.hulls = Default::default();
             self.others.clear();
         }
@@ -195,8 +195,7 @@ impl DamageAccumulator {
             return &self.out;
         }
         let mut inputs = 0;
-        let scrolled =
-            !cfg!(target_arch = "wasm32") && self.clipped.iter().any(|rect| rect.scroll > 0);
+        let scrolled = moves::FOUND && self.clipped.iter().any(|rect| rect.scroll > 0);
         for rect in &self.clipped {
             let bounds = PixelRect::from_logical(rect.bounds, scale, surface_width, surface_height);
             let mut clip = PixelRect::from_logical(rect.clip, scale, surface_width, surface_height);
@@ -234,7 +233,7 @@ impl DamageAccumulator {
     /// Returns what surrounds the content that each scroll moved, and the damage
     /// that no scroll made, from the last [`DamageAccumulator::finish`]. The
     /// whole surface as damage tells neither.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub(crate) fn scrolled(&self) -> Option<(&[PixelRect; MOST], &[PixelRect])> {
         let scrolled = self.hulls.iter().any(|hull| hull.area() > 0);
         (scrolled && !self.full && !self.whole).then_some((&self.hulls, &self.others))
@@ -242,8 +241,8 @@ impl DamageAccumulator {
 
     /// Returns a few rectangles that cover `rects`, which lie on the surface.
     #[cfg_attr(
-        target_arch = "wasm32",
-        allow(dead_code, reason = "a frame on the web has no moves")
+        any(target_arch = "wasm32", target_os = "android"),
+        allow(dead_code, reason = "a frame there has no moves")
     )]
     pub(crate) fn cover(&mut self, rects: &[PixelRect], width: u32, height: u32) -> &[PixelRect] {
         self.out.clear();

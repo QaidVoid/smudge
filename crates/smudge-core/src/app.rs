@@ -20,7 +20,7 @@ use crate::editor::EditorOrigin;
 use crate::element::IntoElement;
 use crate::geometry::{Color, PixelRect, Point, Rect, Size};
 use crate::input::{EventTime, Handled, InputEvent, Key, Modifiers, Pointer, PointerKind};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 use crate::moves;
 use crate::paint::{DisplayList, ExternalTable, FrameKey, FrameMoves};
 use crate::reactive::runtime::Scope;
@@ -2741,7 +2741,7 @@ impl App {
 
         let surface: &mut Surface = &mut self.surface;
         let (clear_color, scale) = (surface.resolved_clear, surface.config.scale);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
         let on = {
             surface.finder.take(&mut surface.tree.scrolls);
             let (width, height) = surface.physical_size();
@@ -2757,7 +2757,7 @@ impl App {
             surface.key.frame += 1;
             let list = &mut surface.list;
             list.record(surface.key, damage, full, clear_color, scale, externals);
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             if let Some((hulls, others)) = surface.damage.scrolled() {
                 let start = Instant::now();
                 let finder = &mut surface.finder;
