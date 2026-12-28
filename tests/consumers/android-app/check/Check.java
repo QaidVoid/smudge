@@ -256,8 +256,10 @@ public final class Check extends Instrumentation {
 
     /**
      * Scrolls a list of the app with a finger. The memory at the end may be 5 MB above the memory
-     * after a fifth of the time. The times of the frames are logged without a limit.
+     * after a fifth of the time. Cards that come into view use the objects of others that left it, so
+     * the main thread may make few new ones. The times of the frames are logged without a limit.
      */
+    @SuppressWarnings("deprecation")
     private void scroll() throws Exception {
         Frames frames = new Frames();
         ask(cards ? "cards" : "rows");
@@ -278,13 +280,34 @@ public final class Check extends Instrumentation {
         SystemClock.sleep(seconds * 200L);
         int early = memory();
         int late = early;
+        runOnMainSync(
+                () -> {
+                    Debug.startAllocCounting();
+                    Debug.resetThreadAllocCount();
+                    Debug.resetThreadAllocSize();
+                });
         for (int fifth = 2; fifth <= 5; fifth++) {
             SystemClock.sleep(seconds * 200L);
             late = memory();
         }
+        int[] made = new int[2];
+        runOnMainSync(
+                () -> {
+                    made[0] = Debug.getThreadAllocCount();
+                    made[1] = Debug.getThreadAllocSize();
+                    Debug.stopAllocCounting();
+                });
         finger.away();
         activity.getWindow().removeOnFrameMetricsAvailableListener(listener);
         thread.quitSafely();
+        float passed = seconds * 0.8f;
+        Log.i(
+                TAG,
+                "the main thread made " + made[0] / passed + " objects a second with "
+                        + made[1] / passed + " bytes");
+        expect(
+                !cards || made[1] / passed <= 25_000,
+                "cards that come into view cost " + made[1] / passed + " bytes a second");
         expect(late - early <= 5 * 1024, "the memory went from " + early + " to " + late + " KiB");
         expect(frames.log(TAG, "the app", display.getRefreshRate()) > 1, "the app drew frames");
     }
@@ -407,9 +430,40 @@ public final class Check extends Instrumentation {
         boolean whole = (boolean) changes.invoke(replay, at, at + 2, false);
         expect(!whole, "a picture after a lost one was refused");
         expect(((Object[]) get(replay, "pieces"))[0] != null, "and changed nothing");
+        Object part = ((Object[]) get(replay, "pieces"))[0];
+        RenderNode node = (RenderNode) get(part, "node");
+        node.beginRecording();
+        node.endRecording();
         whole = (boolean) changes.invoke(replay, at, at + 2, true);
         expect(whole, "a picture that follows was taken");
         expect(((Object[]) get(replay, "pieces"))[0] == null, "a dropped part is gone");
+        expect(!node.hasDisplayList(), "and what was drawn of it");
+        System.arraycopy(new int[] {30, 4, 8, 1, 5, 6}, 0, ints, at, 6);
+        keep.invoke(replay, 3, at, at + 6);
+        expect(((Object[]) get(replay, "pieces"))[3] == part, "the next part uses it again");
+        expect(
+                (int) get(part, "count") == 4
+                        && (int) get(part, "width") == 5
+                        && (int) get(part, "height") == 6
+                        && !node.hasDisplayList(),
+                "with nothing of the one before");
+        for (int number = 0; number < 100; number++) {
+            keep.invoke(replay, number, at, at + 6);
+        }
+        int[] drop = {DROP, 0};
+        for (int number = 0; number < 100; number++) {
+            drop[1] = number;
+            System.arraycopy(drop, 0, ints, at, 2);
+            changes.invoke(replay, at, at + 2, true);
+        }
+        int spares = (int) get(replay, "spares");
+        expect(spares > 0 && spares < 20, "of 100 dropped parts " + spares + " stay");
+        System.arraycopy(new int[] {30, 4, 8, 1, 5, 6}, 0, ints, at, 6);
+        keep.invoke(replay, 0, at, at + 6);
+        set(((Object[]) get(replay, "pieces"))[0], "ints", new int[100_000]);
+        System.arraycopy(new int[] {DROP, 0}, 0, ints, at, 2);
+        changes.invoke(replay, at, at + 2, true);
+        expect((int) get(replay, "spares") == spares - 1, "a large one does not");
         lost();
     }
 

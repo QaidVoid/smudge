@@ -79,6 +79,11 @@ final class Replay {
 
     static final int GLYPHS_MOST = 4096;
 
+    /** How many parts wait to be used again, and how many numbers each may have room for. */
+    private static final int SPARE_MOST = 16;
+
+    private static final int SPARE_NUMBERS = 8192;
+
     static final int BITMAP = 1;
     static final int REFILL = 2;
     static final int FREE = 3;
@@ -175,6 +180,11 @@ final class Replay {
 
     /** The parts of the picture that later ones only place. */
     private Piece[] pieces = new Piece[0];
+
+    /** Parts that the picture let go, without what was drawn of them, for the next new ones. */
+    private final Piece[] spare = new Piece[SPARE_MOST];
+
+    private int spares;
 
     /** Copies the pixels of a bitmap one to one. */
     private final Paint glyphs = new Paint();
@@ -366,7 +376,7 @@ final class Replay {
                     at += 6;
                     break;
                 case DROP:
-                    pieces[number].node.discardDisplayList();
+                    drop(pieces[number]);
                     pieces[number] = null;
                     break;
                 default:
@@ -393,7 +403,7 @@ final class Replay {
             pieces = Arrays.copyOf(pieces, Math.max(number + 16, 2 * pieces.length));
         }
         if (pieces[number] == null) {
-            pieces[number] = new Piece();
+            pieces[number] = spares > 0 ? spare[--spares] : new Piece();
         }
         Piece piece = pieces[number];
         piece.count = ints[at + 1];
@@ -410,6 +420,14 @@ final class Replay {
         piece.height = ints[at + 5];
         piece.node.discardDisplayList();
         return true;
+    }
+
+    /** Frees what was drawn of a part, and lets a small one wait for the next new part. */
+    private void drop(Piece piece) {
+        piece.node.discardDisplayList();
+        if (spares < SPARE_MOST && piece.ints.length + piece.floats.length <= SPARE_NUMBERS) {
+            spare[spares++] = piece;
+        }
     }
 
     /** Returns whether so many numbers from a place on lie before the end. */
