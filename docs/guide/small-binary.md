@@ -1,6 +1,6 @@
 # Shipping a small binary
 
-<p class="lead">Two levers control how large a Smudge application ships: the profile the release build uses, and the features the application turns off. Neither changes how the application is written.</p>
+<p class="lead">Two levers control how large a Smudge application ships: how the release is built, and the features the application turns off. Neither changes how the application is written.</p>
 
 ## The release profile
 
@@ -80,6 +80,48 @@ These are the sizes of the repository's `web_boxes` example with the size profil
 | `true` | not run | 3,716,024 | 1,921,521 | 1,668,087 |
 | `"debuginfo"` | not run | 4,883,505 | 2,095,207 | 1,764,139 |
 | `"debuginfo"` | `-Oz --reorder-functions-by-name` | 3,526,797 | 1,885,485 | 1,665,889 |
+
+## The smallest build
+
+One command goes further than the size profile. It needs [rustup](https://rustup.rs) and a nightly toolchain with the source of the standard library, and names the command that installs them when they are missing:
+
+```sh
+cargo smudge build --profile minimal
+```
+
+It takes the other options of `cargo build`, such as `--bin` and `--features`, and changes no manifest. On top of the size profile it does this:
+
+| Setting | What it does | What it costs |
+|---|---|---|
+| `-Z build-std` | Compiles the standard library with the app, for size and without the parts that nothing uses. | Needs the nightly toolchain, and the first build takes longer. |
+| `panic = "immediate-abort"` | Leaves out the messages of panics and the code that prints them. | A panic ends the app at once and says nothing. |
+| `-C force-unwind-tables=no` | Leaves out the tables that describe the stack. | Debuggers, profilers and crash reports cannot walk the stack. |
+
+The flags are unstable, so the command always uses the same toolchain, `nightly-2026-11-14`. Because the build names its target, the program is in `target/<target>/release`, such as `target/x86_64-unknown-linux-gnu/release`. The command is only for releases. `cargo build` and `cargo smudge dev` keep their panic messages.
+
+It takes about a fifth from the dialog of [Size budgets](#size-budgets) with the default features, and a quarter with system fonts alone.
+
+## Fast debug builds
+
+A debug build of Smudge draws slowly, because nothing in it is optimized. These lines in the `Cargo.toml` at the root of the workspace optimize the crates that run for every frame, and leave your own code as it is:
+
+```toml
+[profile.dev.package]
+smudge-core.opt-level = 2
+smudge-cpu.opt-level = 2
+smudge-text.opt-level = 2
+taffy.opt-level = 2
+parley.opt-level = 2
+parley_engine.opt-level = 2
+harfrust.opt-level = 2
+skrifa.opt-level = 2
+read-fonts.opt-level = 2
+tiny-skia.opt-level = 2
+tiny-skia-path.opt-level = 2
+hashbrown.opt-level = 2
+```
+
+Measured on 2026-12-29, a frame that lays out 300 changed labels went from 52.5 to 6.6 ms, and one that scrolls 1,000 rows from 6.7 to 0.9 ms. A rebuild after a change to the app took 0.9 s with and without them. The first build takes longer.
 
 ## The opt-out features
 
@@ -303,14 +345,16 @@ load alignment: 0x1000 (every PT_LOAD)
 
 ## Size budgets
 
-Smudge builds a small dialog with a label, a text input and two buttons for every change, with the size profile above. The repository keeps its source in `tests/consumers/entry-dialog`. It refuses a change that makes the dialog more than 2 percent larger, or that makes it reach another library, unless the new numbers are recorded with a reason in `tests/consumers/size-budget.toml`. These are the sizes for `x86_64-unknown-linux-gnu`, measured on 2026-12-29 with Rust 1.101.0 and its own linker:
+Smudge builds a small dialog with a label, a text input and two buttons for every change, with the size profile above. The repository keeps its source in `tests/consumers/entry-dialog`. It refuses a change that makes the dialog more than 2 percent larger, or that makes it reach another library, unless the new numbers are recorded with a reason in `tests/consumers/size-budget.toml`. These are the sizes for `x86_64-unknown-linux-gnu`, measured on 2026-12-29 with its own linker and Rust 1.101.0, or `nightly-2026-11-14` for the minimal profile:
 
 | Feature set | Bytes | Gzip bytes |
 |---|---:|---:|
 | Defaults (`a11y`, `bundled-fonts` and `grid` on) | 10,003,000 | 4,607,287 |
 | `system-fonts` alone | 6,442,608 | 2,878,464 |
+| Defaults, with [`--profile minimal`](#the-smallest-build) | 8,057,624 | 3,902,491 |
+| `system-fonts` alone, with `--profile minimal` | 4,848,072 | 2,299,082 |
 
-This command, run in a checkout of the repository, prints the numbers of the current code:
+This command, run in a checkout of the repository, prints the numbers of the current code, except for the third row, which has no limit:
 
 ```sh
 cargo test -p cargo-smudge --test native_size -- --nocapture

@@ -18,13 +18,15 @@ use std::process::Command;
 
 use budget::{Row, repository, run};
 
-/// Each row of the budget file and the arguments that build its app.
-const BUILDS: [(&str, &[&str]); 2] = [
-    ("linux-default", &[]),
-    (
-        "linux-system-fonts",
-        &["--no-default-features", "--features", "system-fonts"],
-    ),
+/// The arguments of an app with the machine's fonts and no default feature.
+const SYSTEM_FONTS: [&str; 3] = ["--no-default-features", "--features", "system-fonts"];
+
+/// Each row of the budget file, whether `cargo smudge build` builds its app
+/// with the minimal profile, and the arguments of the build.
+const BUILDS: [(&str, bool, &[&str]); 3] = [
+    ("linux-default", false, &[]),
+    ("linux-system-fonts", false, &SYSTEM_FONTS),
+    ("linux-minimal", true, &SYSTEM_FONTS),
 ];
 
 /// Compares the report of `cargo smudge inspect` with `row`, and answers what
@@ -108,7 +110,7 @@ fn a_report_that_reaches_more_than_its_row_fails_with_the_names() {
 fn a_small_app_stays_as_small_as_it_was_and_reaches_no_other_library() {
     let rows = budget::rows("linux-");
     let names: Vec<_> = rows.iter().map(|row| &*row.name).collect();
-    assert_eq!(names, BUILDS.map(|(name, _)| name));
+    assert_eq!(names, BUILDS.map(|(name, ..)| name));
 
     let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("native-size");
     let app = scratch.join("app");
@@ -117,14 +119,39 @@ fn a_small_app_stays_as_small_as_it_was_and_reaches_no_other_library() {
     let compiler = run(Command::new(rustc).arg("--version"));
     let compiler = String::from_utf8_lossy(&compiler).trim().to_owned();
     let mut errors = Vec::new();
-    for (row, (_, arguments)) in rows.iter().zip(BUILDS) {
-        run(Command::new(env!("CARGO"))
+    for (row, (_, minimal, arguments)) in rows.iter().zip(BUILDS) {
+        let mut build = if minimal {
+            let mut build = Command::new(env!("CARGO_BIN_EXE_cargo-smudge"));
+            build.args(["smudge", "build", "--profile", "minimal"]);
+            build
+        } else {
+            let mut build = Command::new(env!("CARGO"));
+            build.args(["build", "--release", "--target", "x86_64-unknown-linux-gnu"]);
+            build
+        };
+        let output = build
             .current_dir(&app)
-            .args(["build", "--release", "--target", "x86_64-unknown-linux-gnu"])
             .args(arguments)
             .env("CARGO_TARGET_DIR", scratch.join("target"))
             .env("CARGO_ENCODED_RUSTFLAGS", "")
-            .env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", "cc"));
+            .env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", "cc")
+            .output()
+            .expect("a build could not start");
+        let said = String::from_utf8_lossy(&output.stderr);
+        let lack = said.find("the minimal profile needs");
+        if let Some(lack) = lack.filter(|_| std::env::var_os("CI").is_none()) {
+            eprintln!("{} skipped, because {}", row.name, said[lack..].trim());
+            continue;
+        }
+        assert!(
+            output.status.success(),
+            "{} does not build:\n{said}",
+            row.name
+        );
+        let compiler = said
+            .split_whitespace()
+            .find(|word| minimal && word.starts_with("nightly-"))
+            .unwrap_or(&compiler);
         let binary = scratch.join("target/x86_64-unknown-linux-gnu/release/consumer-entry-dialog");
         let bytes = std::fs::metadata(&binary).expect("the app").len();
         let packed = run(Command::new("gzip").args(["-9", "-n", "-c"]).arg(&binary)).len();

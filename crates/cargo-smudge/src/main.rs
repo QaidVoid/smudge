@@ -1,7 +1,7 @@
 //! The `cargo smudge` subcommand: `new` and `init` make a Smudge app from
-//! the template, `dev` builds, runs and hot-patches it, `inspect` says what a
-//! binary needs to run, and the `android` commands make, pack and run one for
-//! Android.
+//! the template, `dev` builds, runs and hot-patches it, `build` makes a small
+//! release of it, `inspect` says what a binary needs to run, and the
+//! `android` commands make, pack and run one for Android.
 //!
 //! Behind `dev`, one executable plays three roles, chosen by how it is
 //! invoked. The driver runs cargo with this executable as the rustc
@@ -14,6 +14,7 @@
 // A dev tool reports its progress on stdout, like cargo itself.
 
 mod android;
+mod build;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod driver;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -61,6 +62,14 @@ fn main() -> ExitCode {
     }
     match android::parse(command) {
         Some(Ok(task)) => return android::run(task),
+        Some(Err(reason)) => {
+            eprintln!("cargo smudge: {reason}");
+            return usage();
+        }
+        None => {}
+    }
+    match build::parse(command) {
+        Some(Ok(build)) => return build::run(&build),
         Some(Err(reason)) => {
             eprintln!("cargo smudge: {reason}");
             return usage();
@@ -170,6 +179,7 @@ fn usage() -> ExitCode {
          cargo smudge init [PATH] [--name NAME] [--vcs VCS] [--edition YEAR]\n       \
          cargo smudge dev [--bin NAME | --example NAME] [-p NAME] \
          [--features FEATURES] [--profile NAME]\n       \
+         cargo smudge build --profile minimal [OPTIONS OF CARGO BUILD]\n       \
          cargo smudge inspect FILE\n       \
          cargo smudge android new PATH [--name NAME] [--vcs VCS] [--edition YEAR]\n       \
          cargo smudge android build [-p NAME] [--release] [--target ABI]...\n       \
