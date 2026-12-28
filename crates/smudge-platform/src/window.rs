@@ -742,6 +742,12 @@ impl Prepared {
     }
 }
 
+/// Whether a window of this build can need a frame of the app, which only the
+/// Wayland backend of this crate draws.
+#[doc(hidden)]
+#[cfg(all(feature = "_window", not(target_os = "android")))]
+pub const DRAWS_FRAMES: bool = cfg!(all(feature = "wayland", target_os = "linux"));
+
 /// The environment variable that lets an app with an ordinary first window run
 /// without the windowing library.
 #[cfg(all(feature = "wayland", target_os = "linux"))]
