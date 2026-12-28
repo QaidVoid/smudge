@@ -4,8 +4,9 @@
 //! Every test installs a bundled-only text system first, so the layout never
 //! depends on the fonts installed on the machine running the tests.
 
+use smudge_core::element::show;
 use smudge_core::geometry::{Color, Rect, Size};
-use smudge_core::reactive::{prelude::*, signal_local};
+use smudge_core::reactive::{RwSignal, prelude::*, signal_local};
 use smudge_core::style::{Align, px};
 use smudge_core::theme::ColorScheme;
 use smudge_core::theme::{ColorToken, Theme};
@@ -428,5 +429,39 @@ fn a_label_wraps_like_a_new_one_after_the_window_changes_its_width_in_steps() {
             fresh.frame();
             assert_eq!(lines(&mut resized), lines(&mut fresh), "at {width}");
         }
+    }
+}
+
+#[test]
+fn a_label_that_fits_one_line_again_repaints_in_the_same_rectangle() {
+    let scene = |crowded: bool| {
+        TextSystem::bundled_only().install();
+        let crowded = RwSignal::new(crowded);
+        let shown = crowded.clone();
+        let harness = Harness::new(120.0, 60.0, 1.0, move || {
+            let shown = shown.clone();
+            let row = panel()
+                .row()
+                .width(px(96.8))
+                .height(px(12.0))
+                .child(label("a longer one"))
+                .child(show(
+                    move || shown.get(),
+                    || panel().width(px(14.0)).height(px(10.0)).shrink(0.0),
+                ));
+            panel().child(row)
+        });
+        (harness, crowded)
+    };
+    let (mut harness, crowded) = scene(true);
+    harness.frame();
+    for now in [false, true, false] {
+        let before = node_rects(&mut harness);
+        crowded.set(now);
+        harness.frame();
+        assert_eq!(node_rects(&mut harness)[2], before[2]);
+        let (mut fresh, _) = scene(now);
+        fresh.frame();
+        harness.assert_matches(&fresh);
     }
 }

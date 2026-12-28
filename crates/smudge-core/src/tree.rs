@@ -176,10 +176,24 @@ impl PaintedBounds {
 /// offered in one pass.
 const MEASURES_KEPT: usize = 16;
 
+/// The width that `input` offers a widget, or `None` when it has no limit.
+fn offered_width(input: MeasureInput) -> Option<f32> {
+    input.known_width.or(match input.available_width {
+        AvailableSpace::Definite(offered) => Some(offered),
+        AvailableSpace::MinContent | AvailableSpace::MaxContent => None,
+    })
+}
+
+/// Whether `input` asks only how narrow a widget can be, which leaves its
+/// lines as they are.
+fn asks_for_smallest(input: MeasureInput) -> bool {
+    input.known_width.is_none() && input.available_width == AvailableSpace::MinContent
+}
+
 /// How far a widget's last measured width may sit from the width it was
-/// laid out at before [`Node::settle_measure`] asks it again. The engine
-/// rounds both edges of a box, which can narrow it by up to a pixel.
-const SETTLE_SLACK: f32 = 1.0;
+/// laid out at before [`Node::settle_measure`] asks it again, which is what
+/// adding and subtracting the widths around it can take away.
+const SETTLE_SLACK: f32 = 0.01;
 
 /// An external clip change that may need a stationary pointer retest on settlement.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -284,6 +298,10 @@ struct Node {
     /// [`MEASURES_KEPT`] are kept, the oldest replaced first, and nothing is
     /// allocated until the engine first measures the node.
     measures: Vec<(MeasureInput, Option<Size>)>,
+    /// Whether the widget was asked for another width, or gave another size,
+    /// than before since the last layout pass ended, so the lines it holds may
+    /// not be those it painted.
+    broke_again: bool,
     /// The reactive owner that every binding of this node runs under.
     ///
     /// Cleaning the owner up stops the node's bindings, so removal cleans it
@@ -465,6 +483,15 @@ impl Node {
     /// oldest when [`MEASURES_KEPT`] are kept.
     fn measure_fresh(&mut self, input: MeasureInput) -> Option<Size> {
         let size = self.owner.with(|| self.widget.measure(input));
+        if !asks_for_smallest(input) {
+            let before = self
+                .measures
+                .iter()
+                .rfind(|(kept, _)| !asks_for_smallest(*kept));
+            self.broke_again |= before.is_some_and(|&(kept, before)| {
+                size != before || (size.is_some() && offered_width(kept) != offered_width(input))
+            });
+        }
         self.measures.retain(|(kept, _)| *kept != input);
         if self.measures.len() == MEASURES_KEPT {
             self.measures.remove(0);
@@ -495,6 +522,7 @@ impl Node {
             }
         }
         self.measures = aside.answers;
+        self.broke_again = false;
     }
 
     /// Measures the widget again at the width its content box was laid
@@ -505,9 +533,8 @@ impl Node {
     /// without asking the widget for its final width, so a probe at
     /// another width would otherwise decide what it paints. The last
     /// answer is stale when it is wider than the content box, or when it
-    /// was offered less width than the box has. Either must miss by more
-    /// than [`SETTLE_SLACK`], since a label laid out at its rounded natural
-    /// width must not wrap. An answer to [`AvailableSpace::MinContent`] tells
+    /// was offered less width than the box has, by more than
+    /// [`SETTLE_SLACK`]. An answer to [`AvailableSpace::MinContent`] tells
     /// nothing about the lines, because a label keeps those of the answer
     /// before it.
     ///
@@ -515,24 +542,27 @@ impl Node {
     /// widget is offered, because the rounded one can be too narrow for a
     /// line that fits.
     ///
-    /// Returns whether the widget was asked again, so it repaints.
+    /// Returns whether the widget repaints: it was asked again here, or the
+    /// pass asked it for other lines although nothing marked it.
     fn settle_measure(&mut self, exact: f32) -> bool {
+        let asked = self.measure_final_width(exact);
+        let broke_again = std::mem::take(&mut self.broke_again);
+        asked || (broke_again && self.dirty == Dirty::Clean)
+    }
+
+    /// Asks the widget for `exact` when its last answer does not fit there,
+    /// and returns whether it did.
+    fn measure_final_width(&mut self, exact: f32) -> bool {
         let Some(&(last, size)) = self.measures.last() else {
             return false;
         };
-        let width = self.content.width();
-        if width <= 0.0 {
+        if self.content.width() <= 0.0 {
             return false;
         }
-        let offered = last.known_width.or(match last.available_width {
-            AvailableSpace::Definite(offered) => Some(offered),
-            AvailableSpace::MinContent | AvailableSpace::MaxContent => None,
-        });
-        let too_wide = size.is_some_and(|size| size.width > width + SETTLE_SLACK);
-        let too_narrow = offered.is_some_and(|offered| offered < width - SETTLE_SLACK);
-        let smallest =
-            last.known_width.is_none() && last.available_width == AvailableSpace::MinContent;
-        if !too_wide && !too_narrow && !smallest {
+        let offered = offered_width(last);
+        let too_wide = size.is_some_and(|size| size.width > exact + SETTLE_SLACK);
+        let too_narrow = offered.is_some_and(|offered| offered < exact - SETTLE_SLACK);
+        if !too_wide && !too_narrow && !asks_for_smallest(last) {
             return false;
         }
         self.measure_fresh(MeasureInput {
@@ -1709,6 +1739,7 @@ impl WidgetTree {
             layout: taffy::Layout::default(),
             top: f64::NAN,
             measures: Vec::new(),
+            broke_again: false,
             owner,
             dirty: Dirty::Clean,
             rect: Rect::default(),
