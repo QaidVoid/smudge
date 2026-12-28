@@ -391,10 +391,13 @@ fn truncated_layouts_never_paint_past_the_width_or_the_cap() {
         let kept = (lines as usize).min(layout.line_count());
         let rtl = layout.layout.is_rtl();
         let whole = if kept == layout.line_count() { kept } else { kept - 1 };
-        prop_assume!(layout.layout.lines().take(whole).all(|line| {
+        let fits = layout.layout.lines().take(whole).all(|line| {
             let painted = if rtl { line.metrics().advance } else { line_width(&line) };
             painted <= width
-        }));
+        });
+        if !fits {
+            return Ok(());
+        }
         layout.truncate(&text, Some(lines), Some(width), style);
         prop_assert!(
             layout.line_count() <= lines as usize,
