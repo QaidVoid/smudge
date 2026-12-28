@@ -166,6 +166,43 @@ fn gpu_view_sample() {
 
 fn open_docs() {}
 
+mod frame_keys {
+    use super::*;
+    use smudge::core::app::{App, AppConfig, FrameOutput, RepaintMode};
+
+    fn keys_follow_each_other() {
+        let width = RwSignal::new(10.0);
+        let grown = width.clone();
+        let config = AppConfig {
+            viewport: Size::new(200.0, 100.0),
+            scale: 1.0,
+            clear_color: Color::WHITE.into(),
+            repaint: RepaintMode::Damage,
+        };
+        let mut app = App::new(config, move || {
+            let bar = panel().background(Color::BLACK).height(px(10.0));
+            panel().child(bar.width(move || px(grown.get())))
+        });
+
+        let first = app.frame().key().expect("the app made this frame");
+        width.set(20.0);
+        let frame = app.frame();
+        let second = frame.key().expect("the app made this frame");
+        assert!(second.follows(first));
+
+        let recolored = FrameOutput {
+            clear_color: Color::BLACK,
+            ..frame
+        };
+        assert_eq!(recolored.key(), None);
+    }
+
+    #[test]
+    fn the_second_key_follows_the_first() {
+        keys_follow_each_other();
+    }
+}
+
 #[test]
 fn an_icon_from_svg() {
     use smudge::commands::set_icon;

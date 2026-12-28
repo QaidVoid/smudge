@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::PixelRect;
+use smudge_core::paint::FrameKey;
 use smudge_cpu::{CpuRenderer, XrgbRenderer};
 #[cfg(feature = "gpu")]
 use smudge_gpu::AdapterSummary;
@@ -340,6 +341,10 @@ impl CpuFrames {
             self.target = CpuTarget::Pixmap(CpuRenderer::new(self.width, self.height));
             self.pixmap_stale = true;
         }
+        if self.history.held(1, frame.key()) == Held::Gap {
+            self.pixmap_stale = true;
+            self.history.clear();
+        }
         let overlay_shown = self.overlay_shown();
         let raster_start = Instant::now();
         match &mut self.target {
@@ -454,7 +459,9 @@ impl CpuFrames {
     /// A frame that was drawn but never presented must not be recorded,
     /// because no buffer holds it.
     pub(crate) fn presented(&mut self, frame: &FrameOutput<'_>) {
+        let shown = self.history.shown();
         self.history.push(frame.damage, frame.full);
+        self.history.entries[0].key = frame.key().or(shown.filter(|_| frame.damage.is_empty()));
     }
 }
 
@@ -739,12 +746,26 @@ pub(crate) struct DamageHistory {
     filled: usize,
 }
 
+/// What the keys of the presented frames tell about a window buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    /// The buffer holds this frame, and every frame since was presented.
+    Frame(FrameKey),
+    /// A frame is missing between the presented ones and the next, or one of
+    /// them had no key, so their damage may not be all that the buffer misses.
+    Gap,
+    /// The next frame has no key, or the age says nothing.
+    Unproven,
+}
+
 /// The recorded damage of one past frame.
 struct Entry {
     /// The rectangles the frame changed.
     damage: Vec<PixelRect>,
     /// Whether the frame repainted the whole surface.
     full: bool,
+    /// The key of the frame, if it had one.
+    key: Option<FrameKey>,
 }
 
 impl Default for DamageHistory {
@@ -754,6 +775,7 @@ impl Default for DamageHistory {
                 Entry {
                     damage: Vec::new(),
                     full: false,
+                    key: None,
                 }
             }; HISTORY],
             filled: 0,
@@ -769,7 +791,31 @@ impl DamageHistory {
         entry.damage.clear();
         entry.damage.extend_from_slice(damage);
         entry.full = full;
+        entry.key = None;
         self.filled = (self.filled + 1).min(HISTORY);
+    }
+
+    /// Returns what a buffer of `age` holds, as the keys of the frames that were
+    /// presented since tell, before the frame `key` is drawn into it.
+    fn held(&self, age: u8, key: Option<FrameKey>) -> Held {
+        let since = self.entries[..self.filled].get(..usize::from(age));
+        let (Some(mut next), Some(since)) = (key, since) else {
+            return Held::Unproven;
+        };
+        let mut unchanged = false;
+        for entry in since {
+            match entry.key {
+                Some(key) if next.follows(key) || unchanged && next == key => next = key,
+                _ => return Held::Gap,
+            }
+            unchanged = entry.damage.is_empty();
+        }
+        Held::Frame(next)
+    }
+
+    /// Returns the key of the frame that the window shows, if it is known.
+    fn shown(&self) -> Option<FrameKey> {
+        self.entries[..self.filled].first()?.key
     }
 
     /// Forgets every recorded frame, keeping the vectors for reuse.

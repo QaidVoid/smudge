@@ -20,7 +20,7 @@ use crate::editor::EditorOrigin;
 use crate::element::IntoElement;
 use crate::geometry::{Color, PixelRect, Point, Rect, Size};
 use crate::input::{EventTime, Handled, InputEvent, Key, Modifiers, Pointer, PointerKind};
-use crate::paint::{DisplayList, ExternalTable};
+use crate::paint::{DisplayList, ExternalTable, FrameKey};
 use crate::reactive::runtime::Scope;
 use crate::reactive::{self, DeferredWakes, Owner, Read, RenderEffect};
 use crate::semantics::{A11yChanges, Announcement, SemanticsNode};
@@ -119,6 +119,23 @@ pub struct FrameOutput<'a> {
     pub clear_color: Color,
     /// The number of physical pixels per logical pixel.
     pub scale: f32,
+}
+
+impl FrameOutput<'_> {
+    /// Returns the key of the frame that this draws, while it still is what the
+    /// app handed out.
+    ///
+    /// It is `None` when the app did not build the list or something changed it
+    /// since. It is also `None` when another field differs from what the app
+    /// handed out, except that the damage may cover more: each of the frame's
+    /// rectangles has to lie inside one of [`FrameOutput::damage`]. A frame that
+    /// changed no pixel has no key either.
+    ///
+    /// Code that keeps the pixels of earlier frames compares the keys with
+    /// [`FrameKey::follows`] before it draws less than the whole frame.
+    pub fn key(&self) -> Option<FrameKey> {
+        self.list.key(self)
+    }
 }
 
 /// How long each step of the last frame took and how much work it did.
@@ -662,6 +679,7 @@ impl App {
     pub fn set_viewport(&mut self, viewport: Size, scale: f32) {
         self.surface.config.viewport = viewport;
         self.surface.force_full = true;
+        self.surface.key.epoch = self.surface.key.epoch.wrapping_add(1);
         if scale.is_finite() && scale > 0.0 {
             self.surface.config.scale = scale;
             DeferredWakes::run(|writes| {
@@ -2709,13 +2727,22 @@ impl App {
         self.surface.damage_taken = true;
         self.finish_damage();
 
+        let surface: &mut Surface = &mut self.surface;
+        let (clear_color, scale) = (surface.resolved_clear, surface.config.scale);
+        let externals = surface.tree.externals();
+        let damage = surface.damage.finished();
+        if !damage.is_empty() {
+            surface.key.frame += 1;
+            let list = &mut surface.list;
+            list.record(surface.key, damage, full, clear_color, scale, externals);
+        }
         FrameOutput {
-            list: &self.surface.list,
-            externals: self.surface.tree.externals(),
-            damage: self.surface.damage.finished(),
+            list: &surface.list,
+            externals,
+            damage,
             full,
-            clear_color: self.surface.resolved_clear,
-            scale: self.surface.config.scale,
+            clear_color,
+            scale,
         }
     }
 

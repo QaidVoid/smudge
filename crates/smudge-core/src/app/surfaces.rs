@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use web_time::Instant;
 
@@ -15,14 +16,17 @@ use crate::element::{AnyElement, placeholder};
 use crate::element::{IntoElement, UpdateQueue, mount_app_root};
 use crate::geometry::Color;
 use crate::input::{InputEvent, Modifiers};
-use crate::paint::DisplayList;
 #[cfg(feature = "devtools")]
 use crate::paint::ExternalTable;
+use crate::paint::{DisplayList, FrameKey};
 use crate::reactive::Owner;
 #[cfg(feature = "devtools")]
 use crate::reactive::runtime::Scope;
 use crate::tree::WidgetTree;
 use crate::window::{self, PopupPlace, SharedBook, SurfaceId, WindowBook};
+
+/// The number of the next source of frames in the process.
+static NEXT_SOURCE: AtomicU64 = AtomicU64::new(1);
 
 /// One tree of the app and everything that belongs to it alone.
 pub(super) struct Surface {
@@ -38,6 +42,8 @@ pub(super) struct Surface {
     /// The last list's registrations if a remount replaced its tree.
     #[cfg(feature = "devtools")]
     pub(super) remounted_externals: Option<ExternalTable>,
+    /// The key of the last frame that changed a pixel.
+    pub(super) key: FrameKey,
     /// The settings the frame uses.
     pub(super) config: AppConfig,
     /// The keyboard modifiers the last key event reported.
@@ -143,6 +149,11 @@ impl Surface {
             list: DisplayList::new(),
             #[cfg(feature = "devtools")]
             remounted_externals: None,
+            key: FrameKey {
+                source: NEXT_SOURCE.fetch_add(1, Ordering::Relaxed),
+                epoch: 0,
+                frame: 0,
+            },
             config,
             modifiers: Modifiers::default(),
             stats: FrameStats::default(),

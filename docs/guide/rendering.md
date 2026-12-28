@@ -511,6 +511,45 @@ The window creates its GPU device itself. A program that renders through `smudge
 
 `GpuRenderer::headless` sets up the device and creates an offscreen renderer. It returns `None` if it cannot set up the device or create the renderer for the requested size. On Windows the pipeline cache uses `%LOCALAPPDATA%` and ignores `XDG_CACHE_HOME`.
 
+### Presenting through your own buffers
+
+An app that takes the frames of an `App` itself and draws them into buffers of its own often wants to draw only what changed. That is right only for a buffer that holds the frame before. `FrameOutput::key` returns a `FrameKey` for that, which names the frame among all that the process draws:
+
+```rust
+use smudge::core::app::{App, AppConfig, FrameOutput, RepaintMode};
+
+fn keys_follow_each_other() {
+    let width = RwSignal::new(10.0);
+    let grown = width.clone();
+    let config = AppConfig {
+        viewport: Size::new(200.0, 100.0),
+        scale: 1.0,
+        clear_color: Color::WHITE.into(),
+        repaint: RepaintMode::Damage,
+    };
+    let mut app = App::new(config, move || {
+        let bar = panel().background(Color::BLACK).height(px(10.0));
+        panel().child(bar.width(move || px(grown.get())))
+    });
+
+    let first = app.frame().key().expect("the app made this frame");
+    width.set(20.0);
+    let frame = app.frame();
+    let second = frame.key().expect("the app made this frame");
+    assert!(second.follows(first));
+
+    let recolored = FrameOutput {
+        clear_color: Color::BLACK,
+        ..frame
+    };
+    assert_eq!(recolored.key(), None);
+}
+```
+
+Keep the key of the frame that each buffer holds, next to the damage of the last few frames. When the keys of the frames since then follow each other without a gap, up to the new one, their damage together is all that the buffer misses. Otherwise draw the whole frame. A key counts only once the frame is on the screen, so leave out a frame that you did not draw or whose present failed. A new size or scale starts another epoch, and no key follows one of an earlier epoch.
+
+An output loses its key when you change one of its fields, such as the clear color, because it no longer draws the frame of the app. Only the damage may cover more than that of the frame. A frame that changed no pixel has no key and needs no drawing.
+
 ### Drawing with wgpu inside the interface
 
 A 3D view, or anything else an app renders with wgpu itself, goes in a `smudge::gpu::gpu_view`. Its closure draws with the GPU renderer's own device and queue into a texture as large as the view in physical pixels, and the renderer then composites that texture where the view is, under its clips, opacity and rounded corners, between the widgets around it:

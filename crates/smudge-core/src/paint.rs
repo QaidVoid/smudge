@@ -22,7 +22,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::geometry::{Color, Corners, Point, Rect};
+use crate::app::FrameOutput;
+use crate::geometry::{Color, Corners, PixelRect, Point, Rect};
 use crate::style::Edges;
 use crate::tree::WidgetId;
 
@@ -349,6 +350,9 @@ static NEXT_EXTERNAL_ID: AtomicU64 = AtomicU64::new(1);
 /// retaining a frame for later replay.
 #[derive(Clone, Debug, Default)]
 pub struct ExternalTable {
+    /// The number of the last change among those of all tables, so two tables
+    /// share it only when they hold the same.
+    stamp: u64,
     entries: HashMap<ExternalId, Rc<External>>,
     by_widget: HashMap<WidgetId, Vec<ExternalId>>,
 }
@@ -402,7 +406,14 @@ impl ExternalTable {
             }
         };
         self.entries.insert(id, content);
+        self.changes();
         id
+    }
+
+    /// Notes that the table changes.
+    fn changes(&mut self) {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        self.stamp = LAST.fetch_add(1, Ordering::Relaxed) + 1;
     }
 
     /// Ties the new registration to the paint that produced it.
@@ -422,6 +433,7 @@ impl ExternalTable {
             for id in ids.drain(..) {
                 self.entries.remove(&id);
             }
+            self.changes();
         }
     }
 
@@ -431,6 +443,7 @@ impl ExternalTable {
             for id in ids {
                 self.entries.remove(&id);
             }
+            self.changes();
         }
     }
 }
@@ -671,9 +684,99 @@ fn scaled(length: f64, scale: f32) -> f64 {
 /// builds. Offsets nest the same way with [`DisplayItem::PushOffset`] and
 /// [`DisplayItem::PopOffset`], and places with [`DisplayItem::PushPlace`] and
 /// [`DisplayItem::PopPlace`].
-#[derive(Clone, Debug, Default, PartialEq)]
+///
+/// Two lists are equal when their items are.
+#[derive(Clone, Default)]
 pub struct DisplayList {
     items: Vec<DisplayItem>,
+    /// The frame of an app that the items are, until one of them changes.
+    record: Record,
+}
+
+impl PartialEq for DisplayList {
+    fn eq(&self, other: &DisplayList) -> bool {
+        self.items == other.items
+    }
+}
+
+impl std::fmt::Debug for DisplayList {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DisplayList")
+            .field("items", &self.items)
+            .finish()
+    }
+}
+
+/// Names one frame among all that a window or another surface of an app drew.
+///
+/// A target, such as a window buffer or a texture, holds a frame when that
+/// frame was drawn into it as a whole. It also does when it held the frame
+/// just before, which [`FrameKey::follows`] tells, and then took the damage of
+/// this one. Any other history proves nothing about its pixels, and the next
+/// frame has to be drawn into it as a whole.
+///
+/// [`FrameOutput::key`](crate::app::FrameOutput::key) returns the key of a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct FrameKey {
+    /// What the frame belongs to. No other surface in the process has it.
+    pub source: u64,
+    /// Changes with the size and the scale of the surface, after which no
+    /// target holds an earlier frame.
+    pub epoch: u32,
+    /// Counts the frames of the surface that changed a pixel.
+    pub frame: u64,
+}
+
+impl FrameKey {
+    /// Returns whether this frame came directly after `previous`, so that its
+    /// damage is all that the two differ in.
+    ///
+    /// ```
+    /// use smudge_core::app::{App, AppConfig, RepaintMode};
+    /// use smudge_core::geometry::{Color, Size};
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_core::style::px;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let width = RwSignal::new(10.0);
+    /// let grown = width.clone();
+    /// let config = AppConfig {
+    ///     viewport: Size::new(200.0, 100.0),
+    ///     scale: 1.0,
+    ///     clear_color: Color::WHITE.into(),
+    ///     repaint: RepaintMode::Damage,
+    /// };
+    /// let mut app = App::new(config, move || {
+    ///     let bar = panel().background(Color::BLACK).height(px(10.0));
+    ///     panel().child(bar.width(move || px(grown.get())))
+    /// });
+    /// let first = app.frame().key().expect("the app made this frame");
+    /// width.set(20.0);
+    /// let second = app.frame().key().expect("the app made this frame");
+    /// assert!(second.follows(first));
+    /// assert!(!first.follows(second));
+    /// ```
+    pub fn follows(self, previous: FrameKey) -> bool {
+        let next = FrameKey {
+            frame: previous.frame.wrapping_add(1),
+            ..previous
+        };
+        self == next
+    }
+}
+
+/// What an app handed out together with a list.
+#[derive(Clone, Default)]
+struct Record {
+    /// The key of the frame, or `None` once the list differs from it.
+    key: Option<FrameKey>,
+    clear_color: Color,
+    scale: f32,
+    full: bool,
+    externals: u64,
+    damage: Vec<PixelRect>,
 }
 
 impl DisplayList {
@@ -696,31 +799,70 @@ impl DisplayList {
         DisplayList::default()
     }
 
+    /// Returns the items to change, after which the list is no frame any more.
+    fn edit(&mut self) -> &mut Vec<DisplayItem> {
+        self.record.key = None;
+        &mut self.items
+    }
+
+    /// Notes that the list is the frame `key` of an app, which hands it out with
+    /// these fields.
+    pub(crate) fn record(
+        &mut self,
+        key: FrameKey,
+        damage: &[PixelRect],
+        full: bool,
+        clear_color: Color,
+        scale: f32,
+        externals: &ExternalTable,
+    ) {
+        let record = &mut self.record;
+        record.key = Some(key);
+        record.clear_color = clear_color;
+        record.scale = scale;
+        record.full = full;
+        record.externals = externals.stamp;
+        record.damage.clear();
+        record.damage.extend_from_slice(damage);
+    }
+
+    /// Returns the key of the frame that `output` draws, whose list this is.
+    pub(crate) fn key(&self, output: &FrameOutput<'_>) -> Option<FrameKey> {
+        let record = &self.record;
+        let covers = |rect: &PixelRect| output.damage.iter().any(|by| by.contains_rect(*rect));
+        let same = record.clear_color == output.clear_color
+            && record.scale == output.scale
+            && record.full == output.full
+            && record.externals == output.externals.stamp
+            && record.damage.iter().all(covers);
+        record.key.filter(|_| same)
+    }
+
     /// Removes every item, leaving the list empty and ready for a new build.
     pub fn clear(&mut self) {
-        self.items.clear();
+        self.edit().clear();
     }
 
     /// Appends one drawing operation.
     pub fn push_op(&mut self, op: PaintOp) {
-        self.items.push(DisplayItem::Op(op));
+        self.edit().push(DisplayItem::Op(op));
     }
 
     /// Appends several drawing operations in order.
     pub fn extend_ops(&mut self, ops: &[PaintOp]) {
-        self.items.extend(ops.iter().cloned().map(DisplayItem::Op));
+        self.edit().extend(ops.iter().cloned().map(DisplayItem::Op));
     }
 
     /// Starts a clip to `rect`, which applies to every following item until the
     /// matching [`DisplayList::pop_clip`].
     pub fn push_clip(&mut self, rect: Rect) {
-        self.items.push(DisplayItem::PushClip(rect));
+        self.edit().push(DisplayItem::PushClip(rect));
     }
 
     /// Starts a clip to `rect` with corners rounded by `radii`, which applies
     /// to every following item until the matching [`DisplayList::pop_clip`].
     pub fn push_rounded_clip(&mut self, rect: Rect, radii: Corners) {
-        self.items
+        self.edit()
             .push(DisplayItem::PushRoundedClip { rect, radii });
     }
 
@@ -730,7 +872,7 @@ impl DisplayList {
     /// [`DisplayList::push_clip`] or [`DisplayList::push_rounded_clip`]. [`DisplayList::finish`] reports an imbalance
     /// in debug builds.
     pub fn pop_clip(&mut self) {
-        self.items.push(DisplayItem::PopClip);
+        self.edit().push(DisplayItem::PopClip);
     }
 
     /// Starts an offset scope, which translates every following item by
@@ -740,7 +882,7 @@ impl DisplayList {
     /// scope holds its rectangle in the scope's coordinates, so it moves with
     /// the scope.
     pub fn push_offset(&mut self, offset: Point) {
-        self.items.push(DisplayItem::PushOffset(offset));
+        self.edit().push(DisplayItem::PushOffset(offset));
     }
 
     /// Ends the most recent offset scope.
@@ -749,24 +891,24 @@ impl DisplayList {
     /// [`DisplayList::push_offset`]. [`DisplayList::finish`] reports an
     /// imbalance in debug builds.
     pub fn pop_offset(&mut self) {
-        self.items.push(DisplayItem::PopOffset);
+        self.edit().push(DisplayItem::PopOffset);
     }
 
     /// Appends a place that every following item is drawn relative to, up to
     /// the matching [`DisplayList::pop_place`].
     pub fn push_place(&mut self, place: Point) {
-        self.items.push(DisplayItem::PushPlace(place));
+        self.edit().push(DisplayItem::PushPlace(place));
     }
 
     /// Appends the removal of the most recent open place.
     pub fn pop_place(&mut self) {
-        self.items.push(DisplayItem::PopPlace);
+        self.edit().push(DisplayItem::PopPlace);
     }
 
     /// Starts a group drawn at `opacity`, which blends every following item
     /// as one until the matching [`DisplayList::pop_group`].
     pub fn push_group(&mut self, opacity: f32) {
-        self.items.push(DisplayItem::PushGroup(opacity));
+        self.edit().push(DisplayItem::PushGroup(opacity));
     }
 
     /// Ends the most recent group.
@@ -775,13 +917,13 @@ impl DisplayList {
     /// [`DisplayList::push_group`]. [`DisplayList::finish`] reports an
     /// imbalance in debug builds.
     pub fn pop_group(&mut self) {
-        self.items.push(DisplayItem::PopGroup);
+        self.edit().push(DisplayItem::PopGroup);
     }
 
     /// Starts a [`DisplayItem::Piece`], and returns its place for
     /// [`DisplayList::end_piece`].
     pub(crate) fn start_piece(&mut self, id: WidgetId, version: u64) -> usize {
-        self.items.push(DisplayItem::Piece {
+        self.edit().push(DisplayItem::Piece {
             id,
             version,
             len: 0,
@@ -793,8 +935,8 @@ impl DisplayList {
     pub(crate) fn end_piece(&mut self, place: usize) {
         let count = self.items.len() - place - 1;
         if count == 0 {
-            self.items.truncate(place);
-        } else if let DisplayItem::Piece { len, .. } = &mut self.items[place] {
+            self.edit().truncate(place);
+        } else if let DisplayItem::Piece { len, .. } = &mut self.edit()[place] {
             *len = count;
         }
     }

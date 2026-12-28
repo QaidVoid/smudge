@@ -1,13 +1,16 @@
 //! Tests for drawing or copying a frame into the window buffer and for
 //! choosing the region a present has to carry.
 
-use smudge_core::app::FrameOutput;
-use smudge_core::geometry::{Color, Corners, PixelRect, Rect};
-use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
+use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
+use smudge_core::geometry::{Color, Corners, PixelRect, Rect, Size};
+use smudge_core::paint::{DisplayList, ExternalTable, FrameKey, PaintOp};
+use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::style::px;
+use smudge_core::widget::panel;
 use smudge_cpu::{CpuRenderer, XrgbRenderer};
 
 use super::{
-    COLORS, CpuFrames, DamageHistory, copy_rect, damage_region, draw_direct, present_skipped,
+    COLORS, CpuFrames, DamageHistory, Held, copy_rect, damage_region, draw_direct, present_skipped,
     tint_rects,
 };
 
@@ -1044,4 +1047,154 @@ fn raster_coverage_counts_the_union_and_rejects_unrepresentable_edges() {
     assert_eq!(coverage.pixels(&[horizontal, horizontal]), Some(4));
     assert_eq!(coverage.pixels(&[]), Some(0));
     assert_eq!(coverage.pixels(&[overflow]), None);
+}
+
+/// An app whose two bars are as wide as the signals say.
+fn bars() -> (App, RwSignal<f32>, RwSignal<f32>) {
+    let config = AppConfig {
+        viewport: Size::new(CHAIN_SIZE as f32, CHAIN_SIZE as f32),
+        scale: 1.0,
+        clear_color: Color::WHITE.into(),
+        repaint: RepaintMode::Damage,
+    };
+    let (first, second) = (RwSignal::new(10.0), RwSignal::new(10.0));
+    let widths = [first.clone(), second.clone()];
+    let app = App::new(config, move || {
+        panel().column().children(widths.map(|width| {
+            panel()
+                .height(px(10.0))
+                .width(move || px(width.get()))
+                .background(Color::rgb(200, 0, 0))
+        }))
+    });
+    (app, first, second)
+}
+
+/// Draws the next frame into the buffer of `chain` and checks its pixels.
+/// Returns whether the present carried only what changed.
+fn show(app: &mut App, frames: &mut CpuFrames, chain: &mut SwapChain) -> bool {
+    let frame = app.frame();
+    let (drawn, shown) = chain.present(frames, &frame);
+    assert!(shown == full_xrgb(frame.list, 1.0).as_slice());
+    drawn.with_damage
+}
+
+#[test]
+fn a_frame_that_was_never_drawn_makes_every_buffer_whole_again() {
+    for buffers in 1..=3 {
+        let (mut app, first, second) = bars();
+        let mut frames = CpuFrames::new(CHAIN_SIZE, CHAIN_SIZE, false);
+        let mut chain = SwapChain::new(buffers, CHAIN_SIZE, true);
+        for step in 0..5 {
+            first.set(12.0 + step as f32);
+            let part = show(&mut app, &mut frames, &mut chain);
+            assert_eq!(part, step >= buffers);
+        }
+        first.set(40.0);
+        app.frame();
+        for step in 0..5 {
+            second.set(20.0 + step as f32);
+            let part = show(&mut app, &mut frames, &mut chain);
+            assert_eq!(part, step >= buffers, "{buffers} buffers");
+        }
+    }
+}
+
+#[test]
+fn a_present_that_failed_leaves_its_frame_out_of_what_a_buffer_holds() {
+    let (mut app, first, second) = bars();
+    let mut frames = CpuFrames::new(CHAIN_SIZE, CHAIN_SIZE, false);
+    let mut chain = SwapChain::new(1, CHAIN_SIZE, true);
+    show(&mut app, &mut frames, &mut chain);
+    first.set(30.0);
+    let mut lost = vec![0; (CHAIN_SIZE * CHAIN_SIZE) as usize];
+    frames.draw(&app.frame(), None, 1, &mut lost);
+    second.set(30.0);
+    assert!(!show(&mut app, &mut frames, &mut chain));
+}
+
+#[test]
+fn a_lost_frame_after_one_that_changed_nothing_leaves_no_stale_pixel() {
+    for buffers in 1..=3 {
+        let (mut app, first, second) = bars();
+        let mut frames = CpuFrames::new(CHAIN_SIZE, CHAIN_SIZE, false);
+        let mut chain = SwapChain::new(buffers, CHAIN_SIZE, true);
+        for step in 0..5 {
+            first.set(12.0 + step as f32);
+            show(&mut app, &mut frames, &mut chain);
+        }
+        show(&mut app, &mut frames, &mut chain);
+        second.set(18.0);
+        assert!(
+            show(&mut app, &mut frames, &mut chain),
+            "an unchanged frame loses nothing"
+        );
+        show(&mut app, &mut frames, &mut chain);
+        first.set(40.0);
+        app.frame();
+        second.set(30.0);
+        assert!(!show(&mut app, &mut frames, &mut chain));
+    }
+}
+
+#[test]
+fn a_pixmap_that_missed_a_frame_is_drawn_as_a_whole() {
+    let (mut app, first, second) = bars();
+    let mut frames = CpuFrames::new(CHAIN_SIZE, CHAIN_SIZE, false);
+    let mut chain = SwapChain::new(1, CHAIN_SIZE, false);
+    for step in 0..6 {
+        first.set(12.0 + step as f32);
+        show(&mut app, &mut frames, &mut chain);
+    }
+    assert!(matches!(frames.target, super::CpuTarget::Pixmap(_)));
+    first.set(40.0);
+    app.frame();
+    second.set(30.0);
+    show(&mut app, &mut frames, &mut chain);
+}
+
+#[test]
+fn the_ring_names_the_frame_of_a_buffer_only_when_every_key_follows() {
+    let (mut app, first, _) = bars();
+    let mut keys = Vec::new();
+    for step in 0..5 {
+        first.set(12.0 + step as f32);
+        keys.push(app.frame().key().expect("a changed frame"));
+    }
+    app.set_viewport(Size::new(CHAIN_SIZE as f32, CHAIN_SIZE as f32), 1.0);
+    let after = app.frame().key().expect("a changed frame");
+    let (mut other, ..) = bars();
+    let foreign = other.frame().key().expect("a changed frame");
+
+    let ring = |held: &[Option<FrameKey>]| {
+        let mut history = DamageHistory::default();
+        for key in held {
+            history.push(&[rect(0, 0)], false);
+            history.entries[0].key = *key;
+        }
+        history
+    };
+    let [a, b, c, d, _] = keys[..] else {
+        panic!("five frames")
+    };
+    let history = ring(&[Some(a), Some(b), Some(c)]);
+    assert_eq!(history.held(1, Some(d)), Held::Frame(c));
+    assert_eq!(history.held(3, Some(d)), Held::Frame(a));
+    assert_eq!(history.held(4, Some(d)), Held::Unproven, "beyond the ring");
+    assert_eq!(history.held(1, None), Held::Unproven);
+    assert_eq!(history.held(1, Some(keys[4])), Held::Gap);
+    assert_eq!(history.held(1, Some(after)), Held::Gap, "another epoch");
+    assert_eq!(history.held(1, Some(foreign)), Held::Gap, "another app");
+    let history = ring(&[Some(b), None, Some(c)]);
+    assert_eq!(history.held(1, Some(d)), Held::Frame(c));
+    assert_eq!(history.held(2, Some(d)), Held::Gap, "a frame without a key");
+    let mut history = ring(&[Some(b), Some(c), Some(c)]);
+    assert_eq!(history.held(1, Some(c)), Held::Gap, "the same frame again");
+    assert_eq!(history.held(2, Some(d)), Held::Gap, "a frame shown twice");
+    history.entries[0].damage.clear();
+    assert_eq!(
+        history.held(3, Some(d)),
+        Held::Frame(b),
+        "an unchanged frame"
+    );
 }
