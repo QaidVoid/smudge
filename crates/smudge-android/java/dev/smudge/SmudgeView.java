@@ -13,10 +13,12 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.LocaleList;
 import android.os.Looper;
+import android.os.Process;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.format.DateFormat;
 import android.util.DisplayMetrics;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Choreographer;
 import android.view.Display;
@@ -74,6 +76,9 @@ final class SmudgeView extends ViewGroup
 
     /** The view that shows the app, until its activity ends. */
     private static SmudgeView current;
+
+    /** Whether this process has drawn the app. */
+    private static boolean drew;
 
     /** The views whose activity has not ended, oldest first. */
     private static final List<SmudgeView> OPEN = new ArrayList<>();
@@ -647,10 +652,15 @@ final class SmudgeView extends ViewGroup
         return true;
     }
 
-    /** Draws the last picture again. */
+    /** Draws the last picture again, and logs when this process does so first. */
     @Override
     protected void onDraw(Canvas canvas) {
         replay.run(this, canvas);
+        if (fresh && !drew) {
+            drew = true;
+            long passed = SystemClock.uptimeMillis() - Process.getStartUptimeMillis();
+            Log.i("smudge", "first content after " + passed + " ms");
+        }
     }
 
     /** Settles the hosted views once nothing else runs, because a handler may be at work now. */

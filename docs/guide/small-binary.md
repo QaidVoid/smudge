@@ -59,6 +59,8 @@ This took its `arm64` library from 4,360,880 to 4,055,248 bytes, compared with `
 
 Compressed with gzip, which is close to what a phone downloads, its APK has about 2.2 MB. Smudge builds this app for every change and refuses a change that makes the library or the compressed APK more than 2 percent larger, unless the new size is recorded with a reason.
 
+To see how fast your app starts, end it with `adb shell am force-stop <id>` and start it with `adb shell am start -W <id>/dev.smudge.SmudgeActivity`. Android prints the time until the window showed as `TotalTime`. Smudge writes one line for each process into the log, such as `first content after 213 ms`, when it has handed the first picture of the app to Android. That time counts from the start of the process, so it leaves out what Android did before. The picture is on the screen a little later, once Android has drawn it.
+
 An app that you already have can take the same lines. In a workspace they belong in the `Cargo.toml` at its root, because cargo reads profiles only there. The desktop build of the app uses them too.
 
 ### WebAssembly

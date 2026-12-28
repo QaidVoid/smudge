@@ -11,6 +11,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// How many bytes the app gets that its size has to show.
+const NOISE: usize = 300_000;
+
 /// A size as it was measured last, and how far it may grow.
 #[derive(Debug, PartialEq, Eq)]
 struct Row {
@@ -97,6 +100,18 @@ fn run(command: &mut Command) -> Vec<u8> {
     output.stdout
 }
 
+/// Makes `length` bytes that no compressor makes smaller.
+fn noise(length: usize) -> Vec<u8> {
+    let mut state = 1u64;
+    let next = |_| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 32) as u8
+    };
+    (0..length).map(next).collect()
+}
+
 /// The only file below `dir` whose name ends in `end`.
 fn only(dir: &Path, end: &str) -> PathBuf {
     let mut found = Vec::new();
@@ -143,7 +158,7 @@ fn every_row_of_the_budget_file_has_a_size_and_a_limit() {
 
 #[test]
 #[ignore = "builds an app with the Android SDK, the NDK and a JDK"]
-fn a_new_android_app_stays_as_small_as_it_was() {
+fn a_new_android_app_stays_as_small_as_it_was_and_shows_what_is_added() {
     let scratch = std::env::temp_dir().join(format!("smudge-size-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).expect("a scratch directory");
     let smudge = env!("CARGO_BIN_EXE_cargo-smudge");
@@ -159,26 +174,47 @@ fn a_new_android_app_stays_as_small_as_it_was() {
     let patch = format!("\n[patch.crates-io]\nsmudge.path = {path:?}\n");
     std::fs::write(&manifest, text + &patch).expect("the manifest");
     let target = scratch.join("target");
-    run(Command::new(smudge)
-        .current_dir(&app)
-        .env("CARGO_TARGET_DIR", &target)
-        .env("XDG_DATA_HOME", scratch.join("data"))
-        .args(["android", "build", "--release", "--target", "arm64-v8a"]));
-
-    let library = only(
-        &target.join("android/build"),
-        "stage/lib/arm64-v8a/libmy_app_lib.so",
-    );
-    let apk = only(&target.join("android/release"), ".apk");
-    let sizes = [
-        std::fs::metadata(library).expect("the library").len(),
-        run(Command::new("gzip").args(["-9", "-n", "-c"]).arg(apk)).len() as u64,
-    ];
-    let mut errors = Vec::new();
-    for (row, bytes) in rows().iter().zip(sizes) {
-        eprintln!("{}: {bytes} bytes, {} before", row.name, row.bytes);
-        errors.extend(row.check(bytes).err());
-    }
+    let build = || {
+        run(Command::new(smudge)
+            .current_dir(&app)
+            .env("CARGO_TARGET_DIR", &target)
+            .env("XDG_DATA_HOME", scratch.join("data"))
+            .args(["android", "build", "--release", "--target", "arm64-v8a"]));
+        let library = only(
+            &target.join("android/build"),
+            "stage/lib/arm64-v8a/libmy_app_lib.so",
+        );
+        let apk = only(&target.join("android/release"), ".apk");
+        [
+            std::fs::metadata(library).expect("the library").len(),
+            run(Command::new("gzip").args(["-9", "-n", "-c"]).arg(apk)).len() as u64,
+        ]
+    };
+    let sizes = build();
+    std::fs::write(app.join("src/noise"), noise(NOISE)).expect("the noise");
+    let source = app.join("src/lib.rs");
+    let text = std::fs::read_to_string(&source).expect("the source");
+    let start = "pub fn main() -> Result<(), PlatformError> {\n";
+    assert!(text.contains(start), "the app starts in another way");
+    let reads = format!("{start}    std::hint::black_box(include_bytes!(\"noise\"));\n");
+    std::fs::write(&source, text.replace(start, &reads)).expect("the source");
+    let grown = build();
     std::fs::remove_dir_all(&scratch).expect("the scratch directory");
+
+    let mut errors = Vec::new();
+    for ((row, bytes), grown) in rows().iter().zip(sizes).zip(grown) {
+        let more = grown - bytes;
+        eprintln!(
+            "{}: {bytes} bytes, {} before, and {more} more with {NOISE} bytes of noise",
+            row.name, row.bytes
+        );
+        errors.extend(row.check(bytes).err());
+        if more < NOISE as u64 {
+            errors.push(format!("{} misses a part of the noise", row.name));
+        }
+        if row.check(grown).is_ok() {
+            errors.push(format!("{} lets the noise pass", row.name));
+        }
+    }
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }

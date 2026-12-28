@@ -14,6 +14,7 @@ import android.os.Debug;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.ParcelFileDescriptor.AutoCloseInputStream;
+import android.os.Process;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
@@ -510,6 +511,9 @@ public final class Check extends Instrumentation {
 
         replace(activity::recreate);
         compare("recreated");
+        String log = shell("logcat -d -v brief -s smudge:I --pid=" + Process.myPid());
+        int told = log.split("first content after [0-9]+ ms", -1).length - 1;
+        expect(told == 1, "the log tells the first content once, and has it " + told + " times");
 
         int last = count;
         openAgain(open);
