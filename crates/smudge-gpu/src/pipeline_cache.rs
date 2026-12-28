@@ -97,8 +97,8 @@ pub(crate) fn open_from(device: &Device, dir: &Path) -> Option<PipelineCache> {
 /// The native backends answer an error scope at once, and polling here
 /// rather than entering an executor keeps a caller that already runs inside
 /// one from panicking. A future that is not ready yet answers none, which
-/// keeps the cache: only a backend without pipeline caches pends here.
-fn ready_now<T>(future: impl Future<Output = T>) -> Option<T> {
+/// counts as no error: only a backend on the web pends here.
+pub(crate) fn ready_now<T>(future: impl Future<Output = T>) -> Option<T> {
     let mut future = std::pin::pin!(future);
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
     match future.as_mut().poll(&mut context) {

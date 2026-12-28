@@ -13,15 +13,17 @@ use std::rc::Rc;
 
 use smudge_core::app::FrameOutput;
 use vello::RenderParams;
-use vello::wgpu::util::TextureBlitter;
+use vello::wgpu::util::{TextureBlitter, TextureBlitterBuilder};
 use vello::wgpu::{
-    self, Adapter, CommandEncoderDescriptor, CompositeAlphaMode, CurrentSurfaceTexture, Device,
+    self, Adapter, BlendComponent, BlendFactor, BlendOperation, BlendState,
+    CommandEncoderDescriptor, CompositeAlphaMode, CurrentSurfaceTexture, Device, ErrorFilter,
     Extent3d, PresentMode, Queue, Surface, SurfaceColorSpace, SurfaceConfiguration, SurfaceTexture,
     Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
     TextureViewDescriptor,
 };
 
 use crate::encoder::{Encoder, peniko_color};
+use crate::pipeline_cache::ready_now;
 use crate::renderer::AdapterSummary;
 
 /// The surface formats the blit pattern supports: the intermediate texture is
@@ -45,6 +47,8 @@ fn pick_format(formats: &[TextureFormat]) -> Option<TextureFormat> {
 pub enum GpuError {
     /// The surface offered no format the presenter can render into.
     UnsupportedFormat,
+    /// The surface cannot let what is behind it show through.
+    UnsupportedTransparency,
     /// The target has a zero width or height.
     ZeroExtent {
         /// The target width in physical pixels.
@@ -90,6 +94,9 @@ impl fmt::Display for GpuError {
                 formatter,
                 "the window surface offers no format the GPU renderer supports"
             ),
+            GpuError::UnsupportedTransparency => {
+                write!(formatter, "the window surface lets nothing show through")
+            }
             GpuError::ZeroExtent { width, height } => {
                 write!(formatter, "a {width}x{height} GPU target has a zero extent")
             }
@@ -147,6 +154,7 @@ impl Error for GpuError {
             GpuError::ReadbackMap(error) => Some(error),
             GpuError::ReadbackRange(error) => Some(error),
             GpuError::UnsupportedFormat
+            | GpuError::UnsupportedTransparency
             | GpuError::ZeroExtent { .. }
             | GpuError::SurfaceTooLarge { .. }
             | GpuError::SurfaceLost
@@ -220,7 +228,8 @@ impl GpuDevice {
     /// Returns [`GpuError::ZeroExtent`] when `width` or `height` is zero,
     /// [`GpuError::SurfaceTooLarge`] when either exceeds the device's
     /// `max_texture_dimension_2d` limit, or [`GpuError::UnsupportedFormat`]
-    /// when the surface offers no supported format.
+    /// when the surface offers no supported format, or [`GpuError::SurfaceLost`]
+    /// when the window system of the surface is gone.
     ///
     /// # Panics
     ///
@@ -232,8 +241,43 @@ impl GpuDevice {
         width: u32,
         height: u32,
     ) -> Result<GpuSurface, GpuError> {
+        self.present_to(surface, (width, height), false)
+    }
+
+    /// Configures `surface` as [`GpuDevice::surface`] does, for a window that
+    /// shows what is behind it where a frame is not opaque. The window system
+    /// gets colors that are multiplied by their alpha.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`GpuDevice::surface`], and
+    /// [`GpuError::UnsupportedTransparency`] when the surface takes no such
+    /// colors.
+    ///
+    /// # Panics
+    ///
+    /// The same as [`GpuDevice::surface`].
+    pub fn transparent_surface(
+        &self,
+        surface: Surface<'static>,
+        width: u32,
+        height: u32,
+    ) -> Result<GpuSurface, GpuError> {
+        self.present_to(surface, (width, height), true)
+    }
+
+    fn present_to(
+        &self,
+        surface: Surface<'static>,
+        (width, height): (u32, u32),
+        transparent: bool,
+    ) -> Result<GpuSurface, GpuError> {
         let limit = check_extent(&self.device, width, height)?;
         let capabilities = surface.get_capabilities(&self.adapter);
+        let multiplied = CompositeAlphaMode::PreMultiplied;
+        if transparent && !capabilities.alpha_modes.contains(&multiplied) {
+            return Err(GpuError::UnsupportedTransparency);
+        }
         let format = pick_format(&capabilities.formats).ok_or(GpuError::UnsupportedFormat)?;
         let config = SurfaceConfiguration {
             usage: TextureUsages::RENDER_ATTACHMENT,
@@ -243,21 +287,60 @@ impl GpuDevice {
             height,
             present_mode: PresentMode::Fifo,
             desired_maximum_frame_latency: 2,
-            alpha_mode: CompositeAlphaMode::Auto,
+            alpha_mode: if transparent {
+                multiplied
+            } else {
+                CompositeAlphaMode::Auto
+            },
             view_formats: Vec::new(),
         };
-        surface.configure(&self.device, &config);
+        configure(&surface, &self.device, &config)?;
         Ok(GpuSurface {
             surface,
             config,
             encoder: Encoder::new(limit),
-            blitter: TextureBlitter::new(&self.device, format),
+            blitter: blitter(&self.device, format, transparent),
             target: create_target(&self.device, width, height),
             shared: self.clone(),
             reconfigure: false,
             covered: false,
         })
     }
+}
+
+/// Configures `surface`, which fails once its window system is gone. Without the
+/// scope the device would panic then.
+fn configure(
+    surface: &Surface<'_>,
+    device: &Device,
+    config: &SurfaceConfiguration,
+) -> Result<(), GpuError> {
+    let scope = device.push_error_scope(ErrorFilter::Validation);
+    surface.configure(device, config);
+    match ready_now(scope.pop()).flatten() {
+        Some(_) => Err(GpuError::SurfaceLost),
+        None => Ok(()),
+    }
+}
+
+/// Returns what copies a rendered texture onto a surface of `format`.
+///
+/// Vello writes colors that are not multiplied by their alpha, so the copy to a
+/// `transparent` surface multiplies them.
+fn blitter(device: &Device, format: TextureFormat, transparent: bool) -> TextureBlitter {
+    let blitter = TextureBlitterBuilder::new(device, format);
+    if !transparent {
+        return blitter.build();
+    }
+    let multiplied = BlendState {
+        color: BlendComponent {
+            src_factor: BlendFactor::SrcAlpha,
+            dst_factor: BlendFactor::Zero,
+            operation: BlendOperation::Add,
+        },
+        alpha: BlendComponent::REPLACE,
+    };
+    blitter.blend_state(multiplied).build()
 }
 
 /// Checks that `device` can present a target of `width` by `height`, and
@@ -287,7 +370,8 @@ fn check_extent(device: &Device, width: u32, height: u32) -> Result<u32, GpuErro
 ///
 /// The surface is configured with the first format in the adapter's
 /// capability order that the presenter supports, with FIFO present mode, a
-/// latency of two frames, and automatic alpha composition.
+/// latency of two frames, and automatic alpha composition unless it comes from
+/// [`GpuDevice::transparent_surface`].
 ///
 /// The renderer may be shared with other surfaces, so a presenter stays on the
 /// thread that made it.
@@ -328,7 +412,8 @@ impl GpuSurface {
     /// Returns [`GpuError::ZeroExtent`] when `width` or `height` is zero,
     /// [`GpuError::SurfaceTooLarge`] when either exceeds the device's
     /// `max_texture_dimension_2d` limit, [`GpuError::UnsupportedFormat`]
-    /// when the surface offers no supported format, or [`GpuError::Render`]
+    /// when the surface offers no supported format, [`GpuError::SurfaceLost`]
+    /// when the window system of the surface is gone, or [`GpuError::Render`]
     /// when Vello reports an initialization error.
     ///
     /// # Panics
@@ -353,7 +438,8 @@ impl GpuSurface {
     ///
     /// Returns [`GpuError::SurfaceTooLarge`] when `width` or `height`
     /// exceeds the device's `max_texture_dimension_2d` limit. The presenter
-    /// keeps its old size in that case.
+    /// keeps its old size in that case. Returns [`GpuError::SurfaceLost`] when
+    /// the window system of the surface is gone.
     ///
     /// # Panics
     ///
@@ -370,7 +456,7 @@ impl GpuSurface {
         check_extent(&self.shared.device, width, height)?;
         self.config.width = width;
         self.config.height = height;
-        self.surface.configure(&self.shared.device, &self.config);
+        configure(&self.surface, &self.shared.device, &self.config)?;
         self.reconfigure = false;
         self.target = create_target(&self.shared.device, width, height);
         Ok(())
@@ -407,7 +493,7 @@ impl GpuSurface {
         acquire_with(
             &mut self.reconfigure,
             &mut self.covered,
-            || self.surface.configure(&self.shared.device, &self.config),
+            || configure(&self.surface, &self.shared.device, &self.config),
             || match self.surface.get_current_texture() {
                 CurrentSurfaceTexture::Success(texture) => Ok((texture, false)),
                 CurrentSurfaceTexture::Suboptimal(texture) => Ok((texture, true)),
@@ -548,15 +634,15 @@ impl Drop for GpuSurface {
 fn acquire_with<T>(
     reconfigure: &mut bool,
     covered: &mut bool,
-    configure: impl Fn(),
+    configure: impl Fn() -> Result<(), GpuError>,
     current: impl Fn() -> Result<(T, bool), CurrentSurfaceTexture>,
 ) -> Result<Option<T>, GpuError> {
     if std::mem::take(reconfigure) {
-        configure();
+        configure()?;
     }
     let mut answer = current();
     if let Err(CurrentSurfaceTexture::Outdated) = answer {
-        configure();
+        configure()?;
         answer = current();
     }
     *covered = matches!(answer, Err(CurrentSurfaceTexture::Occluded));

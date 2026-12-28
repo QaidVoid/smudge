@@ -3,9 +3,13 @@
 
 use std::cell::{Cell, RefCell};
 
-use vello::wgpu::{CurrentSurfaceTexture, TextureFormat};
+use futures_executor::block_on;
+use vello::wgpu::{
+    self, CommandEncoderDescriptor, CurrentSurfaceTexture, Extent3d, TextureDescriptor,
+    TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
+};
 
-use super::{GpuError, acquire_with, pick_format};
+use super::{GpuError, acquire_with, blitter, pick_format};
 
 #[test]
 fn the_first_supported_format_in_capability_order_wins() {
@@ -39,7 +43,10 @@ fn acquire(
     let acquired = acquire_with(
         reconfigure,
         covered,
-        || configured.set(configured.get() + 1),
+        || {
+            configured.set(configured.get() + 1);
+            Ok(())
+        },
         || answers.borrow_mut().next().expect("an answer is left"),
     );
     assert_eq!(answers.borrow().len(), 0, "every answer was asked for");
@@ -103,4 +110,75 @@ fn a_suboptimal_texture_is_drawn_and_reconfigures_the_next_time() {
     assert_eq!(configured, 1);
     let (_, configured) = acquire(&mut reconfigure, &mut covered, vec![Ok((3, false))]);
     assert_eq!(configured, 0, "it is configured once");
+}
+
+/// Copies a pixel onto a surface that is `transparent` or not, and returns what
+/// arrives. Returns `None` without an adapter.
+fn copy(pixel: [u8; 4], transparent: bool) -> Option<[u8; 4]> {
+    let adapter = crate::instance().request_adapter(&wgpu::RequestAdapterOptions::default());
+    let adapter = block_on(adapter).ok()?;
+    let device = adapter.request_device(&wgpu::DeviceDescriptor::default());
+    let (device, queue) = block_on(device).ok()?;
+    let format = TextureFormat::Rgba8Unorm;
+    let texture = |usage| {
+        device.create_texture(&TextureDescriptor {
+            label: None,
+            size: Extent3d::default(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        })
+    };
+    let source = texture(TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST);
+    let target = texture(TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC);
+    let row = wgpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
+        rows_per_image: None,
+    };
+    queue.write_texture(
+        source.as_image_copy(),
+        &pixel,
+        wgpu::TexelCopyBufferLayout {
+            bytes_per_row: Some(4),
+            ..row
+        },
+        Extent3d::default(),
+    );
+    let read = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 256,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut commands = device.create_command_encoder(&CommandEncoderDescriptor::default());
+    let view = TextureViewDescriptor::default();
+    let (from, to) = (source.create_view(&view), target.create_view(&view));
+    blitter(&device, format, transparent).copy(&device, &mut commands, &from, &to);
+    let into = wgpu::TexelCopyBufferInfo {
+        buffer: &read,
+        layout: row,
+    };
+    commands.copy_texture_to_buffer(target.as_image_copy(), into, Extent3d::default());
+    queue.submit([commands.finish()]);
+    read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("the copy ends");
+    let bytes = read.slice(..4).get_mapped_range().expect("it is mapped");
+    Some([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
+#[test]
+fn a_transparent_surface_gets_colors_that_are_multiplied_by_their_alpha() {
+    let pixel = [255, 100, 0, 51];
+    let Some(plain) = copy(pixel, false) else {
+        println!("skipped: no adapter");
+        return;
+    };
+    assert_eq!(plain, pixel);
+    assert_eq!(copy(pixel, true), Some([51, 20, 0, 51]));
 }
