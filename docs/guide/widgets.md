@@ -269,7 +269,7 @@ use smudge::core::stylesheet::Stylesheet;
 let sheet = Stylesheet::parse("bars.css", "scrollbar.idle { opacity: 1 !important; }");
 ```
 
-When Tab, `autofocus()`, a focus restored after a remount, a focus trap handing the focus back, or `App::request_focus` moves the keyboard focus to a node the view hides, the view scrolls just far enough to show that node at its nearest edge, and every scroll view around it does the same. A node taller or wider than the view is shown from its top or its horizontal reading start. A click that focuses a node scrolls nothing, because the node is already under the pointer.
+When Tab, `autofocus()`, a focus restored after a remount, a focus trap handing the focus back, or `App::request_focus` moves the keyboard focus to a node the view hides, the view scrolls just far enough to show that node at its nearest edge, and every scroll view around it does the same. A node taller or wider than the view is shown from its top or its horizontal reading start. A click that focuses a node scrolls nothing, because the node is already under the pointer. When Tab enters a scrolled virtual list, the list goes to its first row and the focus starts there, as in a list that has all of its rows. Shift+Tab enters at the last row. If no row near that end takes the focus, the list stays where it is and the focus goes to a row that it shows.
 
 To control the position from your own state, bind it to a signal with `ScrollExt::offset`:
 

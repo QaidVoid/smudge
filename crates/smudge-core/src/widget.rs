@@ -261,6 +261,15 @@ pub trait Widget: Any + type_name::TypeName {
         Dirty::Clean
     }
 
+    /// Whether this widget scrolls a list that mounts only the rows near its
+    /// view. Tab then scrolls it to its first or last row before the focus
+    /// goes in, and `entered` says that it does so now, with `true` for the
+    /// last row. The default is false.
+    #[doc(hidden)]
+    fn mounts_rows_in_view(&self, _entered: Option<bool>) -> bool {
+        false
+    }
+
     /// Whether this widget's paint reads its immediate parent's text color.
     ///
     /// Opting in populates [`PaintCx::parent_text_color`] and repaints the

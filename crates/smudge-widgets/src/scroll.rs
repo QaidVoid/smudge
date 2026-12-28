@@ -547,6 +547,14 @@ impl Widget for ScrollView {
         })
     }
 
+    fn mounts_rows_in_view(&self, entered: Option<bool>) -> bool {
+        let rows = self.chrome.rows.borrow();
+        if let (Some(rows), Some(at_end)) = (&*rows, entered) {
+            rows.enter(at_end);
+        }
+        rows.is_some()
+    }
+
     fn scroll_axes(&self) -> (bool, bool) {
         let axis = self.chrome.axis.get();
         (axis.horizontal(), axis.vertical())

@@ -1309,6 +1309,13 @@ pub(crate) struct WidgetTree {
     reveal_focus: bool,
     /// A Tab that stayed on the same stop scrolls only if no destination wins.
     wrapped_focus: bool,
+    /// The list that a Tab entered and scrolled to an end, whose rows there
+    /// are not mounted yet, with the offset to go back to, whether it entered
+    /// backwards, and its order.
+    pub(crate) entered_window: Option<(WidgetId, Option<Point>, bool, GestureOrder)>,
+    /// A Tab that brought the focused row of a list back into view and moves on
+    /// once the rows around it are mounted, with whether it goes backwards.
+    pub(crate) left_window: Option<(bool, GestureOrder)>,
     /// Newest activation competing with a measured request in this tree.
     reveal_order: Option<GestureOrder>,
     /// A live query supplied bounds for the current activation.
@@ -1566,6 +1573,8 @@ impl WidgetTree {
             autofocused: Vec::new(),
             reveal_focus: false,
             wrapped_focus: false,
+            entered_window: None,
+            left_window: None,
             reveal_order: None,
             reveal_accepted: false,
             draining_before: None,

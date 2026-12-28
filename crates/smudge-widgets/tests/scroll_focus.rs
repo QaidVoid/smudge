@@ -11,11 +11,14 @@ use smudge_core::element::{AnyElement, Element, IntoElement, for_each};
 use smudge_core::geometry::{Color, Point, Rect};
 use smudge_core::input::{InputEvent, Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::semantics::Role;
 use smudge_core::style::px;
 use smudge_core::widget::{Panel, Widget, panel};
 use smudge_test::Harness;
 use smudge_text::TextSystem;
-use smudge_widgets::{ScrollExt, column, scroll, tree_view, virtual_column_keyed, virtual_list};
+use smudge_widgets::{
+    ScrollExt, column, scroll, tree_view, virtual_column_keyed, virtual_list, virtual_list_keyed,
+};
 
 /// A focusable row with a distinct height and fill.
 fn row(height: f32, color: Color) -> Element<Panel> {
@@ -731,5 +734,179 @@ fn tab_reaches_the_rows_of_a_list_below_the_edge_of_the_page() {
         let place = [focus.bounds.y0, focus.bounds.y1];
         assert_eq!(place, [159.0, 200.0], "list {at}");
         harness.assert_matches_full_repaint();
+    }
+}
+
+/// Five lists of 200 rows whose row at `index` is a button named after it
+/// where `button` says so. The keyed ones expect other heights than the rows
+/// have.
+fn named_lists(button: fn(usize) -> bool) -> [Rc<dyn Fn() -> AnyElement>; 5] {
+    let item = move |index: usize| {
+        let row = row(30.0 + (index % 3) as f32 * 10.0, Color::BLACK)
+            .role(Role::Button)
+            .accessible_label(format!("row {index}"));
+        if button(index) { row } else { spacer(30.0) }
+    };
+    let items = || (0..200).collect::<Rc<[usize]>>();
+    let keyed = move |estimate: f32| {
+        Rc::new(move || {
+            virtual_list_keyed(items, |id| *id, estimate, move |id| item(*id))
+                .height(px(150.0))
+                .into_any()
+        })
+    };
+    [
+        keyed(5.0),
+        keyed(25.0),
+        keyed(500.0),
+        Rc::new(move || {
+            virtual_list(|| 200, 50.0, item)
+                .height(px(150.0))
+                .into_any()
+        }),
+        Rc::new(move || {
+            virtual_column_keyed(items, |id| *id, 70.0, move |id| item(*id))
+                .height(px(150.0))
+                .into_any()
+        }),
+    ]
+}
+
+fn named(name: &str) -> Element<Panel> {
+    row(20.0, Color::WHITE)
+        .role(Role::Button)
+        .accessible_label(name.to_owned())
+}
+
+/// Scrolls the list under the pointer.
+fn wheel(harness: &mut Harness, y: f32) {
+    harness.move_to(Point { x: 50.0, y: 100.0 });
+    harness.event(InputEvent::Wheel {
+        delta: Point { x: 0.0, y },
+    });
+    harness.settle();
+}
+
+/// The name of the focused node, which lies wholly in the window.
+fn focused_name(harness: &mut Harness) -> String {
+    harness.settle();
+    let nodes = harness.app().semantics_nodes();
+    let node = nodes.into_iter().find(|node| node.focused);
+    let node = node.expect("a node has the focus");
+    let name = node.label.expect("the node has a name");
+    let seen = harness.app().visible_bounds(node.id);
+    assert_eq!(seen, Some(node.bounds), "{name} shows wholly");
+    name
+}
+
+#[test]
+fn tab_enters_a_scrolled_list_at_its_first_row_and_backwards_at_its_last() {
+    for (at, list) in named_lists(|_| true).into_iter().enumerate() {
+        let mut harness = Harness::new(320.0, 200.0, 1.0, move || {
+            column()
+                .child(named("before"))
+                .child(list())
+                .child(named("after"))
+        });
+        harness.settle();
+        for (back, names) in [
+            (false, ["before", "row 0", "row 1"]),
+            (true, ["row 0", "before", "after"]),
+            (true, ["row 199", "row 198", "row 197"]),
+            (false, ["row 198", "row 199", "after"]),
+            (false, ["before", "row 0", "row 1"]),
+        ] {
+            wheel(&mut harness, 60.0);
+            for name in names {
+                tab(&mut harness, back);
+                assert_eq!(focused_name(&mut harness), name, "list {at}");
+            }
+            harness.assert_matches_full_repaint();
+        }
+        for _ in 0..3 {
+            tab(&mut harness, true);
+        }
+        assert_eq!(focused_name(&mut harness), "after", "list {at}");
+        wheel(&mut harness, 3000.0);
+        tab(&mut harness, true);
+        assert_eq!(focused_name(&mut harness), "row 199", "list {at}");
+        tab(&mut harness, false);
+        tab(&mut harness, false);
+        wheel(&mut harness, -3000.0);
+        tab(&mut harness, false);
+        assert_eq!(focused_name(&mut harness), "row 0", "list {at}");
+    }
+}
+
+#[test]
+fn two_tabs_before_a_frame_enter_a_list_at_its_second_row() {
+    for (at, list) in named_lists(|_| true).into_iter().enumerate() {
+        let mut harness = Harness::new(320.0, 200.0, 1.0, move || list());
+        harness.settle();
+        tab(&mut harness, true);
+        assert_eq!(focused_name(&mut harness), "row 199", "list {at}");
+        harness.press_key(Key::Tab);
+        harness.press_key(Key::Tab);
+        assert_eq!(focused_name(&mut harness), "row 1", "list {at}");
+    }
+}
+
+#[test]
+fn tab_enters_a_list_without_a_stop_at_its_end_where_it_shows() {
+    for (at, list) in named_lists(|index| index == 100).into_iter().enumerate() {
+        let mut harness = Harness::new(320.0, 200.0, 1.0, move || {
+            column().child(named("before")).child(list())
+        });
+        harness.settle();
+        tab(&mut harness, false);
+        let mut left = 100;
+        while harness.app().semantics_nodes().len() < 3
+            || !harness
+                .app()
+                .semantics_nodes()
+                .iter()
+                .any(|node| node.label.as_deref() == Some("row 100"))
+        {
+            wheel(&mut harness, 100.0);
+            harness.settle();
+            left -= 1;
+            assert!(left > 0, "list {at} reaches the row");
+        }
+        tab(&mut harness, false);
+        assert_eq!(focused_name(&mut harness), "row 100", "list {at}");
+    }
+}
+
+#[test]
+fn tab_goes_on_from_a_mounted_row_that_was_scrolled_out_of_view() {
+    for (at, list) in named_lists(|_| true).into_iter().enumerate() {
+        for (back, next) in [(false, "row 13"), (true, "row 11")] {
+            let mut hidden = 0;
+            for step in 1..20 {
+                let list = Rc::clone(&list);
+                let mut harness = Harness::new(320.0, 200.0, 1.0, move || {
+                    column()
+                        .child(named("before"))
+                        .child(list())
+                        .child(named("after"))
+                });
+                harness.settle();
+                for _ in 0..14 {
+                    tab(&mut harness, false);
+                }
+                assert_eq!(focused_name(&mut harness), "row 12", "list {at}");
+                let by = step as f32 * if back { 20.0 } else { -20.0 };
+                wheel(&mut harness, by);
+                let nodes = harness.app().semantics_nodes();
+                let Some(row) = nodes.into_iter().find(|node| node.focused) else {
+                    break;
+                };
+                let seen = harness.app().visible_bounds(row.id);
+                hidden += usize::from(seen.is_none_or(|seen| seen.is_empty()));
+                tab(&mut harness, back);
+                assert_eq!(focused_name(&mut harness), next, "list {at} by {by}");
+            }
+            assert!(hidden > 0, "list {at} keeps a hidden row mounted");
+        }
     }
 }

@@ -2025,6 +2025,10 @@ impl App {
             InputEvent::Key(key) => {
                 self.surface.tree.modifiers = key.modifiers;
                 let handled = self.surface.tree.key(&key);
+                while self.surface.tree.tab_waits() {
+                    self.apply_updates();
+                    self.surface.tree.finish_tab();
+                }
                 self.surface.modifiers = key.modifiers;
                 if handled == Handled::No && key.pressed && !key.repeat && key.key == Key::Escape {
                     crate::window::close_menu(&self.surface.window.borrow());

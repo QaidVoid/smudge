@@ -77,6 +77,9 @@ struct KeyedList<T: 'static, K: Eq + Hash + Clone> {
     smallest: f32,
     /// The row that came back after the system had ended the app.
     held: Option<HeldRow<K>>,
+    /// Whether the focus entered at the last row, which then stays in view
+    /// while the rows around it get their first measurements.
+    entered_end: bool,
 }
 
 /// A row that the list brings to its top, for as long as the row is not there
@@ -153,6 +156,10 @@ impl<T, K: Eq + Hash + Clone> Rows for KeyedRows<T, K> {
         });
         self.reported.update(|count| *count += 1);
         None
+    }
+
+    fn enter(&self, at_end: bool) {
+        self.state.borrow_mut().entered_end = at_end;
     }
 }
 
@@ -785,6 +792,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
         estimate: 0.0,
         smallest: f32::INFINITY,
         held: None,
+        entered_end: false,
     })));
     let state: Rc<RefCell<KeyedList<T, K>>> = carried.read(Rc::clone);
     Owner::on_cleanup(move || drop(carried));
@@ -992,6 +1000,12 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                             reordered = true;
                         }
                     }
+                    state.entered_end &= same_items
+                        && viewport.is_some_and(|size| wanted >= state.index.total() - size);
+                    let at_end = state.entered_end
+                        && batch
+                            .iter()
+                            .any(|(key, _)| !state.measured.contains_key(key));
                     for (item_key, height) in batch {
                         if height > 0.0 && height < state.smallest {
                             state.smallest = height;
@@ -1031,6 +1045,9 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                         relative = None;
                         let flowed_end = state.index.offset_of(at + 1);
                         wanted = (flowed_end - viewport).max(0.0) - from_end;
+                    } else if at_end {
+                        relative = None;
+                        wanted = state.index.total();
                     }
                 }
                 if let Some(mut held) = state.held.take() {

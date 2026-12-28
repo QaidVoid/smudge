@@ -119,6 +119,10 @@ pub(crate) trait Rows {
     /// Returns the offset for the view to hold, or `None` when the list holds
     /// the row itself.
     fn show(&self, row: Option<Row>) -> Option<f32>;
+
+    /// Hears that the view goes to its first row, or to its last one with
+    /// `at_end`, to take the focus there.
+    fn enter(&self, _at_end: bool) {}
 }
 
 /// Keeps the place of the view under `key`, and brings it back to where it was

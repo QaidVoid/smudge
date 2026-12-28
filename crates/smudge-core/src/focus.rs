@@ -597,14 +597,136 @@ impl WidgetTree {
     /// focus stays where it is. The node the focus lands on is scrolled into
     /// view by the next layout.
     fn move_focus(&mut self, backwards: bool, order: GestureOrder) {
-        let next = self.next_focusable(self.focused, backwards);
-        if let Some(next) = next {
+        if let Some((next, wrapped)) = self.next_focusable(self.focused, backwards) {
+            if self.left_window.is_none() && self.show_left_row(next, wrapped) {
+                self.left_window = Some((backwards, order));
+                return;
+            }
             self.user_moved_focus(order);
+            if self.enter_window(next, None, wrapped, backwards, order) {
+                return;
+            }
             if self.focused != Some(next) {
                 self.focus_and_reveal(next, order);
             } else {
                 self.wrapped_focus = true;
             }
+        }
+    }
+
+    /// Scrolls the list that mounts only the rows near its view back to the
+    /// focused row, when the focus is about to leave it for `next` from a row
+    /// that does not show wholly, and returns whether it did. The rows after
+    /// that one may not be mounted before that.
+    fn show_left_row(&mut self, next: FocusPoint, wrapped: bool) -> bool {
+        let Some(from) = self.focused else {
+            return false;
+        };
+        let list = std::iter::successors(Some(from.id), |&id| self.nodes[id].parent)
+            .find(|&id| self.nodes[id].with_widget(|widget| widget.mounts_rows_in_view(None)));
+        let Some(id) = list.filter(|&id| wrapped || !self.is_within(next.id, id)) else {
+            return false;
+        };
+        let (row, view) = (self.nodes[from.id].rect, self.nodes[id].content);
+        let by = if row.y0 < view.y0 {
+            row.y0 - view.y0
+        } else {
+            (row.y1 - view.y1).max(0.0)
+        };
+        if by == 0.0 || row.is_empty() {
+            return false;
+        }
+        let at = self.nodes[id].scroll_offset;
+        self.scroll_window(id, Point { y: at.y + by, ..at });
+        true
+    }
+
+    /// Moves the focus on from a row that a Tab brought back into view, or
+    /// finishes a Tab that entered a list, once the rows there are mounted.
+    pub(crate) fn finish_tab(&mut self) {
+        if let Some((backwards, order)) = self.left_window {
+            self.move_focus(backwards, order);
+            self.left_window = None;
+        } else {
+            self.finish_entering();
+        }
+    }
+
+    /// Returns whether a Tab waits for rows that are not mounted yet.
+    pub(crate) fn tab_waits(&self) -> bool {
+        self.left_window.is_some() || self.entered_window.is_some()
+    }
+
+    /// Scrolls the outermost list around `next` that mounts only the rows near
+    /// its view to the end where the focus comes in, and returns whether it
+    /// moved. The first and the last row may not be mounted before that.
+    /// Only the lists inside `within` count when it is given.
+    ///
+    /// The focus comes in when it is not in the list yet, or when it
+    /// `wrapped`. A list inside a group that navigates with the arrows stays
+    /// where it is, because the group chose the stop itself.
+    fn enter_window(
+        &mut self,
+        next: FocusPoint,
+        within: Option<WidgetId>,
+        wrapped: bool,
+        backwards: bool,
+        order: GestureOrder,
+    ) -> bool {
+        let mut view = None;
+        let mut at = Some(next.id);
+        while let Some(id) = at.filter(|_| at != within) {
+            let node = &self.nodes[id];
+            if node.handlers.arrows.is_some() {
+                return false;
+            }
+            if node.with_widget(|widget| widget.mounts_rows_in_view(None))
+                && (wrapped || !self.focused.is_some_and(|from| self.is_within(from.id, id)))
+            {
+                view = Some(id);
+            }
+            at = node.parent;
+        }
+        let Some((id, end)) = view.and_then(|id| Some((id, self.scroll_end_offset(id)?))) else {
+            return false;
+        };
+        let back = self.nodes[id].scroll_offset;
+        let y = if backwards { end.y } else { 0.0 };
+        if back.y == y {
+            return false;
+        }
+        self.nodes[id].with_widget(|widget| widget.mounts_rows_in_view(Some(backwards)));
+        self.scroll_window(id, Point { y, ..back });
+        self.entered_window = Some((id, Some(back), backwards, order));
+        true
+    }
+
+    fn scroll_window(&mut self, id: WidgetId, offset: Point) {
+        self.set_scroll_offset(id, offset);
+        self.run_reveal(id, offset);
+    }
+
+    /// Focuses the first or last stop of the list that a Tab entered, once
+    /// the rows at that end are mounted. Without a stop there, the list goes
+    /// back to where it was and the focus enters at the rows it showed.
+    fn finish_entering(&mut self) {
+        let Some((id, back, backwards, order)) = self.entered_window.take() else {
+            return;
+        };
+        let mut stops = Vec::new();
+        self.collect_tab_stops(id, true, &mut stops);
+        let stop = if backwards {
+            stops.last()
+        } else {
+            stops.first()
+        };
+        if let Some(&stop) = stop {
+            if !self.enter_window(stop, Some(id), true, backwards, order) {
+                self.focus_and_reveal(stop, order);
+            }
+        } else if let Some(back) = back {
+            self.scroll_window(id, back);
+            self.entered_window = Some((id, None, backwards, order));
         }
     }
 
@@ -1184,7 +1306,8 @@ impl WidgetTree {
     }
 
     /// Returns the next focusable node in tree order after `from`, or the
-    /// previous one when `backwards` is set, wrapping at both ends.
+    /// previous one when `backwards` is set, wrapping at both ends, and
+    /// whether it wrapped.
     ///
     /// Without a focused node, forward navigation starts at the first
     /// focusable node and backward navigation at the last. A hidden node and
@@ -1196,17 +1319,27 @@ impl WidgetTree {
     /// with the arrows, so a tree that is one radio group Tab enters at its
     /// chosen node, while the top of a trap and of an overlay keeps walking
     /// its own nodes, so an open menu keeps cycling.
-    fn next_focusable(&self, from: Option<FocusPoint>, backwards: bool) -> Option<FocusPoint> {
+    fn next_focusable(
+        &self,
+        from: Option<FocusPoint>,
+        backwards: bool,
+    ) -> Option<(FocusPoint, bool)> {
         let order = self.tab_order();
-        if order.is_empty() {
-            return None;
-        }
-        match from.and_then(|id| order.iter().position(|&candidate| candidate == id)) {
-            Some(index) if backwards => Some(order[(index + order.len() - 1) % order.len()]),
-            Some(index) => Some(order[(index + 1) % order.len()]),
-            None if backwards => order.last().copied(),
-            None => order.first().copied(),
-        }
+        let at = from.and_then(|id| order.iter().position(|&candidate| candidate == id));
+        let next = at.and_then(|at| {
+            let next = if backwards {
+                at.checked_sub(1)?
+            } else {
+                at + 1
+            };
+            order.get(next)
+        });
+        let end = if backwards {
+            order.last()
+        } else {
+            order.first()
+        };
+        Some((*next.or(end)?, next.is_none()))
     }
 
     /// Returns the stops of the Tab key in order, which lie inside the active
