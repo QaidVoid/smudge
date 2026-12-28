@@ -2379,6 +2379,19 @@ impl Editor {
 
     /// Records one replacement, joining the open undo step when appropriate.
     fn edit(&self, kind: EditKind, grouping: Grouping, f: impl FnOnce(&mut Session<'_>) -> bool) {
+        let mut f = Some(f);
+        self.edit_dyn(kind, grouping, &mut |session| {
+            f.take().is_some_and(|f| f(session))
+        });
+    }
+
+    /// The part of [`Editor::edit`] that is compiled once for every edit.
+    fn edit_dyn(
+        &self,
+        kind: EditKind,
+        grouping: Grouping,
+        f: &mut dyn FnMut(&mut Session<'_>) -> bool,
+    ) {
         self.change(EditorChangeKind::Text, || {
             self.cancel_compose();
             let starts = self.selection();
@@ -2635,6 +2648,16 @@ impl Editor {
     /// the caret moved is a step of its own, even where the caret came back
     /// to.
     fn caret_move(&self, f: impl FnOnce(&mut Session<'_>)) {
+        let mut f = Some(f);
+        self.caret_move_dyn(&mut |session| {
+            if let Some(f) = f.take() {
+                f(session);
+            }
+        });
+    }
+
+    /// The part of [`Editor::caret_move`] that is compiled once for every move.
+    fn caret_move_dyn(&self, f: &mut dyn FnMut(&mut Session<'_>)) {
         self.change(EditorChangeKind::Selection, || {
             self.session(f);
             self.history.borrow_mut().close();
