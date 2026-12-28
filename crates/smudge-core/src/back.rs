@@ -1,5 +1,6 @@
 //! The handlers of the system's back action, and which one it reaches.
 
+use crate::sort::sort_by_key;
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
@@ -70,12 +71,12 @@ pub(crate) fn renew(tree: &mut WidgetTree, top: WidgetId, owner: &Owner) {
         .map(|handler| &mut handler.added)
         .collect();
     added.append(&mut opened);
-    added.sort_unstable();
+    sort_by_key(&mut added, |number| **number);
     for number in added {
         *number = runtime::next_gesture();
     }
     if let Some(book) = &mut book {
-        book.back.sort_unstable_by_key(|handler| handler.added);
+        sort_by_key(&mut book.back, |handler| handler.added);
     }
 }
 

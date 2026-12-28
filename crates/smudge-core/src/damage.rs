@@ -7,6 +7,7 @@
 
 use crate::geometry::{PixelRect, Rect};
 use crate::moves::MOST;
+use crate::sort::sort_by_key;
 
 const TILE_SIZE: u32 = 32;
 const MAX_GRID_TILES: u64 = 256 * 1024;
@@ -409,7 +410,7 @@ impl TileGrid {
     }
 
     fn emit_runs(&mut self, columns: usize, out: &mut Vec<PixelRect>) {
-        self.occupied.sort_unstable();
+        sort_by_key(&mut self.occupied, |at| *at);
         self.previous.clear();
         let mut next_row = 0;
         for mut row_tiles in self.occupied.chunk_by(|a, b| a / columns == b / columns) {
@@ -466,9 +467,9 @@ fn exact_union(
             .iter()
             .flat_map(|rect| [rect.y, rect.y + rect.height]),
     );
-    edges.sort_unstable();
+    sort_by_key(edges, |edge| *edge);
     edges.dedup();
-    inputs.sort_unstable_by_key(|rect| rect.x);
+    sort_by_key(inputs, |rect| rect.x);
     let mut covered = 0;
     for slab in edges.windows(2) {
         let (top, bottom) = (slab[0], slab[1]);

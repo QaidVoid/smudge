@@ -1,3 +1,4 @@
+use crate::sort::sort_by_key;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -91,7 +92,7 @@ impl Matches {
             },
         };
         let mut classes: Box<[_]> = Box::from(node.classes);
-        classes.sort_unstable();
+        sort_by_key(&mut classes, |class| *class);
         Signature {
             parent,
             name: node.name,

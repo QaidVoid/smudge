@@ -1,5 +1,6 @@
 //! The non-animated inputs of a paint that reads `currentColor`.
 
+use crate::sort::sort_by_key;
 use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -146,7 +147,7 @@ impl Input {
             mask.push(range);
             true
         });
-        mask.sort_unstable_by_key(|range| range.start);
+        sort_by_key(&mut mask, |range| range.start);
         let mut key = String::with_capacity(color.len());
         let mut cursor = 0;
         for range in mask {

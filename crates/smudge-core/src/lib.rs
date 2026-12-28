@@ -41,6 +41,7 @@ pub mod renderer;
 pub mod restore;
 pub mod selector;
 pub mod semantics;
+mod sort;
 pub mod style;
 pub mod stylesheet;
 pub mod task;

@@ -1,5 +1,6 @@
 //! Parses literal colors and retains colors that need node or system values.
 
+use crate::sort::sort_by_key;
 use std::rc::Rc;
 
 use crate::geometry::Color;
@@ -370,7 +371,7 @@ pub(super) fn inactive_stops(input: &str) -> Vec<std::ops::Range<usize>> {
     if parse_expr(input, 0, &mut record).is_err() {
         return Vec::new();
     }
-    stops.sort_unstable_by_key(|span| span.start);
+    sort_by_key(&mut stops, |span| span.start);
     stops
 }
 

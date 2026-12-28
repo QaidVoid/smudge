@@ -9,6 +9,7 @@
 //! to it: a binding pushes an update onto a queue and the frame drains that
 //! queue, so every mutation of the tree happens in one place and in one order.
 
+use crate::sort::sort_by_key;
 use std::any::Any;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
@@ -2367,9 +2368,9 @@ impl WidgetTree {
         let restacked = children_differ_in_order(&node.children, &children);
 
         let mut reordered_ids = children.clone();
-        reordered_ids.sort_unstable();
+        sort_by_key(&mut reordered_ids, |id| *id);
         let mut current = node.children.clone();
-        current.sort_unstable();
+        sort_by_key(&mut current, |id| *id);
         assert_eq!(
             reordered_ids, current,
             "set_children reorders the children the node already has"

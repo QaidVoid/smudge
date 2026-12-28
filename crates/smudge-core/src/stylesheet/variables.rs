@@ -1,3 +1,4 @@
+use crate::sort::sort_by_key;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -73,7 +74,7 @@ impl<'a> Program<'a> {
             });
         })?;
         arguments?;
-        refs.sort_unstable_by_key(|r| r.start);
+        sort_by_key(&mut refs, |r| r.start);
         Ok(Self { text, refs })
     }
 

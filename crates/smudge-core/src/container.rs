@@ -6,6 +6,7 @@
 //! size then style what is inside, and a second layout fills the container
 //! while its size stays. So no answer can change the size it came from.
 
+use crate::sort::sort_by_key;
 use std::collections::HashMap;
 
 use slotmap::SecondaryMap;
@@ -90,7 +91,7 @@ fn run(tree: &mut WidgetTree, asks: bool, inner: Engine<'_>) {
             (depth, id, name, contained)
         })
         .collect();
-    order.sort_unstable_by_key(|(depth, id, ..)| (*depth, *id));
+    sort_by_key(&mut order, |(depth, id, ..)| (*depth, *id));
     let mut inside = HashMap::with_capacity(order.len());
     for (_, id, ..) in &order {
         let node = tree.nodes[*id].taffy;

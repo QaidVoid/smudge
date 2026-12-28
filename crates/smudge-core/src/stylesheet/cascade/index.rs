@@ -1,3 +1,4 @@
+use crate::sort::sort_by_key;
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::rc::{Rc, Weak};
@@ -456,7 +457,7 @@ impl Index {
     }
 
     pub(super) fn sort(&self, rows: &mut [RowId]) {
-        rows.sort_unstable_by_key(|&id| self.get(id).order_key(id.source));
+        sort_by_key(rows, |&id| self.get(id).order_key(id.source));
     }
 
     pub(super) fn is_empty(&self) -> bool {
