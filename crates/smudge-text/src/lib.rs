@@ -39,6 +39,7 @@
 
 mod a11y;
 mod chrome;
+mod counts;
 mod document;
 mod fallback;
 
@@ -91,6 +92,7 @@ mod text_area;
 mod text_input;
 mod tooltip;
 
+pub use counts::FrameCounts;
 pub use document::TextDocument;
 pub use input::{CaretRange, Editor, EditorParagraph};
 #[doc(hidden)]

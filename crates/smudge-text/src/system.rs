@@ -17,6 +17,7 @@ use std::{
     thread::JoinHandle,
 };
 
+use crate::counts::FrameCounts;
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 
 /// The font and layout contexts a thread lays text out with.
@@ -336,6 +337,22 @@ impl TextSystem {
             result = Some(f(system));
         });
         result.expect("with_current calls its closure once")
+    }
+
+    /// Runs `frame`, and returns its result with how much text work it did on
+    /// this thread. A test asserts with it that a frame shapes only the text
+    /// that changed.
+    ///
+    /// ```
+    /// use smudge_text::{TextLayout, TextStyle, TextSystem};
+    ///
+    /// let style = TextStyle::default();
+    /// let (_, counts) =
+    ///     TextSystem::frame_counts(|| TextLayout::new("Valley", &style, None));
+    /// assert_eq!((counts.shapes, counts.line_breaks), (1, 1));
+    /// ```
+    pub fn frame_counts<R>(frame: impl FnOnce() -> R) -> (R, FrameCounts) {
+        crate::counts::during(frame)
     }
 
     /// Reads this thread's font revision for caches of shaped text.

@@ -56,9 +56,112 @@ fn a_press_repaints_the_button_and_the_label_only() {
 ## Testing what a control does
 
 A pointer coordinate pins the test to where the layout happened to put a
-control, and it breaks when padding changes. The accessibility projection is
-public, so a test can find a control by the role and name a screen reader
-hears, then drive it the way a keyboard does.
+control, and it breaks when padding changes. Find a control by the role and
+the name that a screen reader hears instead:
+
+```rust
+use smudge::core::app::{App, AppConfig, RepaintMode};
+use smudge::core::selector::{Selector, SelectorError};
+use smudge::prelude::*;
+
+#[test]
+fn a_name_is_saved() -> Result<(), SelectorError> {
+    TextSystem::bundled_only().install();
+
+    let (name, saved) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
+    let (typed, shown) = (name.clone(), saved.clone());
+    let mut app = App::new(
+        AppConfig {
+            viewport: Size::new(240.0, 120.0),
+            scale: 1.0,
+            clear_color: Color::WHITE.into(),
+            repaint: RepaintMode::Damage,
+        },
+        move || {
+            column()
+                .child(text_input(typed).accessible_label("Name"))
+                .child(button("Save").on_press(move || saved.set(name.get())))
+        },
+    );
+    app.frame();
+
+    Selector::parse("role:text-input[Name]")?.type_text(&mut app, "Ada")?;
+    app.frame();
+    Selector::parse("role:button[Save]")?.press(&mut app)?;
+    assert_eq!(shown.get(), "Ada");
+    Ok(())
+}
+```
+
+### Selectors
+
+| Selector | What it matches |
+|---|---|
+| `role:button` | A node of this [role](/guide/accessibility) |
+| `role:button[Save]` | A node of this role with this accessible name |
+| `text:Ready` | A node with this accessible name or this value |
+| `role:dialog[Rename] >> role:button[Save]` | The button inside the one dialog |
+| `role:window[Tools] >> role:button[Save]` | The button in the window with this title |
+
+Names are compared whole. A role is written in lower case with hyphens, as
+in `text-input` and `menu-item`. There is no selector for the key of a list
+row. Name the row and what is inside it by what they show.
+
+A selector has to match exactly one node over all the windows of the app.
+`app.find(&selector)` returns the node, or an error that says what is wrong:
+
+| `SelectorError` | Meaning |
+|---|---|
+| `Parse` | The text is no selector. |
+| `NotFound` | Nothing matches. |
+| `Ambiguous` | Several nodes match. It lists the window and the role of each. Name the one around it with `>>`. |
+| `Gone` | The node or its window went away before it got the whole input. |
+| `Refused` | The node is disabled, blocked by a dialog, or takes no such input. |
+
+A selector holds no node. It looks again on each use, so it follows a row
+through a reorder and finds a view that was built anew.
+
+`Harness` from [`smudge-test`](/reference/crates) takes selectors as text:
+`harness.press("role:button[Save]")`, `harness.type_into(selector, text)`,
+`harness.find(selector)`, and `harness.wait_for(selector, frames)`, which
+runs frames until the node shows. Each returns a `Result`.
+
+### Scripts
+
+A `Script` holds a step on each line. A closure of yours runs the frames
+between them:
+
+```rust
+use smudge::core::app::App;
+use smudge::core::selector::Script;
+
+fn rename(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+    let script = Script::parse(
+        r#"
+        # The dialog opens in the same window.
+        press role:button[Rename]
+        wait role:dialog[Rename]
+        type "Valley" into role:text-input[Name]
+        press role:dialog[Rename] >> role:button[Save]
+        "#,
+    )?;
+    script.run(app, |app| {
+        app.frame();
+    })?;
+    Ok(())
+}
+```
+
+A step that fails ends the script with a `ScriptError`, which names its line.
+`wait` gives up after 120 frames. Nothing closes a window headless, so an app
+with several windows needs a closure that applies the
+[window commands](#window-commands) and runs a frame of each of
+`app.surfaces()`.
+
+### Driving the keyboard
+
+To check the way a keyboard user takes, send the keys themselves and read the
+state from the accessibility projection:
 
 ```rust
 use smudge::core::app::{App, AppConfig, RepaintMode};
@@ -121,10 +224,11 @@ its press handler. The test proves the keyboard path end to end: the focus
 order, the key, the write to the signal, and the state the projection
 reports on the next frame.
 
-`App::press(id)` is the shortcut when a test only cares that a control acts.
-It sends the accessibility activation a screen reader sends, so the handler
-runs without a focus or a key. Use it for a control's effect, and the
-keyboard path above for the way a keyboard user reaches that effect.
+`Selector::press` and `App::press(id)` are the shortcut when a test only cares
+that a control acts. They send the accessibility activation a screen reader
+sends, so the handler runs without a focus or a key. Use them for a control's
+effect, and the keyboard path above for the way a keyboard user reaches that
+effect.
 
 Neither replaces a screen reader. The projection is the same tree the window
 hands to one, but a test never hears speech, moves the reader's cursor, or
@@ -138,9 +242,22 @@ sees how the platform reports a name. Those stay a manual check.
 | `nodes_painted` | How many nodes regenerated their paint. |
 | `damage_rects` | How many rectangles the damage was merged into. |
 | `damage_pixels` | How many physical pixels the frame repaints. |
+| `measure_queries` | How many times the layout asked a widget for its size. |
+| `layout_cache_hits` | How many of these a size from before answered. |
 | `flush`, `layout`, `paint`, `list`, `damage` | How long each phase took. |
 
 These make performance part of a test. A test can state that a color change skips layout, or that typing a character repaints the input and nothing else, and fail when a change makes the frame do more work than it should.
+
+`TextSystem::frame_counts` runs a frame and counts its text work: how many
+texts it shaped, how often it broke lines, and how often a label answered from
+what it had.
+
+```rust
+let (_, counts) = TextSystem::frame_counts(|| {
+    app.frame();
+});
+assert_eq!(counts.shapes, 1, "only the changed label is shaped");
+```
 
 ## Checking pixels
 

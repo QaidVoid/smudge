@@ -289,6 +289,7 @@ impl TextLayout {
         // renderer can quantize them itself.
         #[cfg(test)]
         SHAPES.with(|shapes| shapes.set(shapes.get() + 1));
+        crate::counts::count(|counts| counts.shapes += 1);
         system.check_fonts(text, &style.family);
         let family = system.fallback.stack(&style.family);
         let mut builder = system
@@ -881,6 +882,7 @@ fn break_natural<B: Brush>(layout: &mut parley::Layout<B>, width: Option<f32>) {
             ..Default::default()
         },
     );
+    crate::counts::count(|counts| counts.line_breaks += 1);
     layout.break_all_lines(width);
 }
 
@@ -888,6 +890,7 @@ fn break_natural<B: Brush>(layout: &mut parley::Layout<B>, width: Option<f32>) {
 /// All lines share a right edge. Content wider than the box overflows to
 /// the left, where a field can reveal it with a negative scroll offset.
 pub(crate) fn break_rtl<B: Brush>(layout: &mut parley::Layout<B>, wrap: Option<f32>, width: f32) {
+    crate::counts::count(|counts| counts.line_breaks += 1);
     layout.set_alignment(Alignment::Start, Default::default());
     break_to_widths(layout, wrap, |_| width);
 }
@@ -1515,6 +1518,7 @@ impl RichLayout {
                 for (range, width) in spacing {
                     builder.push(StyleProperty::WordSpacing(*width), range.clone());
                 }
+                crate::counts::count(|counts| counts.shapes += 1);
                 builder.build(&shown)
             };
             let mut layout = build(&[]);

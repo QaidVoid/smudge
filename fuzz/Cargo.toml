@@ -66,6 +66,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "selector"
+path = "fuzz_targets/selector.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "stylesheet"
 path = "fuzz_targets/stylesheet.rs"
 test = false

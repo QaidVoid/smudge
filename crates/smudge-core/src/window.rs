@@ -1377,6 +1377,13 @@ impl<T: PartialEq> Shown<T> {
     }
 }
 
+impl WindowBook {
+    /// Returns the title that the window shows, for code outside of bindings.
+    pub(crate) fn shown_title(&self) -> String {
+        self.shown_title.value.clone()
+    }
+}
+
 /// The window state of one surface.
 ///
 /// The surface owns the book. Any owner under the surface's root reaches it,

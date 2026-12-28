@@ -204,7 +204,7 @@ struct CachedRuns {
 
 impl Label {
     /// Creates a label with the default style until it mounts.
-    fn new(text: String) -> Label {
+    pub(crate) fn new(text: String) -> Label {
         Label {
             text,
             sign: false,
@@ -372,12 +372,16 @@ impl Widget for Label {
                 // back to max content, so the cache key the next measure
                 // reads never describes a state the label was not left in.
                 self.shape_and_show(painted.unwrap_or(None));
+            } else {
+                crate::counts::count(|counts| counts.text_cache_hits += 1);
             }
             return self.min_content;
         }
         let max_width = wrap_width(input.available_width);
         if self.broken_width != Some(max_width) {
             self.shape_and_show(max_width);
+        } else {
+            crate::counts::count(|counts| counts.text_cache_hits += 1);
         }
         Some(self.layout.with(|layout| {
             layout
@@ -620,7 +624,7 @@ impl LabelExt for Element<Label> {
 }
 
 /// Writes `text` into the label and relays it out when it changed.
-fn set_text(label: &mut Label, text: String) -> Dirty {
+pub(crate) fn set_text(label: &mut Label, text: String) -> Dirty {
     if label.text == text {
         return Dirty::Clean;
     }

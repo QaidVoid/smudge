@@ -1102,12 +1102,16 @@ impl Widget for RichText {
                 self.shape_and_break(Some(0.0));
                 self.min_content = self.layout.borrow().as_ref().map(RichLayout::size);
                 self.shape_and_break(painted.unwrap_or(None));
+            } else {
+                crate::counts::count(|counts| counts.text_cache_hits += 1);
             }
             return self.min_content;
         }
         let max_width = wrap_width(input.available_width);
         if self.broken_width != Some(max_width) {
             self.shape_and_break(max_width);
+        } else {
+            crate::counts::count(|counts| counts.text_cache_hits += 1);
         }
         self.layout.borrow().as_ref().map(RichLayout::size)
     }

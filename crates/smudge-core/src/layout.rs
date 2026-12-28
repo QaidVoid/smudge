@@ -1126,6 +1126,7 @@ impl WidgetTree {
             nodes,
             taffy,
             measure_queries,
+            measure_hits,
             scale,
             ..
         } = self;
@@ -1151,7 +1152,7 @@ impl WidgetTree {
                         |known, available| {
                             *measure_queries += 1;
                             let measured = node.and_then(|node| {
-                                node.measure(MeasureInput {
+                                let input = MeasureInput {
                                     known_width: known
                                         .width
                                         .map(|width| (width - inset.width).max(0.0)),
@@ -1161,7 +1162,8 @@ impl WidgetTree {
                                     available_width: from_engine(available.width),
                                     available_height: from_engine(available.height),
                                     scale: *scale,
-                                })
+                                };
+                                node.measure(input, measure_hits)
                             });
                             measured
                                 .map(|size| TaffySize {

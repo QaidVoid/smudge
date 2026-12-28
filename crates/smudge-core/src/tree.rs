@@ -451,9 +451,11 @@ impl Node {
     }
 
     /// Returns the widget's size for `input`, asking the widget only when it
-    /// gave no answer for an equal input since the node's last layout mark.
-    fn measure(&mut self, input: MeasureInput) -> Option<Size> {
+    /// gave no answer for an equal input since the node's last layout mark. An
+    /// answer from before counts as one of the `hits`.
+    fn measure(&mut self, input: MeasureInput, hits: &mut u32) -> Option<Size> {
         if let Some((_, size)) = self.measures.iter().find(|(kept, _)| *kept == input) {
+            *hits += 1;
             return *size;
         }
         self.measure_fresh(input)
@@ -1119,6 +1121,8 @@ pub(crate) struct WidgetTree {
     /// How many sizes the layout engine asked widgets for since the app
     /// last took the count.
     measure_queries: u32,
+    /// How many of these queries a size from before answered.
+    measure_hits: u32,
     /// The deepest node the pointer is over, or `None` when it is over no
     /// node that can respond.
     hovered: Option<WidgetId>,
@@ -1429,6 +1433,7 @@ impl WidgetTree {
             scale: 1.0,
             layout_runs: 0,
             measure_queries: 0,
+            measure_hits: 0,
             hovered: None,
             hover_hit: None,
             hover_regions: Vec::new(),
@@ -4421,8 +4426,14 @@ impl WidgetTree {
 
     /// Returns how many sizes the layout engine asked widgets for since the
     /// last call, and starts the count again.
-    pub(crate) fn take_measure_queries(&mut self) -> u32 {
-        std::mem::take(&mut self.measure_queries)
+    pub(crate) fn take_measure_queries(&mut self) -> (u32, u32) {
+        let queries = std::mem::take(&mut self.measure_queries);
+        (queries, std::mem::take(&mut self.measure_hits))
+    }
+
+    /// Returns the top node of the tree, once the app built it.
+    pub(crate) fn top(&self) -> Option<WidgetId> {
+        self.root
     }
 }
 

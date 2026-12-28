@@ -47,6 +47,7 @@ use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, PixelRect, Point, Rect, Size};
 use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers, Pointer, PointerButton, PointerId};
 use smudge_core::paint::{DisplayList, ExternalTable};
+use smudge_core::selector::{NodeRef, Selector, SelectorError};
 use smudge_core::theme::ColorValue;
 use smudge_core::timer::VirtualClock;
 use smudge_core::window::SurfaceId;
@@ -523,6 +524,85 @@ impl Harness {
     /// the tick callback.
     pub fn app(&mut self) -> &mut App {
         &mut self.app
+    }
+
+    /// Returns the one node that `selector` names, over all the windows of the
+    /// app, as the last frames left them. [`smudge_core::selector`] describes
+    /// how a selector is written.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the text is no selector, and when no node or
+    /// several nodes match it.
+    ///
+    /// ```
+    /// use smudge_core::semantics::Role;
+    /// use smudge_core::widget::panel;
+    /// use smudge_test::Harness;
+    ///
+    /// # fn main() -> Result<(), smudge_core::selector::SelectorError> {
+    /// let mut harness = Harness::new(120.0, 80.0, 1.0, || {
+    ///     panel().role(Role::Button).accessible_label("Save")
+    /// });
+    /// harness.frame();
+    /// let save = harness.find("role:button[Save]")?;
+    /// assert_eq!(save.surface, harness.app().root_surface());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn find(&self, selector: &str) -> Result<NodeRef, SelectorError> {
+        self.app.find(&Selector::parse(selector)?)
+    }
+
+    /// Presses the node that `selector` names, as Enter, Space and a screen
+    /// reader do. The next frame shows what that changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`Selector::press`] returns.
+    pub fn press(&mut self, selector: &str) -> Result<NodeRef, SelectorError> {
+        Selector::parse(selector)?.press(&mut self.app)
+    }
+
+    /// Focuses the node that `selector` names and types `text` there. The next
+    /// frame shows it.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`Selector::type_text`] returns.
+    pub fn type_into(&mut self, selector: &str, text: &str) -> Result<NodeRef, SelectorError> {
+        Selector::parse(selector)?.type_text(&mut self.app, text)
+    }
+
+    /// Runs up to `frames` frames of every window until `selector` names a
+    /// node, and returns it.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`Harness::find`] returns after the last frame, and at
+    /// once when the text is no selector or several nodes match it.
+    pub fn wait_for(&mut self, selector: &str, frames: u32) -> Result<NodeRef, SelectorError> {
+        let selector = Selector::parse(selector)?;
+        for _ in 0..frames {
+            match self.app.find(&selector) {
+                Err(SelectorError::NotFound { .. }) => self.frame_all(),
+                found => return found,
+            }
+        }
+        self.app.find(&selector)
+    }
+
+    /// Runs one frame of every window of the app.
+    pub fn frame_all(&mut self) {
+        let root = self.app.root_surface();
+        let open: Vec<SurfaceId> = self.app.surfaces().collect();
+        for surface in open {
+            if surface == root {
+                self.frame();
+            } else if self.app.surfaces().any(|open| open == surface) {
+                self.surface(surface).frame();
+            }
+        }
     }
 
     /// Injects one input event into the app, between frames.

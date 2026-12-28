@@ -161,3 +161,113 @@ fn the_close_button_asks_to_close_the_window() {
     let root = app.root_surface();
     assert_eq!(app.take_window_commands(), vec![(root, WindowCommand::Close)]);
 }
+
+mod selectors {
+    use smudge::core::app::{App, AppConfig, RepaintMode};
+    use smudge::core::selector::{Selector, SelectorError};
+    use smudge::prelude::*;
+
+    #[test]
+    fn a_name_is_saved() -> Result<(), SelectorError> {
+        TextSystem::bundled_only().install();
+
+        let (name, saved) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
+        let (typed, shown) = (name.clone(), saved.clone());
+        let mut app = App::new(
+            AppConfig {
+                viewport: Size::new(240.0, 120.0),
+                scale: 1.0,
+                clear_color: Color::WHITE.into(),
+                repaint: RepaintMode::Damage,
+            },
+            move || {
+                column()
+                    .child(text_input(typed).accessible_label("Name"))
+                    .child(button("Save").on_press(move || saved.set(name.get())))
+            },
+        );
+        app.frame();
+
+        Selector::parse("role:text-input[Name]")?.type_text(&mut app, "Ada")?;
+        app.frame();
+        Selector::parse("role:button[Save]")?.press(&mut app)?;
+        assert_eq!(shown.get(), "Ada");
+        Ok(())
+    }
+}
+
+mod scripts {
+    use smudge::core::app::App;
+    use smudge::core::selector::Script;
+
+    fn rename(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+        let script = Script::parse(
+            r#"
+            # The dialog opens in the same window.
+            press role:button[Rename]
+            wait role:dialog[Rename]
+            type "Valley" into role:text-input[Name]
+            press role:dialog[Rename] >> role:button[Save]
+            "#,
+        )?;
+        script.run(app, |app| {
+            app.frame();
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn the_script_renames() {
+        use smudge::core::app::{AppConfig, RepaintMode};
+        use smudge::prelude::*;
+        use smudge::widgets::modal;
+
+        TextSystem::bundled_only().install();
+        let (open, name) = (RwSignal::new(false), RwSignal::new(String::new()));
+        let (show, typed) = (open.clone(), name.clone());
+        let mut app = App::new(
+            AppConfig {
+                viewport: Size::new(300.0, 200.0),
+                scale: 1.0,
+                clear_color: Color::WHITE.into(),
+                repaint: RepaintMode::Damage,
+            },
+            move || {
+                let close = open.clone();
+                column()
+                    .child(button("Rename").on_press(move || show.set(true)))
+                    .child(modal(open, move || {
+                        let close = close.clone();
+                        column()
+                            .accessible_label("Rename")
+                            .child(text_input(typed.clone()).accessible_label("Name"))
+                            .child(button("Save").on_press(move || close.set(false)))
+                    }))
+            },
+        );
+        rename(&mut app).unwrap();
+        assert_eq!(name.get(), "Valley");
+    }
+}
+
+#[test]
+fn text_work() {
+    TextSystem::bundled_only().install();
+    let shown = RwSignal::new(1);
+    let count = shown.clone();
+    let mut app = App::new(
+        AppConfig {
+            viewport: Size::new(200.0, 100.0),
+            scale: 1.0,
+            clear_color: Color::WHITE.into(),
+            repaint: RepaintMode::Damage,
+        },
+        move || column().child(label("Total")).child(label(move || count.get().to_string())),
+    );
+    app.frame();
+    shown.set(2);
+    let (_, counts) = TextSystem::frame_counts(|| {
+        app.frame();
+    });
+    assert_eq!(counts.shapes, 1, "only the changed label is shaped");
+}

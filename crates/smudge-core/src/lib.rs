@@ -34,6 +34,7 @@ pub mod path;
 pub mod reactive;
 pub mod renderer;
 pub mod restore;
+pub mod selector;
 pub mod semantics;
 pub mod style;
 pub mod stylesheet;

@@ -162,6 +162,9 @@ pub struct FrameStats {
     /// Nested containers that ask a child for its size under several
     /// constraints show here as several questions per child.
     pub measure_queries: u32,
+    /// How many of [`FrameStats::measure_queries`] the layout pass answered
+    /// from the sizes that the widgets gave before, without asking them.
+    pub layout_cache_hits: u32,
     /// How many tasks the last call to [`App::run_tasks`] polled.
     pub tasks_polled: u32,
     /// How many ready tasks the last call to [`App::run_tasks`] left to the
@@ -2615,7 +2618,10 @@ impl App {
             }
         };
         self.surface.stats.flush_rounds = rounds;
-        self.surface.stats.measure_queries = self.surface.tree.take_measure_queries();
+        (
+            self.surface.stats.measure_queries,
+            self.surface.stats.layout_cache_hits,
+        ) = self.surface.tree.take_measure_queries();
         let retry_reveal = self.surface.tree.finish_frame_layout(settled);
         drop(quiet);
         self.note_handled();

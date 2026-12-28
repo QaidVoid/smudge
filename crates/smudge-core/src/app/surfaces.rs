@@ -356,6 +356,18 @@ impl App {
             .map(|surface| surface.id)
     }
 
+    /// Returns the tree of each surface with the title of its window. A popup
+    /// that shows a part of another surface has no tree of its own.
+    pub(crate) fn shown_trees(&self) -> impl Iterator<Item = (SurfaceId, String, &WidgetTree)> {
+        std::iter::once(&self.surface)
+            .chain(self.others.iter().map(|slot| &slot.surface))
+            .filter(|surface| surface.id == self.root_id || !surface.is_over())
+            .map(|surface| {
+                let title = surface.window.borrow().shown_title();
+                (surface.id, title, &surface.tree)
+            })
+    }
+
     /// Lends a surface, on which the methods of the app act until it is
     /// dropped, or returns `None` when the app has no such surface or it has
     /// closed.
