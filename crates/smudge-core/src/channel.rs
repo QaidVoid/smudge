@@ -75,7 +75,7 @@ use std::sync::{Arc, Mutex, Weak as ArcWeak};
 use crate::reactive::runtime::{self, ChannelOwner, OwnerData};
 
 /// The callback that asks the platform for the frame that drains a channel.
-type RemoteWaker = Arc<dyn Fn() + Send + Sync>;
+pub(crate) type RemoteWaker = Arc<dyn Fn() + Send + Sync>;
 
 /// Why a poisoned queue lock is an invariant break: the lock is held only to
 /// push, pop, close and read the length, and none of those runs user code.
@@ -425,7 +425,9 @@ type Drain = Box<dyn FnMut(usize, &ChannelOwner<'_>)>;
 #[derive(Default)]
 pub(crate) struct ChannelBook {
     /// The waker that channels created from now on start with.
-    waker: Option<RemoteWaker>,
+    pub(crate) waker: Option<RemoteWaker>,
+    /// The tasks of the application, once it spawned one.
+    pub(crate) tasks: Option<Rc<dyn crate::task::Tasks>>,
     /// The id the next receiver gets.
     next_id: u64,
     /// The receivers, in creation order, so a frame drains the channels in
@@ -537,6 +539,9 @@ pub(crate) fn install_waker(book: &Rc<RefCell<ChannelBook>>, waker: RemoteWaker)
     let mut borrowed = book.borrow_mut();
     for receiver in &borrowed.receivers {
         receiver.channel.set_waker(Arc::clone(&waker));
+    }
+    if let Some(tasks) = &borrowed.tasks {
+        tasks.set_remote_waker(Arc::clone(&waker));
     }
     borrowed.waker = Some(waker);
 }

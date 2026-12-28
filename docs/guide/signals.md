@@ -385,9 +385,89 @@ provide_context(Settings { compact: true });
 let compact = use_context::<Settings>().map_or(false, |s| s.compact);
 ```
 
+## Async work
+
+A handler must return at once, so work that takes time goes into a task. `spawn` runs a future on the thread that runs the window, inside the scope that spawned it. Between two awaits a task reads and writes signals like a handler does. `spawn_blocking` runs a closure on another thread and gives its result back to the task:
+
+```rust
+use smudge::core::task::{spawn, spawn_blocking};
+
+let lines = RwSignal::new(None::<usize>);
+let shown = lines.clone();
+
+let build = move || {
+    column()
+        .child(button("Count the lines").on_press(move || {
+            let lines = lines.clone();
+            spawn(async move {
+                let text = spawn_blocking(|| std::fs::read_to_string("notes.txt")).await;
+                lines.set(text.ok().map(|text| text.lines().count()));
+            })
+            .detach();
+        }))
+        .child(label(move || match shown.get() {
+            Some(count) => format!("{count} lines"),
+            None => String::from("Not counted yet"),
+        }))
+};
+```
+
+`spawn` returns a `TaskHandle`, and dropping it cancels the task. Keep the handle where a newer task should replace the older one, and call `detach` where the task may run to its end. In both cases the task also ends when its scope is cleaned up, so a task that an element of a `show` spawned never writes into a view that is gone. The scope is the element whose handler or build closure spawned the task. For a task that outlives every view, spawn it in the setup closure of `run_with`.
+
+These futures need nothing but the app:
+
+- **`sleep`** waits on the app's clock. A test that advances the clock sees the task go on without waiting.
+- **`next_frame`** asks for a frame of the task's window and goes on once it has run, so a layout that follows from the signals written before is done. While the window is hidden it waits.
+- **`yield_now`** lets the app handle input and draw between two steps of a long computation.
+- **`spawn_blocking`** gives the result of a closure that runs on another thread. The web has no threads, so it does not exist there.
+
+Any other future works as long as it brings no runtime with it, which includes the channels and locks of most async crates. A client that needs a runtime of its own keeps it on a thread, and that thread sends the results through a [channel](#messages-from-other-threads).
+
+```rust
+use std::time::Duration;
+
+use smudge::core::task::{sleep, spawn};
+
+let status = RwSignal::new("Copied");
+let hide = status.clone();
+spawn(async move {
+    sleep(Duration::from_secs(2)).await;
+    hide.set("");
+})
+.detach();
+```
+
+In a browser, a promise becomes a future with `JsFuture` from the `wasm-bindgen-futures` crate, which `web-sys` also passes on:
+
+```rust
+use smudge::core::task::spawn;
+use web_sys::js_sys::futures::JsFuture;
+
+let status = RwSignal::new(String::from("Loading"));
+let shown = status.clone();
+spawn(async move {
+    let Some(window) = web_sys::window() else { return };
+    let reply = JsFuture::from(window.fetch_with_str("/news.json")).await;
+    shown.set(String::from(if reply.is_ok() { "Loaded" } else { "Offline" }));
+})
+.detach();
+```
+
+### When tasks run
+
+The app polls the tasks that something woke once per turn of its event loop, whether or not a window shows it. One turn polls at most 64 tasks, and stops earlier once they took a quarter of the time between two frames. The rest goes first in the next turn, after the input that came meanwhile. A single poll is never interrupted, so a computation that takes longer than that between two awaits holds up the window. Move it into `spawn_blocking`, or put a `yield_now` between its steps.
+
+A task that waits costs nothing, and an app whose tasks all wait sleeps. If you drive an `App` without a window or the test harness, call `App::run_tasks` before each `App::frame`. `App::next_task_step` tells when the next call is due.
+
+### Cancelling blocking work
+
+A cancelled task drops the future it waits for. If that is the result of `spawn_blocking` and the closure has not started, the closure never runs. A closure that has started cannot be stopped. It runs to its end, and its result is dropped. Let a long one check an `AtomicBool` between its steps, as [Work off the UI thread](/guide/recipes/work-off-the-ui-thread) shows. `Blocking::try_cancel` tells which of the two it was, and `Blocking::detach` lets the closure run in any case.
+
+The pool has at most four threads for the whole process, and no more than the machine has cores. Image loading uses it as well. Further closures wait in the order they came. A closure that blocks for as long as the app runs, such as one that listens on a socket, belongs on a thread of its own with a channel.
+
 ## Messages from other threads
 
-Signals live on the thread that runs the window, so a network reply, a line of subprocess output or a file notification cannot write one. `channel` hands the other side a `UiSender` instead. Create it inside the build closure, move the sender to the thread, and the handler runs on the application's thread and writes signals like any other code:
+Signals live on the thread that runs the window, so a network reply, a line of subprocess output or a file notification cannot write one. `channel` hands the other side a `UiSender` instead. Use it when a thread sends more than one value. For a single result, a [task](#async-work) is shorter. Create the channel inside the build closure, move the sender to the thread, and the handler runs on the application's thread and writes signals like any other code:
 
 ```rust
 use smudge::core::channel::channel;

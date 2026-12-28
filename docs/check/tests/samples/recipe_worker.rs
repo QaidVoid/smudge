@@ -43,6 +43,54 @@ fn spawn_export(
 
 include!("recipe_worker_view.rs");
 
+#[cfg(not(target_arch = "wasm32"))]
+mod without_progress {
+    use smudge::prelude::*;
+
+    fn write_file(path: &str) -> String { format!("Saved {path}") }
+
+    use smudge::core::task::{spawn, spawn_blocking};
+
+    fn save_view(path: String) -> Element<Panel> {
+        let status = RwSignal::new(format!("Exporting {path}"));
+        let shown = status.clone();
+        spawn(async move {
+            status.set(spawn_blocking(move || write_file(&path)).await);
+        })
+        .detach();
+        column().child(label(move || shown.get()))
+    }
+
+    #[test]
+    fn the_view_shows_what_the_job_returns() {
+        use smudge::core::app::{App, AppConfig, RepaintMode};
+        use smudge::core::semantics::Role;
+
+        TextSystem::bundled_only().install();
+        let mut app = App::new(
+            AppConfig {
+                viewport: Size::new(240.0, 120.0),
+                scale: 1.0,
+                clear_color: Color::WHITE.into(),
+                repaint: RepaintMode::Damage,
+            },
+            || save_view(String::from("island.map")),
+        );
+        let (wake, woken) = std::sync::mpsc::channel();
+        app.set_remote_waker(move || { let _ = wake.send(()); });
+        app.run_tasks();
+        while !app.run_tasks() {
+            let patience = std::time::Duration::from_secs(20);
+            woken.recv_timeout(patience).expect("the job ends");
+        }
+        app.frame();
+        let nodes = app.semantics_nodes();
+        let shown = nodes.iter().find(|node| node.role == Role::Label);
+        let text = shown.and_then(|node| node.value.as_deref());
+        assert_eq!(text, Some("Saved island.map"));
+    }
+}
+
 #[test]
 fn the_view_and_the_window_build() {
     use smudge::prelude::*;

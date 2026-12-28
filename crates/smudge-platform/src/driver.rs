@@ -1898,6 +1898,7 @@ impl Driver {
     pub(crate) fn turn_watched(&mut self) -> (Option<Instant>, bool) {
         let panes = self.panes.len();
         let due = earliest(self.next_deadline(), self.await_late_work());
+        let due = earliest(due, self.app.next_task_step());
         let until = self.turn();
         let ran = due.is_some_and(|due| due <= self.app.now()) || panes != self.panes.len();
         (until, ran)
@@ -1920,6 +1921,9 @@ impl Driver {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.run_late_work();
+        if runs_timers {
+            self.run_tasks();
+        }
         let wait = self.wait(runs_timers);
         self.run_requests();
         self.each(|pane, app| {
@@ -1930,7 +1934,19 @@ impl Driver {
         let deadline = self.deadlines.front().map(|deadline| deadline.at);
         #[cfg(not(target_arch = "wasm32"))]
         let deadline = earliest(deadline, self.await_late_work());
-        earliest(wait, deadline)
+        let tasks = match self.stands_still() {
+            true => None,
+            false => self.app.next_task_step(),
+        };
+        earliest(earliest(wait, deadline), tasks)
+    }
+
+    /// Polls the tasks of the app that are ready, whether or not a window shows
+    /// it, unless nothing of it runs now.
+    pub(crate) fn run_tasks(&mut self) {
+        if !self.stands_still() && self.app.run_tasks() {
+            self.redraw_if_needed();
+        }
     }
 
     /// Runs the messages and effects that waited too long for a frame.
@@ -1973,9 +1989,12 @@ impl Driver {
 
     /// Returns whether the app waits for its first frame or for a window of
     /// another crate, and nothing of it runs meanwhile.
-    #[cfg(not(target_arch = "wasm32"))]
     fn stands_still(&self) -> bool {
-        self.panes.iter().any(Pane::is_held) || self.is_stopped()
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.panes.iter().any(Pane::is_held) {
+            return true;
+        }
+        self.is_stopped()
     }
 
     /// Runs the timers that are due, if `runs_timers`, and returns when the next

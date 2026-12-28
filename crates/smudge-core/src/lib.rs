@@ -37,6 +37,7 @@ pub mod restore;
 pub mod semantics;
 pub mod style;
 pub mod stylesheet;
+pub mod task;
 pub mod text;
 pub mod theme;
 pub mod timer;

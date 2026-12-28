@@ -17,9 +17,9 @@ use smudge_core::input::{InputEvent, Pointer, PointerButton, PointerId};
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::style::{WritingDirection, pct, px};
 use smudge_core::theme::ColorValue;
-use smudge_core::timer;
 use smudge_core::widget::panel;
 use smudge_core::window::{self, Cursor, Haptic, OpenUrlError, WindowAttributes};
+use smudge_core::{task, timer};
 use smudge_text::{TextInputExt, TextSystem, text_input};
 
 use super::{DEFAULT_PERIOD, Driver};
@@ -1232,4 +1232,164 @@ fn a_presenter_that_reads_no_areas_gets_them_only_while_the_devtools_show() {
     let mut changed = presents.iter().filter(|damage| !damage.is_empty());
     let areas = changed.next().expect("the bar has grown");
     assert_ne!(*areas, whole(120, 80));
+}
+
+/// Spawns a task that counts its polls and wakes itself, without end.
+fn restless(polls: &Rc<Cell<u32>>) {
+    let polls = Rc::clone(polls);
+    task::spawn(async move {
+        loop {
+            polls.set(polls.get() + 1);
+            task::yield_now().await;
+        }
+    })
+    .detach();
+}
+
+#[test]
+fn a_task_opens_a_window_for_an_app_that_has_none() {
+    let mut system = FakeLoop::new();
+    let screen = Rc::clone(&system.screen);
+    let opened = Rc::new(RefCell::new(None));
+    let handle = Rc::clone(&opened);
+    let mut driver = system.start(panel, move |_| {
+        task::spawn(async move {
+            task::sleep(100 * MS).await;
+            let attributes = WindowAttributes::new().size(Size::new(40.0, 30.0));
+            handle.replace(Some(window::open(attributes, panel)));
+        })
+        .detach();
+    });
+    system.pass(&mut driver, 99 * MS);
+    assert!(opened.borrow().is_none());
+    system.pass(&mut driver, MS);
+    let window = opened.take().expect("the task went on");
+    let shown = system.screen_of(window.id());
+    assert_eq!(shown.presents.borrow().len(), 1);
+    assert!(screen.presents.borrow().is_empty(), "the first has none");
+    assert_eq!(system.settle(&mut driver), None, "the loop sleeps");
+}
+
+#[test]
+fn a_task_goes_on_while_the_window_is_hidden() {
+    let ended = Rc::new(Cell::new(false));
+    let end = Rc::clone(&ended);
+    let (mut system, mut driver) = started(move || {
+        task::spawn(async move {
+            task::sleep(50 * MS).await;
+            let ran = task::spawn_blocking(|| 1).await;
+            end.set(ran == 1);
+        })
+        .detach();
+        panel()
+    });
+    system.lose(&mut driver);
+    let presents = system.screen.presents.borrow().len();
+    system.pass(&mut driver, 50 * MS);
+    if !ended.get() {
+        system.sleep(&mut driver, None);
+    }
+    assert!(ended.get());
+    assert_eq!(system.screen.presents.borrow().len(), presents);
+}
+
+#[test]
+fn a_task_that_waits_keeps_nothing_awake_and_a_wake_draws_nothing() {
+    let waker = std::sync::Arc::new(std::sync::Mutex::new(None::<std::task::Waker>));
+    let polls = Rc::new(Cell::new(0));
+    let (kept, polled) = (std::sync::Arc::clone(&waker), Rc::clone(&polls));
+    let (mut system, mut driver) = started(move || {
+        task::spawn(std::future::poll_fn(move |context| {
+            polled.set(polled.get() + 1);
+            *kept.lock().expect("no thread panicked") = Some(context.waker().clone());
+            std::task::Poll::Pending
+        }))
+        .detach();
+        panel()
+    });
+    assert_eq!(system.settle(&mut driver), None);
+    let (presents, redraws) = (
+        system.screen.presents.borrow().len(),
+        system.screen.redraws.get(),
+    );
+    let before = polls.get();
+    std::thread::spawn(move || {
+        waker
+            .lock()
+            .expect("no thread panicked")
+            .take()
+            .map(std::task::Waker::wake)
+    })
+    .join()
+    .expect("a wake does not panic");
+    assert_eq!(system.sleep(&mut driver, None), None);
+    assert_eq!(polls.get(), before + 1);
+    assert_eq!(system.screen.presents.borrow().len(), presents);
+    assert_eq!(system.screen.redraws.get(), redraws);
+}
+
+#[test]
+fn a_task_that_wakes_itself_costs_a_turn_per_frame_with_any_number_of_windows() {
+    for windows in 0..=2 {
+        let mut system = FakeLoop::new();
+        let polls = [Rc::new(Cell::new(0)), Rc::new(Cell::new(0))];
+        let shown = RwSignal::new(0u32);
+        let (first, second) = (Rc::clone(&polls[0]), Rc::clone(&polls[1]));
+        let view = shown.clone();
+        let mut driver = system.start(
+            move || counter(view),
+            move |_| {
+                restless(&first);
+                restless(&second);
+            },
+        );
+        if windows > 0 {
+            system.create(&mut driver, 120, 80, 1.0);
+        }
+        if windows > 1 {
+            let view = shown.clone();
+            driver.app.configure(|_| {
+                window::open(WindowAttributes::new(), move || counter(view));
+            });
+        }
+        system.settle(&mut driver);
+        let before = polls[0].get();
+        shown.set(1);
+        system.settle(&mut driver);
+        assert_eq!(
+            polls[0].get(),
+            before + 1,
+            "one turn with {windows} windows"
+        );
+        assert_eq!(polls[1].get(), polls[0].get());
+        assert_eq!(driver.app.stats().tasks_polled, 2);
+        system.pass(&mut driver, 10 * DEFAULT_PERIOD);
+        let ran = polls[0].get() - before;
+        assert!((5..=20).contains(&ran), "ran {ran} times");
+    }
+}
+
+#[test]
+fn a_task_can_wait_for_one_frame_after_the_other() {
+    let frames = Rc::new(Cell::new(0));
+    let ran = Rc::clone(&frames);
+    let mut system = FakeLoop::new();
+    let mut driver = system.start(panel, move |_| {
+        task::spawn(async move {
+            for _ in 0..3 {
+                task::next_frame().await;
+                ran.set(ran.get() + 1);
+            }
+        })
+        .detach();
+    });
+    system.pass(&mut driver, 100 * MS);
+    assert_eq!(frames.get(), 0, "no window, no frame");
+    assert_eq!(system.settle(&mut driver), None, "the loop sleeps");
+    system.create(&mut driver, 120, 80, 1.0);
+    for _ in 0..3 {
+        system.settle(&mut driver);
+    }
+    assert_eq!(frames.get(), 3);
+    assert_eq!(system.settle(&mut driver), None);
 }

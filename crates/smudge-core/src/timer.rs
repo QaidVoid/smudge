@@ -138,6 +138,8 @@ impl VirtualClock {
 struct TimerEntry {
     /// The period of a repeating timer, or `None` for a one-shot.
     period: Option<Duration>,
+    /// Whether the timer only wakes a task.
+    wakes: bool,
     /// The time the timer fires at next.
     next: Cell<Instant>,
     /// The closure to run. Taken out while it runs, so a callback that drops
@@ -247,12 +249,14 @@ impl TimerBook {
 fn register(
     period: Option<Duration>,
     delay: Duration,
+    wakes: bool,
     run: Box<dyn FnMut()>,
 ) -> Option<Rc<TimerEntry>> {
     let (owner, book) = runtime::app_service(|root| &root.timer_book)?;
     let next = book.borrow().clock.now().checked_add(delay)?;
     let entry = Rc::new(TimerEntry {
         period,
+        wakes,
         next: Cell::new(next),
         run: RefCell::new(Some(run)),
         active: Cell::new(true),
@@ -277,7 +281,28 @@ fn register(
 ///
 /// Returns whether any timer was due.
 pub(crate) fn fire_due(book: &RefCell<TimerBook>) -> bool {
-    let mut round: Vec<_> = book.borrow().timers.clone();
+    let round = book.borrow().timers.clone();
+    fire_round(book, round)
+}
+
+/// Fires only the due timers that wake a task.
+pub(crate) fn wake_due(book: &RefCell<TimerBook>) {
+    let round: Vec<_> = {
+        let book = book.borrow();
+        let sleeps = || book.timers.iter().filter(|entry| entry.wakes);
+        if sleeps().next().is_none() {
+            return;
+        }
+        let now = book.clock.now();
+        let due = |entry: &&Rc<TimerEntry>| entry.is_live() && entry.next.get() <= now;
+        sleeps().filter(due).cloned().collect()
+    };
+    if !round.is_empty() {
+        fire_round(book, round);
+    }
+}
+
+fn fire_round(book: &RefCell<TimerBook>, mut round: Vec<Rc<TimerEntry>>) -> bool {
     let mut fired = Vec::new();
     while fired.len() < round.len() {
         let now = book.borrow().clock.now();
@@ -405,7 +430,15 @@ pub(crate) fn tooltip_delay() -> Duration {
 /// A duration of zero fires at the start of the next frame, and one too long
 /// for the clock to count, such as [`Duration::MAX`], never fires.
 pub fn after(duration: Duration, fun: impl FnMut() + 'static) {
-    register(None, duration, Box::new(crate::hot::wrap_mut(fun)));
+    register(None, duration, false, Box::new(crate::hot::wrap_mut(fun)));
+}
+
+/// Wakes a task through `wake` once `duration` has passed, unless the handle
+/// drops before.
+pub(crate) fn wake_after(duration: Duration, wake: impl FnMut() + 'static) -> TimerHandle {
+    TimerHandle {
+        entry: register(None, duration, true, Box::new(wake)),
+    }
 }
 
 /// Runs `fun` once on the app's clock, unless the returned handle is dropped.
@@ -414,7 +447,7 @@ pub fn after(duration: Duration, fun: impl FnMut() + 'static) {
 /// handle to cancel the callback before it runs, or keep it while the
 /// callback should remain scheduled.
 pub fn after_cancellable(duration: Duration, fun: impl FnMut() + 'static) -> TimerHandle {
-    let entry = register(None, duration, Box::new(crate::hot::wrap_mut(fun)));
+    let entry = register(None, duration, false, Box::new(crate::hot::wrap_mut(fun)));
     TimerHandle {
         entry: Some(entry.unwrap_or_else(|| inactive_entry(duration))),
     }
@@ -436,7 +469,12 @@ pub fn every(period: Duration, fun: impl FnMut() + 'static) -> TimerHandle {
 /// Runs `fun` as [`every`] does, but the first time after `delay`.
 #[doc(hidden)]
 pub fn every_after(delay: Duration, period: Duration, fun: impl FnMut() + 'static) -> TimerHandle {
-    let entry = register(Some(period), delay, Box::new(crate::hot::wrap_mut(fun)));
+    let entry = register(
+        Some(period),
+        delay,
+        false,
+        Box::new(crate::hot::wrap_mut(fun)),
+    );
     TimerHandle {
         entry: Some(entry.unwrap_or_else(|| inactive_entry(delay))),
     }
@@ -449,6 +487,7 @@ pub fn every_after(delay: Duration, period: Duration, fun: impl FnMut() + 'stati
 fn inactive_entry(period: Duration) -> Rc<TimerEntry> {
     Rc::new(TimerEntry {
         period: Some(period),
+        wakes: false,
         next: Cell::new(Instant::now()),
         run: RefCell::new(None),
         active: Cell::new(false),

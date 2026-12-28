@@ -69,7 +69,7 @@ The presenter takes the whole frame, which is the display list and its damage, s
       │                   │◄── sleep until 12:00:05 ─│                     │
 ```
 
-The backend calls `turn` after each batch of events, right before it sleeps. `turn` runs the deadlines and timers that are due and returns the earliest instant something else is due, or nothing when only an event can bring more work. An idle app therefore sleeps without a timeout. A wake sent while the loop is awake makes its next sleep end at once.
+The backend calls `turn` after each batch of events, right before it sleeps. `turn` runs the deadlines and timers that are due and returns the earliest instant something else is due, or nothing when only an event can bring more work. It also polls the tasks that are ready, and asks for another turn at once if it left some. An idle app therefore sleeps without a timeout. A wake sent while the loop is awake makes its next sleep end at once.
 
 A deadline is a callback that a service of the crate leaves with the driver through `add_deadline`. It runs once, between two frames, and never before its instant. It gets the app but runs outside every surface, so it owns nothing and belongs to no window. Code that needs a window, such as a command, runs inside `App::configure`. Deadlines that are due together run in the order of their instants, and `cancel_deadline` takes one back.
 
@@ -106,7 +106,7 @@ On Wayland, the first ordinary window uses the activation token that the app was
 
 A window that nothing can present to counts as refused. A later window whose resize or present fails ends as `Failed`, and the run goes on. The same error in the first window ends the run. A backend with one window leaves `SeveralWindows` out of its capabilities, so the wish fails in the core and never reaches it.
 
-The timers, the messages and the deadlines belong to the app, so one `turn` runs them once for all windows. It returns the earliest instant any window or timer needs. The tick callback runs with the frames of the first window only, so the other windows of an app that has one still sleep.
+The timers, the messages, the tasks and the deadlines belong to the app, so one `turn` runs them once for all windows. It returns the earliest instant any window or timer needs. The tick callback runs with the frames of the first window only, so the other windows of an app that has one still sleep.
 
 Animations of all windows share one time, which stands still while the app is not active. The driver puts together what its panes say. The app is active while one of its windows is, and it is stopped once all of them are. Each window moves its flings and animations by the times of its own frames.
 

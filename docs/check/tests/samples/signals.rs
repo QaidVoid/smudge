@@ -132,6 +132,60 @@ fn context() {
     let compact = use_context::<Settings>().map_or(false, |s| s.compact);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_task_counts_lines() {
+    use smudge::core::task::{spawn, spawn_blocking};
+    
+    let lines = RwSignal::new(None::<usize>);
+    let shown = lines.clone();
+    
+    let build = move || {
+        column()
+            .child(button("Count the lines").on_press(move || {
+                let lines = lines.clone();
+                spawn(async move {
+                    let text = spawn_blocking(|| std::fs::read_to_string("notes.txt")).await;
+                    lines.set(text.ok().map(|text| text.lines().count()));
+                })
+                .detach();
+            }))
+            .child(label(move || match shown.get() {
+                Some(count) => format!("{count} lines"),
+                None => String::from("Not counted yet"),
+            }))
+    };
+}
+
+fn a_task_sleeps() {
+    use std::time::Duration;
+    
+    use smudge::core::task::{sleep, spawn};
+    
+    let status = RwSignal::new("Copied");
+    let hide = status.clone();
+    spawn(async move {
+        sleep(Duration::from_secs(2)).await;
+        hide.set("");
+    })
+    .detach();
+}
+
+#[cfg(target_arch = "wasm32")]
+fn a_task_awaits_a_promise() {
+    use smudge::core::task::spawn;
+    use web_sys::js_sys::futures::JsFuture;
+    
+    let status = RwSignal::new(String::from("Loading"));
+    let shown = status.clone();
+    spawn(async move {
+        let Some(window) = web_sys::window() else { return };
+        let reply = JsFuture::from(window.fetch_with_str("/news.json")).await;
+        shown.set(String::from(if reply.is_ok() { "Loaded" } else { "Offline" }));
+    })
+    .detach();
+}
+
 fn load_lines() -> Vec<String> { Vec::new() }
 fn log_view() -> Element<Panel> { panel() }
 #[test]

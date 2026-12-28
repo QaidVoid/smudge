@@ -831,12 +831,14 @@ impl Embedded {
     }
 
     /// Lets the app catch up: fires the timers that are due, delivers what
-    /// other threads sent, and runs what a signal the host wrote set off.
+    /// other threads sent, polls the tasks that are ready, and runs what a
+    /// signal the host wrote set off.
     pub fn advance(&mut self) {
         self.tell_time();
         if self.inbox.waiting.swap(false, Ordering::AcqRel) {
             self.driver.app.deliver_messages();
         }
+        self.driver.run_tasks();
         self.driver.run_timers();
         if self.driver.app.has_waiting_work() {
             self.driver.app.run_waiting_work();

@@ -1,7 +1,8 @@
 //! Load image files or encoded bytes and show them as they become ready.
 //!
 //! Start a load inside the application, for example in its view builder or
-//! an input handler. Native builds read and decode on a small worker pool.
+//! an input handler. Native builds read and decode on the threads that
+//! [`spawn_blocking`](smudge_core::task) shares with the app.
 //! On wasm, only bytes are supported and decoding runs on the UI thread,
 //! one queued image per application frame. Loads whose sources are all gone
 //! are dropped without taking a frame. Results reach the view during
@@ -125,7 +126,8 @@ pub enum ImageError {
     InvalidSize,
     /// The load was started outside a live application scope.
     NoApp,
-    /// A background worker could not accept the request.
+    /// A background worker could not accept the request. No load fails with it
+    /// today, because one that finds no worker runs on the calling thread.
     WorkerUnavailable,
 }
 
@@ -239,7 +241,8 @@ impl From<ImageSource> for Value<Option<Image>> {
 ///
 /// On Unix, opening a named pipe does not wait for a writer. On other systems
 /// an open can block. A blocked open or a slow read holds up a worker and
-/// other queued loads, but not the UI thread.
+/// other queued loads and [blocking work](smudge_core::task), but not the UI
+/// thread.
 ///
 /// Pixels are reused when the path and the metadata of the open file match an
 /// earlier load. On Unix the metadata is the device, inode, size,
@@ -695,19 +698,6 @@ impl Job {
             Self::Test(run, waiter) => waiter.deliver(catch_decode(run)),
         }
     }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn unavailable(self) {
-        let error = Err(ImageError::WorkerUnavailable);
-        match self {
-            Self::Bytes(cache, key, ..) => cache.finish(key, error, false),
-            #[cfg(feature = "svg")]
-            Self::SvgBytes(cache, key, ..) => cache.finish(key, error, false),
-            Self::File(_, _, _, waiter) => waiter.deliver(error),
-            #[cfg(test)]
-            Self::Test(_, waiter) => waiter.deliver(error),
-        }
-    }
 }
 
 fn decode_bytes(
@@ -728,9 +718,7 @@ fn catch_decode(run: impl FnOnce() -> Result<Decoded, ImageError>) -> LoadResult
 
 fn submit(_root: &Owner, job: Job) {
     #[cfg(not(target_arch = "wasm32"))]
-    if let Err(job) = native::submit(job) {
-        job.unavailable();
-    }
+    smudge_core::task::spawn_blocking(move || job.run()).detach();
     #[cfg(target_arch = "wasm32")]
     web::submit(_root, job);
 }

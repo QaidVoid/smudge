@@ -2,7 +2,7 @@
 
 <p class="lead">A long job belongs on a thread, and its report belongs in a channel: signals live on the interface thread, so the worker cannot write one. The [channel](/guide/signals#messages-from-other-threads) hands the thread a sender, the frame drains the queue before it draws, and the handler writes the signals like any other application code. This page simulates a file export, reports progress, and supports cancellation.</p>
 
-This is a native recipe: `std::thread` is the worker. On the web build there are no threads. Split the same job into steps a [timer](/guide/signals#waiting-before-acting-on-an-input) drives, one step per tick, and keep the interface code below unchanged.
+This is a native recipe: `std::thread` is the worker. On the web build there are no threads. Split the same job into steps of a [task](/guide/signals#async-work) with a `yield_now` between them, and keep the interface code below unchanged.
 
 ## The job and its messages
 
@@ -102,6 +102,26 @@ fn export_view(path: String) -> Element<Panel> {
 ```
 
 The flag takes effect at the next chunk boundary. In a real export, decide how to clean up a partial file before returning. While no share has arrived, the progress bar shows a task of unknown length and keeps moving. Cancel therefore gives the bar a known share: the last one reported, or zero when none was. The bar stops there, the status reads Cancelled, and the button disables itself, as it does once the job is done.
+
+## Without progress
+
+A job that reports only its end needs neither the enum nor the channel. `spawn_blocking` runs it on a thread that the app shares with [other tasks](/guide/signals#async-work), and the task that awaits it writes the signals:
+
+```rust
+use smudge::core::task::{spawn, spawn_blocking};
+
+fn save_view(path: String) -> Element<Panel> {
+    let status = RwSignal::new(format!("Exporting {path}"));
+    let shown = status.clone();
+    spawn(async move {
+        status.set(spawn_blocking(move || write_file(&path)).await);
+    })
+    .detach();
+    column().child(label(move || shown.get()))
+}
+```
+
+Here `write_file` returns the text to show. If the view goes away before the closure started, the file is never written. Call `detach` on what `spawn_blocking` returns if it has to be written in any case.
 
 ## The window
 

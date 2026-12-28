@@ -162,6 +162,11 @@ pub struct FrameStats {
     /// Nested containers that ask a child for its size under several
     /// constraints show here as several questions per child.
     pub measure_queries: u32,
+    /// How many tasks the last call to [`App::run_tasks`] polled.
+    pub tasks_polled: u32,
+    /// How many ready tasks the last call to [`App::run_tasks`] left to the
+    /// next one, because it reached its limit.
+    pub tasks_deferred: u32,
 }
 
 /// One window's widget tree, reactive runtime and frame pipeline.
@@ -1305,7 +1310,8 @@ impl App {
     }
 
     /// Sets the callback that a message from another thread runs to ask for
-    /// the frame that applies it.
+    /// the frame that applies it, and a task that is woken for the call to
+    /// [`App::run_tasks`] that polls it.
     ///
     /// The platform installs one that posts a wake event to the event loop,
     /// so a thread that sends does not have to poll and the window does not
@@ -1674,6 +1680,53 @@ impl App {
                 surface.tree.run_touch_deadlines(now);
             }
         });
+    }
+
+    /// Polls the tasks of the app that are ready, each at most once.
+    ///
+    /// Tasks belong to the app and not to a surface, so a platform calls this
+    /// once per turn of its event loop, before it draws, also when no window
+    /// shows the app. [`App::frame`] does not do it. A signal that a task
+    /// writes reaches the tree with the next frame, as one that a timer writes.
+    /// The [`task`](crate::task) module tells when a call stops before it
+    /// polled every task. Returns whether it polled one.
+    ///
+    /// # Panics
+    ///
+    /// Panics with the panic of a task, which then is over.
+    pub fn run_tasks(&mut self) -> bool {
+        let Some(tasks) = crate::task::book_of(&self.channels) else {
+            return false;
+        };
+        let step = tasks.step(&self.timers, self.frame_interval());
+        if step.polled > 0 {
+            self.note_handled();
+        }
+        self.surface.stats.tasks_polled = step.polled;
+        self.surface.stats.tasks_deferred = step.deferred;
+        step.polled > 0
+    }
+
+    /// Returns when to call [`App::run_tasks`] next because tasks are ready,
+    /// or `None` while none is.
+    ///
+    /// That is at once, unless the only ones are tasks that woke themselves.
+    /// They get the time of a frame, so that they do not keep the event loop
+    /// busy. A task that sleeps counts for [`App::next_deadline`] instead, and
+    /// one that is woken later runs the callback of [`App::set_remote_waker`].
+    pub fn next_task_step(&self) -> Option<Instant> {
+        let tasks = crate::task::book_of(&self.channels)?;
+        tasks.next_step(self.now(), self.frame_interval())
+    }
+
+    /// Returns the time between two frames of the surface that shows the most
+    /// of them.
+    fn frame_interval(&self) -> Duration {
+        let rate = std::iter::once(&self.surface)
+            .chain(self.others.iter().map(|slot| &slot.surface))
+            .filter_map(|surface| crate::window::refresh_rate(&surface.window))
+            .fold(0.0, f32::max);
+        Duration::from_secs_f32(1.0 / if rate >= 1.0 { rate } else { 60.0 })
     }
 
     fn note_handled(&mut self) {
@@ -2570,6 +2623,9 @@ impl App {
         self.surface.stats.paint = paint_start.elapsed();
         self.surface.painted |= painted > 0;
         self.surface.tree.settle_flings();
+        if let Some(tasks) = crate::task::book_of(&self.channels) {
+            tasks.frame_ran(&self.surface.owner.0.data().scope);
+        }
         retest_pointer
     }
 

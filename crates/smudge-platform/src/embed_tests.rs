@@ -2190,3 +2190,28 @@ fn a_menu_is_heard_in_the_tree_of_its_window() {
     let mut nodes = update.nodes.iter();
     assert!(nodes.any(|(_, node)| node.label() == Some("Close")));
 }
+
+#[test]
+fn the_host_advances_a_task_when_it_is_due() {
+    let done = Rc::new(Cell::new(0));
+    let step = Rc::clone(&done);
+    let (mut app, time) = clocked(panel);
+    let root = shown(&mut app, 1.0);
+    show(&mut app, root);
+    app.with_app(|_| {
+        smudge_core::task::spawn(async move {
+            step.set(1);
+            smudge_core::task::sleep(Duration::from_millis(30)).await;
+            step.set(2);
+        })
+        .detach();
+    });
+    assert_eq!(done.get(), 0, "no call of the host but this one polls");
+    assert!(app.wants_advance().is_some_and(|at| at <= time.get()));
+    app.advance();
+    let due = time.get() + Duration::from_millis(30);
+    assert_eq!((done.get(), app.wants_advance()), (1, Some(due)));
+    time.set(due);
+    app.advance();
+    assert_eq!((done.get(), app.wants_advance()), (2, None));
+}

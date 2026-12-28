@@ -1,40 +1,9 @@
 use std::fs::{File, Metadata};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::thread;
 
 use crate::cache::{Cache, Key, Request, Revision};
-use crate::{FileFormat, ImageError, Job, Waiter, catch_decode};
-
-static WORKERS: OnceLock<Sender<Job>> = OnceLock::new();
-
-pub(super) fn submit(job: Job) -> Result<(), Job> {
-    WORKERS
-        .get_or_init(|| {
-            let (send, recv) = mpsc::channel::<Job>();
-            let recv = Arc::new(Mutex::new(recv));
-            for index in 0..2 {
-                let recv = Arc::clone(&recv);
-                let _ = thread::Builder::new()
-                    .name(format!("smudge-image-{index}"))
-                    .spawn(move || {
-                        loop {
-                            let job = {
-                                let Ok(recv) = recv.lock() else { break };
-                                recv.recv()
-                            };
-                            let Ok(job) = job else { break };
-                            job.run();
-                        }
-                    });
-            }
-            send
-        })
-        .send(job)
-        .map_err(|error| error.0)
-}
+use crate::{FileFormat, ImageError, Waiter, catch_decode};
 
 pub(super) fn load_file(cache: &Cache, path: PathBuf, format: FileFormat, waiter: Waiter) {
     if !waiter.is_live() {

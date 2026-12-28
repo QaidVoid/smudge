@@ -463,6 +463,9 @@ impl Harness {
 
     /// Runs one frame of the root surface and repaints its damage into it.
     ///
+    /// The [tasks](smudge_core::task) that are ready are polled once before, as
+    /// in a turn of a window's event loop.
+    ///
     /// The renderer is resized first when the app's surface no longer matches
     /// it, which happens after [`Harness::app`] changes the viewport. A
     /// viewport change forces a full frame, so the resized surface is repainted
@@ -856,6 +859,7 @@ impl Screen {
             woken,
         } = self;
         woken.set(false);
+        app.run_tasks();
         let (width, height) = app.surface_size();
         if (renderer.width(), renderer.height()) != (width, height) {
             renderer.resize(width, height);
