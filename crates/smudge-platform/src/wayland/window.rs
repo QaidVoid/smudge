@@ -8,6 +8,8 @@ use smudge_core::clipboard::{Clipboard, MemoryClipboard};
 use smudge_core::geometry::{PixelRect, Point, Rect, Size};
 use smudge_core::input::InputEvent;
 use smudge_core::style::Edges;
+#[cfg(feature = "gpu")]
+use smudge_core::theme::ColorValue;
 use smudge_core::window::{
     BlurRegion, Capability, Cursor, ExclusiveZone, KeyboardInteractivity as Keyboard,
     LayerAttributes, OutputId, PopupPlace, ShellLayer, SurfaceId, SurfaceRole, TiledEdges,
@@ -46,8 +48,11 @@ use crate::backend::{SurfaceInfo, SurfaceRequest};
 use crate::color_scheme::Watch;
 use crate::driver::usable;
 use crate::error::PlatformError;
+#[cfg(feature = "gpu")]
+use crate::gpu::{GpuPath, Target};
 use crate::present::Presenter;
 use crate::raw_handle::OwnedSurface;
+use crate::renderer::RendererChoice;
 use crate::wayland_data_device::WaylandDataDevice;
 
 /// How many keys wait for the first frame of a window. Those that come after them
@@ -216,6 +221,9 @@ pub(crate) struct Shown {
     blur: RefCell<Option<BlurRegion>>,
     /// How it sits as a surface of a desktop shell.
     layer: RefCell<LayerAttributes>,
+    /// Whether what is behind it shows through.
+    #[cfg(feature = "gpu")]
+    see_through: bool,
     /// The size that the app asked for.
     size: Size,
     /// The monitor to open on, if the app chose one.
@@ -865,7 +873,7 @@ impl Shown {
     }
 
     /// Returns whether the compositor waits for a frame of the size that it gave.
-    pub(super) fn is_unanswered(&self) -> bool {
+    pub(crate) fn is_unanswered(&self) -> bool {
         let objects = self.objects.borrow();
         let objects = objects.as_ref();
         objects.is_some_and(|objects| objects.unanswered.get().is_some())
@@ -894,7 +902,7 @@ impl Shown {
     }
 
     /// Asks the compositor to tell with the next commit when to draw again.
-    pub(super) fn await_next_frame(&self) {
+    pub(crate) fn await_next_frame(&self) {
         if let Some(objects) = self.objects.borrow().as_ref()
             && !self.waits.replace(true)
         {
@@ -909,7 +917,7 @@ impl Shown {
     }
 
     /// Hands what was asked of the surface to the compositor as one change.
-    pub(super) fn commit(&self) {
+    pub(crate) fn commit(&self) {
         if let Some(objects) = self.objects.borrow().as_ref() {
             self.tell_blur(objects);
             objects.surface.commit();
@@ -917,10 +925,31 @@ impl Shown {
     }
 
     /// Shows `buffer`, which differs in `changed` from what shows now. What is
-    /// behind an `opaque` one need not be drawn. A window that has shown an
-    /// opaque one shows no other, because its clear color is fixed while it is
-    /// open.
+    /// behind an `opaque` one need not be drawn.
     pub(super) fn present(&self, buffer: &WlBuffer, changed: &[PixelRect], opaque: bool) {
+        self.prepare_present(opaque);
+        if let Some(objects) = self.objects.borrow().as_ref() {
+            let surface = &objects.surface;
+            surface.attach(Some(buffer), 0, 0);
+            for rect in changed {
+                surface.damage_buffer(
+                    rect.x as i32,
+                    rect.y as i32,
+                    rect.width as i32,
+                    rect.height as i32,
+                );
+            }
+            surface.commit();
+        }
+        self.presented();
+    }
+
+    /// Sends all that belongs to the next picture but its pixels. They have to come
+    /// with the next commit, whoever sends that, and [`presented`](Self::presented)
+    /// after it. What is behind an `opaque` picture need not be drawn. A window that
+    /// has shown an opaque one shows no other, because its clear color is fixed
+    /// while it is open.
+    pub(crate) fn prepare_present(&self, opaque: bool) {
         let objects = self.objects.borrow();
         let Some(objects) = objects.as_ref() else {
             return;
@@ -934,7 +963,6 @@ impl Shown {
             surface,
             viewport,
             opaque: known,
-            drawn,
             ..
         } = objects;
         if let Some(viewport) = viewport {
@@ -949,17 +977,15 @@ impl Shown {
             surface.set_opaque_region(Some(&region));
             region.destroy();
         }
-        surface.attach(Some(buffer), 0, 0);
-        let is_new = !drawn.replace(true);
-        for rect in changed {
-            surface.damage_buffer(
-                rect.x as i32,
-                rect.y as i32,
-                rect.width as i32,
-                rect.height as i32,
-            );
-        }
-        surface.commit();
+    }
+
+    /// Notes that the window shows a picture, whose commit was sent.
+    pub(crate) fn presented(&self) {
+        let objects = self.objects.borrow();
+        let Some(objects) = objects.as_ref() else {
+            return;
+        };
+        let is_new = !objects.drawn.replace(true);
         if is_new && let Role::Toplevel { toplevel, .. } = &objects.role {
             self.adopt(toplevel);
         }
@@ -1034,8 +1060,14 @@ impl Shown {
             .is_some_and(|objects| seats.has_keyboard(objects.key))
     }
 
+    /// Returns whether what is behind the window shows through it.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn is_see_through(&self) -> bool {
+        self.see_through
+    }
+
     /// Returns what lends the handles of the window, while it has a surface.
-    pub(super) fn handles(&self) -> Option<sync::Weak<OwnedSurface>> {
+    pub(crate) fn handles(&self) -> Option<sync::Weak<OwnedSurface>> {
         let objects = self.objects.borrow();
         objects
             .as_ref()
@@ -1104,6 +1136,11 @@ impl LayerWindow {
             region: RefCell::default(),
             blur: RefCell::default(),
             layer: RefCell::new(layer),
+            #[cfg(feature = "gpu")]
+            see_through: matches!(
+                attributes.clears_with(true),
+                ColorValue::Literal(color) if !color.is_opaque()
+            ),
             size: attributes.size,
             output: Cell::new(output),
             entered: RefCell::default(),
@@ -1266,12 +1303,25 @@ impl LayerWindow {
         })
     }
 
-    /// Creates what presents frames of `size` physical pixels.
+    /// Creates what presents frames of `size` physical pixels with the renderer of
+    /// `choice`.
     pub(crate) fn presenter(
         &self,
+        choice: RendererChoice,
         size: (u32, u32),
         show_damage: bool,
     ) -> Result<Presenter, PlatformError> {
+        let gpu = choice.wants_gpu(show_damage)?;
+        #[cfg(feature = "gpu")]
+        if let Some(explicit) = gpu {
+            let target = Target::Wayland(Rc::clone(&self.0));
+            let size = (size.0.max(1), size.1.max(1));
+            if let Some(gpu) = GpuPath::new(target, size, explicit)? {
+                return Ok(Presenter::Gpu(Box::new(gpu)));
+            }
+        }
+        #[cfg(not(feature = "gpu"))]
+        let _ = gpu;
         let presenter = ShmPresenter::new(&self.0, size, show_damage)?;
         Ok(Presenter::Shm(Box::new(presenter)))
     }

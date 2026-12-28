@@ -17,12 +17,12 @@ use std::time::Duration;
 use futures_executor::block_on;
 use smudge_core::app::FrameOutput;
 use smudge_gpu::AdapterSummary;
-#[cfg(all(feature = "_window", not(target_os = "android")))]
-use smudge_gpu::GpuDevice;
 use smudge_gpu::GpuSurface;
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 use smudge_gpu::wgpu;
 use smudge_gpu::wgpu::{AdapterInfo, DeviceType};
+#[cfg(all(feature = "_window", not(target_os = "android")))]
+use smudge_gpu::{GpuDevice, GpuError};
 use web_time::Instant;
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 use winit::window::Window;
@@ -31,6 +31,8 @@ use super::present::{Attempt, PresentStats, present_skipped};
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 use crate::backend::winit::SharedWindow;
 use crate::error::PlatformError;
+#[cfg(all(feature = "wayland", target_os = "linux"))]
+use crate::wayland::Shown;
 
 /// The names that mark a software rasterizer, matched case-insensitively
 /// against the adapter's name and driver.
@@ -77,15 +79,44 @@ thread_local! {
     static SHARED: RefCell<Weak<Shared>> = const { RefCell::new(Weak::new()) };
 }
 
-/// Creates a surface for `window` on `instance`, or says why there is none.
+/// The window that a [`GpuPath`] draws.
+#[cfg(all(feature = "_window", not(target_os = "android")))]
+pub(crate) enum Target {
+    /// A window of the windowing library.
+    Winit(Arc<Window>),
+    /// A window on the Wayland connection of this crate.
+    #[cfg(all(feature = "wayland", target_os = "linux"))]
+    Wayland(Rc<Shown>),
+}
+
+#[cfg(all(feature = "_window", not(target_os = "android")))]
+impl Target {
+    /// Returns whether what is behind the window shows through it.
+    fn is_see_through(&self) -> bool {
+        match self {
+            Target::Winit(_) => false,
+            #[cfg(all(feature = "wayland", target_os = "linux"))]
+            Target::Wayland(shown) => shown.is_see_through(),
+        }
+    }
+}
+
+/// Creates a surface for `window` on `instance`, or says why there is none. The
+/// surface keeps the window of the window system for as long as it lives.
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 fn create_surface(
     instance: &wgpu::Instance,
-    window: &Arc<Window>,
+    window: &Target,
 ) -> Result<wgpu::Surface<'static>, String> {
-    instance
-        .create_surface(Box::new(SharedWindow(Arc::clone(window))))
-        .map_err(|error| format!("the window surface could not be created: {error}"))
+    let surface = match window {
+        Target::Winit(window) => instance.create_surface(SharedWindow(Arc::clone(window))),
+        #[cfg(all(feature = "wayland", target_os = "linux"))]
+        Target::Wayland(shown) => {
+            let surface = shown.handles().and_then(|surface| surface.upgrade());
+            instance.create_surface(surface.ok_or("the window has no surface")?)
+        }
+    };
+    surface.map_err(|error| format!("the window surface could not be created: {error}"))
 }
 
 /// Creates a surface for `window` on `instance` and requests an adapter that
@@ -93,7 +124,7 @@ fn create_surface(
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 fn connect(
     instance: &wgpu::Instance,
-    window: &Arc<Window>,
+    window: &Target,
 ) -> Result<(wgpu::Surface<'static>, wgpu::Adapter), String> {
     let surface = create_surface(instance, window)?;
     let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -110,9 +141,13 @@ fn connect(
 pub(crate) struct GpuPath {
     /// The presenter that draws the frames onto the surface.
     surface: GpuSurface,
-    /// The window whose frames are presented, notified before every present.
+    /// The window whose frames are presented, notified before every present. It
+    /// goes after the surface.
     #[cfg(all(feature = "_window", not(target_os = "android")))]
-    window: Arc<Window>,
+    window: Target,
+    /// Whether the window does not show the last frame.
+    #[cfg(all(feature = "wayland", target_os = "linux"))]
+    behind: bool,
     /// The adapter the surface presents through, read once at creation.
     summary: AdapterSummary,
     /// Keeps the device for the windows that open next.
@@ -134,15 +169,18 @@ impl GpuPath {
     /// device that cannot be created, a surface without a supported format,
     /// or a window larger than the device's texture limit.
     ///
+    /// The CPU path also draws a window that shows what is behind it where the
+    /// adapter cannot, with `explicit` set or not, because the adapter still draws
+    /// the other windows.
+    ///
     /// # Errors
     ///
     /// Returns [`PlatformError::Renderer`] when `explicit` is set and the
     /// setup fails.
     #[cfg(all(feature = "_window", not(target_os = "android")))]
     pub(crate) fn new(
-        window: &Arc<Window>,
-        width: u32,
-        height: u32,
+        window: Target,
+        (width, height): (u32, u32),
         explicit: bool,
     ) -> Result<Option<GpuPath>, PlatformError> {
         let fail = |message: String| {
@@ -159,7 +197,7 @@ impl GpuPath {
         }
         let shared = SHARED.with_borrow(Weak::upgrade);
         if let Some(shared) = shared {
-            let surface = match create_surface(&shared.instance, window) {
+            let surface = match create_surface(&shared.instance, &window) {
                 Ok(surface) => surface,
                 Err(error) => return fail(error),
             };
@@ -168,13 +206,10 @@ impl GpuPath {
                     "the GPU device of the other windows cannot present to the window",
                 ));
             }
-            return match GpuPath::on(shared, surface, window, width, height) {
-                Ok(path) => Ok(Some(path)),
-                Err(error) => fail(error),
-            };
+            return GpuPath::on(shared, surface, window, (width, height)).or_else(fail);
         }
         let instance = smudge_gpu::instance();
-        let (surface, adapter) = match connect(&instance, window) {
+        let (surface, adapter) = match connect(&instance, &window) {
             Ok(connected) => connected,
             Err(error) => return fail(error),
         };
@@ -199,32 +234,37 @@ impl GpuPath {
         };
         let shared = Rc::new(Shared { instance, device });
         SHARED.set(Rc::downgrade(&shared));
-        match GpuPath::on(shared, surface, window, width, height) {
-            Ok(path) => Ok(Some(path)),
-            Err(error) => fail(error),
-        }
+        GpuPath::on(shared, surface, window, (width, height)).or_else(fail)
     }
 
     /// Sets the path up for `window` on a device that exists, or says why the
-    /// window cannot present with it.
+    /// window cannot present with it. There is none for a window that shows what is
+    /// behind it where the device cannot.
     #[cfg(all(feature = "_window", not(target_os = "android")))]
     fn on(
         shared: Rc<Shared>,
         surface: wgpu::Surface<'static>,
-        window: &Arc<Window>,
-        width: u32,
-        height: u32,
-    ) -> Result<GpuPath, String> {
-        let surface = shared
-            .device
-            .surface(surface, width, height)
-            .map_err(|error| format!("the window cannot present GPU frames: {error}"))?;
-        Ok(GpuPath {
+        window: Target,
+        (width, height): (u32, u32),
+    ) -> Result<Option<GpuPath>, String> {
+        let surface = if window.is_see_through() {
+            shared.device.transparent_surface(surface, width, height)
+        } else {
+            shared.device.surface(surface, width, height)
+        };
+        let surface = match surface {
+            Ok(surface) => surface,
+            Err(GpuError::UnsupportedTransparency) => return Ok(None),
+            Err(error) => return Err(format!("the window cannot present GPU frames: {error}")),
+        };
+        Ok(Some(GpuPath {
             surface,
-            window: Arc::clone(window),
+            window,
+            #[cfg(all(feature = "wayland", target_os = "linux"))]
+            behind: true,
             summary: shared.device.summary(),
             _shared: shared,
-        })
+        }))
     }
 
     /// Returns the adapter the path presents through, read once at creation.
@@ -248,7 +288,10 @@ impl GpuPath {
     /// frame is about to show. That is the order winit needs on Wayland: it
     /// schedules a frame callback that paces the next redraw, and presenting
     /// without it lets frames outrun the compositor until a blocked present
-    /// stalls the window.
+    /// stalls the window. A Wayland window of this crate gets all that belongs to
+    /// the frame at that point, because the driver commits the surface. A frame
+    /// that changed nothing presents nothing there, since the compositor keeps what
+    /// it shows.
     ///
     /// Returns [`Attempt::Skipped`] for a frame skipped as on the CPU path,
     /// and [`Attempt::Missed`] or [`Attempt::Covered`] when the surface had no
@@ -265,16 +308,32 @@ impl GpuPath {
         over: Option<&FrameOutput<'_>>,
         driven: bool,
     ) -> Result<Attempt<(PresentStats, Duration)>, PlatformError> {
+        #[cfg(all(feature = "wayland", target_os = "linux"))]
+        let driven = match &self.window {
+            Target::Wayland(shown) => !shown.is_unanswered() && (driven || !self.behind),
+            Target::Winit(_) => driven,
+        };
         if present_skipped(frame.damage, driven, false)
             && over.is_none_or(|over| over.damage.is_empty())
         {
+            #[cfg(all(feature = "wayland", target_os = "linux"))]
+            if let Target::Wayland(shown) = &self.window {
+                shown.await_next_frame();
+                shown.commit();
+            }
             return Ok(Attempt::Skipped);
         }
         let acquire_start = Instant::now();
         let texture = match self.surface.acquire() {
             Ok(Some(texture)) => texture,
             Ok(None) if self.surface.is_covered() => return Ok(Attempt::Covered),
-            Ok(None) => return Ok(Attempt::Missed),
+            Ok(None) => {
+                #[cfg(all(feature = "wayland", target_os = "linux"))]
+                {
+                    self.behind = true;
+                }
+                return Ok(Attempt::Missed);
+            }
             Err(error) => {
                 return Err(PlatformError::Renderer(format!(
                     "the GPU surface failed: {error}"
@@ -283,7 +342,11 @@ impl GpuPath {
         };
         let acquire = acquire_start.elapsed();
         #[cfg(all(feature = "_window", not(target_os = "android")))]
-        self.window.pre_present_notify();
+        match &self.window {
+            Target::Winit(window) => window.pre_present_notify(),
+            #[cfg(all(feature = "wayland", target_os = "linux"))]
+            Target::Wayland(shown) => shown.prepare_present(frame.clear_color.is_opaque()),
+        }
         let start = Instant::now();
         let drawn = match over {
             Some(over) => self.surface.draw_over(frame, over, texture),
@@ -292,6 +355,11 @@ impl GpuPath {
         drawn.map_err(|error| {
             PlatformError::Renderer(format!("the GPU renderer failed: {error}"))
         })?;
+        #[cfg(all(feature = "wayland", target_os = "linux"))]
+        if let Target::Wayland(shown) = &self.window {
+            shown.presented();
+            self.behind = false;
+        }
         let raster = start.elapsed();
         Ok(Attempt::Presented((
             PresentStats {
@@ -317,6 +385,10 @@ impl GpuPath {
     /// device's texture limit. The run fails, because the renderer choice is
     /// fixed when the window opens.
     pub(crate) fn resize(&mut self, width: u32, height: u32) -> Result<(), PlatformError> {
+        #[cfg(all(feature = "wayland", target_os = "linux"))]
+        {
+            self.behind = true;
+        }
         self.surface.resize(width, height).map_err(|error| {
             PlatformError::Renderer(format!("the GPU surface could not be resized: {error}"))
         })

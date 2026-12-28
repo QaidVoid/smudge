@@ -40,6 +40,10 @@ pub enum RendererChoice {
     /// none, and it never falls back to the CPU renderer on its own. A
     /// machine whose only GPU driver is OpenGL has no such adapter, because
     /// the OpenGL backend is not compiled in.
+    ///
+    /// On the Wayland backend that shows the surfaces of a desktop shell, a
+    /// window that shows what is behind it draws on the CPU where the adapter
+    /// cannot blend it.
     Gpu,
     /// The GPU renderer when the window's adapter is a real GPU, and the CPU
     /// renderer otherwise: when the adapter is a software rasterizer such as
@@ -72,6 +76,30 @@ impl RendererChoice {
             Err(value) => Err(PlatformError::Renderer(format!(
                 "{RENDERER_ENVIRONMENT} is set to {value:?}; expected cpu, gpu or auto"
             ))),
+        }
+    }
+
+    /// Returns whether a window tries the GPU renderer first, and then whether it
+    /// must not fall back to the CPU renderer. The overlay of `show_damage` tints
+    /// the pixels of the CPU renderer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlatformError::Renderer`] when the choice is
+    /// [`RendererChoice::Gpu`], which draws no overlay and needs the `gpu` feature.
+    pub(crate) fn wants_gpu(self, show_damage: bool) -> Result<Option<bool>, PlatformError> {
+        let refuse = |reason| Err(PlatformError::Renderer(String::from(reason)));
+        match self {
+            RendererChoice::Cpu => Ok(None),
+            RendererChoice::Gpu if cfg!(not(feature = "gpu")) => {
+                refuse("the GPU renderer needs a build with the gpu feature")
+            }
+            RendererChoice::Gpu if show_damage => refuse(
+                "the damage overlay tints the window buffer of the CPU \
+                 presentation path and cannot run on the GPU renderer",
+            ),
+            RendererChoice::Gpu => Ok(Some(true)),
+            RendererChoice::Auto => Ok((cfg!(feature = "gpu") && !show_damage).then_some(false)),
         }
     }
 }

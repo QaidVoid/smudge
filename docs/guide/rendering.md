@@ -406,7 +406,7 @@ On Android neither of them draws to the screen. Smudge hands each frame to the s
 
 - `RendererChoice::Cpu` always uses the CPU renderer. It is the default, with or without the `gpu` feature.
 - `RendererChoice::Auto` uses the GPU renderer when the window's adapter is a real GPU. It stays on the CPU renderer when the only adapter is a software rasterizer, when there is no Vulkan, Metal or DX12 adapter, when the window cannot present GPU frames, while `show_damage` is on, or in a build without the `gpu` feature.
-- `RendererChoice::Gpu` always uses the GPU renderer, and fails the run instead of falling back.
+- `RendererChoice::Gpu` always uses the GPU renderer, and fails the run instead of falling back. The one exception is a window that shows what is behind it, on the Wayland backend that [desktop shells](/guide/shells) use. It draws on the CPU where the adapter cannot blend it.
 
 Ask for the GPU when most of a large window changes every frame with many shapes, such as an animated chart or canvas. There the CPU renderer's frame grows with the pixels: 600 changing boxes took 3.8 ms at 1280 by 800 and 13.4 ms at 2560 by 1600, against 1.5 and 2.4 ms on the GPU. Most interfaces change a small part of the window per frame, and the CPU renderer draws those faster: a scroll at 2560 by 1600 took 0.5 ms on the CPU renderer and 3.1 ms on the GPU.
 

@@ -551,6 +551,12 @@ Call `lock_session` in the build closure of a [hidden first window](#starting-wi
 
 `commands::supports(Capability::SessionLock)` tells whether the compositor has the protocol. Without it, `lock::lock` returns `LockError::Unsupported`. Smudge has no lock on other systems. While you work on a lock screen, start it in a nested compositor and not in your own session.
 
+## Choosing the renderer
+
+`WindowOptions::renderer` [picks the renderer](/guide/rendering#choosing-one) for every surface of a shell, as it does for an ordinary window. The CPU renderer is the default and suits a panel, which changes little at a time. Ask for `RendererChoice::Auto` when a surface repaints a whole monitor in every frame, such as an animated background.
+
+A surface that lets what is behind it show through draws on the CPU where the graphics driver cannot do that, also with `RendererChoice::Gpu`.
+
 ## Screen readers
 
 A screen reader reads strips, popups and ordinary windows as [in any window](./accessibility), while they show. It announces a surface by its title, although nobody sees one on a strip. Give each surface one with `title` in its attributes, or with `commands::set_title` in the closure that builds it, which is the only way for a surface of the lock.
@@ -743,5 +749,4 @@ fn taskbar() -> Element<Panel> {
 - **An app that starts with an ordinary window shows no layer surfaces.** They fail with `SurfaceError::Unsupported(Capability::LayerShell)`. Start with a layer surface, which can be hidden.
 - **A pen does nothing** unless the compositor makes a mouse of it.
 - **The cursor needs `cursor-shape-v1` or a cursor theme.** Without the protocol, Smudge reads the theme that `XCURSOR_THEME` and `XCURSOR_SIZE` name, or the one called `default`, and shows the first picture of an animated cursor. Without either, the compositor decides what the cursor looks like, and `Cursor::Hidden` does not hide it.
-- **Only the CPU renderer draws them.** Asking for the GPU renderer ends the run with an error before the first window opens. A small change is cheap, but one that repaints a whole monitor in every frame is expensive.
 - **A layer surface keeps the size it was opened with.** Only the compositor changes it.

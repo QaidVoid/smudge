@@ -381,8 +381,6 @@ fn an_app_says_why_its_first_window_cannot_open() -> Result<(), String> {
     nowhere.env_remove("WAYLAND_DISPLAY");
     let mut wrong = native("first");
     wrong.env("WAYLAND_DISPLAY", "wayland-of-nobody");
-    let mut gpu = native("first");
-    gpu.env("SMUDGE_RENDERER", "gpu");
     let unknown = |name: &str| {
         let mut command = compositor.client(&this(name));
         command.env(BACKEND, "Native");
@@ -395,10 +393,6 @@ fn an_app_says_why_its_first_window_cannot_open() -> Result<(), String> {
     };
     says(nowhere, "the session has no Wayland compositor");
     says(wrong, "the compositor could not be reached: ");
-    says(
-        gpu,
-        "the GPU renderer cannot draw without the windowing library yet",
-    );
     says(unknown("first"), known);
     says(unknown("strips"), known);
     assert_eq!(compositor.with(|desk| desk.surfaces.len()), 0);

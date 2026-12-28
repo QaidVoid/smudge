@@ -137,12 +137,11 @@ use self::pointer::{Heard, Press, Said, Seats};
 use self::pointer_lock::PointerLocks;
 use self::popup::{POPUPS, Popup};
 use self::toplevel::{Offered, Toplevel};
-use self::window::{News, Shown};
+use self::window::News;
 use crate::backend::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker};
 use crate::color_scheme::Watch;
 use crate::driver::{Driver, FIRST_FRAME_HOLD, Setup, Wanted};
 use crate::error::{BackendError, PlatformError};
-use crate::renderer::RendererChoice;
 use crate::shm::OutgoingBuffer;
 use crate::wayland_data_device::WaylandDataDevice;
 
@@ -172,7 +171,7 @@ pub use events::{connection, on_events};
 pub(crate) use present::ShmPresenter;
 /// The types of the connection, in the version that it has.
 pub use wayland_client;
-pub(crate) use window::LayerWindow;
+pub(crate) use window::{LayerWindow, Shown};
 
 /// The oldest version of the layers that lets a person choose whether a surface
 /// has the keyboard, and the newest that this module knows.
@@ -378,19 +377,11 @@ pub(crate) struct Prepared {
 ///
 /// Returns [`PlatformError::Unsupported`] where it cannot show the first window,
 /// also where the session has no compositor for a layer surface, and
-/// [`PlatformError::Renderer`] when `setup` asks for the GPU, which draws nothing
-/// here.
+/// [`PlatformError::Renderer`] when `setup` asks for the GPU in a build or with
+/// options that rule it out.
 pub(crate) fn prepare(setup: Setup) -> Result<Prepared, PlatformError> {
     let starts_with_layer = matches!(setup.options.window.role, SurfaceRole::Layer(_));
-    if setup.renderer == RendererChoice::Gpu {
-        return Err(PlatformError::Renderer(String::from(
-            if starts_with_layer {
-                "the GPU renderer cannot draw the surfaces of a desktop shell yet"
-            } else {
-                "the GPU renderer cannot draw without the windowing library yet"
-            },
-        )));
-    }
+    setup.renderer.wants_gpu(setup.options.show_damage)?;
     let named = |name: &&str| std::env::var_os(name).is_some();
     if !["WAYLAND_DISPLAY", "WAYLAND_SOCKET"].iter().any(named) {
         return Err(if starts_with_layer {

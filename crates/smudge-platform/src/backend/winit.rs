@@ -1995,55 +1995,18 @@ pub(super) fn create_presenter(
     height: u32,
     show_damage: bool,
 ) -> Result<Presenter, PlatformError> {
-    #[cfg(not(feature = "gpu"))]
-    {
-        match choice {
-            RendererChoice::Gpu => Err(PlatformError::Renderer(String::from(
-                "the GPU renderer needs a build with the gpu feature",
-            ))),
-            _ => Ok(Presenter::Cpu(Box::new(CpuPresenter::new(
-                window,
-                width,
-                height,
-                show_damage,
-            )?))),
-        }
-    }
+    let gpu = choice.wants_gpu(show_damage)?;
     #[cfg(feature = "gpu")]
-    match choice {
-        RendererChoice::Cpu => Ok(Presenter::Cpu(Box::new(CpuPresenter::new(
-            window,
-            width,
-            height,
-            show_damage,
-        )?))),
-        // The overlay tints the window buffer of the CPU path, so an
-        // automatic choice keeps the CPU renderer while it is on.
-        RendererChoice::Auto if show_damage => Ok(Presenter::Cpu(Box::new(CpuPresenter::new(
-            window,
-            width,
-            height,
-            show_damage,
-        )?))),
-        RendererChoice::Gpu | RendererChoice::Auto => {
-            let explicit = choice == RendererChoice::Gpu;
-            if explicit && show_damage {
-                return Err(PlatformError::Renderer(String::from(
-                    "the damage overlay tints the window buffer of the CPU \
-                     presentation path and cannot run on the GPU renderer",
-                )));
-            }
-            match crate::gpu::GpuPath::new(window, width, height, explicit)? {
-                Some(gpu) => Ok(Presenter::Gpu(Box::new(gpu))),
-                None => Ok(Presenter::Cpu(Box::new(CpuPresenter::new(
-                    window,
-                    width,
-                    height,
-                    show_damage,
-                )?))),
-            }
+    if let Some(explicit) = gpu {
+        let target = crate::gpu::Target::Winit(Arc::clone(window));
+        if let Some(gpu) = crate::gpu::GpuPath::new(target, (width, height), explicit)? {
+            return Ok(Presenter::Gpu(Box::new(gpu)));
         }
     }
+    #[cfg(not(feature = "gpu"))]
+    let _ = gpu;
+    let cpu = CpuPresenter::new(window, width, height, show_damage)?;
+    Ok(Presenter::Cpu(Box::new(cpu)))
 }
 
 /// Says that the software surface failed with `error`.

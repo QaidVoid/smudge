@@ -115,6 +115,10 @@ const SOCKET: &str = "wayland-scripted";
 /// The serial with which the compositor asks whether a client is there.
 const PING: u32 = 77;
 
+/// What a client damaged that counts in units of the surface, as some graphics
+/// drivers do.
+pub(crate) const EVERYTHING: [i32; 4] = [0, 0, i32::MAX, i32::MAX];
+
 /// Something to do on the compositor's thread.
 type Task = Box<dyn FnOnce(&mut Desk) + Send>;
 
@@ -468,6 +472,10 @@ pub(crate) struct Surface {
     pub(crate) cover: Option<Cover>,
     /// Whether it is there still.
     pub(crate) alive: bool,
+    /// The buffers that the client gave it.
+    buffers: Vec<WlBuffer>,
+    /// How many of them were still there when it went.
+    pub(crate) left: usize,
     /// The buffer of the next commit, or none to show nothing from then on.
     attached: Option<Option<WlBuffer>>,
     damage: Vec<[i32; 4]>,
@@ -1941,6 +1949,8 @@ requests!(
                 toplevel: None,
                 cover: None,
                 alive: true,
+                buffers: Vec::new(),
+                left: 0,
                 attached: None,
                 damage: Vec::new(),
                 frame: None,
@@ -2030,6 +2040,12 @@ requests!(
                     }
                     None => String::from("attach nothing"),
                 });
+                if let Some(buffer) = &buffer
+                    && !surface.buffers.contains(buffer)
+                {
+                    surface.buffers.retain(Resource::is_alive);
+                    surface.buffers.push(buffer.clone());
+                }
                 surface.attached = Some(buffer);
             }
             wl_surface::Request::DamageBuffer {
@@ -2038,6 +2054,7 @@ requests!(
                 width,
                 height,
             } => surface.damage.push([x, y, width, height]),
+            wl_surface::Request::Damage { .. } => surface.damage.push(EVERYTHING),
             wl_surface::Request::SetBufferScale { scale } => surface.scale = scale,
             wl_surface::Request::SetOpaqueRegion { region } => {
                 surface.opaque = region.and_then(|region| {
@@ -2069,6 +2086,7 @@ requests!(
                 );
                 surface.trace.push(String::from("destroy"));
                 surface.alive = false;
+                surface.left = surface.buffers.iter().filter(|one| one.is_alive()).count();
             }
             _ => {}
         }

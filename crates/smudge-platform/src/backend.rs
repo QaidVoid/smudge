@@ -784,7 +784,7 @@ impl Backend {
             ))]
             Backend::Embedded(_) => Ok(Presenter::Embedded(Box::new(Frames::new(size)))),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
-            Backend::Layer(ref window) => window.presenter(size, show_damage),
+            Backend::Layer(ref window) => window.presenter(choice, size, show_damage),
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.presenter(size, show_damage),
         }

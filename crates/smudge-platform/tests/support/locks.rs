@@ -230,7 +230,7 @@ fn start_locked(compositor: &Scripted) -> Client {
     client
 }
 
-fn lock_with(client: &mut Client) {
+pub(crate) fn lock_with(client: &mut Client) {
     client.say("lock");
     skip_to(client, "lock: Ok(())");
     skip_to(client, "Locked");

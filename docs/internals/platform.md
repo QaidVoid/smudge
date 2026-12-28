@@ -20,7 +20,7 @@ Apps see only `run` and its options. The parts that [another crate's window](#a-
 
 On Linux, the first window chooses the backend of the run. A layer surface starts the Wayland backend of `smudge-platform` itself, in `wayland.rs`, and an ordinary window starts winit. With `SMUDGE_BACKEND=native` in the environment, an ordinary first window starts the Wayland backend too, and the app can then open layer surfaces beside it. A build without the `wayland` feature has winit only and does not read the variable. An unset or empty variable changes nothing, and any other value ends the run with an error, as an unknown value of `SMUDGE_RENDERER` does. Only the chosen backend connects to the window system. Without a Wayland session, `native` fails and does not fall back.
 
-The variable is for work on this backend. An ordinary first window still lacks some parts there: the GPU renderer and tablets.
+The variable is for work on this backend. An ordinary first window still lacks tablets there.
 
 Everything in the left column that belongs to one window lives in a `Pane`, in `driver/pane.rs`: the presenter, the pacing, the accessibility tree and the devtools overlay. The driver keeps the panes of the open windows in a list, and [several windows](#several-windows) says how it runs them.
 
@@ -117,6 +117,8 @@ Effects and messages normally run in a frame. A covered window may draw none, so
 When a window closes, its pane goes first, with the presenter, and then the surface with everything its code owned. The first surface is the exception. It lives as long as the app, so where the run goes on without its window it only loses the presenter. `RunUntil` decides whether the run goes on.
 
 The windows that draw on the GPU share one device and one renderer, which hold the compiled pipelines. The last of these windows drops them. A window that this device cannot present to draws on the CPU, or fails when the options ask for the GPU, so a run never has two devices. On Wayland one data device serves all windows, and a file drag goes to the window whose surface it entered. Files that arrive after that window closed go nowhere.
+
+On a window of the Wayland backend, the graphics driver attaches the picture and commits the surface. Everything else that belongs to the frame therefore goes out before the present: the answer to the new size, the request for the next frame callback, the viewport and the opaque region. The GPU surface keeps the `wl_surface` alive through an `Arc`, and the window drops its presenter before the objects of its role, so the driver always lets go first. A surface that shows what is behind it needs an adapter that presents colors multiplied by their alpha. The renderer does not multiply them, so the copy onto the surface does.
 
 ### The surface behind a native handle
 
@@ -352,6 +354,8 @@ SMUDGE_REQUIRE_SERVERS=1 cargo test -p smudge-platform --no-default-features --f
 ```
 
 Checks of a screen reader need `a11y` beside it, and the ones of the GPU renderer need `gpu`.
+
+The GPU checks of the Wayland backend compare its pictures with those of the CPU renderer. They draw with a Vulkan driver that runs on the processor and presents through shared memory, lavapipe or the SwiftShader that Chromium installs, because the compositor of the checks reads the pixels back. Without such a driver they say so and pass.
 
 One compositor has to offer everything the checks name. The two that were compared, each with two outputs in memory, advertise:
 

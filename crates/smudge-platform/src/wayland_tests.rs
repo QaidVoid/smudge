@@ -17,6 +17,7 @@ use super::lock::LockState;
 use super::*;
 use crate::handle::with_window_handles;
 use crate::raw_handle::tests::{Compositor, ENDS_LOCK, Heard, Keeper, TAKEN, pointer};
+use crate::renderer::RendererChoice;
 use crate::window::WindowOptions;
 
 /// Says that a check runs in the process of its own.

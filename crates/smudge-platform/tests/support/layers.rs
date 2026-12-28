@@ -1241,10 +1241,6 @@ fn a_shell_says_why_it_cannot_run() -> Result<(), String> {
     for (command, reason) in [
         (nowhere, "missing LayerShell"),
         (wrong, "the compositor could not be reached: "),
-        (
-            compositor.client(&this("gpu")),
-            "the GPU renderer cannot draw the surfaces of a desktop shell yet",
-        ),
     ] {
         let said = Client::start(command).line().unwrap_or_default();
         assert!(said.contains(reason), "{said}");
@@ -1886,7 +1882,6 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
                 timer::after(Duration::from_millis(2100), window::quit);
             },
         ),
-        "gpu" => run_with(hidden(RendererChoice::Gpu), panel, |_| {}),
         "thrice" => (0..3).try_for_each(|_| {
             let build = || {
                 window::reduced_motion();

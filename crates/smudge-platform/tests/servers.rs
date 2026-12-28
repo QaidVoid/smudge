@@ -23,6 +23,9 @@ mod data;
 #[path = "support/first_windows.rs"]
 mod first_windows;
 #[cfg(target_os = "linux")]
+#[path = "support/gpu.rs"]
+mod gpu;
+#[cfg(target_os = "linux")]
 #[path = "support/hiding.rs"]
 mod hiding;
 #[cfg(target_os = "linux")]
@@ -220,6 +223,7 @@ mod linux {
         "a_menu_of_a_panel_takes_the_keys_and_gives_them_back",
         "a_started_program_comes_to_the_front",
         "a_screen_reader_follows_a_wayland_window_that_hides",
+        "a_wayland_window_that_the_gpu_draws_hides_and_comes_back",
     ];
 
     /// Why a check says nothing about any backend.
@@ -291,6 +295,7 @@ mod linux {
             .chain(crate::toplevels::CHECKS)
             .chain(crate::first_windows::CHECKS)
             .chain(crate::blur::CHECKS)
+            .chain(crate::gpu::CHECKS)
             .chain(crate::hiding::CHECKS)
             .chain(crate::widgets::CHECKS)
             .chain(crate::activation::CHECKS)
