@@ -555,3 +555,62 @@ mod app_state {
     }
 
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod one_instance {
+    use smudge::commands::{self, LayerAttributes, WindowHandle};
+    use smudge::core::app::on_activate;
+    use smudge::prelude::*;
+    use smudge::window::{Instance, RunUntil, WindowOptions, run_with, single_instance};
+
+    fn main() -> Result<(), Box<dyn std::error::Error>> {
+        let args = std::env::args_os().skip(1);
+        let Instance::Primary(_guard) = single_instance("org.example.Launcher", args)? else {
+            return Ok(());
+        };
+        let options = WindowOptions {
+            window: WindowAttributes::new().layer(LayerAttributes::new()).visible(false),
+            run_until: RunUntil::Quit,
+            ..WindowOptions::default()
+        };
+        run_with(options, launcher, |_| {})?;
+        Ok(())
+    }
+
+    fn launcher() -> Element<Panel> {
+        let last = RwSignal::new(None::<WindowHandle>);
+        on_activate(move |start| {
+            if start.args.iter().any(|arg| arg == "--background") {
+                return;
+            }
+            match last.get().filter(|window| !window.state().is_over()) {
+                Some(window) => window.close(),
+                None => last.set(Some(commands::open(search_attributes(), search))),
+            }
+        });
+        panel()
+    }
+
+    fn search_attributes() -> WindowAttributes {
+        WindowAttributes::new()
+    }
+
+    fn search() -> impl IntoElement {
+        label("Search")
+    }
+
+    fn open_file(directory: Option<&std::path::Path>, file: &std::ffi::OsStr) {}
+
+    fn notes() -> impl IntoElement {
+        let own = commands::current_handle();
+        on_activate(move |start| {
+            for file in &start.args {
+                open_file(start.cwd.as_deref(), file);
+            }
+            if let Some(own) = &own {
+                own.focus();
+            }
+        });
+        label("Notes")
+    }
+}

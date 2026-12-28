@@ -39,3 +39,6 @@ pub(crate) mod lock {
         LockState::Unlocked
     }
 }
+
+/// Brings nothing to the front.
+pub(crate) fn focus_with(_: &smudge_core::window::WindowHandle, _: &str) {}

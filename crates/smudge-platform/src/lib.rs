@@ -122,6 +122,11 @@ pub mod files;
 mod gpu;
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 pub mod handle;
+#[cfg(all(
+    feature = "_window",
+    not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
+))]
+mod instance;
 #[cfg(all(feature = "wayland", target_os = "linux"))]
 mod keymap;
 #[cfg(any(
@@ -202,6 +207,11 @@ mod web_drop;
 mod window;
 
 pub use error::{BackendError, PlatformError};
+#[cfg(all(
+    feature = "_window",
+    not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
+))]
+pub use instance::{Instance, InstanceError, InstanceGuard, single_instance};
 pub use present::{PresentStats, PresentStatsHandle, RasterCoverage};
 pub use renderer::{RENDERER_ENVIRONMENT, RendererChoice};
 pub use window::{ClientFrame, EventHook, FrameHook, RunUntil, WindowOptions};

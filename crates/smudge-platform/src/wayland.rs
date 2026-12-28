@@ -7,7 +7,8 @@
 //! queue. Any other app has no such connection.
 //!
 //! [`request_token`] and [`pass_token`] let a program that such an app starts
-//! come to the front, and [`lock`] locks the session.
+//! come to the front, [`focus_with`] does the same for a window of the app with a
+//! token from another program, and [`lock`] locks the session.
 //!
 //! The types come from [`wayland_client`] in version 0.31, which this module
 //! exports. Crates with protocols, such as `wayland-protocols` in version 0.32,
@@ -166,7 +167,7 @@ mod toplevel;
 mod touch;
 mod window;
 
-pub use activation::{TokenError, pass_token, request_token};
+pub use activation::{TokenError, focus_with, pass_token, request_token};
 pub use events::{connection, on_events};
 pub(crate) use present::ShmPresenter;
 /// The types of the connection, in the version that it has.
@@ -247,6 +248,8 @@ pub(crate) struct Shell {
     handing: Cell<bool>,
     /// The tokens that the compositor was asked for.
     tokens: RefCell<Vec<Asked>>,
+    /// The windows that come to the front with a token the app was handed.
+    fronts: RefCell<Vec<(SurfaceId, String)>>,
     /// The popups that a press elsewhere closes, in the order they opened.
     menus: RefCell<Vec<Weak<Shown>>>,
     /// The windows that are open, by the name in their events.
@@ -486,6 +489,7 @@ impl Prepared {
             kept: RefCell::default(),
             handing: Cell::default(),
             tokens: RefCell::default(),
+            fronts: RefCell::default(),
             menus: RefCell::default(),
             windows: RefCell::default(),
             named: Cell::default(),
@@ -702,6 +706,12 @@ impl Run {
                 self.each(driver, |_, _, window| window.commit_blur());
             }
             self.tell_text_inputs(driver);
+            self.state.0.use_handed_tokens(|surface| {
+                let mut opening = self.opening.iter();
+                let opening = opening.find(|(open, _)| *open == surface);
+                let window = opening.map(|(_, window)| Rc::clone(&window.0));
+                window.or_else(|| window_of(driver, surface))
+            });
             // The app's code may have read events of its own queues, for which
             // nothing would end the sleep.
             let again = ran && self.state.0.own.listens();

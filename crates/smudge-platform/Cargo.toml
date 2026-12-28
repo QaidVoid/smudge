@@ -129,6 +129,11 @@ accesskit_winit = { version = "0.34.2", default-features = false, features = ["r
 # The checks start this program again as the client, whose event loop needs
 # the main thread.
 [[test]]
+name = "instance"
+harness = false
+required-features = ["_window"]
+
+[[test]]
 name = "servers"
 harness = false
 required-features = ["_window"]

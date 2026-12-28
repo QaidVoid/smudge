@@ -586,6 +586,11 @@ impl Shown {
         objects.surface.commit();
     }
 
+    /// Returns whether the window is hidden and shows with the next news.
+    pub(super) fn is_to_show(&self) -> bool {
+        self.turns() && !self.is_open()
+    }
+
     /// Returns what happened since the last call, if anything did.
     ///
     /// A `configure` is answered with the first frame that has its size, or with

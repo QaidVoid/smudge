@@ -32,6 +32,9 @@ mod hiding;
 #[path = "support/input_methods.rs"]
 mod input_methods;
 #[cfg(target_os = "linux")]
+#[path = "support/instances.rs"]
+mod instances;
+#[cfg(target_os = "linux")]
 #[path = "support/keys.rs"]
 mod keys;
 #[cfg(target_os = "linux")]
@@ -299,6 +302,7 @@ mod linux {
             .chain(crate::hiding::CHECKS)
             .chain(crate::widgets::CHECKS)
             .chain(crate::activation::CHECKS)
+            .chain(crate::instances::CHECKS)
             .chain(crate::data::CHECKS)
             .chain(crate::primary::CHECKS)
             .chain(crate::locks::CHECKS)
@@ -459,6 +463,7 @@ mod linux {
                 .or_else(|| crate::blur::client(name))
                 .or_else(|| crate::widgets::client(name))
                 .or_else(|| crate::activation::client(name))
+                .or_else(|| crate::instances::client(name))
                 .or_else(|| crate::data::client(name))
                 .or_else(|| crate::locks::client(name))
                 .or_else(|| crate::touch::client(name))

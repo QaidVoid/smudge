@@ -330,6 +330,7 @@ fn settings_button() -> impl IntoElement {
 - **`WindowHandle::focus` asks for the front,** as the button does here for settings that are open behind another window. Call it in the handler of the click or the key. The compositor hears of that press and decides. In a timer or a task there is no press, and many compositors then leave the window where it is. Without `xdg_activation_v1` nothing happens.
 - **`request_attention` marks a window** without bringing it to the front, where the compositor has `xdg_activation_v1` and shows such marks.
 - **The first ordinary window uses the token that the app was started with,** once.
+- **`wayland::focus_with` uses the token of another program.** An app with [one instance](/guide/rendering#one-instance-per-app) gets the token of each later start in `Activation::token`, and hands it over together with the window that comes to the front. It counts for a window that shows, and for one that the same handler opens or shows. A layer surface has no use for a token, and gets the keyboard by its `KeyboardInteractivity`.
 - **`commands::tiled()` names the edges that touch something,** such as another window or the edge of the screen. A header can leave out its round corners there.
 - **A window that nobody sees draws nothing** where the compositor says so, and shows the newest state once it is seen again.
 - Without `xdg-shell` in the compositor, the window fails with `SurfaceError::Unsupported(Capability::Toplevel)`.

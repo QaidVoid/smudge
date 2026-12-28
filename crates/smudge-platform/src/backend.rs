@@ -113,6 +113,16 @@ pub(crate) enum PlatformEvent {
     /// A message waits for the app: ask for a frame when the app has work
     /// only a frame can finish.
     Wake,
+    /// Another start of the app was forwarded to it, and what to tell once the app
+    /// has it.
+    #[cfg(all(
+        feature = "_window",
+        not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
+    ))]
+    Activation(
+        smudge_core::app::Activation,
+        Option<std::sync::mpsc::SyncSender<()>>,
+    ),
     /// Theme files have been quiet for 50 ms after an edit.
     #[cfg(all(feature = "_window", target_os = "linux"))]
     DesktopThemeChanged,

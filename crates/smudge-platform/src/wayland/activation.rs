@@ -3,8 +3,10 @@
 
 use std::fmt;
 use std::process::Command;
+use std::rc::Rc;
 use std::time::Duration;
 
+use smudge_core::window::{SurfaceId, WindowHandle};
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_token_v1::{
@@ -13,7 +15,7 @@ use wayland_protocols::xdg::activation::v1::client::xdg_activation_token_v1::{
 use web_time::Instant;
 
 use super::pointer::Press;
-use super::{Shell, State, events};
+use super::{Shell, Shown, State, events};
 use crate::backend::winit::is_first_start;
 use crate::driver::Driver;
 
@@ -25,6 +27,10 @@ const TOKEN: &str = "XDG_ACTIVATION_TOKEN";
 
 /// The variable from which it takes the older form of one.
 const STARTUP_ID: &str = "DESKTOP_STARTUP_ID";
+
+/// The longest token that goes to the compositor. The ones that it gives are short, and a
+/// request that does not fit the connection would end it.
+const MAX_TOKEN: usize = 1024;
 
 /// What the app does once it is known what became of its request.
 type Done = Box<dyn FnOnce(Result<String, TokenError>)>;
@@ -83,6 +89,44 @@ pub fn request_token(
     match asked {
         Ok((object, shell)) => shell.wait_for(object, Use::Program(Box::new(done))),
         Err(error) => done(Err(error)),
+    }
+}
+
+/// Asks for `window` to come to the front with a `token` that another program got and
+/// handed over, such as the one of an [`Activation`](smudge_core::app::Activation).
+///
+/// The compositor decides. The token counts for a window that shows, and for one that
+/// the same handler opens or shows again. It does nothing for a window that stays
+/// hidden, for a layer surface, which gets the keyboard by its
+/// [`KeyboardInteractivity`](smudge_core::window::KeyboardInteractivity), while the
+/// session is locked, and where the compositor has no tokens. Without a
+/// [`connection`](super::connection) it asks like
+/// [`WindowHandle::focus`], without the token.
+///
+/// ```no_run
+/// use smudge_core::app::on_activate;
+/// use smudge_core::element::Element;
+/// use smudge_core::widget::{Panel, panel};
+/// use smudge_core::window;
+/// use smudge_platform::wayland;
+///
+/// fn root() -> Element<Panel> {
+///     let own = window::current_handle();
+///     on_activate(move |start| {
+///         if let (Some(own), Some(token)) = (&own, &start.token) {
+///             wayland::focus_with(own, token);
+///         }
+///     });
+///     panel()
+/// }
+/// ```
+pub fn focus_with(window: &WindowHandle, token: &str) {
+    match events::shell() {
+        Some(shell) => {
+            let request = (window.id(), token.replace('\0', ""));
+            shell.fronts.borrow_mut().push(request);
+        }
+        None => window.focus(),
     }
 }
 
@@ -213,6 +257,25 @@ impl Shell {
         {
             activation.activate(token, surface);
         }
+    }
+
+    /// Uses the tokens that the app was handed for its windows, which `find` returns.
+    /// The one of a window that is about to show waits for its surface.
+    pub(super) fn use_handed_tokens(&self, find: impl Fn(SurfaceId) -> Option<Rc<Shown>>) {
+        self.fronts.borrow_mut().retain(|(id, token)| {
+            let activation = self.activation.as_ref().filter(|_| !self.is_locked());
+            let window = find(*id).filter(|window| window.toplevel.is_some());
+            let (Some(activation), Some(window)) = (activation, window) else {
+                return false;
+            };
+            let Some(surface) = window.surface() else {
+                return window.is_to_show();
+            };
+            if (1..=MAX_TOKEN).contains(&token.len()) {
+                activation.activate(token.clone(), &surface);
+            }
+            false
+        });
     }
 
     fn wait_for(&self, object: XdgActivationTokenV1, used: Use) {

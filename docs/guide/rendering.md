@@ -204,6 +204,74 @@ let options = WindowOptions {
 
 `commands::quit()` ends the run with any of them. What the first build closure created lives until the run ends, also after its window closed. Its timers, effects and channels go on without a window, so with `RunUntil::Quit` an app can stay in the background and open a window when it has something to show. The example `windows` opens a tool window and a modal dialog.
 
+### One instance per app
+
+A person who opens a second file with an editor mostly wants a tab in the window that is there, and the key for a launcher should close the launcher that is open. `single_instance` makes the first process of an app the only one. Each later one hands its arguments over and ends. This launcher stays in the background, and each start of the program opens or closes its window:
+
+```rust
+use smudge::commands::{self, LayerAttributes, WindowHandle};
+use smudge::core::app::on_activate;
+use smudge::prelude::*;
+use smudge::window::{Instance, RunUntil, WindowOptions, run_with, single_instance};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args = std::env::args_os().skip(1);
+    let Instance::Primary(_guard) = single_instance("org.example.Launcher", args)? else {
+        return Ok(());
+    };
+    let options = WindowOptions {
+        window: WindowAttributes::new().layer(LayerAttributes::new()).visible(false),
+        run_until: RunUntil::Quit,
+        ..WindowOptions::default()
+    };
+    run_with(options, launcher, |_| {})?;
+    Ok(())
+}
+
+fn launcher() -> Element<Panel> {
+    let last = RwSignal::new(None::<WindowHandle>);
+    on_activate(move |start| {
+        if start.args.iter().any(|arg| arg == "--background") {
+            return;
+        }
+        match last.get().filter(|window| !window.state().is_over()) {
+            Some(window) => window.close(),
+            None => last.set(Some(commands::open(search_attributes(), search))),
+        }
+    });
+    panel()
+}
+```
+
+`search_attributes` and `search` stand for the window of the launcher, such as [this one](/guide/shells#taking-the-keyboard). Start the program with `--background` at the login, and bind a key to the program without it.
+
+`on_activate` runs its handler for every start, and also for the one of the process itself, so opening a file needs only one path in the code. A start brings the arguments, the directory it was made in and the token of whoever made it. An app with a window brings that window to the front:
+
+```rust
+fn notes() -> impl IntoElement {
+    let own = commands::current_handle();
+    on_activate(move |start| {
+        for file in &start.args {
+            open_file(start.cwd.as_deref(), file);
+        }
+        if let Some(own) = &own {
+            own.focus();
+        }
+    });
+    label("Notes")
+}
+```
+
+- **Call `single_instance` first in `main`,** on the thread that runs the app, and keep the guard until the run ends. Without a call of it an app has no lock, no socket and no thread for this.
+- **The app id is a name like `org.example.Notes`,** with letters, digits, `-` and `_` between the dots. On Linux and macOS the path of a socket has to hold it, so keep it below 60 characters.
+- **Later starts wait** until there is a handler, and arrive in their order, each of them once. When 64 wait, the next one gets an error.
+- **A later process waits four seconds at the most.** `InstanceError::NoPrimary` says that another process has the lock but does not listen. `InstanceError::Unacknowledged` says that the app did not answer within a second, for example because it is busy. It may still take the arguments later, so do not send them again.
+- **The arguments come from another process** of the same person. Check them as you check those of `main`. All of them together have room for one mebibyte.
+- **Relative paths belong to `start.cwd`,** not to the directory of the app that runs.
+- **Coming to the front is up to the system.** On Wayland an app that starts with a layer surface has [`wayland::focus_with`](/guide/shells#ordinary-windows) for the token of the start.
+
+This is tested on Linux. The processes meet in `$XDG_RUNTIME_DIR` there, which has to belong to the person alone, in the temporary directory of the person on macOS and in the local application data on Windows. The web, Android and iOS have no such function, because the system runs an app once by itself.
+
 ## Window commands and cursors
 
 A window without decorations needs a way to be moved, resized and closed. [`window_frame`](./styling#window-frames) is a ready frame for it, and this section is for a header of your own. The functions in `smudge::commands` queue one command, which the window system applies against the press that is being handled. The module is the core's `window` module, also reachable as `smudge::core::window`, under a name that does not clash with `smudge::window`, the windowing layer:

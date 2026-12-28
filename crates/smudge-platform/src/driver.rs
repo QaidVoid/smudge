@@ -888,6 +888,11 @@ impl Driver {
         // sending thread never polls and the window never does either.
         let remote = waker.clone();
         app.set_remote_waker(move || remote.wake());
+        #[cfg(all(
+            feature = "_window",
+            not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
+        ))]
+        crate::instance::follow(&waker);
 
         #[cfg(all(
             any(feature = "_window", feature = "embed"),
@@ -1759,6 +1764,19 @@ impl Driver {
                 {
                     self.request_redraws();
                 }
+            }
+            #[cfg(all(
+                feature = "_window",
+                not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
+            ))]
+            PlatformEvent::Activation(start, answer) => {
+                if self.app.activate(start)
+                    && let Some(answer) = answer
+                {
+                    let _ = answer.try_send(());
+                }
+                self.redraw_if_needed();
+                self.run_requests();
             }
             PlatformEvent::Wake => {
                 if self.panes.len() != 1 {

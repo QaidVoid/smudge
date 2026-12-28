@@ -106,6 +106,20 @@ jobs:
       - name: Test hot reload in a window
         run: cargo fetch --locked --target x86_64-unknown-linux-gnu && cargo test --locked -p cargo-smudge --test dev patches_the_view_of_an_app_made_for_android
 
+  windows:
+    name: Processes of one app on Windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal; rustup default stable
+      - name: Test
+        run: cargo test --locked -p smudge-platform --test instance
+
   android-size:
     name: Size of an Android app
     runs-on: ubuntu-latest
