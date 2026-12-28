@@ -12,6 +12,8 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
+use smudge_core::sort::sort_small;
+
 /// The characters looked up so far and the families they were found in.
 #[derive(Default)]
 pub(crate) struct CharFallback {
@@ -102,16 +104,19 @@ impl CharFallback {
 /// Finds a host family whose default face maps `c`, trying symbol families
 /// first so a symbol draws in a face made for symbols where one exists.
 fn family_mapping(c: char, fonts: &mut parley::FontContext) -> Option<String> {
-    ordered_family_names(fonts)
-        .into_iter()
-        .find(|name| maps(name, c, fonts))
+    ordered_family_names(fonts).find(|name| maps(name, c, fonts))
 }
 
 /// Loaded family names in fallback order, with symbol faces first.
-pub(crate) fn ordered_family_names(fonts: &mut parley::FontContext) -> Vec<String> {
-    let mut names: Vec<String> = fonts.collection.family_names().map(str::to_owned).collect();
-    names.sort_by(|a, b| (!a.contains("Symbol"), a).cmp(&(!b.contains("Symbol"), b)));
-    names
+pub(crate) fn ordered_family_names(
+    fonts: &mut parley::FontContext,
+) -> impl Iterator<Item = String> + use<> {
+    let names = fonts.collection.family_names();
+    let mut names: Vec<(bool, String)> = names
+        .map(|name| (!name.contains("Symbol"), name.to_owned()))
+        .collect();
+    sort_small(&mut names, |a, b| a < b);
+    names.into_iter().map(|(_, name)| name)
 }
 
 /// Whether the face at `index` of the font file `data` maps all of `chars`.

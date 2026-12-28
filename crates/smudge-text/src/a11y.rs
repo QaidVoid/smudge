@@ -5,6 +5,7 @@
 use parley::{Brush, Layout};
 use smudge_core::geometry::{Point, Rect};
 use smudge_core::semantics::{TEXT_RUN_CAP, TextAffinity, TextRun, TextSelection};
+use smudge_core::sort::sort_small;
 
 /// One character of a line as a screen reader steps over it.
 struct Character {
@@ -150,9 +151,7 @@ pub(crate) fn projected_text_runs<B: Brush>(
                 );
                 x += advance;
             }
-            stretch
-                .characters
-                .sort_unstable_by_key(|character| character.start);
+            sort_small(&mut stretch.characters, |a, b| a.start < b.start);
             stretch.start = stretch
                 .characters
                 .first()

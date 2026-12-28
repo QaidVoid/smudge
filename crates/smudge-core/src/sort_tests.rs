@@ -1,6 +1,6 @@
 use proptest::prelude::*;
 
-use super::shell_sort;
+use super::sort_small;
 
 proptest! {
     #[test]
@@ -9,7 +9,7 @@ proptest! {
     ) {
         let mut expected = items.clone();
         expected.sort_unstable();
-        shell_sort(&mut items, |item| *item);
+        sort_small(&mut items, |a, b| a < b);
         prop_assert_eq!(items, expected);
     }
 }

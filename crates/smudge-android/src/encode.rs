@@ -14,6 +14,7 @@ use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::image::Image;
 use smudge_core::paint::{DisplayItem, ExternalTable, GlyphRun, PaintOp, Shift};
 use smudge_core::path::{LineCap, LineJoin, PathPaint, Stroke};
+use smudge_core::sort::sort_small;
 use smudge_core::style::Edges;
 use smudge_core::tree::WidgetId;
 use smudge_cpu::glows::{self, Glows};
@@ -709,7 +710,7 @@ impl Encoder {
         (self.surface, self.far, self.shift, self.skipped) = before;
         self.origin = [0.0; 2];
         for used in [&mut self.bitmaps_used, &mut self.paths_used] {
-            used.sort_unstable();
+            sort_small(used, |a, b| a < b);
             used.dedup();
         }
         let bitmaps = self.bitmaps_used.iter();

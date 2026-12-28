@@ -21,6 +21,7 @@ use parley::{
     Alignment, BaseDirection, Brush, Cluster, Cursor, OverflowWrap, PositionedLayoutItem,
 };
 use smudge_core::geometry::{Point, Rect, Size};
+use smudge_core::sort::sort_small;
 use smudge_core::style::{TextAlign, WritingDirection};
 
 /// A block of text laid out in logical pixels against one style.
@@ -730,7 +731,7 @@ fn split_grapheme_cuts(
         .into_values()
         .map(|part| count - part.end..count - part.start)
         .collect();
-    cuts.sort_unstable_by_key(|cut| cut.start);
+    sort_small(&mut cuts, |a, b| a.start < b.start);
     cuts
 }
 
@@ -1487,7 +1488,7 @@ fn control_spacing<B: parley::Brush>(
             }
         }
     }
-    spacing.sort_unstable_by_key(|(range, _)| range.start);
+    sort_small(&mut spacing, |(a, _), (b, _)| a.start < b.start);
     spacing.dedup_by(|(next, width), (last, last_width)| {
         let shared = width == last_width && !text[last.end..next.start].contains([' ', '\u{a0}']);
         if shared {
