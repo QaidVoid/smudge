@@ -277,57 +277,34 @@ What the code does:
 
 ## Waiting before acting on an input
 
-A search that runs on every keystroke wastes work on text the user is still changing. To wait a fixed time after the last keystroke instead, keep an `Option<TimerHandle>` and replace it with a new `timer::after_cancellable` each time the effect runs. Dropping the old handle cancels its timer if it has not fired. Timers run on the app's clock. `App::frame` runs due timers before it reruns bindings, and a host waiting on a timer deadline can call `App::run_due_timers` between frames.
+A search that runs on every keystroke wastes work on text the user is still changing. `latest` takes a time to wait and a request. It makes the request for the newest input, once that long passed on the app's clock without another input:
 
 ```rust
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::time::Duration;
 
-use smudge::core::timer::TimerHandle;
+use smudge::core::task::latest;
 
 let query = RwSignal::new(String::new());
-let results = RwSignal::new(Vec::<String>::new());
-let searched = RwSignal::new(None::<String>);
-let waiting = Rc::new(RefCell::new(None::<TimerHandle>));
-```
-
-The build closure holds the effect that replaces the handle on each change, under the app's owner. Supply a `search` function that takes the query as a `&str` and returns the matching rows as a `Vec<String>`.
-
-```rust
-use smudge::core::timer;
 
 let build = move || {
-    let (pending, shown) = (query.clone(), results.clone());
-    let (waiting, searched) = (Rc::clone(&waiting), searched.clone());
-    let _debounce = RenderEffect::new(move || {
-        let text = pending.get();
-        let (shown, latest, searched) = (shown.clone(), pending.clone(), searched.clone());
-        *waiting.borrow_mut() = Some(timer::after_cancellable(
-            Duration::from_millis(250),
-            move || {
-                let current = latest.with(|query| query == &text);
-                let fresh = searched.with(|searched| searched.as_ref() != Some(&text));
-                if current && fresh {
-                    shown.set(search(&text));
-                    searched.set(Some(text.clone()));
-                }
-            },
-        ));
+    let found = latest(Duration::from_millis(250), |text: String| async move {
+        search(&text)
     });
-
-    let (typed, count) = (query.clone(), results.clone());
+    let (typed, wanted) = (query.clone(), found.clone());
+    let _search = RenderEffect::new(move || found.run(query.get()));
     column()
         .child(text_input(typed))
-        .child(label(move || format!("{} results", count.with(Vec::len))))
+        .child(label(move || {
+            format!("{} results", wanted.value().map_or(0, |rows| rows.len()))
+        }))
 };
 ```
 
-The effect reads the query, so every edit marks it for a rerun, and it reruns before the frame paints, once for all the edits since its last run. In the sample, each run schedules a new timer with a 250 ms wait measured from that run. A search from the new timer cannot run before its wait ends, but a timer still pending from an earlier run can fire before the effect replaces it. The effect also runs when the view is built, so an input left untouched searches for the empty text after the wait. To show nothing before the first keystroke, return no rows for an empty query.
+Here `search` returns a `Vec<String>`. The effect reads the query, so every edit makes it call `run` before the frame paints. Each `run` cancels the request before it, whether that still waits or runs already, so an old result never replaces a newer one. The effect also runs when the view is built, so an input left untouched searches for the empty text after the wait. To show nothing before the first keystroke, return no rows for an empty query.
 
-`App::frame` fires due timers before it reruns bindings. If a keystroke changes the query just before a timer fires, the sample's callback skips the search because the timer's text no longer matches. If the edit is undone before that frame, the query matches again. The callback skips it if it matches the last search, but otherwise it can search as soon as the earlier timer fires, even right after the undo. The sample's test writes the query three times, with the last write 1 ms before the previous wait ends. It asserts that the search runs once for the last text after its wait, and that editing and restoring that text does not search it again.
+The request is a future, so it can await `spawn_blocking` for a search that takes longer than a frame. The requests belong to the scope that called `latest` and end with it. [Async work](#async-work) explains when they run.
 
-As the `timer` module documentation explains, creating a timer requires a live owner in an app. An effect that schedules a timer uses its live creation owner, even if another app is current when the effect reruns.
+For a wait without a request, `timer::after_cancellable` runs a closure once and returns a handle. Dropping the handle cancels the timer if it has not fired.
 
 ## Effects
 
@@ -464,6 +441,45 @@ A task that waits costs nothing, and an app whose tasks all wait sleeps. If you 
 A cancelled task drops the future it waits for. If that is the result of `spawn_blocking` and the closure has not started, the closure never runs. A closure that has started cannot be stopped. It runs to its end, and its result is dropped. Let a long one check an `AtomicBool` between its steps, as [Work off the UI thread](/guide/recipes/work-off-the-ui-thread) shows. `Blocking::try_cancel` tells which of the two it was, and `Blocking::detach` lets the closure run in any case.
 
 The pool has at most four threads for the whole process, and no more than the machine has cores. Image loading uses it as well. Further closures wait in the order they came. A closure that blocks for as long as the app runs, such as one that listens on a socket, belongs on a thread of its own with a channel.
+
+## Loading data
+
+`resource` keeps data that has to be loaded in step with the signals it depends on. The first closure returns what to load, and the second one loads it with a future that returns a `Result`:
+
+```rust
+use smudge::core::task::{loading, resource, spawn_blocking};
+
+fn note_view(path: RwSignal<String>) -> Element<Panel> {
+    let note = resource(
+        move || path.get(),
+        |path| spawn_blocking(move || std::fs::read_to_string(path).map_err(|error| error.to_string())),
+    );
+    let (shown, again) = (note.clone(), note.clone());
+    column()
+        .child(loading(
+            &note,
+            || label("Loading"),
+            move || {
+                let text = shown.clone();
+                label(move || match text.error() {
+                    Some(error) => format!("The note did not load: {error}"),
+                    None => text.latest().unwrap_or_default(),
+                })
+            },
+        ))
+        .child(button("Load again").on_press(move || again.refetch()))
+}
+```
+
+A write to a signal that the first closure reads cancels the load that runs and starts another one, so a slow answer for an old path never shows after the new one. `refetch` loads the same thing again. The signals that the second closure reads start nothing.
+
+`loading` shows its first element until the first load ended, and then the second one for good. The second stays mounted while the resource loads again, so the old content stays in sight and keeps its scroll position. Read these in it:
+
+- **`latest`** returns the value of the last load that did not fail.
+- **`error`** returns why the last load failed, until one succeeds.
+- **`state`** tells the first `Loading` from a later `Refreshing`, and `Ready` from `Failed`. Bind it for a spinner or a dimmed look.
+
+The load belongs to the scope that called `resource` and ends with it.
 
 ## Messages from other threads
 

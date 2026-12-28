@@ -72,9 +72,11 @@ use crate::timer::{self, TimerBook};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod blocking;
+mod resource;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use blocking::{Blocking, spawn_blocking};
+pub use resource::{Latest, Resource, ResourceState, latest, loading, resource};
 
 /// How many tasks one step polls at most.
 const MAX_POLLS: u32 = 64;

@@ -186,6 +186,34 @@ fn a_task_awaits_a_promise() {
     .detach();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+mod a_note_loads {
+    use smudge::prelude::*;
+
+    use smudge::core::task::{loading, resource, spawn_blocking};
+    
+    fn note_view(path: RwSignal<String>) -> Element<Panel> {
+        let note = resource(
+            move || path.get(),
+            |path| spawn_blocking(move || std::fs::read_to_string(path).map_err(|error| error.to_string())),
+        );
+        let (shown, again) = (note.clone(), note.clone());
+        column()
+            .child(loading(
+                &note,
+                || label("Loading"),
+                move || {
+                    let text = shown.clone();
+                    label(move || match text.error() {
+                        Some(error) => format!("The note did not load: {error}"),
+                        None => text.latest().unwrap_or_default(),
+                    })
+                },
+            ))
+            .child(button("Load again").on_press(move || again.refetch()))
+    }
+}
+
 fn load_lines() -> Vec<String> { Vec::new() }
 fn log_view() -> Element<Panel> { panel() }
 #[test]
@@ -517,44 +545,23 @@ mod a_plain_struct_in_one_signal {
 
 #[test]
 fn waiting_before_acting_on_an_input() {
-    use smudge::prelude::*;
-
-    use std::cell::RefCell;
-    use std::rc::Rc;
     use std::time::Duration;
-
-    use smudge::core::timer::TimerHandle;
-
+    
+    use smudge::core::task::latest;
+    
     let query = RwSignal::new(String::new());
-    let results = RwSignal::new(Vec::<String>::new());
-    let searched = RwSignal::new(None::<String>);
-    let waiting = Rc::new(RefCell::new(None::<TimerHandle>));
-
-    use smudge::core::timer;
-
+    
     let build = move || {
-        let (pending, shown) = (query.clone(), results.clone());
-        let (waiting, searched) = (Rc::clone(&waiting), searched.clone());
-        let _debounce = RenderEffect::new(move || {
-            let text = pending.get();
-            let (shown, latest, searched) = (shown.clone(), pending.clone(), searched.clone());
-            *waiting.borrow_mut() = Some(timer::after_cancellable(
-                Duration::from_millis(250),
-                move || {
-                    let current = latest.with(|query| query == &text);
-                    let fresh = searched.with(|searched| searched.as_ref() != Some(&text));
-                    if current && fresh {
-                        shown.set(search(&text));
-                        searched.set(Some(text.clone()));
-                    }
-                },
-            ));
+        let found = latest(Duration::from_millis(250), |text: String| async move {
+            search(&text)
         });
-
-        let (typed, count) = (query.clone(), results.clone());
+        let (typed, wanted) = (query.clone(), found.clone());
+        let _search = RenderEffect::new(move || found.run(query.get()));
         column()
             .child(text_input(typed))
-            .child(label(move || format!("{} results", count.with(Vec::len))))
+            .child(label(move || {
+                format!("{} results", wanted.value().map_or(0, |rows| rows.len()))
+            }))
     };
 }
 
@@ -565,21 +572,21 @@ fn search(query: &str) -> Vec<String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod a_search_waits_for_the_last_keystroke {
-    use std::cell::Cell;
-    use std::time::Instant;
+    use std::cell::RefCell;
 
     use smudge::core::app::{App, AppConfig, RepaintMode};
+    use smudge::core::semantics::Role;
     use smudge::core::timer::VirtualClock;
     use smudge::prelude::*;
 
     thread_local! {
-        /// How many times the search ran.
-        static RUNS: Cell<u32> = const { Cell::new(0) };
+        /// The texts the search ran for.
+        static SEARCHED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     }
 
-    /// The page's search, which counts its runs.
+    /// The page's search, which notes what it searched for.
     fn search(query: &str) -> Vec<String> {
-        RUNS.set(RUNS.get() + 1);
+        SEARCHED.with_borrow_mut(|texts| texts.push(query.to_owned()));
         super::search(query)
     }
 
@@ -587,47 +594,27 @@ mod a_search_waits_for_the_last_keystroke {
     fn a_search_waits_for_the_last_keystroke() {
         TextSystem::bundled_only().install();
 
-        use std::cell::RefCell;
-        use std::rc::Rc;
         use std::time::Duration;
 
-        use smudge::core::timer::TimerHandle;
+        use smudge::core::task::latest;
 
         let query = RwSignal::new(String::new());
-        let results = RwSignal::new(Vec::<String>::new());
-        let searched = RwSignal::new(None::<String>);
-        let waiting = Rc::new(RefCell::new(None::<TimerHandle>));
-
-        let (typed, shown) = (query.clone(), results.clone());
-
-        use smudge::core::timer;
+        let input = query.clone();
 
         let build = move || {
-            let (pending, shown) = (query.clone(), results.clone());
-            let (waiting, searched) = (Rc::clone(&waiting), searched.clone());
-            let _debounce = RenderEffect::new(move || {
-                let text = pending.get();
-                let (shown, latest, searched) = (shown.clone(), pending.clone(), searched.clone());
-                *waiting.borrow_mut() = Some(timer::after_cancellable(
-                    Duration::from_millis(250),
-                    move || {
-                        let current = latest.with(|query| query == &text);
-                        let fresh = searched.with(|searched| searched.as_ref() != Some(&text));
-                        if current && fresh {
-                            shown.set(search(&text));
-                            searched.set(Some(text.clone()));
-                        }
-                    },
-                ));
+            let found = latest(Duration::from_millis(250), |text: String| async move {
+                search(&text)
             });
-
-            let (typed, count) = (query.clone(), results.clone());
+            let (typed, wanted) = (query.clone(), found.clone());
+            let _search = RenderEffect::new(move || found.run(query.get()));
             column()
                 .child(text_input(typed))
-                .child(label(move || format!("{} results", count.with(Vec::len))))
+                .child(label(move || {
+                    format!("{} results", wanted.value().map_or(0, |rows| rows.len()))
+                }))
         };
 
-        let clock = VirtualClock::new(Instant::now());
+        let clock = VirtualClock::new(std::time::Instant::now());
         let mut app = App::with_clock(
             AppConfig {
                 viewport: Size { width: 240.0, height: 120.0 },
@@ -638,90 +625,24 @@ mod a_search_waits_for_the_last_keystroke {
             clock.clone().into(),
             build,
         );
-        let type_into = |app: &mut App, text: &str| {
-            typed.set(text.to_owned());
+        let mut pass = |millis: u64| {
+            clock.advance(Duration::from_millis(millis));
+            app.run_tasks();
             app.frame();
+            app.run_tasks();
+            let nodes = app.semantics_nodes();
+            let label = nodes.into_iter().find(|node| node.role == Role::Label);
+            label.and_then(|node| node.value).expect("the label shows")
         };
-
-        app.frame();
-        type_into(&mut app, "s");
-        clock.advance(Duration::from_millis(100));
-        type_into(&mut app, "sm");
-        assert_eq!(
-            app.next_deadline(),
-            Some(clock.now() + Duration::from_millis(250)),
-            "each keystroke replaces the wait"
-        );
-        clock.advance(Duration::from_millis(100));
-
-        // The last keystroke lands 1 ms before the wait of the text before
-        // ends, and the next frame fires that timer before the effect
-        // replaces its handle.
-        clock.advance(Duration::from_millis(149));
-        typed.set("smu".to_owned());
-        clock.advance(Duration::from_millis(1));
-        app.frame();
-        assert_eq!(
-            (RUNS.get(), shown.with(Vec::len)),
-            (0, 0),
-            "nothing ran while the typing went on"
-        );
-
-        clock.advance(Duration::from_millis(249));
-        app.frame();
-        assert_eq!(
-            (RUNS.get(), shown.with(Vec::len)),
-            (0, 0),
-            "the wait starts again at each keystroke"
-        );
-
-        clock.advance(Duration::from_millis(1));
-        app.frame();
-        assert_eq!(
-            (RUNS.get(), shown.with(|results| results.clone())),
-            (1, vec!["hit for smu".to_owned()]),
-            "the search ran once, for the last text, after the wait"
-        );
-
-        // The text comes back to one searched already before the wait of the
-        // text between ends, so the next wait is for that text again.
-        clock.advance(Duration::from_millis(100));
-        type_into(&mut app, "smud");
-        clock.advance(Duration::from_millis(249));
-        typed.set("smu".to_owned());
-        clock.advance(Duration::from_millis(1));
-        app.frame();
-        assert_eq!(RUNS.get(), 1, "the timer of the text between ran nothing");
-        assert_eq!(
-            app.next_deadline(),
-            Some(clock.now() + Duration::from_millis(250)),
-            "and the text it returned to waits again"
-        );
-
-        // An edit and its undo within the frame that fires the wait of the
-        // text they return to.
-        clock.advance(Duration::from_millis(249));
-        typed.set("smud".to_owned());
-        clock.advance(Duration::from_millis(1));
-        typed.set("smu".to_owned());
-        app.frame();
-        assert_eq!(
-            (RUNS.get(), shown.with(Vec::len)),
-            (1, 1),
-            "a text searched already is not searched again"
-        );
-        assert_eq!(
-            app.next_deadline(),
-            Some(clock.now() + Duration::from_millis(250)),
-            "and that frame started a new wait"
-        );
-
-        clock.advance(Duration::from_millis(250));
-        app.frame();
-        assert_eq!(
-            (RUNS.get(), shown.with(|results| results.clone())),
-            (1, vec!["hit for smu".to_owned()]),
-            "nor when the wait that frame started ends"
-        );
+        pass(0);
+        for text in ["s", "sm", "smu"] {
+            input.set(text.to_owned());
+            pass(0);
+            assert_eq!(pass(249), "0 results");
+        }
+        assert_eq!(SEARCHED.with_borrow(Vec::len), 0, "the typing goes on");
+        assert_eq!(pass(1), "1 results");
+        pass(1000);
+        assert_eq!(SEARCHED.take(), ["smu"]);
     }
 }
