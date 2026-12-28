@@ -79,8 +79,6 @@ fn row_builder() {
 
 #[test]
 fn a_failing_part() {
-    use smudge::core::element::catch_error;
-    
     let page = column()
         .child(label("Report"))
         .child(catch_error(

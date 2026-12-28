@@ -100,8 +100,6 @@ A stylesheet can fade a node too, with [`fade`](/reference/stylesheets#fade). It
 A panic in a handler or a binding normally ends the app. `catch_error` limits it to one part of the view and shows something else there:
 
 ```rust
-use smudge::core::element::catch_error;
-
 let page = column()
     .child(label("Report"))
     .child(catch_error(
