@@ -396,3 +396,37 @@ fn a_label_reports_its_wrapped_lines_where_it_draws_them() {
         );
     }
 }
+
+#[test]
+fn a_label_wraps_like_a_new_one_after_the_window_changes_its_width_in_steps() {
+    TextSystem::bundled_only().install();
+    let row = |width: f32, long: &'static str| {
+        Harness::new(width, 140.0, 1.0, || {
+            let row = panel()
+                .child(label("1 234 567"))
+                .child(panel().width(px(30.0)))
+                .child(label(long))
+                .child(panel().width(px(30.0)));
+            panel().column().child(row)
+        })
+    };
+    let lines = |harness: &mut Harness| -> Vec<String> {
+        let nodes = harness.app().semantics_nodes().into_iter();
+        let runs = nodes.flat_map(|node| node.text_runs);
+        runs.map(|run| run.text).collect()
+    };
+    for long in ["111 111 111 111 111", "7 654 321"] {
+        let mut resized = row(200.0, long);
+        resized.frame();
+        let jumps = [60, 199, 45, 198];
+        for width in jumps.into_iter().chain((40..200).rev()).chain(41..=200) {
+            let width = width as f32;
+            let app = resized.app();
+            app.set_viewport(Size::new(width, 140.0), 1.0);
+            resized.frame();
+            let mut fresh = row(width, long);
+            fresh.frame();
+            assert_eq!(lines(&mut resized), lines(&mut fresh), "at {width}");
+        }
+    }
+}

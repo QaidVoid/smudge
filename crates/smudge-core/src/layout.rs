@@ -1008,10 +1008,17 @@ impl WidgetTree {
         let rects_changed =
             self.update_subtree(root, Point::default(), clip, false, Shift::default());
         let rects_changed = self.place_overlays(true) || rects_changed;
+        let engine = &self.taffy;
         let settled: Vec<WidgetId> = self
             .nodes
             .iter_mut()
-            .filter_map(|(id, node)| node.settle_measure().then_some(id))
+            .filter_map(|(id, node)| {
+                let layout = engine
+                    .layout(node.taffy)
+                    .expect("every node has a live layout node");
+                let exact = finite(*layout).content_box_width();
+                node.settle_measure(exact).then_some(id)
+            })
             .collect();
         for id in settled {
             self.mark(id, Dirty::Paint);

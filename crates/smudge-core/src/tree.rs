@@ -507,10 +507,16 @@ impl Node {
     /// answer is stale when it is wider than the content box, or when it
     /// was offered less width than the box has. Either must miss by more
     /// than [`SETTLE_SLACK`], since a label laid out at its rounded natural
-    /// width must not wrap.
+    /// width must not wrap. An answer to [`AvailableSpace::MinContent`] tells
+    /// nothing about the lines, because a label keeps those of the answer
+    /// before it.
+    ///
+    /// `exact` is the width of the content box before rounding, which the
+    /// widget is offered, because the rounded one can be too narrow for a
+    /// line that fits.
     ///
     /// Returns whether the widget was asked again, so it repaints.
-    fn settle_measure(&mut self) -> bool {
+    fn settle_measure(&mut self, exact: f32) -> bool {
         let Some(&(last, size)) = self.measures.last() else {
             return false;
         };
@@ -524,13 +530,15 @@ impl Node {
         });
         let too_wide = size.is_some_and(|size| size.width > width + SETTLE_SLACK);
         let too_narrow = offered.is_some_and(|offered| offered < width - SETTLE_SLACK);
-        if !too_wide && !too_narrow {
+        let smallest =
+            last.known_width.is_none() && last.available_width == AvailableSpace::MinContent;
+        if !too_wide && !too_narrow && !smallest {
             return false;
         }
         self.measure_fresh(MeasureInput {
             known_width: None,
             known_height: None,
-            available_width: AvailableSpace::Definite(width),
+            available_width: AvailableSpace::Definite(exact),
             available_height: last.available_height,
             scale: last.scale,
         });
