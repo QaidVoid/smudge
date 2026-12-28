@@ -232,3 +232,75 @@ fn a_node_that_fades_out_lets_the_pointer_through() {
         "the press came during the fade"
     );
 }
+
+/// Rows 20 pixels tall in a column 60 pixels tall, a darker one for a higher
+/// key, which fade out for a stylesheet or with a spring of their own.
+fn rows(items: &RwSignal<Vec<u8>>, own: Option<Spring>) -> Harness {
+    let read = items.clone();
+    let mut window = Harness::new(40.0, 60.0, 1.0, move || {
+        let read = read.clone();
+        let row = move |key: u8| {
+            let row = panel()
+                .style_name("square")
+                .width(px(40.0))
+                .height(px(20.0))
+                .background(shade(key));
+            match own {
+                Some(spring) => row.exit(spring),
+                None => row,
+            }
+        };
+        panel().child(for_each(move || read.get(), |key| *key, row).column())
+    });
+    window
+        .app()
+        .add_stylesheet(Stylesheet::parse("app.css", FADE));
+    settle(&mut window);
+    window
+}
+
+fn shade(key: u8) -> Color {
+    Color::rgb(0, 40 * key, 0)
+}
+
+fn settle(window: &mut Harness) {
+    for _ in 0..60 {
+        window.advance(FRAME);
+    }
+    assert!(!window.app().is_animating());
+}
+
+#[test]
+fn rows_that_return_while_others_fade_keep_their_order() {
+    for own in [None, Some(Spring::SMOOTH)] {
+        for (left, back) in [
+            (vec![], vec![1]),
+            (vec![], vec![2]),
+            (vec![], vec![1, 3]),
+            (vec![2], vec![1, 2]),
+            (vec![1, 3], vec![1, 2, 3]),
+        ] {
+            let case = format!("{left:?} and then {back:?}, own spring: {}", own.is_some());
+            let items = RwSignal::new(vec![1, 2, 3]);
+            let mut window = rows(&items, own);
+            items.set(left);
+            window.advance(FRAME);
+            items.set(back.clone());
+            for _ in 0..8 {
+                window.advance(FRAME);
+            }
+            let red = |key: u8| window.pixel(20, u32::from(key) * 20 - 10).expect("inside")[0];
+            for gone in (1..=3).filter(|key| !back.contains(key)) {
+                for &key in &back {
+                    assert!(red(key) < red(gone), "{case}: row {key} left its place");
+                }
+            }
+            settle(&mut window);
+            for (at, &key) in back.iter().enumerate() {
+                let pixel = window.pixel(20, at as u32 * 20 + 10).expect("inside");
+                assert_eq!(pixel, [0, 40 * key, 0, 255], "{case}");
+            }
+            window.assert_matches_full_repaint();
+        }
+    }
+}

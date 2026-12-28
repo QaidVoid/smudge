@@ -6450,6 +6450,7 @@ where
                         &shown_names
                     };
                     let mut children = Vec::with_capacity(last.len() + exiting.len());
+                    let mut rebuilt = false;
                     for (at, (item, item_key)) in items.into_iter().zip(keys.iter()).enumerate() {
                         if last[item_key] != at {
                             continue;
@@ -6478,11 +6479,11 @@ where
                                 *child
                             }
                             None => {
-                                let back = exiting
+                                let faded = exiting
                                     .iter()
                                     .position(|(key, _)| key == item_key)
                                     .map(|at| exiting.remove(at).1);
-                                let back = bring_back(back, tree);
+                                let back = bring_back(faded, tree);
                                 if let Ok((child, owner)) = &back {
                                     name_row(tree, *child, owner, name.clone());
                                 }
@@ -6496,6 +6497,12 @@ where
                                     continue;
                                 };
                                 mounted.insert(item_key.clone(), (child, owner));
+                                if let Some(faded) = faded.filter(|faded| *faded != child)
+                                    && let Some(place) = shown.iter_mut().find(|id| **id == faded)
+                                {
+                                    *place = child;
+                                    rebuilt = true;
+                                }
                                 child
                             }
                         };
@@ -6529,7 +6536,7 @@ where
                         children = placed;
                     }
 
-                    if *shown != children {
+                    if rebuilt || *shown != children {
                         tree.set_children(slot, children.clone());
                         *shown = children;
                     }
