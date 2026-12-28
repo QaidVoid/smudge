@@ -186,6 +186,26 @@ fn a_task_awaits_a_promise() {
     .detach();
 }
 
+#[test]
+fn values_that_reset() {
+    let owner = Owner::new();
+    owner.set();
+
+    use smudge::core::reactive::linked_signal;
+    
+    let people = RwSignal::new(vec!["Ada", "Grace"]);
+    let source = people.clone();
+    let selected = linked_signal(move || source.get(), |people| people.first().copied());
+    
+    selected.set(Some("Grace"));
+
+    smudge::core::reactive::flush();
+    assert_eq!(selected.get(), Some("Grace"));
+    people.set(vec!["Edsger"]);
+    smudge::core::reactive::flush();
+    assert_eq!(selected.get(), Some("Edsger"));
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod a_note_loads {
     use smudge::prelude::*;

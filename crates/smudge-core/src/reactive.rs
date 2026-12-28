@@ -240,6 +240,7 @@ pub trait Read<T: ?Sized + 'static> {
 /// Clones the value of a reactive value, tracking it as a source.
 pub trait Get<T: Clone + 'static>: With<T> {
     /// Returns a clone of the current value.
+    #[cfg_attr(debug_assertions, track_caller)]
     fn get(&self) -> T {
         self.with(T::clone)
     }
@@ -276,7 +277,7 @@ pub trait Set<T: 'static>: Update<T> {
     ///
     /// Propagates a panic from the update, a wake callback, or the old
     /// value's destructor.
-    #[cfg_attr(feature = "devtools", track_caller)]
+    #[cfg_attr(any(feature = "devtools", debug_assertions), track_caller)]
     fn set(&self, value: T) {
         drop(self.update(|slot| std::mem::replace(slot, value)));
     }
@@ -364,6 +365,7 @@ impl<T: 'static> Clone for Memo<T> {
 }
 
 impl<T: 'static> With<T> for RwSignal<T> {
+    #[cfg_attr(debug_assertions, track_caller)]
     fn with<U>(&self, fun: impl FnOnce(&T) -> U) -> U {
         self.data.with_tracked_value(fun)
     }
@@ -411,20 +413,25 @@ impl DeferredWakes {
 }
 
 impl<T: 'static> SignalData<T> {
+    #[cfg_attr(debug_assertions, track_caller)]
     fn with_tracked_value<U>(&self, fun: impl FnOnce(&T) -> U) -> U {
         let read = runtime::read_signal(self.node.get());
+        #[cfg(debug_assertions)]
+        runtime::loops::read(self.node.get(), std::panic::Location::caller());
         let output = fun(&self.value.borrow());
         std::mem::forget(read);
         output
     }
 
-    #[cfg_attr(feature = "devtools", track_caller)]
+    #[cfg_attr(any(feature = "devtools", debug_assertions), track_caller)]
     fn update<U>(&self, fun: impl FnOnce(&mut T) -> U) -> U {
         let mut value = self.value.borrow_mut();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fun(&mut value)));
         drop(value);
-        #[cfg(feature = "devtools")]
+        #[cfg(any(feature = "devtools", debug_assertions))]
         let site = std::panic::Location::caller();
+        #[cfg(debug_assertions)]
+        runtime::loops::written(self.node.get(), site);
         runtime::publish_update(result, || {
             #[cfg(feature = "devtools")]
             runtime::notify_written(self.node.get(), site);
@@ -435,7 +442,7 @@ impl<T: 'static> SignalData<T> {
 }
 
 impl<T: 'static> Update<T> for RwSignal<T> {
-    #[cfg_attr(feature = "devtools", track_caller)]
+    #[cfg_attr(any(feature = "devtools", debug_assertions), track_caller)]
     fn update<U>(&self, fun: impl FnOnce(&mut T) -> U) -> U {
         self.data.update(fun)
     }
@@ -451,6 +458,7 @@ pub struct ReadSignal<T> {
 }
 
 impl<T: 'static> With<T> for ReadSignal<T> {
+    #[cfg_attr(debug_assertions, track_caller)]
     fn with<U>(&self, fun: impl FnOnce(&T) -> U) -> U {
         self.data.with_tracked_value(fun)
     }
@@ -472,7 +480,7 @@ pub struct WriteSignal<T> {
 }
 
 impl<T: 'static> Update<T> for WriteSignal<T> {
-    #[cfg_attr(feature = "devtools", track_caller)]
+    #[cfg_attr(any(feature = "devtools", debug_assertions), track_caller)]
     fn update<U>(&self, fun: impl FnOnce(&mut T) -> U) -> U {
         self.data.update(fun)
     }
@@ -526,6 +534,66 @@ pub fn signal_local<T: 'static>(value: T) -> (ReadSignal<T>, WriteSignal<T>) {
         },
         WriteSignal { data },
     )
+}
+
+/// Creates a signal that takes a new value from `initial` whenever `source`
+/// changes, and keeps what the app writes to it in between.
+///
+/// Use it for a choice that belongs to other data, such as the selected row of
+/// a list that can be loaded again. `source` runs in an effect under the
+/// current owner, so the signal resets with the flush that follows a write to
+/// a signal it reads, also when the write left the value the same. Read a
+/// [`Memo`] in `source` to reset only for a different value. The signals that
+/// `initial` reads reset nothing.
+///
+/// Without a current owner, the signal never resets.
+///
+/// # Examples
+///
+/// ```
+/// use smudge_core::reactive::{self, Owner, RwSignal, linked_signal, prelude::*};
+///
+/// let owner = Owner::new();
+/// owner.set();
+/// let names = RwSignal::new(vec!["Ada", "Grace"]);
+/// let list = names.clone();
+/// let selected = linked_signal(move || list.get(), |names| names.first().copied());
+/// selected.set(Some("Grace"));
+/// reactive::flush();
+/// assert_eq!(selected.get(), Some("Grace"));
+///
+/// names.set(vec!["Edsger", "Barbara"]);
+/// reactive::flush();
+/// assert_eq!(selected.get(), Some("Edsger"));
+/// ```
+#[cfg_attr(
+    any(all(feature = "hot-reload", target_os = "linux"), feature = "devtools"),
+    track_caller
+)]
+pub fn linked_signal<S: 'static, T: 'static>(
+    source: impl Fn() -> S + 'static,
+    initial: impl Fn(&S) -> T + 'static,
+) -> RwSignal<T> {
+    let first = Rc::new(RefCell::new(None));
+    let linked = Rc::new(RefCell::new(None::<RwSignal<T>>));
+    let (built, target) = (Rc::clone(&first), Rc::clone(&linked));
+    RenderEffect::new(move || {
+        let source = source();
+        let value = {
+            let _untracked = ContextGuard::untracked();
+            initial(&source)
+        };
+        match &*target.borrow() {
+            Some(signal) => signal.set(value),
+            None => drop(built.replace(Some(value))),
+        }
+    });
+    let value = first
+        .take()
+        .expect("an effect runs once when it is created, so it left the first value");
+    let signal = RwSignal::new(value);
+    linked.replace(Some(signal.clone()));
+    signal
 }
 
 /// A value computed from signals, recomputed when a read needs it.

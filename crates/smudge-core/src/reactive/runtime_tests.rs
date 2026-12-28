@@ -660,3 +660,89 @@ fn a_handle_that_keeps_nothing_alive_returns_to_the_owner_until_its_cleanup() {
     owner.cleanup();
     assert_eq!(handle.with(|| ()), None, "a held owner is over as well");
 }
+
+/// Runs an effect that reads a signal at two places and writes it once for
+/// each change of `tick`.
+#[cfg(debug_assertions)]
+#[test]
+fn an_effect_that_writes_what_it_reads_is_named_once_for_each_pair_of_places() {
+    use crate::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
+    use std::cell::Cell;
+
+    let owner = Owner::new();
+    owner.set();
+    let (tick, total) = (RwSignal::new(0u32), RwSignal::new(0u32));
+    let (ticked, sum) = (tick.clone(), total.clone());
+    let seen = Cell::new(0);
+    let _effect = RenderEffect::new(move || {
+        let first = sum.get();
+        let second = sum.with(|sum| *sum);
+        let now = ticked.get();
+        if seen.replace(now) != now {
+            sum.set(first.max(second) + 1);
+        }
+    });
+    for frame in 1..=100 {
+        tick.set(frame);
+        super::flush();
+    }
+    assert_eq!(total.get(), 100);
+    let warnings = super::loops::take_warnings();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    for warning in &warnings {
+        assert_eq!(warning.matches(file!()).count(), 2, "{warning}");
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn reads_that_wake_nothing_and_writes_elsewhere_give_no_warning() {
+    use crate::reactive::{Memo, Owner, RenderEffect, RwSignal, prelude::*};
+
+    let owner = Owner::new();
+    owner.set();
+    let (from, to) = (RwSignal::new(0u32), RwSignal::new(0u32));
+    let (input, output) = (from.clone(), to.clone());
+    let once = RwSignal::new(0u32);
+    let _copy = RenderEffect::new(move || {
+        let (read, written) = (output.clone(), once.clone());
+        once.get();
+        let _inner = RenderEffect::new(move || {
+            if read.get() == 0 {
+                written.set(1);
+            }
+        });
+        output.set(output.read(|value| *value) + 1);
+        input.get();
+        output.set(3);
+    });
+    let doubled = Memo::new(move || to.get() * 2);
+    from.set(doubled.get());
+    from.set(from.get() + 1);
+    super::flush();
+    assert_eq!(super::loops::take_warnings(), Vec::<String>::new());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_cycle_warns_once_and_still_panics() {
+    use crate::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let owner = Owner::new();
+    owner.set();
+    let count = RwSignal::new(0u32);
+    let runs = Rc::new(Cell::new(0));
+    let (own, counted) = (count.clone(), Rc::clone(&runs));
+    let _effect = RenderEffect::new(move || {
+        counted.set(counted.get() + 1);
+        let next = own.get() + 1;
+        own.set(next);
+    });
+    runs.set(0);
+    let flushed = std::panic::catch_unwind(super::flush);
+    assert!(flushed.is_err());
+    assert_eq!(runs.get(), super::MAX_RUNS_PER_FLUSH);
+    assert_eq!(super::loops::take_warnings().len(), 1);
+}

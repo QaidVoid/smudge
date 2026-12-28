@@ -2550,3 +2550,47 @@ fn a_bound_sort_direction_replaces_the_widgets_even_when_it_is_none() {
         assert_eq!(shown, [Some(Ascending), None, direction]);
     }
 }
+
+#[test]
+fn a_linked_signal_resets_once_for_each_change_of_its_source() {
+    let _owner = setup();
+    let (list, other) = (RwSignal::new(vec![1, 2]), RwSignal::new(0));
+    let (source, unrelated) = (list.clone(), other.clone());
+    let resets = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&resets);
+    let selected = reactive::linked_signal(
+        move || source.get(),
+        move |list| {
+            counted.set(counted.get() + 1);
+            unrelated.get();
+            list[0]
+        },
+    );
+    assert_eq!((selected.get(), resets.get()), (1, 1));
+    selected.set(2);
+    other.set(1);
+    reactive::flush();
+    assert_eq!((selected.get(), resets.get()), (2, 1), "the edit sticks");
+
+    list.set(vec![5]);
+    list.set(vec![7, 8]);
+    reactive::flush();
+    assert_eq!((selected.get(), resets.get()), (7, 2));
+    selected.set(8);
+    reactive::flush();
+    assert_eq!((selected.get(), resets.get()), (8, 2));
+}
+
+#[test]
+fn a_linked_signal_wakes_its_readers_in_the_flush_that_resets_it() {
+    let _owner = setup();
+    let source = RwSignal::new(1);
+    let from = source.clone();
+    let linked = reactive::linked_signal(move || from.get(), |value| value * 10);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let (read, log) = (linked, Rc::clone(&seen));
+    let _effect = RenderEffect::new(move || log.borrow_mut().push(read.get()));
+    source.set(2);
+    reactive::flush();
+    assert_eq!(*seen.borrow(), [10, 20]);
+}

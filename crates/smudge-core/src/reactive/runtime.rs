@@ -24,6 +24,10 @@ use crate::reactive::Owner;
 #[path = "trace.rs"]
 mod trace;
 
+#[cfg(debug_assertions)]
+#[path = "loops.rs"]
+pub(crate) mod loops;
+
 new_key_type! {
     /// Identifies one node of the arena: a signal, a memo or an effect.
     ///
@@ -1538,6 +1542,18 @@ impl ContextGuard {
         })
     }
 
+    /// Hides the reader from direct reads and keeps its owner and services.
+    pub(super) fn untracked() -> Self {
+        with_runtime(|runtime| {
+            let next = ExecutionContext {
+                current: runtime.context.current.clone(),
+                reader: None,
+                service_reader: runtime.context.service_reader,
+            };
+            Self(std::mem::replace(&mut runtime.context, next))
+        })
+    }
+
     /// Selects an explicit owner while direct reads keep tracking the caller.
     #[inline(never)]
     pub(crate) fn owner(owner: &Rc<OwnerData>) -> Self {
@@ -2013,6 +2029,8 @@ pub(crate) fn run_body(cell: &EffectCell, node: NodeId) {
     };
     let mut result = catch_unwind(AssertUnwindSafe(|| {
         let _observer = ContextGuard::reader(node);
+        #[cfg(debug_assertions)]
+        let _reads = loops::Run::enter();
         #[cfg(all(feature = "hot-reload", target_os = "linux"))]
         let _paused = super::carry::Paused::enter();
         let guard = ReaderUnwind {

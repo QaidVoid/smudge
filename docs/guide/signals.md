@@ -85,9 +85,27 @@ Writing signals, flushing, or cleaning up owners from a memo computation, direct
 
 Use a memo when several bindings read the same derived value, or when an expensive computation should only run when its inputs really changed.
 
+## Values that reset
+
+Some values that the user edits belong to other data. The selected row of a list means nothing once another list is loaded. `linked_signal` creates a signal that starts again whenever its source changes:
+
+```rust
+use smudge::core::reactive::linked_signal;
+
+let people = RwSignal::new(vec!["Ada", "Grace"]);
+let source = people.clone();
+let selected = linked_signal(move || source.get(), |people| people.first().copied());
+
+selected.set(Some("Grace"));
+```
+
+The first closure reads the source, and the second one computes the value to start with. In between, the result is an ordinary `RwSignal`, so the choice of the user sticks. A write to `people` makes the next frame select the first person again.
+
+Any write to a signal that the first closure reads counts as a change, also one that leaves the value the same. To reset only for a different value, read a `Memo` there. The signals that the second closure reads reset nothing. The connection ends with the scope that created it.
+
 ## If a binding panics
 
-Treat a panic in a memo or binding as a programming error. It escapes `reactive::flush`, and writes and other side effects stay in place. If you catch it outside the flush on a build that unwinds, correct the input or disable the branch before continuing. A failed memo stays dirty, so the next read or flush can panic again.
+Treat a panic in a memo or binding as a programming error. To keep one part of the app from ending the rest, put it in a [`catch_error`](./dynamic-content#when-part-of-the-view-fails). Without one, a panic escapes `reactive::flush`, and writes and other side effects stay in place. If you catch it outside the flush on a build that unwinds, correct the input or disable the branch before continuing. A failed memo stays dirty, so the next read or flush can panic again.
 
 A binding interrupted while checking its inputs goes behind the other queued bindings for the next flush. A body that already started keeps any new wakes and stays subscribed to the tracked inputs it reached. The panic itself does not replay the body.
 
@@ -103,6 +121,8 @@ A binding wakes itself when it writes a signal it has already read in that run. 
 - **Rounds in one frame.** A frame flushes, applies the updates and repeats until a round finds nothing left to do. Each flush starts new run counts. If no round is quiet within 16, debug builds panic. Release builds draw the state they reached and request another frame, so the cycle can go on from frame to frame.
 
 The limits only stop bindings that repeat. A binding that never returns, or one that keeps creating new effects, can still hang the frame. Break a cycle at its source, for example by computing the value in a `Memo` instead of writing it to a signal from a binding. With the devtools feature on, the Reactive tab lists the stopped cycles with the last write that woke each one.
+
+Debug builds also print a warning when an effect writes a signal that it read before in the same run, because that write runs it again. The warning names the place of the read and that of the write, once for each pair, even when a condition ends the loop. Read the signal with `read` there if the effect must not run again for it.
 
 ## Keeping state in a struct
 
