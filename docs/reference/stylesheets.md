@@ -353,6 +353,8 @@ such as `1fr`, `auto`, `min-content` or `max-content`. The minimum of a
 | `prefers-color-scheme` | `light`, `dark` |
 | `prefers-reduced-motion` | `reduce`, `no-preference` |
 | `prefers-contrast` | `more`, `no-preference` |
+| `min-width`, `max-width` | a length in `px`, or `0` |
+| `min-height`, `max-height` | a length in `px`, or `0` |
 
 Use `and` for tests that must all match and commas for alternatives.
 Nested media rules require every enclosing query to match. Changes to
@@ -366,6 +368,25 @@ the effective preferences re-evaluate the rules.
     button { transition: none; }
 }
 ```
+
+The size features ask for the size of the window in logical pixels, and a
+bound includes its own value. On a phone the keyboard does not change this
+size.
+
+`@container` asks for the size of the nearest ancestor that
+`Element::container` gave the name. It takes only the size features, and
+the name is required:
+
+```css
+@container side (min-width: 240px) and (min-height: 100px) {
+    .detail { padding: 12px; }
+}
+```
+
+The size is the content box of the container, without its padding and
+border. A side that the container does not contain matches nothing. Debug
+builds report this once for a rule. See
+[Responsive layouts](/guide/styling#responsive-layouts).
 
 `@import "path.css";` requires a quoted path, a terminating semicolon
 and a loader. Put imports first at the top level. The desktop
@@ -410,7 +431,7 @@ button { backgroun-color: red; padding: 4px; }
   visibility use `Element::hidden` in app code. For writing direction use
   `Element::writing_direction`. Neither `display: none` nor `direction`
   belongs in a sheet.
-- No `rem`, viewport units, percentage arithmetic, width media features,
+- No `rem`, viewport units, percentage arithmetic,
   gradients, inset shadows, `@font-face`, `@supports` or `@layer`. Use
   `border-dash` rather than `border-style: dashed`. Transitions use
   springs rather than property and duration lists.

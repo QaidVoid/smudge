@@ -67,6 +67,7 @@ use crate::theme::{
     ColorToken, ColorValue, CornerRadii, CornerValues, LengthValue, RadiusToken, RadiusValue,
     SpaceToken, Spacing,
 };
+pub use crate::tree::container::ContainerAxis;
 use crate::tree::interaction::{Handlers, PanHandlers};
 use crate::tree::overlay::Opening;
 pub use crate::tree::overlay::{Layer, Placement};
@@ -1698,6 +1699,105 @@ impl<W: Widget> Element<W> {
             .registrations
             .push(Box::new(move |tree, id| {
                 tree.mount_style_slot(id, name);
+                false
+            }));
+        self
+    }
+
+    /// Makes this node a container of the `name`, whose size the `@container`
+    /// rules of a stylesheet can ask for.
+    ///
+    /// On the axes of `axis`, the size of the node does not follow what is
+    /// inside. It is what the node would have without children: from its own
+    /// width, height, limits and padding, and from what the parent gives it by
+    /// stretching or growing it. So an inline container needs a width from one
+    /// of these, or it is only as wide as its padding.
+    ///
+    /// A rule asks for the content box, the size without padding and border,
+    /// of the nearest ancestor of the name. It never matches the container
+    /// itself. A rule for a side that the container does not contain matches
+    /// nothing, which a debug build reports once.
+    ///
+    /// ```
+    /// use smudge_core::element::ContainerAxis;
+    /// use smudge_core::style::px;
+    /// use smudge_core::stylesheet::Stylesheet;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let sheet = Stylesheet::parse(
+    ///     "app.css",
+    ///     "@container side (max-width: 240px) { .detail { padding: 4px; } }",
+    /// );
+    /// assert!(sheet.diagnostics().is_empty());
+    /// let side = panel()
+    ///     .container("side", ContainerAxis::Inline)
+    ///     .width(px(200.0))
+    ///     .child(panel().class("detail"));
+    /// ```
+    pub fn container(mut self, name: &'static str, axis: ContainerAxis) -> Self {
+        self.style_tags
+            .get_or_insert_with(StyleTags::new)
+            .registrations
+            .push(Box::new(move |tree, id| {
+                tree.set_container(id, name, axis);
+                false
+            }));
+        self
+    }
+
+    /// Lets the overlay with this top node open as a sheet along the bottom of
+    /// the window while the window is narrower than `--sheet-breakpoint`.
+    ///
+    /// The overlay then takes [`Placement::Sheet`] in the place of its own, and
+    /// the node gets the class `sheet`, for the stylesheet to dress it. One
+    /// that covers the window keeps that, and only gets the class. The overlay
+    /// changes with the window while it is open. On a phone the keyboard does
+    /// not count.
+    ///
+    /// The breakpoint is a custom property that the node inherits, a length in
+    /// `px`. Without it nothing is a sheet.
+    ///
+    /// ```
+    /// use smudge_core::element::Placement;
+    /// use smudge_core::reactive::RwSignal;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let open = RwSignal::new(false);
+    /// let more = panel().overlay(open, Placement::Below, || {
+    ///     panel().style_name("details").sheet_when_narrow()
+    /// });
+    /// ```
+    pub fn sheet_when_narrow(self) -> Self {
+        self.sheet(None)
+    }
+
+    /// Lets the overlay open as a sheet, as
+    /// [`sheet_when_narrow`](Self::sheet_when_narrow) does, and writes to
+    /// `is_sheet` whether it is one now.
+    ///
+    /// The overlay can then hold what only a sheet needs, such as a way back
+    /// for a finger. The signal changes before the frame draws.
+    ///
+    /// ```
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_core::widget::panel;
+    ///
+    /// let is_sheet = RwSignal::new(false);
+    /// let shown = is_sheet.clone();
+    /// let details = panel()
+    ///     .sheet_when_narrow_telling(is_sheet)
+    ///     .child(panel().style_name("back").hidden(move || !shown.get()));
+    /// ```
+    pub fn sheet_when_narrow_telling(self, is_sheet: RwSignal<bool>) -> Self {
+        self.sheet(Some(is_sheet))
+    }
+
+    fn sheet(mut self, is_sheet: Option<RwSignal<bool>>) -> Self {
+        self.style_tags
+            .get_or_insert_with(StyleTags::new)
+            .registrations
+            .push(Box::new(move |tree, id| {
+                tree.add_sheet(id, is_sheet);
                 false
             }));
         self

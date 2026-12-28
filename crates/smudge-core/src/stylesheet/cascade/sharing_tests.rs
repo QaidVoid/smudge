@@ -4,8 +4,9 @@ use std::rc::Rc;
 use slotmap::SlotMap;
 
 use super::{Cascade, Part, Subject, WidgetId};
+use crate::geometry::Size;
 use crate::stylesheet::Stylesheet;
-use crate::stylesheet::cascade::StyleEngine;
+use crate::stylesheet::cascade::{Contained, StyleEngine};
 use crate::stylesheet::media::MediaEnvironment;
 use crate::stylesheet::selector::InteractionState;
 use crate::theme::ColorScheme;
@@ -39,6 +40,7 @@ fn equal_rows_under_distinct_wrappers_reuse_the_full_ordered_node_and_part_lists
                 &[]
             },
             conditions: 0,
+            container: None,
             states: if id == second {
                 InteractionState::Disabled as u8
             } else {
@@ -101,6 +103,7 @@ fn last_unmount_and_sheet_or_media_changes_release_even_empty_lists() {
             root: id == root,
             classes: &[],
             conditions: 0,
+            container: None,
             states: 0,
         })
     };
@@ -147,4 +150,46 @@ fn last_unmount_and_sheet_or_media_changes_release_even_empty_lists() {
     let last = snapshot(&cascade, b);
     cascade.forget(b);
     assert!(last.upgrade().is_none());
+}
+
+#[test]
+fn a_size_that_a_container_does_not_contain_matches_nothing_and_warns_once() {
+    let mut ids = SlotMap::<WidgetId, ()>::with_key();
+    let [side, first, second] = std::array::from_fn(|_| ids.insert(()));
+    let contained = Contained {
+        inline: true,
+        block: false,
+        size: Some(Size {
+            width: 100.0,
+            height: 100.0,
+        }),
+    };
+    let lookup = |id| {
+        Some(Subject {
+            root: id == side,
+            parent: (id != side).then_some(side),
+            name: (id != side).then_some("row"),
+            slot: None,
+            classes: if id == second { &["other"] } else { &[] },
+            conditions: 0,
+            states: 0,
+            container: (id == side).then_some(("side", contained)),
+        })
+    };
+    let mut cascade = Cascade::default();
+    let slot = cascade.index.reserve_app();
+    let sheet = sheet(
+        "@container side (min-height: 10px) { row { padding: 1px; } }
+         @container side (min-width: 10px) { row { margin: 1px; } }",
+    );
+    cascade.index.replace_app(slot, sheet);
+    for id in [side, first, second, first] {
+        cascade.rematch(id, &lookup);
+    }
+    let matched = cascade.matches.node(first).expect("the width matches");
+    assert_eq!(matched.rows.len(), 1);
+    assert_eq!(
+        cascade.warned.borrow().len(),
+        usize::from(cfg!(debug_assertions))
+    );
 }

@@ -377,6 +377,82 @@ marks them `!important`. Minimum and maximum sizes still constrain the
 root. To size a panel independently of the window, place it inside the
 root and style the child.
 
+### Responsive layouts
+
+A stylesheet can follow the size of the window:
+
+```css
+.page { flex-direction: column; padding: 8px; }
+@media (min-width: 600px) {
+    .page { flex-direction: row; padding: 24px; }
+}
+```
+
+`min-width`, `max-width`, `min-height` and `max-height` take a length in
+logical pixels and include that length. When the window crosses it, only
+the nodes that such a rule matches are styled again, in the same frame. An
+app without such rules does no work for this. On a phone the keyboard does
+not count, so the layout stays while the user types.
+
+A part of the app often needs to follow its own room instead, for example a
+card that lies in a narrow side bar or in a wide page. Give the element
+around it a name with `container`, and ask for its size:
+
+```rust
+use smudge::core::app::App;
+use smudge::core::element::ContainerAxis;
+use smudge::core::stylesheet::Stylesheet;
+use smudge::prelude::*;
+
+fn setup(app: &mut App) {
+    app.add_stylesheet(Stylesheet::parse(
+        "cards.css",
+        ".card { flex-direction: column; gap: 4px; }
+         @container cards (min-width: 320px) {
+             .card { flex-direction: row; gap: 16px; }
+         }",
+    ));
+}
+
+let cards = panel()
+    .container("cards", ContainerAxis::Inline)
+    .grow(1.0)
+    .child(
+        panel()
+            .class("card")
+            .child(label("Rain"))
+            .child(label("Until the evening")),
+    );
+```
+
+The width of an `Inline` container does not follow its content. It is the
+width that the element would have if it were empty, so give it a width, let
+it grow, or let its parent stretch it. This way no answer can change the
+size that it came from. `Block` does the same for the height, and `Both`
+for the two. A rule that asks for a side that the container does not contain
+never matches, and a debug build reports it.
+
+A rule finds the nearest container of the name above the element. It does
+not match the container itself.
+
+### Sheets in a narrow window
+
+On a phone a menu is easier to reach along the bottom of the window. Name
+the width below which menus, the lists of dropdowns and dialogs open there:
+
+```css
+:root { --sheet-breakpoint: 500px; }
+```
+
+Without this property they open beside their button or in the middle, at
+any width. A part of the app can set it to `0` to keep its popups. The
+popup, or the `backdrop` around a dialog, has the class `sheet` while it is
+one, so `menu.sheet` changes the look of a sheet. An overlay of your own
+takes part with `sheet_when_narrow` on its top element.
+`sheet_when_narrow_telling(signal)` also tells you in a signal when it is a
+sheet. A submenu that is a sheet starts with a row that goes back, a
+`menu-item.back`, with the name of the item that opened it.
+
 ### Scoping a scrollbar rule
 
 A scrollbar and its thumb are child elements. Use `>` to match the

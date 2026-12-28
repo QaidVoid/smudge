@@ -311,6 +311,8 @@ listbox {
 option {
     padding: var(--space-small) var(--space-medium);
     border-radius: var(--radius-small);
+    align-items: center;
+    column-gap: 10px;
 }
 
 option:hover, option:focus-visible {
@@ -360,8 +362,6 @@ listbox.filtered {
 
 listbox.filtered option {
     border-radius: calc(var(--radius-large) - var(--space-small));
-    align-items: center;
-    column-gap: 10px;
 }
 
 listbox.filtered option:hover {
@@ -500,7 +500,42 @@ disclosure {
 }
 
 backdrop {
+    align-items: center;
+    justify-content: center;
     background: var(--backdrop);
+}
+
+backdrop.sheet {
+    align-items: flex-end;
+}
+
+backdrop.sheet > dialog {
+    flex-grow: 1;
+    max-height: 100%;
+    margin: var(--space-medium);
+    border-radius: 16px;
+}
+
+menu.sheet, listbox.sheet {
+    margin: var(--space-medium);
+    padding: var(--space-medium);
+    border-radius: 16px;
+    box-shadow: 0 0 0 10000px var(--backdrop);
+}
+
+menu menu.sheet {
+    box-shadow: none;
+}
+
+menu.sheet menu-item, listbox.sheet option {
+    min-height: 44px;
+    padding: 0 var(--space-large);
+    align-items: center;
+    border-radius: var(--radius-large);
+}
+
+listbox.sheet option:selected {
+    background: var(--surface-selected);
 }
 
 menu-bar {
@@ -531,6 +566,10 @@ menu-item {
     border-radius: var(--radius-small);
 }
 
+menu-item.back {
+    font-weight: 600;
+}
+
 menu-title:hover, menu-title:focus-visible, menu-item:hover, menu-item:focus-visible {
     background: var(--surface-hover);
 }
@@ -553,7 +592,7 @@ menu-item mark {
     opacity: 0;
 }
 
-menu-item:checked mark {
+menu-item:checked mark, menu-item.back mark {
     opacity: 1;
 }
 

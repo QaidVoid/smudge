@@ -958,6 +958,10 @@ impl WidgetTree {
         #[cfg(not(target_arch = "wasm32"))]
         self.reconsider_leaving(viewport);
         self.viewport = Some(viewport);
+        self.set_style_window(viewport);
+        if let Some(sheets) = &self.sheets {
+            (sheets.choose)(self);
+        }
 
         let Some(root) = self.root else {
             self.layout_dirty = false;
@@ -981,7 +985,7 @@ impl WidgetTree {
                 self.re_resolve(cover);
             }
         }
-        self.run_beside_covered(|tree| {
+        self.run_contained(true, &|tree| {
             tree.run_engine(root, available);
             for at in 0..tree.overlays.len() {
                 let overlay = &tree.overlays[at];
@@ -1049,10 +1053,19 @@ impl WidgetTree {
             .expect("every node has a live layout node");
     }
 
+    /// Lays out with `run`, and with `asks` lets the rules of the stylesheets
+    /// ask for the sizes of the containers.
+    fn run_contained(&mut self, asks: bool, run: &dyn Fn(&mut WidgetTree)) {
+        match &self.containers {
+            Some(containers) => (containers.run)(self, asks, run),
+            None => self.run_beside_covered(run),
+        }
+    }
+
     /// Lays out with `run`. Where what the system covers is added to a padding
     /// that is a share of the box around it, it runs a first time to tell how
     /// large that share is.
-    fn run_beside_covered(&mut self, run: impl Fn(&mut WidgetTree)) {
+    pub(super) fn run_beside_covered(&mut self, run: &dyn Fn(&mut WidgetTree)) {
         let shares = self.covered_shares();
         if !shares.is_empty() {
             for (node, style) in &shares {
@@ -1091,7 +1104,7 @@ impl WidgetTree {
             width: window.map_or(CONTENT_SIZED.width, TaffySpace::Definite),
             ..CONTENT_SIZED
         };
-        self.run_beside_covered(|tree| tree.run_engine(root, space));
+        self.run_contained(false, &|tree| tree.run_engine(root, space));
         let layout = self.taffy.unrounded_layout(node);
         let margin = layout.margin;
         Size {

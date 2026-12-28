@@ -1,12 +1,44 @@
+use std::rc::Rc;
+
+use super::cascade::Contained;
+use super::token_length;
 use crate::theme::ColorScheme;
 
 use super::selector::{Cursor, unknown_name};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum MediaFeature {
     ColorScheme(ColorScheme),
     ReducedMotion(bool),
     MoreContrast(bool),
+    Size(SizeFeature),
+}
+
+/// A bound on the size of the window, or of the nearest container of a name.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SizeFeature {
+    /// The container, or `None` for the window.
+    pub(crate) container: Option<Rc<str>>,
+    /// Whether it bounds the height.
+    pub(crate) height: bool,
+    /// Whether the size has to be at most `length`, not at least.
+    pub(crate) max: bool,
+    pub(crate) length: f32,
+}
+
+impl SizeFeature {
+    /// Returns whether the size that a container has on the side of the bound is
+    /// in it. No size is in none.
+    #[inline(never)]
+    pub(super) fn holds(&self, contained: Contained) -> bool {
+        contained.side(self).is_some_and(|size| {
+            if self.max {
+                size <= self.length
+            } else {
+                size >= self.length
+            }
+        })
+    }
 }
 
 /// A comma list is a disjunction of conjunctions. The options stay unevaluated.
@@ -24,7 +56,17 @@ impl MediaEnvironment {
         )
     }
 
+    /// Returns whether a query holds when no size does.
     pub(super) fn matches(self, alternatives: &Media) -> bool {
+        self.matches_with(alternatives, &|_| false)
+    }
+
+    /// Returns whether a query holds, where `size` tells which sizes do.
+    pub(super) fn matches_with(
+        self,
+        alternatives: &Media,
+        size: &dyn Fn(&SizeFeature) -> bool,
+    ) -> bool {
         alternatives.iter().any(|features| {
             features.iter().all(|feature| match feature {
                 MediaFeature::ColorScheme(scheme) => {
@@ -32,25 +74,45 @@ impl MediaEnvironment {
                 }
                 MediaFeature::ReducedMotion(reduce) => *reduce == (self.0 & 2 != 0),
                 MediaFeature::MoreContrast(more) => *more == (self.0 & 4 != 0),
+                MediaFeature::Size(bound) => size(bound),
             })
         })
     }
 
     pub(super) fn observes_motion(queries: &[std::rc::Rc<Media>]) -> bool {
-        let includes = |bits| queries.iter().all(|query| Self(bits).matches(query));
-        [0, 1, 4, 5]
-            .into_iter()
-            .any(|bits| includes(bits) != includes(bits | 2))
+        [false, true].into_iter().any(|sizes| {
+            let includes = |bits| {
+                queries
+                    .iter()
+                    .all(|query| Self(bits).matches_with(query, &|_| sizes))
+            };
+            [0, 1, 4, 5]
+                .into_iter()
+                .any(|bits| includes(bits) != includes(bits | 2))
+        })
     }
 }
 
 /// Parses a media rule's prelude without reading any platform state.
 pub(crate) fn parse_media(input: &str) -> Result<Media, String> {
+    parse_features(Cursor::new(input), None)
+}
+
+/// Parses the prelude of a container rule, a name and the sizes it asks for.
+pub(crate) fn parse_container(input: &str) -> Result<Media, String> {
     let mut cursor = Cursor::new(input);
+    cursor.spaces()?;
+    let name = cursor
+        .ident()?
+        .ok_or("expected the name of a container before its size")?;
+    parse_features(cursor, Some(name.into()))
+}
+
+fn parse_features(mut cursor: Cursor<'_>, container: Option<Rc<str>>) -> Result<Media, String> {
     let mut alternatives = Vec::new();
     cursor.spaces()?;
     loop {
-        let mut conjunction = vec![feature(&mut cursor)?];
+        let mut conjunction = vec![feature(&mut cursor, &container)?];
         loop {
             cursor.spaces()?;
             if cursor.rest.is_empty() {
@@ -73,12 +135,12 @@ pub(crate) fn parse_media(input: &str) -> Result<Media, String> {
             if cursor.rest.len() == before_trivia {
                 return Err("expected separation after 'and' between media features".into());
             }
-            conjunction.push(feature(&mut cursor)?);
+            conjunction.push(feature(&mut cursor, &container)?);
         }
     }
 }
 
-fn feature(cursor: &mut Cursor<'_>) -> Result<MediaFeature, String> {
+fn feature(cursor: &mut Cursor<'_>, container: &Option<Rc<str>>) -> Result<MediaFeature, String> {
     if !cursor.take('(') {
         return Err("expected a parenthesized media feature".into());
     }
@@ -89,13 +151,32 @@ fn feature(cursor: &mut Cursor<'_>) -> Result<MediaFeature, String> {
         return Err("expected ':' after the media feature name".into());
     }
     cursor.spaces()?;
+    let name = name.to_ascii_lowercase();
+    if let "min-width" | "max-width" | "min-height" | "max-height" = name.as_str() {
+        let (length, rest) = cursor
+            .rest
+            .split_once(')')
+            .ok_or("expected ')' after the media feature value")?;
+        cursor.rest = rest;
+        return Ok(MediaFeature::Size(SizeFeature {
+            container: container.clone(),
+            height: name.ends_with("height"),
+            max: name.starts_with("max"),
+            length: token_length(length)?,
+        }));
+    }
+    if container.is_some() {
+        return Err(
+            "a container rule asks for min-width, max-width, min-height or max-height".into(),
+        );
+    }
     let value = cursor.ident()?.ok_or("expected a media feature value")?;
     cursor.spaces()?;
     if !cursor.take(')') {
         return Err("expected ')' after the media feature value".into());
     }
 
-    match name.to_ascii_lowercase().as_str() {
+    match name.as_str() {
         "prefers-color-scheme" => match value.to_ascii_lowercase().as_str() {
             "light" => Ok(MediaFeature::ColorScheme(ColorScheme::Light)),
             "dark" => Ok(MediaFeature::ColorScheme(ColorScheme::Dark)),
@@ -126,6 +207,10 @@ fn feature(cursor: &mut Cursor<'_>) -> Result<MediaFeature, String> {
                 "prefers-color-scheme",
                 "prefers-reduced-motion",
                 "prefers-contrast",
+                "min-width",
+                "max-width",
+                "min-height",
+                "max-height",
             ],
         )),
     }

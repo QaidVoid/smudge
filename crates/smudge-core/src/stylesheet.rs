@@ -35,7 +35,7 @@ pub(crate) use ink::Ink;
 pub use token_builder::Tokens;
 pub(crate) use tokens::{default_palette, default_sheet, token_color, token_length};
 
-use media::{Media, parse_media};
+use media::{Media, parse_container, parse_media};
 use property::{CssValue, Property, parse_css_string, parse_property};
 use selector::{Cursor, Selector, is_css_space, parse_selectors_with_work};
 
@@ -603,8 +603,12 @@ impl<'a> Parser<'a> {
         }
         let mut child = parent.clone();
         child.depth += 1;
-        if let Some(prelude) = at_rule(selector, "@media") {
-            match parse_media(prelude) {
+        let query = match at_rule(selector, "@media") {
+            Some(prelude) => Some(parse_media(prelude)),
+            None => at_rule(selector, "@container").map(parse_container),
+        };
+        if let Some(query) = query {
+            match query {
                 Ok(media) => {
                     let mut joined = parent.media.to_vec();
                     joined.push(Rc::new(media));
@@ -848,7 +852,11 @@ fn at_rule_error(text: &str) -> String {
     let end = text[1..]
         .find(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_')))
         .map_or(text.len(), |end| end + 1);
-    let advice = selector::unknown_name("at-rule", &text[..end], &["@media", "@import"]);
+    let advice = selector::unknown_name(
+        "at-rule",
+        &text[..end],
+        &["@media", "@container", "@import"],
+    );
     if let Some((_, hint)) = advice.split_once("; did you mean") {
         return format!("unsupported at-rule: {text}; did you mean{hint}");
     }

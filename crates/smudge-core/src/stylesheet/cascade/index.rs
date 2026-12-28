@@ -4,12 +4,12 @@ use std::rc::{Rc, Weak};
 
 use crate::diagnostics::warn;
 use crate::style::Part;
-use crate::stylesheet::media::MediaEnvironment;
+use crate::stylesheet::media::{MediaEnvironment, MediaFeature, SizeFeature};
 use crate::stylesheet::selector::{Compound, Selector};
 use crate::stylesheet::{Declaration, EXPANSION_BUDGET, Parsed, Stylesheet};
 use crate::tree::WidgetId;
 
-use super::matcher::{self, Subject};
+use super::matcher::{self, Contained, Subject};
 
 #[derive(Clone, Default)]
 pub(super) struct Index {
@@ -19,6 +19,10 @@ pub(super) struct Index {
     app: Vec<Option<Stylesheet>>,
     seen: Vec<Weak<Parsed>>,
     sources: Vec<Source>,
+    /// The size of the window, which the rules with a size ask for.
+    pub(super) window: Contained,
+    /// The sizes that rules ask for.
+    sizes: Vec<SizeFeature>,
     pub(super) ancestor_states: u8,
 }
 
@@ -42,6 +46,8 @@ struct Buckets {
     ancestor_class_keys: HashMap<Rc<str>, Vec<Dependency>>,
     ancestor_other: Vec<Dependency>,
     ancestor_states: u8,
+    /// The sizes that its rows ask for.
+    sizes: Vec<SizeFeature>,
 }
 
 /// A sheet owns its names independently of other defaults and of which
@@ -182,6 +188,8 @@ struct Row {
     next: Option<NonZeroUsize>,
     states: u8,
     layer: u8,
+    /// Whether a size decides if it counts.
+    sized: bool,
 }
 
 /// Source positions are local to an index. Match lists are discarded
@@ -363,6 +371,7 @@ impl Index {
             .chain(self.desktop.iter().map(|sheet| (1, sheet)))
             .chain(self.app.iter().flatten().map(|sheet| (2, sheet)));
         self.ancestor_states = 0;
+        self.sizes.clear();
         let mut count = 0;
         for (origin, sheet) in sheets {
             if let Some(old) = self.sources.get_mut(count) {
@@ -373,7 +382,9 @@ impl Index {
                 self.sources
                     .push(Source::new(sheet, origin, self.media_environment));
             }
-            self.ancestor_states |= self.sources[count].buckets.ancestor_states;
+            let buckets = &self.sources[count].buckets;
+            self.ancestor_states |= buckets.ancestor_states;
+            self.sizes.extend_from_slice(&buckets.sizes);
             count += 1;
         }
         self.sources.truncate(count);
@@ -464,6 +475,91 @@ impl Index {
             .collect()
     }
 
+    /// Returns whether the change of a size from `before` to `after` changes
+    /// which of the sizes hold that rules ask for: of the containers of the
+    /// `name`, or without one of the window.
+    pub(super) fn crosses(&self, name: Option<&str>, before: Contained, after: Contained) -> bool {
+        self.sizes.iter().any(|bound| {
+            bound.container.as_deref() == name && bound.holds(before) != bound.holds(after)
+        })
+    }
+
+    /// Returns which of the sizes that rules ask for hold for the node `id`.
+    pub(super) fn answers<'a>(
+        &self,
+        id: WidgetId,
+        lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>,
+    ) -> Box<[bool]> {
+        let sizes = self.sizes.iter();
+        sizes.map(|bound| self.holds(bound, id, lookup)).collect()
+    }
+
+    fn holds<'a>(
+        &self,
+        bound: &SizeFeature,
+        id: WidgetId,
+        lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>,
+    ) -> bool {
+        let size = match &bound.container {
+            Some(name) => container(name, id, lookup),
+            None => Some(self.window),
+        };
+        size.is_some_and(|size| bound.holds(size))
+    }
+
+    /// Returns whether the rule of `key` matches the node `id`.
+    #[inline(never)]
+    fn row_matches<'a>(
+        &self,
+        key: RowId,
+        id: WidgetId,
+        lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>,
+    ) -> bool {
+        let rule = self.get(key);
+        let media = &rule.source.sheet.0.rules[rule.row.rule].media;
+        let holds = |bound: &SizeFeature| self.holds(bound, id, lookup);
+        matcher::matches(rule.selector(), id, lookup)
+            && (!rule.row.sized
+                || media
+                    .iter()
+                    .all(|query| self.media_environment.matches_with(query, &holds)))
+    }
+
+    /// Returns the rules for the node `id` that ask for a side its container
+    /// does not contain.
+    #[cfg(debug_assertions)]
+    pub(super) fn uncontained<'a>(
+        &self,
+        id: WidgetId,
+        lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>,
+    ) -> Vec<RowId> {
+        let Some(subject) = lookup(id) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for (source, sheet) in self.sources.iter().enumerate() {
+            for row in sheet.buckets.candidates(&subject) {
+                let key = RowId { source, row };
+                let rule = self.get(key);
+                let media = &rule.source.sheet.0.rules[rule.row.rule].media;
+                let mut features = media.iter().flat_map(|query| query.iter().flatten());
+                let asks = rule.row.sized
+                    && features.any(|feature| {
+                        let MediaFeature::Size(bound) = feature else {
+                            return false;
+                        };
+                        let name = bound.container.as_deref();
+                        name.and_then(|name| container(name, id, lookup))
+                            .is_some_and(|size| !size.contains(bound.height))
+                    });
+                if asks && matcher::matches(rule.selector(), id, lookup) {
+                    found.push(key);
+                }
+            }
+        }
+        found
+    }
+
     pub(super) fn matches_state<'a>(
         &self,
         id: WidgetId,
@@ -493,7 +589,7 @@ impl Index {
         for (source, sheet) in self.sources.iter().enumerate() {
             for row in sheet.buckets.candidates(&subject) {
                 let key = RowId { source, row };
-                if matcher::matches(self.get(key).selector(), id, lookup) {
+                if self.row_matches(key, id, lookup) {
                     matches.push(key);
                 }
             }
@@ -553,8 +649,20 @@ impl Buckets {
                 conditions: 0,
             });
         }
-        if !entry.media.iter().all(|query| env.matches(query)) {
+        let holds = |sizes: bool| {
+            let mut queries = entry.media.iter();
+            queries.all(|query| env.matches_with(query, &|_| sizes))
+        };
+        if !holds(true) {
             return;
+        }
+        let sized = !holds(false);
+        if sized {
+            for feature in entry.media.iter().flat_map(|query| query.iter().flatten()) {
+                if let MediaFeature::Size(bound) = feature {
+                    self.sizes.push(bound.clone());
+                }
+            }
         }
         let states = subject.interactions;
         let layer = (u8::BITS - states.leading_zeros()) as u8;
@@ -565,6 +673,7 @@ impl Buckets {
             next: None,
             states,
             layer,
+            sized,
         };
         for ancestor in ancestors {
             self.record_ancestor(ancestor);
@@ -577,6 +686,7 @@ impl Buckets {
         let index = self.rows.len();
         let link = NonZeroUsize::new(index + 1).expect("one-based row numbers are positive");
         if let Some(part) = subject.part
+            && !sized
             && subject.name.is_none()
             && subject.classes.is_empty()
             && !subject.root
@@ -688,6 +798,22 @@ impl Buckets {
             .map(|row| row.get() - 1);
         self.universal.iter().copied().chain(keyed)
     }
+}
+
+/// Returns the nearest container of the `name` around the node `id`.
+fn container<'a>(
+    name: &str,
+    id: WidgetId,
+    lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>,
+) -> Option<Contained> {
+    let mut next = lookup(id)?.parent;
+    while let Some(node) = next.and_then(lookup) {
+        if let Some((_, size)) = node.container.filter(|(own, _)| *own == name) {
+            return Some(size);
+        }
+        next = node.parent;
+    }
+    None
 }
 
 #[cold]

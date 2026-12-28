@@ -23,6 +23,8 @@ pub(crate) enum Shape {
     Down,
     /// A chevron that points up.
     Up,
+    /// A chevron that points back, to where a line starts.
+    Back,
     /// The line of a minimize button.
     Minimize,
     /// The window of a maximize button.
@@ -74,7 +76,9 @@ impl Widget for Mark {
                 .with_join(LineJoin::Round),
         );
         let mut area = cx.content;
-        if shape == Shape::Closed && cx.writing_direction == WritingDirection::RightToLeft {
+        if matches!(shape, Shape::Closed | Shape::Back)
+            && cx.writing_direction == WritingDirection::RightToLeft
+        {
             (area.x0, area.x1) = (area.x1, area.x0);
         }
         let replaced = cx.style.paint.mark_path();
@@ -97,6 +101,7 @@ impl Widget for Mark {
             Shape::Check => line(&[at(0.15, 0.55), at(0.4, 0.78), at(0.85, 0.25)]),
             Shape::Down => line(&[at(0.2, 0.35), at(0.5, 0.65), at(0.8, 0.35)]),
             Shape::Up => line(&[at(0.2, 0.65), at(0.5, 0.35), at(0.8, 0.65)]),
+            Shape::Back => line(&[at(0.65, 0.2), at(0.35, 0.5), at(0.65, 0.8)]),
             Shape::Minimize => line(&[at(0.15, 0.5), at(0.85, 0.5)]),
             Shape::Maximize => Path::polygon([
                 at(0.15, 0.15),

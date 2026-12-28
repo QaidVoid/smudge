@@ -38,9 +38,9 @@ use super::{tokens, variables};
 
 pub(crate) use desktop::DesktopLoad;
 pub(super) use index::DefaultRules;
-pub(crate) use matcher::Subject;
 pub(crate) use matcher::condition_bits;
 pub(crate) use matcher::state_bits;
+pub(crate) use matcher::{Contained, Subject};
 
 #[derive(Default)]
 pub(crate) struct Cascade {
@@ -246,6 +246,11 @@ pub(crate) trait StyleEngine {
     #[cfg(not(target_arch = "wasm32"))]
     fn beside(&self) -> Box<dyn StyleEngine>;
     fn set_media_environment(&mut self, env: MediaEnvironment) -> bool;
+    /// Takes the size of the window.
+    fn set_window(&mut self, window: Contained);
+    /// Returns whether other rules count below the containers of the `name`, or
+    /// without one in the window, when their size changes.
+    fn crosses(&self, name: Option<&str>, before: Contained, after: Contained) -> bool;
     fn observes_motion(&self) -> bool;
     fn register_default(&mut self, sheet: Stylesheet) -> bool;
     fn reserve_app(&mut self) -> usize;
@@ -266,7 +271,13 @@ pub(crate) trait StyleEngine {
     ) -> bool;
     fn inherits(&self, id: WidgetId) -> bool;
     fn text_ink(&self, id: WidgetId) -> Ink;
-    fn match_node<'a>(&mut self, id: WidgetId, lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>);
+    /// Matches a node, and returns whether other rules match it than before
+    /// where a size decides about some.
+    fn match_node<'a>(
+        &mut self,
+        id: WidgetId,
+        lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>,
+    ) -> bool;
     fn resolve_part(
         &self,
         part: Part,
@@ -317,6 +328,14 @@ impl StyleEngine for Cascade {
             self.reset_matches();
         }
         changed
+    }
+
+    fn set_window(&mut self, window: Contained) {
+        self.index.window = window;
+    }
+
+    fn crosses(&self, name: Option<&str>, before: Contained, after: Contained) -> bool {
+        self.index.crosses(name, before, after)
     }
 
     fn observes_motion(&self) -> bool {
@@ -427,8 +446,12 @@ impl StyleEngine for Cascade {
             .unwrap_or_default()
     }
 
-    fn match_node<'a>(&mut self, id: WidgetId, lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>) {
-        self.rematch(id, lookup);
+    fn match_node<'a>(
+        &mut self,
+        id: WidgetId,
+        lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>,
+    ) -> bool {
+        self.rematch(id, lookup)
     }
 
     fn resolve_part(

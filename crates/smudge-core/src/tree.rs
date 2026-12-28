@@ -47,6 +47,8 @@ pub(crate) mod beside;
 mod carried;
 #[path = "tree_cascade.rs"]
 mod cascade;
+#[path = "container.rs"]
+pub(crate) mod container;
 #[path = "display_list_pass.rs"]
 mod display_list_pass;
 #[path = "tree_editor.rs"]
@@ -68,6 +70,8 @@ pub(crate) mod paint_pass;
 pub(crate) mod picture;
 #[path = "retained.rs"]
 mod retained;
+#[path = "sheet.rs"]
+mod sheet;
 #[path = "touch.rs"]
 pub(crate) mod touch;
 #[cfg(feature = "devtools")]
@@ -1034,6 +1038,10 @@ pub(crate) struct WidgetTree {
     root: Option<WidgetId>,
     part_styles: HashMap<WidgetId, crate::widget::PartStyles>,
     style_nodes: Option<Box<dyn crate::stylesheet::cascade::StyleMetadata>>,
+    /// The size of the window that the rules of the stylesheets ask for.
+    style_window: crate::stylesheet::cascade::Contained,
+    containers: Option<Box<container::Containers>>,
+    sheets: Option<Box<sheet::Sheets>>,
     #[cfg(feature = "devtools")]
     pub(crate) style_revision: u64,
     style_hooks: Option<&'static cascade::StyleHooks>,
@@ -1362,6 +1370,7 @@ impl WidgetTree {
             scheme_system: self.scheme_system,
             accent_system: self.accent_system,
             more_contrast: self.more_contrast,
+            style_window: self.style_window,
             now: self.now,
             started: self.started,
             reduced_motion: self.reduced_motion,
@@ -1380,6 +1389,9 @@ impl WidgetTree {
             root: None,
             part_styles: HashMap::new(),
             style_nodes: None,
+            style_window: Default::default(),
+            containers: None,
+            sheets: None,
             #[cfg(feature = "devtools")]
             style_revision: 0,
             style_hooks: None,
@@ -1946,6 +1958,9 @@ impl WidgetTree {
                 self.sheet_hover_pins.retain(|&id| id != current);
             }
             self.part_styles.remove(&current);
+            if let Some(containers) = &mut self.containers {
+                containers.forget(current);
+            }
             self.hover_clip_roots.remove(current);
             self.eligibility_clip_observations.remove(current);
             self.unacknowledged_clips.remove(&current);
@@ -2977,14 +2992,18 @@ impl WidgetTree {
             style.layout.height = Length::pct(100.0);
             return;
         }
-        if let Some(viewport) = self.viewport
-            && (self.root == Some(id)
-                || self.overlays.iter().any(|overlay| {
-                    overlay.root == id && overlay.placement == overlay::Placement::Cover
-                }))
-        {
+        let Some(viewport) = self.viewport else {
+            return;
+        };
+        let overlay = self.overlays.iter().find(|overlay| overlay.root == id);
+        let placement = overlay.map(|overlay| overlay.placement);
+        if self.root == Some(id) || placement == Some(overlay::Placement::Cover) {
             style.layout.width = Length::px(viewport.width);
             style.layout.height = Length::px(viewport.height);
+        } else if placement == Some(overlay::Placement::Sheet)
+            && let Some(sheets) = &self.sheets
+        {
+            (sheets.widen)(self, id, viewport.width, style);
         }
     }
 

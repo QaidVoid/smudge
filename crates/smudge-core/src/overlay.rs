@@ -83,6 +83,12 @@ pub enum Placement {
     /// At a point in window coordinates, keeping at least 32 logical
     /// pixels, or the overlay's full size if smaller, visible on each axis.
     Window(Point),
+    /// Along the bottom of the window, as a menu opens on a phone. A press
+    /// anywhere else closes the overlay and does nothing more.
+    /// [`Element::sheet_when_narrow`](crate::element::Element::sheet_when_narrow)
+    /// chooses this placement by the width of the window, and makes the overlay
+    /// as wide as the window. Without it the overlay is as wide as its content.
+    Sheet,
     /// Below this rectangle, relative to the top left of the node's
     /// rectangle, with the inline start edges aligned, as
     /// [`Placement::Below`] places it under the whole node. A tooltip
@@ -207,7 +213,7 @@ impl Placement {
             }
             Placement::Cover => (0.0, 0.0),
             Placement::BottomRight => (viewport.width - width, viewport.height - height),
-            Placement::BottomLeft => (0.0, viewport.height - height),
+            Placement::BottomLeft | Placement::Sheet => (0.0, viewport.height - height),
             Placement::TopRight => (viewport.width - width, 0.0),
             Placement::TopLeft => (0.0, 0.0),
             Placement::At(at) => {
@@ -443,10 +449,11 @@ impl WidgetTree {
             ) {
                 return Some(hit);
             }
-            if self
-                .nodes
-                .get(overlay.root)
-                .is_some_and(|node| node.rect.contains(position))
+            if overlay.placement == Placement::Sheet
+                || self
+                    .nodes
+                    .get(overlay.root)
+                    .is_some_and(|node| node.rect.contains(position))
             {
                 return None;
             }

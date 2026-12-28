@@ -126,6 +126,7 @@ impl Surface {
         shared: &Rc<RefCell<SharedBook>>,
     ) -> Surface {
         tree.set_scale(config.scale);
+        tree.set_style_window(config.viewport);
         let root = &owner.0;
         let window = window::new_book(root, id, config.scale, shared);
         let queue = UpdateQueue::default();

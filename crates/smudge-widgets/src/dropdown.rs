@@ -41,7 +41,7 @@ struct Watch;
 /// The `dropdown` field contains a `label` and a `mark`. It matches
 /// `:expanded` while the popup is open. The popup is a `listbox` with
 /// one `option` per choice, and a scroll view as [`scroll`](crate::scroll())
-/// describes. The picked option matches `:selected`.
+/// describes. The picked option matches `:selected` and shows its `mark`.
 ///
 /// Screen readers hear a combo box whose value is the picked choice, and a
 /// list box of options, the picked one selected. Give the field a name with
@@ -150,7 +150,8 @@ fn options(
                     close.set(false);
                     choose.set(index);
                 })
-                .child(label(choice));
+                .child(label(choice).grow(1.0))
+                .child(mark(Shape::Check));
             if index == picked {
                 option = centered(option.autofocus());
             }
@@ -158,6 +159,7 @@ fn options(
         });
     scroll(list)
         .style_name("listbox")
+        .sheet_when_narrow()
         .role(Role::ListBox)
         .accessible_set_size(count)
         .trap_focus()

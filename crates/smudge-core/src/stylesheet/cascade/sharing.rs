@@ -17,6 +17,8 @@ struct Signature {
     root: bool,
     conditions: u8,
     states: u8,
+    /// Which of the sizes that rules ask for hold.
+    sizes: Box<[bool]>,
 }
 
 struct Group {
@@ -24,6 +26,8 @@ struct Group {
     signature: Rc<Signature>,
     node: Option<Matched>,
     parts: Vec<(Part, Matched)>,
+    /// All its rows, while a size decides about some.
+    rows: Vec<super::index::RowId>,
 }
 
 /// A node retains a share of the matching work, never the resolved style.
@@ -73,7 +77,12 @@ impl Matches {
         self.last
     }
 
-    fn signature(&mut self, node: Subject<'_>, ancestor_states: u8) -> Signature {
+    fn signature(
+        &mut self,
+        node: Subject<'_>,
+        ancestor_states: u8,
+        sizes: Box<[bool]>,
+    ) -> Signature {
         let parent = match node.parent {
             None => 0,
             Some(id) => match self.nodes.get(id) {
@@ -91,24 +100,43 @@ impl Matches {
             root: node.root,
             conditions: node.conditions,
             states: node.states & ancestor_states,
+            sizes,
         }
     }
 }
 
 impl Cascade {
+    /// Matches the node `id` again, and returns whether other rules match it
+    /// than before where a size decides about some.
     pub(super) fn rematch<'a>(
         &mut self,
         id: WidgetId,
         lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>,
-    ) {
+    ) -> bool {
         let Some(node) = lookup(id) else {
-            return;
+            return false;
         };
-        let key = self.matches.signature(node, self.index.ancestor_states);
+        let sizes = self.index.answers(id, lookup);
+        #[cfg(debug_assertions)]
+        if !sizes.is_empty() {
+            for row in self.index.uncontained(id, lookup) {
+                if let Some(first) = self.index.get(row).declarations().first() {
+                    self.warn_once(first, "the container does not contain the side it asks for");
+                }
+            }
+        }
+        let key = self
+            .matches
+            .signature(node, self.index.ancestor_states, sizes);
         let group = if let Some(group) = self.matches.groups.get(&key) {
             Rc::clone(group)
         } else {
             let mut rows = self.index.compute_matches(id, lookup);
+            let all = if key.sizes.is_empty() {
+                Vec::new()
+            } else {
+                rows.clone()
+            };
             let mut scoped = Vec::new();
             rows.retain(|&row| {
                 if let Some(part) = self.index.get(row).part() {
@@ -134,15 +162,21 @@ impl Cascade {
                 signature: Rc::new(key),
                 node: self.prepare(rows),
                 parts,
+                rows: all,
             });
             self.matches
                 .groups
                 .insert(group.signature.clone(), group.clone());
             group
         };
-        if let Some(old) = self.matches.nodes.insert(id, group) {
-            self.matches.release(old);
-        }
+        let new = Rc::clone(&group);
+        let Some(old) = self.matches.nodes.insert(id, group) else {
+            return true;
+        };
+        let changed = new.rows != old.rows;
+        drop(new);
+        self.matches.release(old);
+        changed
     }
 }
 

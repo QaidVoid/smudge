@@ -53,7 +53,7 @@ the app root. Use `.indeterminate` for an unknown progress value.
 | `number-field`, `number-editor` | Numeric field and editor region containing a `text-input` | |
 | `number-divider`, `number-steppers`, `number-stepper` | Separator, stepper pair and each button with a mark | `.up` and `.down` on the buttons |
 | `dropdown` | Current option label and a mark | `:expanded` when open |
-| `listbox`, `option` | Popup of a dropdown or a combobox, a scroll view, and the option rows in its content. [`fade`](/reference/stylesheets#fade) on `listbox` fades it in and out | `:selected` on the chosen option. In a list that filters, `.filtered` on the `listbox` and `.active` on the highlighted option |
+| `listbox`, `option` | Popup of a dropdown or a combobox, a scroll view, and the option rows in its content. [`fade`](/reference/stylesheets#fade) on `listbox` fades it in and out | `:selected` on the chosen option. In a list that filters, `.filtered` on the `listbox` and `.active` on the highlighted option. `.sheet` on the `listbox` of a dropdown while it is a [sheet](/guide/styling#sheets-in-a-narrow-window) |
 | `combobox`, `combobox-toggle` | Text field that filters a list, which matches `text-input` too, and the button at its end with a mark | `:expanded` when open, `.mirrored` when the button lies on the left |
 | `option-title`, `option-match` | Text of an option, and the box around each stretch of matched letters | |
 | `option-icon`, `option-detail`, `option-shortcut` | Picture, muted text and keys of a command | |
@@ -72,9 +72,9 @@ as other sliders. Scope their rules under `color-popup`.
 | Name | Role | Classes and conditions |
 | --- | --- | --- |
 | `collapsible`, `collapsible-header`, `disclosure`, `collapsible-content` | Foldable group, header, triangle and body. [`mark-path`](/reference/stylesheets#marks-and-signs) replaces the triangle | `:expanded` on the header |
-| `backdrop`, `dialog` | Modal cover and dialog content | `dialog` is a slot on the supplied content itself. Its own name still matches |
+| `backdrop`, `dialog` | Modal cover and dialog content | `dialog` is a slot on the supplied content itself. Its own name still matches. `.sheet` on the `backdrop` while the dialog is a [sheet](/guide/styling#sheets-in-a-narrow-window) |
 | `menu-bar`, `menu-title` | Menu bar and top-level trigger | `:expanded` on the open trigger |
-| `menu`, `menu-item`, `menu-separator` | Popup, a scroll view, and the rows and dividers in its content. [`fade`](/reference/stylesheets#fade) on `menu` fades it in and out | `:checked` on a checked item and `:expanded` on an open submenu item |
+| `menu`, `menu-item`, `menu-separator` | Popup, a scroll view, and the rows and dividers in its content. [`fade`](/reference/stylesheets#fade) on `menu` fades it in and out | `:checked` on a checked item and `:expanded` on an open submenu item. `.back` on the first row of a submenu that is a sheet, whose `mark` is an arrow. `.sheet` on the `menu` while it is a [sheet](/guide/styling#sheets-in-a-narrow-window) |
 | `menu-check-space`, `menu-shortcut`, `menu-arrow` | Reserved check space, shortcut and submenu arrow. [`content`](/reference/stylesheets#marks-and-signs) replaces the arrow | A check uses `mark` |
 | `tabs`, `tab-list`, `tab`, `tab-panel` | Container, tab strip, choice and content | `:selected` on the chosen tab |
 
@@ -109,7 +109,9 @@ as other sliders. Scope their rules under `color-popup`.
 | `dock-drag-preview`, `dock-drop-zone` | Dragged title preview and destination | |
 | `dock-floating`, `dock-grip` | Floating panel and drag handle with a `label`, whose sign [`content`](/reference/stylesheets#marks-and-signs) replaces. The [`padding`](/guide/themes#change-the-sizes-of-a-control) of the panel resizes it | |
 
-The token `--scrollbar-width` sets the thickness of the scrollbars, 8
+The token `--sheet-breakpoint` sets the width of the window below which
+menus, the lists of dropdowns and dialogs are sheets. It is not set by
+default. The token `--scrollbar-width` sets the thickness of the scrollbars, 8
 logical pixels by default, and the `padding` of a `scrollbar` the inset of
 its thumb, 2 logical pixels per side. See
 [the sizes of a control](/guide/themes#change-the-sizes-of-a-control).

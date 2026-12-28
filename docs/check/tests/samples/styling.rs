@@ -306,3 +306,31 @@ fn restyle_the_frame() {
     );
     assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
 }
+
+#[test]
+fn follow_the_size_of_a_container() {
+    use smudge::core::app::App;
+    use smudge::core::element::ContainerAxis;
+    use smudge::core::stylesheet::Stylesheet;
+    use smudge::prelude::*;
+
+    fn setup(app: &mut App) {
+        app.add_stylesheet(Stylesheet::parse(
+            "cards.css",
+            ".card { flex-direction: column; gap: 4px; }
+             @container cards (min-width: 320px) {
+                 .card { flex-direction: row; gap: 16px; }
+             }",
+        ));
+    }
+
+    let cards = panel()
+        .container("cards", ContainerAxis::Inline)
+        .grow(1.0)
+        .child(
+            panel()
+                .class("card")
+                .child(label("Rain"))
+                .child(label("Until the evening")),
+        );
+}

@@ -1,12 +1,13 @@
 use crate::animation::{ClipSource, Spring, Transition};
 use crate::stylesheet::Stylesheet;
 use crate::stylesheet::cascade::{
-    Cascade, CascadeResult, DesktopLoad, Inline, Parent, StyleEngine, StyleMetadata, StyleNodes,
-    Subject, condition_bits, state_bits,
+    Cascade, CascadeResult, Contained, DesktopLoad, Inline, Parent, StyleEngine, StyleMetadata,
+    StyleNodes, Subject, condition_bits, state_bits,
 };
 
 use super::interaction::Interaction;
 use super::{Dirty, WidgetId, WidgetTree};
+use crate::geometry::Size;
 use crate::widget::Widget;
 
 use crate::style::{FontSize, Part};
@@ -161,8 +162,13 @@ impl WidgetTree {
 
     fn enable_styles(&mut self) -> &mut dyn StyleEngine {
         self.style_hooks = Some(&STYLES);
+        let window = self.style_window;
         self.cascade
-            .get_or_insert_with(|| Box::new(Cascade::default()))
+            .get_or_insert_with(|| {
+                let mut cascade = Cascade::default();
+                cascade.set_window(window);
+                Box::new(cascade)
+            })
             .as_mut()
     }
 
@@ -343,6 +349,10 @@ impl WidgetTree {
             root: self.root == Some(id),
             states: state_bits(node.interaction),
             conditions: self.conditions_for(id),
+            container: self
+                .containers
+                .as_ref()
+                .and_then(|containers| containers.of(id)),
         })
     }
 
@@ -575,6 +585,43 @@ impl WidgetTree {
         }
         for id in order {
             self.re_resolve_one(id);
+        }
+    }
+
+    /// Takes the size of the window, by which rules can ask for a size, and
+    /// styles the nodes again that such a rule matches or no longer matches.
+    pub(crate) fn set_style_window(&mut self, window: Size) {
+        let window = Contained {
+            inline: true,
+            block: true,
+            size: Some(window),
+        };
+        let before = std::mem::replace(&mut self.style_window, window);
+        let Some(cascade) = self.cascade.as_mut().filter(|_| before != window) else {
+            return;
+        };
+        cascade.set_window(window);
+        if cascade.crosses(None, before, window) {
+            let tops = self.nodes.iter().filter(|(_, node)| node.parent.is_none());
+            let tops = tops.map(|(id, _)| id).collect();
+            self.restyle_sized(tops);
+        }
+    }
+
+    /// Styles the nodes in the subtrees of `pending` again for which other
+    /// sizes hold now, and those that inherit from them.
+    pub(super) fn restyle_sized(&mut self, mut pending: Vec<WidgetId>) {
+        while let Some(id) = pending.pop() {
+            let mut cascade = self.cascade.take();
+            let changed = cascade
+                .as_mut()
+                .is_some_and(|cascade| cascade.match_node(id, &|id| self.subject(id)));
+            self.cascade = cascade;
+            if changed {
+                self.sheet_hover_dirty = true;
+                self.re_resolve(id);
+            }
+            pending.extend(self.style_children_of(id));
         }
     }
 

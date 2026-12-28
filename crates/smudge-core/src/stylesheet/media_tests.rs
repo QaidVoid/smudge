@@ -1,6 +1,6 @@
 use crate::theme::ColorScheme;
 
-use super::{MediaFeature, parse_media};
+use super::{MediaEnvironment, MediaFeature, SizeFeature, parse_container, parse_media};
 
 #[test]
 fn media_features_keep_conjunctions_and_comma_alternatives_unevaluated() {
@@ -36,6 +36,13 @@ fn malformed_or_unsupported_media_produces_diagnostics() {
         String::new(),
         "screen".into(),
         "(width: 100px)".into(),
+        "(min-width: 100)".into(),
+        "(min-width: 10em)".into(),
+        "(min-width: 50%)".into(),
+        "(min-width: px)".into(),
+        "(min-width: infpx)".into(),
+        "(min-width: 100px".into(),
+        "side (min-width: 100px)".into(),
         "(prefers-contrast)".into(),
         "(prefers-color-scheme: dark light)".into(),
         "(prefers-reduced-motion: always)".into(),
@@ -61,4 +68,58 @@ fn media_comments_separate_tokens_without_changing_the_condition() {
             MediaFeature::MoreContrast(true)
         ]]
     );
+}
+
+#[test]
+fn sizes_are_bounds_in_pixels_on_the_window_or_a_named_container() {
+    let bound = |container: Option<&str>, height, max, length| {
+        MediaFeature::Size(SizeFeature {
+            container: container.map(Into::into),
+            height,
+            max,
+            length,
+        })
+    };
+    let media = parse_media("(MIN-width: 600px) and (max-height:/**/0), (min-height: 1.5PX)");
+    assert_eq!(
+        media.unwrap(),
+        vec![
+            vec![
+                bound(None, false, false, 600.0),
+                bound(None, true, true, 0.0)
+            ],
+            vec![bound(None, true, false, 1.5)],
+        ],
+    );
+    let container = parse_container(" side-bar (max-width: 200px) and (min-height: 10px)");
+    let side = Some("side-bar");
+    assert_eq!(
+        container.unwrap(),
+        vec![vec![
+            bound(side, false, true, 200.0),
+            bound(side, true, false, 10.0)
+        ]],
+    );
+    for source in [
+        "",
+        "(min-width: 100px)",
+        "side",
+        "side (prefers-contrast: more)",
+        "side (min-width: 100px) main (min-width: 1px)",
+    ] {
+        assert!(parse_container(source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn a_motion_preference_beside_a_size_is_observed() {
+    let observes =
+        |source| MediaEnvironment::observes_motion(&[parse_media(source).unwrap().into()]);
+    assert!(observes(
+        "(min-width: 1px) and (prefers-reduced-motion: reduce)"
+    ));
+    assert!(observes(
+        "(min-width: 1px), (prefers-reduced-motion: reduce)"
+    ));
+    assert!(!observes("(min-width: 1px)"));
 }

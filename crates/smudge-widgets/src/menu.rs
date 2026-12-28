@@ -157,8 +157,9 @@ impl Bar {
 struct Level {
     /// Closes every menu open together, as choosing an item does.
     close_all: Rc<dyn Fn()>,
-    /// The signal the backward arrow clears, for a submenu.
-    own: Option<RwSignal<bool>>,
+    /// The signal the backward arrow clears and the name of the item that
+    /// opened the menu, for a submenu.
+    own: Option<(RwSignal<bool>, String)>,
     /// The menu bar this menu opens from, for a top menu of a bar.
     bar: Option<Bar>,
     /// The owner the menu's opener was built under, which the chosen
@@ -194,14 +195,26 @@ fn menu_panel(items: Vec<MenuItem>, level: Level) -> Element<ScrollView> {
     let (own, bar) = (level.own.clone(), level.bar.clone());
     // The first item that can take the focus takes it as the menu opens.
     let first = items.iter().position(focusable_now);
+    let is_sheet = crate::signal(false);
+    let entries = match &own {
+        Some((open, name)) => column().child(back(open.clone(), name.clone(), is_sheet.clone())),
+        None => column(),
+    };
     let entries = items
         .into_iter()
         .enumerate()
-        .fold(column(), |entries, (index, item)| {
-            entries.child(entry(item, &level, &siblings, first == Some(index)))
+        .fold(entries, |entries, (index, item)| {
+            entries.child(entry(
+                item,
+                &level,
+                &siblings,
+                &is_sheet,
+                first == Some(index),
+            ))
         });
     scroll(entries)
         .style_name("menu")
+        .sheet_when_narrow_telling(is_sheet)
         .role(Role::Menu)
         .trap_focus()
         .navigate_with_arrows(Direction::Column)
@@ -210,7 +223,7 @@ fn menu_panel(items: Vec<MenuItem>, level: Level) -> Element<ScrollView> {
                 return Handled::No;
             }
             match (crate::reading_key(&event.key, direction), &own, &bar) {
-                (Key::ArrowLeft, Some(own), _) => {
+                (Key::ArrowLeft, Some((own, _)), _) => {
                     own.set(false);
                     Handled::Yes
                 }
@@ -227,12 +240,32 @@ fn menu_panel(items: Vec<MenuItem>, level: Level) -> Element<ScrollView> {
         })
 }
 
+/// Builds the first row of a submenu, which goes back to the menu with the
+/// item `name` and shows only while `is_sheet` reads `true`.
+fn back(open: RwSignal<bool>, name: String, is_sheet: RwSignal<bool>) -> Element<Panel> {
+    let expand = open.clone();
+    row()
+        .style_name("menu-item")
+        .class("back")
+        .role(Role::MenuItem)
+        .accessible_label(name.clone())
+        .accessible_expanded(true)
+        .on_expand(move |open| expand.set(open))
+        .hidden(move || !is_sheet.get())
+        .focusable()
+        .activate_on_keys()
+        .on_press(move || open.set(false))
+        .child(mark(Shape::Back))
+        .child(label(name).grow(1.0))
+}
+
 /// Builds one entry of a menu: an item, or a separator. The first entry
 /// takes the focus when the menu opens.
 fn entry(
     item: MenuItem,
     level: &Level,
     siblings: &Rc<RefCell<Vec<RwSignal<bool>>>>,
+    is_sheet: &RwSignal<bool>,
     first: bool,
 ) -> Element<Panel> {
     let MenuItem {
@@ -279,14 +312,16 @@ fn entry(
         }
         _ => item.child(panel().style_name("menu-check-space")),
     };
-    item = item.child(label(text).grow(1.0));
+    item = item.child(label(text.clone()).grow(1.0));
     if let Some(shortcut) = shortcut {
         item = item.child(crate::choices::shortcut(shortcut).style_name("menu-shortcut"));
     }
-    // Hovering an item opens its submenu and closes the others of its menu.
+    // Hovering an item opens its submenu and closes the others of its menu. A
+    // sheet lies over its parent, so going back would open it again at once.
+    let covers = is_sheet.clone();
     let (hovered_siblings, mine) = (Rc::clone(siblings), sub_open.as_ref().map(|(at, _)| *at));
     item = item.on_hover(move |inside| {
-        if !inside {
+        if !inside || covers.get() {
             return;
         }
         for (at, open) in hovered_siblings.borrow().iter().enumerate() {
@@ -311,7 +346,7 @@ fn entry(
             let reader = open.clone();
             let inner = Level {
                 close_all: Rc::clone(&level.close_all),
-                own: Some(open.clone()),
+                own: Some((open.clone(), text.clone())),
                 bar: None,
                 owner: level.owner.clone(),
             };

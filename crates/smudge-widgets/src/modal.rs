@@ -7,7 +7,7 @@ use smudge_core::animation::Spring;
 use smudge_core::element::{AnyElement, Element, IntoElement, Layer, Placement};
 use smudge_core::reactive::RwSignal;
 use smudge_core::semantics::Role;
-use smudge_core::style::{Align, Justify, px};
+use smudge_core::style::px;
 use smudge_core::widget::{Widget, panel};
 
 /// A modal dialog, which [`modal`] creates. It mounts where it is placed
@@ -46,8 +46,7 @@ impl<W: Widget + 'static> IntoElement for Modal<W> {
             .overlay_in(Layer::Dialog, open, Placement::Cover, move || {
                 let backdrop = panel()
                     .style_name("backdrop")
-                    .align_items(Align::Center)
-                    .justify_content(Justify::Center)
+                    .sheet_when_narrow()
                     .safe_area_padding()
                     .child(
                         content()
@@ -82,6 +81,10 @@ impl<W: Widget + 'static> IntoElement for Modal<W> {
 /// one, and the focus goes back to the node that held
 /// it before it opened, or nowhere when that node is gone. A press on the
 /// backdrop does not close it, since a dialog often holds work in progress.
+///
+/// While the window is narrower than `--sheet-breakpoint`, the dialog lies
+/// along the bottom of it instead and is as wide as it, and the backdrop has
+/// the class `sheet`.
 ///
 /// The overlay is a `backdrop`. The supplied element fills its `dialog`
 /// [slot](Element::style_slot), so selectors can match both `dialog` and

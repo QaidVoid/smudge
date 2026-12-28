@@ -1,4 +1,6 @@
+use crate::geometry::Size;
 use crate::semantics::Checked;
+use crate::stylesheet::media::SizeFeature;
 use crate::stylesheet::selector::{Combinator, Compound, Condition, InteractionState, Selector};
 use crate::tree::WidgetId;
 use crate::tree::interaction::Interaction;
@@ -19,6 +21,35 @@ pub(crate) fn condition_bits(checked: Option<Checked>, selected: bool, expanded:
         | (expanded as u8 * Condition::Expanded as u8)
 }
 
+/// The size of a container, on the axes that do not follow its content.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Contained {
+    /// Whether it contains its width.
+    pub(crate) inline: bool,
+    /// Whether it contains its height.
+    pub(crate) block: bool,
+    /// Its content box, once it was laid out.
+    pub(crate) size: Option<Size>,
+}
+
+impl Contained {
+    /// Returns whether it contains its height, or its width without `height`.
+    #[cfg(debug_assertions)]
+    pub(super) fn contains(self, height: bool) -> bool {
+        if height { self.block } else { self.inline }
+    }
+
+    /// Returns the side that `bound` asks for, unless it follows the content.
+    pub(crate) fn side(self, bound: &SizeFeature) -> Option<f32> {
+        let size = self.size?;
+        if bound.height {
+            self.block.then_some(size.height)
+        } else {
+            self.inline.then_some(size.width)
+        }
+    }
+}
+
 pub(crate) struct Subject<'a> {
     pub(crate) parent: Option<WidgetId>,
     pub(crate) name: Option<&'static str>,
@@ -27,6 +58,8 @@ pub(crate) struct Subject<'a> {
     pub(crate) root: bool,
     pub(crate) states: u8,
     pub(crate) conditions: u8,
+    /// The name and the size of the node as a container.
+    pub(crate) container: Option<(&'static str, Contained)>,
 }
 
 impl Subject<'_> {
