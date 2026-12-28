@@ -1105,6 +1105,35 @@ pub fn current() -> Option<SurfaceId> {
     running_book().map(|book| book.borrow().id)
 }
 
+/// Returns the handle of the window that the running code belongs to, with which
+/// other code of the app reaches it.
+///
+/// The first window of an app has one too, which reads
+/// [`SurfaceState::Open`] until the window closes. Returns `None` on the web and
+/// with no live application above the running code.
+///
+/// ```
+/// use smudge_core::app::on_activate;
+/// use smudge_core::element::Element;
+/// use smudge_core::widget::{Panel, panel};
+/// use smudge_core::window;
+///
+/// fn root() -> Element<Panel> {
+///     let own = window::current_handle();
+///     on_activate(move |_| {
+///         if let Some(own) = &own {
+///             own.focus();
+///         }
+///     });
+///     panel()
+/// }
+/// ```
+pub fn current_handle() -> Option<WindowHandle> {
+    let book = running_book()?;
+    let book = book.borrow();
+    book.shared.borrow().handle(book.id)
+}
+
 /// Returns the window book selected by the shared app lookup.
 pub(crate) fn running_book() -> Option<Rc<RefCell<WindowBook>>> {
     runtime::app_service(|root| &root.window_book).map(|(_, book)| book)

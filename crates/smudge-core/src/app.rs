@@ -32,6 +32,7 @@ use crate::tree::picture::Canvas;
 use crate::tree::{WidgetId, WidgetTree};
 use crate::window::{PopupPlace, SurfaceId, locale};
 
+mod activation;
 mod editor;
 #[cfg(not(target_arch = "wasm32"))]
 mod open;
@@ -40,6 +41,9 @@ mod pictures;
 mod surfaces;
 
 pub use crate::restore::{on_save_state, restored_state};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use activation::Activations;
+pub use activation::{Activation, on_activate};
 pub use surfaces::SurfaceMut;
 use surfaces::{Held, Others, Surface, SurfaceOwner};
 
@@ -357,6 +361,12 @@ impl App {
         let shared = Rc::new(RefCell::new(crate::window::SharedBook::new(root)));
         let root = root.clone();
         let surface = Surface::new(SurfaceId::next(), lifetime, tree, config, started, &shared);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let handle = crate::window::WindowHandle::named(surface.id, &shared);
+            handle.report(crate::window::SurfaceState::Open);
+            shared.borrow_mut().root = Some(handle);
+        }
         let mut app = App {
             others: Others::default(),
             root,
@@ -3132,6 +3142,7 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         self.end_surfaces(crate::window::SurfaceState::Closed);
+        self.set_surface_state(self.root_id, crate::window::SurfaceState::Closed);
     }
 }
 

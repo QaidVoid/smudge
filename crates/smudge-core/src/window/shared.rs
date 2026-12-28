@@ -65,7 +65,7 @@ pub fn open<E: IntoElement>(
     handle
 }
 
-/// A window that [`open`] opened.
+/// A window that [`open`] opened, or the one that [`current_handle`] names.
 ///
 /// The handle does not keep the window open, and dropping it does not close
 /// the window. Clones name the same window.
@@ -89,15 +89,20 @@ impl Drop for Handle {
 impl WindowHandle {
     /// Names a new surface.
     pub(crate) fn new(shared: &Rc<RefCell<SharedBook>>) -> WindowHandle {
+        let handle = WindowHandle::named(SurfaceId::next(), shared);
+        shared.borrow_mut().handles.push(handle.clone());
+        handle
+    }
+
+    /// Creates the handle of the surface `id`.
+    pub(crate) fn named(id: SurfaceId, shared: &Rc<RefCell<SharedBook>>) -> WindowHandle {
         let owner = Owner::root();
-        let handle = WindowHandle(Rc::new(Handle {
-            id: SurfaceId::next(),
+        WindowHandle(Rc::new(Handle {
+            id,
             state: owner.with(|| RwSignal::new(SurfaceState::default())),
             owner,
             shared: Rc::downgrade(shared),
-        }));
-        shared.borrow_mut().handles.push(handle.clone());
-        handle
+        }))
     }
 
     /// Returns the name of the window's surface, which
@@ -254,8 +259,14 @@ pub(crate) struct SharedBook {
     pub(crate) changes: Vec<WindowChange>,
     /// The handles of the surfaces that are not over.
     handles: Vec<WindowHandle>,
+    /// The handle of the root, which lives as long as the app.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) root: Option<WindowHandle>,
     /// The trees of the app.
     followers: Vec<Follower>,
+    /// The starts of the app that were forwarded to it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) activations: crate::app::Activations,
     /// The scheme the app last asked for, which a tree may not show yet.
     pub(crate) scheme: Option<Option<ColorScheme>>,
     /// The latest sheet of every binding, with its place among the app's
@@ -298,7 +309,10 @@ impl SharedBook {
 
     /// Returns the handle of `surface` while its life is not over.
     pub(crate) fn handle(&self, surface: SurfaceId) -> Option<WindowHandle> {
-        let mut handles = self.handles.iter();
+        let handles = self.handles.iter();
+        #[cfg(not(target_arch = "wasm32"))]
+        let handles = handles.chain(&self.root);
+        let mut handles = handles;
         handles.find(|handle| handle.id() == surface).cloned()
     }
 
