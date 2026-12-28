@@ -1294,6 +1294,8 @@ pub(crate) struct WidgetTree {
     /// overlay that opened, closed, or showed or hid with its host counts as
     /// a change of the roots.
     a11y_tops: Vec<WidgetId>,
+    /// The node that last became the one the keys act on without the focus.
+    a11y_active: Option<WidgetId>,
     /// The announcements waiting for the next projection, oldest first.
     announcements: Vec<crate::semantics::PendingAnnouncement>,
     /// The time the paint pass moves springs to, the frame's time on the
@@ -1498,6 +1500,7 @@ impl WidgetTree {
             a11y_reachable: HashMap::new(),
             a11y_reset: false,
             a11y_tops: Vec::new(),
+            a11y_active: None,
             announcements: Vec::new(),
             now: Instant::now(),
             started: Instant::now(),
@@ -3786,6 +3789,29 @@ impl WidgetTree {
         extra.selected = selected;
         self.push_a11y(id);
         self.styles_changed(cascade::StyleChange::Conditions(id, before));
+    }
+
+    /// Makes `id` the node that the keys act on without the focus, or no
+    /// longer that node, and records the change on the focused node.
+    ///
+    /// Called by the binding of an
+    /// [`accessible_active`](crate::element::Element::accessible_active)
+    /// builder value.
+    pub(crate) fn set_a11y_active(&mut self, id: WidgetId, active: bool) {
+        if active == (self.a11y_active == Some(id)) {
+            return;
+        }
+        self.a11y_active = active.then_some(id);
+        if let Some(focused) = self.focused() {
+            self.push_a11y(focused);
+        }
+    }
+
+    /// Returns the node that the keys act on while the focus is on another
+    /// one, when a screen reader reaches both.
+    pub(crate) fn active_descendant(&self) -> Option<WidgetId> {
+        self.focused()?;
+        self.a11y_active.filter(|&id| self.is_projected(id))
     }
 
     /// Sets whether what `id` opens is open and records the change.

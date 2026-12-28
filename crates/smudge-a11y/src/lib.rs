@@ -328,8 +328,8 @@ impl Projection {
                 }
                 let focus_stops = app.focus_stops(node.id);
                 let geometry = link_geometry(app, &node, focus_stops);
-                let editable = app.text_editable(node.id);
-                let digest = digest(&node, scale, focus_stops, &geometry, editable, view);
+                let entry = self.entry(app, node.id);
+                let digest = digest(&node, scale, focus_stops, &geometry, entry, view);
                 let runs = runs_digest(&node, scale);
                 let same = |sent: &Sent| (sent.digest, sent.runs);
                 let before = self.sent.get(&id).map(same);
@@ -352,7 +352,7 @@ impl Projection {
                 self.push_node(
                     (&node, view),
                     scale,
-                    editable,
+                    entry,
                     &geometry,
                     send_runs,
                     &mut nodes,
@@ -505,14 +505,14 @@ impl Projection {
             let id = NodeId(node.id.as_u64());
             let focus_stops = app.focus_stops(node.id);
             let geometry = link_geometry(app, node, focus_stops);
-            let editable = app.text_editable(node.id);
+            let entry = self.entry(app, node.id);
             let sent = Sent {
-                digest: digest(node, scale, focus_stops, &geometry, editable, view),
+                digest: digest(node, scale, focus_stops, &geometry, entry, view),
                 runs: runs_digest(node, scale),
                 children: node_ids(&node.children),
             };
             self.sent.insert(id, sent);
-            self.push_node((node, view), scale, editable, &geometry, true, &mut nodes);
+            self.push_node((node, view), scale, entry, &geometry, true, &mut nodes);
         }
         let mut tree = TreeInfo::new(WINDOW_ROOT);
         tree.toolkit_name = Some("smudge".to_owned());
@@ -528,6 +528,16 @@ impl Projection {
     /// for a link.
     pub fn contains(&self, id: NodeId) -> bool {
         self.sent.contains_key(&id) || self.link_targets.contains_key(&id)
+    }
+
+    /// Returns what the keyboard does at the node `id`.
+    fn entry(&self, app: &App, id: WidgetId) -> Entry {
+        let active = app.active_descendant();
+        Entry {
+            editable: app.text_editable(id),
+            active: active
+                .filter(|&node| app.focused() == Some(id) && node != id && self.holds(app, node)),
+        }
     }
 
     /// Returns whether the tree holds the projected node `id`.
@@ -636,7 +646,7 @@ impl Projection {
         &mut self,
         (node, view): (&SemanticsNode, View),
         scale: f32,
-        editable: bool,
+        entry: Entry,
         geometry: &[Option<Rect>],
         send_runs: bool,
         nodes: &mut Vec<(NodeId, Node)>,
@@ -706,7 +716,7 @@ impl Projection {
         children.extend(node_ids(&node.children));
         let mut out = match view {
             View::Bare => Node::new(AccessKitRole::GenericContainer),
-            _ => build_node(node, scale, editable),
+            _ => build_node(node, scale, entry),
         };
         if view == View::Bare && !node.children.is_empty() {
             out.set_children(node_ids(&node.children));
@@ -816,6 +826,15 @@ impl Projection {
     }
 }
 
+/// What the keyboard does at a node.
+#[derive(Clone, Copy, Debug, Hash)]
+struct Entry {
+    /// Whether it types into the node.
+    editable: bool,
+    /// The node that its other keys act on while this one has the focus.
+    active: Option<WidgetId>,
+}
+
 /// How much of a node an update tells.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum View {
@@ -905,11 +924,11 @@ fn digest(
     scale: f32,
     focus_stops: usize,
     geometry: &[Option<Rect>],
-    editable: bool,
+    entry: Entry,
     view: View,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
-    (focus_stops, editable, view).hash(&mut hasher);
+    (focus_stops, entry, view).hash(&mut hasher);
     for (index, rect) in geometry.iter().enumerate() {
         if let Some(rect) = rect {
             index.hash(&mut hasher);
@@ -990,8 +1009,11 @@ fn runs_digest(node: &SemanticsNode, scale: f32) -> u64 {
 /// never reports a box smaller than the one it paints into. The node carries
 /// its children, because AccessKit replaces a node it already knows with the
 /// one an update carries.
-fn build_node(node: &SemanticsNode, scale: f32, editable: bool) -> Node {
-    let mut out = Node::new(role_of(node));
+fn build_node(node: &SemanticsNode, scale: f32, entry: Entry) -> Node {
+    let mut out = Node::new(match role_of(node) {
+        AccessKitRole::ComboBox if entry.editable => AccessKitRole::EditableComboBox,
+        role => role,
+    });
     if let Some(label) = &node.label {
         out.set_label(label.clone());
     }
@@ -1089,7 +1111,10 @@ fn build_node(node: &SemanticsNode, scale: f32, editable: bool) -> Node {
     if node.focusable {
         out.add_action(accesskit::Action::Focus);
     }
-    if editable && !node.disabled {
+    if let Some(active) = entry.active {
+        out.set_active_descendant(NodeId(active.as_u64()));
+    }
+    if entry.editable && !node.disabled {
         out.add_action(accesskit::Action::SetTextSelection);
         out.add_action(accesskit::Action::ReplaceSelectedText);
         out.add_action(accesskit::Action::SetValue);

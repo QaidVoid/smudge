@@ -4253,6 +4253,44 @@ impl<W: Widget> Element<W> {
         self
     }
 
+    /// Marks the node as the one that the keys act on while the keyboard focus
+    /// stays on another node, as the highlighted option under a text field
+    /// that filters a list. A screen reader announces it as if it had the
+    /// focus, and [`App::active_descendant`](crate::app::App::active_descendant)
+    /// returns it.
+    ///
+    /// The last node of a window that turns `true` counts, whatever node has
+    /// the focus. So read `true` only while the focus is on the field that
+    /// moves the highlight. This changes nothing about the look.
+    ///
+    /// ```
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_core::semantics::Role;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let (typing, highlighted) = (RwSignal::new(true), RwSignal::new(0));
+    /// let option = panel()
+    ///     .role(Role::ListBoxOption)
+    ///     .accessible_active(move || typing.get() && highlighted.get() == 0);
+    /// ```
+    pub fn accessible_active(mut self, active: impl Into<Value<bool>>) -> Self {
+        let active = active.into();
+        self.bindings.push(Binding {
+            key: None,
+            install: Box::new(move |id, queue| {
+                let queue = queue.clone();
+                RenderEffect::new_unwrapped(move || {
+                    let active = match &active {
+                        Value::Static(active) => *active,
+                        Value::Dynamic(read) => read(),
+                    };
+                    queue.push(Box::new(move |tree| tree.set_a11y_active(id, active)));
+                })
+            }),
+        });
+        self
+    }
+
     /// Sets the number the node shows and the range it moves in, such as a
     /// progress bar's progress, which a screen reader announces with the
     /// node's role.

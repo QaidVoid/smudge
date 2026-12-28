@@ -95,6 +95,8 @@ Four more builders cover what a name and a role leave out. `accessible_value` se
 
 A screen reader can also open and close what says that it is open or closed, which presses the node. Where a press does something else, as on a folder that a press picks, `on_expand` hears what the reader asks for, and `App::set_expanded` does the same in a headless test.
 
+In a field that filters a list, the focus stays in the field while the arrows move through the list. Mark the option they act on with `accessible_active`, so a screen reader reads it as if it had the focus. The combobox and the command palette do this for you.
+
 A column header of your own reports its sort with `accessible_sort_direction`, which takes a closure that returns an optional `SortDirection`. It takes precedence over the direction the header's widget reports, so `None` announces the column as unsorted. A header without the builder keeps the direction its widget reports. A sortable `table` sets it for you.
 
 A screen reader toggles a checkbox or a switch by pressing it, so its `on_press` handler is what flips the state, and one without a handler reads as read only. It steps a slider or a spin button by focusing it and pressing Up or Down with no modifiers, whatever keys the user holds, and a held Shift still applies to the next wheel turn. A progress bar without a range reads as busy, with no known progress, and so does one whose range is not finite or runs backwards. `Checked::Mixed` reports a checkbox that is neither checked nor unchecked, such as one over a list whose boxes are partly checked.

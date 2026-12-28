@@ -2210,6 +2210,20 @@ impl App {
         self.surface.tree.focused()
     }
 
+    /// Returns the node that the keys act on while the focus stays on
+    /// [`App::focused`], as [`Element::accessible_active`] marks it, such as
+    /// the highlighted option under a field that filters a list. An
+    /// accessibility backend reports it as the active descendant of the
+    /// focused node.
+    ///
+    /// Returns [`None`] without a focused node, and when the marked node is
+    /// gone or out of the reach of a screen reader.
+    ///
+    /// [`Element::accessible_active`]: crate::element::Element::accessible_active
+    pub fn active_descendant(&self) -> Option<WidgetId> {
+        self.surface.tree.active_descendant()
+    }
+
     /// Returns a counter that advances whenever the keyboard focus changes
     /// widget or indexed stop, including when focus is cleared. Comparing
     /// two readings detects a departure and return to the same point even
