@@ -619,8 +619,8 @@ impl WidgetTree {
         }
         self.subtree_changed = changed;
 
-        for bounds in self.pending_damage.drain(..) {
-            damage.add(&bounds);
+        for (bounds, scroll) in self.pending_damage.drain(..) {
+            damage.add_scrolled(&bounds, scroll);
         }
 
         self.pictures = pictures;

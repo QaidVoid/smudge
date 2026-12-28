@@ -88,6 +88,9 @@ const SCROLL_ROWS: usize = 1000;
 /// How many rows the long scroll scene mounts.
 const LONG_SCROLL_ROWS: usize = 20_000;
 
+/// How many lines the text scroll scene shows.
+const TEXT_SCROLL_LINES: usize = 2000;
+
 /// How many rows the fixed list scene's list holds.
 const LIST_ROWS: usize = 100_000;
 
@@ -361,10 +364,11 @@ impl Scene {
 /// scene changes the colors of 50 boxes at a time across a large surface.
 /// The large static tree repaints one label and periodically adds or removes
 /// a shadow before a long run of unchanged operations. The live chart gets a
-/// sample in every frame. The long scroll view holds 20,000 mounted rows, and
+/// sample in every frame. The text scroll scene moves one long text by a line
+/// per frame. The long scroll view holds 20,000 mounted rows, and
 /// a marker beside it changes color in every frame while the rows scroll in
 /// every other one.
-static SCENES: [Scene; 22] = [
+static SCENES: [Scene; 23] = [
     Scene {
         key: "s1",
         viewport: Size {
@@ -520,6 +524,15 @@ static SCENES: [Scene; 22] = [
         viewport: Size::new(360.0, 160.0),
         mount: mount_live_chart,
         step: step_live_chart,
+    },
+    Scene {
+        key: "s21",
+        viewport: Size {
+            width: VIEWPORT.0,
+            height: VIEWPORT.1,
+        },
+        mount: mount_text_scroll,
+        step: step_text_scroll,
     },
     Scene {
         key: "s22",
@@ -794,6 +807,47 @@ fn mixed_rows(rows: usize) -> Element<Panel> {
         );
     }
     list
+}
+
+/// Mounts the text scroll scene: one text of two thousand lines in a scroll
+/// view.
+fn mount_text_scroll(_driver: &mut Driver) -> Element<Panel> {
+    let mut rng = Xorshift::new(S5_SEED);
+    let lines: Vec<String> = (0..TEXT_SCROLL_LINES)
+        .map(|line| {
+            let words = 6 + rng.next() % 12;
+            let words = (0..words).map(|_| TRANSCRIPT_WORDS[(rng.next() % 16) as usize]);
+            format!("{line:04} {}", words.collect::<Vec<_>>().join(" "))
+        })
+        .collect();
+    panel().child(
+        scroll(
+            label(lines.join("\n"))
+                .font_size(16.0)
+                .line_height(ROW_HEIGHT / 16.0),
+        )
+        .width(px(VIEWPORT.0))
+        .height(px(VIEWPORT.1)),
+    )
+}
+
+/// Scrolls the text one line down in every frame.
+fn step_text_scroll(driver: &Shared, app: &mut App, frame: u64) {
+    if frame == 0 {
+        start_scroll_repeat(app, TEXT_SCROLL_LINES as f32 * ROW_HEIGHT);
+    }
+    dispatch_measured(
+        driver,
+        app,
+        [InputEvent::Wheel {
+            delta: Point {
+                x: 0.0,
+                y: ROW_HEIGHT,
+            },
+        }],
+        Instant::now,
+        App::handle_event,
+    );
 }
 
 /// Mounts the long scroll scene: twenty thousand mixed rows, all of them

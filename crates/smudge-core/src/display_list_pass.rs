@@ -403,7 +403,7 @@ impl WidgetTree {
             let flowing = child_style.layout.position == Position::Relative;
             if offset != Point::default() {
                 if flowing && !offset_open {
-                    list.push_offset(offset);
+                    list.push_scroll(id, offset);
                     offset_open = true;
                 } else if !flowing && offset_open {
                     list.pop_offset();

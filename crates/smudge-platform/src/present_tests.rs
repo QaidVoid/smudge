@@ -8,6 +8,7 @@ use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::px;
 use smudge_core::widget::panel;
 use smudge_cpu::{CpuRenderer, XrgbRenderer};
+use smudge_widgets::{ScrollExt, column, scroll};
 
 use super::{
     COLORS, CpuFrames, DamageHistory, Held, copy_rect, damage_region, draw_direct, present_skipped,
@@ -407,30 +408,35 @@ fn boxes_list(boxes: &[(Rect, Color)]) -> DisplayList {
 /// Returns a full repaint of `list` as the `0x00RRGGBB` words a window
 /// shows.
 fn full_xrgb(list: &DisplayList, scale: f32) -> Vec<u32> {
-    let mut renderer = CpuRenderer::new(CHAIN_SIZE, CHAIN_SIZE);
+    full_xrgb_of(CHAIN_SIZE, list, scale)
+}
+
+/// Returns a full repaint of a surface with sides of `side` pixels.
+fn full_xrgb_of(side: u32, list: &DisplayList, scale: f32) -> Vec<u32> {
+    let mut renderer = CpuRenderer::new(side, side);
     renderer.render(&FrameOutput {
         list,
         externals: &ExternalTable::default(),
         damage: &[PixelRect {
             x: 0,
             y: 0,
-            width: CHAIN_SIZE,
-            height: CHAIN_SIZE,
+            width: side,
+            height: side,
         }],
         full: true,
         clear_color: Color::WHITE,
         scale,
     });
-    let mut buffer = vec![0; (CHAIN_SIZE * CHAIN_SIZE) as usize];
+    let mut buffer = vec![0; (side * side) as usize];
     copy_rect(
         renderer.pixels(),
-        CHAIN_SIZE,
+        side,
         &mut buffer,
         PixelRect {
             x: 0,
             y: 0,
-            width: CHAIN_SIZE,
-            height: CHAIN_SIZE,
+            width: side,
+            height: side,
         },
         COLORS,
     );
@@ -510,6 +516,7 @@ fn direct_presents_match_a_full_repaint_at_every_buffer_age() {
                     &output,
                     age,
                     &history,
+                    &mut super::Moves::default(),
                     &mut region,
                     &mut chain[slot],
                 );
@@ -547,7 +554,15 @@ fn a_frame_without_damage_draws_only_what_the_buffer_misses() {
         scale: 1.0,
     };
 
-    let with_damage = draw_direct(&mut renderer, &frame, 1, &history, &mut region, &mut buffer);
+    let with_damage = draw_direct(
+        &mut renderer,
+        &frame,
+        1,
+        &history,
+        &mut super::Moves::default(),
+        &mut region,
+        &mut buffer,
+    );
 
     assert!(!with_damage, "a frame without damage presents everything");
     assert!(
@@ -1075,7 +1090,8 @@ fn bars() -> (App, RwSignal<f32>, RwSignal<f32>) {
 fn show(app: &mut App, frames: &mut CpuFrames, chain: &mut SwapChain) -> bool {
     let frame = app.frame();
     let (drawn, shown) = chain.present(frames, &frame);
-    assert!(shown == full_xrgb(frame.list, 1.0).as_slice());
+    let side = shown.len().isqrt() as u32;
+    assert!(shown == full_xrgb_of(side, frame.list, 1.0).as_slice());
     drawn.with_damage
 }
 
@@ -1197,4 +1213,76 @@ fn the_ring_names_the_frame_of_a_buffer_only_when_every_key_follows() {
         Held::Frame(b),
         "an unchanged frame"
     );
+}
+
+/// The side of the view that scrolls.
+const VIEW_SIZE: u32 = 256;
+
+/// An app with rows in a scroll view, and the signal that scrolls it.
+fn rows_in_a_view() -> (App, RwSignal<f32>) {
+    let config = AppConfig {
+        viewport: Size::new(VIEW_SIZE as f32, VIEW_SIZE as f32),
+        scale: 1.0,
+        clear_color: Color::WHITE.into(),
+        repaint: RepaintMode::Damage,
+    };
+    let offset = RwSignal::new(0.0);
+    let held = offset.clone();
+    let app = App::new(config, move || {
+        let row = |index: u8| {
+            panel()
+                .height(px(16.0))
+                .background(Color::rgb(index * 2, 255 - index, 90))
+        };
+        scroll(column().children((0..100).map(row)))
+            .offset(held)
+            .width(px(VIEW_SIZE as f32))
+            .height(px(VIEW_SIZE as f32))
+    });
+    (app, offset)
+}
+
+#[test]
+fn a_scroll_moves_pixels_in_a_buffer_that_is_at_most_two_frames_old() {
+    for (buffers, ages) in [(1, true), (2, true), (3, true), (1, false)] {
+        let (mut app, offset) = rows_in_a_view();
+        let mut frames = CpuFrames::new(VIEW_SIZE, VIEW_SIZE, false);
+        let mut chain = SwapChain::new(buffers, VIEW_SIZE, ages);
+        let whole = u64::from(VIEW_SIZE) * u64::from(VIEW_SIZE);
+        let mut drawn = Vec::new();
+        for step in 0..12 {
+            offset.set(8.0 + step as f32 * 4.0);
+            let frame = app.frame();
+            let (report, shown) = chain.present(&mut frames, &frame);
+            assert!(shown == full_xrgb_of(VIEW_SIZE, frame.list, 1.0).as_slice());
+            drawn.push(frames.raster_pixels(report.coverage).expect("known"));
+            let shown: u64 = frames.region().iter().map(|rect| rect.area()).sum();
+            assert_eq!(shown, whole, "the window shows all that moved");
+        }
+        let moved = drawn[8..].iter().all(|pixels| pixels * 2 < whole);
+        assert_eq!(moved, buffers < 3, "{buffers} buffers: {drawn:?}");
+    }
+}
+
+#[test]
+fn a_scroll_after_a_lost_or_failed_frame_shows_no_stale_row() {
+    for drawn in [false, true] {
+        let (mut app, offset) = rows_in_a_view();
+        let mut frames = CpuFrames::new(VIEW_SIZE, VIEW_SIZE, false);
+        let mut chain = SwapChain::new(1, VIEW_SIZE, true);
+        for step in 0..4 {
+            offset.set(8.0 + step as f32 * 4.0);
+            show(&mut app, &mut frames, &mut chain);
+        }
+        offset.set(28.0);
+        let lost = app.frame();
+        if drawn {
+            let mut buffer = vec![0; (VIEW_SIZE * VIEW_SIZE) as usize];
+            frames.draw(&lost, None, 1, &mut buffer);
+        }
+        for step in 0..2 {
+            offset.set(32.0 + step as f32 * 4.0);
+            show(&mut app, &mut frames, &mut chain);
+        }
+    }
 }

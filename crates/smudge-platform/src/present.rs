@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::PixelRect;
-use smudge_core::paint::FrameKey;
+use smudge_core::paint::{FrameKey, FrameMoves, PixelMove};
 use smudge_cpu::{CpuRenderer, XrgbRenderer};
 #[cfg(feature = "gpu")]
 use smudge_gpu::AdapterSummary;
@@ -92,6 +92,8 @@ pub(crate) struct CpuFrames {
     history: DamageHistory,
     /// The region the last drawn frame presents with damage.
     region: Vec<PixelRect>,
+    /// What a window buffer copies instead of drawing it.
+    moves: Moves,
     /// How many presents in a row, since the surface took its size, found a
     /// window buffer of unknown age.
     unknown_ages: u8,
@@ -206,6 +208,7 @@ impl CpuFrames {
             cover: Cover::default(),
             history: DamageHistory::default(),
             region: Vec::new(),
+            moves: Moves::default(),
             unknown_ages: 0,
             pixmap_stale: true,
             #[cfg(feature = "_devtools")]
@@ -341,7 +344,7 @@ impl CpuFrames {
             self.target = CpuTarget::Pixmap(CpuRenderer::new(self.width, self.height));
             self.pixmap_stale = true;
         }
-        if self.history.held(1, frame.key()) == Held::Gap {
+        if self.history.held(1, key_of(frame)) == Held::Gap {
             self.pixmap_stale = true;
             self.history.clear();
         }
@@ -354,6 +357,7 @@ impl CpuFrames {
                     frame,
                     age,
                     &self.history,
+                    &mut self.moves,
                     &mut self.region,
                     buffer,
                 );
@@ -375,7 +379,11 @@ impl CpuFrames {
                     self.pixmap_stale = false;
                     RasterDraw::Full
                 } else {
-                    renderer.render(frame);
+                    if key_of(frame).is_some() {
+                        renderer.render_moved(frame);
+                    } else {
+                        renderer.render(frame);
+                    }
                     RasterDraw::Damage
                 };
                 let raster = raster_start.elapsed();
@@ -444,11 +452,13 @@ impl CpuFrames {
     /// Counts the application raster area of the last successful present.
     pub(crate) fn raster_pixels(&mut self, coverage: RasterDraw) -> Option<u64> {
         match coverage {
-            RasterDraw::Repairs => raster_area(&mut self.cover, &self.region),
-            RasterDraw::Damage if self.history.filled != 0 => {
-                raster_area(&mut self.cover, &self.history.entries[0].damage)
+            RasterDraw::Repairs | RasterDraw::Damage => {
+                let drawn = match &self.target {
+                    CpuTarget::Direct(renderer) => renderer.drawn(),
+                    CpuTarget::Pixmap(renderer) => renderer.drawn(),
+                };
+                raster_area(&mut self.cover, drawn)
             }
-            RasterDraw::Damage => None,
             RasterDraw::Full => Some(u64::from(self.width) * u64::from(self.height)),
         }
     }
@@ -461,7 +471,11 @@ impl CpuFrames {
     pub(crate) fn presented(&mut self, frame: &FrameOutput<'_>) {
         let shown = self.history.shown();
         self.history.push(frame.damage, frame.full);
-        self.history.entries[0].key = frame.key().or(shown.filter(|_| frame.damage.is_empty()));
+        let entry = &mut self.history.entries[0];
+        entry.key = key_of(frame).or(shown.filter(|_| frame.damage.is_empty()));
+        if !cfg!(target_arch = "wasm32") {
+            entry.moves.set(frame);
+        }
     }
 }
 
@@ -672,11 +686,12 @@ fn over(pixel: u32, rgba: [u8; 4]) -> u32 {
 ///
 /// Panics when `buffer` or the frame's damage does not match the renderer's
 /// size. See [`XrgbRenderer::render_into`].
-pub(crate) fn draw_direct(
+fn draw_direct(
     renderer: &mut XrgbRenderer,
     frame: &FrameOutput<'_>,
     age: u8,
     history: &DamageHistory,
+    moves: &mut Moves,
     region: &mut Vec<PixelRect>,
     buffer: &mut [u32],
 ) -> bool {
@@ -689,13 +704,9 @@ pub(crate) fn draw_direct(
             height: renderer.height(),
         });
     }
-    renderer.render_into(
-        &FrameOutput {
-            damage: region,
-            ..*frame
-        },
-        buffer,
-    );
+    let copied = moves.find(if known { age } else { 0 }, frame, history, region);
+    let damage = if copied { &moves.raster } else { region };
+    renderer.render_into_copied(&FrameOutput { damage, ..*frame }, buffer, &moves.copies);
     known && !frame.damage.is_empty()
 }
 
@@ -758,6 +769,106 @@ enum Held {
     Unproven,
 }
 
+/// The copies that a frame starts with, one after the other, and what it draws
+/// after them.
+#[derive(Default)]
+struct Moves {
+    copies: Vec<PixelMove>,
+    raster: Vec<PixelRect>,
+}
+
+impl Moves {
+    /// Takes those of `frame`, which are no copies and its damage where nothing
+    /// moves.
+    fn set(&mut self, frame: &FrameOutput<'_>) {
+        self.copies.clear();
+        self.raster.clear();
+        match own_moves(frame) {
+            Some(moves) => {
+                self.copies.extend_from_slice(&moves.copies);
+                self.raster.extend_from_slice(&moves.raster);
+            }
+            None => self.raster.extend_from_slice(frame.damage),
+        }
+    }
+
+    /// Finds how a buffer that is one or two frames old gets to `frame`, and
+    /// returns whether that copies something and draws at most half of
+    /// `region`, which is all that the buffer misses. There are no copies
+    /// otherwise.
+    ///
+    /// A buffer that is two frames old makes the copies of both frames in turn.
+    /// What the frame between them drew is missing in it, so that is drawn
+    /// where it was and also where the later copies take it.
+    fn find(
+        &mut self,
+        age: u8,
+        frame: &FrameOutput<'_>,
+        history: &DamageHistory,
+        region: &[PixelRect],
+    ) -> bool {
+        self.copies.clear();
+        if cfg!(target_arch = "wasm32")
+            || !(1..=2).contains(&age)
+            || !matches!(history.held(age, key_of(frame)), Held::Frame(_))
+        {
+            return false;
+        }
+        self.set(frame);
+        if age == 2 {
+            let between = &history.entries[0].moves;
+            for &drawn in &between.raster {
+                for copy in &self.copies {
+                    if let Some(part) = drawn.intersect(copy.source) {
+                        let moved = PixelRect {
+                            x: part.x.wrapping_add_signed(copy.dx),
+                            y: part.y.wrapping_add_signed(copy.dy),
+                            ..part
+                        };
+                        add_missing(&mut self.raster, moved);
+                    }
+                }
+                add_missing(&mut self.raster, drawn);
+            }
+            self.copies.splice(0..0, between.copies.iter().copied());
+        }
+        let area = |rects: &[PixelRect]| rects.iter().map(|rect| rect.area()).sum::<u64>();
+        if age == 2 && area(&self.raster) * 2 > area(region) {
+            self.copies.clear();
+        }
+        !self.copies.is_empty()
+    }
+}
+
+/// Returns the key of `frame`. A window on the web asks for none, because its
+/// frames have no moves and it presents each one that it draws.
+fn key_of(frame: &FrameOutput<'_>) -> Option<FrameKey> {
+    if cfg!(target_arch = "wasm32") {
+        None
+    } else {
+        frame.key()
+    }
+}
+
+/// Returns the moves of `frame`, which lead to it from the frame before.
+fn own_moves<'a>(frame: &FrameOutput<'a>) -> Option<&'a FrameMoves> {
+    let list = frame.list;
+    frame.moves_from(Some(list.moves()?.from))?;
+    list.moves()
+}
+
+/// Adds a rectangle that a buffer misses to `out`. It is merged into one that it
+/// overlaps when their union holds no more pixels than the two hold together.
+fn add_missing(out: &mut Vec<PixelRect>, rect: PixelRect) {
+    let overlapping = out.iter_mut().find(|kept| {
+        kept.intersect(rect).is_some() && kept.union(rect).area() <= kept.area() + rect.area()
+    });
+    match overlapping {
+        Some(kept) => *kept = kept.union(rect),
+        None => out.push(rect),
+    }
+}
+
 /// The recorded damage of one past frame.
 struct Entry {
     /// The rectangles the frame changed.
@@ -766,6 +877,8 @@ struct Entry {
     full: bool,
     /// The key of the frame, if it had one.
     key: Option<FrameKey>,
+    /// How the frame came from the one before, when it has a key.
+    moves: Moves,
 }
 
 impl Default for DamageHistory {
@@ -776,6 +889,10 @@ impl Default for DamageHistory {
                     damage: Vec::new(),
                     full: false,
                     key: None,
+                    moves: Moves {
+                        copies: Vec::new(),
+                        raster: Vec::new(),
+                    },
                 }
             }; HISTORY],
             filled: 0,
@@ -920,14 +1037,7 @@ pub(crate) fn missing_region(
     out.extend_from_slice(current);
     for entry in &history.entries[..previous] {
         for &rect in &entry.damage {
-            let overlapping = out.iter_mut().find(|kept| {
-                kept.intersect(rect).is_some()
-                    && kept.union(rect).area() <= kept.area() + rect.area()
-            });
-            match overlapping {
-                Some(kept) => *kept = kept.union(rect),
-                None => out.push(rect),
-            }
+            add_missing(out, rect);
         }
     }
     true
@@ -1220,3 +1330,7 @@ impl ExternalFrames {
 #[cfg(test)]
 #[path = "present_tests.rs"]
 mod tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "present_scroll_tests.rs"]
+mod scroll_tests;

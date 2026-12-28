@@ -11,6 +11,7 @@ use taffy::{
 };
 
 use crate::geometry::{Corners, Point, Rect, Size};
+use crate::moves::{self, Scroll};
 use crate::paint::Shift;
 use crate::reactive::{Read, RwSignal};
 use crate::style::{Display, Length, Overflow, Position, WritingDirection, bounded_or};
@@ -512,6 +513,11 @@ impl WidgetTree {
         if node.scroll_offset == offset {
             return;
         }
+        let scroll = if self.pieces.is_some() {
+            0
+        } else {
+            note_scroll(&mut self.scrolls, id, node.scroll_offset)
+        };
         node.scroll_offset = offset;
         let parent = node.parent;
         if !node.resolved.layout.overflow.clips() {
@@ -562,7 +568,9 @@ impl WidgetTree {
         };
         // A scroll moves the hosts of the overlays inside it, which follow.
         self.walked = self.nodes[id].canvas;
+        self.scrolling = scroll;
         let moved = self.update_subtree(id, origin, clip, false, shift);
+        self.scrolling = 0;
         self.walked = Canvas::WINDOW;
         if self.place_overlays(false) || moved {
             // The subtree moved under a pointer that stays still, so the
@@ -1570,12 +1578,17 @@ impl WidgetTree {
             && let Some(painted) = &mut node.painted
         {
             let room = 2.0 / self.scale;
+            let alone = self.scrolling > 0
+                && painted.clip == clip
+                && painted.shift.place == shift.place
+                && painted.canvas == self.walked;
+            let scroll = if alone { self.scrolling } else { 0 };
             if painted.near_clip(room) {
-                self.pending_damage.push(*painted);
+                self.pending_damage.push((*painted, scroll));
             }
             (painted.clip, painted.shift, painted.canvas) = (clip, shift, self.walked);
             if painted.near_clip(room) {
-                self.pending_damage.push(*painted);
+                self.pending_damage.push((*painted, scroll));
             }
         }
         let node = self.nodes.get_mut(id).expect("the id is a live node");
@@ -2141,6 +2154,28 @@ fn finite(mut layout: taffy::Layout) -> taffy::Layout {
         bound(&mut edges.bottom);
     }
     layout
+}
+
+/// Notes that `id` scrolls away from the offset `from`, and returns the number of
+/// its scroll, or 0 when more scroll than are kept.
+fn note_scroll(scrolls: &mut Vec<Scroll>, id: WidgetId, from: Point) -> u8 {
+    if cfg!(target_arch = "wasm32") {
+        return 0;
+    }
+    let known = scrolls.iter().position(|scroll| scroll.id == id);
+    if let Some(at) = known {
+        scrolls[at].again = true;
+        return at as u8 + 1;
+    }
+    if scrolls.len() == moves::MOST {
+        return 0;
+    }
+    scrolls.push(Scroll {
+        id,
+        from,
+        again: false,
+    });
+    scrolls.len() as u8
 }
 
 #[cfg(test)]

@@ -22,6 +22,7 @@ use crate::damage::DamageAccumulator;
 use crate::editor::EditorBook;
 use crate::element::{FocusTarget, GestureOrder, PreparationFlag};
 use crate::geometry::{Color, Corners, Point, Rect, Size};
+use crate::moves::Scroll;
 use crate::paint::{ExternalTable, PaintOp, Shift};
 use crate::reactive::runtime::OwnerData;
 use crate::reactive::{Owner, RwSignal};
@@ -1194,7 +1195,11 @@ pub(crate) struct WidgetTree {
     framed: Option<WidgetId>,
     /// The painted bounds the next frame must repaint: the nodes removed
     /// since the last frame, and the subtrees a child reorder restacked.
-    pending_damage: Vec<PaintedBounds>,
+    pending_damage: Vec<(PaintedBounds, u8)>,
+    /// The nodes that scrolled since the last frame, up to a few.
+    pub(crate) scrolls: Vec<Scroll>,
+    /// The number of the one that the walk moves the content of, from 1, or 0.
+    scrolling: u8,
     /// What the lists know about pieces, once they hold some.
     pieces: Option<Pieces>,
     /// Nodes whose rectangle or content box a layout changed, or whose row
@@ -1531,6 +1536,8 @@ impl WidgetTree {
             #[cfg(not(target_arch = "wasm32"))]
             framed: None,
             pending_damage: Vec::new(),
+            scrolls: Vec::new(),
+            scrolling: 0,
             pieces: None,
             laid_out: Vec::new(),
             layout_previous: HashMap::new(),
@@ -2064,7 +2071,7 @@ impl WidgetTree {
             self.forget_kept_node(current);
             self.focus_targets.remove(&current);
             if let Some(painted) = painted {
-                self.pending_damage.push(painted);
+                self.pending_damage.push((painted, 0));
             }
             self.taffy
                 .remove(taffy)
@@ -2438,7 +2445,7 @@ impl WidgetTree {
                 continue;
             };
             if let Some(painted) = node.painted {
-                self.pending_damage.push(painted);
+                self.pending_damage.push((painted, 0));
             }
             stack.extend_from_slice(&node.children);
         }

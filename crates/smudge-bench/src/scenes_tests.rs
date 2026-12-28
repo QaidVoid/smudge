@@ -712,3 +712,25 @@ fn the_long_scroll_view_lists_the_rows_in_view_at_rest_and_while_it_scrolls() {
     assert_eq!(drawn[0], drawn[1]);
     assert_ne!(drawn[1], drawn[2]);
 }
+
+#[test]
+fn the_text_scroll_scene_moves_all_lines_but_the_new_one() {
+    let (scene, driver, mut app) = mount("s21");
+    for frame in 0..4 {
+        scene.step(&driver, &mut app, frame);
+        let output = app.frame();
+        assert!(output.damage.iter().any(|rect| rect.height > 700));
+        if frame == 0 {
+            continue;
+        }
+        let moves = output.list.moves().expect("the text moves by whole pixels");
+        assert!(
+            moves
+                .copies
+                .iter()
+                .all(|copy| (copy.dx, copy.dy) == (0, -24))
+        );
+        let text = moves.raster.iter().filter(|rect| rect.x < 1000);
+        assert_eq!(text.map(|rect| rect.height).max(), Some(24));
+    }
+}

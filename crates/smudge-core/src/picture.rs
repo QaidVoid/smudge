@@ -88,8 +88,15 @@ impl Damages<'_> {
     /// Adds what `bounds` drew to the damage of the surface it shows in. That of
     /// a picture that is gone goes with it.
     pub(super) fn add(&mut self, bounds: &PaintedBounds) {
+        self.add_scrolled(bounds, 0);
+    }
+
+    /// Adds what `bounds` drew, which the scroll of this number moved, if any.
+    pub(super) fn add_scrolled(&mut self, bounds: &PaintedBounds, scroll: u8) {
         if bounds.canvas == Canvas::WINDOW {
+            self.window.scroll = scroll;
             bounds.damage(self.window, Point::default());
+            self.window.scroll = 0;
         } else if let Some(picture) = self.picture(bounds.canvas) {
             let start = picture.area.origin();
             let back = Point {
@@ -162,7 +169,7 @@ impl WidgetTree {
         let mut paints = self.paint_queue.iter();
         let mut left = self.pending_damage.iter();
         paints.any(|id| self.node_drawn_by(*id) == canvas)
-            || left.any(|bounds| self.drawn_by(bounds.canvas) == canvas)
+            || left.any(|(bounds, _)| self.drawn_by(bounds.canvas) == canvas)
     }
 
     /// Returns whether something on `canvas` moves by itself.

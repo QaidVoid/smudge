@@ -303,7 +303,7 @@ fn removing_a_painted_node_damages_its_painted_bounds() {
 
     assert_eq!(
         tree.pending_damage,
-        vec![painted],
+        vec![(painted, 0)],
         "the area the node painted last frame needs a repaint"
     );
 }

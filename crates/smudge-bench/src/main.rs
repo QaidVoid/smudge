@@ -25,7 +25,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use smudge_core::app::{App, AppConfig, FrameStats, RepaintMode};
 use smudge_core::geometry::Color;
-use smudge_core::renderer::Renderer;
 use smudge_core::theme::ColorScheme;
 use smudge_core::window::WindowAttributes;
 use smudge_cpu::CpuRenderer;
@@ -677,9 +676,10 @@ fn run_headless(args: &Args, repeat: u32) -> Result<(RepeatRun, Option<AdapterRe
         let raster_us = us(raster_start.elapsed());
         let allocations = allocations::count() - allocations_before;
         if index >= warmup {
-            let raster_pixels = match args.renderer {
-                RendererArg::Cpu => coverage.pixels(output.damage),
-                RendererArg::Gpu => Some(u64::from(width) * u64::from(height)),
+            let raster_pixels = match &renderer {
+                Headless::Cpu(renderer) => coverage.pixels(renderer.drawn()),
+                #[cfg(feature = "gpu")]
+                Headless::Gpu(_) => Some(u64::from(width) * u64::from(height)),
             };
             records.push(FrameRecord {
                 repeat,
@@ -715,9 +715,12 @@ fn headless_renderer(
     args: &Args,
     width: u32,
     height: u32,
-) -> Result<(Box<dyn Renderer>, Option<AdapterRecord>), String> {
+) -> Result<(Headless, Option<AdapterRecord>), String> {
     match args.renderer {
-        RendererArg::Cpu => Ok((Box::new(CpuRenderer::new(width, height)), None)),
+        RendererArg::Cpu => Ok((
+            Headless::Cpu(Box::new(CpuRenderer::new(width, height))),
+            None,
+        )),
         #[cfg(not(feature = "gpu"))]
         RendererArg::Gpu => Err(String::from(
             "the renderer gpu needs a build with this crate's gpu feature",
@@ -726,7 +729,7 @@ fn headless_renderer(
         RendererArg::Gpu => match smudge_gpu::GpuRenderer::headless(width, height) {
             Some(renderer) => {
                 let adapter = AdapterRecord::from(renderer.adapter_summary());
-                Ok((Box::new(AwaitedGpu(renderer)), Some(adapter)))
+                Ok((Headless::Gpu(Box::new(renderer)), Some(adapter)))
             }
             None => Err(format!(
                 "could not create a headless GPU renderer for {width} by {height} pixels"
@@ -735,17 +738,29 @@ fn headless_renderer(
     }
 }
 
-/// A GPU renderer whose render returns once the GPU has executed the frame,
-/// so a headless frame's raster time and latency cover the GPU's work and not
-/// only its submission.
-#[cfg(feature = "gpu")]
-struct AwaitedGpu(smudge_gpu::GpuRenderer);
+/// What the headless backend draws with.
+enum Headless {
+    /// The CPU renderer, which keeps its surface between the frames and so moves
+    /// what a frame scrolls.
+    Cpu(Box<CpuRenderer>),
+    /// The GPU renderer.
+    #[cfg(feature = "gpu")]
+    Gpu(Box<smudge_gpu::GpuRenderer>),
+}
 
-#[cfg(feature = "gpu")]
-impl Renderer for AwaitedGpu {
+impl Headless {
+    /// Draws a frame. On the GPU this returns once the frame has executed, so
+    /// the raster time and the latency cover its work and not only its
+    /// submission.
     fn render(&mut self, frame: &smudge_core::app::FrameOutput<'_>) {
-        self.0.render(frame);
-        self.0.wait();
+        match self {
+            Headless::Cpu(renderer) => renderer.render_moved(frame),
+            #[cfg(feature = "gpu")]
+            Headless::Gpu(renderer) => {
+                smudge_core::renderer::Renderer::render(renderer.as_mut(), frame);
+                renderer.wait();
+            }
+        }
     }
 }
 

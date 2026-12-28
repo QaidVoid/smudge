@@ -6,6 +6,7 @@
 //! identical runs in consecutive rows can share it too.
 
 use crate::geometry::{PixelRect, Rect};
+use crate::moves::MOST;
 
 const TILE_SIZE: u32 = 32;
 const MAX_GRID_TILES: u64 = 256 * 1024;
@@ -26,6 +27,8 @@ struct ClippedRect {
     /// A second clip nested inside `clip`, such as the rectangle inside a
     /// node's border that its inner operations draw in.
     inside: Option<Rect>,
+    /// The number of the scroll that moved it, or 0.
+    scroll: u8,
 }
 
 /// Collects logical damage rectangles and turns them into a small set of
@@ -53,6 +56,13 @@ pub(crate) struct DamageAccumulator {
     grid: TileGrid,
     /// Sorted slab edges used for surfaces that exceed the tile table.
     union_edges: Vec<u32>,
+    /// The number of the scroll that moves what is added now, or 0.
+    pub(crate) scroll: u8,
+    /// The pixels that surround what each scroll moved, by its number less one,
+    /// as the last [`DamageAccumulator::finish`] found them.
+    hulls: [PixelRect; MOST],
+    /// The damage that no scroll made, found then as well.
+    others: Vec<PixelRect>,
 }
 
 impl DamageAccumulator {
@@ -80,6 +90,7 @@ impl DamageAccumulator {
             bounds,
             clip,
             inside: None,
+            scroll: self.scroll,
         });
     }
 
@@ -98,6 +109,7 @@ impl DamageAccumulator {
             bounds,
             clip,
             inside: Some(inside),
+            scroll: self.scroll,
         });
     }
 
@@ -169,6 +181,10 @@ impl DamageAccumulator {
         self.out.clear();
         self.grid.clear();
         self.pre_merge_pixels = 0;
+        if !cfg!(target_arch = "wasm32") {
+            self.hulls = Default::default();
+            self.others.clear();
+        }
         let Some(surface) = surface_rect(surface_width, surface_height) else {
             return &self.out;
         };
@@ -178,6 +194,8 @@ impl DamageAccumulator {
             return &self.out;
         }
         let mut inputs = 0;
+        let scrolled =
+            !cfg!(target_arch = "wasm32") && self.clipped.iter().any(|rect| rect.scroll > 0);
         for rect in &self.clipped {
             let bounds = PixelRect::from_logical(rect.bounds, scale, surface_width, surface_height);
             let mut clip = PixelRect::from_logical(rect.clip, scale, surface_width, surface_height);
@@ -197,10 +215,42 @@ impl DamageAccumulator {
                 }
                 self.pre_merge_pixels = self.pre_merge_pixels.saturating_add(intersection.area());
                 inputs += 1;
+                if scrolled && rect.scroll > 0 {
+                    let hull = &mut self.hulls[usize::from(rect.scroll) - 1];
+                    *hull = hull.union(intersection);
+                } else if scrolled {
+                    gather(&mut self.others, intersection);
+                }
                 gather(&mut self.out, intersection);
             }
         }
         if inputs > 1 {
+            self.merge(surface);
+        }
+        &self.out
+    }
+
+    /// Returns what surrounds the content that each scroll moved, and the damage
+    /// that no scroll made, from the last [`DamageAccumulator::finish`]. The
+    /// whole surface as damage tells neither.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn scrolled(&self) -> Option<(&[PixelRect; MOST], &[PixelRect])> {
+        let scrolled = self.hulls.iter().any(|hull| hull.area() > 0);
+        (scrolled && !self.full && !self.whole).then_some((&self.hulls, &self.others))
+    }
+
+    /// Returns a few rectangles that cover `rects`, which lie on the surface.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        allow(dead_code, reason = "a frame on the web has no moves")
+    )]
+    pub(crate) fn cover(&mut self, rects: &[PixelRect], width: u32, height: u32) -> &[PixelRect] {
+        self.out.clear();
+        self.grid.clear();
+        for rect in rects {
+            gather(&mut self.out, *rect);
+        }
+        if let Some(surface) = surface_rect(width, height) {
             self.merge(surface);
         }
         &self.out

@@ -20,7 +20,9 @@ use crate::editor::EditorOrigin;
 use crate::element::IntoElement;
 use crate::geometry::{Color, PixelRect, Point, Rect, Size};
 use crate::input::{EventTime, Handled, InputEvent, Key, Modifiers, Pointer, PointerKind};
-use crate::paint::{DisplayList, ExternalTable, FrameKey};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::moves;
+use crate::paint::{DisplayList, ExternalTable, FrameKey, FrameMoves};
 use crate::reactive::runtime::Scope;
 use crate::reactive::{self, DeferredWakes, Owner, Read, RenderEffect};
 use crate::semantics::{A11yChanges, Announcement, SemanticsNode};
@@ -135,6 +137,18 @@ impl FrameOutput<'_> {
     /// [`FrameKey::follows`] before it draws less than the whole frame.
     pub fn key(&self) -> Option<FrameKey> {
         self.list.key(self)
+    }
+
+    /// Returns [`DisplayList::moves`] when this output still is the frame they
+    /// lead to, with no more damage than it had, and `held` is the frame they
+    /// start from.
+    #[doc(hidden)]
+    pub fn moves_from(&self, held: Option<FrameKey>) -> Option<&FrameMoves> {
+        let moves = self.list.moves()?;
+        let same = held == Some(moves.from)
+            && self.key() == Some(moves.to)
+            && self.list.recorded_damage() == self.damage;
+        same.then_some(moves)
     }
 }
 
@@ -2360,9 +2374,7 @@ impl App {
     /// pixel. A viewport or scale that gives a negative or NaN size gives zero
     /// on that axis.
     pub fn surface_size(&self) -> (u32, u32) {
-        let width = (self.surface.config.viewport.width * self.surface.config.scale).round();
-        let height = (self.surface.config.viewport.height * self.surface.config.scale).round();
-        (width.max(0.0) as u32, height.max(0.0) as u32)
+        self.surface.physical_size()
     }
 
     /// Returns the size in logical pixels that the content of the surface would
@@ -2729,12 +2741,31 @@ impl App {
 
         let surface: &mut Surface = &mut self.surface;
         let (clear_color, scale) = (surface.resolved_clear, surface.config.scale);
+        #[cfg(not(target_arch = "wasm32"))]
+        let on = {
+            surface.finder.take(&mut surface.tree.scrolls);
+            let (width, height) = surface.physical_size();
+            moves::Surface {
+                scale,
+                width,
+                height,
+            }
+        };
         let externals = surface.tree.externals();
         let damage = surface.damage.finished();
         if !damage.is_empty() {
             surface.key.frame += 1;
             let list = &mut surface.list;
             list.record(surface.key, damage, full, clear_color, scale, externals);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some((hulls, others)) = surface.damage.scrolled() {
+                let start = Instant::now();
+                let finder = &mut surface.finder;
+                list.find_moves(|items, scopes, moves| {
+                    finder.find(items, scopes, hulls, others, on, moves)
+                });
+                surface.stats.damage += start.elapsed();
+            }
         }
         FrameOutput {
             list: &surface.list,

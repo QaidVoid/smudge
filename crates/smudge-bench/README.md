@@ -29,6 +29,7 @@ counts, and on the window backend the present's statistics.
 | `s16` | 500 seeded, nonoverlapping 20 by 20 boxes scattered across the surface | 1920 by 1080 | Scattered damage. Each frame changes the color of exactly 50 boxes, cycling through ten groups |
 | `s17` | A static, nonvirtualized tree with 100,000 mounted nodes, including one label that changes ink every frame | 1280 by 800 | Paint-only display list updates. Every tenth measured frame adds or removes one shadow at the front of the list, shifting the label and 99,997 visible box fills |
 | `s18` | A live chart, full with ten seconds of a pulse wave, that gets one of 60 samples a second in every frame | 360 by 160 | A new path of 600 points over the whole surface in every frame. Run it with `--scale 3`. Paint and raster took 2.1 ms at the median on a Ryzen 7 7700 that was busy with other work |
+| `s21` | One text of 2,000 lines in a scroll view, scrolled by one line in every frame | 1280 by 800 | What a scroll of a long text draws, which is one line where the renderer moves the pixels of the others |
 | `s22` | 20,000 mounted rows of a box and a label in a scroll view, scrolled in every other frame, and a marker that changes color in every frame | 1280 by 800 | What rows outside the view cost, at rest and while they scroll |
 | `s23` | A form of 24 settings in cards, each with a name, an explanation that wraps and a control, whose width grows by 3 pixels in each of 100 frames and shrinks again in the next 100 | 1280 by 800 | A live resize of a page of text. Run it with `--frames 400` |
 | `s24` | 300 labels that show ten values, 30 labels each, where every label gets the next value in each frame | 1280 by 800 | Labels that share one text layout |
@@ -53,7 +54,7 @@ still changes the ink and no extra shadow toggle is needed at the boundary.
 ## Flags
 
 ```sh
-smudge-bench --scene s1|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15|s16|s17|s18|s22|s23|s24|s26 [--mode damage|full] [--backend headless|window]
+smudge-bench --scene s1|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15|s16|s17|s18|s21|s22|s23|s24|s26 [--mode damage|full] [--backend headless|window]
              [--renderer cpu|gpu]
              [--warmup 30] [--frames 300] [--repeats 3] [--scale 1.0]
              [--label <text>] [--out <path>]

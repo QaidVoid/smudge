@@ -276,6 +276,7 @@ impl PixelRect {
     ///
     /// NaN and infinite coordinates, and a scale that is not positive and
     /// finite, are treated as empty.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn from_logical(
         rect: Rect,
         scale: f32,

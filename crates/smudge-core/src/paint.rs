@@ -691,6 +691,8 @@ pub struct DisplayList {
     items: Vec<DisplayItem>,
     /// The frame of an app that the items are, until one of them changes.
     record: Record,
+    /// Where each node that is scrolled starts to offset its content.
+    scopes: Vec<(WidgetId, usize)>,
 }
 
 impl PartialEq for DisplayList {
@@ -767,6 +769,41 @@ impl FrameKey {
     }
 }
 
+/// Pixels of one frame that the next frame shows moved by a whole number of
+/// physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PixelMove {
+    /// Where the pixels are in the earlier frame.
+    pub source: PixelRect,
+    /// How far they move to the right.
+    pub dx: i32,
+    /// How far they move down.
+    pub dy: i32,
+}
+
+/// The copies that turn one frame into the next, and what has to be drawn after
+/// them. Together they take the place of the damage of the later frame.
+///
+/// No copy writes where another one reads or writes, so their order does not
+/// matter. Within a copy, the pixels that it reads and those that it writes can
+/// overlap.
+///
+/// [`DisplayList::moves`] returns them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FrameMoves {
+    /// The frame whose pixels the copies move. A target that holds any other
+    /// frame cannot use them.
+    pub from: FrameKey,
+    /// The frame that the target holds afterwards.
+    pub to: FrameKey,
+    /// The pixels to copy.
+    pub copies: Vec<PixelMove>,
+    /// What to draw after the copies.
+    pub raster: Vec<PixelRect>,
+}
+
 /// What an app handed out together with a list.
 #[derive(Clone, Default)]
 struct Record {
@@ -777,6 +814,10 @@ struct Record {
     full: bool,
     externals: u64,
     damage: Vec<PixelRect>,
+    /// The moves of the last frame that had some, kept for their storage.
+    moves: Option<Box<FrameMoves>>,
+    /// Whether they are those of this frame.
+    moved: bool,
 }
 
 impl DisplayList {
@@ -824,6 +865,56 @@ impl DisplayList {
         record.externals = externals.stamp;
         record.damage.clear();
         record.damage.extend_from_slice(damage);
+        record.moved = false;
+    }
+
+    /// Lets `find` fill in the copies and the raster of the moves that lead to
+    /// the recorded frame from the one before, from the items and the scopes.
+    /// They count when it returns `true`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn find_moves(
+        &mut self,
+        find: impl FnOnce(&[DisplayItem], &[(WidgetId, usize)], &mut FrameMoves) -> bool,
+    ) {
+        let Some(to) = self.record.key else {
+            return;
+        };
+        let from = FrameKey {
+            frame: to.frame.wrapping_sub(1),
+            ..to
+        };
+        let moves = self.record.moves.get_or_insert_with(|| {
+            Box::new(FrameMoves {
+                from,
+                to,
+                copies: Vec::new(),
+                raster: Vec::new(),
+            })
+        });
+        (moves.from, moves.to) = (from, to);
+        self.record.moved = find(&self.items, &self.scopes, moves);
+    }
+
+    /// Returns what a target that holds the frame before can copy instead of
+    /// drawing it, or `None` when this frame has nothing of the kind.
+    ///
+    /// A frame has moves when a scroll container that nothing in the list clips
+    /// to round corners or fades moves its content by whole physical pixels. A
+    /// frame on the web has none.
+    ///
+    /// They hold only for an output that still has
+    /// [the key](crate::app::FrameOutput::key) [`FrameMoves::to`], and for a
+    /// target that holds [`FrameMoves::from`]. For any other, the damage of the
+    /// frame says what to draw.
+    pub fn moves(&self) -> Option<&FrameMoves> {
+        let record = &self.record;
+        let moved = !cfg!(target_arch = "wasm32") && record.key.is_some() && record.moved;
+        record.moves.as_deref().filter(|_| moved)
+    }
+
+    /// Returns the damage of the frame that the app handed out with the list.
+    pub(crate) fn recorded_damage(&self) -> &[PixelRect] {
+        &self.record.damage
     }
 
     /// Returns the key of the frame that `output` draws, whose list this is.
@@ -834,12 +925,19 @@ impl DisplayList {
             && record.scale == output.scale
             && record.full == output.full
             && record.externals == output.externals.stamp
-            && record.damage.iter().all(covers);
+            && (record.damage == output.damage || record.damage.iter().all(covers));
         record.key.filter(|_| same)
+    }
+
+    /// Starts the offset scope of the content that the node `id` scrolls.
+    pub(crate) fn push_scroll(&mut self, id: WidgetId, offset: Point) {
+        self.scopes.push((id, self.items.len()));
+        self.push_offset(offset);
     }
 
     /// Removes every item, leaving the list empty and ready for a new build.
     pub fn clear(&mut self) {
+        self.scopes.clear();
         self.edit().clear();
     }
 

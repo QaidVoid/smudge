@@ -3,8 +3,9 @@
 
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::PixelRect;
+use smudge_core::paint::{FrameKey, PixelMove};
 
-use crate::renderer::{Extent, Format, Painter};
+use crate::renderer::{Extent, Format, Painter, copy_moves};
 
 /// A renderer that draws the damaged rectangles of each frame straight into a
 /// buffer the caller owns, one `u32` per pixel in a format that window systems
@@ -68,6 +69,8 @@ pub struct XrgbRenderer {
     painter: Painter,
     /// What a pixel of the buffer looks like.
     format: Format,
+    /// The rectangles that the last frame drew.
+    drawn: Vec<PixelRect>,
 }
 
 impl XrgbRenderer {
@@ -78,6 +81,7 @@ impl XrgbRenderer {
             height,
             painter: Painter::new(),
             format: Format::Xrgb,
+            drawn: Vec::new(),
         }
     }
 
@@ -142,6 +146,63 @@ impl XrgbRenderer {
             self.format,
             None,
         );
+        self.drawn.clear();
+        self.drawn.extend_from_slice(frame.damage);
+    }
+
+    /// Draws `frame` into `buffer` like [`XrgbRenderer::render_into`], and moves
+    /// pixels that the buffer already holds where the frame
+    /// [scrolls](smudge_core::paint::DisplayList::moves).
+    ///
+    /// `held` is the key of the frame that `buffer` holds, or `None` when that
+    /// is not certain. The pixels move only when it is the frame right before
+    /// this one. Otherwise the damage is drawn, so it has to cover all that the
+    /// buffer misses, as it has for [`XrgbRenderer::render_into`]. The renderer
+    /// keeps nothing about the buffer.
+    ///
+    /// # Panics
+    ///
+    /// Panics as [`XrgbRenderer::render_into`] does.
+    pub fn render_into_moved(
+        &mut self,
+        frame: &FrameOutput<'_>,
+        buffer: &mut [u32],
+        held: Option<FrameKey>,
+    ) {
+        match frame.moves_from(held) {
+            Some(moves) => {
+                let raster = FrameOutput {
+                    damage: &moves.raster,
+                    ..*frame
+                };
+                self.render_into_copied(&raster, buffer, &moves.copies);
+            }
+            None => self.render_into(frame, buffer),
+        }
+    }
+
+    /// Moves the pixels of `copies` within `buffer`, one after the other, and
+    /// draws the damage of `frame` after that.
+    ///
+    /// # Panics
+    ///
+    /// Panics as [`XrgbRenderer::render_into`] does, and when a copy reaches
+    /// outside the buffer.
+    #[doc(hidden)]
+    pub fn render_into_copied(
+        &mut self,
+        frame: &FrameOutput<'_>,
+        buffer: &mut [u32],
+        copies: &[PixelMove],
+    ) {
+        copy_moves(bytemuck::cast_slice_mut(buffer), self.width, copies);
+        self.render_into(frame, buffer);
+    }
+
+    /// Returns the rectangles that the last frame drew, without what it moved.
+    #[doc(hidden)]
+    pub fn drawn(&self) -> &[PixelRect] {
+        &self.drawn
     }
 }
 

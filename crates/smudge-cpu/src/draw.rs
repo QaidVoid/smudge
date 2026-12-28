@@ -98,12 +98,21 @@ pub(crate) fn walk<'a>(
     // operations and clips are translated by, the sum of the open scopes.
     let mut current = Some(root);
     let mut offset = Shift::default();
+    let mut near = reach(current, offset, surface.scale);
     for (index, item) in items.iter().enumerate() {
         match item {
             DisplayItem::Op(op) => {
+                let bounds = op.bounds();
+                if bounds.x1 < near.x0
+                    || bounds.x0 > near.x1
+                    || bounds.y1 < near.y0
+                    || bounds.y0 > near.y1
+                {
+                    continue;
+                }
                 if let Some(clip) = current
                     && let Some(area) = PixelRect::from_logical(
-                        offset.rect(op.bounds()),
+                        offset.rect(bounds),
                         surface.scale,
                         surface.width,
                         surface.height,
@@ -159,7 +168,24 @@ pub(crate) fn walk<'a>(
             // An item added after this renderer draws nothing here.
             _ => {}
         }
+        if !matches!(item, DisplayItem::Op(_)) {
+            near = reach(current, offset, surface.scale);
+        }
     }
+}
+
+/// Returns where an operation has to be, before `offset`, to reach the pixels of
+/// `clip`. It is a little larger than that.
+fn reach(clip: Option<PixelRect>, offset: Shift, scale: f32) -> Rect {
+    let clip = clip.unwrap_or_default();
+    let at = offset.point(Point::default());
+    let room = |at: f32| 2.0 / scale + at.abs() * 1e-6;
+    Rect::new(
+        clip.x as f32 / scale - at.x - room(at.x),
+        clip.y as f32 / scale - at.y - room(at.y),
+        (clip.x + clip.width) as f32 / scale - at.x + room(at.x),
+        (clip.y + clip.height) as f32 / scale - at.y + room(at.y),
+    )
 }
 
 /// Returns the pixels a clip to the logical `rect`, moved by `offset`, lets

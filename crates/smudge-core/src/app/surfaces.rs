@@ -44,6 +44,9 @@ pub(super) struct Surface {
     pub(super) remounted_externals: Option<ExternalTable>,
     /// The key of the last frame that changed a pixel.
     pub(super) key: FrameKey,
+    /// What finds the pixels that a scroll moves.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) finder: crate::moves::Finder,
     /// The settings the frame uses.
     pub(super) config: AppConfig,
     /// The keyboard modifiers the last key event reported.
@@ -121,6 +124,15 @@ impl Surface {
         }
     }
 
+    /// Returns what [`App::surface_size`] does.
+    pub(super) fn physical_size(&self) -> (u32, u32) {
+        let AppConfig {
+            viewport, scale, ..
+        } = self.config;
+        let [width, height] = [viewport.width, viewport.height].map(|side| (side * scale).round());
+        (width.max(0.0) as u32, height.max(0.0) as u32)
+    }
+
     /// Creates a surface whose tree is still empty, and installs it as what
     /// the code under `owner` belongs to.
     pub(super) fn new(
@@ -154,6 +166,8 @@ impl Surface {
                 epoch: 0,
                 frame: 0,
             },
+            #[cfg(not(target_arch = "wasm32"))]
+            finder: Default::default(),
             config,
             modifiers: Modifiers::default(),
             stats: FrameStats::default(),

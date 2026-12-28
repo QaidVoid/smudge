@@ -4,7 +4,7 @@
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, PixelRect, Point, Rect};
 use smudge_core::image::Image;
-use smudge_core::paint::{DisplayItem, PaintOp, Shift};
+use smudge_core::paint::{DisplayItem, FrameKey, PaintOp, PixelMove, Shift};
 use smudge_core::renderer::Renderer;
 use tiny_skia::Pixmap;
 
@@ -93,6 +93,10 @@ pub struct CpuRenderer {
     pixmap: Option<Pixmap>,
     /// The state that survives between frames besides the surface.
     painter: Painter,
+    /// The key of the frame that the surface holds, when it is known.
+    held: Option<FrameKey>,
+    /// The rectangles that the last frame drew.
+    drawn: Vec<PixelRect>,
 }
 
 /// What a renderer keeps between frames besides the pixels it draws into.
@@ -443,6 +447,32 @@ impl Drop for CpuRenderer {
     }
 }
 
+/// Moves the pixels of `copies` within a surface whose rows hold `row` pixels.
+pub(crate) fn copy_moves(pixels: &mut [u8], row: u32, copies: &[PixelMove]) {
+    for copy in copies {
+        let PixelRect {
+            x,
+            y,
+            width,
+            height,
+        } = copy.source;
+        let at = |x: u32, y: u32| (y as usize * row as usize + x as usize) * 4;
+        let mut copy_row = |line: u32| {
+            let from = at(x, y + line);
+            let to = at(
+                x.wrapping_add_signed(copy.dx),
+                (y + line).wrapping_add_signed(copy.dy),
+            );
+            pixels.copy_within(from..from + width as usize * 4, to);
+        };
+        if copy.dy > 0 {
+            (0..height).rev().for_each(&mut copy_row);
+        } else {
+            (0..height).for_each(&mut copy_row);
+        }
+    }
+}
+
 impl CpuRenderer {
     /// Creates a renderer for a surface of `width` by `height` physical pixels.
     ///
@@ -454,6 +484,8 @@ impl CpuRenderer {
         CpuRenderer {
             pixmap: surface(width, height),
             painter: Painter::new(),
+            held: None,
+            drawn: Vec::new(),
         }
     }
 
@@ -465,6 +497,7 @@ impl CpuRenderer {
     /// and its size but not on the surface.
     pub fn resize(&mut self, width: u32, height: u32) {
         self.pixmap = surface(width, height);
+        self.held = None;
     }
 
     /// Repaints the damaged rectangles of `frame` into the surface.
@@ -488,6 +521,72 @@ impl CpuRenderer {
         self.render_internal(frame, None);
     }
 
+    /// Draws `frame` like [`CpuRenderer::render`], and moves pixels that the
+    /// surface already holds where the frame [scrolls](smudge_core::paint::DisplayList::moves).
+    ///
+    /// The renderer keeps the key of the frame that its surface holds. Where the
+    /// key of `frame` follows it, the surface ends up as a full repaint would
+    /// leave it. Where it does not, because a frame was never drawn or the output
+    /// has no key, the whole surface is drawn again. A frame without damage
+    /// draws nothing.
+    ///
+    /// # Panics
+    ///
+    /// Panics as [`CpuRenderer::render`] does.
+    pub fn render_moved(&mut self, frame: &FrameOutput<'_>) {
+        let (width, height) = (self.width(), self.height());
+        let fits = |rect: PixelRect| inside_surface(rect, width, height);
+        if let Some(moves) = frame.moves_from(self.held)
+            && frame.damage.iter().all(|rect| fits(*rect))
+        {
+            let pixels = self.pixmap.as_mut().map_or(&mut [][..], Pixmap::data_mut);
+            copy_moves(pixels, width, &moves.copies);
+            let raster = FrameOutput {
+                damage: &moves.raster,
+                ..*frame
+            };
+            self.render_internal(&raster, None);
+            self.held = Some(moves.to);
+            return;
+        }
+        let next = match (self.held, frame.key()) {
+            (Some(held), Some(key)) => key == held || key.follows(held),
+            _ => false,
+        };
+        let held = if frame.damage.is_empty() {
+            self.held
+        } else {
+            frame.key()
+        };
+        if next || frame.damage.is_empty() {
+            self.render(frame);
+        } else {
+            let whole = PixelRect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            };
+            self.render(&FrameOutput {
+                damage: &[whole],
+                ..*frame
+            });
+        }
+        self.held = held;
+    }
+
+    /// Returns the key of the frame that the surface holds, when it is known.
+    #[doc(hidden)]
+    pub fn held(&self) -> Option<FrameKey> {
+        self.held
+    }
+
+    /// Returns the rectangles that the last frame drew, without what it moved.
+    #[doc(hidden)]
+    pub fn drawn(&self) -> &[PixelRect] {
+        &self.drawn
+    }
+
     /// Repaints with an explicit worker limit and returns the number of paint
     /// threads used, including the caller. A limit below two forces serial
     /// drawing. Limits above four are capped at four. Damage and ordering
@@ -505,16 +604,38 @@ impl CpuRenderer {
     }
 
     /// Repaints the surface with automatic or explicit worker selection.
+    ///
+    /// On the web only [`CpuRenderer::render_moved`] keeps the key of the frame,
+    /// because the window there needs none and would load the code for it.
     fn render_internal(&mut self, frame: &FrameOutput<'_>, limit: Option<usize>) -> usize {
         let (width, height) = (self.width(), self.height());
         let pixels = self.pixmap.as_mut().map_or(&mut [][..], Pixmap::data_mut);
-        self.painter.paint(
+        let threads = self.painter.paint(
             pixels,
             Extent::packed(width, height),
             frame,
             Format::Rgba,
             limit,
-        )
+        );
+        self.drawn.clear();
+        self.drawn.extend_from_slice(frame.damage);
+        if cfg!(target_arch = "wasm32") {
+            self.held = None;
+        } else if !frame.damage.is_empty() {
+            let whole = PixelRect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            };
+            let all = frame.damage.contains(&whole);
+            self.held = frame.key().filter(|key| {
+                all || self
+                    .held
+                    .is_some_and(|held| *key == held || key.follows(held))
+            });
+        }
+        threads
     }
 
     /// Returns the surface width in physical pixels.

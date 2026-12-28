@@ -550,6 +550,16 @@ Keep the key of the frame that each buffer holds, next to the damage of the last
 
 An output loses its key when you change one of its fields, such as the clear color, because it no longer draws the frame of the app. Only the damage may cover more than that of the frame. A frame that changed no pixel has no key and needs no drawing.
 
+### Scrolling by moving pixels
+
+When a view scrolls, most of its pixels are already on the screen, a little higher or lower. The CPU renderer then copies them to their new place and draws only the strip that came into view, and what the copy got wrong, such as a header or a scroll bar that stays where it is. The picture is the same as that of a full repaint. Windows do this on their own.
+
+A view moves this way when its content shifts by whole physical pixels and nothing around it changes the pixels of the view as a whole. A view in a container with `opacity` below 1, or in one that clips it to rounded corners, draws all of its damage instead, because a copy of a blended pixel is not the pixel that belongs there. Translucent content over the view does not stop the move, but the area under it is drawn again unless one even color covers the whole view. When more than half of the view would have to be drawn anyway, all of its damage is drawn. Frames on the web never move pixels, and neither does the GPU renderer.
+
+The copy also needs a buffer whose frame is known. Where a window has two buffers that take turns, the next one holds the frame before the last. It then makes the copies of both frames in turn, and draws what either of them drew. With more buffers than that, or when the system does not tell what a buffer holds, the window draws the damage of all the frames that the buffer missed.
+
+If you draw frames yourself, `CpuRenderer::render_moved` does the same for the surface that it keeps. It checks the key of each frame, and draws everything when it missed one, while `CpuRenderer::render` draws only the damage it is given and trusts you to pass every frame. For buffers of your own, pass the key of the frame that the buffer holds to `XrgbRenderer::render_into_moved`, or `None` when you are not certain. A renderer of your own reads the copies, and what to draw after them, from `DisplayList::moves`.
+
 ### Drawing with wgpu inside the interface
 
 A 3D view, or anything else an app renders with wgpu itself, goes in a `smudge::gpu::gpu_view`. Its closure draws with the GPU renderer's own device and queue into a texture as large as the view in physical pixels, and the renderer then composites that texture where the view is, under its clips, opacity and rounded corners, between the widgets around it:

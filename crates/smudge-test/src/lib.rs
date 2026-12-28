@@ -948,8 +948,9 @@ impl Screen {
         }
         let full = {
             let output = app.frame();
-            renderer.render(&output);
-            direct.render_into(&output, buffer);
+            let held = renderer.held();
+            renderer.render_moved(&output);
+            direct.render_into_moved(&output, buffer, held);
             *list = output.list.clone();
             externals.clone_from(output.externals);
             *damage = output.damage.to_vec();
