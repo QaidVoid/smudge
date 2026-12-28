@@ -576,7 +576,7 @@ pub(crate) fn opens_so(attributes: &mut WindowAttributes, command: &WindowComman
 /// Returns whether an ordinary window with `attributes` has a translucent clear color.
 /// It needs an opaque one also as a transparent window, for where nothing shows
 /// through.
-fn is_translucent(attributes: &WindowAttributes) -> bool {
+pub(crate) fn is_translucent(attributes: &WindowAttributes) -> bool {
     !matches!(
         attributes.role,
         SurfaceRole::Layer(_) | SurfaceRole::Popup(_)

@@ -67,6 +67,12 @@ embed = []
 # no patching code is compiled in. Without a window there is no run to patch, so
 # the receiver never starts.
 hot-reload = ["dep:subsecond", "smudge-core/hot-reload"]
+# Runs of an app without a window, which environment variables that start with
+# `SMUDGE_HEADLESS_` ask for. It adds no dependency, and turns on the part
+# of the core that tells what a window shows. Never on by default: with
+# it off, no variable is read. It does not compile for the web, which has no
+# environment, and has no effect without the windows of this crate.
+headless-cli = ["smudge-core/devtools"]
 # The devtools overlay: a key shows the panel of `smudge-devtools` over the
 # app, in an app of its own the window draws on top. Taken without its font
 # defaults, so the app's font choice applies. Never on by default. The
@@ -166,4 +172,4 @@ required-features = ["window"]
 # Every feature but `_devtools`, which brings no font source of its own, so a
 # build of this crate alone with it fails the text crate's guard. Its module
 # is private, so the docs lose nothing.
-features = ["window", "gpu", "a11y", "embed", "hot-reload"]
+features = ["window", "gpu", "a11y", "embed", "hot-reload", "headless-cli"]

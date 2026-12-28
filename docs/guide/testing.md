@@ -153,7 +153,7 @@ fn rename(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 A step that fails ends the script with a `ScriptError`, which names its line.
-`wait` gives up after 120 frames. Nothing closes a window headless, so an app
+`wait` gives up after 120 frames. Nothing closes a window in a test, so an app
 with several windows needs a closure that applies the
 [window commands](#window-commands) and runs a frame of each of
 `app.surfaces()`.
@@ -324,6 +324,62 @@ fn the_close_button_asks_to_close_the_window() {
 ```
 
 `App::set_window_state` lets a test report the unmaximized content size, optional desktop position and maximized state. Bindings that read `commands::size()`, `commands::position()` or `commands::maximized()` rerun at the next frame if the value they read changed. To resize the app's layout viewport, use `App::set_viewport` instead.
+
+## Running the app headless
+
+The sections above test parts of an app from the inside. With the `headless-cli` feature the finished binary runs without a window as well, on a machine without a display. That is of use for a picture in a bug report, for a check of the whole app in CI, and for a program that looks at what the app shows:
+
+```toml
+[features]
+headless = ["smudge/headless-cli"]
+```
+
+The environment asks for such a run, so the app sees the arguments it was given and no others. With one of these variables set, `run` and its siblings open no window and return when the run is over:
+
+| Variable | Meaning |
+|---|---|
+| `SMUDGE_HEADLESS_SNAP` | Writes a PNG of the window to this path. |
+| `SMUDGE_HEADLESS_TREE` | Writes what a screen reader finds in each window to this path, as JSON. |
+| `SMUDGE_HEADLESS_AUDIT` | Writes what is wrong with it for a screen reader, a keyboard, a finger or weak eyes to this path, as JSON. |
+| `SMUDGE_HEADLESS_SCRIPT` | Runs the [script](#scripts) in this file first. |
+| `SMUDGE_HEADLESS_SIZE` | The size of the first window as `WIDTHxHEIGHT`, in logical pixels. By default it is that of the window options. |
+| `SMUDGE_HEADLESS_SCALE` | The physical pixels for each logical one, 1 by default. |
+
+```sh
+cat > steps.txt <<'STEPS'
+type "Ada" into role:text-input[Name]
+press role:button[Submit]
+wait text:Submitted
+STEPS
+SMUDGE_HEADLESS_SCRIPT=steps.txt SMUDGE_HEADLESS_SNAP=form.png \
+SMUDGE_HEADLESS_TREE=form.json cargo run --features headless
+```
+
+The roles and names in the tree are the ones that selectors use, so it tells what a next script can press.
+
+The app comes to rest after each step. A `wait` lets time go on, so it also finds what a timer or a task brings, for about two seconds. Animations end at once, an animation that never ends is cut off after 120 frames, and the look is the app's own without the theme, the colors or the language of the machine. The clipboard stays inside the app. The code of the app runs as always, so it reads and writes its files and talks to its servers.
+
+### Several windows
+
+The first window that is still open at the end goes to the path of `SMUDGE_HEADLESS_SNAP`. The others go beside it in the order they opened, as `form.1.png`, `form.2.png` and so on. The tree and the audit hold an entry for each in the same order, with its place, its role, its title and its nodes. The ids of the nodes count for one window only. Menus and other popups are part of the picture of their window. Surfaces of a desktop shell and popups that an app opens as windows of their own do not open, except for the first window.
+
+### The audit
+
+| Kind | Problem |
+|---|---|
+| `no-name` | A control takes the focus and has no name. |
+| `no-role` | Something can be pressed and does not say what it is. |
+| `small-target` | A control is less than 24 by 24 logical pixels. Links in a text do not count. |
+| `contrast` | A text has a contrast below 4.5:1 to what is behind it. Disabled controls do not count. |
+| `focus-trap` | Neither Tab nor Shift+Tab leaves a control. |
+
+It covers what shows at the end of the script, so run it once for each state that matters. It finds what a program can find. It is no replacement for a try with a screen reader.
+
+### What makes it fail
+
+The run function returns `PlatformError::Headless` with the reason, and an app that returns it from `main` exits with an error. The reasons are a malformed variable, a script that cannot be read, a step that fails, a file that cannot be written, an audit with problems, and no open window at the end. After a step that fails the files are still written, and show the app as it was then.
+
+An app started with `run_with_frame_script` runs its two callbacks after the script, with attempts from 0. The callback after a frame gets `None` for the present, because nothing is presented. The run fails when they have not stopped it after 10,000 attempts.
 
 ## Animation and time
 

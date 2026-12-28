@@ -41,6 +41,14 @@ pub enum PlatformError {
     /// This holds the id that names no element, or an element that is not a
     /// `<canvas>`. Only the web reports it.
     WebCanvas(String),
+    /// A run without a window failed, which the `headless-cli` feature allows.
+    ///
+    /// This holds what went wrong: a variable that starts with
+    /// `SMUDGE_HEADLESS_` and holds no such value, a script that cannot be read
+    /// or a step of it that failed, a file that could not be written, a frame
+    /// script that never stopped, no window at the end, or an accessibility
+    /// audit that found problems. Without the feature nothing reports it.
+    Headless(String),
 }
 
 impl fmt::Display for PlatformError {
@@ -61,6 +69,9 @@ impl fmt::Display for PlatformError {
                 "the clear color of an ordinary window must be opaque, and \
                  `WindowAttributes::transparent` lets what is behind it through"
             ),
+            PlatformError::Headless(message) => {
+                write!(formatter, "the run without a window failed: {message}")
+            }
             PlatformError::WebCanvas(id) => {
                 write!(
                     formatter,

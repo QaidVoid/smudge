@@ -1,0 +1,17 @@
+[package]
+name = "consumer-headless-cli"
+description = "An app with strict arguments of its own that runs without a window"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+smudge = { path = "../../../crates/smudge", default-features = false, features = ["window", "bundled-fonts"] }
+
+[features]
+default = ["headless-cli"]
+headless-cli = ["smudge/headless-cli"]
+
+# Standalone, so this build's feature unification is the one an ordinary
+# consumer sees.
+[workspace]

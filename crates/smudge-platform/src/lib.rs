@@ -71,6 +71,11 @@ compile_error!(
     "smudge-platform needs its `window` feature on the web, where no other crate provides a window"
 );
 
+#[cfg(all(target_arch = "wasm32", feature = "headless-cli"))]
+compile_error!(
+    "the `headless-cli` feature of smudge-platform has no effect on the web, where a page has no environment to read"
+);
+
 #[cfg(target_arch = "wasm32")]
 #[expect(unreachable_pub, reason = "no other crate provides a window there")]
 mod backend;
@@ -134,6 +139,12 @@ pub mod files;
 mod gpu;
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 pub mod handle;
+#[cfg(all(
+    feature = "headless-cli",
+    feature = "_window",
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+mod headless_cli;
 #[cfg(all(
     feature = "_window",
     not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
@@ -232,6 +243,17 @@ pub use window::{run, run_view, run_view_with, run_with, run_with_frame_script};
 
 #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
 pub use hot::{HOT_BUILD_ENVIRONMENT, HOT_SOCKET_ENVIRONMENT};
+
+#[cfg(all(
+    fuzzing,
+    feature = "headless-cli",
+    feature = "_window",
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+/// Reads `input` as the environment and the script of a run without a window.
+pub fn fuzz_headless(input: &str) {
+    headless_cli::fuzz(input);
+}
 
 /// The GPU adapter a window presents through, as plain strings.
 ///

@@ -416,7 +416,7 @@ pub fn run_with<E: IntoElement + 'static>(
     build: impl FnOnce() -> E + 'static,
     configure: impl FnOnce(&mut App) + 'static,
 ) -> Result<(), PlatformError> {
-    Prepared::new(setup(options.into(), build, configure)?)?.run()
+    start(setup(options.into(), build, configure)?)
 }
 
 /// Opens a window that drives a script once per frame attempt after its initial
@@ -462,7 +462,7 @@ pub fn run_with_frame_script<E: IntoElement + 'static>(
         next: 0,
         finished: false,
     });
-    Prepared::new(setup)?.run()
+    start(setup)
 }
 
 /// Opens a window whose root `view` builds from `state`, and runs frames
@@ -665,6 +665,10 @@ pub fn run_view_with<S: 'static>(
             let view = crate::hot::current(view)?;
             Ok(app.remount(|| view(&state)))
         }));
+        #[cfg(feature = "headless-cli")]
+        let Some(setup) = crate::headless_cli::divert(setup)? else {
+            return Ok(());
+        };
         let prepared = Prepared::new(setup)?;
         let waker = prepared.waker();
         // The receiver's thread is left to run until the process ends, since
@@ -683,6 +687,17 @@ pub fn run_view_with<S: 'static>(
         );
         prepared.run()
     }
+}
+
+/// Runs `setup` in a window until it ends, or without one where the environment
+/// asks for that.
+#[cfg(all(feature = "_window", not(target_os = "android")))]
+fn start(setup: Setup) -> Result<(), PlatformError> {
+    #[cfg(all(feature = "headless-cli", not(target_arch = "wasm32")))]
+    let Some(setup) = crate::headless_cli::divert(setup)? else {
+        return Ok(());
+    };
+    Prepared::new(setup)?.run()
 }
 
 /// An app and the event loop that its first window asks for.

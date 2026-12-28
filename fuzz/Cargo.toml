@@ -17,6 +17,7 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 serde_json = "1"
 smudge-core = { path = "../crates/smudge-core" }
 smudge-image = { path = "../crates/smudge-image", default-features = false, features = ["png", "jpeg", "gif", "svg", "webp", "ico"] }
+smudge-platform = { version = "0.8.0-alpha.1", path = "../crates/smudge-platform", default-features = false, features = ["x11", "headless-cli"] }
 smudge-widgets = { path = "../crates/smudge-widgets", features = ["serde"] }
 unicase = { version = "2.10.0", default-features = false }
 
@@ -96,6 +97,13 @@ bench = false
 [[bin]]
 name = "apk_archive"
 path = "fuzz_targets/apk_archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "headless_script"
+path = "fuzz_targets/headless_script.rs"
 test = false
 doc = false
 bench = false

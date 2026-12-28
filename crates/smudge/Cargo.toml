@@ -64,6 +64,11 @@ system-fonts = ["smudge-text/system-fonts"]
 # Elsewhere both stay plain runs, and without a window neither exists. Never on
 # by default, and meant for development builds only.
 hot-reload = ["smudge-platform?/hot-reload", "smudge-widgets/hot-reload"]
+# Runs of an app without a window, for pictures, trees and audits of the app as
+# it was built, as the feature of the same name in the platform crate
+# describes. Without a window there is no run to divert. It does not compile
+# for the web.
+headless-cli = ["smudge-platform?/headless-cli"]
 # Markdown rendered from a source that grows while it shows, through the
 # `markdown` module.
 markdown = ["dep:smudge-markdown"]

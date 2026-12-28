@@ -5,7 +5,8 @@
 # by another dependency reaches the facade, a library that forwards the font
 # choice builds on native and wasm, the machine's fonts alone draw text, the
 # app's own fonts alone draw text and build on wasm, a headless build needs no
-# window, an app in a host program links no window system, every configuration
+# window, an app with strict arguments of its own runs without a window where
+# the environment asks for it, an app in a host program links no window system, every configuration
 # the small-binary guide documents builds on native, the bundled-font and
 # app-font ones build on wasm, wasm with system fonts alone fails, an app that
 # forbids unsafe code checks for Android, so does an app with a crate that
@@ -117,6 +118,46 @@ echo 'consumer: a headless build needs no window or dock serialization dependenc
 check_headless native
 if printf '%s\n' "$headless_deps" | grep -Eq '^serde(_core|_derive)? v'; then
     echo 'the headless consumer depends on serde without opting in' >&2
+    exit 1
+fi
+
+echo 'consumer: an app runs without a window from its own binary'
+( cd headless-cli && cargo build -q --no-default-features && cargo build -q )
+if (cd headless-cli && cargo tree --edges normal --prefix none) | grep -q '^smudge-test v'; then
+    echo 'the app that runs without a window depends on smudge-test' >&2
+    exit 1
+fi
+windowless="$CARGO_TARGET_DIR/windowless"
+run_windowless() {
+    rm -rf "$windowless"
+    mkdir -p "$windowless"
+    printf '%s' "$2" > "$windowless/script.txt"
+    env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+        SMUDGE_HEADLESS_SCRIPT="$windowless/script.txt" \
+        SMUDGE_HEADLESS_SNAP="$windowless/app.png" \
+        SMUDGE_HEADLESS_TREE="$windowless/tree.json" \
+        "$CARGO_TARGET_DIR/debug/consumer-headless-cli" "--mode=$1" > "$windowless/said" 2>&1
+}
+expect_windowless() {
+    run_windowless "$1" "$2" || {
+        cat "$windowless/said" >&2
+        exit 1
+    }
+    head -c 4 "$windowless/app.png" | grep -q PNG && grep -q "$3" "$windowless/tree.json" \
+        && grep -qx "mode $1" "$windowless/said" || {
+        echo "the app in the mode $1 did not write what its window shows" >&2
+        exit 1
+    }
+}
+expect_windowless run 'press role:button[Greet]' '"value": "Hello"'
+expect_windowless view 'press role:button[Greet]' '"value": "Hello"'
+expect_windowless frames '' '"value": "Changed at 2"'
+grep -qx 'before 0, after 0, before 1, after 1, before 2, after 2, before 3, after 3' "$windowless/said" || {
+    echo 'the frame script ran other attempts than 0 to 3' >&2
+    exit 1
+}
+if run_windowless endless '' || ! grep -q 'within 10000 attempts' "$windowless/said"; then
+    echo 'a frame script without an end must fail' >&2
     exit 1
 fi
 

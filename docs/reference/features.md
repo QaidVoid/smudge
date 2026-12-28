@@ -29,6 +29,7 @@
 | `devtools` | no | Devtools drawn over the running application. A key, Ctrl+Shift+D or Cmd+Shift+D on macOS, shows a panel over the window, in an application of its own, so the application keeps working underneath and its own frames and pixels stay its own. Re-exports `smudge-devtools` as `smudge::devtools`, which is all it does without a window. Since 0.8 it does not imply `window`, so a build with `default-features = false` names `window`, `wayland` or `x11` beside it. It brings no font of its own. Meant for development builds. |
 | `dev` | no | The development setup: `devtools` and `hot-reload` together, so the devtools panel shows each hot patch as it lands, with its timing, what the remount kept, and the compiler's message when a patch could not be built. Meant for development builds. |
 | `hot-reload` | no | Hot reload for applications started with `run_view` or `run_view_with`, on Linux, under `cargo smudge dev` from the `cargo-smudge` crate. The application applies each patch the builder sends and remounts its root through the patched view, keeping the state passed to the entry point and the values of the signals the view created. Turns on the same feature of `smudge-widgets`. Elsewhere, and without a builder, both are plain runs, and without a window neither exists. Since 0.8 it does not imply `window`, so a build with `default-features = false` names `window`, `wayland` or `x11` beside it. Meant for development builds. With it off, no patching code is compiled in. See [Hot reload](/guide/hot-reload). |
+| `headless-cli` | no | Runs the application without a window where environment variables ask for it, and writes a picture, the tree of a screen reader or an accessibility audit. Without the feature no variable is read. It adds no dependency, needs a window feature to have an effect, and does not compile for the web. See [Running the app headless](/guide/testing#running-the-app-headless). New in 0.8. |
 
 ```toml
 [dependencies]
@@ -86,6 +87,7 @@ bundled-fonts = ["smudge/bundled-fonts"]
 | `embed` | no | The `embed` module. The `smudge` feature of the same name turns this on. |
 | `gpu` | no | The GPU renderer. It draws in the windows of this crate, so without them it adds nothing. Since 0.8 it does not imply `window`. The `smudge` feature of the same name turns this on. |
 | `hot-reload` | no | The hot reload receiver behind `run_view` and `run_view_with`, on Linux, which exist only with a window. Since 0.8 it does not imply `window`. The `smudge` feature of the same name turns this on. See [Hot reload](/guide/hot-reload). |
+| `headless-cli` | no | Runs without a window that the environment asks for. It turns on the `devtools` feature of `smudge-core`, which tells what a window shows. The `smudge` feature of the same name turns this on. New in 0.8. |
 | `_devtools` | no | The devtools overlay a key shows over the window. The `smudge` feature `devtools` turns this on. |
 
 ## Runtime switches
@@ -95,5 +97,6 @@ bundled-fonts = ["smudge/bundled-fonts"]
 | `SMUDGE_RENDERER` | `cpu`, `gpu`, `auto` | Overrides `WindowOptions::renderer` when the window opens. |
 | `SMUDGE_DEVTOOLS` | `1` | With the `devtools` feature, opens the devtools panel when the window opens. |
 | `SMUDGE_DEVTOOLS_KEY` | a key, such as `ctrl+shift+d` | With the `devtools` feature, the key that shows and hides the panel: modifiers named `ctrl`, `shift`, `alt` or `cmd`, then one character, joined by `+`. A value that names no key leaves the default. |
+| `SMUDGE_HEADLESS_SNAP`, `_TREE`, `_AUDIT`, `_SCRIPT`, `_SIZE`, `_SCALE` | paths, a size and a number | With the `headless-cli` feature, run the application [without a window](/guide/testing#running-the-app-headless). |
 | `SMUDGE_HOT_SOCKET` | a socket path | Set by a patch builder, such as `cargo smudge dev`. With the `hot-reload` feature on Linux, an application started with `run_view` or `run_view_with` connects to it and applies the patches it receives. |
 | `SMUDGE_HOT_BUILD` | any id | Set by a patch builder next to `SMUDGE_HOT_SOCKET`. The application sends it back unchanged, so the builder knows which build connected. |
