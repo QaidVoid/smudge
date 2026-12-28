@@ -194,7 +194,11 @@ elif [ "$name" = bundletool ]; then
         --output=*) out=${each#*=};;
     esac; done
     case "$4" in
-        build-bundle) cat "$from" "$config" > "$out"; echo >> "$out";;
+        build-bundle) cat "$from" "$config" > "$out"; echo >> "$out"
+            if [ "$FAKE_FAILURE" = pages ]; then
+                sed s/PAGE_ALIGNMENT_16K/PAGE_ALIGNMENT_4K/ "$out" > "$out.new"; mv "$out.new" "$out"
+            fi;;
+        dump) [ "$5" = config ] || exit 1; grep -a PAGE_ALIGNMENT "$from";;
         validate) grep -a -q "^signed by " "$from" || exit 1;;
         build-apks) mkdir -p "$out/splits"
             for home in "${1#-Duser.home=}" "$HOME" "$ANDROID_SDK_HOME"; do
@@ -1736,6 +1740,7 @@ fn a_bundle_that_is_not_right_leaves_the_last_one() {
         ("signature", "the signature of the bundle is not valid"),
         ("entry", "unsigned entries"),
         ("other key", "not signed with the key that was opened"),
+        ("pages", "the configuration of the bundle does not ask"),
     ] {
         scratch.keep("keys/release.p12", KEY, PASSWORD);
         let (output, _) = scratch.logged(&mut scratch.release(&[], failure));

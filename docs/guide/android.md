@@ -661,6 +661,8 @@ Some newer devices have memory pages of 16 KB instead of 4 KB, and Google Play a
 
 In a release build `apksigner verify` then checks the signature of the APK in the same way, because an APK with a broken signature does not install.
 
+For an app bundle the command reads the finished file with `bundletool dump config`. When the bundle does not ask Google Play to store the libraries at the start of a page of 16 KB, the build stops too. It then has `bundletool` make the APKs of the bundle and checks the libraries in each of them.
+
 ## The life of an app
 
 Android decides when an app is seen. `window::activity()` returns where it stands, and a binding or an effect that reads it follows every change:

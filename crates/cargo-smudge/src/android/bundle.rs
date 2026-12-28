@@ -81,11 +81,11 @@ pub(super) fn make(
 
     let config = work.join("config.json");
     write(&config, CONFIG)?;
-    let bundle = |task: &str, options: &[(&str, &Path)]| {
+    let bundle = |task: &[&str], options: &[(&str, &Path)]| {
         let mut command = tools.java("java");
         let mut home = std::ffi::OsString::from("-Duser.home=");
         home.push(work);
-        command.arg(home).arg("-jar").arg(bundletool).arg(task);
+        command.arg(home).arg("-jar").arg(bundletool).args(task);
         for (name, path) in options {
             let mut option = std::ffi::OsString::from(format!("--{name}="));
             option.push(path);
@@ -99,7 +99,7 @@ pub(super) fn make(
         ("config", &config),
         ("output", &unsigned),
     ];
-    step("bundletool", &mut bundle("build-bundle", &paths))?;
+    step("bundletool", &mut bundle(&["build-bundle"], &paths))?;
 
     let signed = work.join("signed.aab");
     release.sign(tools, &unsigned, &signed)?;
@@ -119,11 +119,22 @@ pub(super) fn make(
     release.made(&step("keytool", &mut signers)?)?;
     step(
         "bundletool",
-        &mut bundle("validate", &[("bundle", &signed)]),
+        &mut bundle(&["validate"], &[("bundle", &signed)]),
     )?;
 
+    let dumped = step(
+        "bundletool",
+        &mut bundle(&["dump", "config"], &[("bundle", &signed)]),
+    )?;
+    if !dumped.contains("PAGE_ALIGNMENT_16K") {
+        return Err(String::from(
+            "the configuration of the bundle does not ask Google Play for libraries that lie at \
+             the start of a memory page of 16 KB",
+        ));
+    }
+
     let made = work.join("made");
-    let mut split = bundle("build-apks", &[("bundle", &signed), ("output", &made)]);
+    let mut split = bundle(&["build-apks"], &[("bundle", &signed), ("output", &made)]);
     // bundletool signs with a debug key when it finds one in a home folder.
     // These APKs are only looked at, so they need none.
     for home in ["ANDROID_SDK_HOME", "HOME"] {
