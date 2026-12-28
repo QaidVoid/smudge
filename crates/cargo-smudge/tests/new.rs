@@ -268,3 +268,62 @@ fn a_profile_goes_to_the_root_of_a_workspace() {
         assert!(said.contains(part), "{part} is not in:\n{said}");
     }
 }
+
+/// Lists the files below `dir` by their paths from it, except for those that
+/// a published template has beside the app.
+fn files_of_the_app(dir: &Path) -> Vec<PathBuf> {
+    let beside = [
+        ".git",
+        ".github",
+        "Cargo.lock",
+        "LICENSE-APACHE",
+        "LICENSE-MIT",
+        "README.md",
+        "target",
+    ];
+    let mut found = Vec::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).expect("a folder") {
+            let path = entry.expect("an entry").path();
+            let name = path.strip_prefix(dir).expect("a path below the folder");
+            if beside.iter().any(|other| name == Path::new(other)) {
+                continue;
+            }
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                found.push(name.to_path_buf());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Compares a checkout of the published template, whose path is in
+/// `SMUDGE_ANDROID_TEMPLATE`, with what this version of the command makes.
+#[test]
+#[ignore = "needs a checkout of the published template"]
+fn the_published_template_is_what_android_new_makes() {
+    let template = std::env::var_os("SMUDGE_ANDROID_TEMPLATE")
+        .map(PathBuf::from)
+        .expect("SMUDGE_ANDROID_TEMPLATE holds the path of the template");
+    let manifest = std::fs::read_to_string(template.join("Cargo.toml")).expect("a manifest");
+    let name = manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("name = \"")?.strip_suffix('"'))
+        .expect("the package has a name");
+    let scratch = Scratch::new("template");
+    assert_ok(
+        &smudge(&scratch.0, &["android", "new", name, "--vcs", "git"]),
+        "cargo smudge android new",
+    );
+    let made = scratch.0.join(name);
+    let files = files_of_the_app(&made);
+    assert_eq!(files_of_the_app(&template), files);
+    for file in files {
+        let read = |dir: &Path| std::fs::read_to_string(dir.join(&file)).expect("a text file");
+        assert_eq!(read(&template), read(&made), "{}", file.display());
+    }
+}
