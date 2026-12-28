@@ -3,7 +3,7 @@
 //! Every test installs a bundled-only system first, so no layout depends on
 //! the fonts installed on the machine running the tests.
 
-use crate::layout::{TextLayout, line_width, style_ellipsis};
+use crate::layout::{LineBreaks, LinePlacement, TextLayout, line_width, style_ellipsis};
 use crate::style::TextStyle;
 use crate::system::TextSystem;
 use proptest::prelude::*;
@@ -1430,4 +1430,304 @@ fn a_space_between_tabs_keeps_its_own_width() {
     let width = |text: &str| TextLayout::new(text, &style, None).size().width;
 
     assert!((width("a\tb c\td\u{1}e\tf") - width("a    b c    de    f")).abs() < 0.01);
+}
+
+/// How the texts of the line break tests are set.
+#[derive(Clone, Debug)]
+struct Setting {
+    letter_spacing: f32,
+    word_spacing: f32,
+    word_break: parley::WordBreak,
+    overflow_wrap: parley::OverflowWrap,
+    wraps: bool,
+    preserves_space: bool,
+    rtl: bool,
+    box_width: f32,
+}
+
+impl Setting {
+    const PLAIN: Setting = Setting {
+        letter_spacing: 0.0,
+        word_spacing: 0.0,
+        word_break: parley::WordBreak::Normal,
+        overflow_wrap: parley::OverflowWrap::Normal,
+        wraps: true,
+        preserves_space: true,
+        rtl: false,
+        box_width: 20.0,
+    };
+
+    fn shape(&self, text: &str) -> parley::Layout<()> {
+        use parley::StyleProperty as Property;
+        TextSystem::with(|system| {
+            let mut builder = system
+                .layouts
+                .ranged_builder(&mut system.fonts, text, 1.0, false);
+            if self.rtl {
+                builder.set_base_direction(parley::BaseDirection::Rtl);
+            }
+            builder.push_default(Property::FontFamily("Noto Sans".into()));
+            builder.push_default(Property::LetterSpacing(self.letter_spacing));
+            builder.push_default(Property::WordSpacing(self.word_spacing));
+            builder.push_default(Property::WordBreak(self.word_break));
+            builder.push_default(Property::OverflowWrap(self.overflow_wrap));
+            if !self.wraps {
+                builder.push_default(Property::TextWrapMode(parley::TextWrapMode::NoWrap));
+            }
+            if !self.preserves_space {
+                builder.push_default(Property::WhiteSpaceCollapse(
+                    parley::WhiteSpaceCollapse::Collapse,
+                ));
+            }
+            for (index, _) in text.match_indices('\u{fffc}') {
+                builder.push_inline_box(parley::InlineBox {
+                    id: 0,
+                    kind: parley::InlineBoxKind::InFlow,
+                    index,
+                    width: self.box_width,
+                    height: 30.0,
+                    baseline: Some(20.0),
+                    vertical_align: parley::VerticalAlign::default(),
+                });
+            }
+            builder.build(text)
+        })
+    }
+}
+
+/// The lines of a layout with the places of their glyphs.
+fn broken_lines(layout: &parley::Layout<()>) -> Vec<String> {
+    layout
+        .lines()
+        .map(|line| {
+            let metrics = line.metrics();
+            let glyphs: Vec<_> = line
+                .items()
+                .map(|item| match item {
+                    parley::PositionedLayoutItem::GlyphRun(run) => run
+                        .positioned_glyphs()
+                        .map(|glyph| (glyph.id, glyph.x, glyph.y))
+                        .collect(),
+                    parley::PositionedLayoutItem::InlineBox(at) => vec![(0, at.x, at.y)],
+                })
+                .collect();
+            format!(
+                "{:?} {:?} {} {} {} {} {glyphs:?}",
+                line.text_range(),
+                line.break_reason(),
+                metrics.advance,
+                metrics.hanging_advance,
+                metrics.offset,
+                metrics.baseline,
+            )
+        })
+        .collect()
+}
+
+fn breaks() -> usize {
+    crate::layout::BREAKS.with(std::cell::Cell::get)
+}
+
+/// Breaks `layout` at `width` and compares it with a new one. Returns whether
+/// the lines were kept.
+fn breaks_like_a_new_one(
+    breaker: &mut LineBreaks,
+    layout: &mut parley::Layout<()>,
+    fresh: &mut parley::Layout<()>,
+    width: Option<f32>,
+) -> bool {
+    let before = breaks();
+    breaker.rebreak(layout, width);
+    let kept = breaks() == before;
+    LineBreaks::default().rebreak(fresh, width);
+    assert_eq!(broken_lines(layout), broken_lines(fresh), "at {width:?}");
+    assert_eq!(
+        (layout.width(), layout.height()),
+        (fresh.width(), fresh.height())
+    );
+    kept
+}
+
+/// The width of the widest line that shows.
+fn shown_width(layout: &parley::Layout<()>) -> f32 {
+    layout
+        .lines()
+        .map(|line| line_width(&line))
+        .fold(0.0, f32::max)
+}
+
+fn setting() -> impl Strategy<Value = Setting> {
+    use parley::{OverflowWrap, WordBreak};
+    (
+        prop_oneof![6 => Just(0.0f32), 1 => 0.0f32..4.0, 1 => -9.0f32..0.0],
+        prop_oneof![6 => Just(0.0f32), 1 => 0.0f32..9.0, 1 => -30.0f32..0.0],
+        proptest::sample::select(vec![
+            WordBreak::Normal,
+            WordBreak::BreakAll,
+            WordBreak::KeepAll,
+        ]),
+        proptest::sample::select(vec![
+            OverflowWrap::Normal,
+            OverflowWrap::Anywhere,
+            OverflowWrap::BreakWord,
+        ]),
+        (proptest::bool::weighted(0.9), any::<bool>(), any::<bool>()),
+        0.0f32..80.0,
+    )
+        .prop_map(
+            |(letter_spacing, word_spacing, word_break, overflow_wrap, flags, box_width)| Setting {
+                letter_spacing,
+                word_spacing,
+                word_break,
+                overflow_wrap,
+                wraps: flags.0,
+                preserves_space: flags.1,
+                rtl: flags.2,
+                box_width,
+            },
+        )
+}
+
+#[test]
+fn kept_lines_are_those_of_a_new_break_at_every_width() {
+    const WORDS: &[&str] = &[
+        "a",
+        "To",
+        "office",
+        "AVAVA",
+        "considerable",
+        "well-known",
+        "a\u{a0}b",
+        "مرحبا",
+        "بالعالم",
+        "שלום",
+        "สวัสดีครับผม",
+        "日本語の文章。",
+        "한국어",
+        "e\u{301}",
+        "👩‍👩‍👧",
+        "\n",
+        "  ",
+        "\t",
+        "\u{fffc}",
+        "",
+    ];
+    setup();
+    proptest!(|(
+        words in proptest::collection::vec(proptest::sample::select(WORDS), 1..14),
+        setting in setting(),
+        widths in proptest::collection::vec((0.0f32..320.0, 0..9_u8), 1..8),
+    )| {
+        let text = words.join(" ");
+        let mut layout = setting.shape(&text);
+        let mut fresh = layout.clone();
+        let mut breaker = LineBreaks::default();
+        let mut last = 0.0f32;
+        for (width, end) in widths {
+            let shown = shown_width(&layout);
+            let width = match end {
+                0 => Some(shown),
+                1 => Some(shown.next_down()),
+                2 => Some(shown.next_up()),
+                3 => None,
+                4 => Some(shown * 0.98),
+                5 => Some(last.next_up()),
+                6 => Some(last * 1.1),
+                _ => Some(width),
+            };
+            breaks_like_a_new_one(&mut breaker, &mut layout, &mut fresh, width);
+            last = width.unwrap_or(last);
+        }
+    });
+}
+
+#[test]
+fn the_lines_stay_from_the_widest_line_up_to_the_width_they_broke_at() {
+    setup();
+    let text = "The quick brown fox jumps over the lazy dog";
+    let mut layout = Setting::PLAIN.shape(text);
+    let mut fresh = layout.clone();
+    let mut check = |breaker: &mut LineBreaks, width| {
+        breaks_like_a_new_one(breaker, &mut layout, &mut fresh, Some(width))
+    };
+    let mut broken = LineBreaks::default();
+    assert!(!check(&mut broken, 120.0));
+    let (narrowest, widest) = broken.widths.expect("the lines are broken");
+    assert!(narrowest < 119.0, "the lines have room");
+    assert_eq!(widest, 120.0);
+    for kept in [widest, 119.0, narrowest] {
+        assert!(check(&mut broken.clone(), kept), "{kept}");
+    }
+    for other in [widest.next_up(), narrowest.next_down()] {
+        assert!(!check(&mut broken.clone(), other), "{other}");
+        check(&mut LineBreaks::default(), 120.0);
+    }
+}
+
+#[test]
+fn a_line_that_overflows_breaks_again_at_every_width() {
+    setup();
+    let text = "an incomprehensibilities";
+    let breaking = Setting {
+        overflow_wrap: parley::OverflowWrap::Anywhere,
+        ..Setting::PLAIN
+    };
+    for (setting, overflows) in [(Setting::PLAIN, true), (breaking, false)] {
+        let mut layout = setting.shape(text);
+        let mut fresh = layout.clone();
+        let mut breaker = LineBreaks::default();
+        breaks_like_a_new_one(&mut breaker, &mut layout, &mut fresh, Some(80.0));
+        assert_eq!(shown_width(&layout) > 80.0, overflows);
+        let again = [Some(80.0), Some(79.9)]
+            .map(|width| breaks_like_a_new_one(&mut breaker, &mut layout, &mut fresh, width));
+        assert_eq!(again, [!overflows; 2]);
+    }
+}
+
+#[test]
+fn a_text_that_goes_back_along_its_line_breaks_again_at_every_width() {
+    setup();
+    let setting = Setting {
+        word_spacing: -30.0,
+        ..Setting::PLAIN
+    };
+    let mut layout = setting.shape("mmmm i mmmm i");
+    let mut fresh = layout.clone();
+    let mut breaker = LineBreaks::default();
+    for width in [
+        None,
+        Some(400.0),
+        Some(90.0),
+        Some(70.0),
+        Some(60.0),
+        Some(50.0),
+    ] {
+        assert!(!breaks_like_a_new_one(
+            &mut breaker,
+            &mut layout,
+            &mut fresh,
+            width
+        ));
+    }
+    let shown = shown_width(&layout);
+    breaks_like_a_new_one(&mut breaker, &mut layout, &mut fresh, None);
+    for step in 0..40 {
+        let width = shown_width(&fresh).max(shown) + step as f32 * 0.5;
+        breaks_like_a_new_one(&mut breaker, &mut layout, &mut fresh, Some(width));
+    }
+}
+
+#[test]
+fn a_new_break_at_a_kept_width_moves_centered_lines_back_to_the_left() {
+    use smudge_core::style::{TextAlign, WritingDirection};
+    setup();
+    let style = TextStyle::default();
+    let text = "Two short lines";
+    let mut layout = TextLayout::new(text, &style, Some(80.0));
+    let natural = glyph_positions(&layout);
+    let centered = LinePlacement::new(200.0, TextAlign::Center, WritingDirection::LeftToRight);
+    layout.place_lines(Some(80.0), centered);
+    assert_ne!(glyph_positions(&layout), natural);
+    layout.rebreak(Some(80.0));
+    assert_eq!(glyph_positions(&layout), natural);
 }

@@ -47,6 +47,7 @@ pub struct TextLayout {
     /// It is resolved at most once per shaped text, since a style change
     /// lays the text out anew.
     fallback_ellipsis: Option<Option<Ellipsis>>,
+    breaks: LineBreaks,
 }
 
 /// The truncation of a laid out text block: how many lines survive and how
@@ -217,6 +218,7 @@ impl TextLayout {
             layout: parley::Layout::new(),
             truncation: None,
             fallback_ellipsis: None,
+            breaks: LineBreaks::default(),
         }
     }
 
@@ -255,6 +257,7 @@ impl TextLayout {
         }
         self.truncation = None;
         self.fallback_ellipsis = None;
+        self.breaks = LineBreaks::default();
     }
 
     /// Shapes `text` into this layout's buffers through the families the
@@ -318,11 +321,12 @@ impl TextLayout {
     ///
     /// Shaping runs once per text and style in [`TextLayout::new`]; the width
     /// only decides where lines break, so a layout engine that asks for the
-    /// same text at several widths in one pass pays for the breaks alone.
+    /// same text at several widths in one pass pays for the breaks alone. A
+    /// width that breaks the lines where they are broken costs nothing.
     /// The lines start over, so a truncation cut by [`TextLayout::truncate`]
     /// is dropped.
     pub(crate) fn rebreak(&mut self, max_width: Option<f32>) {
-        break_natural(&mut self.layout, max_width);
+        self.breaks.rebreak(&mut self.layout, max_width);
         self.truncation = None;
     }
 
@@ -871,10 +875,70 @@ thread_local! {
     /// How many times this thread shaped text, which tests read to tell a
     /// re-break from a reshape.
     pub(crate) static SHAPES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+
+    /// How many times this thread broke the lines of a text.
+    pub(crate) static BREAKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The widths at which the lines of a layout break where they are broken.
+///
+/// A line takes text for as long as it fits, so a narrower width breaks the
+/// same lines while each of them still fits. That needs text whose position
+/// only grows along a line: with an advance below zero, a line can have been
+/// wider in its middle than it is at its end.
+#[derive(Clone, Default)]
+pub(crate) struct LineBreaks {
+    /// The narrowest and the widest of these widths. No width is known to break
+    /// the same lines when the first is larger, as after a line that does not
+    /// fit.
+    widths: Option<(f32, f32)>,
+    /// Whether no advance of the text is below zero, once it was asked for.
+    grows: Option<bool>,
+}
+
+impl LineBreaks {
+    /// Breaks the lines at `width`, unless they are broken there already.
+    pub(crate) fn rebreak<B: Brush>(&mut self, layout: &mut parley::Layout<B>, width: Option<f32>) {
+        let at = width.unwrap_or(f32::INFINITY);
+        let is_known = self
+            .widths
+            .is_some_and(|(narrowest, widest)| narrowest <= at && at <= widest);
+        if is_known && !placed(layout) && *self.grows.get_or_insert_with(|| grows(layout)) {
+            return;
+        }
+        break_natural(layout, width);
+        self.widths = Some((narrowest_width(layout), at));
+    }
+}
+
+/// Whether the position in `layout` never goes back along a line.
+fn grows<B: Brush>(layout: &parley::Layout<B>) -> bool {
+    let mut items = layout.lines().flat_map(|line| line.items());
+    items.all(|item| match item {
+        PositionedLayoutItem::GlyphRun(run) => run.glyphs().all(|glyph| glyph.advance >= 0.0),
+        PositionedLayoutItem::InlineBox(inline) => inline.width >= 0.0,
+    })
+}
+
+/// The width that the widest line of `layout` needs without the whitespace
+/// that hangs past its end.
+fn narrowest_width<B: Brush>(layout: &parley::Layout<B>) -> f32 {
+    layout.lines().fold(0.0, |widest, line| {
+        let metrics = line.metrics();
+        let needed = if metrics.hanging_advance == 0.0 {
+            metrics.advance
+        } else {
+            let rounding = metrics.advance * (4.0 * f32::EPSILON);
+            metrics.advance - metrics.hanging_advance + rounding
+        };
+        widest.max(needed)
+    })
 }
 
 /// Breaks lines without aligning inferred RTL text against the offered width.
 fn break_natural<B: Brush>(layout: &mut parley::Layout<B>, width: Option<f32>) {
+    #[cfg(test)]
+    BREAKS.with(|breaks| breaks.set(breaks.get() + 1));
     layout.set_alignment(
         Alignment::Left,
         parley::AlignmentOptions {
@@ -1304,6 +1368,7 @@ pub(crate) struct RichLayout {
     boxed_width: Option<f32>,
     /// Inline objects compress their source spans to single characters when shaping.
     offsets: Vec<InlineOffsets>,
+    breaks: LineBreaks,
 }
 
 /// The width of a tab in spaces of its font.
@@ -1526,7 +1591,8 @@ impl RichLayout {
                 let spacing = control_spacing(&mut layout, &text);
                 layout = build(&spacing);
             }
-            break_natural(&mut layout, max_width);
+            let mut breaks = LineBreaks::default();
+            breaks.rebreak(&mut layout, max_width);
             let boxed = spans
                 .iter()
                 .enumerate()
@@ -1537,6 +1603,7 @@ impl RichLayout {
                 boxed,
                 boxed_width: max_width,
                 offsets,
+                breaks,
             }
         })
     }
@@ -1555,7 +1622,7 @@ impl RichLayout {
 
     /// Re-wraps the laid out text at `max_width` without shaping it again.
     pub(crate) fn rebreak(&mut self, max_width: Option<f32>) {
-        break_natural(&mut self.layout, max_width);
+        self.breaks.rebreak(&mut self.layout, max_width);
     }
 
     /// Moves the lines, broken at `wrap`, to where `placement` puts them.

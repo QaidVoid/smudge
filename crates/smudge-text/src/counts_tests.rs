@@ -19,44 +19,68 @@ struct Trace {
     counts: FrameCounts,
 }
 
+/// More than the height of one line, and less than that of two.
+const ONE_LINE: f32 = 25.0;
+
 /// A label that notes each question for its size. It keeps its own account of
 /// what the label has shaped and at which width.
 struct Traced {
     label: Label,
     trace: Rc<RefCell<Trace>>,
     shaped: bool,
+    /// The width of the last question that was not for the least one.
+    asked: Option<AvailableSpace>,
+    /// The width at which the lines were broken.
     broken: Option<AvailableSpace>,
     knows_least: bool,
 }
 
 impl Traced {
     fn forget(&mut self) {
-        (self.shaped, self.broken, self.knows_least) = (false, None, false);
+        (self.shaped, self.knows_least) = (false, false);
+        (self.asked, self.broken) = (None, None);
+    }
+
+    /// Whether the lines stay for a question that `size` answers: at the same
+    /// width, and at a narrower one that still holds all of the text.
+    fn keeps_lines(&self, asked: AvailableSpace, size: Option<Size>) -> bool {
+        let width = |space| match space {
+            AvailableSpace::Definite(width) => width,
+            _ => f32::INFINITY,
+        };
+        let fits = size.is_some_and(|size| size.height < ONE_LINE);
+        self.broken
+            .is_some_and(|broken| asked == broken || (fits && width(asked) <= width(broken)))
     }
 }
 
 impl Widget for Traced {
     fn measure(&mut self, input: MeasureInput) -> Option<Size> {
+        let size = self.label.measure(input);
         let mut trace = self.trace.borrow_mut();
         trace.calls += 1;
-        let is_least = input.available_width == AvailableSpace::MinContent;
-        let breaks = match (is_least, self.knows_least) {
-            (true, true) => 0,
-            (true, false) => 2,
-            (false, _) => u32::from(self.broken != Some(input.available_width)),
-        };
         trace.counts.shapes += u32::from(!self.shaped);
-        trace.counts.line_breaks += breaks;
-        trace.counts.text_cache_hits += u32::from(breaks == 0);
         self.shaped = true;
-        if is_least {
-            self.knows_least = true;
-            self.broken = self.broken.or(Some(AvailableSpace::MaxContent));
-        } else {
-            self.broken = Some(input.available_width);
+        let asked = input.available_width;
+        if asked == AvailableSpace::MinContent {
+            if self.knows_least {
+                trace.counts.text_cache_hits += 1;
+            } else {
+                trace.counts.line_breaks += 2;
+                self.knows_least = true;
+                self.asked = self.asked.or(Some(AvailableSpace::MaxContent));
+                self.broken = self.asked;
+            }
+            return size;
         }
-        drop(trace);
-        self.label.measure(input)
+        if self.asked == Some(asked) {
+            trace.counts.text_cache_hits += 1;
+        } else if !self.keeps_lines(asked, size) {
+            trace.counts.line_breaks += 1;
+            self.broken = Some(asked);
+        }
+        self.asked = Some(asked);
+        size
     }
 
     fn text_changed(&mut self, text: &ComputedText) -> Dirty {
@@ -76,6 +100,7 @@ fn traced(text: impl Fn() -> String + 'static, trace: &Rc<RefCell<Trace>>) -> El
         label: Label::new(String::new()),
         trace: Rc::clone(trace),
         shaped: false,
+        asked: None,
         broken: None,
         knows_least: false,
     })

@@ -158,6 +158,8 @@ pub(crate) struct Driver {
     code: Option<CodeScene>,
     /// The volume signal of the first slider in the settings form.
     settings_volume: Option<RwSignal<f64>>,
+    /// The width of the form that is resized.
+    form_width: Option<RwSignal<f32>>,
     /// The entries the agent transcript scene grows, once it mounted.
     agent: Option<AgentScene>,
     /// Whether each group of scattered boxes shows its alternate color.
@@ -239,6 +241,7 @@ impl Driver {
             transcript: None,
             code: None,
             settings_volume: None,
+            form_width: None,
             agent: None,
             scattered_alternate: [false; SCATTERED_GROUPS],
         }
@@ -355,7 +358,7 @@ impl Scene {
 /// scene changes the colors of 50 boxes at a time across a large surface.
 /// The large static tree repaints one label and periodically adds or removes
 /// a shadow before a long run of unchanged operations.
-static SCENES: [Scene; 19] = [
+static SCENES: [Scene; 20] = [
     Scene {
         key: "s1",
         viewport: Size {
@@ -511,6 +514,12 @@ static SCENES: [Scene; 19] = [
         viewport: Size::new(360.0, 160.0),
         mount: mount_live_chart,
         step: step_live_chart,
+    },
+    Scene {
+        key: "s23",
+        viewport: Size::new(VIEWPORT.0, VIEWPORT.1),
+        mount: mount_resized_form,
+        step: step_resized_form,
     },
     Scene {
         key: "s26",
@@ -1702,4 +1711,50 @@ fn step_dashboard(driver: &Shared, _app: &mut App, frame: u64) {
     let index = frame as usize % driver.texts.len();
     let round = frame / driver.texts.len() as u64;
     (driver.texts[index])(reflow_label_text(index, round + 1));
+}
+
+/// How many settings the resized form shows.
+const FORM_ROWS: usize = 24;
+
+/// The narrowest width of the resized form in logical pixels.
+const FORM_WIDTH: f32 = 700.0;
+
+/// Mounts a form of settings in cards, each with a name, an explanation that
+/// wraps and a control.
+fn mount_resized_form(driver: &mut Driver) -> Element<Panel> {
+    let mut rng = Xorshift::new(23);
+    let form_width = RwSignal::new(FORM_WIDTH);
+    driver.form_width = Some(form_width.clone());
+    let mut form = row().wrap(true).gap(px(12.0)).padding(px(12.0));
+    for index in 0..FORM_ROWS {
+        let name = format!("Setting {:02}", index + 1);
+        let mut card = column()
+            .grow(1.0)
+            .basis(px(200.0))
+            .gap(px(6.0))
+            .padding(px(10.0))
+            .child(label(name.clone()).font_weight(600))
+            .child(label(agent_words(14, &mut rng)));
+        card = match index % 3 {
+            0 => card.child(checkbox("Enabled", RwSignal::new(false)).accessible_label(name)),
+            1 => card.child(switch("Enabled", RwSignal::new(true)).accessible_label(name)),
+            _ => {
+                card.child(text_input(RwSignal::new(String::from("Value"))).accessible_label(name))
+            }
+        };
+        form = form.child(card);
+    }
+    panel()
+        .align_items(Align::Start)
+        .child(form.width(move || px(form_width.get())))
+}
+
+/// Makes the form three pixels wider in each frame, and narrower again after
+/// 100 frames, as a person does who drags the edge of a window.
+fn step_resized_form(driver: &Shared, _app: &mut App, frame: u64) {
+    let step = frame % 200;
+    let from_narrow = step.min(200 - step);
+    let driver = driver.borrow();
+    let width = driver.form_width.as_ref().expect("the scene has a width");
+    width.set(FORM_WIDTH + 3.0 * from_narrow as f32);
 }
