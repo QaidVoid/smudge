@@ -86,6 +86,7 @@ mod line_breaks;
 mod restore;
 mod rich_text;
 mod selection;
+mod shared;
 mod style;
 mod system;
 mod text_area;

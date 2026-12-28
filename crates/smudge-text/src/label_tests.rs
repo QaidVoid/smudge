@@ -7,7 +7,7 @@ use std::cell::RefCell;
 
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::paint::PaintOp;
-use smudge_core::style::{ComputedText, FontFamily, Style};
+use smudge_core::style::{ComputedText, FontFamily, Style, TextAlign};
 use smudge_core::theme::Theme;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Widget};
 
@@ -501,4 +501,80 @@ fn a_non_default_face_can_supply_the_marker_when_its_family_default_lacks_it() {
         );
         assert_eq!(marker.skew, if italic { 14.0 } else { 0.0 });
     }
+}
+
+/// Labels with `text` as cells differ: plain, narrow, centered, and cut to one
+/// or two lines, with the width each is offered.
+fn cells(text: &str) -> Vec<(Label, f32)> {
+    [
+        (400.0, TextAlign::Start, None),
+        (60.0, TextAlign::Start, None),
+        (400.0, TextAlign::Center, None),
+        (60.0, TextAlign::Start, Some(1)),
+        (400.0, TextAlign::End, Some(1)),
+        (120.0, TextAlign::Start, Some(2)),
+    ]
+    .into_iter()
+    .map(|(width, align, max_lines)| {
+        let mut label = Label::new(text.to_owned());
+        label.align = align;
+        set_max_lines(&mut label, max_lines);
+        (label, width)
+    })
+    .collect()
+}
+
+/// The sizes a layout asks a cell for, at its width and at min content.
+fn cell_sizes((label, width): &mut (Label, f32)) -> [Option<Size>; 3] {
+    [
+        AvailableSpace::MaxContent,
+        AvailableSpace::MinContent,
+        AvailableSpace::Definite(*width),
+    ]
+    .map(|space| label.measure(offer(space)))
+}
+
+#[test]
+fn labels_with_one_text_measure_and_paint_as_each_does_alone() {
+    for text in [TEXT, "a line\nand another"] {
+        let alone: Vec<_> = (0..cells(text).len())
+            .map(|at| {
+                TextSystem::bundled_only().install();
+                let mut cell = cells(text).swap_remove(at);
+                (cell_sizes(&mut cell), painted_glyphs(&cell.0))
+            })
+            .collect();
+        TextSystem::bundled_only().install();
+        let mut together: Vec<_> = (0..4).flat_map(|_| cells(text)).collect();
+        let sizes: Vec<_> = together.iter_mut().map(cell_sizes).collect();
+        for (at, (label, _)) in together.iter().enumerate() {
+            let (alone_sizes, alone_glyphs) = &alone[at % alone.len()];
+            assert_eq!(sizes[at], *alone_sizes, "cell {at} of {text:?}");
+            assert_eq!(
+                painted_glyphs(label),
+                *alone_glyphs,
+                "cell {at} of {text:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_text_that_repeats_is_shaped_no_more() {
+    TextSystem::bundled_only().install();
+    let mut labels: Vec<_> = (0..6).map(|_| Label::new("42".to_owned())).collect();
+    let mut shapes = Vec::new();
+    for label in &mut labels {
+        let before = SHAPES.with(|shapes| shapes.get());
+        measure_pass(label);
+        shapes.push(SHAPES.with(|shapes| shapes.get()) - before);
+    }
+    assert_eq!(shapes, [1, 1, 0, 0, 0, 0]);
+
+    set_text(&mut labels[5], "43".to_owned());
+    measure_pass(&mut labels[5]);
+    let mut other = Label::new("43".to_owned());
+    measure_pass(&mut other);
+    assert_eq!(painted_glyphs(&labels[5]), painted_glyphs(&other));
+    assert_ne!(painted_glyphs(&labels[4]), painted_glyphs(&other));
 }

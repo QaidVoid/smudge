@@ -91,6 +91,23 @@ impl TextStyle {
         }
     }
 
+    /// Whether text in this style has the same shape and lines as in `other`.
+    pub(crate) fn shapes_like(&self, other: &TextStyle) -> bool {
+        let TextStyle {
+            family,
+            size,
+            weight,
+            italic,
+            line_height,
+            color: _,
+        } = self;
+        *size == other.size
+            && *weight == other.weight
+            && *italic == other.italic
+            && *line_height == other.line_height
+            && *family == other.family
+    }
+
     /// Takes a computed style, returning whether the text needs reshaping.
     /// A color change alone keeps the font stack and all measured geometry.
     pub(crate) fn update(&mut self, text: &ComputedText) -> bool {

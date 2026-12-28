@@ -30,6 +30,7 @@ use smudge_core::widget::Widget;
 
 use crate::a11y::{Hidden, scope_range, scope_selection, text_runs};
 use crate::layout::{LinePlacement, TextLayout};
+use crate::shared::{LayoutKey, SharedLayout};
 use crate::style::TextStyle;
 use crate::system::TextSystem;
 
@@ -84,8 +85,10 @@ pub struct Label {
 /// accessibility or selection readers.
 #[derive(Default)]
 pub(crate) struct LabelLayout {
-    /// Allocated buffers, whether or not their layout is still current.
-    storage: Option<TextLayout>,
+    /// Allocated buffers, whether or not their layout is still current. Labels
+    /// with the same text can share a layout, and one that changes it takes a
+    /// copy.
+    storage: Option<Rc<TextLayout>>,
     /// Whether the buffers contain measured geometry for the current text.
     valid: bool,
 }
@@ -94,31 +97,35 @@ impl LabelLayout {
     /// Returns the measured layout only while it reflects the current text
     /// and style.
     pub(crate) fn as_ref(&self) -> Option<&TextLayout> {
-        self.storage.as_ref().filter(|_| self.valid)
+        self.storage.as_deref().filter(|_| self.valid)
     }
 
     /// Returns the current layout for adjustments that do not reshape it.
     fn as_mut(&mut self) -> Option<&mut TextLayout> {
-        self.storage.as_mut().filter(|_| self.valid)
+        self.storage
+            .as_mut()
+            .filter(|_| self.valid)
+            .map(Rc::make_mut)
     }
 
     /// Takes the layout out and leaves a copy of a current one to break again.
     fn set_aside(&mut self) -> LabelLayout {
         let copy = LabelLayout {
-            storage: self.as_ref().cloned(),
+            storage: self.storage.clone().filter(|_| self.valid),
             valid: self.valid,
         };
         std::mem::replace(self, copy)
     }
 
     /// Hides obsolete geometry and releases the old buffers when the text
-    /// shrinks, so shorter text does not hold on to a larger layout.
+    /// shrinks, so shorter text does not hold on to a larger layout, and when
+    /// another label has them too.
     fn invalidate(&mut self, text_len: usize) {
         self.valid = false;
         if self
             .storage
-            .as_ref()
-            .is_some_and(|old| old.layout.text_len() > text_len)
+            .as_mut()
+            .is_some_and(|old| Rc::get_mut(old).is_none_or(|old| old.layout.text_len() > text_len))
         {
             self.storage = None;
         }
@@ -138,9 +145,6 @@ struct LabelAside {
 /// made it selectable, in a cell the scope's drag handler reads too, next to
 /// the range the scope selected. A label outside a scope pays only for the
 /// choice.
-// The own variant holds the layout inline, as every label always did. Boxing
-// it would add an allocation to every label outside a selection scope.
-#[allow(clippy::large_enum_variant)]
 pub(crate) enum LayoutSlot {
     /// The label alone holds the layout.
     Own(RefCell<LabelLayout>),
@@ -352,18 +356,15 @@ impl Widget for Label {
     /// thread.
     fn measure(&mut self, input: MeasureInput) -> Option<Size> {
         if input.available_width == AvailableSpace::MinContent && input.known_width.is_none() {
+            self.shape();
             if self.min_content.is_none() {
                 let painted = self.broken_width;
-                self.shape_and_break(Some(0.0));
                 let (max_lines, style, text) = (self.max_lines, &self.style, self.shown());
                 let size = self.layout.with_mut(|layout| {
-                    let layout = layout
+                    layout
                         .as_mut()
-                        .expect("the layout was just built or is cached");
-                    if matches!(max_lines, Some(0 | 1)) {
-                        layout.truncate(text, max_lines, Some(0.0), style);
-                    }
-                    layout.size()
+                        .expect("the layout was just built or is cached")
+                        .min_content(text, max_lines, style)
                 });
                 self.min_content = Some(size);
                 // Paint draws the lines the layout holds, so they go back to
@@ -505,39 +506,67 @@ impl Label {
     /// kept, breaks its lines at `max_width`, and cuts the lines to
     /// [`Label::max_lines`].
     ///
-    /// Both outcomes change the lines, so the cached glyph runs, which bake
-    /// the line positions in, are dropped here.
+    /// Lines that are at `max_width` already stay, and so do the cached glyph
+    /// runs, which bake the line positions in.
     fn shape_and_show(&mut self, max_width: Option<f32>) {
-        self.shape_and_break(max_width);
+        self.shape();
+        self.broken_width = Some(max_width);
         let (max_lines, style, text) = (self.max_lines, &self.style, self.shown());
-        self.layout.with_mut(|layout| {
-            if let Some(layout) = layout.as_mut() {
-                layout.truncate(text, max_lines, max_width, style);
-            }
+        let stays = |layout: &TextLayout| {
+            layout.shows(max_width) && !layout.needs_cut(max_lines, max_width)
+        };
+        if self.layout.with(|layout| layout.is_some_and(stays)) {
+            return;
+        }
+        self.layout.with_mut(|cache| {
+            let layout = cache.as_mut().expect("the layout was just shaped");
+            layout.rebreak(max_width);
+            layout.truncate(text, max_lines, max_width, style);
         });
+        self.placed.take();
+        *self.runs.borrow_mut() = None;
     }
 
     /// Shapes [`Label::text`] with [`Label::style`] when no shaped layout is
-    /// kept, and breaks its lines at `max_width` without truncating them.
-    ///
-    /// The min-content measure breaks at every opportunity to read the
-    /// longest unbreakable word off the lines, which truncation would
-    /// shorten, so it asks for the untruncated break.
-    fn shape_and_break(&mut self, max_width: Option<f32>) {
-        let (text, style, direction) = (self.shown(), &self.style, self.direction);
+    /// kept, or takes the layout of a label with the same text, whose lines are
+    /// those of max content.
+    fn shape(&mut self) {
+        if self.layout.with(|layout| layout.is_some()) {
+            return;
+        }
+        let key = LayoutKey {
+            text: self.shown(),
+            style: &self.style,
+            direction: self.direction,
+            max_lines: self.max_lines,
+        };
+        // The web build goes without the code of the shared layouts, because
+        // its size counts more there.
+        let shared = if cfg!(target_arch = "wasm32") {
+            None
+        } else {
+            SharedLayout::find(key)
+        };
+        let min_content = shared.as_ref().map(|shared| shared.min_content);
         self.layout.with_mut(|cache| {
-            let layout = cache.storage.get_or_insert_with(TextLayout::empty);
-            if !cache.valid {
+            if let Some(shared) = shared {
+                cache.storage = Some(shared.layout);
+            } else {
+                let storage = cache
+                    .storage
+                    .get_or_insert_with(|| Rc::new(TextLayout::empty()));
                 TextSystem::with(|system| {
-                    layout.build_into(text, style, direction, system);
+                    Rc::make_mut(storage).build_into(key.text, key.style, key.direction, system);
                 });
             }
-            layout.rebreak(max_width);
             cache.valid = true;
         });
-        self.broken_width = Some(max_width);
         self.placed.take();
         *self.runs.borrow_mut() = None;
+        if min_content.is_some() {
+            self.min_content = min_content;
+            self.broken_width = Some(None);
+        }
     }
 }
 

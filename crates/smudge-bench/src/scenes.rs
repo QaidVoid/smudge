@@ -358,7 +358,7 @@ impl Scene {
 /// scene changes the colors of 50 boxes at a time across a large surface.
 /// The large static tree repaints one label and periodically adds or removes
 /// a shadow before a long run of unchanged operations.
-static SCENES: [Scene; 20] = [
+static SCENES: [Scene; 21] = [
     Scene {
         key: "s1",
         viewport: Size {
@@ -520,6 +520,12 @@ static SCENES: [Scene; 20] = [
         viewport: Size::new(VIEWPORT.0, VIEWPORT.1),
         mount: mount_resized_form,
         step: step_resized_form,
+    },
+    Scene {
+        key: "s24",
+        viewport: Size::new(VIEWPORT.0, VIEWPORT.1),
+        mount: mount_labels,
+        step: step_cells,
     },
     Scene {
         key: "s26",
@@ -1757,4 +1763,11 @@ fn step_resized_form(driver: &Shared, _app: &mut App, frame: u64) {
     let driver = driver.borrow();
     let width = driver.form_width.as_ref().expect("the scene has a width");
     width.set(FORM_WIDTH + 3.0 * from_narrow as f32);
+}
+
+/// Gives every label the next of ten values, so 30 labels show each of them.
+fn step_cells(driver: &Shared, _app: &mut App, frame: u64) {
+    for (index, set_text) in driver.borrow().texts.iter().enumerate() {
+        set_text(format!("Sensor value {:05}", (index as u64 + frame) % 10));
+    }
 }

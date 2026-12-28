@@ -21,6 +21,7 @@
 | S15 | A coding-agent transcript: a keyed list of 5,000 replies, code replies, tool cards and diffs follows its end. Twenty bytes append to the newest reply per frame, and a new reply starts every 120 frames. |
 | S16 | Exactly 50 of 500 seeded, nonoverlapping 20 by 20 boxes scattered across the surface change color, cycling through ten groups. |
 | S23 | A form of 24 cards of wrapped text gets 3 pixels wider for 100 frames and narrower for the next 100, as in a live resize. |
+| S24 | All 300 labels change text, and 30 of them show each of ten values. |
 | S26 | One value in a dashboard of 40 panels of a fixed size gets another width. |
 
 The benchmark offers two modes. **Damage** is the default: repaint only what changed. **Full** repaints the whole surface every frame, which is what a renderer without damage tracking does. Each run is 30 warm-up frames and 300 measured frames, repeated three times, and the tables give the median frame time and, where noted, the 95th percentile (p95). These measurements track performance trends. CI does not use them as pass or fail thresholds.
@@ -95,6 +96,8 @@ Background activity can inflate the tail. Each scene and mode uses the first cap
 All four label scenes repaint the whole surface in these runs. In a separate before-and-after measurement, reusing label layout buffers cut allocation calls in S4 from 10,713 to 7,413 per frame.
 
 The lines of a text stay as they are at every width between that of its widest line and the one they were broken at. In S4 this takes the line breaks of a changed label from 5 to 2, and in S23 it takes the median time a frame spends in text layout from 33 to 13 microseconds.
+
+Labels with the same short text and the same text style share one layout from the second time the text shows up. In S24 this halves the median frame time, from 2.5 to 1.2 milliseconds, and nearly all of that was text layout.
 
 In this earlier settings form run, a slider-only frame damaged 932 of 1,280,000 pixels. Hover changes covered more of the form and contributed to the p95 in damage mode.
 

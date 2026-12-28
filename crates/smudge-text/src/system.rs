@@ -39,6 +39,8 @@ pub struct TextSystem {
     /// The host families found for characters font matching left without a
     /// glyph.
     pub(crate) fallback: crate::fallback::CharFallback,
+    /// The layouts that labels with the same text share.
+    pub(crate) shared: crate::shared::SharedLayouts,
     /// True once this system is known to have a font.
     has_fonts: bool,
     /// A system without a font only reports it on the first non-empty shape.
@@ -82,6 +84,7 @@ impl TextSystem {
             layouts: parley::LayoutContext::new(),
             rich_layouts: parley::LayoutContext::new(),
             fallback: crate::fallback::CharFallback::default(),
+            shared: crate::shared::SharedLayouts::default(),
             has_fonts: false,
             warned_empty: false,
             warned_families: HashSet::new(),

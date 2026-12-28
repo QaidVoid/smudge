@@ -330,6 +330,51 @@ impl TextLayout {
         self.truncation = None;
     }
 
+    /// Returns the size of the text wrapped at every opportunity, which is that
+    /// of its ellipsis when it shows one line at most. The lines are those of
+    /// that size afterwards.
+    ///
+    /// # Panics
+    ///
+    /// Panics under the conditions of [`TextLayout::truncate`].
+    pub(crate) fn min_content(
+        &mut self,
+        text: &str,
+        max_lines: Option<u32>,
+        style: &TextStyle,
+    ) -> Size {
+        self.rebreak(Some(0.0));
+        if matches!(max_lines, Some(0 | 1)) {
+            self.truncate(text, max_lines, Some(0.0), style);
+        }
+        self.size()
+    }
+
+    /// Puts the text on lines as long as they get, and finds out at which
+    /// other widths they stay, so that [`TextLayout::shows`] can tell.
+    pub(crate) fn rebreak_to_share(&mut self) {
+        self.rebreak(None);
+        self.breaks.find_growth(&self.layout);
+    }
+
+    /// Whether the whole lines are already where [`TextLayout::rebreak`] at
+    /// `max_width` would leave them.
+    pub(crate) fn shows(&self, max_width: Option<f32>) -> bool {
+        self.truncation.is_none() && self.breaks.hold(&self.layout, max_width)
+    }
+
+    /// Whether [`TextLayout::truncate`] would cut the lines.
+    pub(crate) fn needs_cut(&self, max_lines: Option<u32>, width: Option<f32>) -> bool {
+        max_lines.is_some_and(|max_lines| {
+            let lines = self.layout.len();
+            let last = self.layout.get(lines.saturating_sub(1));
+            lines > max_lines as usize
+                || last
+                    .zip(width)
+                    .is_some_and(|(line, width)| line_width(&line) > width)
+        })
+    }
+
     /// Moves the lines, broken at `wrap`, to where `placement` puts them. A
     /// cut stays as it is.
     pub(crate) fn place_lines(&mut self, wrap: Option<f32>, placement: LinePlacement) {
@@ -899,15 +944,32 @@ pub(crate) struct LineBreaks {
 impl LineBreaks {
     /// Breaks the lines at `width`, unless they are broken there already.
     pub(crate) fn rebreak<B: Brush>(&mut self, layout: &mut parley::Layout<B>, width: Option<f32>) {
-        let at = width.unwrap_or(f32::INFINITY);
-        let is_known = self
-            .widths
-            .is_some_and(|(narrowest, widest)| narrowest <= at && at <= widest);
-        if is_known && !placed(layout) && *self.grows.get_or_insert_with(|| grows(layout)) {
+        if self.are_at(width) {
+            self.find_growth(layout);
+        }
+        if self.hold(layout, width) {
             return;
         }
         break_natural(layout, width);
-        self.widths = Some((narrowest_width(layout), at));
+        self.widths = Some((narrowest_width(layout), width.unwrap_or(f32::INFINITY)));
+    }
+
+    /// Whether `width` is one of the widths, for a text that only grows.
+    fn are_at(&self, width: Option<f32>) -> bool {
+        let at = width.unwrap_or(f32::INFINITY);
+        self.widths
+            .is_some_and(|(narrowest, widest)| narrowest <= at && at <= widest)
+    }
+
+    /// Whether the lines of `layout` are known to be those of a break at
+    /// `width`.
+    fn hold<B: Brush>(&self, layout: &parley::Layout<B>, width: Option<f32>) -> bool {
+        self.are_at(width) && self.grows == Some(true) && !placed(layout)
+    }
+
+    /// Finds out whether the text only grows along its lines.
+    fn find_growth<B: Brush>(&mut self, layout: &parley::Layout<B>) {
+        self.grows.get_or_insert_with(|| grows(layout));
     }
 }
 
