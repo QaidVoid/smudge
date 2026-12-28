@@ -6,6 +6,7 @@ use smudge_a11y::Projection;
 use smudge_core::app::{App, AppConfig, RepaintMode};
 use smudge_core::element::{Element, IntoElement, Placement, for_each, show};
 use smudge_core::geometry::{Color, Point, Size};
+use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::RwSignal;
 use smudge_core::reactive::prelude::*;
@@ -328,6 +329,50 @@ fn focus_reports_the_focused_node_and_falls_back_to_the_window() {
     app.frame();
     let update = projection.update(&mut app, 400.0, 200.0, 2.0, false);
     assert_eq!(update.focus, NodeId(button_id.as_u64()));
+}
+
+#[test]
+fn a_filtering_field_names_the_option_its_keys_act_on() {
+    let mut app = app_with(|| {
+        let cities = || vec!["Oslo".to_owned(), "Paris".to_owned()];
+        smudge_widgets::combobox(cities, RwSignal::new(None))
+    });
+    let mut projection = Projection::new("Smudge");
+    let update = update_after_frame(&mut app, &mut projection, true);
+    let field = node_with_role(&update, AccessKitRole::EditableComboBox);
+    assert_eq!(field.is_expanded(), Some(false));
+    assert_eq!(field.active_descendant(), None);
+
+    let press = |app: &mut App, key| {
+        app.handle_event(InputEvent::Key(KeyEvent {
+            key,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: None,
+        }));
+        app.frame();
+        app.frame();
+    };
+    press(&mut app, Key::Tab);
+    press(&mut app, Key::ArrowDown);
+    press(&mut app, Key::ArrowDown);
+    let update = projection.update(&mut app, 400.0, 200.0, 1.0, true);
+    let field = node_with_role(&update, AccessKitRole::EditableComboBox);
+    assert_eq!(field.is_expanded(), Some(true));
+    let named = update
+        .nodes
+        .iter()
+        .find(|(id, _)| Some(*id) == field.active_descendant());
+    let (_, option) = named.expect("the active option is in the tree");
+    assert_eq!(option.label(), Some("Paris"));
+    assert_eq!(option.role(), AccessKitRole::ListBoxOption);
+
+    press(&mut app, Key::Escape);
+    let update = projection.update(&mut app, 400.0, 200.0, 1.0, true);
+    let field = node_with_role(&update, AccessKitRole::EditableComboBox);
+    assert_eq!(field.is_expanded(), Some(false));
+    assert_eq!(field.active_descendant(), None);
 }
 
 #[test]

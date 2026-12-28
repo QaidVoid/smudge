@@ -105,6 +105,8 @@ pub use rich_text::rich_sign;
 pub use rich_text::{
     InlineImage, RichText, RichTextExt, RichTextWrapExt, Span, SpanStyle, rich_text,
 };
+#[doc(hidden)]
+pub use selection::line_ranges;
 pub use selection::{
     SelectableExt, SelectionKeys, begin_selection_scope_reveal, selectable_rich_text_with_reveal,
     selection_scope, selection_scope_appending, selection_scope_appending_revealing,

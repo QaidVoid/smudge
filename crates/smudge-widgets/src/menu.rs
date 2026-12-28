@@ -281,7 +281,7 @@ fn entry(
     };
     item = item.child(label(text).grow(1.0));
     if let Some(shortcut) = shortcut {
-        item = item.child(label(shortcut).style_name("menu-shortcut"));
+        item = item.child(crate::choices::shortcut(shortcut).style_name("menu-shortcut"));
     }
     // Hovering an item opens its submenu and closes the others of its menu.
     let (hovered_siblings, mine) = (Rc::clone(siblings), sub_open.as_ref().map(|(at, _)| *at));

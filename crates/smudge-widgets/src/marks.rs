@@ -31,6 +31,8 @@ pub(crate) enum Shape {
     Restore,
     /// The cross of a close button.
     Close,
+    /// The magnifier of a search field.
+    Search,
     /// The triangle of a closed section, which points to its opening side.
     Closed,
     /// The triangle of an open section, which points down.
@@ -115,6 +117,14 @@ impl Widget for Mark {
             Shape::Close => {
                 let falling = line(&[at(0.18, 0.18), at(0.82, 0.82)]);
                 falling.move_to(at(0.82, 0.18)).line_to(at(0.18, 0.82))
+            }
+            Shape::Search => {
+                let ring = (0..=16).map(|step| {
+                    let turn =
+                        std::f32::consts::FRAC_PI_4 + step as f32 * std::f32::consts::TAU / 16.0;
+                    at(0.44 + 0.32 * turn.cos(), 0.44 + 0.32 * turn.sin())
+                });
+                Path::polyline(ring).line_to(at(0.9, 0.9))
             }
             Shape::Closed => {
                 let ahead = if area.x1 < area.x0 { -1.0 } else { 1.0 };

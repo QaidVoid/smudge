@@ -479,6 +479,92 @@ fn dropdown_sample() {
 }
 
 #[test]
+fn combobox_sample() {
+    use smudge::widgets::{autocomplete, combobox};
+
+    let city = RwSignal::new(None);
+    let tag = RwSignal::new(String::new());
+    let form = column()
+        .child(
+            combobox(
+                || vec![String::from("Kathmandu"), String::from("Lisbon"), String::from("Oslo")],
+                city,
+            )
+            .placeholder("City")
+            .accessible_label("City"),
+        )
+        .child(
+            autocomplete(|| vec![String::from("draft"), String::from("done")], tag)
+                .accessible_label("Tag"),
+        );
+}
+
+#[test]
+fn combobox_empty_text_sample() {
+    use smudge::widgets::{ComboboxExt, combobox};
+
+    let country = combobox(|| vec![String::from("Nepal"), String::from("Peru")], RwSignal::new(None))
+        .empty_text(|| String::from("No such country"))
+        .accessible_label("Country");
+}
+
+#[test]
+fn command_palette_sample() {
+    use std::rc::Rc;
+    use smudge::widgets::{Command, CommandPaletteExt, command, command_palette, modal};
+
+    let open = RwSignal::new(false);
+    let recent = RwSignal::new(Vec::new());
+    let commands: Rc<[Command]> = Rc::from([
+        command("file.new", "New file", || println!("new")).section("File").shortcut("Ctrl+N"),
+        command("file.save", "Save", || println!("save"))
+            .section("File")
+            .detail("Write the file to disk")
+            .keywords("store"),
+        command("view.zoom", "Zoom in", || println!("zoom")).section("View"),
+    ]);
+
+    let (show, close) = (open.clone(), open.clone());
+    let page = column()
+        .child(button("Commands").on_press(move || show.set(true)))
+        .child(modal(open, move || {
+            let (commands, close) = (Rc::clone(&commands), close.clone());
+            command_palette(RwSignal::new(String::new()), move || Rc::clone(&commands))
+                .placeholder("Run a command")
+                .recent("Recent", recent.clone())
+                .on_run(move |_| close.set(false))
+        }));
+}
+
+#[test]
+fn launcher_sample() {
+    use std::rc::Rc;
+    use smudge::core::task::{ResourceState, resource};
+    use smudge::widgets::{Command, CommandPaletteExt, command, command_palette};
+
+    async fn search(query: String) -> Result<Vec<String>, String> {
+        Ok(vec![format!("Search the web for {query}")])
+    }
+
+    let build = || {
+        let apps: RwSignal<Rc<[Command]>> = RwSignal::new(Rc::from([
+            command("editor", "Text editor", || println!("start the editor")),
+        ]));
+        let query = RwSignal::new(String::new());
+        let typed = query.clone();
+        let hits = resource(move || typed.get(), search);
+        let found = hits.clone();
+        command_palette(query, move || {
+            let hits = found.latest().unwrap_or_default();
+            let hits = hits.iter().map(|hit| command(hit.as_str(), hit.as_str(), || {}).always_shown());
+            apps.with(|apps| apps.iter().cloned().chain(hits).collect::<Rc<[Command]>>())
+        })
+        .loading(move || matches!(hits.state(), ResourceState::Loading | ResourceState::Refreshing))
+        .autofocus_first()
+    };
+}
+
+#[test]
 fn dialog_sample() {
     use smudge::widgets::modal;
     

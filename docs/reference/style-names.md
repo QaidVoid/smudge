@@ -53,7 +53,12 @@ the app root. Use `.indeterminate` for an unknown progress value.
 | `number-field`, `number-editor` | Numeric field and editor region containing a `text-input` | |
 | `number-divider`, `number-steppers`, `number-stepper` | Separator, stepper pair and each button with a mark | `.up` and `.down` on the buttons |
 | `dropdown` | Current option label and a mark | `:expanded` when open |
-| `listbox`, `option` | Dropdown popup, a scroll view, and the option rows in its content. [`fade`](/reference/stylesheets#fade) on `listbox` fades it in and out | `:selected` on the chosen option |
+| `listbox`, `option` | Popup of a dropdown or a combobox, a scroll view, and the option rows in its content. [`fade`](/reference/stylesheets#fade) on `listbox` fades it in and out | `:selected` on the chosen option. In a list that filters, `.filtered` on the `listbox` and `.active` on the highlighted option |
+| `combobox`, `combobox-toggle` | Text field that filters a list, which matches `text-input` too, and the button at its end with a mark | `:expanded` when open, `.mirrored` when the button lies on the left |
+| `option-title`, `option-match` | Text of an option, and the box around each stretch of matched letters | |
+| `option-icon`, `option-detail`, `option-shortcut` | Picture, muted text and keys of a command | |
+| `option-group`, `option-empty` | Heading over a section, and the text for a list without a match | |
+| `command-palette`, `command-search` | Palette, and its top with a `mark`, a `text-input` and a `spinner` | |
 | `color-picker`, `color-swatch` | Color control and swatch | `:expanded` on the open control |
 | `color-popup` | Editor with a color square, sliders and a text input | `slider.hue`, `slider.alpha` and `text-input.hex` |
 | `color-square`, `color-gradient`, `color-marker` | Picking area, gradient and marker | |

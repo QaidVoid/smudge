@@ -15,8 +15,9 @@ use smudge::core::image::Image;
 use smudge::core::theme::ColorValue;
 use smudge::prelude::*;
 use smudge::widgets::{
-    ContextMenuExt, TooltipExt, checkbox, dropdown, menu, menu_check_item, menu_item,
-    menu_separator, number_field, range_slider, slider, submenu, switch, tabs,
+    Command, CommandPaletteExt, ContextMenuExt, TooltipExt, autocomplete, checkbox, combobox,
+    command, command_palette, dropdown, menu, menu_check_item, menu_item, menu_separator,
+    number_field, range_slider, slider, submenu, switch, tabs,
 };
 
 /// The plan a radio group picks.
@@ -160,6 +161,10 @@ pub(crate) struct Gallery {
     pub(crate) done: RwSignal<Option<f32>>,
     /// The brush the dropdown picks.
     pub(crate) brush: RwSignal<usize>,
+    /// The city the combobox picks.
+    pub(crate) city: RwSignal<Option<usize>>,
+    /// The text of the autocomplete field.
+    pub(crate) tag: RwSignal<String>,
     /// The face the disabled dropdown picks.
     pub(crate) face: RwSignal<usize>,
     /// The size the invalid dropdown picks.
@@ -180,6 +185,10 @@ pub(crate) struct Gallery {
     pub(crate) offset: RwSignal<f32>,
     /// Whether the delete dialog is open.
     pub(crate) confirm_open: RwSignal<bool>,
+    /// Whether the command palette is open.
+    pub(crate) palette_open: RwSignal<bool>,
+    /// The ids of the commands the palette ran last.
+    pub(crate) recent: RwSignal<Vec<String>>,
     /// The picture the image specimens show.
     pub(crate) picture: RwSignal<Option<Image>>,
     /// The toast stack the buttons report into.
@@ -214,6 +223,10 @@ impl Gallery {
             count: RwSignal::new(12.0),
             done: RwSignal::new(Some(0.45)),
             brush: RwSignal::new(1),
+            city: RwSignal::new(Some(1)),
+            tag: RwSignal::new(String::new()),
+            palette_open: RwSignal::new(false),
+            recent: RwSignal::new(vec![String::from("file.save")]),
             face: RwSignal::new(0),
             grade: RwSignal::new(2),
             tint: RwSignal::new(Color::rgb(230, 150, 60)),
@@ -365,7 +378,12 @@ fn when(signal: RwSignal<bool>) -> impl Fn() -> bool {
 /// A one-line field with the box, padding and border a field shows, and
 /// the focus ring while it holds the keyboard focus.
 fn dressed_input(value: RwSignal<String>) -> Element<TextInput> {
-    text_input(value)
+    dressed(text_input(value))
+}
+
+/// Gives a one-line field the look of [`dressed_input`].
+fn dressed(input: Element<TextInput>) -> Element<TextInput> {
+    input
         .height(px(32.0))
         .padding_xy(Size {
             width: 8.0,
@@ -695,6 +713,20 @@ pub(crate) fn choosers_section(g: &Gallery) -> Element<Panel> {
                 ]),
             ),
             group(
+                "Fields that filter",
+                spread([
+                    combobox_specimen(g).into_any(),
+                    dressed(autocomplete(
+                        || ["draft", "done", "later"].map(String::from).to_vec(),
+                        g.tag.clone(),
+                    ))
+                    .width(px(160.0))
+                    .placeholder("Tag")
+                    .accessible_label("Tag")
+                    .into_any(),
+                ]),
+            ),
+            group(
                 "Color pickers",
                 spread([
                     color_specimen(g).into_any(),
@@ -722,6 +754,23 @@ pub(crate) fn dropdown_specimen(g: &Gallery) -> Element<Panel> {
     .accessible_label("Brush")
 }
 
+/// The combobox specimen, which opens its list on a press.
+pub(crate) fn combobox_specimen(g: &Gallery) -> Element<Panel> {
+    panel().child(
+        combobox(
+            || {
+                ["Kathmandu", "Lisbon", "Osaka", "Oslo", "San Francisco"]
+                    .map(String::from)
+                    .to_vec()
+            },
+            g.city.clone(),
+        )
+        .placeholder("City")
+        .accessible_label("City")
+        .width(px(200.0)),
+    )
+}
+
 /// The color picker specimen.
 pub(crate) fn color_specimen(g: &Gallery) -> Element<Panel> {
     color_picker(g.tint.clone()).accessible_label("Brush color")
@@ -738,6 +787,7 @@ pub(crate) fn overlays_section(g: &Gallery) -> Element<Panel> {
                 spread([menu_specimen(g), checked_menu_specimen(g)]),
             ),
             group("Dialog", spread([dialog_specimen(g)])),
+            group("Command palette", spread([palette_specimen(g)])),
             group(
                 "Context menu",
                 panel()
@@ -816,6 +866,44 @@ pub(crate) fn checked_menu_specimen(g: &Gallery) -> Element<Panel> {
             menu_item("Zoom to fit", || {}),
         ]
     })
+}
+
+/// The command palette specimen: a trigger and the palette it opens.
+pub(crate) fn palette_specimen(g: &Gallery) -> Element<Panel> {
+    let (open, shown) = (g.palette_open.clone(), g.palette_open.clone());
+    let (toasts, recent) = (g.toasts.clone(), g.recent.clone());
+    let entry = move |id: &str, title: &'static str| {
+        let toasts = toasts.clone();
+        command(id, title, move || {
+            toasts.show(title);
+        })
+    };
+    let commands: Rc<[Command]> = Rc::from([
+        entry("file.new", "New file")
+            .section("File")
+            .shortcut("Ctrl+N"),
+        entry("file.open", "Open file")
+            .section("File")
+            .shortcut("Ctrl+O"),
+        entry("file.save", "Save")
+            .section("File")
+            .detail("Write the file to disk")
+            .shortcut("Ctrl+S"),
+        entry("view.zoom", "Zoom in").section("View"),
+        entry("view.full", "Full screen").section("View"),
+        entry("view.theme", "Change the theme")
+            .section("View")
+            .keywords("dark light"),
+    ]);
+    panel()
+        .child(gallery_button("Run a command").on_press(move || open.set(true)))
+        .child(modal(shown.clone(), move || {
+            let (commands, close) = (Rc::clone(&commands), shown.clone());
+            command_palette(RwSignal::new(String::new()), move || Rc::clone(&commands))
+                .placeholder("Run a command")
+                .recent("Recent", recent.clone())
+                .on_run(move |_| close.set(false))
+        }))
 }
 
 /// The dialog specimen: a trigger and the modal it opens.

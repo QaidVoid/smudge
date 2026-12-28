@@ -207,7 +207,7 @@ Input methods compose text in the fields of a surface where the compositor has `
 
 ## Menus and other popups
 
-A menu is larger than the strip it belongs to. `menu`, `dropdown`, `tooltip` and every other [overlay](/guide/widgets#popups-and-overlays) that does not fit show beside the strip by themselves, so a bar needs no code for it:
+A menu is larger than the strip it belongs to. `menu`, `dropdown`, `combobox`, `tooltip` and every other [overlay](/guide/widgets#popups-and-overlays) that does not fit show beside the strip by themselves, so a bar needs no code for it:
 
 ```rust
 use smudge::widgets::{menu, menu_item, submenu};

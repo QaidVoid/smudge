@@ -178,6 +178,9 @@ pub struct ListScroll {
     extent: RwSignal<f32>,
     viewport: RwSignal<Option<f32>>,
     request: RwSignal<Option<Seek>>,
+    /// The viewport height that counts until the first layout, so the list
+    /// has rows in its first frame.
+    assumed: Option<f32>,
 }
 
 #[derive(Clone, Copy)]
@@ -198,6 +201,15 @@ impl ListScroll {
     /// ```
     pub fn new() -> Self {
         Self::with_signals(crate::signal(0.0), crate::signal(None))
+    }
+
+    /// Creates a handle whose list mounts the rows of a viewport of the
+    /// `height` before its first layout.
+    pub(crate) fn assuming(height: f32) -> Self {
+        Self {
+            assumed: Some(height),
+            ..Self::new()
+        }
     }
 
     /// Returns the list's current vertical offset as a tracked read.
@@ -259,6 +271,7 @@ impl ListScroll {
             extent: crate::signal(0.0),
             viewport,
             request: crate::signal(None),
+            assumed: None,
         }
     }
 }
@@ -842,7 +855,8 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
             } else {
                 Vec::new()
             };
-            let viewport = visible.get();
+            let laid_out = visible.get();
+            let viewport = laid_out.or(scroll.assumed);
             let mut wanted: f32 = offset.get();
             let mut relative = resizing
                 .take()
@@ -1071,7 +1085,9 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                         (reveal_key.filter(|_| !state.index.is_empty()), viewport)
                     {
                         relative = None;
-                        reveal.set(None);
+                        if laid_out.is_some() {
+                            reveal.set(None);
+                        }
                         if let Some(at) = state.index.position(&reveal_key) {
                             state.held = None;
                             let top = state.index.offset_of(at);

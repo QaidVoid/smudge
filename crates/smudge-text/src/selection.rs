@@ -34,7 +34,7 @@ use smudge_core::reactive::{
 };
 use smudge_core::semantics::{TextAffinity, TextOffset, TextSelection};
 use smudge_core::style::{Part, TextAlign, WritingDirection, px};
-use smudge_core::widget::{PaintCx, Panel, panel};
+use smudge_core::widget::{AvailableSpace, PaintCx, Panel, panel};
 use web_time::Instant;
 
 use crate::chrome::{DOUBLE_CLICK_DISTANCE, DOUBLE_CLICK_TIME};
@@ -1779,6 +1779,43 @@ fn shown_rects<B: Brush>(
             emit(area);
         }
     });
+}
+
+/// Returns where the byte `ranges` of `text` lie in a label of the `width`
+/// that shows it on one line in `style`, up to the ellipsis of a longer text,
+/// from the top left of the label.
+///
+/// # Panics
+///
+/// Panics under the conditions of [`TextSystem::with`](crate::TextSystem::with).
+#[doc(hidden)]
+pub fn line_ranges(
+    text: &str,
+    style: &crate::TextStyle,
+    width: f32,
+    align: smudge_core::style::TextAlign,
+    direction: WritingDirection,
+    ranges: &[Range<usize>],
+) -> Vec<Rect> {
+    let wrap = crate::label::wrap_width(AvailableSpace::Definite(width));
+    let mut line = TextLayout::new_directed(text, style, wrap, direction);
+    line.truncate(text, Some(1), wrap, style);
+    line.place_lines(wrap, LinePlacement::new(width, align, direction));
+    let (height, cut) = (line.size().height, line.last_cut());
+    let rtl = direction == WritingDirection::RightToLeft || (line.layout.is_rtl() && cut.is_some());
+    let mut rects = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        let mut keep = |rect: Rect| rects.extend((rect.width() > 0.0).then_some(rect));
+        shown_rects(
+            &line.layout,
+            range.clone(),
+            Some(height),
+            rtl,
+            cut,
+            &mut keep,
+        );
+    }
+    rects
 }
 
 /// Paints a rich selection once per line, with image boxes kept out of its text tint.

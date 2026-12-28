@@ -741,6 +741,126 @@ A list with more choices than fit scrolls on the side of the field that has more
 listbox { max-height: 320px; }
 ```
 
+## Comboboxes and the command palette
+
+`combobox(options, selected)` is a dropdown for a long list. It is a text field, and typing filters the list below it. `autocomplete(suggestions, text)` is a field for any text that suggests some:
+
+```rust
+use smudge::widgets::{autocomplete, combobox};
+
+let city = RwSignal::new(None);
+let tag = RwSignal::new(String::new());
+let form = column()
+    .child(
+        combobox(
+            || vec![String::from("Kathmandu"), String::from("Lisbon"), String::from("Oslo")],
+            city,
+        )
+        .placeholder("City")
+        .accessible_label("City"),
+    )
+    .child(
+        autocomplete(|| vec![String::from("draft"), String::from("done")], tag)
+            .accessible_label("Tag"),
+    );
+```
+
+A press, Down or Up opens the whole list. While someone types, the list shows the options that match, the best first, with the matched letters underlined. The letters need not be next to each other, so `sf` finds "San Francisco". Up, Down, Page Up and Page Down move the highlight, Enter or a press picks, and Escape closes the list and brings back the picked option. The focus stays in the field. When it leaves, a text that spells an option picks that one, an empty field sets `selected` to `None`, and any other text goes back to the picked option.
+
+An autocomplete field keeps the text as it was typed. It highlights nothing by itself, so Enter submits the text until the person moves to a suggestion.
+
+Both are text fields, so `placeholder`, `accessible_label`, a width and `field` work on them. The options can change while the list is open, for example when a [resource](./signals#loading-data) loads. A screen reader hears an editable combo box, whether its list is open, and the highlighted option.
+
+A combobox whose list has no match shows "No matches", which a screen reader hears too. `ComboboxExt::empty_text` sets both, as `CommandPaletteExt::empty_text` does for the palette below. The text can come from a signal or a closure, so it follows the language of the app:
+
+```rust
+use smudge::widgets::{ComboboxExt, combobox};
+
+let country = combobox(|| vec![String::from("Nepal"), String::from("Peru")], RwSignal::new(None))
+    .empty_text(|| String::from("No such country"))
+    .accessible_label("Country");
+```
+
+### The command palette
+
+`command_palette(query, commands)` is a search field over a list of commands. Put it into a `modal` to open it over the page:
+
+```rust
+use std::rc::Rc;
+use smudge::widgets::{Command, CommandPaletteExt, command, command_palette, modal};
+
+let open = RwSignal::new(false);
+let recent = RwSignal::new(Vec::new());
+let commands: Rc<[Command]> = Rc::from([
+    command("file.new", "New file", || println!("new")).section("File").shortcut("Ctrl+N"),
+    command("file.save", "Save", || println!("save"))
+        .section("File")
+        .detail("Write the file to disk")
+        .keywords("store"),
+    command("view.zoom", "Zoom in", || println!("zoom")).section("View"),
+]);
+
+let (show, close) = (open.clone(), open.clone());
+let page = column()
+    .child(button("Commands").on_press(move || show.set(true)))
+    .child(modal(open, move || {
+        let (commands, close) = (Rc::clone(&commands), close.clone());
+        command_palette(RwSignal::new(String::new()), move || Rc::clone(&commands))
+            .placeholder("Run a command")
+            .recent("Recent", recent.clone())
+            .on_run(move |_| close.set(false))
+    }));
+```
+
+While the query is empty, the commands stand under the headings of their sections, with the recent ones first. A query finds a command by its title, and by its section, detail and keywords at a lower rank. Enter runs the highlighted command. The palette closes nothing by itself, so `on_run` closes the dialog here. The id tells a command from the others. Keep it the same when you build the list again, and save the `recent` signal to keep the recent commands across restarts.
+
+The palette also fills the window of a launcher. It mounts only the rows that show, so thousands of entries are fine, and they can change while it is open. The highlight stays on the entry the person moved it to. `query` is a signal of yours, so a resource that reads it can add results that come later:
+
+```rust
+use std::rc::Rc;
+use smudge::core::task::{ResourceState, resource};
+use smudge::widgets::{Command, CommandPaletteExt, command, command_palette};
+
+async fn search(query: String) -> Result<Vec<String>, String> {
+    Ok(vec![format!("Search the web for {query}")])
+}
+
+let build = || {
+    let apps: RwSignal<Rc<[Command]>> = RwSignal::new(Rc::from([
+        command("editor", "Text editor", || println!("start the editor")),
+    ]));
+    let query = RwSignal::new(String::new());
+    let typed = query.clone();
+    let hits = resource(move || typed.get(), search);
+    let found = hits.clone();
+    command_palette(query, move || {
+        let hits = found.latest().unwrap_or_default();
+        let hits = hits.iter().map(|hit| command(hit.as_str(), hit.as_str(), || {}).always_shown());
+        apps.with(|apps| apps.iter().cloned().chain(hits).collect::<Rc<[Command]>>())
+    })
+    .loading(move || matches!(hits.state(), ResourceState::Loading | ResourceState::Refreshing))
+    .autofocus_first()
+};
+```
+
+`always_shown` keeps a result that the text of the query does not match. `loading` shows a spinner, and the palette does not claim that nothing matches before the results are there.
+
+### Changing their look
+
+The highlighted row is `option.active`, and `option-match` sets off the matched letters with its background, border and corners. The default is a line below the letters. This one puts them on a box instead:
+
+```css
+option-match {
+    background: var(--surface-hover);
+    border-radius: 3px;
+    border-width: 0;
+}
+command-palette { width: 640px; height: 480px; }
+combobox > combobox-toggle > mark { mark-path: path("M2 5l4 4 4-4"); }
+```
+
+The [style names](/reference/style-names) list all parts. For a filtered list of your own, `smudge::widgets::fuzzy` has the functions `score`, which ranks, and `matches`, which returns the matched letters.
+
 ## Dialogs and toasts
 
 `modal(open, content)` shows the element `content` builds as a dialog, centered over the window on a dimmed backdrop, while `open` reads `true`:
