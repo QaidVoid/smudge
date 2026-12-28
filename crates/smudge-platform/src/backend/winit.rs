@@ -1378,8 +1378,8 @@ impl WinitWindow {
     /// A Wayland compositor announces which window actions it lacks, but the
     /// windowing library does not pass that on.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn capabilities(&self) -> &'static [Capability] {
-        if cfg!(target_os = "windows") {
+    pub(super) fn capabilities(&self) -> Vec<Capability> {
+        let known: &[Capability] = if cfg!(target_os = "windows") {
             &[
                 Capability::SeveralWindows,
                 Capability::Toplevel,
@@ -1414,7 +1414,28 @@ impl WinitWindow {
                 Capability::InputMethod,
                 Capability::Hide,
             ]
+        };
+        #[allow(unused_mut, reason = "only some systems add to it")]
+        let mut all = known.to_vec();
+        #[cfg(all(
+            feature = "wayland",
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        if self
+            .data_device
+            .as_ref()
+            .is_some_and(WaylandDataDevice::drags_out)
+        {
+            all.push(Capability::DragOut);
         }
+        all
     }
 
     /// Returns the monitor the window is on, if that is known.
@@ -1633,6 +1654,64 @@ impl WinitWindow {
                 Some(handle.surface.as_ptr() as usize)
             }
             _ => None,
+        }
+    }
+
+    #[cfg(all(
+        feature = "wayland",
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    /// Lets the compositor run a drag that began in the window, and returns whether it
+    /// was asked to.
+    pub(crate) fn start_drag(&self, out: &smudge_core::app::DragOut) -> bool {
+        let own = self.wayland_surface();
+        self.data_device.as_ref().is_some_and(|device| {
+            device.start_drag(out, |surface| {
+                Some(wayland_client::Proxy::id(surface).as_ptr() as usize) == own
+            })
+        })
+    }
+
+    #[cfg(all(
+        feature = "wayland",
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    /// Shows `icon` beside the pointer that drags.
+    pub(crate) fn show_drag(&self, icon: &crate::drag_out::DragIcon) {
+        if let Some(device) = &self.data_device {
+            device.show_drag(icon);
+        }
+    }
+
+    #[cfg(all(
+        feature = "wayland",
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    /// Ends the drag that the compositor runs for the app.
+    pub(crate) fn end_drag(&self) {
+        if let Some(device) = &self.data_device {
+            device.end_drag();
         }
     }
 
@@ -1892,6 +1971,9 @@ impl ApplicationHandler<PlatformEvent> for Platform {
             device.conclude(|surface| driver.on(surface, |_, _| ()).is_some());
             for (surface, input) in inputs {
                 driver.on(surface, |pane, app| pane.input(app, input));
+            }
+            for news in device.drag_news() {
+                driver.hear_of_drag(news);
             }
         }
         // A window that took a new size at once gets no event for it.

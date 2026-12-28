@@ -447,19 +447,19 @@ pub(crate) fn serve_as(mime: &str, text: &Arc<str>, fd: OwnedFd) {
     } else {
         Arc::clone(text)
     };
-    serve(held, fd);
+    serve(held.into(), fd);
 }
 
-/// Writes `text` to `fd` on a thread of its own, then closes it.
+/// Writes `bytes` to `fd` on a thread of its own, then closes it.
 ///
 /// A reader that is slow stalls only that thread, not the dispatch thread,
 /// and one that stops reading ends it after [`SEND_STALL`]. See
 /// [`write_within`].
-fn serve(text: Arc<str>, fd: OwnedFd) {
+pub(crate) fn serve(bytes: Arc<[u8]>, fd: OwnedFd) {
     let _ = std::thread::Builder::new()
         .name("smudge-clipboard-send".into())
         .spawn(move || {
-            write_within(&fd, text.as_bytes(), SEND_STALL);
+            write_within(&fd, &bytes, SEND_STALL);
         });
 }
 

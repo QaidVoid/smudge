@@ -77,6 +77,53 @@ let view = row().child(source).child(folder);
 
 The default preview is a translucent copy of the source's surface. Use `.drag_preview(|| ...)` to show your own element at the pointer. Pressing Escape or releasing outside an accepting target cancels the drag. `on_drag_end` tells the source whether a target received the payload. When a drag starts inside a scroll view, holding it past an edge scrolls the view in that direction when it has room to scroll.
 
+## Dragging out of the app
+
+Add `drag_out` to a `drag_source` to let other apps take the drag too. It builds what they get, a `DragPayload` with text, links, files or bytes of a MIME type of your own, and names the actions that they may choose from. Targets inside of the app still receive the typed payload of `drag_source`.
+
+```rust
+use smudge::commands::{Capability, supports};
+use smudge::core::drag::{DragAction, DragActions, DragPayload};
+use smudge::prelude::*;
+
+let notes = RwSignal::new(vec![String::from("Buy milk"), String::from("Call Ada")]);
+let rows = notes.clone();
+let can_leave = supports(Capability::DragOut);
+let list = column()
+    .child(for_each(
+        move || rows.get(),
+        |note| note.clone(),
+        move |note| {
+            let (inside, outside) = (note.clone(), note.clone());
+            let (moved, all) = (note.clone(), notes.clone());
+            panel()
+                .padding(px(8.0))
+                .child(label(note))
+                .drag_source(move || inside.clone())
+                .drag_out(
+                    move || DragPayload::Text(outside.clone()),
+                    DragActions::COPY | DragActions::MOVE,
+                )
+                .on_drag_action(move |action| {
+                    if action == DragAction::Move {
+                        all.update(|notes| notes.retain(|note| *note != moved));
+                    }
+                })
+        },
+    ))
+    .child(show(move || can_leave, || label("Drag a note into another app.")));
+```
+
+When another app has taken the drop, `on_drag_action` tells what it did, and then `on_drag_end` receives `true`. Delete the original only at `DragAction::Move`. A drop that another app refuses or gives up halfway reports no action, and `on_drag_end` receives `false`.
+
+Any app under the pointer can read the payload before the drop, so give away only what the drag is about. Files need absolute paths. The preview goes along with the pointer as a still picture.
+
+The window system runs such a drag from its first moment. This works on Wayland. Elsewhere, and for a drag with a finger, the drag stays in its window like one without `drag_out`. `supports(Capability::DragOut)` tells which one it is. Wayland has no links to the original, so a source that allows only `DragActions::LINK` stays in the app there. `supports(Capability::DragLink)` tells whether the window system has them. In the `files` example, drag a path from the list into a file manager.
+
+## Dragging between windows
+
+A drag with `drag_out` also goes from one window of the app to another where `Capability::DragOut` is there. A `drop_target` in any window receives the original value of `drag_source`, not a copy that went through the system, and shows its `drop_style` while the drag is over it. `on_drag_end` runs once in the window where the drag began, wherever it ends. `on_drag_action` does not run for a drop inside of the app. `on_drag_miss` runs only for a drop in the window of the source, because its position is in that window.
+
 ## Reorderable lists
 
 `reorderable_list(items, key, estimate, row)` takes a `RwSignal<Vec<T>>` and writes the new order back to it. Give each item a unique, stable key and supply the estimated row height in logical pixels. The example below uses IDs as keys so a track keeps its identity when it moves.

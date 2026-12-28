@@ -68,6 +68,42 @@ fn typed_in_app_drag() {
 }
 
 #[test]
+fn notes_for_other_apps() {
+    use smudge::commands::{Capability, supports};
+    use smudge::core::drag::{DragAction, DragActions, DragPayload};
+    use smudge::prelude::*;
+
+    let notes = RwSignal::new(vec![String::from("Buy milk"), String::from("Call Ada")]);
+    let rows = notes.clone();
+    let can_leave = supports(Capability::DragOut);
+    let list = column()
+        .child(for_each(
+            move || rows.get(),
+            |note| note.clone(),
+            move |note| {
+                let (inside, outside) = (note.clone(), note.clone());
+                let (moved, all) = (note.clone(), notes.clone());
+                panel()
+                    .padding(px(8.0))
+                    .child(label(note))
+                    .drag_source(move || inside.clone())
+                    .drag_out(
+                        move || DragPayload::Text(outside.clone()),
+                        DragActions::COPY | DragActions::MOVE,
+                    )
+                    .on_drag_action(move |action| {
+                        if action == DragAction::Move {
+                            all.update(|notes| notes.retain(|note| *note != moved));
+                        }
+                    })
+            },
+        ))
+        .child(show(move || can_leave, || label("Drag a note into another app.")));
+
+    drop(list);
+}
+
+#[test]
 fn reorderable_playlist() {
     use smudge::prelude::*;
     use smudge::widgets::reorderable_list;

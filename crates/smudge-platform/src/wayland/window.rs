@@ -46,6 +46,7 @@ use super::toplevel::Toplevel;
 use super::{Shell, State};
 use crate::backend::{SurfaceInfo, SurfaceRequest};
 use crate::color_scheme::Watch;
+use crate::drag_out::DragIcon;
 use crate::driver::usable;
 use crate::error::PlatformError;
 #[cfg(feature = "gpu")]
@@ -54,6 +55,7 @@ use crate::present::Presenter;
 use crate::raw_handle::OwnedSurface;
 use crate::renderer::RendererChoice;
 use crate::wayland_data_device::WaylandDataDevice;
+use smudge_core::app::DragOut;
 
 /// How many keys wait for the first frame of a window. Those that come after them
 /// are dropped, so that what is typed keeps its order.
@@ -1334,6 +1336,27 @@ impl LayerWindow {
     /// Lets `watch` run for as long as the app does.
     pub(crate) fn keep(&self, watch: Watch) {
         self.0.shell.watches.borrow_mut().push(watch);
+    }
+
+    /// Lets the compositor run a drag that began in the window, and returns whether it
+    /// was asked to.
+    pub(crate) fn start_drag(&self, out: &DragOut) -> bool {
+        let data = self.0.shell.data.as_ref();
+        data.is_some_and(|data| data.start_drag(out, |surface| self.0.name_of(surface).is_some()))
+    }
+
+    /// Shows `icon` beside the pointer that drags.
+    pub(crate) fn show_drag(&self, icon: &DragIcon) {
+        if let Some(data) = &self.0.shell.data {
+            data.show_drag(icon);
+        }
+    }
+
+    /// Ends the drag that the compositor runs for the app.
+    pub(crate) fn end_drag(&self) {
+        if let Some(data) = &self.0.shell.data {
+            data.end_drag();
+        }
     }
 
     /// Opens the system's clipboard, or one in memory when there is none.

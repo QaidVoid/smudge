@@ -31,7 +31,9 @@ use smudge_core::geometry::Point;
 use smudge_core::input::InputEvent;
 use smudge_core::window::SurfaceId;
 use wayland_client::backend::{Backend, WaylandError};
-use wayland_client::globals::{GlobalListContents, registry_queue_init};
+use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
+use wayland_client::protocol::wl_compositor::WlCompositor;
+use wayland_client::protocol::wl_shm::WlShm;
 use wayland_client::protocol::{
     wl_callback, wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source,
     wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_surface, wl_touch,
@@ -46,16 +48,19 @@ use crate::clipboard::{
     Asked, BestMime, READ_LIMIT as TEXT_LIMIT, READ_TIMEOUT as TEXT_TIMEOUT, SECRET_MIME, Slot,
     TEXT_MIMES, flush_within, offered, read_later, read_to_end_with, serve_as, text_of,
 };
+use crate::drag_out::DragNews;
 
+mod drag_out;
 mod drag_reader;
 mod primary;
+use drag_out::{Outgoing, Press};
 use drag_reader::{Completion, ReadId, Reader, Transfers};
 use primary::Primary;
 
 /// The type a file manager offers its file list under.
 const URI_LIST_MIME: &str = "text/uri-list";
 
-/// Private text subtype used to recognize an actual core selection echo.
+/// Private text subtype by which the app knows what it copied or drags itself.
 const COPY_TAG_PREFIX: &str = "text/x-smudge-selection-";
 
 /// How long a released drag may wait for its file list.
@@ -146,6 +151,7 @@ impl WaylandDataDevice {
         };
         Some(Self(Rc::new(RefCell::new(Client {
             connection,
+            globals,
             queue,
             state,
             bell,
@@ -214,6 +220,7 @@ impl WaylandDataDevice {
     /// for it next, because the one that it was meant for hides.
     pub(crate) fn forget(&self, surface: SurfaceId) {
         let state = &mut self.0.borrow_mut().state;
+        state.forget_drag(surface);
         let drops = state.drops.values_mut().map(|drop| &mut drop.surface);
         let drags = state.seats.values_mut().map(|seat| &mut seat.drag.surface);
         for over in drops.chain(drags) {
@@ -233,6 +240,8 @@ impl WaylandDataDevice {
 struct Client {
     /// Shares the connection of the windows.
     connection: Connection,
+    /// What the compositor has.
+    globals: GlobalList,
     /// Receives our data and input events alongside the queue of the windows.
     queue: EventQueue<State>,
     /// Dispatch state, accessed only on the main thread.
@@ -564,6 +573,14 @@ struct State {
     /// The offers whose files were dropped, each with the surface they are for,
     /// until it is known whether that is still there.
     dropped: Vec<(Option<SurfaceId>, wl_data_offer::WlDataOffer)>,
+    /// The drag of the app that the compositor runs.
+    outgoing: Option<Outgoing>,
+    /// What the app has to hear of it.
+    news: Vec<DragNews>,
+    /// What makes the picture beside the pointer, since the first drag of the app.
+    makers: Option<(WlCompositor, WlShm)>,
+    /// The reasons to keep a drag in the app that were told.
+    excused: Vec<&'static str>,
 }
 
 impl State {
@@ -592,6 +609,9 @@ impl State {
 
     /// Releases this seat without touching another seat's drag or selection.
     fn remove_seat(&mut self, name: u32) {
+        if self.drags_from(name) {
+            self.lose_drag();
+        }
         if let Some(seat) = self.seats.remove(&name) {
             if let Some(offer) = &seat.drag.offer {
                 offer.cancel_read(self.transfers.as_ref());
@@ -770,6 +790,9 @@ impl State {
         ) -> Option<ReadId>,
     ) {
         for (name, event) in std::mem::take(&mut self.drags) {
+            let Some(event) = self.carry(name, event, &mut target) else {
+                continue;
+            };
             let Some(seat) = self.seats.get_mut(&name) else {
                 if let wl_data_device::Event::Enter {
                     id: Some(offer), ..
@@ -989,14 +1012,19 @@ struct CopyText {
 impl CopyText {
     /// Assigns an ephemeral tag distinct from other applications' offers.
     fn new(seat: u32, text: Arc<str>) -> Self {
-        let hash = RandomState::new();
-        let tag = format!(
-            "{COPY_TAG_PREFIX}{:016x}{:016x}",
-            hash.hash_one(0_u8),
-            hash.hash_one(1_u8)
-        );
+        let tag = fresh_tag();
         Self { seat, text, tag }
     }
+}
+
+/// Returns a type that no other source has.
+fn fresh_tag() -> String {
+    let hash = RandomState::new();
+    format!(
+        "{COPY_TAG_PREFIX}{:016x}{:016x}",
+        hash.hash_one(0_u8),
+        hash.hash_one(1_u8)
+    )
 }
 
 /// Either our retained text or a transfer requested from a selection offer.
@@ -1034,6 +1062,8 @@ struct Seat {
     primary: Option<Primary>,
     /// Any drag in progress on this seat.
     drag: DragState,
+    /// What the pointer holds, with which a drag of the app can begin.
+    press: Press,
 }
 
 impl Seat {
@@ -1052,6 +1082,7 @@ impl Seat {
             pending: None,
             primary: None,
             drag: DragState::default(),
+            press: Press::default(),
         }
     }
 
@@ -1116,6 +1147,7 @@ impl Seat {
         if let Some(device) = self.pointer.take().filter(|device| device.version() >= 3) {
             device.release();
         }
+        self.press = Press::default();
     }
 
     /// Drops the touch interface after loss of capability.
@@ -1288,6 +1320,10 @@ impl Dispatch<wl_pointer::WlPointer, u32> for State {
         {
             return;
         }
+        if let Some(seat) = state.seats.get_mut(name) {
+            seat.press.follow(&event);
+        }
+        state.check_drag(*name, &event);
         if let wl_pointer::Event::Button { serial, .. } = event {
             state.serial(*name, serial, false);
         }

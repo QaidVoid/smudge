@@ -332,6 +332,25 @@ impl Wayland {
         self.connection.flush().expect("the compositor listens");
     }
 
+    /// Moves the pointer to `x` and `y` of the output on the left.
+    pub(crate) fn point(&self, x: u32, y: u32) {
+        self.pointer.motion_absolute(0, x, y, 2560, 720);
+        self.pointer.frame();
+        self.connection.flush().expect("the compositor listens");
+    }
+
+    /// Presses or releases the primary button where the pointer is.
+    pub(crate) fn press(&self, pressed: bool) {
+        let state = if pressed {
+            ButtonState::Pressed
+        } else {
+            ButtonState::Released
+        };
+        self.pointer.button(0, 0x110, state);
+        self.pointer.frame();
+        self.connection.flush().expect("the compositor listens");
+    }
+
     /// Turns the wheel down by a notch at `x` and `y` of the output on the left.
     pub(crate) fn scroll(&self, x: u32, y: u32) {
         self.pointer.motion_absolute(0, x, y, 2560, 720);

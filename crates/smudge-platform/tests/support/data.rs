@@ -30,6 +30,7 @@ use wayland_server::protocol::wl_data_source::{self, WlDataSource};
 use wayland_server::protocol::wl_keyboard::KeyState;
 use wayland_server::protocol::wl_pointer::ButtonState;
 use wayland_server::protocol::wl_seat::WlSeat;
+use wayland_server::protocol::wl_surface::WlSurface;
 use wayland_server::{
     Client as Peer, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
 };
@@ -196,6 +197,17 @@ pub(crate) struct Data {
     agreed: Vec<WlDataOffer>,
     /// What the clients said of the drags.
     said: Vec<String>,
+    /// The drags that clients asked for.
+    pub(crate) started: Vec<Started>,
+}
+
+/// A drag that a client asked for.
+#[derive(Clone)]
+pub(crate) struct Started {
+    pub(crate) source: WlDataSource,
+    pub(crate) origin: WlSurface,
+    pub(crate) icon: Option<WlSurface>,
+    pub(crate) serial: u32,
 }
 
 impl Desk {
@@ -262,7 +274,40 @@ impl Desk {
         let (_, device) = each.find(|(_, one)| theirs(one)).expect("a device");
         let device = device.clone();
         let types: Vec<_> = types.iter().map(|one| String::from(*one)).collect();
-        let offer = self.offer(&device, Origin::Check, &types);
+        self.enter(&device, at, Origin::Check, &types, (x, y));
+    }
+
+    /// Moves the last drag that a client asked for over the surface numbered `at`, to
+    /// `x` and `y` of it.
+    pub(crate) fn carry(&mut self, at: usize, (x, y): (f64, f64)) {
+        let source = self.data.started.last().expect("a drag").source.clone();
+        let client = self.surfaces[at].object.client();
+        let mut each = self.data.devices.iter();
+        let is_theirs = |one: &WlDataDevice| one.is_alive() && one.client() == client;
+        let (_, device) = each.find(|(_, one)| is_theirs(one)).expect("a device");
+        let device = device.clone();
+        let types = self.types(&source);
+        self.enter(&device, at, Origin::Program(source), &types, (x, y));
+    }
+
+    /// Returns the types that `source` has.
+    pub(crate) fn types(&self, source: &WlDataSource) -> Vec<String> {
+        let mut each = self.data.sources.iter();
+        let (_, types) = each.find(|(one, _)| one == source).expect("a source");
+        types.clone()
+    }
+
+    fn enter(
+        &mut self,
+        device: &WlDataDevice,
+        at: usize,
+        origin: Origin,
+        types: &[String],
+        (x, y): (f64, f64),
+    ) {
+        let surface = self.surfaces[at].object.clone();
+        let device = device.clone();
+        let offer = self.offer(&device, origin, types);
         if device.version() >= 3 {
             offer.source_actions(DndAction::Copy | DndAction::Move);
         }
@@ -271,7 +316,7 @@ impl Desk {
     }
 
     /// Moves what is over a surface to `x` and `y` of it.
-    fn drag_on(&mut self, x: f64, y: f64) {
+    pub(crate) fn drag_on(&mut self, x: f64, y: f64) {
         let (device, _) = self.data.drag.as_ref().expect("a drag");
         device.motion(0, x, y);
     }
@@ -355,10 +400,17 @@ impl Dispatch<WlDataSource, ()> for Desk {
         _: &DisplayHandle,
         _: &mut DataInit<'_, Desk>,
     ) {
-        if let wl_data_source::Request::Offer { mime_type } = request {
-            let mut each = desk.data.sources.iter_mut();
-            let (_, types) = each.find(|(one, _)| one == source).expect("a source");
-            types.push(mime_type);
+        match request {
+            wl_data_source::Request::Offer { mime_type } => {
+                let mut each = desk.data.sources.iter_mut();
+                let (_, types) = each.find(|(one, _)| one == source).expect("a source");
+                types.push(mime_type);
+            }
+            wl_data_source::Request::SetActions { dnd_actions } => {
+                let actions = dnd_actions.into_result().expect("known actions");
+                desk.data.said.push(format!("allows {actions:?}"));
+            }
+            _ => {}
         }
     }
 
@@ -384,8 +436,23 @@ impl Dispatch<WlDataDevice, usize> for Desk {
         _: &DisplayHandle,
         _: &mut DataInit<'_, Desk>,
     ) {
-        let wl_data_device::Request::SetSelection { source, serial } = request else {
-            return;
+        let (source, serial) = match request {
+            wl_data_device::Request::SetSelection { source, serial } => (source, serial),
+            wl_data_device::Request::StartDrag {
+                source,
+                origin,
+                icon,
+                serial,
+            } => {
+                desk.data.started.push(Started {
+                    source: source.expect("content"),
+                    origin,
+                    icon,
+                    serial,
+                });
+                return;
+            }
+            _ => return,
         };
         desk.data.copies.push((*seat, serial));
         let Some(source) = source.filter(|_| !desk.data.refuses) else {
@@ -426,6 +493,12 @@ impl Dispatch<WlDataOffer, Origin> for Desk {
                 dnd_actions,
                 preferred_action,
             } => {
+                if let Origin::Program(source) = origin {
+                    offer.action(DndAction::Copy);
+                    source.action(DndAction::Copy);
+                    desk.data.agreed.push(offer.clone());
+                    return;
+                }
                 let copy = WEnum::Value(DndAction::Copy);
                 if (dnd_actions, preferred_action) == (copy, copy) {
                     offer.action(DndAction::Copy);
@@ -435,7 +508,12 @@ impl Dispatch<WlDataOffer, Origin> for Desk {
                     format!("wants {dnd_actions:?}, best {preferred_action:?}")
                 }
             }
-            Request::Finish if desk.data.agreed.contains(offer) => String::from("finish"),
+            Request::Finish if desk.data.agreed.contains(offer) => {
+                if let Origin::Program(source) = origin {
+                    source.dnd_finished();
+                }
+                String::from("finish")
+            }
             Request::Finish => String::from("finish without an action"),
             _ => return,
         };

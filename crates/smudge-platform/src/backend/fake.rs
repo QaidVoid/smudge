@@ -66,9 +66,22 @@ pub(crate) struct Screen {
     pub(crate) presents: RefCell<Vec<Vec<PixelRect>>>,
     /// Every request that reached the window, as text.
     pub(crate) requests: RefCell<Vec<String>>,
+    /// What was asked of the window system about drags, as text.
+    #[cfg(all(
+        feature = "wayland",
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    pub(crate) drags: RefCell<Vec<String>>,
     /// The links that reached the window, which nobody answers.
     links: RefCell<Vec<UrlRequest>>,
-    /// Whether the window opens no links.
+    /// Whether the window opens no links and runs no drags.
     pub(crate) declines: Cell<bool>,
     /// How many presenters exist.
     pub(crate) presenters: Cell<usize>,
@@ -134,6 +147,62 @@ impl FakeWindow {
             self.screen.links.borrow_mut().push(link);
         }
         true
+    }
+
+    #[cfg(all(
+        feature = "wayland",
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    /// Runs `out`, unless the window system refuses, and records what it is.
+    pub(crate) fn start_drag(&self, out: &smudge_core::app::DragOut) -> bool {
+        let mut drags = self.screen.drags.borrow_mut();
+        drags.push(format!("{:?} {:?}", out.payload, out.actions));
+        !self.screen.declines.get()
+    }
+
+    #[cfg(all(
+        feature = "wayland",
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    /// Records the picture beside the pointer.
+    pub(crate) fn show_drag(&self, icon: &crate::drag_out::DragIcon) {
+        let (width, height) = icon.size;
+        let (first, scale) = (icon.pixels[0], icon.scale);
+        let icon = format!(
+            "icon {width}x{height} {first:08x} at {:?}, {scale}",
+            icon.at
+        );
+        self.screen.drags.borrow_mut().push(icon);
+    }
+
+    #[cfg(all(
+        feature = "wayland",
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    /// Records that the app took its drag back.
+    pub(crate) fn end_drag(&self) {
+        self.screen.drags.borrow_mut().push(String::from("end"));
     }
 
     /// Lends handles that name this window to the code of `surface`.

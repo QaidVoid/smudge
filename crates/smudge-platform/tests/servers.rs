@@ -20,6 +20,9 @@ mod blur;
 #[path = "support/data.rs"]
 mod data;
 #[cfg(target_os = "linux")]
+#[path = "support/drags.rs"]
+mod drags;
+#[cfg(target_os = "linux")]
 #[path = "support/first_windows.rs"]
 mod first_windows;
 #[cfg(target_os = "linux")]
@@ -227,6 +230,7 @@ mod linux {
         "a_started_program_comes_to_the_front",
         "a_screen_reader_follows_a_wayland_window_that_hides",
         "a_wayland_window_that_the_gpu_draws_hides_and_comes_back",
+        "a_dragged_wayland_window_content_reaches_another_program",
     ];
 
     /// Why a check says nothing about any backend.
@@ -304,6 +308,7 @@ mod linux {
             .chain(crate::activation::CHECKS)
             .chain(crate::instances::CHECKS)
             .chain(crate::data::CHECKS)
+            .chain(crate::drags::CHECKS)
             .chain(crate::primary::CHECKS)
             .chain(crate::locks::CHECKS)
             .chain(crate::touch::CHECKS)
@@ -465,6 +470,7 @@ mod linux {
                 .or_else(|| crate::activation::client(name))
                 .or_else(|| crate::instances::client(name))
                 .or_else(|| crate::data::client(name))
+                .or_else(|| crate::drags::client(name))
                 .or_else(|| crate::locks::client(name))
                 .or_else(|| crate::touch::client(name))
                 .or_else(|| crate::own::client(name))

@@ -1,5 +1,6 @@
 //! Two ways to open a file picker, a drop zone for files from the file
-//! manager, and a list of the chosen and dropped paths.
+//! manager, and a list of the chosen and dropped paths, from which files can be
+//! dragged into other apps.
 //!
 //! Run with `cargo run --example files -p smudge`. "Open a file" calls
 //! rfd's synchronous picker on the window's thread, pausing the window
@@ -18,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use rfd::FileDialog;
 use smudge::core::channel::{UiSender, channel};
+use smudge::core::drag::{DragActions, DragPayload};
 use smudge::core::semantics::Role;
 use smudge::core::theme::ColorValue;
 use smudge::prelude::*;
@@ -224,7 +226,8 @@ fn drop_zone(paths: RwSignal<Vec<PathBuf>>) -> impl IntoElement {
         }))
 }
 
-/// The list of the paths the picker chose and the drop zone received.
+/// The list of the paths the picker chose and the drop zone received, which can be
+/// dragged into another app.
 fn chosen(paths: RwSignal<Vec<PathBuf>>) -> impl IntoElement {
     let (counted, empty, rows) = (paths.clone(), paths.clone(), paths.clone());
     column()
@@ -248,10 +251,16 @@ fn chosen(paths: RwSignal<Vec<PathBuf>>) -> impl IntoElement {
                     move || rows.get(),
                     |path| path.clone(),
                     |path| {
+                        let (inside, outside) = (path.clone(), path.clone());
                         panel()
                             .width(pct(100.0))
                             .padding(px(4.0))
                             .child(label(path.display().to_string()))
+                            .drag_source(move || inside.clone())
+                            .drag_out(
+                                move || DragPayload::Files(vec![outside.clone()]),
+                                DragActions::COPY,
+                            )
                     },
                 )
                 .column()

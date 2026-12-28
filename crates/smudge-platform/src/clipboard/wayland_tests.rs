@@ -121,7 +121,7 @@ fn a_program_that_never_ends_its_text_is_given_up_although_it_keeps_sending() {
 #[test]
 fn copy_serves_its_text_and_closes_the_pipe() {
     let (reader, writer) = std::io::pipe().expect("a pipe opens");
-    serve(Arc::from("copied text"), OwnedFd::from(writer));
+    serve(Arc::from(*b"copied text"), OwnedFd::from(writer));
     assert_eq!(
         read_to_end(reader, Duration::from_secs(10), READ_LIMIT),
         Some(b"copied text".to_vec())
@@ -134,7 +134,7 @@ fn copy_serves_all_of_a_large_text_through_a_non_blocking_pipe() {
     let writer = OwnedFd::from(writer);
     rustix::io::ioctl_fionbio(&writer, true).expect("the pipe turns non-blocking");
     let text: String = "0123456789abcdef".repeat(16 * 1024);
-    serve(Arc::from(text.as_str()), writer);
+    serve(Arc::from(text.as_bytes()), writer);
     assert_eq!(
         read_to_end(reader, Duration::from_secs(10), READ_LIMIT),
         Some(text.into_bytes())

@@ -567,7 +567,7 @@ impl Backend {
     pub(crate) fn capabilities(&self) -> Vec<Capability> {
         match *self {
             #[cfg(all(feature = "_window", not(target_os = "android")))]
-            Backend::Winit(ref window) => window.capabilities().to_vec(),
+            Backend::Winit(ref window) => window.capabilities(),
             Backend::External(ref window) if window.has_input_method() => {
                 vec![Capability::Toplevel, Capability::InputMethod]
             }

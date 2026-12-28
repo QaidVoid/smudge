@@ -282,6 +282,9 @@ impl Shell {
         if self.popups.is_some() {
             all.extend(self.offered.get().capabilities());
         }
+        if self.data.as_ref().is_some_and(WaylandDataDevice::drags_out) {
+            all.push(Capability::DragOut);
+        }
         if self.blurs.get() {
             all.push(Capability::BackgroundBlur);
         }

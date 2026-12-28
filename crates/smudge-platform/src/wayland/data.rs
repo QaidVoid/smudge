@@ -1,4 +1,5 @@
-//! The files that people drag over the windows from other programs.
+//! The files that people drag over the windows from other programs, and
+//! the drags of the app itself.
 
 use crate::backend::BackendEvent;
 use crate::driver::Driver;
@@ -7,7 +8,7 @@ use super::Shell;
 use super::text_input::shown_by;
 
 /// Tells the windows of `driver` which files are over them and which fell. One
-/// behind the lock of the session hears of none.
+/// behind the lock of the session hears of none. Tells the app of its own drag too.
 pub(super) fn tell(shell: &Shell, driver: &mut Driver) {
     let Some(data) = &shell.data else {
         return;
@@ -27,5 +28,8 @@ pub(super) fn tell(shell: &Shell, driver: &mut Driver) {
             break;
         }
         driver.event(surface, BackendEvent::Input(vec![input]));
+    }
+    for news in data.drag_news() {
+        driver.hear_of_drag(news);
     }
 }

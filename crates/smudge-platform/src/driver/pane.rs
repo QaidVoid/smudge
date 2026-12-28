@@ -1435,7 +1435,31 @@ impl Pane {
 
     /// Hands `input` to the app and asks for the frame it needs.
     pub(crate) fn input(&mut self, app: &mut App, input: InputEvent) {
+        #[cfg(all(
+            feature = "wayland",
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        let dragging = app.is_dragging_out();
         self.dispatch(app, input);
+        #[cfg(all(
+            feature = "wayland",
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        self.follow_drag(app, dragging);
         self.redraw_if_needed(app);
     }
 }

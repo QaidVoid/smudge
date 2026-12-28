@@ -79,7 +79,7 @@ use crate::{present::PresentStatsHandle, window::FrameHook};
 ))]
 use smudge_core::app::FrameOutput;
 
-mod pane;
+pub(crate) mod pane;
 
 pub(crate) use pane::Pane;
 use pane::{Drawn, Pace};
@@ -1160,6 +1160,18 @@ impl Driver {
         if self.pane(surface).is_some_and(|pane| pane.draws(closing)) {
             self.watch_motion();
             let drawn = self.on(surface, draw).transpose()?;
+            #[cfg(all(
+                feature = "wayland",
+                unix,
+                not(any(
+                    target_os = "redox",
+                    target_family = "wasm",
+                    target_os = "android",
+                    target_os = "ios",
+                    target_os = "macos"
+                ))
+            ))]
+            self.show_drag_preview(surface);
             #[cfg(not(target_arch = "wasm32"))]
             {
                 self.late = None;
@@ -1352,7 +1364,7 @@ impl Driver {
     /// once the effects that may still ask for one have run.
     ///
     /// What is left after [`MAX_REQUEST_ROUNDS`] waits for the next turn.
-    fn run_requests(&mut self) {
+    pub(crate) fn run_requests(&mut self) {
         #[cfg(target_arch = "wasm32")]
         self.obey();
         #[cfg(not(target_arch = "wasm32"))]

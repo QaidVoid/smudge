@@ -172,6 +172,8 @@ When two seats write in one window, the composed text belongs to the one that co
 
 `wayland_data_device.rs` holds the clipboard and the file drags of a connection, for both backends on Wayland. It has an event queue of its own, and a second object for each seat, which tells it the serials that a copy needs.
 
+A drag that leaves the app starts there too, with the serial of the press that is still held. Without such a press the drag stays in the app. The compositor reports the drag over the app's own windows like any other one, with an offer that has a random type of this drag. The offer with that type goes to the app as its own drag, and nothing is read from it. A drag ends for the app with `dnd_finished` or `cancelled` of its source.
+
 A window of the windowing library does not tell when the shared socket has news for that queue. A thread reads the socket there. The backend for layer surfaces reads its socket itself, in the one place where its loop sleeps, and the thread follows only the pipes of drags. It sleeps while there are none. An event that something else reads, such as a roundtrip of the app, rings the bell of the loop.
 
 A paste into a field reads the pipe in a thread of its own, and the text comes back as a message. The thread ends after a second without a byte, and after ten seconds in any case. The field keeps its pastes in a queue, so a slow program cannot change their order.

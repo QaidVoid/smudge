@@ -101,6 +101,18 @@ mod cover;
 mod desktop_theme;
 #[cfg(feature = "_devtools")]
 mod devtools;
+#[cfg(all(
+    feature = "wayland",
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+mod drag_out;
 mod driver;
 #[cfg(all(
     feature = "embed",
