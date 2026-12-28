@@ -410,7 +410,7 @@ impl WidgetTree {
 
     /// Returns how far the shadows of `root` reach over its margin at each edge,
     /// in whole logical pixels.
-    fn shadow_around(&self, root: WidgetId) -> Edges<f32> {
+    pub(super) fn shadow_around(&self, root: WidgetId) -> Edges<f32> {
         let node = &self.nodes[root];
         let margin = node.layout.margin;
         let mut reach = Edges::all(0.0_f32);

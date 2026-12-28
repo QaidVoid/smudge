@@ -125,6 +125,8 @@ impl WidgetTree {
         // with no clip or offset around it.
         for overlay in &self.overlays {
             let is_here = self.nodes[overlay.root].canvas == Canvas::WINDOW;
+            #[cfg(not(target_arch = "wasm32"))]
+            let is_here = is_here && !self.is_lifted(overlay);
             if is_here && self.overlay_shown(overlay) {
                 self.emit(overlay.root, list, pieces.as_mut());
             }

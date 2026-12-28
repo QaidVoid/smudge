@@ -33,6 +33,8 @@ use crate::tree::{WidgetId, WidgetTree};
 use crate::window::{PopupPlace, SurfaceId, locale};
 
 mod activation;
+#[cfg(not(target_arch = "wasm32"))]
+mod drags;
 mod editor;
 #[cfg(not(target_arch = "wasm32"))]
 mod open;
@@ -44,6 +46,8 @@ pub use crate::restore::{on_save_state, restored_state};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use activation::Activations;
 pub use activation::{Activation, on_activate};
+#[cfg(not(target_arch = "wasm32"))]
+pub use drags::{DragOut, DragPreview};
 pub use surfaces::SurfaceMut;
 use surfaces::{Held, Others, Surface, SurfaceOwner};
 
@@ -246,6 +250,12 @@ pub struct App {
     /// The clipboard the app's handlers copy and paste through, when one is
     /// installed.
     clipboard: Option<crate::clipboard::Slot>,
+    /// A drag that began and that nobody took yet.
+    #[cfg(not(target_arch = "wasm32"))]
+    leaving: Option<DragOut>,
+    /// The drag that the window system runs.
+    #[cfg(not(target_arch = "wasm32"))]
+    carried: Option<drags::Carried>,
     /// Whether a surface closed that is not dropped yet.
     #[cfg(not(target_arch = "wasm32"))]
     any_closed: bool,
@@ -392,6 +402,10 @@ impl App {
             languages: Vec::new(),
             direction_app: false,
             clipboard: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            leaving: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            carried: None,
             #[cfg(not(target_arch = "wasm32"))]
             any_closed: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1894,6 +1908,13 @@ impl App {
         if let InputEvent::WindowFocus(true) = event {
             self.take_focus_from_others();
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let InputEvent::Key(key) = &event
+            && (key.pressed && key.key == Key::Escape)
+            && self.is_dragging_out()
+        {
+            return self.end_drag_out(None);
+        }
         if let Some(by_finger) = event.by_finger() {
             self.surface.set_by_finger(by_finger);
         }
@@ -1989,6 +2010,8 @@ impl App {
             }
         }
         self.surface.tree.ask_by_finger(None);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.note_drag();
         self.note_handled();
     }
 

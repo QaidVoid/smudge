@@ -42,6 +42,9 @@ use crate::widget::{AvailableSpace, MeasureInput, Widget};
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "beside.rs"]
 pub(crate) mod beside;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "carried.rs"]
+mod carried;
 #[path = "tree_cascade.rs"]
 mod cascade;
 #[path = "display_list_pass.rs"]
@@ -1158,6 +1161,12 @@ pub(crate) struct WidgetTree {
     /// The in-app drag of a held press on a drag source, armed at the press
     /// and in the air once the pointer has moved past it.
     dnd: Option<interaction::ActiveDrag>,
+    /// Whether that drag left its source since the app last looked.
+    #[cfg(not(target_arch = "wasm32"))]
+    dnd_began: bool,
+    /// The source of the drag that the window system runs, until the next press.
+    #[cfg(not(target_arch = "wasm32"))]
+    lifted: Option<WidgetId>,
     /// The node that hears the hover of files from outside the window, until
     /// the files leave it or the hover is cancelled.
     file_hover: Option<WidgetId>,
@@ -1435,6 +1444,10 @@ impl WidgetTree {
             pointer_locks: Vec::new(),
             drag: None,
             dnd: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            dnd_began: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            lifted: None,
             file_hover: None,
             early_release: EarlyRelease::None,
             touch: touch::Touch::default(),

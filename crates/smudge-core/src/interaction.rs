@@ -14,6 +14,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::animation::ClipCorners;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::drag::{DragAction, DragActions, DragPayload};
 use crate::dropped_file::DroppedFile;
 use crate::editor::EditorOrigin;
 use crate::element::GestureOrder;
@@ -332,6 +334,12 @@ pub(crate) struct DndHandlers {
     pub(crate) drag_end: Option<Box<dyn FnMut(bool)>>,
     /// Runs for a release inside the window with no accepting target.
     pub(crate) drag_miss: Option<Box<dyn FnMut(Point)>>,
+    /// Builds what other apps get, and says what they may do with it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) out: Option<(Box<dyn Fn() -> DragPayload>, DragActions)>,
+    /// Runs with what another app did with it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) drag_action: Option<Box<dyn FnMut(DragAction)>>,
     /// Builds the preview shown at the pointer while the drag is in the
     /// air, shared with the overlay the element mounted for the source, so
     /// a [`drag_preview`](crate::element::Element::drag_preview) set after
@@ -505,15 +513,15 @@ enum DragDelivery {
 pub(crate) struct ActiveDrag {
     /// The node the drag started on, whose handlers built the payload, hear
     /// how the drag ended and own the preview.
-    source: WidgetId,
+    pub(super) source: WidgetId,
     /// What the source carries, held for the drag's duration. `None` while
     /// the drag has not left the source yet.
-    payload: Option<Rc<dyn Any>>,
+    pub(super) payload: Option<Rc<dyn Any>>,
     /// The point the press began at, in window coordinates, which decides
     /// when the drag leaves the source.
     began_at: Point,
     /// The node the drag hovers that accepts the payload, if one does.
-    target: Option<WidgetId>,
+    pub(super) target: Option<WidgetId>,
 }
 
 /// Returns `point` moved into `rect`, a hair inside its far edges so the
@@ -832,6 +840,10 @@ impl WidgetTree {
             .get(target)
             .is_some_and(|node| super::touch::is_source(&node.handlers));
         if holds_source {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.lifted = None;
+            }
             self.dnd = Some(ActiveDrag {
                 source: target,
                 payload: None,
@@ -3619,6 +3631,10 @@ impl WidgetTree {
                     return;
                 };
                 self.open_preview(source);
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.dnd_began = true;
+                }
                 drag.payload = Some(payload.clone());
                 payload
             }
@@ -3649,7 +3665,11 @@ impl WidgetTree {
 
     /// Returns the deepest enabled node under `position` whose drop target
     /// accepts `payload`.
-    fn drop_target_at(&self, position: Point, payload: &Rc<dyn Any>) -> Option<WidgetId> {
+    pub(super) fn drop_target_at(
+        &self,
+        position: Point,
+        payload: &Rc<dyn Any>,
+    ) -> Option<WidgetId> {
         let mut next = self.hit_any(position, false);
         while let Some(id) = next {
             let node = self.nodes.get(id)?;
@@ -3728,7 +3748,7 @@ impl WidgetTree {
     }
 
     /// Hides the preview of the drag of `source`.
-    fn close_preview(&mut self, source: WidgetId) {
+    pub(super) fn close_preview(&mut self, source: WidgetId) {
         if let Some(dnd) = self
             .nodes
             .get(source)
@@ -3820,7 +3840,7 @@ impl WidgetTree {
 
     /// Runs the drop handler of the target `id` with `payload` inside its
     /// owner.
-    fn run_drop(&mut self, id: WidgetId, payload: Rc<dyn Any>, at: Point) {
+    pub(super) fn run_drop(&mut self, id: WidgetId, payload: Rc<dyn Any>, at: Point) {
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
@@ -3836,7 +3856,7 @@ impl WidgetTree {
         });
     }
 
-    fn run_drag_miss(&mut self, id: WidgetId, position: Point) {
+    pub(super) fn run_drag_miss(&mut self, id: WidgetId, position: Point) {
         if !self.can_receive_input(id) {
             return;
         }
@@ -3856,7 +3876,7 @@ impl WidgetTree {
     }
 
     /// Runs the drag-end handler of the source `id` inside its owner.
-    fn run_drag_end(&mut self, id: WidgetId, dropped: bool) {
+    pub(super) fn run_drag_end(&mut self, id: WidgetId, dropped: bool) {
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
@@ -3868,6 +3888,24 @@ impl WidgetTree {
                 .and_then(|dnd| dnd.drag_end.as_mut())
             {
                 drag_end(dropped);
+            }
+        });
+    }
+
+    /// Runs the handler of the source `id` that hears what another app did.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn run_drag_action(&mut self, id: WidgetId, action: DragAction) {
+        let Some(owner) = self.owner(id).cloned() else {
+            return;
+        };
+        owner.with(|| {
+            if let Some(handler) = self
+                .nodes
+                .get_mut(id)
+                .and_then(|node| node.handlers.dnd.as_mut())
+                .and_then(|dnd| dnd.drag_action.as_mut())
+            {
+                handler(action);
             }
         });
     }

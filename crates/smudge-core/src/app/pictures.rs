@@ -144,7 +144,7 @@ impl App {
 
     /// Returns where the overlay is that this surface shows, in the coordinates of
     /// its window.
-    fn picture_origin(&self) -> Point {
+    pub(super) fn picture_origin(&self) -> Point {
         let shown = self.surface.picture;
         let picture = shown.and_then(|shown| self.window().tree.picture(shown.canvas));
         picture.map_or(Point::default(), |picture| picture.area.origin())

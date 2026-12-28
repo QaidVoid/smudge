@@ -18,6 +18,7 @@ pub mod channel;
 pub mod clipboard;
 mod damage;
 pub mod diagnostics;
+pub mod drag;
 pub mod dropped_file;
 pub mod editor;
 pub mod element;

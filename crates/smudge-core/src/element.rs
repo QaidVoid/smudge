@@ -44,6 +44,7 @@ use std::hash::Hash;
 use std::rc::{Rc, Weak};
 
 use crate::animation::Spring;
+use crate::drag::{DragAction, DragActions, DragPayload};
 use crate::dropped_file::DroppedFile;
 use crate::geometry::{Color, Corners, Point, Rect, Size};
 use crate::input::{ButtonEvent, ClipboardAction, GestureEvent, Handled, KeyEvent};
@@ -3561,7 +3562,8 @@ impl<W: Widget> Element<W> {
     /// target took its payload.
     ///
     /// It runs once per drag: `true` when a release handed the payload to a
-    /// [`drop_target`](Self::drop_target) that accepted it, `false` when the
+    /// [`drop_target`](Self::drop_target) that accepted it or when another app took
+    /// what [`drag_out`](Self::drag_out) gave it, `false` when the
     /// release happened over nothing or over a node that refused it, when
     /// Escape ended the drag, when another press took the pointer while the
     /// drag was in the air, or when the window lost the input focus while
@@ -3569,6 +3571,71 @@ impl<W: Widget> Element<W> {
     pub fn on_drag_end(mut self, handler: impl FnMut(bool) + 'static) -> Self {
         let dnd = self.handlers.dnd.get_or_insert_with(Default::default);
         dnd.drag_end = Some(Box::new(crate::hot::wrap1_mut(handler)));
+        self
+    }
+
+    /// Gives other apps what `payload` builds when a drag of the node reaches them, and
+    /// lets them do one of `actions` with it.
+    ///
+    /// It needs a [`drag_source`](Self::drag_source) on the same element, whose payload
+    /// is still what the targets inside of the app get, in every window of the app.
+    /// `payload` runs once, when the drag leaves the node. What another app did with it
+    /// comes to [`on_drag_action`](Self::on_drag_action), and
+    /// [`on_drag_end`](Self::on_drag_end) hears `true` then.
+    ///
+    /// This has no effect without
+    /// [`Capability::DragOut`](crate::window::Capability::DragOut), for a drag with a
+    /// finger, and where the window system knows none of `actions`. The drag stays in
+    /// its window there.
+    ///
+    /// ```
+    /// use smudge_core::drag::{DragAction, DragActions, DragPayload};
+    /// use smudge_core::widget::panel;
+    ///
+    /// let note = "Buy milk".to_string();
+    /// let text = note.clone();
+    /// let row = panel()
+    ///     .drag_source(move || note.clone())
+    ///     .drag_out(
+    ///         move || DragPayload::Text(text.clone()),
+    ///         DragActions::COPY | DragActions::MOVE,
+    ///     )
+    ///     .on_drag_action(|action| {
+    ///         if action == DragAction::Move {
+    ///             // Remove the note.
+    ///         }
+    ///     });
+    /// ```
+    pub fn drag_out(
+        mut self,
+        payload: impl Fn() -> DragPayload + 'static,
+        actions: DragActions,
+    ) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let payload = crate::hot::wrap(payload);
+            let dnd = self.handlers.dnd.get_or_insert_with(Default::default);
+            dnd.out = Some((Box::new(payload), actions));
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (&mut self, payload, actions);
+        self
+    }
+
+    /// Runs `handler` once when another app has taken a drag of this node, with what it
+    /// did, before [`on_drag_end`](Self::on_drag_end) hears `true`.
+    ///
+    /// It never runs for a drop inside of the app, nor for a drag that another app let
+    /// go of before it had everything. So a source can delete what it gave away at
+    /// [`DragAction::Move`].
+    pub fn on_drag_action(mut self, handler: impl FnMut(DragAction) + 'static) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let dnd = self.handlers.dnd.get_or_insert_with(Default::default);
+            dnd.drag_action = Some(Box::new(crate::hot::wrap1_mut(handler)));
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (&mut self, handler);
         self
     }
 

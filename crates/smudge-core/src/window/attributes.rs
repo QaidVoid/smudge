@@ -375,6 +375,15 @@ pub enum Capability {
     /// compositor can offer it to an app whose first window has the role
     /// [`SurfaceRole::Layer`].
     SessionLock,
+    /// Handing what is dragged to other apps, and to the other windows of this one.
+    ///
+    /// A Wayland compositor can offer it. Where it is missing, a drag stays in its
+    /// window.
+    DragOut,
+    /// Letting another app refer to what is dragged, in place of a copy.
+    ///
+    /// No window system has it yet.
+    DragLink,
 }
 
 impl std::fmt::Display for Capability {
@@ -397,6 +406,8 @@ impl std::fmt::Display for Capability {
             Capability::InputMethod => "composing text with an input method",
             Capability::Activate => "bringing windows to the front with tokens",
             Capability::SessionLock => "locking the session",
+            Capability::DragOut => "dragging something out of the app",
+            Capability::DragLink => "dragging a link to something",
         })
     }
 }
