@@ -264,11 +264,13 @@ Each part of the example is a file to start from:
 |---|---|
 | `title_bars.rs` | The one `Embedded` behind everything the compositor draws, and the title bars. |
 | `windows.rs` | The order, the size and the menu of the windows, and the field that renames one. |
-| `panel.rs` | A panel along the bottom that lists the windows and shows the time. Maximized windows leave its space free. |
-| `launcher.rs` | A field that finds a program by its name and starts it. |
+| `panel.rs` | A panel along the bottom that lists the windows and shows the time. Maximized windows leave its space free. A file that somebody drops on it opens. |
+| `launcher.rs` | A field that finds a program by its name and starts it. Dragging a program out of it gives another one its command. |
 | `layers.rs` | Bars, launchers, notifications and wallpapers of other programs, through `zwlr_layer_shell_v1`. |
 | `pointer.rs`, `keyboard.rs` | Who gets the pointer and each key. |
-| `popups.rs` | The menus that the programs open. |
+| `cursor.rs` | What the pointer looks like: the shape or the picture of a program, or what the app asks for. |
+| `drag.rs` | Drags between programs, and between those and the app. |
+| `popups.rs` | The menus that the programs open from their windows and bars. |
 | `text_input.rs`, `input_method.rs`, `virtual_keyboard.rs` | The input method of the desktop. |
 | `protocols.rs` | What else the programs ask for. |
 | `drawing.rs` | When a frame is due, and what it contains. |
@@ -280,7 +282,9 @@ The panel and the launcher belong to the compositor itself. They need no protoco
 - A surface that wants the keyboard alone has it as long as it shows above the windows. Only the window menu and the launcher of the compositor come before it, and it has the keyboard again when they close. One that wants it on demand gets it with a press, until the next press on something else.
 - A surface above the windows hides them, and one below them is the wallpaper or a widget on it.
 
-The example has one output and puts every surface there. The menus of such surfaces close at once, and a window manager has to place them and give them the pointer and the keyboard. The toolkit behind the example ends a debug build when a program asks for a side of more than 2,147,483,647 pixels, and a release build takes that for no wish.
+- A menu of a bar opens above all windows and stays on the output. It gets the pointer and the keyboard as the menu of a window does, also when the bar itself wants no keys. It closes when its bar hides.
+
+The example has one output and puts every surface there. The toolkit behind the example ends a debug build when a program asks for a side of more than 2,147,483,647 pixels, and a release build takes that for no wish.
 
 A window manager has three parts, and it helps to know which one a question belongs to:
 
@@ -298,7 +302,29 @@ The menus that the programs open themselves are popups of the window system, and
 - While a menu is open, all windows of its program still hear of the pointer. The example leaves their order as it is, and a window manager may raise the one that is pressed as long as the menu keeps the keyboard.
 - The newest popup is on top, and each is above the one it belongs to. A program that closes them in another order gets an error.
 
+The toolkit carries a drag from program to program and knows nothing of the surfaces that Smudge draws. `drag.rs` closes that gap, and these rules are worth to know before you change it:
+
+- Nobody but the drag hears of the pointer until the last button comes up. Escape ends it without a drop, and so does the loss of the mouse. The pointer leaves the programs first then, because the toolkit takes the end of its grab for a drop.
+- A program names its files only when somebody asks, and it may take its time. The example asks when the drag first reaches the app and never waits for the answer. A drop that comes before it is delivered with it.
+- The toolkit tells a program that nobody took its drag when it falls on a surface of the app, because no program was below it. The files arrive all the same. The program must only not count on hearing so.
+
 Several `Embedded` fit apps that have nothing to do with each other. All of them stay on the thread that created them.
+
+### From the example to a display of its own
+
+The example shows its output in a window of your desktop. On a bare console, `nested.rs` goes and the display, the input devices and the session take its place. The toolkit has all of these behind features, and the rest of the example stays. The steps below follow from its documentation, and nobody has run them with this example yet. Take them in this order, because each one can be tried before the next:
+
+1. **The session** (`backend_session_libseat`). `LibSeatSession` opens the devices without root rights. Give the compositor a key that ends it before anything else, and let Control, Alt and a function key call `change_vt`. Without them there is no way back from a black screen.
+2. **The input devices** (`backend_libinput`, `backend_udev`). A `LibinputInputBackend` on the session delivers keys, buttons and the wheel, which go to the same calls that `nested.rs` makes. A mouse reports how far it moved, so add that to the last place and keep the sum on the output.
+3. **The display** (`backend_drm`). `primary_gpu` finds the card, and the session opens it for a `DrmDevice`. Pick a connector that has a display, its preferred mode and a free CRTC, and create the output with that mode and with the size and the name of the display.
+4. **The frames.** A `DrmCompositor` takes the elements that `drawing.rs` collects now, in place of the picture in memory. With a `DumbAllocator` the renderer of the example keeps working and no GPU library is needed. Queue a frame, and plan the next one when `DrmEvent::VBlank` says that it is on the display. That replaces the fixed refresh time.
+5. **The pointer.** No desktop draws it any more. Load the shape that `Compositor::cursor` names from the cursor theme, and put it first in the list with `Kind::Cursor`.
+6. **Leaving and coming back.** When the session pauses, suspend libinput, pause the `DrmDevice`, and release every key and button as `nested.rs` does when it loses the focus. When it is active again, resume both and draw the whole output.
+7. **More than one display.** `UdevBackend` tells when a card or a display changes. The example has one output, so windows, bars and the panel need to know which one they are on.
+
+Programs that draw with the GPU want `linux-dmabuf` too, and then `GlesRenderer` with `backend_gbm` and `backend_egl` replaces the renderer in memory. The pixels of Smudge go through both the same way.
+
+Install libseat, libinput and udev with their development files for the first steps. Try each step on a second console while your own session keeps running on the first one.
 
 ## Targets
 
