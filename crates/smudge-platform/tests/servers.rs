@@ -86,6 +86,9 @@ mod widgets;
 #[path = "support/x11.rs"]
 mod x11;
 #[cfg(all(target_os = "linux", feature = "x11"))]
+#[path = "support/x11_exchange.rs"]
+mod x11_exchange;
+#[cfg(all(target_os = "linux", feature = "x11"))]
 #[path = "support/x11_windows.rs"]
 mod x11_windows;
 #[cfg(all(target_os = "linux", feature = "wayland"))]
@@ -136,12 +139,16 @@ mod linux {
     #[cfg(feature = "x11")]
     use crate::x11::CHECKS as X11;
     #[cfg(feature = "x11")]
+    use crate::x11_exchange::CHECKS as X11_EXCHANGE;
+    #[cfg(feature = "x11")]
     use crate::x11_windows::CHECKS as X11_WINDOWS;
 
     /// Runs the client `name`, if it is one for X11.
     #[cfg(feature = "x11")]
     fn on_x11(name: &str) -> Option<ExitCode> {
-        crate::x11::client(name).or_else(|| crate::x11_windows::client(name))
+        crate::x11::client(name)
+            .or_else(|| crate::x11_windows::client(name))
+            .or_else(|| crate::x11_exchange::client(name))
     }
 
     /// The argument that makes this program a client.
@@ -183,6 +190,8 @@ mod linux {
     const X11: &[(&str, Check)] = &[];
     #[cfg(not(feature = "x11"))]
     const X11_WINDOWS: &[(&str, Check)] = &[];
+    #[cfg(not(feature = "x11"))]
+    const X11_EXCHANGE: &[(&str, Check)] = &[];
 
     #[cfg(not(feature = "x11"))]
     fn on_x11(_: &str) -> Option<ExitCode> {
@@ -388,6 +397,7 @@ mod linux {
             .chain(READERS)
             .chain(X11)
             .chain(X11_WINDOWS)
+            .chain(X11_EXCHANGE)
             .filter(|(name, _)| is_built(name));
         let mut count = 0;
         for (name, check) in checks.clone().filter(|(name, _)| is_picked(name)) {

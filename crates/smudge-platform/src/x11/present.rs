@@ -11,7 +11,7 @@ use smudge_core::geometry::PixelRect;
 use web_time::Instant;
 use x11rb::connection::{Connection as _, RequestConnection as _};
 use x11rb::protocol::shm::{ConnectionExt as _, Seg};
-use x11rb::protocol::xproto::{ConnectionExt as _, Gcontext, ImageFormat, Window};
+use x11rb::protocol::xproto::{ConnectionExt as _, Drawable, Gcontext, ImageFormat, Window};
 
 use super::Shell;
 use super::look::Look;
@@ -134,10 +134,10 @@ impl Segment {
 
 /// Sends the part `rect` of `pixels`, which have `width` words in a row, in as many
 /// requests as their greatest length asks for.
-fn put_strips(
+pub(super) fn put_strips(
     shell: &Shell,
     look: &Look,
-    (window, gc): (Window, Gcontext),
+    (target, gc): (Drawable, Gcontext),
     pixels: &[u32],
     width: u32,
     rect: PixelRect,
@@ -160,7 +160,7 @@ fn put_strips(
             }
             let sent = connection.put_image(
                 ImageFormat::Z_PIXMAP,
-                window,
+                target,
                 gc,
                 strip.0 as u16,
                 strip.1 as u16,

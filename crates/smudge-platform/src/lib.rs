@@ -110,16 +110,19 @@ mod cursor_theme;
 mod desktop_theme;
 #[cfg(feature = "_devtools")]
 mod devtools;
-#[cfg(all(
-    feature = "wayland",
-    unix,
-    not(any(
-        target_os = "redox",
-        target_family = "wasm",
-        target_os = "android",
-        target_os = "ios",
-        target_os = "macos"
-    ))
+#[cfg(any(
+    all(feature = "x11", target_os = "linux"),
+    all(
+        feature = "wayland",
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    )
 ))]
 mod drag_out;
 mod driver;
@@ -209,6 +212,21 @@ mod raw_handle;
 mod a11y_actions;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 mod a11y_delivery;
+#[cfg(any(
+    all(feature = "x11", target_os = "linux"),
+    all(
+        feature = "wayland",
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    )
+))]
+mod exchange;
 #[cfg(all(feature = "_window", target_os = "linux"))]
 mod icon;
 #[cfg(all(feature = "_window", any(target_os = "windows", target_os = "macos")))]

@@ -67,16 +67,19 @@ pub(crate) struct Screen {
     /// Every request that reached the window, as text.
     pub(crate) requests: RefCell<Vec<String>>,
     /// What was asked of the window system about drags, as text.
-    #[cfg(all(
-        feature = "wayland",
-        unix,
-        not(any(
-            target_os = "redox",
-            target_family = "wasm",
-            target_os = "android",
-            target_os = "ios",
-            target_os = "macos"
-        ))
+    #[cfg(any(
+        all(feature = "x11", target_os = "linux"),
+        all(
+            feature = "wayland",
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        )
     ))]
     pub(crate) drags: RefCell<Vec<String>>,
     /// The links that reached the window, which nobody answers.
@@ -149,16 +152,19 @@ impl FakeWindow {
         true
     }
 
-    #[cfg(all(
-        feature = "wayland",
-        unix,
-        not(any(
-            target_os = "redox",
-            target_family = "wasm",
-            target_os = "android",
-            target_os = "ios",
-            target_os = "macos"
-        ))
+    #[cfg(any(
+        all(feature = "x11", target_os = "linux"),
+        all(
+            feature = "wayland",
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        )
     ))]
     /// Runs `out`, unless the window system refuses, and records what it is.
     pub(crate) fn start_drag(&self, out: &smudge_core::app::DragOut) -> bool {
@@ -167,16 +173,19 @@ impl FakeWindow {
         !self.screen.declines.get()
     }
 
-    #[cfg(all(
-        feature = "wayland",
-        unix,
-        not(any(
-            target_os = "redox",
-            target_family = "wasm",
-            target_os = "android",
-            target_os = "ios",
-            target_os = "macos"
-        ))
+    #[cfg(any(
+        all(feature = "x11", target_os = "linux"),
+        all(
+            feature = "wayland",
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        )
     ))]
     /// Records the picture beside the pointer.
     pub(crate) fn show_drag(&self, icon: &crate::drag_out::DragIcon) {
@@ -189,16 +198,19 @@ impl FakeWindow {
         self.screen.drags.borrow_mut().push(icon);
     }
 
-    #[cfg(all(
-        feature = "wayland",
-        unix,
-        not(any(
-            target_os = "redox",
-            target_family = "wasm",
-            target_os = "android",
-            target_os = "ios",
-            target_os = "macos"
-        ))
+    #[cfg(any(
+        all(feature = "x11", target_os = "linux"),
+        all(
+            feature = "wayland",
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        )
     ))]
     /// Records that the app took its drag back.
     pub(crate) fn end_drag(&self) {

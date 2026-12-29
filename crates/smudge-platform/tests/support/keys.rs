@@ -397,6 +397,7 @@ fn without_a_compose_file_only_the_dead_keys_are_lost() -> Result<(), String> {
 }
 
 /// Reads the lines of `client` until one is `wanted`.
+#[track_caller]
 pub(crate) fn skip_to(client: &Client, wanted: &str) {
     let (before, found) = client.until(|line| line == wanted);
     assert!(found.is_some(), "no {wanted} in {before:#?}");

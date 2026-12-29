@@ -1,10 +1,11 @@
 use super::READ_LIMIT;
+use crate::exchange::decode;
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::{BestMime, decode, read_to_end, serve, write_within};
+use super::{BestMime, read_to_end, serve, write_within};
 
 const SHORT: Duration = Duration::from_millis(100);
 

@@ -12,6 +12,7 @@ use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::rc::{Rc, Weak};
 use std::sync::mpsc::Receiver;
+use std::time::Duration;
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
@@ -31,7 +32,7 @@ use x11rb::protocol::sync::{self, ConnectionExt as _};
 use x11rb::protocol::xinput::{self, ChangeReason, ConnectionExt as _};
 use x11rb::protocol::xkb::NKNDetail;
 use x11rb::protocol::xproto::{
-    AtomEnum, ConnectionExt as _, ExposeEvent, PropertyNotifyEvent, Timestamp, Visibility,
+    Atom, AtomEnum, ConnectionExt as _, ExposeEvent, PropertyNotifyEvent, Timestamp, Visibility,
     Visualid, Window,
 };
 use x11rb::protocol::{ErrorKind, Event};
@@ -40,11 +41,13 @@ use x11rb::rust_connection::RustConnection;
 use self::atoms::Atoms;
 use self::control::Press;
 use self::cursor::Cursors;
+use self::drag::{Incoming, Outgoing, Told};
 use self::input::{Heard, Pointers};
 use self::keyboard::Keyboard;
 use self::look::Look;
 use self::manager::Manager;
 use self::pointer_lock::PointerLock;
+use self::selection::Selections;
 use self::window::{News, Shown};
 use crate::backend::monitors::Monitors;
 use crate::backend::{Backend, BackendEvent, PlatformEvent, Waker};
@@ -57,6 +60,7 @@ use crate::error::{BackendError, PlatformError};
 mod atoms;
 mod control;
 mod cursor;
+mod drag;
 mod input;
 mod keyboard;
 mod look;
@@ -64,6 +68,7 @@ mod manager;
 mod output;
 mod pointer_lock;
 mod present;
+mod selection;
 #[cfg(test)]
 mod server;
 mod settings;
@@ -84,6 +89,10 @@ pub(crate) struct Shell {
     visual: Visualid,
     /// What an opaque window is made of.
     look: Look,
+    /// What a window is made of that lets through what is behind it, if there is that.
+    translucent: Option<Look>,
+    /// The selection that the program owns which puts the windows together.
+    compositing: Atom,
     /// The name of this machine, without which a process has no number.
     machine: Option<Vec<u8>>,
     /// Whether the server reads the pixels from shared memory.
@@ -110,6 +119,14 @@ pub(crate) struct Shell {
     news: Cell<DesktopNews>,
     /// What is pressed.
     press: Cell<Option<Press>>,
+    selections: RefCell<Selections>,
+    /// The drag of another program over the app, and the one of the app.
+    incoming: RefCell<Option<Incoming>>,
+    outgoing: RefCell<Option<Outgoing>>,
+    /// What the app has not heard about its own drag.
+    told: RefCell<Vec<Told>>,
+    /// Why drags stayed in the app, each of which is said once.
+    excuses: RefCell<Vec<&'static str>>,
     windows: RefCell<Vec<Weak<Shown>>>,
     pointers: RefCell<Pointers>,
     keyboard: RefCell<Keyboard>,
@@ -146,13 +163,17 @@ impl Drop for Shell {
 impl Shell {
     /// Asks the server on `connection` what it can do, and all of it at once.
     fn new(connection: RustConnection, screen: usize) -> Result<Shell, PlatformError> {
-        let selection = format!("_XSETTINGS_S{screen}");
+        let names = [
+            format!("_XSETTINGS_S{screen}"),
+            format!("_NET_WM_CM_S{screen}"),
+        ];
         let screen = connection.setup().roots.get(screen);
         let screen = screen.ok_or_else(|| {
             BackendError::new("the window system could not be reached", "it has no screen")
         })?;
         let look = Look::opaque(connection.setup(), screen);
         let look = look.ok_or(PlatformError::Unsupported(Capability::Toplevel))?;
+        let translucent = Look::translucent(connection.setup(), screen);
         let (root, visual) = (screen.root, screen.root_visual);
         let extensions = [
             shm::X11_EXTENSION_NAME,
@@ -168,9 +189,9 @@ impl Shell {
                 .map_err(broken)?;
         }
         let atoms = Atoms::new(&connection).map_err(broken)?;
-        let selection = connection
-            .intern_atom(false, selection.as_bytes())
-            .map_err(broken)?;
+        let [selection, compositing] =
+            names.map(|name| connection.intern_atom(false, name.as_bytes()));
+        let (selection, compositing) = (selection.map_err(broken)?, compositing.map_err(broken)?);
         let resources = connection
             .get_property(
                 false,
@@ -198,6 +219,7 @@ impl Shell {
             .map_err(broken)?
             .map(|_| connection.shape_query_version());
         let selection = selection.reply().map_err(unanswered)?.atom;
+        let compositing = compositing.reply().map_err(unanswered)?.atom;
         let settings = connection.get_selection_owner(selection).map_err(broken)?;
         let paces = paces && connection.present_query_version(1, 0).is_ok();
         let counts = counts && connection.sync_initialize(3, 1).is_ok();
@@ -225,6 +247,8 @@ impl Shell {
             root,
             visual,
             look,
+            translucent,
+            compositing,
             machine: machine.map(|name| name.trim_ascii().to_vec()),
             shares: Cell::new(shares),
             shm,
@@ -239,6 +263,11 @@ impl Shell {
             settings: (settings != x11rb::NONE).then_some(settings),
             news: Cell::default(),
             press: Cell::default(),
+            selections: RefCell::default(),
+            incoming: RefCell::default(),
+            outgoing: RefCell::default(),
+            told: RefCell::default(),
+            excuses: RefCell::default(),
             windows: RefCell::default(),
             pointers: RefCell::default(),
             keyboard: RefCell::default(),
@@ -259,6 +288,25 @@ impl Shell {
         Ok(shell)
     }
 
+    /// Returns whether a program puts the windows together, so that one can show through
+    /// another.
+    fn is_composited(&self) -> bool {
+        let owner = self.connection.get_selection_owner(self.compositing);
+        let owner = owner.ok().and_then(|owner| owner.reply().ok());
+        owner.is_some_and(|owner| owner.owner != x11rb::NONE)
+    }
+
+    /// Returns whether an event has brought something that the run loop has not looked at.
+    fn has_news(&self) -> bool {
+        let news = self.news.get();
+        !self.inputs.borrow().is_empty()
+            || !self.told.borrow().is_empty()
+            || news.monitors
+            || news.resources
+            || news.settings
+            || news.manager
+    }
+
     /// Returns the dialogs that belong to `parent`.
     fn dialogs_of(&self, parent: &Shown) -> Vec<Rc<Shown>> {
         let windows = self.windows.borrow();
@@ -269,6 +317,9 @@ impl Shell {
 
     /// Notes that somebody changed the property `event` is about.
     fn hear_property(&self, event: &PropertyNotifyEvent) {
+        if self.hear_transfer(event) {
+            return;
+        }
         let mut news = self.news.get();
         if Some(event.window) == self.settings {
             news.settings = true;
@@ -305,6 +356,7 @@ impl Shell {
         self.forget_lock(id);
         self.forget_pointers(id);
         self.forget_keyboard(id);
+        self.forget_drags(id);
     }
 
     /// Changes what the windows are by `event`.
@@ -339,6 +391,7 @@ impl Shell {
                 if let Some(window) = self.window(event.window) {
                     window.close();
                 }
+                self.forget_drags(event.window);
             }
             Event::ReparentNotify(event) => {
                 if let Some(window) = self.window(event.window) {
@@ -347,6 +400,12 @@ impl Shell {
             }
             Event::PropertyNotify(event) => self.hear_property(event),
             Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) => self.note_monitors(),
+            Event::SelectionClear(event) => {
+                self.hear_selection_clear(event.owner, event.selection);
+            }
+            Event::SelectionRequest(event) => self.hear_selection_request(event),
+            Event::SelectionNotify(event) => self.hear_selection(event),
+            Event::ClientMessage(event) if self.hear_drag(event) => {}
             Event::ClientMessage(event) => {
                 if let Some(window) = self.window(event.window) {
                     window.hear(event);
@@ -504,6 +563,7 @@ impl Prepared {
         }
         let ended = driver.finish();
         drop(run);
+        shell.save_clipboard();
         // The server takes the windows away once it hears that they went.
         let _ = shell.connection.flush();
         ended
@@ -543,8 +603,11 @@ impl Run {
     fn drive(&mut self, driver: &mut Driver) -> Result<(), PlatformError> {
         loop {
             self.read()?;
+            self.shell.end_stalled();
+            self.shell.end_late_drop();
             self.tell_news(driver);
             self.hand_over(driver);
+            self.tell_drags(driver);
             while !driver.closing()
                 && let Ok(event) = self.posted.try_recv()
             {
@@ -706,7 +769,33 @@ impl Run {
         }
         drop(each);
         inputs.clear();
-        self.shell.inputs.replace(inputs);
+        // A paste that waits for its text can hear more input meanwhile.
+        let mut later = self.shell.inputs.borrow_mut();
+        if later.is_empty() {
+            *later = inputs;
+        }
+    }
+
+    /// Hands to `driver` what became of the drags.
+    fn tell_drags(&mut self, driver: &mut Driver) {
+        let shell = Rc::clone(&self.shell);
+        shell.follow_drag();
+        let surface = |driver: &Driver, id: Window| {
+            let mut panes = driver.panes.iter();
+            panes.find_map(|pane| match &pane.backend {
+                Backend::X11(window) if window.0.is(id) => Some(pane.id),
+                _ => None,
+            })
+        };
+        if let Some(over) = shell.wants_to_know_files()
+            && let Some(over) = surface(driver, over)
+            && driver.on(over, |_, app| app.wants_file_hover()) == Some(true)
+        {
+            shell.read_hovering_files();
+        }
+        for news in shell.drag_news(|id| surface(driver, id)) {
+            driver.hear_of_drag(news);
+        }
     }
 
     /// Opens the windows the app asked for.
@@ -761,24 +850,33 @@ impl Run {
         // An answer or a full socket can bring events along, which nothing would tell of
         // during the sleep.
         self.next = self.poll()?;
-        if busy.get() || self.next.is_some() {
+        if busy.get() || self.next.is_some() || self.shell.has_news() {
             return Ok(());
         }
+        let stall = self.shell.next_stall().into_iter();
+        let until = until.into_iter().chain(stall).chain(self.shell.next_drop());
+        let until = until.min();
         let left = until.map(|until| until.saturating_duration_since(Instant::now()));
-        let left = left.and_then(|left| Timespec::try_from(left).ok());
-        let socket = self.shell.connection.stream().as_fd();
-        let mut watched = [
-            PollFd::from_borrowed_fd(socket, PollFlags::IN),
-            PollFd::from_borrowed_fd(self.bell.as_fd(), PollFlags::IN),
-        ];
-        match poll(&mut watched, left.as_ref()) {
-            Ok(_) | Err(Errno::INTR) => {}
-            Err(error) => {
-                return Err(BackendError::new("the event loop could not sleep", error).into());
-            }
-        }
+        watch(&self.shell.connection, Some(&self.bell), left)
+            .map_err(|error| BackendError::new("the event loop could not sleep", error))?;
         self.bell.silence();
         Ok(())
+    }
+}
+
+/// Sleeps until the server says something, `bell` rings or `left` is over.
+fn watch(
+    connection: &RustConnection,
+    bell: Option<&Bell>,
+    left: Option<Duration>,
+) -> Result<(), Errno> {
+    let left = left.and_then(|left| Timespec::try_from(left).ok());
+    let socket = connection.stream().as_fd();
+    let of = |own| PollFd::from_borrowed_fd(own, PollFlags::IN);
+    let mut watched = [of(socket), of(bell.map_or(socket, Bell::as_fd))];
+    match poll(&mut watched, left.as_ref()) {
+        Ok(_) | Err(Errno::INTR) => Ok(()),
+        Err(error) => Err(error),
     }
 }
 

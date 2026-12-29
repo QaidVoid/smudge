@@ -4,16 +4,13 @@
 //! as for any other drag. A type that only this drag has marks it, so its content is
 //! never read back.
 
-use std::fmt::Write as _;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsFd;
-use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use smudge_core::app::DragOut;
 use smudge_core::diagnostics::warn;
-use smudge_core::drag::{DragAction, DragPayload};
+use smudge_core::drag::DragAction;
 #[cfg(target_os = "linux")]
 use smudge_core::geometry::PixelRect;
 use smudge_core::geometry::Point;
@@ -32,9 +29,10 @@ use wayland_client::protocol::wl_shm_pool::WlShmPool;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
 
-use super::{Client, OfferTypes, State, URI_LIST_MIME, WaylandDataDevice, fresh_tag};
-use crate::clipboard::{TEXT_MIMES, serve};
+use super::{Client, OfferTypes, State, WaylandDataDevice, fresh_tag};
+use crate::clipboard::serve;
 use crate::drag_out::{DragIcon, DragNews};
+use crate::exchange::{Typed, types_of};
 #[cfg(target_os = "linux")]
 use crate::shm::OutgoingBuffer;
 
@@ -47,12 +45,6 @@ const COMPOSITOR: std::ops::RangeInclusive<u32> = 4..=4;
 
 /// The version of the manager that tells which action a drop had.
 const ACTIONS: u32 = 3;
-
-/// The longest name of a type, which has to fit into a message with room to spare.
-const LONGEST_TYPE: usize = 1024;
-
-/// Bytes with the name of their type.
-type Typed = (String, Arc<[u8]>);
 
 /// The buttons of the pointer of a seat, as far as a drag needs them.
 #[derive(Default)]
@@ -588,61 +580,3 @@ delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ignore WlShmPool);
 delegate_noop!(State: ignore WlSurface);
 delegate_noop!(State: ignore WlBuffer);
-
-/// Returns what other apps get of `payload`, under the names of its types.
-fn types_of(payload: &DragPayload) -> Vec<Typed> {
-    let texts = |text: &str| {
-        let bytes: Arc<[u8]> = text.as_bytes().into();
-        let each = TEXT_MIMES.iter();
-        each.map(move |name| (String::from(*name), Arc::clone(&bytes)))
-            .collect::<Vec<_>>()
-    };
-    let list = |uris: &[String]| {
-        let lines: String = uris.iter().map(|uri| format!("{uri}\r\n")).collect();
-        (String::from(URI_LIST_MIME), Arc::from(lines.into_bytes()))
-    };
-    match payload {
-        DragPayload::Text(text) => texts(text),
-        DragPayload::Uris(uris) => {
-            let is_whole = |uri: &&String| !uri.is_empty() && !uri.contains(['\r', '\n']);
-            let uris: Vec<_> = uris.iter().filter(is_whole).cloned().collect();
-            if uris.is_empty() {
-                return Vec::new();
-            }
-            let mut types = vec![list(&uris)];
-            types.extend(texts(&uris.join("\n")));
-            types
-        }
-        DragPayload::Files(paths) => {
-            let paths = paths.iter().filter(|path| path.is_absolute());
-            let uris: Vec<_> = paths.map(PathBuf::as_path).map(file_uri).collect();
-            if uris.is_empty() {
-                return Vec::new();
-            }
-            vec![list(&uris)]
-        }
-        DragPayload::Custom(name, bytes) => {
-            let fits = (1..=LONGEST_TYPE).contains(&name.len()) && !name.contains('\0');
-            let typed = || (name.clone(), Arc::from(bytes.as_slice()));
-            fits.then(typed).into_iter().collect()
-        }
-        _ => Vec::new(),
-    }
-}
-
-/// Returns the URI of the file at `path`, whose bytes need not be UTF-8.
-fn file_uri(path: &Path) -> String {
-    let mut uri = String::from("file://");
-    for &byte in path.as_os_str().as_bytes() {
-        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
-            uri.push(byte.into());
-        } else {
-            let _ = write!(uri, "%{byte:02X}");
-        }
-    }
-    uri
-}
-
-#[cfg(test)]
-#[path = "drag_out_tests.rs"]
-mod tests;

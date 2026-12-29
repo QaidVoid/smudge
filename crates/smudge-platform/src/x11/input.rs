@@ -348,6 +348,9 @@ impl Shell {
 
     /// Takes what a mouse or a pen did over a window.
     pub(super) fn hear_pointer(&self, event: &ButtonPressEvent) {
+        if self.hear_dragging(event) {
+            return;
+        }
         let Some(window) = self.window(event.event) else {
             return;
         };

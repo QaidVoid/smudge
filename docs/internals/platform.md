@@ -226,6 +226,8 @@ The backend for X11 is in `x11.rs` and the files in `x11/`. An app gets it only 
 
 **Scales.** The settings of the desktop count first, then the resolution for text in the resources of the server, and otherwise the size of each monitor. A window that moves to a monitor of another scale keeps its logical size. It grows towards its far corner, which can bring most of it back to the monitor that it left, so only a move changes the scale and a new size does not.
 
+**Copies and drags.** A window that nobody sees owns what the app copies and drags and receives what it pastes, so an app without an open window keeps its copy. It opens with the first copy, paste or drag. Content over 256 KiB goes in parts, and the next part waits until the other program took the last one. A paste ends after one second of silence, after ten seconds, or beyond 64 MiB. When the app ends, the program that keeps the clipboard gets a short time to take the copy, unless it is a secret. During a drag out of the app the backend grabs the pointer and looks for the window below it itself. A drag over the app's own windows sends no message to the server.
+
 Properties and messages can come from any program. Every read has a limit, numbers are cut to what the protocol can hold, and what makes no sense is ignored.
 
 ## The Android window

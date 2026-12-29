@@ -97,6 +97,7 @@ impl Shell {
             ),
             (Capability::Hide, true),
             (Capability::InputRegion, self.shapes),
+            (Capability::DragOut, true),
         ];
         let each = each.into_iter();
         each.filter_map(|(name, has)| has.then_some(name)).collect()

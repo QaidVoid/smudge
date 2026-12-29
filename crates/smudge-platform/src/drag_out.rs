@@ -15,6 +15,7 @@ use crate::driver::pane::Pane;
 pub(crate) enum DragNews {
     /// The window system runs the drag that began on this surface and that the app went
     /// on with until now.
+    #[cfg(feature = "wayland")]
     Started(SurfaceId),
     /// It is over this place of a window of the app, or over none.
     Over(Option<(SurfaceId, Point)>),
@@ -63,9 +64,12 @@ impl Backend {
     /// whether it may.
     fn start_drag(&self, out: &DragOut) -> bool {
         match self {
+            #[cfg(feature = "wayland")]
             Backend::Winit(window) => window.start_drag(out),
-            #[cfg(target_os = "linux")]
+            #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(window) => window.start_drag(out),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(window) => window.start_drag(out),
             #[cfg(test)]
             Backend::Fake(window) => window.start_drag(out),
             _ => false,
@@ -75,9 +79,12 @@ impl Backend {
     /// Shows `icon` beside the pointer for as long as the drag goes on.
     fn show_drag(&self, icon: &DragIcon) {
         match self {
+            #[cfg(feature = "wayland")]
             Backend::Winit(window) => window.show_drag(icon),
-            #[cfg(target_os = "linux")]
+            #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(window) => window.show_drag(icon),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(window) => window.show_drag(icon),
             #[cfg(test)]
             Backend::Fake(window) => window.show_drag(icon),
             _ => {}
@@ -87,9 +94,12 @@ impl Backend {
     /// Takes the drag back from the window system.
     fn end_drag(&self) {
         match self {
+            #[cfg(feature = "wayland")]
             Backend::Winit(window) => window.end_drag(),
-            #[cfg(target_os = "linux")]
+            #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(window) => window.end_drag(),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(window) => window.end_drag(),
             #[cfg(test)]
             Backend::Fake(window) => window.end_drag(),
             _ => {}
@@ -115,6 +125,7 @@ impl Driver {
     /// Tells the app what became of the drag that the window system runs for it.
     pub(crate) fn hear_of_drag(&mut self, news: DragNews) {
         match news {
+            #[cfg(feature = "wayland")]
             DragNews::Started(surface) => self.app.drag_out_started(surface),
             DragNews::Over(at) => self.app.drag_over(at),
             DragNews::Dropped(surface, position) => self.app.drop_carried(surface, position),

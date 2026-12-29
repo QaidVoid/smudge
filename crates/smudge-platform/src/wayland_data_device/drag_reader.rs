@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 
-use super::{READ_CHUNK, READ_LIMIT, paths_from_uri_list};
+use super::READ_CHUNK;
+use crate::exchange::{LIST_LIMIT, paths_from_uri_list};
 
 /// Identifies a transfer independently from its seat and the next drag there.
 pub(super) type ReadId = u64;
@@ -155,7 +156,7 @@ impl ReadJob {
         let mut chunk = [0; READ_CHUNK];
         match self.pipe.read(&mut chunk) {
             Ok(0) => Some(Some(paths_from_uri_list(&self.bytes))),
-            Ok(count) if count <= READ_LIMIT.saturating_sub(self.bytes.len()) => {
+            Ok(count) if count <= LIST_LIMIT.saturating_sub(self.bytes.len()) => {
                 self.bytes.extend_from_slice(&chunk[..count]);
                 None
             }

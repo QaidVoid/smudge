@@ -10,12 +10,9 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::hash::{BuildHasher, RandomState};
 use std::io::ErrorKind;
 use std::os::fd::AsFd;
-use std::os::unix::ffi::OsStringExt;
-use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -45,10 +42,13 @@ use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection
 use winit::event_loop::OwnedDisplayHandle;
 
 use crate::clipboard::{
-    Asked, BestMime, READ_LIMIT as TEXT_LIMIT, READ_TIMEOUT as TEXT_TIMEOUT, SECRET_MIME, Slot,
-    TEXT_MIMES, flush_within, offered, read_later, read_to_end_with, serve_as, text_of,
+    Asked, BestMime, Slot, flush_within, read_later, read_to_end_with, serve_as,
 };
 use crate::drag_out::DragNews;
+use crate::exchange::{
+    READ_LIMIT as TEXT_LIMIT, READ_TIMEOUT as TEXT_TIMEOUT, SECRET_MIME, TEXT_MIMES, URI_LIST_MIME,
+    offered, text_of,
+};
 
 mod drag_out;
 mod drag_reader;
@@ -56,9 +56,6 @@ mod primary;
 use drag_out::{Outgoing, Press};
 use drag_reader::{Completion, ReadId, Reader, Transfers};
 use primary::Primary;
-
-/// The type a file manager offers its file list under.
-const URI_LIST_MIME: &str = "text/uri-list";
 
 /// Private text subtype by which the app knows what it copied or drags itself.
 const COPY_TAG_PREFIX: &str = "text/x-smudge-selection-";
@@ -72,9 +69,6 @@ const READ_POLL: Duration = Duration::from_millis(200);
 
 /// The size of each read from the pipe a drop receives its list through.
 const READ_CHUNK: usize = 16 * 1024;
-
-/// The most bytes a received list may grow to before it is abandoned.
-const READ_LIMIT: usize = 1024 * 1024;
 
 /// The latest supported data device manager, with negotiated drag actions.
 const MANAGER_VERSION: u32 = 3;
@@ -1723,63 +1717,6 @@ fn finish_drop(
         return (InputEvent::FileHoverCancelled, None);
     }
     (InputEvent::FileDropped { files, position }, Some(offer))
-}
-
-/// Parses the paths of a `text/uri-list`, the type a file manager offers.
-///
-/// Every line is one URI. Lines that name no `file` URI, that name a file
-/// on another host, or that start with a comment mark yield nothing, and
-/// the percent escapes of the rest are decoded. A path containing a NUL
-/// byte yields nothing. A line that ends in a carriage return keeps its
-/// paths, which is the form the protocol writes.
-fn paths_from_uri_list(list: &[u8]) -> Vec<PathBuf> {
-    list.split(|&byte| byte == b'\n')
-        .filter_map(|mut uri| {
-            while let Some(line) = uri.strip_suffix(b"\r") {
-                uri = line;
-            }
-            if uri.is_empty() || uri.starts_with(b"#") {
-                return None;
-            }
-            let rest = uri.strip_prefix(b"file://")?;
-            // A URI with no authority names a file of this machine, and so
-            // does one whose authority is exactly `localhost`. An authority
-            // of another machine names a file this app cannot open.
-            let path = match rest.strip_prefix(b"localhost") {
-                Some(path) if path.starts_with(b"/") => path,
-                None if rest.starts_with(b"/") => rest,
-                _ => return None,
-            };
-            let path = percent_decode(path);
-            if path.contains(&0) {
-                return None;
-            }
-            Some(PathBuf::from(OsString::from_vec(path)))
-        })
-        .collect()
-}
-
-/// Decodes the percent escapes of a URI into bytes.
-///
-/// A byte sequence that is not a valid escape stays as it is, so a list
-/// that is not quite a list still yields what it can.
-fn percent_decode(bytes: &[u8]) -> Vec<u8> {
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            let high = (bytes[index + 1] as char).to_digit(16);
-            let low = (bytes[index + 2] as char).to_digit(16);
-            if let (Some(high), Some(low)) = (high, low) {
-                decoded.push((high * 16 + low) as u8);
-                index += 3;
-                continue;
-            }
-        }
-        decoded.push(bytes[index]);
-        index += 1;
-    }
-    decoded
 }
 
 #[path = "wayland_data_device_tests.rs"]

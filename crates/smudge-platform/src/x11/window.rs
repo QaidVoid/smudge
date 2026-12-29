@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use smudge_core::clipboard::{Clipboard, MemoryClipboard};
+use smudge_core::clipboard::Clipboard;
 use smudge_core::geometry::{PixelRect, Rect, Size};
 use smudge_core::image::Image;
 use smudge_core::window::{
@@ -27,6 +27,7 @@ use x11rb::wrapper::ConnectionExt as _;
 use super::control::{Asked, Doubts, Standing};
 use super::look::Look;
 use super::present::{Picture, X11Presenter};
+use super::selection::X11Clipboard;
 use super::{Shell, input};
 use crate::backend::monitors::Place;
 use crate::backend::winit::opening_size;
@@ -257,6 +258,7 @@ impl Shown {
             let mask = present::EventMask::COMPLETE_NOTIFY;
             connection.present_select_input(id, window, mask)?;
         }
+        shell.take_drags(window);
         self.objects.replace(Some(Objects {
             window,
             gc,
@@ -778,8 +780,8 @@ impl X11Window {
         self.0.shell.watches.borrow_mut().push(watch);
     }
 
-    /// Opens a clipboard in memory.
+    /// Opens the clipboard of the server.
     pub(crate) fn clipboard(&self) -> Box<dyn Clipboard> {
-        Box::new(MemoryClipboard::default())
+        Box::new(X11Clipboard::new(&self.0.shell))
     }
 }

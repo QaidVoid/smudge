@@ -56,6 +56,22 @@ impl Look {
     }
 }
 
+impl Look {
+    /// Returns the look of a window on `screen` that lets through what is behind it
+    /// where its pixels have an alpha, or `None` where there is none.
+    pub(super) fn translucent(setup: &Setup, screen: &Screen) -> Option<Look> {
+        let depth = screen.allowed_depths.iter().find(|one| one.depth == 32)?;
+        depth.visuals.iter().find_map(|visual| {
+            let layout = Layout::of(setup, depth.depth, visual)?;
+            layout.is_direct().then_some(Look {
+                visual: visual.visual_id,
+                depth: depth.depth,
+                layout,
+            })
+        })
+    }
+}
+
 impl Layout {
     /// Returns the layout of images of `depth` for `visual`, or `None` for one that
     /// has no colors of its own, such as one with a palette.

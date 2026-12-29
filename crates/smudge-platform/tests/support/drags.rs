@@ -70,7 +70,7 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
 ];
 
 /// The variable that says what the app drags.
-const CONTENT: &str = "SMUDGE_CHECK_CONTENT";
+pub(crate) const CONTENT: &str = "SMUDGE_CHECK_CONTENT";
 
 /// The color of what a person can drag, as blue, green and red.
 const RED: [u8; 3] = [0, 0, 255];

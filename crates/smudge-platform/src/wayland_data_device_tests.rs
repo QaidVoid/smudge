@@ -2,7 +2,6 @@
 
 use std::cell::RefCell;
 use std::io::{Read, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -25,8 +24,9 @@ use wayland_client::{ConnectError, Connection, Dispatch, Proxy, QueueHandle, WEn
 
 use super::{
     CopyText, DragOffer, DragState, OfferTypes, PasteRequest, PendingCopy, PendingSource,
-    READ_LIMIT, READ_POLL, Seat, State, paths_from_uri_list,
+    READ_POLL, Seat, State,
 };
+use crate::exchange::LIST_LIMIT;
 
 fn simulate_drag(files: bool) -> Option<impl FnMut(wl_data_device::Event) -> Vec<InputEvent>> {
     // A closed peer gives the inert proxies a backend without a compositor.
@@ -159,84 +159,6 @@ fn non_file_drag_motion_does_not_report_file_hover() {
     assert!(events.is_empty(), "unexpected motion events: {events:?}");
 }
 
-#[test]
-fn a_plain_list_yields_the_paths_of_its_file_uris() {
-    let list = b"file:///tmp/a.txt\r\nfile:///home/user/b c.txt\r\n";
-
-    assert_eq!(
-        paths_from_uri_list(list),
-        ["/tmp/a.txt", "/home/user/b c.txt"].map(PathBuf::from)
-    );
-}
-
-#[test]
-fn percent_escapes_decode_into_the_paths_they_name() {
-    let list = b"file:///home/user/My%20File.txt\r\nfile:///home/user/%C3%A9.txt\r\n";
-
-    assert_eq!(
-        paths_from_uri_list(list),
-        ["/home/user/My File.txt", "/home/user/é.txt"].map(PathBuf::from)
-    );
-}
-
-#[test]
-fn percent_escapes_preserve_non_utf8_path_bytes() {
-    let paths = paths_from_uri_list(b"file:///tmp/%FF\r\n");
-
-    let [path] = paths.as_slice() else {
-        panic!("expected one path, got {paths:?}");
-    };
-    assert_eq!(path.as_os_str().as_bytes(), b"/tmp/\xFF");
-}
-
-#[test]
-fn raw_non_utf8_path_bytes_are_preserved() {
-    let paths = paths_from_uri_list(b"file:///tmp/\xFF\r\n");
-
-    let [path] = paths.as_slice() else {
-        panic!("expected one path, got {paths:?}");
-    };
-    assert_eq!(path.as_os_str().as_bytes(), b"/tmp/\xFF");
-}
-
-#[test]
-fn paths_with_nul_are_skipped_without_discarding_other_paths() {
-    let list = b"file:///tmp/%00.txt\r\nfile:///tmp/a\0b\r\nfile:///tmp/ok\r\n";
-
-    assert_eq!(paths_from_uri_list(list), [PathBuf::from("/tmp/ok")]);
-}
-
-#[test]
-fn a_localhost_host_names_a_file_of_this_machine() {
-    let list = b"file://localhost/tmp/a.txt\r\n";
-
-    assert_eq!(paths_from_uri_list(list), [PathBuf::from("/tmp/a.txt")]);
-}
-
-#[test]
-fn lines_that_are_no_local_file_yield_nothing() {
-    let list = concat!(
-        "# a comment\r\n",
-        "\r\n",
-        "https://smudge.rs/index.html\r\n",
-        "file://otherhost/tmp/a.txt\r\n",
-        "not a uri at all\r\n",
-    );
-
-    assert_eq!(paths_from_uri_list(list.as_bytes()), Vec::<PathBuf>::new());
-}
-
-#[test]
-fn an_authority_that_only_starts_like_localhost_yields_nothing() {
-    for uri in [
-        "file://localhost:8080/tmp/a.txt",
-        "file://localhostfoo/tmp/a.txt",
-        "file://localhost",
-    ] {
-        assert!(paths_from_uri_list(uri.as_bytes()).is_empty(), "{uri}");
-    }
-}
-
 /// Runs the production poll over a private pipe without a display.
 fn read_test_pipe(pipe: std::io::PipeReader) -> Option<Vec<PathBuf>> {
     let (mut transfers, mut reader) = super::Transfers::pair().expect("transfer link");
@@ -268,20 +190,13 @@ fn a_pipe_that_ends_yields_what_it_carried() {
 #[test]
 fn a_pipe_over_the_limit_yields_nothing() {
     let (reader, mut writer) = std::io::pipe().expect("a pipe");
-    let payload = vec![b'x'; READ_LIMIT + 1];
+    let payload = vec![b'x'; LIST_LIMIT + 1];
     let sender = std::thread::spawn(move || {
         let _ = writer.write_all(&payload);
     });
     let received = read_test_pipe(reader);
     sender.join().expect("the sender");
     assert_eq!(received, None);
-}
-
-#[test]
-fn an_escape_that_is_not_one_stays_as_it_is() {
-    let list = b"file:///tmp/100%.txt\r\n";
-
-    assert_eq!(paths_from_uri_list(list), [PathBuf::from("/tmp/100%.txt")]);
 }
 
 /// A disconnected socket gives tests inert protocol objects, never a display.

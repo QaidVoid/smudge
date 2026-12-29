@@ -17,7 +17,8 @@ use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection
     self, ZwpPrimarySelectionSourceV1,
 };
 
-use crate::clipboard::{TEXT_MIMES, offered, serve_as};
+use crate::clipboard::serve_as;
+use crate::exchange::{TEXT_MIMES, offered};
 
 use super::{CopyText, OfferTypes, State};
 

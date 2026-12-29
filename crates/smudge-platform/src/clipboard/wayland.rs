@@ -37,45 +37,12 @@ use wayland_protocols_wlr::data_control::v1::client::{
     zwlr_data_control_source_v1,
 };
 
-/// The text types a copy offers and a paste accepts, best first.
-///
-/// A copy serves its text as UTF-8 under every one of them.
-pub(crate) const TEXT_MIMES: [&str; 5] = [
-    "text/plain;charset=utf-8",
-    "UTF8_STRING",
-    "text/plain",
-    "TEXT",
-    "STRING",
-];
-
-/// The type that marks a copy as a secret, which history tools leave out.
-pub(crate) const SECRET_MIME: &str = "x-kde-passwordManagerHint";
-
-/// How long a paste waits for its request to reach the compositor and for
-/// the copying application to send its text, and how long a copy waits for
-/// its request to reach the compositor.
-///
-/// Both block the UI thread, so a compositor or an application that never
-/// answers costs at most this long.
-pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(1);
-
-/// How long a paste that the app does not wait for may take. A program that sends
-/// nothing for [`READ_TIMEOUT`] ends it earlier.
-const LATER_TIMEOUT: Duration = Duration::from_secs(10);
+use crate::exchange::{
+    LATER_TIMEOUT, READ_LIMIT, READ_TIMEOUT, SECRET_MIME, SEND_STALL, TEXT_MIMES, offered, text_of,
+};
 
 /// The size of each read from the pipe a paste receives its text through.
 const READ_CHUNK: usize = 16 * 1024;
-
-/// The most bytes accepted from an incoming paste offer.
-pub(crate) const READ_LIMIT: usize = 64 * 1024 * 1024;
-
-/// How long a copy keeps waiting for the pasting application to make room
-/// in its pipe before it gives up on that paste.
-///
-/// Each write that makes progress starts the wait again, so a slow reader
-/// still gets the whole text, while a reader that stopped reading frees the
-/// thread that serves it.
-const SEND_STALL: Duration = Duration::from_secs(5);
 
 /// How long the dispatch thread waits for the compositor to read the
 /// requests it could not take yet before the connection counts as failed.
@@ -238,11 +205,6 @@ pub(crate) fn read_later(asked: Option<Asked>) -> Reading {
             let _ = answer.send(None);
         }
     }))
-}
-
-/// Returns the text that a program sent. A program that sent nothing has none.
-pub(crate) fn text_of(bytes: Option<Vec<u8>>) -> Option<String> {
-    bytes.filter(|bytes| !bytes.is_empty()).map(decode)
 }
 
 impl Clipboard for WaylandClipboard {
@@ -435,11 +397,6 @@ pub(crate) fn read_to_end_with(
     }
 }
 
-/// Returns the types under which a copy is offered.
-pub(crate) fn offered(secret: bool) -> impl Iterator<Item = &'static str> {
-    TEXT_MIMES.into_iter().chain(secret.then_some(SECRET_MIME))
-}
-
 /// [Serves](serve) what a copy of `text` holds under the type `mime`.
 pub(crate) fn serve_as(mime: &str, text: &Arc<str>, fd: OwnedFd) {
     let held = if mime == SECRET_MIME {
@@ -498,17 +455,6 @@ fn write_within(fd: &OwnedFd, mut bytes: &[u8], stall: Duration) -> bool {
         }
     }
     true
-}
-
-/// Decodes the bytes a paste received as text.
-///
-/// Invalid UTF-8 is replaced with U+FFFD rather than refusing the paste, so
-/// text from an application that mislabels its encoding still arrives.
-pub(crate) fn decode(bytes: Vec<u8>) -> String {
-    match String::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
-    }
 }
 
 /// The best text type an offer advertised so far, the user data of every
