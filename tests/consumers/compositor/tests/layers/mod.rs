@@ -84,6 +84,38 @@ impl Desk {
         self.rest();
     }
 
+    /// Lets a client open a popup next to its first layer surface, which may
+    /// take the pointer and the keyboard.
+    fn open_layer_popup(
+        &mut self,
+        client: usize,
+        at: (i32, i32),
+        size: (i32, i32),
+        takes_input: bool,
+    ) {
+        let client = &mut self.clients[client];
+        let handle = client.queue.handle();
+        let surface = client.compositor.create_surface(&handle, ());
+        let role = client.shell.get_xdg_surface(&surface, &handle, ());
+        let place = client.positioner(Place::below(at, size));
+        let popup = role.get_popup(None, &place, &handle, ());
+        client.told.layers[0].layer.get_popup(&popup);
+        if takes_input {
+            let serial = client.told.serials.last().expect("a press opens it");
+            popup.grab(&client.seat, *serial);
+        }
+        surface.commit();
+        client.told.popups.push(crate::Popup {
+            surface,
+            role,
+            popup,
+            area: (0, 0, 0, 0),
+            color: BLUE,
+            is_dismissed: false,
+        });
+        self.rest();
+    }
+
     /// Adds a program that has layer surfaces and no window.
     fn add_shell(&mut self) -> usize {
         self.connect("");
@@ -382,29 +414,89 @@ fn a_layer_surface_that_asks_for_too_much_ends_nothing() {
 }
 
 #[test]
-fn a_popup_of_a_layer_surface_closes_at_once() {
+fn a_popup_of_a_bar_shows_above_the_windows_and_gets_the_pointer_and_the_keys() {
     let mut desk = Desk::new(1.0);
+    desk.open("Term");
+    let shell = desk.add_shell();
+    desk.open_layer(shell, &bar(Anchor::Bottom));
+    let outputs = desk.clients[shell].told.outputs;
+    desk.click((100, OUTPUT.1 - 5), LEFT_BUTTON);
+    desk.open_layer_popup(shell, (OUTPUT.0 - 20, -170), (60, 40), true);
+    let area = (OUTPUT.0 - 60, 100, OUTPUT.0, 140);
+    assert_eq!(desk.shown(BLUE), area, "it slides onto the output");
+    let told = &desk.clients[shell].told;
+    assert_eq!(told.outputs, outputs + 1);
+    assert_eq!(told.typed.as_ref(), Some(&told.popups[0].surface));
+    assert!(told.has_keys && !desk.clients[0].told.has_keys);
+
+    desk.point(area.0, area.1);
+    desk.point(area.0 + 5, area.1 + 7);
+    desk.rest();
+    let told = &desk.clients[shell].told;
+    assert_eq!(told.pointed.as_ref(), Some(&told.popups[0].surface));
+    assert_eq!(told.pointer, (5.0, 7.0));
+
+    desk.click((100, 100), LEFT_BUTTON);
+    assert!(desk.clients[shell].told.popups[0].is_dismissed);
+    assert!(desk.clients[0].told.has_keys);
+}
+
+#[test]
+fn a_popup_of_a_bar_gives_the_keyboard_back_when_it_closes() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Term");
     let shell = desk.add_shell();
     desk.open_layer(shell, &bar(Anchor::Top));
-    let client = &mut desk.clients[shell];
-    let handle = client.queue.handle();
-    let surface = client.compositor.create_surface(&handle, ());
-    let role = client.shell.get_xdg_surface(&surface, &handle, ());
-    let place = client.positioner(Place::below((0, 0), (60, 40)));
-    let popup = role.get_popup(None, &place, &handle, ());
-    client.told.layers[0].layer.get_popup(&popup);
-    surface.commit();
-    client.told.popups.push(crate::Popup {
-        surface,
-        role,
-        popup,
-        area: (0, 0, 0, 0),
-        color: BLUE,
-        is_dismissed: false,
-    });
+    desk.click((300, 5), LEFT_BUTTON);
+    desk.open_layer_popup(shell, (300, 30), (60, 40), true);
+    assert!(desk.clients[shell].told.has_keys);
+    desk.clients[shell].close_popup();
     desk.rest();
+    assert_eq!(desk.shown_or_none(BLUE), None);
+    assert!(desk.clients[0].told.has_keys);
+}
+
+#[test]
+fn a_popup_of_a_wallpaper_is_above_the_windows() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Term");
+    let shell = desk.add_shell();
+    let whole = (OUTPUT.0 as u32, OUTPUT.1 as u32);
+    let wallpaper = middle(Layer::Background, whole, KeyboardInteractivity::None);
+    desk.open_layer(shell, &wallpaper);
+    desk.open_layer_popup(shell, (100, 100), (60, 40), false);
+    assert_eq!(desk.shown(BLUE), (100, 100, 160, 140));
+}
+
+#[test]
+fn a_popup_closes_when_its_bar_hides_or_the_output_changes() {
+    for hides in [true, false] {
+        let mut desk = Desk::new(1.0);
+        let shell = desk.add_shell();
+        desk.open_layer(shell, &bar(Anchor::Top));
+        desk.open_layer_popup(shell, (10, 30), (60, 40), false);
+        assert_eq!(desk.shown(BLUE), (10, 30, 70, 70));
+        if hides {
+            desk.hide_layer(shell);
+        } else {
+            let resized = desk.compositor.resize((390, 290), 1.0);
+            resized.expect("the output has another size");
+            desk.rest();
+        }
+        assert!(desk.clients[shell].told.popups[0].is_dismissed);
+    }
+}
+
+#[test]
+fn a_popup_of_a_bar_needs_a_press_to_take_the_keyboard() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Term");
+    let shell = desk.add_shell();
+    desk.open_layer(shell, &bar(Anchor::Top));
+    desk.clients[shell].told.serials.push(1);
+    desk.open_layer_popup(shell, (10, 30), (60, 40), true);
     assert!(desk.clients[shell].told.popups[0].is_dismissed);
-    assert_eq!(desk.shown(BLUE).2, 0);
+    assert!(desk.clients[0].told.has_keys);
 }
 
 #[test]

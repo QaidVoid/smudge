@@ -48,6 +48,7 @@ impl TitleBars {
             Capability::Maximize,
             Capability::WindowMenu,
             Capability::InputMethod,
+            Capability::DragOut,
         ];
         let mut app = Embedded::new(Instant::now, can, WindowAttributes::new(), panel);
         app.set_waker(wake);

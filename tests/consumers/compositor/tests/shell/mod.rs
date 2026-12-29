@@ -9,10 +9,9 @@ use consumer_compositor::LEFT_BUTTON;
 use consumer_compositor::launcher::Program;
 use smithay::backend::input::KeyState;
 
-use crate::{Desk, ENTER, ESCAPE, LETTER, LOGO, MAXIMIZE, OUTPUT, colors};
+use crate::{Desk, ENTER, ESCAPE, F3, LETTER, LOGO, MAXIMIZE, OUTPUT, colors};
 
-/// The codes of further keys.
-const F3: u32 = 69;
+/// The code of a further key.
 const DOWN: u32 = 116;
 
 /// The height of the panel and of a title bar.

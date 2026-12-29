@@ -5,12 +5,15 @@
 //! and one on its edges resizes it. The menus of the clients show above their
 //! windows. An input method types into the clients and into the fields of the
 //! compositor. A panel lists the windows, and a launcher starts programs. Other
-//! programs can open bars and launchers of their own.
+//! programs can open bars and launchers of their own. Text and files go from
+//! program to program with a drag, also out of the launcher and onto the panel.
 //!
 //! Everything runs on one event loop: input reaches either a client or a
 //! title bar, a timer draws the next frame once something asks for one, and an
 //! idle compositor sleeps.
 
+mod cursor;
+mod drag;
 mod drawing;
 mod input_method;
 pub mod keyboard;
@@ -30,6 +33,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use smithay::desktop::{PopupGrab, PopupManager};
+use smithay::input::pointer::CursorImageStatus;
 use smithay::input::{Seat, SeatState};
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::generic::Generic;
@@ -40,6 +44,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Display, DisplayHandle};
 use smithay::utils::{Logical, Point, Serial};
 use smithay::wayland::compositor::CompositorState;
+use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::selection::data_device::DataDeviceState;
 use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
 use smithay::wayland::shell::xdg::{PopupSurface, XdgShellState};
@@ -47,6 +52,7 @@ use smithay::wayland::shm::ShmState;
 use smudge::commands::WindowCommand;
 use smudge::embed::HostRequest;
 
+use drag::{Dragging, Incoming, Outgoing};
 use drawing::Screen;
 use input_method::InputMethod;
 use keyboard::{HeldKey, LentKey};
@@ -59,6 +65,7 @@ use title_bars::TitleBars;
 use windows::{Framed, Menu};
 
 pub use pointer::{LEFT_BUTTON, RIGHT_BUTTON};
+pub use smithay::input::pointer::CursorIcon;
 
 /// How many times a second a held key repeats, and after how many milliseconds.
 const KEY_REPEAT: (i32, i32) = (30, 400);
@@ -75,6 +82,7 @@ pub struct Compositor {
     _decoration_state: XdgDecorationState,
     shm_state: ShmState,
     clipboard_state: DataDeviceState,
+    _cursor_shape_state: CursorShapeManagerState,
     seat_state: SeatState<Compositor>,
     seat: Seat<Compositor>,
     layers: Layers,
@@ -99,6 +107,13 @@ pub struct Compositor {
     /// The buttons that are down, and what they belong to.
     buttons: Vec<u32>,
     hold: Option<Hold>,
+    /// What the client below the pointer wants that to look like.
+    client_cursor: CursorImageStatus,
+    /// What goes along with the pointer, the files that a client still has to
+    /// name, and what a client still has to take.
+    drag: Option<Dragging>,
+    incoming: Option<Incoming>,
+    outgoing: Option<Outgoing>,
     /// What the clients heard of the buttons and of the keys since the last
     /// press of one. A client names one of these when it asks for something
     /// that only the user may set off.
@@ -168,6 +183,7 @@ impl Compositor {
             _decoration_state: XdgDecorationState::new::<Compositor>(&display),
             shm_state: ShmState::new::<Compositor>(&display, []),
             clipboard_state: DataDeviceState::new::<Compositor>(&display),
+            _cursor_shape_state: CursorShapeManagerState::new::<Compositor>(&display),
             seat_state,
             seat,
             display,
@@ -184,6 +200,10 @@ impl Compositor {
             over: None,
             buttons: Vec::new(),
             hold: None,
+            client_cursor: CursorImageStatus::default_named(),
+            drag: None,
+            incoming: None,
+            outgoing: None,
             clicks: Vec::new(),
             strokes: Vec::new(),
             held_keys: Vec::new(),
@@ -212,6 +232,7 @@ impl Compositor {
         self.close_menu();
         self.end_popup_grab();
         self.windows.iter().for_each(Framed::dismiss_popups);
+        self.dismiss_layer_popups();
         self.arrange_layers();
         self.give_keys();
         self.fit_panel();
@@ -275,6 +296,18 @@ impl Compositor {
                 HostRequest::TextInput(_, field) => {
                     self.input_method.follow(field);
                     self.screen.changed = true;
+                    continue;
+                }
+                HostRequest::Drag(surface, Some(drag)) => {
+                    self.start_app_drag(surface, drag);
+                    continue;
+                }
+                HostRequest::Drag(_, None) => {
+                    self.cancel_drag();
+                    continue;
+                }
+                HostRequest::DragIcon(_, icon) => {
+                    self.show_app_icon(&icon);
                     continue;
                 }
                 _ => continue,

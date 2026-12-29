@@ -17,6 +17,7 @@ use smithay::wayland::shell::wlr_layer::{
 use smithay::wayland::shell::xdg::PopupSurface;
 
 use crate::Compositor;
+use crate::popups::dismiss_popups;
 use crate::windows::{place_in_tree, surface_in};
 
 /// The layers above the windows, from the top down.
@@ -76,6 +77,13 @@ impl Layers {
         let shown = move |layer| self.all.iter().rev().filter(move |one| one.is_on(layer));
         let found = layers.into_iter().flat_map(shown);
         found.map(|one| (one.surface.wl_surface(), one.place))
+    }
+
+    /// Where a layer surface is, while it shows.
+    pub fn place(&self, surface: &WlSurface) -> Option<Point<i32, Logical>> {
+        let mut all = self.on(ABOVE).chain(self.on(BELOW));
+        let (_, place) = all.find(|(shown, _)| *shown == surface)?;
+        Some(place)
     }
 }
 
@@ -163,8 +171,9 @@ impl WlrLayerShellHandler for Compositor {
         });
     }
 
+    /// A popup of a layer surface has no parent until now.
     fn new_popup(&mut self, _: LayerSurface, popup: PopupSurface) {
-        popup.send_popup_done();
+        self.popups.commit(popup.wl_surface());
     }
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
@@ -193,9 +202,16 @@ impl Compositor {
     /// Takes a layer surface off the output. The keyboard goes back to the
     /// windows, and stays there when the surface shows again.
     fn layer_hidden(&mut self, surface: &WlSurface) {
+        dismiss_popups(surface);
         with_surfaces_surface_tree(surface, |surface, _| self.output.leave(surface));
         self.layers.pressed.take_if(|pressed| pressed == surface);
         self.layers.changed = true;
+    }
+
+    /// Asks the clients to close the popups of all layer surfaces.
+    pub fn dismiss_layer_popups(&self) {
+        let shown = self.layers.on(ABOVE).chain(self.layers.on(BELOW));
+        shown.for_each(|(surface, _)| dismiss_popups(surface));
     }
 
     /// Takes over what a client committed to a layer surface. The first commit
@@ -274,7 +290,7 @@ impl Compositor {
     /// Lets a press choose the surface that gets the keys, if it wants them on
     /// demand. A press on anything else gives them back to the active window.
     pub fn press_layer(&mut self, surface: Option<&WlSurface>) {
-        let pressed = surface.map(|surface| place_in_tree(surface).0);
+        let pressed = surface.map(|surface| self.root_of(surface));
         if self.layers.pressed != pressed {
             self.layers.pressed = pressed;
             self.give_keys();
@@ -316,9 +332,12 @@ impl Compositor {
             .find_map(|framed| framed.place_of(surface))
             .or_else(|| {
                 let (root, place) = place_in_tree(surface);
+                let mut popups = self.layers.popups().into_iter();
+                let popup = popups.find(|(popup, _)| *popup.wl_surface() == root);
                 let mut all = self.layers.all.iter();
-                let layer = all.find(|one| *one.surface.wl_surface() == root)?;
-                Some((layer.place + place).to_f64())
+                let layer = all.find(|one| *one.surface.wl_surface() == root);
+                let origin = layer.map(|layer| layer.place);
+                Some((origin.or(popup.map(|popup| popup.1))? + place).to_f64())
             })
     }
 }

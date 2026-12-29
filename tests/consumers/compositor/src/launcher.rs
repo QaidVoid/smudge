@@ -1,5 +1,6 @@
 //! The launcher, a field that finds a program and starts it. An input method
-//! types into it as into every field of the compositor.
+//! types into it as into every field of the compositor. A program can also be
+//! dragged out of it, which gives another one its command and closes the launcher.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::process::CommandExt;
@@ -8,6 +9,8 @@ use std::rc::Rc;
 use std::thread;
 
 use smudge::commands;
+use smudge::core::drag::{DragActions, DragPayload};
+use smudge::core::dropped_file::DroppedFile;
 use smudge::core::geometry::Rect;
 use smudge::core::input::{Handled, Key};
 use smudge::core::window::PopupPlace;
@@ -32,26 +35,19 @@ pub struct Program {
     pub command: String,
 }
 
-impl Program {
-    /// Starts the program as a client of a display. It is in a process group of
-    /// its own, so it goes on when the compositor ends in a terminal. A thread waits for its end, since the system keeps
-    /// what is left of a program until then.
-    fn start(&self, display: &OsStr) {
-        let mut shell = Command::new("sh");
-        shell
-            .arg("-c")
-            .arg(&self.command)
-            .stdin(Stdio::null())
-            .process_group(0);
-        shell.env("WAYLAND_DISPLAY", display);
-        shell.env_remove("WAYLAND_SOCKET").env_remove("DISPLAY");
-        let started = shell.spawn().and_then(|mut program| {
-            let wait = move || program.wait();
-            thread::Builder::new().spawn(wait)
-        });
-        if let Err(error) = started {
-            eprintln!("{} did not start: {error}", self.name);
-        }
+/// Starts a program as a client of a display. It is in a process group of its
+/// own, so it goes on when the compositor ends in a terminal. A thread waits for
+/// its end, since the system keeps what is left of a program until then.
+fn start(mut program: Command, display: &OsStr) {
+    program.stdin(Stdio::null()).process_group(0);
+    program.env("WAYLAND_DISPLAY", display);
+    program.env_remove("WAYLAND_SOCKET").env_remove("DISPLAY");
+    let started = program.spawn().and_then(|mut child| {
+        let wait = move || child.wait();
+        thread::Builder::new().spawn(wait)
+    });
+    if let Err(error) = started {
+        eprintln!("{} did not start: {error}", program.get_program().display());
     }
 }
 
@@ -60,16 +56,45 @@ impl Program {
 pub struct Programs {
     all: Rc<[Program]>,
     display: OsString,
+    /// What opens a file.
+    opener: Option<OsString>,
+}
+
+impl Programs {
+    fn start(&self, index: usize) {
+        let mut shell = Command::new("sh");
+        shell.arg("-c").arg(&self.all[index].command);
+        start(shell, &self.display);
+    }
+
+    /// Whether anything opens files.
+    pub fn can_open(&self) -> bool {
+        self.opener.is_some()
+    }
+
+    /// Opens each of the files.
+    pub fn open(&self, files: &[DroppedFile]) {
+        let Some(opener) = &self.opener else { return };
+        for path in files.iter().filter_map(DroppedFile::path) {
+            let mut program = Command::new(opener);
+            program.arg(path);
+            start(program, &self.display);
+        }
+    }
 }
 
 impl Compositor {
     /// Sets the programs that the launcher offers. They become clients of the
     /// display with this name, which is the one the compositor listens on.
     pub fn offer_programs(&mut self, programs: Vec<Program>, display: impl Into<OsString>) {
-        self.programs = Programs {
-            all: programs.into(),
-            display: display.into(),
-        };
+        self.programs.all = programs.into();
+        self.programs.display = display.into();
+    }
+
+    /// Sets the program that opens the files that somebody drops on the panel. It
+    /// gets the path of one. The panel that opens next takes files.
+    pub fn open_files_with(&mut self, program: impl Into<OsString>) {
+        self.programs.opener = Some(program.into());
     }
 
     /// Opens the launcher in the upper part of the output. It has the keyboard
@@ -108,9 +133,9 @@ fn launcher(programs: Programs) -> impl IntoElement {
         wanted.or(found.first().copied())
     });
 
-    let (fitting, current, names) = (found.clone(), chosen.clone(), Rc::clone(&programs.all));
+    let (fitting, current, offered) = (found.clone(), chosen.clone(), Rc::clone(&programs.all));
     let start = Rc::new(move |index: usize| {
-        programs.all[index].start(&programs.display);
+        programs.start(index);
         commands::close();
     });
     let press = Rc::clone(&start);
@@ -143,9 +168,25 @@ fn launcher(programs: Programs) -> impl IntoElement {
         move || found.get(),
         |index| *index,
         move |index| {
-            let (name, chosen, press) = (names[index].name.clone(), chosen.clone(), press.clone());
+            let Program { name, command } = offered[index].clone();
+            let (preview, chosen, press) = (name.clone(), chosen.clone(), press.clone());
             entry(move || name.clone(), move || chosen.get() == Some(index))
                 .on_press(move || press(index))
+                .drag_source(move || index)
+                .drag_preview(move || {
+                    let name = label(preview.clone()).class("caption");
+                    let card = row().background(ColorToken::ACCENT).padding(px(6.0));
+                    card.child(name.text_color(ColorToken::ACCENT_TEXT))
+                })
+                .drag_out(
+                    move || DragPayload::Text(command.clone()),
+                    DragActions::COPY,
+                )
+                .on_drag_end(|is_taken| {
+                    if is_taken {
+                        commands::close();
+                    }
+                })
         },
     );
     column()

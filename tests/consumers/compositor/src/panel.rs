@@ -1,16 +1,19 @@
 //! The panel along the bottom of the output, with the open windows and a
-//! clock. Maximized windows leave its space free.
+//! clock. Maximized windows leave its space free, and it opens the files that
+//! somebody drops on it.
 
 use std::time::{Duration, SystemTime};
 
 use smithay::utils::{Logical, Point, Rectangle};
 use smudge::commands::WindowHandle;
 use smudge::core::semantics::Role;
+use smudge::core::theme::ColorValue;
 use smudge::core::timer;
 use smudge::prelude::*;
 use smudge::widgets::default_stylesheet;
 
 use crate::Compositor;
+use crate::launcher::Programs;
 use crate::title_bars::Drawn;
 use crate::windows::Framed;
 
@@ -33,12 +36,13 @@ struct Listed {
 }
 
 impl Compositor {
-    /// Opens the panel in place of the one before. `clock` returns the time as the panel shows it, and is
-    /// asked again whenever a minute begins.
+    /// Opens the panel in place of the one before. `clock` returns the time as
+    /// the panel shows it, and is asked again whenever a minute begins.
     pub fn open_panel(&mut self, clock: impl Fn() -> String + 'static) {
+        let programs = self.programs.clone();
         let (drawn, windows) = self.bars.open(move || {
             let windows = RwSignal::new(Vec::new());
-            (windows.clone(), panel(windows, clock))
+            (windows.clone(), panel(windows, programs, clock))
         });
         if let Some(before) = self.panel.replace(Panel { drawn, windows }) {
             self.bars.app.close_surface(before.drawn.id());
@@ -107,7 +111,11 @@ impl Compositor {
 
 /// A press on a window asks for its focus, which arrives as a request of its
 /// title bar.
-fn panel(windows: RwSignal<Vec<Listed>>, clock: impl Fn() -> String + 'static) -> impl IntoElement {
+fn panel(
+    windows: RwSignal<Vec<Listed>>,
+    programs: Programs,
+    clock: impl Fn() -> String + 'static,
+) -> impl IntoElement {
     let time = RwSignal::new(clock());
     follow_minutes(time.clone(), clock);
     let listed = windows.clone();
@@ -128,8 +136,15 @@ fn panel(windows: RwSignal<Vec<Listed>>, clock: impl Fn() -> String + 'static) -
             .on_press(move || listed.window.focus())
         },
     );
+    let (hovered, shown) = (RwSignal::new(false), programs.can_open());
+    let is_over = hovered.clone();
     row()
-        .background(ColorToken::SURFACE)
+        .background(move || match is_over.get() {
+            true => ColorValue::from(ColorToken::SURFACE_SELECTED),
+            false => ColorToken::SURFACE.into(),
+        })
+        .on_file_hover(move |files| hovered.set(shown && files.is_some()))
+        .on_file_drop(move |files, _| programs.open(files))
         .align_items(Align::Center)
         .padding(px(3.0))
         .child(row().grow(1.0).min_width(px(0.0)).gap(px(4.0)).child(list))

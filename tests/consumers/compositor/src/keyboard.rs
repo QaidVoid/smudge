@@ -63,7 +63,8 @@ enum Listener {
 impl Compositor {
     /// Presses or releases a key. The logo key with F10 opens the menu of the
     /// active window, with F2 the field for its name and with F3 the launcher.
-    /// Each has the keyboard until Escape or a choice closes it.
+    /// Each has the keyboard until Escape or a choice closes it. Escape also ends
+    /// a drag without a drop.
     ///
     /// An input method that wants the keys gets each one first and hands back
     /// what it has no use for. A key that is pressed twice comes up in between.
@@ -106,6 +107,11 @@ impl Compositor {
         let (held, sym) = stroke;
         let key = self.held_key(code);
         (key.is_down, key.lent) = (true, None);
+        if self.drag.is_some() && sym.raw() == keysyms::KEY_Escape {
+            self.hear(code, Listener::Compositor, stroke, time);
+            self.cancel_drag();
+            return false;
+        }
         let opens = [keysyms::KEY_F2, keysyms::KEY_F3, keysyms::KEY_F10];
         if held.logo && opens.contains(&sym.raw()) {
             self.hear(code, Listener::Compositor, stroke, time);
@@ -323,8 +329,9 @@ impl Compositor {
     /// title bar of the active client has the focus, so that it shows as the
     /// active one. A layer surface that has the keyboard comes before the
     /// windows. A popup of the active client has the keyboard before its
-    /// window, and one of another client closes. The seat does not say when it
-    /// takes the keyboard from everyone.
+    /// window, and one of another client closes. One of a layer surface has it
+    /// too, whether or not that surface wants keys itself. The seat does not say
+    /// when it takes the keyboard from everyone.
     pub fn give_keys(&mut self) {
         let menu = self.menu.as_ref().map(|menu| menu.drawn.id());
         let bar = self.active().map(|framed| framed.bar.id());
@@ -335,8 +342,13 @@ impl Compositor {
             client = Some(layer);
         }
         if let Some(grab) = &self.popup_grab {
-            let root = grab.keyboard_grab_start_data().focus.as_ref();
-            if grab.has_ended() || root != client.as_ref() {
+            let root = self.grab_root();
+            let is_of_bar = root.as_ref().is_some_and(|root| {
+                let keys = self.layer_with_keys();
+                let is_free = menu.is_none() && keys.is_none_or(|layer| layer == *root);
+                is_free && self.layers.place(root).is_some()
+            });
+            if grab.has_ended() || !is_of_bar && root != client {
                 self.end_popup_grab();
             } else {
                 client = grab.current_grab();

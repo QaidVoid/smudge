@@ -1,5 +1,7 @@
 //! Runs the compositor without a screen, with clients in the same process.
 
+mod cursors;
+mod drags;
 mod host;
 mod layers;
 mod overlay;
@@ -25,10 +27,8 @@ use wayland_client::protocol::{
     wl_buffer::WlBuffer,
     wl_callback::WlCallback,
     wl_compositor::WlCompositor,
-    wl_data_device::{self, WlDataDevice},
+    wl_data_device::WlDataDevice,
     wl_data_device_manager::WlDataDeviceManager,
-    wl_data_offer::{self, WlDataOffer},
-    wl_data_source::WlDataSource,
     wl_keyboard,
     wl_output::{self, WlOutput},
     wl_pointer,
@@ -40,9 +40,9 @@ use wayland_client::protocol::{
     wl_subsurface::WlSubsurface,
     wl_surface::{self, WlSurface},
 };
-use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
-};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
+use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1;
+use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::xdg::shell::client::xdg_popup::{self, XdgPopup};
 use wayland_protocols::xdg::shell::client::xdg_positioner::{self, XdgPositioner};
@@ -89,6 +89,8 @@ struct Client {
     shell: XdgWmBase,
     layer_shell: ZwlrLayerShellV1,
     seat: WlSeat,
+    mouse: wl_pointer::WlPointer,
+    shapes: WpCursorShapeDeviceV1,
     clipboards: WlDataDeviceManager,
     clipboard: WlDataDevice,
     text_inputs: ZwpTextInputManagerV3,
@@ -125,6 +127,9 @@ struct Told {
     /// How many frames the client may draw, and on how many outputs it is.
     frames: usize,
     outputs: usize,
+    /// The serial that the pointer came with last.
+    entered: Option<u32>,
+    drags: drags::Drags,
     /// Whether the client has the pointer, and the keyboard.
     has_pointer: bool,
     has_keys: bool,
@@ -364,6 +369,20 @@ impl Desk {
         found
     }
 
+    /// Returns where a color is on the output, if it is anywhere.
+    fn shown_or_none(&mut self, color: [u8; 4]) -> Option<(i32, i32, i32, i32)> {
+        Some(self.shown(color)).filter(|area| area.2 > 0)
+    }
+
+    /// Returns the colors of an area, each once.
+    fn look(&mut self, at: (i32, i32), size: (i32, i32)) -> Vec<[u8; 4]> {
+        let mut colors = self.area(at, size);
+        colors.iter_mut().for_each(|color| color[3] = 255);
+        colors.sort_unstable();
+        colors.dedup();
+        colors
+    }
+
     /// Opens the menu of a window with a press on its title bar, which starts
     /// at `bar`, and returns the area of the menu above and below that bar.
     fn window_menu(&mut self, at: (i32, i32), bar: i32) -> (i32, i32, i32, i32) {
@@ -447,7 +466,9 @@ impl Client {
         let clipboards: WlDataDeviceManager = globals.bind(&handle, 1..=3, ()).expect("clipboards");
         let clipboard = clipboards.get_data_device(&seat, &handle, ());
         let text_inputs = globals.bind(&handle, 1..=1, ()).expect("text input");
-        seat.get_pointer(&handle, ());
+        let mouse = seat.get_pointer(&handle, ());
+        let shapes: WpCursorShapeManagerV1 = globals.bind(&handle, 1..=1, ()).expect("shapes");
+        let shapes = shapes.get_pointer(&mouse, &handle, ());
         seat.get_keyboard(&handle, ());
 
         let surface = compositor.create_surface(&handle, ());
@@ -469,6 +490,8 @@ impl Client {
             shell,
             layer_shell,
             seat,
+            mouse,
+            shapes,
             clipboards,
             clipboard,
             text_inputs,
@@ -685,7 +708,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Told {
     ) {
         match event {
             wl_pointer::Event::Axis { value, .. } => told.scrolled += value,
-            wl_pointer::Event::Enter { surface, .. } => {
+            wl_pointer::Event::Enter {
+                surface, serial, ..
+            } => {
+                told.entered = Some(serial);
                 told.has_pointer = true;
                 told.pointed = Some(surface);
             }
@@ -841,42 +867,7 @@ impl Dispatch<WlRegistry, GlobalListContents> for Told {
     }
 }
 
-impl Dispatch<WlDataDevice, ()> for Told {
-    fn event(
-        told: &mut Told,
-        _: &WlDataDevice,
-        event: wl_data_device::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Told>,
-    ) {
-        if let wl_data_device::Event::DataOffer { .. } = event {
-            told.offered.clear();
-        }
-    }
-
-    event_created_child!(Told, WlDataDevice, [
-        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, ()),
-    ]);
-}
-
-impl Dispatch<WlDataOffer, ()> for Told {
-    fn event(
-        told: &mut Told,
-        _: &WlDataOffer,
-        event: wl_data_offer::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Told>,
-    ) {
-        if let wl_data_offer::Event::Offer { mime_type } = event {
-            told.offered.push(mime_type);
-        }
-    }
-}
-
 delegate_noop!(Told: WlDataDeviceManager);
-delegate_noop!(Told: ignore WlDataSource);
 delegate_noop!(Told: WlCompositor);
 delegate_noop!(Told: WlShmPool);
 delegate_noop!(Told: ignore WlSeat);
@@ -915,6 +906,7 @@ const TAB: u32 = 23;
 const ENTER: u32 = 36;
 const SHIFT: u32 = 50;
 const LETTER: u32 = 38;
+const F3: u32 = 69;
 const F10: u32 = 76;
 const LOGO: u32 = 133;
 

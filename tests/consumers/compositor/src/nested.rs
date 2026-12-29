@@ -8,7 +8,7 @@ use std::num::NonZeroU32;
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
-use consumer_compositor::{Compositor, Error};
+use consumer_compositor::{Compositor, CursorIcon, Error};
 use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState, Keycode};
 use smithay::input::pointer::AxisFrame;
 use smithay::reexports::calloop::generic::Generic;
@@ -37,6 +37,8 @@ pub struct Nested {
     input: Input,
     /// The size and the scale that the output has.
     shown: ((i32, i32), f64),
+    /// What the desktop shows as the pointer over the window.
+    cursor: Option<CursorIcon>,
 }
 
 /// What the window hands over to the compositor.
@@ -80,6 +82,7 @@ impl Nested {
         let surface = Surface::new(&context, window)?;
         Ok(Nested {
             shown: input.output(),
+            cursor: Some(CursorIcon::Default),
             desktop,
             surface,
             input,
@@ -111,8 +114,16 @@ impl Nested {
     }
 
     /// Shows the frame that the compositor drew, if it drew one or the desktop
-    /// lost the last one.
+    /// lost the last one. The desktop draws the pointer, except where a client has
+    /// a picture for it.
     pub fn show(&mut self, compositor: &mut Compositor) -> Result<(), Error> {
+        let cursor = compositor.cursor();
+        if self.cursor != cursor {
+            self.cursor = cursor;
+            let window = self.surface.window();
+            window.set_cursor_visible(cursor.is_some());
+            window.set_cursor(cursor.unwrap_or_default());
+        }
         let is_blank = std::mem::take(&mut self.input.is_blank);
         if !compositor.take_frame() && !is_blank {
             return Ok(());

@@ -44,6 +44,7 @@ fn main() -> Result<(), Error> {
         command: command.to_owned(),
     });
     compositor.offer_programs(programs.into(), display_name);
+    compositor.open_files_with("xdg-open");
     compositor.open_panel(clock);
     events
         .handle()

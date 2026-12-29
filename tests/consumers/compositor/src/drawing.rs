@@ -26,6 +26,7 @@ use smithay::utils::{Physical, Point, Rectangle};
 
 use smithay::wayland::compositor::SurfaceData;
 
+use crate::drag::Dragging;
 use crate::layers::{ABOVE, BELOW};
 use crate::{Compositor, Error};
 
@@ -177,6 +178,10 @@ impl Compositor {
         let scale = self.output.current_scale().fractional_scale();
         let whole = Rectangle::from_size(self.output_size());
         let suggestions = self.suggestions();
+        let icon = self.drag.as_ref().and_then(Dragging::client_icon);
+        let icon = icon.map(|(icon, offset)| (icon.clone(), self.pointer + offset.to_f64()));
+        let pointed: Vec<_> = self.cursor_picture().into_iter().chain(icon).collect();
+        let popups = self.layers.popups();
         let panel_place = self.panel_place();
         let Screen {
             renderer,
@@ -188,6 +193,14 @@ impl Compositor {
             ..
         } = &mut self.screen;
         let mut shown: Vec<Shown> = Vec::new();
+        for (surface, corner) in &pointed {
+            let corner = corner.to_physical_precise_round(scale);
+            shown.extend(surface_elements(renderer, surface, corner, scale));
+        }
+        if let Some(drag) = &self.drag {
+            let icon = drag.app_icon(self.pointer, scale, renderer)?;
+            shown.extend(icon.map(Shown::from));
+        }
         if let Some((surface, corner)) = &suggestions {
             let corner = corner.to_physical_precise_round(scale);
             shown.extend(surface_elements(renderer, surface, corner, scale));
@@ -196,6 +209,15 @@ impl Compositor {
             let corner = menu.place.to_physical_precise_round(scale);
             let element = self.bars.element(&mut menu.drawn, corner, renderer)?;
             shown.push(element.into());
+        }
+        for (popup, corner) in &popups {
+            let corner = corner.to_physical_precise_round(scale);
+            shown.extend(surface_elements(
+                renderer,
+                popup.wl_surface(),
+                corner,
+                scale,
+            ));
         }
         for (surface, corner) in self.layers.on(ABOVE) {
             let corner = corner.to_physical_precise_round(scale);
@@ -242,6 +264,8 @@ impl Compositor {
         let (output, time) = (&self.output, started.elapsed());
         let layers = self.layers.on(ABOVE).chain(self.layers.on(BELOW));
         let others = suggestions.iter().map(|(surface, _)| surface);
+        let others = others.chain(pointed.iter().map(|(surface, _)| surface));
+        let others = others.chain(popups.iter().map(|(popup, _)| popup.wl_surface()));
         for surface in others.chain(layers.map(|(surface, _)| surface)) {
             let on_output = |_: &WlSurface, _: &SurfaceData| Some(output.clone());
             send_frames_surface_tree(surface, output, time, None, on_output);

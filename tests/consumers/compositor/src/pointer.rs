@@ -1,6 +1,7 @@
 //! The pointer: what it is over, and what its buttons belong to.
 
 use smithay::backend::input::ButtonState;
+use smithay::desktop::PopupKind;
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -11,7 +12,7 @@ use smudge::core::input::{InputEvent, Pointer, PointerButton};
 
 use crate::Compositor;
 use crate::layers::{ABOVE, BELOW};
-use crate::windows::Pull;
+use crate::windows::{Pull, surface_in};
 
 /// The code of the left mouse button.
 pub const LEFT_BUTTON: u32 = 0x110;
@@ -66,6 +67,9 @@ pub enum Hold {
     Popup,
     /// The window follows the pointer, and did so up to this place.
     Move(SurfaceId, Point<f64, Logical>),
+    /// What is dragged from one program to another goes along with the pointer.
+    /// Whatever is below that hears of the drag, and of nothing else.
+    Drag,
     /// An edge follows the pointer from the place and the size it had.
     Resize(SurfaceId, Pull, Point<f64, Logical>, Size<i32, Logical>),
     /// Nothing that hears of them.
@@ -83,7 +87,7 @@ impl Target {
     }
 
     /// The surface of the app, if this is one.
-    fn drawn(&self) -> Option<SurfaceId> {
+    pub fn drawn(&self) -> Option<SurfaceId> {
         match self {
             Target::Menu(drawn) | Target::Panel(drawn) | Target::Bar(drawn) => Some(*drawn),
             Target::Edge(..) | Target::Client(..) => None,
@@ -96,7 +100,7 @@ impl Hold {
     pub fn grabs(&self, bar: SurfaceId) -> bool {
         match self {
             Hold::Move(grabbed, _) | Hold::Resize(grabbed, ..) => *grabbed == bar,
-            Hold::Drawn(..) | Hold::Client(..) | Hold::Popup | Hold::Nothing => false,
+            Hold::Drawn(..) | Hold::Client(..) | Hold::Popup | Hold::Drag | Hold::Nothing => false,
         }
     }
 }
@@ -109,11 +113,13 @@ impl Compositor {
         self.pointer_time = time;
         match &self.hold {
             None | Some(Hold::Popup) => self.update_hover(true),
+            Some(Hold::Drag) => self.drag_moved(),
             Some(Hold::Drawn(surface, _)) => self.move_on(*surface),
             Some(Hold::Client(..)) => self.move_on_client(self.held()),
             Some(Hold::Move(..) | Hold::Resize(..)) => self.pull_window(),
             Some(Hold::Nothing) => {}
         }
+        self.screen.changed |= self.cursor_picture().is_some();
     }
 
     /// Presses or releases a button of the pointer. What the first button went
@@ -153,6 +159,7 @@ impl Compositor {
             Some(Hold::Move(..) | Hold::Resize(..)) if !pressed && button == LEFT_BUTTON => {
                 self.end_grab();
             }
+            Some(Hold::Drag) if self.buttons.is_empty() => self.drop_drag(),
             _ => {}
         }
         if self.buttons.is_empty() {
@@ -168,8 +175,10 @@ impl Compositor {
 
     /// Lets go of every button that is down. The screen calls it when it cannot
     /// say any more whether they are, for example because another program has
-    /// the mouse now. A press on a title bar or the menu ends without a click.
+    /// the mouse now. A press on a title bar or the menu ends without a click,
+    /// and a drag without a drop.
     pub fn release_buttons(&mut self, time: u32) {
+        self.cancel_drag();
         if let Some(Hold::Drawn(surface, _)) = self.hold {
             self.hold = Some(Hold::Nothing);
             let pointer = Pointer::MOUSE;
@@ -190,7 +199,7 @@ impl Compositor {
 
     /// Finds what is at a place, from the top down. The strip around a window
     /// comes before the shadow of its client, which may take input too.
-    fn under(&self, location: Point<f64, Logical>) -> Option<Target> {
+    pub fn under(&self, location: Point<f64, Logical>) -> Option<Target> {
         if let Some(menu) = &self.menu
             && Rectangle::new(menu.place, menu.drawn.size())
                 .to_f64()
@@ -199,6 +208,12 @@ impl Compositor {
             return Some(Target::Menu(menu.drawn.id()));
         }
         let of_layer = |(surface, place)| Target::Client(None, surface, place);
+        let mut popups = self.layers.popups().into_iter();
+        let in_popup =
+            |(popup, origin): (PopupKind, _)| surface_in(popup.wl_surface(), origin, location);
+        if let Some(found) = popups.find_map(in_popup) {
+            return Some(of_layer(found));
+        }
         if let Some(found) = self.layer_under(ABOVE, location) {
             return Some(of_layer(found));
         }
@@ -232,6 +247,9 @@ impl Compositor {
     /// Lets what is under the pointer know of it, unless buttons hold it
     /// elsewhere. Without a motion only a new target hears of it.
     pub fn update_hover(&mut self, moved: bool) {
+        if matches!(self.hold, Some(Hold::Drag)) && self.under(self.pointer) != self.over {
+            return self.drag_moved();
+        }
         if !matches!(self.hold, None | Some(Hold::Popup)) {
             return;
         }
@@ -242,10 +260,9 @@ impl Compositor {
         let left = std::mem::replace(&mut self.over, target.clone());
         let drawn = target.as_ref().and_then(Target::drawn);
         if let Some(left) = left.as_ref().and_then(Target::drawn)
-            && drawn != Some(left)
+            && drawn.is_none()
         {
-            let pointer = Pointer::MOUSE;
-            self.tell(left, InputEvent::PointerLeft { pointer });
+            self.tell(left, InputEvent::pointer_left());
         }
         if let Some(drawn) = drawn {
             self.move_on(drawn);
@@ -374,7 +391,7 @@ impl Compositor {
     }
 
     /// Returns where the pointer is on a title bar or the menu.
-    fn place_on(&self, surface: SurfaceId) -> AppPoint {
+    pub fn place_on(&self, surface: SurfaceId) -> AppPoint {
         let menu = self.menu.as_ref().filter(|menu| menu.drawn.id() == surface);
         let panel = self.panel.as_ref();
         let corner = match menu {
@@ -441,7 +458,7 @@ impl Compositor {
         pointer.frame(self);
     }
 
-    fn button_on_client(&mut self, button: u32, state: ButtonState) {
+    pub fn button_on_client(&mut self, button: u32, state: ButtonState) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };

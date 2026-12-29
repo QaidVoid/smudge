@@ -31,8 +31,7 @@ use smithay::wayland::seat::{
 };
 use smithay::wayland::selection::SelectionHandler;
 use smithay::wayland::selection::data_device::{
-    ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
-    set_data_device_focus,
+    DataDeviceHandler, DataDeviceState, set_data_device_focus,
 };
 use smithay::wayland::shell::xdg::decoration::XdgDecorationHandler;
 use smithay::wayland::shell::xdg::{
@@ -40,8 +39,9 @@ use smithay::wayland::shell::xdg::{
     XdgShellState, XdgShellSurfaceUserData, XdgSurfaceUserData, XdgWmBaseUserData,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState};
+use smithay::wayland::tablet_manager::TabletSeatHandler;
 use smithay::{
-    delegate_compositor, delegate_data_device, delegate_output, delegate_shm, delegate_xdg_decoration,
+    delegate_compositor, delegate_cursor_shape, delegate_data_device, delegate_output, delegate_shm, delegate_xdg_decoration,
 };
 
 use smudge::commands::SurfaceId;
@@ -84,6 +84,9 @@ impl CompositorHandler for Compositor {
     /// A client may destroy a surface before the role that it gave it.
     fn destroyed(&mut self, surface: &WlSurface) {
         self.forget_layer(surface);
+        if self.is_picture(surface) {
+            self.screen.changed = true;
+        }
     }
 
     fn commit(&mut self, surface: &WlSurface) {
@@ -95,7 +98,8 @@ impl CompositorHandler for Compositor {
         while let Some(parent) = get_parent(&root) {
             root = parent;
         }
-        if self.is_suggestions(&root) {
+        if self.picture_committed(&root) {
+        } else if self.is_suggestions(&root) {
             self.screen.changed = true;
         } else if let Some(bar) = self.bar_of(&root) {
             self.window_committed(bar, surface == &root);
@@ -381,8 +385,14 @@ impl SeatHandler for Compositor {
         self.input_method.follow_client(focused);
     }
 
-    fn cursor_image(&mut self, _seat: &Seat<Compositor>, _image: CursorImageStatus) {}
+    fn cursor_image(&mut self, _seat: &Seat<Compositor>, image: CursorImageStatus) {
+        self.set_client_cursor(image);
+    }
 }
+
+/// The shapes for the pointer come with those for pens, which this seat has
+/// none of.
+impl TabletSeatHandler for Compositor {}
 
 /// The seat tells a new keyboard of its client which keys the user holds. The
 /// client may have heard of others, because the input method takes and types
@@ -425,10 +435,6 @@ impl DataDeviceHandler for Compositor {
     }
 }
 
-impl ClientDndGrabHandler for Compositor {}
-
-impl ServerDndGrabHandler for Compositor {}
-
 impl BufferHandler for Compositor {
     fn buffer_destroyed(&mut self, _buffer: &wl_buffer::WlBuffer) {}
 }
@@ -442,6 +448,7 @@ impl ShmHandler for Compositor {
 impl OutputHandler for Compositor {}
 
 delegate_compositor!(Compositor);
+delegate_cursor_shape!(Compositor);
 delegate_data_device!(Compositor);
 delegate_output!(Compositor);
 delegate_global_dispatch!(Compositor: [WlSeat: SeatGlobalData<Compositor>] => SeatState<Compositor>);
