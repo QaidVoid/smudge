@@ -52,6 +52,8 @@ pub(super) struct Toplevel {
     told: Cell<Told>,
     /// What it said with the last one.
     now: Cell<Told>,
+    /// The commands that the window has, once the compositor said so.
+    offered: Cell<Option<Offered>>,
 }
 
 /// How the compositor wants a window to be.
@@ -90,6 +92,16 @@ impl Default for Offered {
 }
 
 impl Offered {
+    /// Returns the commands that one of two windows has.
+    fn or(self, other: Offered) -> Offered {
+        Offered {
+            maximize: self.maximize || other.maximize,
+            minimize: self.minimize || other.minimize,
+            fullscreen: self.fullscreen || other.fullscreen,
+            menu: self.menu || other.menu,
+        }
+    }
+
     /// Returns the names of the commands.
     pub(super) fn capabilities(self) -> impl Iterator<Item = Capability> {
         let each = [
@@ -127,6 +139,7 @@ impl Toplevel {
             opens: Cell::default(),
             told: Cell::default(),
             now: Cell::default(),
+            offered: Cell::default(),
         }
     }
 
@@ -517,6 +530,21 @@ fn dragged(edge: ResizeEdge) -> Edge {
     }
 }
 
+impl Shell {
+    /// Notes the commands that the windows of the app have. A window that cannot do one
+    /// of them, such as a dialog of a fixed size, takes it from no other window.
+    fn offer(&self) {
+        let windows = self.windows.borrow();
+        let open = windows.iter().filter_map(|(_, window)| window.upgrade());
+        let each = open.filter_map(|window| window.toplevel.as_ref()?.offered.get());
+        if let Some(offered) = each.reduce(Offered::or)
+            && self.offered.replace(offered) != offered
+        {
+            self.offers.set(true);
+        }
+    }
+}
+
 impl Dispatch<XdgToplevel, u64> for State {
     fn event(
         state: &mut Self,
@@ -565,9 +593,10 @@ impl Dispatch<XdgToplevel, u64> for State {
                     fullscreen: has(&capabilities, WmCapabilities::Fullscreen),
                     menu: has(&capabilities, WmCapabilities::WindowMenu),
                 };
-                if state.0.offered.replace(offered) != offered {
-                    state.0.offers.set(true);
+                if let Some(toplevel) = &window.toplevel {
+                    toplevel.offered.set(Some(offered));
                 }
+                state.0.offer();
             }
             xdg_toplevel::Event::Close => {
                 window.closed.set(true);

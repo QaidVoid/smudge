@@ -196,6 +196,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         an_app_knows_the_commands_that_the_compositor_has,
     ),
     (
+        "a_dialog_without_a_command_leaves_it_to_the_other_windows",
+        a_dialog_without_a_command_leaves_it_to_the_other_windows,
+    ),
+    (
         "a_fixed_edge_does_not_resize_and_is_no_tiled_one",
         a_fixed_edge_does_not_resize_and_is_no_tiled_one,
     ),
@@ -1374,6 +1378,27 @@ fn an_app_knows_the_commands_that_the_compositor_has() -> Result<(), String> {
     let last = lines.iter().rfind(|line| line.starts_with("plain can"));
     let all = "plain can Maximize Minimize Fullscreen WindowMenu";
     assert_eq!(last.map(String::as_str), Some(all), "it says nothing");
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_dialog_without_a_command_leaves_it_to_the_other_windows() -> Result<(), String> {
+    let compositor = Scripted::start("dialog-commands", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    compositor.with(|desk| desk.allows = vec![WmCapabilities::Minimize]);
+    client.say("open dialog plain");
+    shown(&compositor, 2);
+    let mut lines = said(&compositor, &mut client);
+    client.say("close dialog");
+    lines.extend(said(&compositor, &mut client));
+    let is_said = |line: &&String| line.starts_with("plain can");
+    let last = lines.iter().rfind(is_said).map(String::as_str);
+    let all = "plain can Maximize Minimize Fullscreen WindowMenu";
+    assert_eq!(last, Some(all), "{lines:#?}");
+    client.say("maximize plain");
+    asked(&compositor, 1, "set_maximized");
     assert!(client.finish());
     Ok(())
 }
