@@ -62,6 +62,7 @@ fn window_run(repeat: u32, frames: &[u32]) -> RepeatRun {
                 frame,
                 stats: FrameStats::default(),
                 raster_us: 0.0,
+                gpu_wait_us: None,
                 raster_pixels: None,
                 present: None,
                 latency_us: None,
@@ -795,4 +796,34 @@ fn delayed_coverage_stays_with_the_same_frame_including_the_last() {
             (1, 1, Some(17), 7)
         ]
     );
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn a_headless_gpu_frame_reports_the_wait_as_a_part_of_its_raster_time() {
+    let mut args = scripted_window_args("s30", 3);
+    args.backend = Backend::Headless;
+    args.renderer = RendererArg::Gpu;
+    let run = match super::run_headless(&args, 0) {
+        Ok((run, _)) => run,
+        Err(reason) => {
+            eprintln!("skipping: {reason}");
+            return;
+        }
+    };
+    assert_eq!(run.records.len(), 3);
+    for record in &run.records {
+        let wait = record.gpu_wait_us.expect("a wait");
+        assert!(wait < record.raster_us, "{wait} {}", record.raster_us);
+    }
+}
+
+#[test]
+fn a_cpu_frame_reports_no_wait_for_a_gpu() {
+    let mut args = scripted_window_args("s30", 1);
+    args.backend = Backend::Headless;
+    args.renderer = RendererArg::Cpu;
+    let (run, _) = super::run_headless(&args, 0).expect("a run");
+    let line = super::frame_line(&run.records[0]);
+    assert!(line.contains(r#""gpu_wait_us":null"#), "{line}");
 }

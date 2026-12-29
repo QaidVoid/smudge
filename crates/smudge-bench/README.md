@@ -34,6 +34,10 @@ counts, and on the window backend the present's statistics.
 | `s23` | A form of 24 settings in cards, each with a name, an explanation that wraps and a control, whose width grows by 3 pixels in each of 100 frames and shrinks again in the next 100 | 1280 by 800 | A live resize of a page of text. Run it with `--frames 400` |
 | `s24` | 300 labels that show ten values, 30 labels each, where every label gets the next value in each frame | 1280 by 800 | Labels that share one text layout |
 | `s26` | A dashboard of 40 panels of a fixed size with 14 elements in each, where the live value of one panel gets another width, the next panel in each frame | 1280 by 800 | The layout of one box of a fixed size without the rest of the tree |
+| `s30` | One focused, empty text field whose caret shows and hides in turn | 1280 by 800 | The smallest change a window makes: the thin rectangle of a caret |
+| `s31` | A text area of ten lines, given 60 letters at the end of one line and then 60 backspaces | 1280 by 800 | Typing into longer text. One line changes, and the damage covers the ink of the whole text, because the area is one widget |
+| `s32` | The 600 static boxes of `s2` beside a spinner of 32 by 32 pixels in the corner | 1280 by 800 | Motion in a corner of a busy window |
+| `s33` | One label of 1,000 lines in a scroll view, scrolled by one line per frame | 1280 by 800 | A long text of which 33 lines show |
 
 Scene variation comes from an in-crate xorshift generator seeded per scene.
 Repeats replay the same frame sequence. In a window run, `s16` carries the
@@ -54,7 +58,7 @@ still changes the ink and no extra shadow toggle is needed at the boundary.
 ## Flags
 
 ```sh
-smudge-bench --scene s1|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15|s16|s17|s18|s21|s22|s23|s24|s26 [--mode damage|full] [--backend headless|window]
+smudge-bench --scene s1|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15|s16|s17|s18|s21|s22|s23|s24|s26|s30|s31|s32|s33 [--mode damage|full] [--backend headless|window]
              [--renderer cpu|gpu]
              [--warmup 30] [--frames 300] [--repeats 3] [--scale 1.0]
              [--label <text>] [--out <path>]
@@ -114,7 +118,9 @@ Each line is one JSON object, and `type` says which:
   runs), display-server presence, timestamp. It is written after the run,
   because the window backend only learns its surface size once it presents.
 - `frame`: repeat, frame, `flush_us`, `layout_us`, `paint_us`, `list_us`,
-  `damage_us`, `raster_us`, `acquire_us` (the wait for a free window
+  `damage_us`, `raster_us`, `gpu_wait_us` (the part of `raster_us` that waits
+  for the GPU to finish, on the headless GPU renderer; the rest encodes the
+  frame and submits it), `acquire_us` (the wait for a free window
   buffer), `present_us` (the copy and submission after it),
   `frame_total_us` (the sum of the phases without `acquire_us`, so CPU work
   rather than waiting), `latency_us` (from a scripted injection to the end

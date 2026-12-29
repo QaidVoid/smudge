@@ -25,6 +25,10 @@
 | S23 | A form of 24 cards of wrapped text gets 3 pixels wider for 100 frames and narrower for the next 100, as in a live resize. |
 | S24 | All 300 labels change text, and 30 of them show each of ten values. |
 | S26 | One value in a dashboard of 40 panels of a fixed size gets another width. |
+| S30 | The caret of an empty text field shows or hides. |
+| S31 | One letter typed into or taken from one line of a text area of ten lines. |
+| S32 | A spinner turns in a corner beside 600 static boxes. |
+| S33 | A text of 1,000 lines scrolls by one line. 33 of them show. |
 
 The benchmark offers two modes. **Damage** is the default: repaint only what changed. **Full** repaints the whole surface every frame, which is what a renderer without damage tracking does. Each run is 30 warm-up frames and 300 measured frames, repeated three times, and the tables give the median frame time and, where noted, the 95th percentile (p95). These measurements track performance trends. CI does not use them as pass or fail thresholds.
 
@@ -323,6 +327,32 @@ The same machine with the `gpu` feature. Headless frames drew on a GTX 1060, win
 
 On window frames, the GPU wins when most of the window changes (S1, S3) and loses when little does, because it redraws everything. Creating its device also costs most of an ordinary app's startup and memory, so windows start on the CPU renderer, and an app whose frames repaint most of a large window asks for the GPU with `RendererChoice::Auto`. Headless at scale 2 (2560 by 1600), S1 took 13.4 ms on the CPU renderer and 2.4 ms on the GPU, while a scroll stayed faster on the CPU renderer: 0.48 against 3.1 ms on S5, and 0.25 against 1.5 ms on S6.
 
+## Where a GPU frame spends its time
+
+These headless runs drew every frame in damage mode at scale 1 and waited for the GPU to finish it, so they hold no window, no copy to one and no wait for the display. The machine is a Ryzen 7 7700 with a GTX 1060 (driver 580.196.11) and the processor's integrated Radeon GPU (Mesa 26.2.8), both through Vulkan. A build with timers inside the renderer split the frames. Each entry is the median of 300 frames, in microseconds, from the fastest of three runs. The machine was busy with other work, so read the shares rather than the totals. The medians of the steps need not add up to the median of the frame.
+
+| GTX 1060 | S1 | S2 | S9 | S30 | S31 | S32 | S33 |
+|---|---|---|---|---|---|---|---|
+| Update, layout, paint, damage | 295 | 17 | 64 | 10 | 40 | 14 | 42 |
+| Convert the display list | 476 | 549 | 2 | 1 | 4 | 471 | 251 |
+| Prepare, upload and submit | 148 | 161 | 165 | 134 | 189 | 149 | 5,574 |
+| Wait for the GPU | 692 | 849 | 425 | 421 | 456 | 610 | 2,681 |
+| **Whole frame** | **1,618** | **1,577** | **657** | **569** | **692** | **1,253** | **8,600** |
+
+| Integrated Radeon | S1 | S2 | S9 | S30 | S31 | S32 | S33 |
+|---|---|---|---|---|---|---|---|
+| Update, layout, paint, damage | 773 | 45 | 68 | 12 | 44 | 34 | 55 |
+| Convert the display list | 703 | 613 | 2 | 1 | 5 | 595 | 342 |
+| Prepare, upload and submit | 526 | 320 | 241 | 199 | 252 | 284 | 7,474 |
+| Wait for the GPU | 1,908 | 2,184 | 603 | 502 | 788 | 1,794 | 10,611 |
+| **Whole frame** | **3,982** | **3,192** | **917** | **716** | **1,088** | **2,720** | **18,583** |
+
+- **A small change costs what an empty frame costs.** Hiding a caret takes 0.6 to 0.7 ms, nearly all of it in the fixed sequence of GPU passes and the pixels of the whole surface.
+- **Converting shapes costs time on the processor.** The 1,200 fills and borders of S2 and S32 take about half a millisecond in every frame, although at most one of them changes. Converting text costs little, because the renderer passes glyph numbers on and reuses their outlines.
+- **Text outside the window is not free.** S33 converts and prepares all 1,000 lines in every frame.
+
+The last pass on the GPU, which colors the pixels, grows with the surface. It took 260 µs of S30 on the GTX 1060 and 330 µs on the integrated GPU. Copying the finished picture to a second texture, as a window does for its surface, added about 0.1 ms and 0.25 ms at 1280 by 800.
+
 ## In a virtual machine without a GPU
 
 A virtual machine with 4 virtual CPUs and no GPU passthrough, running a compositor that renders in software. This is where a CPU renderer matters. The GPU renderer here runs on a software rasterizer, which is what an application gets when it asks for a GPU on such a machine.
@@ -349,4 +379,4 @@ cargo run --release -p smudge-bench -- \
     --warmup 30 --frames 300 --repeats 3 --out s2.jsonl
 ```
 
-Each report holds every frame's timings by phase (flush, layout, paint, display list, damage, raster, present), the process and machine CPU load during the run, and the adapter for GPU runs. Add `--renderer gpu` with the bench's `gpu` feature to measure the GPU renderer.
+Each report holds every frame's timings by phase (flush, layout, paint, display list, damage, raster, present), the process and machine CPU load during the run, and the adapter for GPU runs. Add `--renderer gpu` with the bench's `gpu` feature to measure the GPU renderer. Its headless reports split the raster time into the work on the processor and the wait for the GPU, `gpu_wait_us`. `VK_DRIVER_FILES` picks the driver, and with it the adapter, on a machine with several.

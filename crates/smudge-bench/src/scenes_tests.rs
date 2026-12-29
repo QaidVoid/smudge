@@ -2,11 +2,12 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use smudge_core::app::{AppConfig, RepaintMode};
-use smudge_core::geometry::{Color, Rect};
-use smudge_core::paint::{DisplayItem, PaintOp};
+use smudge_core::geometry::{Color, PixelRect, Rect};
+use smudge_core::paint::{DisplayItem, GlyphRun, PaintOp};
 use smudge_core::reactive::{Read, Set};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::theme::ColorScheme;
@@ -733,4 +734,84 @@ fn the_text_scroll_scene_moves_all_lines_but_the_new_one() {
         let text = moves.raster.iter().filter(|rect| rect.x < 1000);
         assert_eq!(text.map(|rect| rect.height).max(), Some(24));
     }
+}
+
+/// Steps `key` through `frames` frames and returns the damage of each after
+/// the first `settle`, in pixels.
+fn damage(key: &str, settle: u64, frames: u64) -> Vec<PixelRect> {
+    let (scene, driver, mut app) = mount(key);
+    (0..frames)
+        .filter_map(|frame| {
+            scene.step(&driver, &mut app, frame);
+            let output = app.frame();
+            assert!(!output.full);
+            let union = output.damage.iter().copied().reduce(PixelRect::union);
+            (frame >= settle).then(|| union.expect("the step changes pixels"))
+        })
+        .collect()
+}
+
+#[test]
+fn a_blink_changes_only_the_caret() {
+    for rect in damage("s30", 1, 8) {
+        assert!(rect.x >= 20 && rect.x + rect.width <= 40, "{rect:?}");
+        assert!(rect.y >= 24 && rect.y + rect.height <= 60, "{rect:?}");
+    }
+}
+
+#[test]
+fn typing_into_the_area_changes_one_line() {
+    let (scene, driver, mut app) = mount("s31");
+    let mut before: Vec<Arc<GlyphRun>> = Vec::new();
+    for frame in 0..130 {
+        scene.step(&driver, &mut app, frame);
+        let output = app.frame();
+        let runs: Vec<Arc<GlyphRun>> = output
+            .list
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(runs.len(), 10);
+        if frame > 0 {
+            let changed: Vec<_> = (0..10).filter(|&at| runs[at] != before[at]).collect();
+            assert_eq!(changed, [5], "frame {frame}");
+            for rect in output.damage {
+                assert!(rect.x >= 20 && rect.y >= 20, "{rect:?}");
+                assert!(rect.x + rect.width <= 1224, "{rect:?}");
+                assert!(rect.y + rect.height <= 324, "{rect:?}");
+            }
+        }
+        before = runs;
+    }
+}
+
+#[test]
+fn the_spinner_changes_only_its_corner() {
+    for rect in damage("s32", 0, 8) {
+        assert!(
+            rect.x + rect.width <= 40 && rect.y + rect.height <= 40,
+            "{rect:?}"
+        );
+    }
+}
+
+#[test]
+fn the_long_text_moves_by_one_line_per_frame() {
+    let (scene, driver, mut app) = mount("s33");
+    let mut tops = Vec::new();
+    for frame in 0..4 {
+        scene.step(&driver, &mut app, frame);
+        let output = app.frame();
+        let union = output.damage.iter().copied().reduce(PixelRect::union);
+        assert!(union.is_some_and(|rect| rect.height > 700));
+        tops.extend(output.list.items().iter().find_map(|item| match item {
+            DisplayItem::PushOffset(delta) => Some(delta.y),
+            _ => None,
+        }));
+    }
+    assert_eq!(tops, [-24.0, -48.0, -72.0, -96.0]);
 }

@@ -20,14 +20,15 @@ use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
 use smudge_core::reactive::{self, RwSignal, prelude::*};
 use smudge_core::style::{Align, Edges, FontFamilies, FontFamily, Length, Shadow, px};
+use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::ColorToken;
 use smudge_core::widget::{Panel, panel};
 use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown, markdown_blocks};
-use smudge_text::{LabelExt, TextInputExt, TextSystem, label, text_input};
+use smudge_text::{LabelExt, TextInputExt, TextSystem, label, text_area, text_input};
 use smudge_widgets::chart::{LiveSeries, live_line};
 use smudge_widgets::{
     ScrollExt, checkbox, collapsible, column, number_field, progress, radio_group, row, scroll,
-    slider, switch, virtual_list, virtual_list_keyed,
+    slider, spinner, switch, virtual_list, virtual_list_keyed,
 };
 
 /// The columns and rows that set the wrapped grid's dimensions.
@@ -131,6 +132,27 @@ const FIELD_SIZE: (f32, f32) = (480.0, 36.0);
 
 /// Where the input scene clicks to focus its field, in logical pixels.
 const FIELD_POINT: Point = Point { x: 40.0, y: 40.0 };
+
+/// The color of the caret while the caret scene shows it.
+const CARET_INK: Color = Color::rgb(230, 232, 238);
+
+/// The size of the text area that takes the typing of one line.
+const AREA_SIZE: (f32, f32) = (1200.0, 300.0);
+
+/// Where the text area scene clicks to put its caret at the end of a line.
+const AREA_POINT: Point = Point {
+    x: 1200.0,
+    y: 140.0,
+};
+
+/// How many letters the text area scene types before it takes them back.
+const AREA_RUN: u64 = 60;
+
+/// The side of the spinner of the corner scene, in logical pixels.
+const SPINNER_SIDE: f32 = 32.0;
+
+/// How many lines the long text scrolls in one direction.
+const LONG_TEXT_SWEEP: u64 = 400;
 
 /// Sets the color of one animated part of a scene.
 type SetColor = Box<dyn Fn(Color)>;
@@ -367,8 +389,10 @@ impl Scene {
 /// sample in every frame. The text scroll scene moves one long text by a line
 /// per frame. The long scroll view holds 20,000 mounted rows, and
 /// a marker beside it changes color in every frame while the rows scroll in
-/// every other one.
-static SCENES: [Scene; 23] = [
+/// every other one. The last four are the small updates of an ordinary
+/// window: a caret that blinks, typing into one line of a text area, a spinner
+/// in a corner, and a long text that scrolls by one line.
+static SCENES: [Scene; 27] = [
     Scene {
         key: "s1",
         viewport: Size {
@@ -560,6 +584,30 @@ static SCENES: [Scene; 23] = [
         viewport: Size::new(VIEWPORT.0, VIEWPORT.1),
         mount: mount_dashboard,
         step: step_dashboard,
+    },
+    Scene {
+        key: "s30",
+        viewport: Size::new(VIEWPORT.0, VIEWPORT.1),
+        mount: mount_caret,
+        step: step_caret,
+    },
+    Scene {
+        key: "s31",
+        viewport: Size::new(VIEWPORT.0, VIEWPORT.1),
+        mount: mount_area,
+        step: step_area,
+    },
+    Scene {
+        key: "s32",
+        viewport: Size::new(VIEWPORT.0, VIEWPORT.1),
+        mount: mount_spinner,
+        step: step_spinner,
+    },
+    Scene {
+        key: "s33",
+        viewport: Size::new(VIEWPORT.0, VIEWPORT.1),
+        mount: mount_long_text,
+        step: step_long_text,
     },
 ];
 
@@ -1782,6 +1830,129 @@ fn pulse_wave(at: u64) -> f32 {
     let bump = |center: f32, width: f32| (-(((at % 48) as f32 - center) / width).powi(2)).exp();
     let drift = (at as f32 * 0.002).sin();
     512.0 + drift + 4.0 * bump(12.0, 4.0) + 1.5 * bump(26.0, 6.0)
+}
+
+/// Mounts one focused, empty text field whose ink the steps show and hide.
+///
+fn mount_caret(driver: &mut Driver) -> Element<Panel> {
+    let (ink, set_ink) = reactive::signal_local(CARET_INK);
+    driver.register_color(Box::new(move |color| set_ink.set(color)));
+    panel().padding(px(24.0)).child(
+        text_input(RwSignal::new(String::new()))
+            .width(px(FIELD_SIZE.0))
+            .height(px(FIELD_SIZE.1))
+            .text_color(move || ink.get().into()),
+    )
+}
+
+/// Hides the caret on even frames and shows it on odd ones. The first step
+/// focuses the field and turns the timer of the caret off, so that every step
+/// changes the caret, whatever the time between two frames.
+fn step_caret(driver: &Shared, app: &mut App, frame: u64) {
+    if frame == 0 {
+        app.add_stylesheet(Stylesheet::parse(
+            "bench",
+            "text-caret { animation-duration: 0s; }",
+        ));
+        click(app, FIELD_POINT);
+    }
+    if let Some(set_ink) = driver.borrow().colors.first() {
+        set_ink(if frame.is_multiple_of(2) {
+            Color::TRANSPARENT
+        } else {
+            CARET_INK
+        });
+    }
+}
+
+/// Mounts a text area of ten lines.
+fn mount_area(driver: &mut Driver) -> Element<Panel> {
+    let value = RwSignal::new(area_text());
+    let writer = value.clone();
+    driver.register_text(Box::new(move |text| writer.set(text)));
+    panel().padding(px(24.0)).child(
+        text_area(value)
+            .line_height(1.5)
+            .width(px(AREA_SIZE.0))
+            .height(px(AREA_SIZE.1)),
+    )
+}
+
+/// Types at the end of one line of the area for [`AREA_RUN`] frames and takes
+/// the letters back in as many, so that the line never wraps. The first step
+/// of a repeat restores the text and puts the caret there.
+fn step_area(driver: &Shared, app: &mut App, frame: u64) {
+    if frame == 0 {
+        if let Some(set_text) = driver.borrow().texts.first() {
+            set_text(area_text());
+        }
+        click(app, AREA_POINT);
+        return;
+    }
+    let key = if ((frame - 1) / AREA_RUN).is_multiple_of(2) {
+        pressed_key(frame)
+    } else {
+        KeyEvent {
+            key: Key::Backspace,
+            text: None,
+            ..pressed_key(frame)
+        }
+    };
+    app.handle_event(InputEvent::Key(key));
+}
+
+/// Returns the ten lines the text area starts from.
+fn area_text() -> String {
+    ["The quick brown fox jumps over the lazy dog"; 10].join("\n")
+}
+
+/// Mounts the static box grid beside a spinner in the corner.
+fn mount_spinner(_driver: &mut Driver) -> Element<Panel> {
+    let mut rng = Xorshift::new(S2_SEED);
+    let mut grid = box_grid();
+    for _ in 0..BOXES {
+        grid = grid.child(bordered_box().background(rng.color()));
+    }
+    panel()
+        .align_items(Align::Start)
+        .row()
+        .child(spinner().width(px(SPINNER_SIDE)).height(px(SPINNER_SIDE)))
+        .child(grid)
+}
+
+/// Does nothing, because the spinner turns with the time of the frame.
+fn step_spinner(_driver: &Shared, _app: &mut App, _frame: u64) {}
+
+/// Mounts one text of a thousand lines in a scroll view.
+fn mount_long_text(_driver: &mut Driver) -> Element<Panel> {
+    let text: Vec<String> = (0..SCROLL_ROWS)
+        .map(|line| format!("{line:04} The quick brown fox jumps over the lazy dog"))
+        .collect();
+    let text = label(text.join("\n"))
+        .font_size(16.0)
+        .line_height(ROW_HEIGHT / 16.0);
+    panel().child(scroll(text).width(px(VIEWPORT.0)).height(px(VIEWPORT.1)))
+}
+
+/// Scrolls the text by one line per frame, from its top in every repeat.
+fn step_long_text(_driver: &Shared, app: &mut App, frame: u64) {
+    if frame == 0 {
+        start_scroll_repeat(app, SCROLL_ROWS as f32 * ROW_HEIGHT);
+    }
+    let down = (frame / LONG_TEXT_SWEEP).is_multiple_of(2);
+    app.handle_event(InputEvent::Wheel {
+        delta: Point {
+            x: 0.0,
+            y: if down { ROW_HEIGHT } else { -ROW_HEIGHT },
+        },
+    });
+}
+
+/// Moves the pointer to `at` and clicks there.
+fn click(app: &mut App, at: Point) {
+    app.handle_event(InputEvent::pointer_moved(at));
+    app.handle_event(InputEvent::pointer_down(at, PointerButton::Primary));
+    app.handle_event(InputEvent::pointer_up(at, PointerButton::Primary));
 }
 
 #[cfg(test)]
