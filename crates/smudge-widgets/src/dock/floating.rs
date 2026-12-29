@@ -9,6 +9,7 @@ use smudge_core::reactive::{Memo, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Edges, Length, Overflow, px};
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
+use smudge_core::widget_text::WidgetText;
 use smudge_core::window::{Cursor, ResizeEdge};
 use smudge_text::sign;
 
@@ -85,11 +86,13 @@ impl Window {
             resize,
         }));
         self.state.focus_for(&self.key).tab.request_focus(None);
-        let action = if resize { "resize" } else { "move" };
-        self.state.announce(format!(
-            "Use arrow keys to {action} {}. Enter to keep, Escape to cancel.",
-            self.state.title(&self.key)
-        ));
+        let help = if resize {
+            WidgetText::DOCK_RESIZE_HELP
+        } else {
+            WidgetText::DOCK_MOVE_HELP
+        };
+        let panel = self.state.title(&self.key);
+        self.state.announce(help.with(&[("panel", &panel)]));
     }
 
     pub(super) fn end(&self) {

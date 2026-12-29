@@ -250,7 +250,7 @@ impl State {
     fn title(&self) -> String {
         let cursor = self.cursor();
         if self.months.get() {
-            return cursor.year().to_string();
+            return self.locale.with(|locale| locale.number(cursor.year()));
         }
         self.locale
             .with(|locale| locale.write(&locale.title, cursor))
@@ -466,6 +466,7 @@ fn day(state: &State, at: i64, pick: &Rc<dyn Fn(Date)>) -> Element<Panel> {
     let (outside, allowed, named) = (state.clone(), state.clone(), state.clone());
     let (shown, blocked) = (date.clone(), date.clone());
     let (around, full) = (date.clone(), date.clone());
+    let numbers = Rc::clone(&state.locale);
     cell(state, false, date, pick, |date, other| date == other)
         .style_name("calendar-day")
         .accessible_column_index((at % 7) as usize)
@@ -480,7 +481,9 @@ fn day(state: &State, at: i64, pick: &Rc<dyn Fn(Date)>) -> Element<Panel> {
             })
         })
         .child(text(move || {
-            shown().map_or_else(String::new, |date| date.day().to_string())
+            shown().map_or_else(String::new, |date| {
+                numbers.with(|locale| locale.number(date.day()))
+            })
         }))
 }
 

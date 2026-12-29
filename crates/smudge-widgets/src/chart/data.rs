@@ -6,6 +6,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use smudge_core::theme::ColorValue;
+use smudge_core::widget_text::WidgetText;
 
 /// Values beyond this leave a gap, so that sums and differences stay finite.
 const LARGEST: f64 = 1e300;
@@ -391,9 +392,13 @@ impl Data {
     /// Returns the headings of the data as a table.
     pub(super) fn headings(&self) -> Vec<Rc<str>> {
         let title = |axis: &Axis, other: &str| axis.title.clone().unwrap_or_else(|| other.into());
-        let name = || Rc::from("Series");
+        let name = || Rc::from(WidgetText::CHART_SERIES.get());
         match self.kind {
-            ChartKind::Pie => vec![name(), title(&self.y, "Value"), Rc::from("Share")],
+            ChartKind::Pie => vec![
+                name(),
+                title(&self.y, &WidgetText::CHART_VALUE.get()),
+                Rc::from(WidgetText::CHART_SHARE.get()),
+            ],
             ChartKind::Scatter => vec![name(), title(&self.x, "X"), title(&self.y, "Y")],
             _ => {
                 let names = self.series.iter().map(|series| Rc::clone(&series.name));

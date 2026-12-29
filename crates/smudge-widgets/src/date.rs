@@ -251,6 +251,10 @@ pub struct CalendarLocale {
     pub hour_cycle: HourCycle,
     /// The names of the months, from January.
     pub months: [String; 12],
+    /// The names of the months beside a day, from January, in a language that
+    /// changes them there, as in `9 марта` for `март`. `None` where they are
+    /// the same.
+    pub months_in_date: Option<[String; 12]>,
     /// The short names of the months, from January.
     pub short_months: [String; 12],
     /// The names of the days, from Monday.
@@ -264,6 +268,14 @@ pub struct CalendarLocale {
     /// The pattern of a date in a field, with `{yyyy}`, `{mm}` and `{dd}`. A
     /// typed date is read in the same order.
     pub short_date: String,
+    /// The pattern of a time, with `{hour}` or, in two digits, `{hh}`, with
+    /// `{mm}` for the minute and with `{half}` for the word of the half of the
+    /// day. `None` writes `15:05`, or `3:05 PM` with [`HourCycle::Hours12`].
+    pub time: Option<String>,
+    /// The digit zero of the script that numbers are written in. The other nine
+    /// digits follow it in Unicode. A person can type these and the ones from
+    /// `0` to `9`.
+    pub zero: char,
     /// The word after a time before noon, with [`HourCycle::Hours12`].
     pub am: String,
     /// The word after a time from noon, with [`HourCycle::Hours12`].
@@ -309,12 +321,15 @@ impl Default for CalendarLocale {
             first_weekday: Weekday::Monday,
             hour_cycle: HourCycle::Hours24,
             months: months.map(Into::into),
+            months_in_date: None,
             short_months: months.map(|name| name[..3].into()),
             weekdays: weekdays.map(Into::into),
             short_weekdays: weekdays.map(|name| name[..2].into()),
             title: "{month} {year}".into(),
             full_date: "{weekday} {day} {month} {year}".into(),
             short_date: "{yyyy}-{mm}-{dd}".into(),
+            time: None,
+            zero: '0',
             am: "AM".into(),
             pm: "PM".into(),
             today: "Today".into(),
@@ -329,16 +344,18 @@ impl Default for CalendarLocale {
 impl CalendarLocale {
     /// Writes `date` as `pattern` says.
     pub(crate) fn write(&self, pattern: &str, date: Date) -> String {
-        let month = &self.months[date.month() as usize - 1];
+        let in_date = self.months_in_date.as_ref();
+        let months = in_date.filter(|_| pattern.contains("{day}"));
+        let month = &months.unwrap_or(&self.months)[date.month() as usize - 1];
         let (year, day) = (date.year(), date.day());
         [
             ("{weekday}", self.weekdays[date.weekday() as usize].clone()),
             ("{month}", month.clone()),
-            ("{day}", day.to_string()),
-            ("{year}", year.to_string()),
-            ("{yyyy}", format!("{year:04}")),
-            ("{mm}", format!("{:02}", date.month())),
-            ("{dd}", format!("{day:02}")),
+            ("{day}", self.number(day)),
+            ("{year}", self.number(year)),
+            ("{yyyy}", self.digits(format!("{year:04}"))),
+            ("{mm}", self.digits(format!("{:02}", date.month()))),
+            ("{dd}", self.digits(format!("{day:02}"))),
         ]
         .iter()
         .fold(pattern.to_owned(), |text, (name, value)| {
@@ -346,10 +363,41 @@ impl CalendarLocale {
         })
     }
 
+    /// Writes a number of a date.
+    pub(crate) fn number(&self, number: impl fmt::Display) -> String {
+        self.digits(number.to_string())
+    }
+
+    /// Writes the digits in `text` in the script of the language.
+    fn digits(&self, text: String) -> String {
+        if self.zero == '0' {
+            return text;
+        }
+        let native = |digit: u32| char::from_u32(self.zero as u32 + digit);
+        let written = text.chars().map(|character| {
+            let digit = character.to_digit(10).and_then(native);
+            digit.unwrap_or(character)
+        });
+        written.collect()
+    }
+
+    /// Returns `text` with the digits of the language as the ones from 0 to 9.
+    fn plain(&self, text: &str) -> String {
+        let zero = self.zero as u32;
+        let plain = text.chars().map(|character| {
+            let digit = (character as u32).checked_sub(zero);
+            digit
+                .and_then(|digit| char::from_digit(digit, 10))
+                .unwrap_or(character)
+        });
+        plain.collect()
+    }
+
     /// Reads a date that a person typed: three numbers in the order of the
     /// short date, or with a year of four digits first.
     pub(crate) fn read_date(&self, text: &str) -> Option<Date> {
-        let numbers = numbers(text);
+        let text = self.plain(text);
+        let numbers = numbers(&text);
         let &[first, second, third] = &*numbers else {
             return None;
         };
@@ -369,18 +417,24 @@ impl CalendarLocale {
 
     /// Writes `time` as the hours count.
     pub(crate) fn write_time(&self, time: Time) -> String {
-        if self.hour_cycle == HourCycle::Hours24 {
-            return time.to_string();
-        }
-        let hour = (time.hour() + 11) % 12 + 1;
+        let (hour, usual) = match self.hour_cycle {
+            HourCycle::Hours24 => (time.hour(), "{hh}:{mm}"),
+            HourCycle::Hours12 => ((time.hour() + 11) % 12 + 1, "{hour}:{mm} {half}"),
+        };
         let half = if time.hour() < 12 { &self.am } else { &self.pm };
-        format!("{hour}:{:02} {half}", time.minute())
+        self.time
+            .as_deref()
+            .unwrap_or(usual)
+            .replace("{hour}", &self.number(hour))
+            .replace("{hh}", &self.digits(format!("{hour:02}")))
+            .replace("{mm}", &self.digits(format!("{:02}", time.minute())))
+            .replace("{half}", half)
     }
 
     /// Reads a time that a person typed, such as `9`, `9:30`, `0930` or
     /// `9.30 pm`.
     pub(crate) fn read_time(&self, text: &str) -> Option<Time> {
-        let text = text.to_lowercase();
+        let text = self.plain(text).to_lowercase();
         let has = |word: &str| !word.is_empty() && text.contains(&word.to_lowercase());
         let (afternoon, morning) = (
             has(&self.pm) || text.ends_with('p') || has("pm"),

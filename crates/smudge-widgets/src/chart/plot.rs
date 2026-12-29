@@ -16,6 +16,7 @@ use smudge_core::style::{Edges, Length, WritingDirection, px};
 use smudge_core::theme::{ColorToken, ColorValue, Theme};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
+use smudge_core::widget_text::WidgetText;
 use smudge_core::window;
 use smudge_text::{TextStyle, label};
 
@@ -459,7 +460,7 @@ fn table(shared: &Rc<Shared>) -> Element<Rows> {
     let (lines, columns) = (shared.data.clone(), shared.data.clone());
     everywhere(Element::new(Rows(Rc::clone(shared))))
         .responds_at(|_| false)
-        .default_accessible_label("Data")
+        .default_accessible_text(WidgetText::CHART_DATA)
         .accessible_row_count(move || lines.with(|data| data.0.stops.len()))
         .accessible_column_count(move || columns.with(|data| data.0.headings().len()))
         .describe_with(move || {
@@ -798,7 +799,7 @@ pub fn chart(series: impl Fn() -> Vec<Series> + 'static) -> Element<Chart> {
         .style_name("chart")
         .default_stylesheet(stylesheet())
         .role(Role::Group)
-        .default_accessible_label("Chart")
+        .default_accessible_text(WidgetText::CHART)
         .focusable()
         .announcer(&announcer)
         .on_key(move |event| {

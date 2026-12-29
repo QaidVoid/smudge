@@ -40,6 +40,7 @@ use smudge_core::stylesheet::Stylesheet;
 use smudge_core::timer;
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget};
+use smudge_core::widget_text::WidgetText;
 use smudge_core::window;
 use web_time::Instant;
 
@@ -575,7 +576,7 @@ pub fn live_line(series: &LiveSeries) -> Element<LiveLine> {
     .style_name("live-line")
     .class("own-ink")
     .default_stylesheet(stylesheet())
-    .default_accessible_label("Live chart")
+    .default_accessible_text(WidgetText::LIVE_CHART)
     .repaint_with(move || {
         samples.0.redraw.with(|_| ());
         window::scale();

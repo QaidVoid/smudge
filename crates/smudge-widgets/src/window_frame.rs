@@ -11,6 +11,7 @@ use smudge_core::semantics::Role;
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::timer;
 use smudge_core::widget::{Panel, panel};
+use smudge_core::widget_text::WidgetText;
 use smudge_core::window::{self, Capability, Cursor, ResizeEdge, TiledEdges};
 use smudge_text::{LabelExt, label};
 use web_time::Instant;
@@ -217,23 +218,24 @@ pub fn window_button_with_icon(button: WindowButton, icon: impl IntoElement) -> 
     let element = match button {
         WindowButton::Minimize => element
             .class("minimize")
-            .accessible_label("Minimize")
+            .accessible_label(|| WidgetText::MINIMIZE.get())
             .hidden(|| !window::supports(Capability::Minimize))
             .on_press(window::minimize),
         WindowButton::Maximize => element
             .class("maximize")
             .accessible_label(|| {
-                String::from(if window::maximized() {
-                    "Restore"
+                let text = if window::maximized() {
+                    WidgetText::RESTORE
                 } else {
-                    "Maximize"
-                })
+                    WidgetText::MAXIMIZE
+                };
+                text.get()
             })
             .hidden(|| !can_maximize())
             .on_press(window::toggle_maximize),
         WindowButton::Close => element
             .class("close")
-            .accessible_label("Close")
+            .accessible_label(|| WidgetText::CLOSE.get())
             .on_press(window::close),
     };
     element.child(icon)

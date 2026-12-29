@@ -12,6 +12,7 @@ use smudge_core::semantics::{Role, TextOffset, TextSelection};
 use smudge_core::style::{EdgeValues, Length, WritingDirection, px};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget};
+use smudge_core::widget_text::WidgetText;
 use smudge_core::window::Cursor;
 use smudge_text::{TextInput, TextInputExt, text_input};
 
@@ -28,7 +29,7 @@ struct EmptyText(Rc<Value<String>>);
 /// read of what the app set.
 fn empty_text(set: Option<&EmptyText>) -> String {
     match set.map(|text| &*text.0) {
-        None => "No matches".to_owned(),
+        None => WidgetText::NO_MATCHES.get(),
         Some(Value::Static(text)) => text.clone(),
         Some(Value::Dynamic(read)) => read(),
     }

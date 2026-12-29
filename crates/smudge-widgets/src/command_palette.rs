@@ -12,6 +12,7 @@ use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget};
+use smudge_core::widget_text::WidgetText;
 use smudge_text::{TextInputExt, text_input};
 
 use crate::choices::{Choice, Choices, Id, Row, first, rank};
@@ -322,8 +323,8 @@ pub fn command_palette(
 ) -> Element<CommandPalette> {
     struct Typed;
     let config = Config {
-        placeholder: crate::signal(Value::Static("Search".to_owned())),
-        empty: crate::signal(Value::Static("No matches".to_owned())),
+        placeholder: crate::signal(Value::from(|| WidgetText::SEARCH.get())),
+        empty: crate::signal(Value::from(|| WidgetText::NO_MATCHES.get())),
         loading: crate::signal(Value::Static(false)),
         recent: crate::signal(None),
         on_run: OnRun::default(),

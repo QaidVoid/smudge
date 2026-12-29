@@ -84,3 +84,43 @@ fn a_typed_time_is_read_with_either_clock() {
         "12:05 π.μ."
     );
 }
+
+#[test]
+fn dates_and_times_in_other_digits_are_written_and_read() {
+    let mut locale = CalendarLocale {
+        zero: '\u{660}',
+        short_date: "{dd}/{mm}/{yyyy}".into(),
+        ..CalendarLocale::default()
+    };
+    let day = date(2026, 3, 9);
+    assert_eq!(locale.write(&locale.short_date, day), "٠٩/٠٣/٢٠٢٦");
+    assert_eq!(locale.read_date("٠٩/٠٣/٢٠٢٦"), Some(day));
+    assert_eq!(locale.read_date("9/3/2026"), Some(day));
+    let time = Time::new(15, 5).expect("a time");
+    assert_eq!(locale.write_time(time), "١٥:٠٥");
+    assert_eq!(locale.read_time("١٥:٠٥"), Some(time));
+    locale.zero = '\u{10ffff}';
+    assert_eq!(locale.write_time(time).chars().count(), 5);
+}
+
+#[test]
+fn a_month_beside_a_day_can_have_another_name() {
+    let mut locale = CalendarLocale::default();
+    let mut months = locale.months.clone();
+    months[2] = "Marta".into();
+    locale.months_in_date = Some(months);
+    let day = date(2026, 3, 9);
+    assert_eq!(locale.write("{day} {month}", day), "9 Marta");
+    assert_eq!(locale.write("{month} {year}", day), "March 2026");
+}
+
+#[test]
+fn a_time_is_written_by_its_pattern() {
+    let locale = CalendarLocale {
+        hour_cycle: HourCycle::Hours12,
+        time: Some("{half} {hour}.{mm}".into()),
+        ..CalendarLocale::default()
+    };
+    let time = Time::new(15, 5).expect("a time");
+    assert_eq!(locale.write_time(time), "PM 3.05");
+}

@@ -25,6 +25,7 @@ use smudge_core::semantics::{Role, ValueRange};
 use smudge_core::style::{Direction, Edges, Length, Overflow, WritingDirection, pct, px};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
+use smudge_core::widget_text::WidgetText;
 use smudge_core::window::Cursor;
 use web_time::Instant;
 
@@ -374,7 +375,7 @@ pub fn split(
         .focus_target(&focus)
         .on_hover(move |over| enter.set(over))
         .role(Role::Splitter)
-        .accessible_label("Resize")
+        .accessible_label(|| WidgetText::RESIZE.get())
         .accessible_range({
             let state = Rc::clone(&state);
             move || ValueRange {

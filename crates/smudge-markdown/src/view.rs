@@ -18,6 +18,7 @@ use smudge_core::semantics::{Announcer, Politeness, Role};
 use smudge_core::style::{Align, Display, Justify, Track, TrackSize, lh, pct, px};
 use smudge_core::theme::{SpaceToken, Spacing};
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
+use smudge_core::widget_text::WidgetText;
 use smudge_core::window;
 use smudge_image::ImageSource;
 use smudge_text::{
@@ -1119,7 +1120,7 @@ impl View {
             })
         });
         let nodes = self.nodes.clone();
-        let copy = button("Copy").on_press(move || {
+        let copy = button(|| WidgetText::COPY.get()).on_press(move || {
             let text = nodes.with(|nodes| match node_at(nodes, &path) {
                 Some(Node::Code { text, .. }) => {
                     let mut text = text.text();

@@ -21,6 +21,7 @@ use smudge_core::theme::{ColorToken, ColorValue};
 use smudge_core::timer::{self, TimerHandle, after, every};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
+use smudge_core::widget_text::WidgetText;
 use smudge_core::window::{self, Cursor};
 use smudge_text::TextSystem;
 use unicode_width::UnicodeWidthChar;
@@ -1236,7 +1237,7 @@ pub fn terminal(io: TerminalIo) -> Element<TerminalView> {
     Element::new(TerminalView(new()))
         .style_name("terminal")
         .default_stylesheet(stylesheet())
-        .default_accessible_label("Terminal")
+        .default_accessible_text(WidgetText::TERMINAL)
         .cursor(move || {
             Some(if hand.get() {
                 Cursor::Pointer

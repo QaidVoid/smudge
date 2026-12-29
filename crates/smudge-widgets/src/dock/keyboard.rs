@@ -3,6 +3,7 @@ use std::rc::Rc;
 use smudge_core::geometry::Point;
 use smudge_core::input::{Handled, Key, KeyEvent, Modifiers};
 use smudge_core::reactive::prelude::*;
+use smudge_core::widget_text::WidgetText;
 
 use super::widget::{State, after_removal, node_at};
 use super::{Branch, DockLayout, DockNode, GroupPath, Zone, floating};
@@ -186,12 +187,12 @@ pub(super) fn tab_menu(
             if group.panels.iter().any(|panel| panel == key) {
                 if group.panels.len() > 1 {
                     for (name, zone) in [
-                        ("Move left", Zone::Left),
-                        ("Move right", Zone::Right),
-                        ("Move above", Zone::Top),
-                        ("Move below", Zone::Bottom),
+                        (WidgetText::DOCK_LEFT, Zone::Left),
+                        (WidgetText::DOCK_RIGHT, Zone::Right),
+                        (WidgetText::DOCK_ABOVE, Zone::Top),
+                        (WidgetText::DOCK_BELOW, Zone::Bottom),
                     ] {
-                        items.push(move_item(state, key, key, zone, name.to_owned()));
+                        items.push(move_item(state, key, key, zone, name.get()));
                     }
                 }
             } else {
@@ -201,7 +202,7 @@ pub(super) fn tab_menu(
                     key,
                     group.active,
                     Zone::Center,
-                    format!("Move into group with {title}"),
+                    WidgetText::DOCK_INTO.with(&[("panel", &title)]),
                 ));
             }
         }
@@ -211,21 +212,21 @@ pub(super) fn tab_menu(
         if state.layout.read(|layout| layout.root().is_none()) {
             let state = Rc::clone(state);
             let key = key.to_owned();
-            items.push(menu_item("Dock", move || {
+            items.push(menu_item(WidgetText::DOCK_DOCK.get(), move || {
                 state.move_panel(&key, &[], Zone::Center)
             }));
         }
         for (name, resize) in [
-            ("Move floating panel", false),
-            ("Resize floating panel", true),
+            (WidgetText::DOCK_MOVE, false),
+            (WidgetText::DOCK_RESIZE, true),
         ] {
             let window = Rc::clone(window);
-            items.push(menu_item(name, move || window.begin(resize)));
+            items.push(menu_item(name.get(), move || window.begin(resize)));
         }
     } else {
         let state = Rc::clone(state);
         let key = key.to_owned();
-        items.push(menu_item("Float", move || {
+        items.push(menu_item(WidgetText::DOCK_FLOAT.get(), move || {
             state.float(&key, Point { x: 58.0, y: 64.0 })
         }));
     }
@@ -233,7 +234,7 @@ pub(super) fn tab_menu(
         let state = Rc::clone(state);
         let key = key.to_owned();
         items.push(
-            menu_item("Close", move || {
+            menu_item(WidgetText::CLOSE.get(), move || {
                 state.close(&key, true);
             })
             .shortcut("Ctrl+W"),

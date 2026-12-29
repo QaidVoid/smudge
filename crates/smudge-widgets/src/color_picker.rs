@@ -12,6 +12,7 @@ use smudge_core::semantics::Role;
 use smudge_core::style::{Edges, Length, pct, px};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{Panel, panel};
+use smudge_core::widget_text::WidgetText;
 use smudge_core::window::Cursor;
 use smudge_text::{TextInputExt, text_input};
 
@@ -542,12 +543,11 @@ fn popup(parts: Parts) -> Element<Panel> {
     let shares = {
         let (saturation, value) = (saturation.clone(), value.clone());
         move || {
-            let percent = |share: f64| (share * 100.0).round() as u32;
-            format!(
-                "Saturation {}%, brightness {}%",
-                percent(saturation.get()),
-                percent(value.get())
-            )
+            let percent = |share: f64| (share * 100.0).round().to_string();
+            WidgetText::COLOR_SHARES.with(&[
+                ("saturation", &percent(saturation.get())),
+                ("brightness", &percent(value.get())),
+            ])
         }
     };
     let (across, down) = (saturation.clone(), value.clone());
@@ -589,7 +589,7 @@ fn popup(parts: Parts) -> Element<Panel> {
                 // No one number says where the marker sits in two axes, so
                 // the value names both shares instead of reporting a range.
                 .role(Role::Slider)
-                .accessible_label("Saturation and brightness")
+                .accessible_label(|| WidgetText::COLOR_SQUARE.get())
                 .accessible_value(shares)
                 .focusable()
                 .autofocus()
@@ -624,7 +624,7 @@ fn popup(parts: Parts) -> Element<Panel> {
                 image(move || Some(hue_image.clone())).style_name("slider-track"),
             )
             .class("hue")
-            .accessible_label("Hue"),
+            .accessible_label(|| WidgetText::HUE.get()),
         )
         .child(
             slider_with_track(
@@ -640,15 +640,15 @@ fn popup(parts: Parts) -> Element<Panel> {
                     }),
             )
             .class("alpha")
-            .accessible_label("Alpha"),
+            .accessible_label(|| WidgetText::ALPHA.get()),
         )
         .child(
             text_input(text)
                 .class("hex")
                 .invalid(move || invalid.get())
                 .role(Role::TextInput)
-                .accessible_label("Hex color")
-                .accessible_description("A color as #rrggbb or #rrggbbaa")
+                .accessible_label(|| WidgetText::HEX_COLOR.get())
+                .accessible_description(|| WidgetText::HEX_COLOR_HELP.get())
                 .placeholder("#rrggbb"),
         )
 }

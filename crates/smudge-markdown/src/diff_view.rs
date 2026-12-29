@@ -8,6 +8,7 @@ use smudge_core::reactive::{Get, Memo, With};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Align, Length, WritingDirection, lh, pct, px};
 use smudge_core::widget::panel;
+use smudge_core::widget_text::WidgetText;
 use smudge_text::{RichTextExt, RichTextWrapExt, Span, SpanStyle, TextLayout, rich_text};
 use smudge_widgets::row;
 
@@ -263,13 +264,18 @@ impl IntoElement for DiffView {
                         .child(line_number(
                             line.old,
                             gutter.clone(),
-                            "Old line",
+                            WidgetText::OLD_LINE,
                             &observe,
                             index,
                             1,
                         ))
                         .child(line_number(
-                            line.new, gutter, "New line", &observe, index, 2,
+                            line.new,
+                            gutter,
+                            WidgetText::NEW_LINE,
+                            &observe,
+                            index,
+                            2,
                         ))
                         .child(
                             body.on_text_metrics(observe.observe(index, 0))
@@ -286,7 +292,7 @@ impl IntoElement for DiffView {
         .style_name("diff-view")
         .default_stylesheet(crate::default_stylesheet())
         .role(Role::Group)
-        .accessible_label("Unified diff")
+        .accessible_label(|| WidgetText::DIFF.get())
         .writing_direction(WritingDirection::LeftToRight)
         .width(self.width)
         .height(self.height)
@@ -471,7 +477,7 @@ fn plain(text: impl Into<String>) -> Rc<[Span]> {
 fn line_number(
     value: Option<u64>,
     width: Value<Length>,
-    side: &str,
+    side: WidgetText,
     observe: &LineMetrics,
     index: usize,
     column: u8,
@@ -482,7 +488,7 @@ fn line_number(
             .width(width)
             .shrink(0.0)
             .style_slot("diff-line-number")
-            .accessible_label(format!("{side} {n}"))
+            .accessible_label(move || side.with(&[("line", &n.to_string())]))
             .into_any(),
         None => panel()
             .style_name("diff-line-number")

@@ -28,6 +28,7 @@ use smudge_core::reactive::{Memo, Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Announcer, Politeness, Role};
 use smudge_core::style::{Edges, Length, px};
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
+use smudge_core::widget_text::WidgetText;
 
 use crate::height_index::HeightIndex;
 use crate::scroll::{Row, Rows, ScrollExt, ScrollView, scroll_with_visible_height, with_rows};
@@ -1654,10 +1655,7 @@ pub fn reorderable_list<T: Clone + 'static, K: Eq + Hash + Clone + 'static, E: I
                                 list.insert(to, item);
                             });
                             let count = items.read(|list| list.len());
-                            announcer.announce(
-                                format!("Moved to position {} of {}", to + 1, count),
-                                Politeness::Polite,
-                            );
+                            announcer.announce(moved(to + 1, count), Politeness::Polite);
                         }
                     },
                 )
@@ -1718,10 +1716,7 @@ pub fn reorderable_list<T: Clone + 'static, K: Eq + Hash + Clone + 'static, E: I
                         // where the view would unmount it and drop the
                         // focus. The view aims itself at the row again.
                         reveal.set(Some(my_key.clone()));
-                        announcer.announce(
-                            format!("Moved to position {} of {}", to + 1, count),
-                            Politeness::Polite,
-                        );
+                        announcer.announce(moved(to + 1, count), Politeness::Polite);
                         Handled::Yes
                     }
                 })
@@ -1790,6 +1785,12 @@ impl Widget for MeasureRow {
     fn paint(&self, cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {
         (self.report)(Some(cx.rect.height()));
     }
+}
+
+/// Says that a row was moved to `place` among `count`.
+fn moved(place: usize, count: usize) -> String {
+    let (place, count) = (place.to_string(), count.to_string());
+    WidgetText::MOVED.with(&[("place", &place), ("count", &count)])
 }
 
 #[cfg(test)]

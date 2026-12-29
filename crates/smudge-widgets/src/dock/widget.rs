@@ -13,6 +13,7 @@ use smudge_core::semantics::{Announcer, Politeness, Role};
 use smudge_core::style::{Direction, Length, WritingDirection, pct, px};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
+use smudge_core::widget_text::WidgetText;
 
 use super::{Branch, DockLayout, DockNode, GroupPath, Zone, floating, keyboard, zone};
 use crate::{SplitExt, signal, split};
@@ -126,7 +127,7 @@ impl State {
         }
         let rect = Rect::new(at.x - 18.0, at.y - 24.0, at.x + 262.0, at.y + 156.0);
         if self.layout.update(|layout| layout.float(key, rect)).is_ok() {
-            self.announce(format!("{} floated", self.title(key)));
+            self.announce(WidgetText::DOCK_FLOATED.with(&[("panel", &self.title(key))]));
             self.focus_for(key).tab.request_focus(None);
         }
     }
@@ -207,7 +208,7 @@ impl State {
                     .update(|layout| layout.move_panel(key, path, zone))
                     .is_ok()
             {
-                self.announce(format!("{} docked", self.title(key)));
+                self.announce(WidgetText::DOCK_DOCKED.with(&[("panel", &self.title(key))]));
                 self.focus_for(key).tab.request_focus(None);
             }
             return;
@@ -241,19 +242,16 @@ impl State {
         {
             return;
         }
-        let relation = match zone {
-            Zone::Center => "into the group with",
-            Zone::Left => "to the left of",
-            Zone::Right => "to the right of",
-            Zone::Start => "toward the start of",
-            Zone::End => "toward the end of",
-            Zone::Top => "above",
-            Zone::Bottom => "below",
+        let moved = match zone {
+            Zone::Center => WidgetText::DOCK_MOVED_INTO,
+            Zone::Left => WidgetText::DOCK_MOVED_LEFT,
+            Zone::Right => WidgetText::DOCK_MOVED_RIGHT,
+            Zone::Start => WidgetText::DOCK_MOVED_START,
+            Zone::End => WidgetText::DOCK_MOVED_END,
+            Zone::Top => WidgetText::DOCK_MOVED_ABOVE,
+            Zone::Bottom => WidgetText::DOCK_MOVED_BELOW,
         };
-        self.announce(format!(
-            "{} moved {relation} {destination}",
-            self.title(key)
-        ));
+        self.announce(moved.with(&[("panel", &self.title(key)), ("other", &destination)]));
         self.focus_for(key).tab.request_focus(None);
     }
 
@@ -266,11 +264,11 @@ impl State {
         {
             return;
         }
-        self.announce(format!(
-            "{} moved to position {} of {count}",
-            self.title(key),
-            to + 1
-        ));
+        self.announce(WidgetText::DOCK_REORDERED.with(&[
+            ("panel", &self.title(key)),
+            ("place", &(to + 1).to_string()),
+            ("count", &count.to_string()),
+        ]));
         self.focus_for(key).tab.request_focus(None);
     }
 
@@ -294,7 +292,7 @@ impl State {
             })
             .flatten();
         if self.layout.update(|layout| layout.close(key)).is_ok() {
-            self.announce(format!("{} closed", self.title(key)));
+            self.announce(WidgetText::DOCK_CLOSED.with(&[("panel", &self.title(key))]));
             if let Some(next) = next {
                 self.focus_for(&next).tab.request_focus(None);
             }

@@ -9,6 +9,7 @@ use smudge_core::reactive::{Memo, RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Direction, WritingDirection, pct, px};
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
+use smudge_core::widget_text::WidgetText;
 use smudge_text::{label, sign};
 
 use super::widget::{Payload, State, node_at};
@@ -153,7 +154,9 @@ fn tab(
             panel()
                 .style_name("dock-close")
                 .role(Role::Button)
-                .accessible_label(move || format!("Close {}", title.title(&title_key)))
+                .accessible_label(move || {
+                    WidgetText::DOCK_CLOSE.with(&[("panel", &title.title(&title_key))])
+                })
                 .keeps_focus()
                 .on_press(move || {
                     close.close(&close_key, false);
