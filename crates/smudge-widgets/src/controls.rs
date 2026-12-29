@@ -1532,7 +1532,7 @@ impl IntoElement for NumberField {
                 }
                 focus_text.focus(false);
             })
-            .on_key(move |event| {
+            .on_key_capture(move |event| {
                 if !event.pressed {
                     return Handled::No;
                 }

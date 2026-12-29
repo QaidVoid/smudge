@@ -184,6 +184,26 @@ fn a_number_field_reads_typed_text_on_enter_and_when_the_focus_leaves() {
 }
 
 #[test]
+fn tab_stops_once_at_a_number_field() {
+    let mut harness = window(|| {
+        column()
+            .child(checkbox("Before", RwSignal::new(false)))
+            .child(number_field("Width", RwSignal::new(12.0), 1.0..=100.0, 1.0))
+            .child(checkbox("After", RwSignal::new(false)))
+    });
+    let mut stops = Vec::new();
+    for _ in 0..3 {
+        harness.press_key(Key::Tab);
+        harness.settle();
+        let nodes = harness.app().semantics_nodes();
+        let focused = nodes.into_iter().find(|node| node.focused);
+        stops.push(focused.and_then(|node| node.label));
+    }
+    let names = ["Before", "Width", "After"].map(|name| Some(String::from(name)));
+    assert_eq!(stops, names);
+}
+
+#[test]
 fn enter_in_a_number_field_goes_on_to_the_form_with_the_number_read() {
     let value = RwSignal::new(12.0);
     let submitted = RwSignal::new(None);
