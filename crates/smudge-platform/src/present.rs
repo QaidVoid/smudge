@@ -772,15 +772,15 @@ enum Held {
 /// The copies that a frame starts with, one after the other, and what it draws
 /// after them.
 #[derive(Default)]
-struct Moves {
-    copies: Vec<PixelMove>,
-    raster: Vec<PixelRect>,
+pub(crate) struct Moves {
+    pub(crate) copies: Vec<PixelMove>,
+    pub(crate) raster: Vec<PixelRect>,
 }
 
 impl Moves {
     /// Takes those of `frame`, which are no copies and its damage where nothing
     /// moves.
-    fn set(&mut self, frame: &FrameOutput<'_>) {
+    pub(crate) fn set(&mut self, frame: &FrameOutput<'_>) {
         self.copies.clear();
         self.raster.clear();
         match own_moves(frame) {
@@ -800,7 +800,7 @@ impl Moves {
     /// A buffer that is two frames old makes the copies of both frames in turn.
     /// What the frame between them drew is missing in it, so that is drawn
     /// where it was and also where the later copies take it.
-    fn find(
+    pub(crate) fn find(
         &mut self,
         age: u8,
         frame: &FrameOutput<'_>,
@@ -842,7 +842,7 @@ impl Moves {
 
 /// Returns the key of `frame`. A window on the web asks for none, because its
 /// frames have no moves and it presents each one that it draws.
-fn key_of(frame: &FrameOutput<'_>) -> Option<FrameKey> {
+pub(crate) fn key_of(frame: &FrameOutput<'_>) -> Option<FrameKey> {
     if cfg!(target_arch = "wasm32") {
         None
     } else {
@@ -910,6 +910,25 @@ impl DamageHistory {
         entry.full = full;
         entry.key = None;
         self.filled = (self.filled + 1).min(HISTORY);
+    }
+
+    /// Records a shown frame with its `key` and the `moves` that led to it, and
+    /// leaves the storage of older ones in their place.
+    #[cfg(all(
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) fn push_moved(
+        &mut self,
+        damage: &[PixelRect],
+        full: bool,
+        key: Option<FrameKey>,
+        moves: &mut Moves,
+    ) {
+        self.push(damage, full);
+        let entry = &mut self.entries[0];
+        entry.key = key;
+        std::mem::swap(&mut entry.moves, moves);
     }
 
     /// Returns what a buffer of `age` holds, as the keys of the frames that were

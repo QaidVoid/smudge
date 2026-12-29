@@ -2,8 +2,9 @@
 
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::PixelRect;
+use smudge_core::paint::PixelMove;
 
-use crate::renderer::{Extent, Format, Painter, inside_surface};
+use crate::renderer::{Extent, Format, Painter, copy_moves, inside_surface};
 
 /// The order of the four bytes of a pixel in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,9 +116,30 @@ impl PixelRenderer {
         &mut self,
         frame: &FrameOutput<'_>,
         pixels: &mut [u8],
+        size: (u32, u32),
+        stride: u32,
+        order: ChannelOrder,
+    ) -> Result<(), PixelsError> {
+        self.render_into_copied(frame, pixels, size, stride, order, &[])
+    }
+
+    /// Moves the pixels of `copies` within `pixels`, one after the other, and
+    /// draws the damage of `frame` after that, as [`PixelRenderer::render_into`]
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`PixelRenderer::render_into`], also for a copy that reads
+    /// or writes outside the surface.
+    #[doc(hidden)]
+    pub fn render_into_copied(
+        &mut self,
+        frame: &FrameOutput<'_>,
+        pixels: &mut [u8],
         (width, height): (u32, u32),
         stride: u32,
         order: ChannelOrder,
+        copies: &[PixelMove],
     ) -> Result<(), PixelsError> {
         let row = u64::from(width) * 4;
         if !stride.is_multiple_of(4) || u64::from(stride) < row {
@@ -134,9 +156,22 @@ impl PixelRenderer {
         if let Some(rect) = damage.find(|rect| !inside_surface(**rect, width, height)) {
             return Err(PixelsError::Damage(*rect));
         }
+        let mut copied = copies.iter().flat_map(|copy| {
+            let source = copy.source;
+            let moved = PixelRect {
+                x: source.x.wrapping_add_signed(copy.dx),
+                y: source.y.wrapping_add_signed(copy.dy),
+                ..source
+            };
+            [source, moved]
+        });
+        if let Some(rect) = copied.find(|rect| !inside_surface(*rect, width, height)) {
+            return Err(PixelsError::Damage(rect));
+        }
         if needed == 0 {
             return Ok(());
         }
+        copy_moves(pixels, stride / 4, copies);
         let extent = Extent {
             width,
             height,

@@ -2,10 +2,11 @@
 
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::PixelRect;
+use smudge_core::paint::FrameKey;
 use smudge_core::window::SurfaceId;
 use smudge_cpu::{ChannelOrder, PixelRenderer};
 
-use crate::present::{DamageHistory, missing_region};
+use crate::present::{DamageHistory, Moves, key_of, missing_region};
 
 /// How many pieces of damage discarded frames may leave before the next frame
 /// repaints everything.
@@ -165,6 +166,12 @@ pub(crate) struct Frames {
     full: bool,
     /// What the last render drew.
     written: Vec<PixelRect>,
+    /// The key of the last render, if it had one.
+    key: Option<FrameKey>,
+    /// How the last render came from the frame before it.
+    moves: Moves,
+    /// What a target copies instead of drawing it.
+    repairs: Moves,
 }
 
 impl Frames {
@@ -196,33 +203,40 @@ impl Frames {
         target: &mut PixelTarget<'_>,
         renderer: &mut PixelRenderer,
     ) {
-        self.begin(frame.damage, frame.full, target.age);
+        let known = self.begin(frame.damage, frame.full, target.age);
+        self.key = key_of(frame);
+        self.moves.set(frame);
         if self.written.is_empty() {
             return;
         }
+        let age = if known { target.age } else { 0 };
+        let moved = self.repairs.find(age, frame, &self.history, &self.written);
+        let (damage, copies) = match &self.repairs {
+            repairs if moved => (&repairs.raster, &repairs.copies[..]),
+            _ => (&self.written, &[][..]),
+        };
         let order = match target.format {
             PixelFormat::Xrgb8888 | PixelFormat::Argb8888 => ChannelOrder::Bgra,
             PixelFormat::Xbgr8888 | PixelFormat::Abgr8888 => ChannelOrder::Rgba,
         };
-        let drawn = renderer.render_into(
-            &FrameOutput {
-                damage: &self.written,
-                ..*frame
-            },
+        let drawn = renderer.render_into_copied(
+            &FrameOutput { damage, ..*frame },
             target.pixels,
             self.size,
             target.stride,
             order,
+            copies,
         );
         drawn.expect("the target passed its check, and the frame is one of its surface");
     }
 
-    /// Opens a render that changes `damage`, or everything when `full`, and
-    /// decides what a target of `age` needs.
+    /// Opens a render that changes `damage`, or everything when `full`, decides
+    /// what a target of `age` needs, and returns whether that is less than
+    /// everything because the age tells what the target holds.
     ///
     /// A render nobody reported may or may not be on the screen, so the ages
     /// the host counts say nothing after it.
-    fn begin(&mut self, damage: &[PixelRect], full: bool, age: u8) {
+    fn begin(&mut self, damage: &[PixelRect], full: bool, age: u8) -> bool {
         let unreported = std::mem::replace(&mut self.open, true);
         if !unreported && !self.discarded {
             self.damage.clear();
@@ -262,6 +276,7 @@ impl Frames {
             self.written.clear();
             self.written.push(whole);
         }
+        known
     }
 
     /// Describes the last render, which was one of `surface`.
@@ -289,7 +304,8 @@ impl Frames {
         }
         self.discarded = outcome == Presentation::Discarded;
         if !self.discarded {
-            self.history.push(&self.damage, self.full);
+            self.history
+                .push_moved(&self.damage, self.full, self.key, &mut self.moves);
         }
         self.discarded
     }

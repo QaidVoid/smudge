@@ -323,6 +323,8 @@ A frame can turn out to change nothing, and then its `damage` is empty. Either a
 
 Without an answer the next frame repaints everything, so a host that never reports is slow and not wrong. After it created new buffers or drew into one, the host calls `target_changed`.
 
+The age is a promise. When something scrolls, `render_cpu` moves the pixels that are in the buffer already and draws only the rest. It does so only after it knows from the answers that every frame since then was shown. A buffer with other pixels than its age says keeps them.
+
 ## Input and focus
 
 `handle_event` takes the events of `smudge::core::input`, with positions in the logical pixels of the surface. The host picks the surface of every event:
