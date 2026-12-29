@@ -234,6 +234,15 @@ impl WaylandDataDevice {
     pub(crate) fn act_for(&self, seat: Option<u32>) {
         self.0.borrow_mut().state.acting = seat;
     }
+
+    /// Notes that somebody pressed something with a pen on `seat`, whose `serial` lets a
+    /// copy count.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn pressed_by_pen(&self, seat: u32, serial: u32) {
+        let mut client = self.0.borrow_mut();
+        client.dispatch();
+        client.state.serial(seat, serial, false);
+    }
 }
 
 /// Owns the queue and its reader while the event loop lives.

@@ -16,9 +16,25 @@ pub(super) struct Screen {
     touch: WlTouch,
     /// The fingers that are down, in the order they went down.
     fingers: Vec<Finger>,
-    /// When the first of these fingers went down, in the milliseconds of the
-    /// compositor and here.
-    clock: Option<(u32, Instant)>,
+    clock: Clock,
+}
+
+/// The clock of the compositor, from the first event that counts on.
+#[derive(Default)]
+pub(super) struct Clock {
+    /// When that event came, in the milliseconds of the compositor and here.
+    first: Option<(u32, Instant)>,
+}
+
+impl Clock {
+    /// Returns the moment that the compositor calls `time`. A frame can take
+    /// longer than the way from one event to the next, so what counts is the time
+    /// between the events and not when they came.
+    pub(super) fn moment(&mut self, time: u32) -> Instant {
+        let (first, here) = *self.first.get_or_insert_with(|| (time, Instant::now()));
+        let since = time.wrapping_sub(first) as i32;
+        here + Duration::from_millis(since.max(0) as u64)
+    }
 }
 
 /// A finger that is down.
@@ -47,17 +63,8 @@ impl Screen {
         Screen {
             touch,
             fingers: Vec::new(),
-            clock: None,
+            clock: Clock::default(),
         }
-    }
-
-    /// Returns the moment that the compositor calls `time`. A frame can take
-    /// longer than the way from one event to the next, so what counts is the time
-    /// between the events and not when they came.
-    fn moment(&mut self, time: u32) -> Instant {
-        let (first, here) = *self.clock.get_or_insert_with(|| (time, Instant::now()));
-        let since = time.wrapping_sub(first) as i32;
-        here + Duration::from_millis(since.max(0) as u64)
     }
 }
 
@@ -143,7 +150,7 @@ impl Dispatch<WlTouch, u32> for State {
                 if let Some(before) = seats.lift(global, number) {
                     seats.cancel(&before);
                 }
-                let id = PointerId(seats.last_finger + 1);
+                let id = PointerId(seats.last_pointer + 1);
                 let (Some(window), Some(seat)) = (shell.owner(&surface), seats.seat(global)) else {
                     return;
                 };
@@ -152,10 +159,10 @@ impl Dispatch<WlTouch, u32> for State {
                     return;
                 };
                 if screen.fingers.is_empty() {
-                    screen.clock = None;
+                    screen.clock = Clock::default();
                 }
                 let position = point(x, y);
-                let pointer = Pointer::touch(id).with_time(screen.moment(time));
+                let pointer = Pointer::touch(id).with_time(screen.clock.moment(time));
                 screen.fingers.push(Finger {
                     number,
                     id,
@@ -163,7 +170,7 @@ impl Dispatch<WlTouch, u32> for State {
                     position,
                     press: press.clone(),
                 });
-                seats.last_finger = id.0;
+                seats.last_pointer = id.0;
                 let input = InputEvent::PointerDown {
                     position,
                     button,
@@ -177,7 +184,7 @@ impl Dispatch<WlTouch, u32> for State {
                 x,
                 y,
             } => {
-                let time = screen.moment(time);
+                let time = screen.clock.moment(time);
                 let mut each = screen.fingers.iter_mut();
                 let Some(finger) = each.find(|finger| finger.number == number) else {
                     return;
@@ -193,7 +200,7 @@ impl Dispatch<WlTouch, u32> for State {
             wl_touch::Event::Up {
                 time, id: number, ..
             } => {
-                let time = screen.moment(time);
+                let time = screen.clock.moment(time);
                 let Some(finger) = seats.lift(global, number) else {
                     return;
                 };

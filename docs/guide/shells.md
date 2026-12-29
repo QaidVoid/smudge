@@ -748,6 +748,6 @@ fn taskbar() -> Element<Panel> {
 ## What does not work yet
 
 - **An app that starts with an ordinary window shows no layer surfaces.** They fail with `SurfaceError::Unsupported(Capability::LayerShell)`. Start with a layer surface, which can be hidden.
-- **A pen does nothing** unless the compositor makes a mouse of it.
+- **The buttons, rings and strips beside a tablet do nothing.** The wheel on the side of some pens does nothing either.
 - **The cursor needs `cursor-shape-v1` or a cursor theme.** Without the protocol, Smudge reads the theme that `XCURSOR_THEME` and `XCURSOR_SIZE` name, or the one called `default`, and shows the first picture of an animated cursor. Without either, the compositor decides what the cursor looks like, and `Cursor::Hidden` does not hide it.
 - **A layer surface keeps the size it was opened with.** Only the compositor changes it.

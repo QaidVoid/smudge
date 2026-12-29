@@ -113,6 +113,15 @@ pub(super) struct Cargo {
     tag: String,
 }
 
+/// The press with which a drag begins.
+struct Hold {
+    /// The seat of who pressed.
+    seat: u32,
+    serial: u32,
+    /// The surface that has the press.
+    origin: WlSurface,
+}
+
 /// The picture beside the pointer.
 struct Icon {
     surface: WlSurface,
@@ -144,6 +153,10 @@ pub(super) struct Outgoing {
     action: Option<DragAction>,
     /// Whether the compositor gave no sign yet that it runs the drag.
     is_asked: bool,
+    /// Whether a pen began it.
+    by_pen: bool,
+    /// The surface where the app goes on with the drag until there is such a sign.
+    waits: Option<SurfaceId>,
     /// The offer that tells of it over the app, with the surface and the place there.
     over: Option<(WlDataOffer, Option<SurfaceId>, Point)>,
 }
@@ -176,8 +189,64 @@ impl WaylandDataDevice {
     /// Lets the compositor run `out`, which began on the surface that `is_origin`, and
     /// returns whether it was asked to. It is not without a press that is still held.
     pub(crate) fn start_drag(&self, out: &DragOut, is_origin: impl Fn(&WlSurface) -> bool) -> bool {
+        self.ask_for_drag(out, None, |state| state.holding(is_origin))
+    }
+
+    /// Asks the compositor to run `out`, which began with a pen that pressed `origin`
+    /// with `serial` on `seat`. Not every compositor takes a drag from a pen, and one
+    /// that does not may leave it unsaid. So the drag goes on in the app until
+    /// [`drag_news`](Self::drag_news) tells that it started.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn offer_drag(&self, out: &DragOut, origin: WlSurface, seat: u32, serial: u32) {
+        self.ask_for_drag(out, Some(out.surface), |_| {
+            Some(Hold {
+                seat,
+                serial,
+                origin,
+            })
+        });
+    }
+
+    /// Notes that a pen left a window with something pressed, or that it hovers over
+    /// one. The first is a sign that the compositor took the pen for the drag that
+    /// the app offered it. The second says that it runs no drag, unless there was
+    /// another sign. Returns what the app has to hear of that.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn follow_pen(&self, is_gone: bool) -> Option<DragNews> {
+        let state = &mut self.0.borrow_mut().state;
+        let outgoing = state.outgoing.as_mut()?;
+        if is_gone {
+            return outgoing.waits.take().map(DragNews::Started);
+        }
+        if !outgoing.by_pen || !outgoing.is_asked || outgoing.waits.is_some() {
+            return None;
+        }
+        state.end_drag();
+        Some(DragNews::Ended(None))
+    }
+
+    /// Takes back the drag that the app offered and that nobody runs, because the pen
+    /// was lifted.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn withdraw_drag(&self) {
+        let is_offered =
+            |client: &Client| matches!(&client.state.outgoing, Some(out) if out.waits.is_some());
+        if is_offered(&self.0.borrow()) {
+            self.end_drag();
+        }
+    }
+
+    /// Asks the compositor to run `out` with the press that `hold` finds, and returns
+    /// whether it did. Until there is a sign that the compositor does, the drag
+    /// `waits` on its surface, if that is given.
+    fn ask_for_drag(
+        &self,
+        out: &DragOut,
+        waits: Option<SurfaceId>,
+        hold: impl FnOnce(&State) -> Option<Hold>,
+    ) -> bool {
         let mut client = self.0.borrow_mut();
-        match client.start_drag(out, is_origin) {
+        match client.start_drag(out, waits, hold) {
             Ok(()) => true,
             Err(why) => {
                 if !client.state.excused.contains(&why) {
@@ -213,11 +282,12 @@ impl WaylandDataDevice {
 }
 
 impl Client {
-    /// Does what [`WaylandDataDevice::start_drag`] does, or tells why it cannot.
+    /// Does what [`WaylandDataDevice::ask_for_drag`] does, or tells why it cannot.
     fn start_drag(
         &mut self,
         out: &DragOut,
-        is_origin: impl Fn(&WlSurface) -> bool,
+        waits: Option<SurfaceId>,
+        hold: impl FnOnce(&State) -> Option<Hold>,
     ) -> Result<(), &'static str> {
         let actions = [
             (DragAction::Copy, DndAction::Copy),
@@ -233,8 +303,9 @@ impl Client {
         self.dispatch();
         let queue = self.queue.handle();
         let state = &mut self.state;
-        let seat = state.holding(is_origin);
-        let (name, serial) = seat.ok_or("no press of a button holds it")?;
+        let hold = hold(state).ok_or("no press of a button holds it")?;
+        let device = state.seats.get(&hold.seat).map(|seat| seat.device.clone());
+        let device = device.ok_or("the seat of its press is gone")?;
         let types = types_of(&out.payload);
         if types.is_empty() {
             return Err("it has nothing that another app could take");
@@ -264,16 +335,21 @@ impl Client {
             surface: compositor.create_surface(&queue, ()),
             buffer: None,
         };
-        let seat = state.seats.get_mut(&name).expect("the seat holds a press");
-        let origin = seat.press.over.as_ref().expect("the press holds a surface");
-        seat.device
-            .start_drag(Some(&source), origin, Some(&icon.surface), serial);
+        device.start_drag(
+            Some(&source),
+            &hold.origin,
+            Some(&icon.surface),
+            hold.serial,
+        );
+        state.end_drag();
         state.outgoing = Some(Outgoing {
-            seat: name,
+            seat: hold.seat,
             source,
             icon,
             action: None,
             is_asked: true,
+            by_pen: waits.is_some(),
+            waits,
             over: None,
         });
         let _ = self.connection.flush();
@@ -282,12 +358,18 @@ impl Client {
 }
 
 impl State {
-    /// Returns the seat whose pointer holds a surface that `is_origin`, and the serial
-    /// of the press. The seat of what the app handles comes first.
-    fn holding(&self, is_origin: impl Fn(&WlSurface) -> bool) -> Option<(u32, u32)> {
+    /// Returns the press of a pointer that holds a surface that `is_origin`. The seat of
+    /// what the app handles comes first.
+    fn holding(&self, is_origin: impl Fn(&WlSurface) -> bool) -> Option<Hold> {
         let acting = self.acting.and_then(|name| self.seats.get_key_value(&name));
         let mut each = acting.into_iter().chain(&self.seats);
-        each.find_map(|(name, seat)| Some((*name, seat.press.holds(&is_origin)?)))
+        each.find_map(|(name, seat)| {
+            Some(Hold {
+                seat: *name,
+                serial: seat.press.holds(&is_origin)?,
+                origin: seat.press.over.clone()?,
+            })
+        })
     }
 
     /// Shows nothing where no drag leaves the app.
@@ -338,9 +420,12 @@ impl State {
 
     /// Ends the drag of the app that the compositor refused or lost.
     pub(super) fn lose_drag(&mut self) {
-        if self.outgoing.is_some() {
+        if let Some(outgoing) = &self.outgoing {
+            let is_told = outgoing.waits.is_none();
             self.end_drag();
-            self.news.push(DragNews::Ended(None));
+            if is_told {
+                self.news.push(DragNews::Ended(None));
+            }
         }
     }
 
@@ -353,7 +438,8 @@ impl State {
     /// runs the drag that the app asked for. The pointer hears of the release only when
     /// it does not.
     pub(super) fn check_drag(&mut self, name: u32, event: &wl_pointer::Event) {
-        let Some(outgoing) = self.outgoing.as_mut().filter(|out| out.seat == name) else {
+        let from = |out: &&mut Outgoing| out.seat == name && out.waits.is_none();
+        let Some(outgoing) = self.outgoing.as_mut().filter(from) else {
             return;
         };
         match event {
@@ -397,7 +483,8 @@ impl State {
                 offer.accept(serial, tag);
                 offer.set_actions(DndAction::Copy | DndAction::Move, DndAction::Copy);
                 let (surface, _) = target(surface);
-                outgoing.is_asked = false;
+                let started = outgoing.confirm().map(DragNews::Started);
+                self.news.extend(started);
                 outgoing.over = Some((offer.clone(), surface, point(x, y)));
                 self.news.push(outgoing.place());
             }
@@ -435,6 +522,13 @@ impl State {
 }
 
 impl Outgoing {
+    /// Notes that the compositor runs the drag, and returns the surface with its source
+    /// if the app went on with it until now.
+    fn confirm(&mut self) -> Option<SurfaceId> {
+        self.is_asked = false;
+        self.waits.take()
+    }
+
     /// Returns whether `offer` is that of this drag.
     fn marks(&self, offer: &WlDataOffer) -> bool {
         let own = self.source.data::<Cargo>().map(|cargo| &cargo.tag);
@@ -464,7 +558,8 @@ impl Dispatch<WlDataSource, Cargo> for State {
             }
             wl_data_source::Event::Action { dnd_action } => {
                 if let Some(outgoing) = outgoing {
-                    outgoing.is_asked = false;
+                    let started = outgoing.confirm().map(DragNews::Started);
+                    state.news.extend(started);
                     outgoing.action = match dnd_action {
                         WEnum::Value(DndAction::Copy) => Some(DragAction::Copy),
                         WEnum::Value(DndAction::Move) => Some(DragAction::Move),
@@ -478,8 +573,10 @@ impl Dispatch<WlDataSource, Cargo> for State {
             _ => return,
         };
         if outgoing.is_some() {
+            if outgoing.is_some_and(|out| out.waits.is_none()) {
+                state.news.push(DragNews::Ended(action));
+            }
             state.end_drag();
-            state.news.push(DragNews::Ended(action));
         } else {
             source.destroy();
         }

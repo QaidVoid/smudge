@@ -6,7 +6,7 @@ use std::sync::{self, Arc};
 
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
 use smudge_core::geometry::{PixelRect, Point, Rect, Size};
-use smudge_core::input::InputEvent;
+use smudge_core::input::{InputEvent, PointerButton};
 use smudge_core::style::Edges;
 #[cfg(feature = "gpu")]
 use smudge_core::theme::ColorValue;
@@ -1054,7 +1054,7 @@ impl Shown {
     fn change_cursor(&self) {
         if let Some(objects) = self.objects.borrow().as_ref() {
             let mut seats = self.shell.seats.borrow_mut();
-            seats.show_cursor(objects.key, self);
+            (self.shell.show_cursor)(&mut seats, objects.key, self);
         }
     }
 
@@ -1340,9 +1340,25 @@ impl LayerWindow {
 
     /// Lets the compositor run a drag that began in the window, and returns whether it
     /// was asked to.
+    ///
+    /// A drag with a pen is only offered, so it goes on in the app until the compositor
+    /// takes it.
     pub(crate) fn start_drag(&self, out: &DragOut) -> bool {
-        let data = self.0.shell.data.as_ref();
-        data.is_some_and(|data| data.start_drag(out, |surface| self.0.name_of(surface).is_some()))
+        let shell = &self.0.shell;
+        let Some(data) = &shell.data else {
+            return false;
+        };
+        let press = shell.press.borrow().clone();
+        if let Some(press) = press.filter(|press| press.by_pen.is_some()) {
+            let seat = press.seat.data().copied();
+            if press.by_pen == Some(PointerButton::Primary)
+                && let (Some(seat), Some(surface)) = (seat, self.0.surface())
+            {
+                data.offer_drag(out, surface, seat, press.serial);
+            }
+            return false;
+        }
+        data.start_drag(out, |surface| self.0.name_of(surface).is_some())
     }
 
     /// Shows `icon` beside the pointer that drags.

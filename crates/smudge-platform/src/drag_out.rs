@@ -13,6 +13,9 @@ use crate::driver::pane::Pane;
 /// What became of the drag that the window system runs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum DragNews {
+    /// The window system runs the drag that began on this surface and that the app went
+    /// on with until now.
+    Started(SurfaceId),
     /// It is over this place of a window of the app, or over none.
     Over(Option<(SurfaceId, Point)>),
     /// It fell on this place of a window of the app, and is over.
@@ -112,6 +115,7 @@ impl Driver {
     /// Tells the app what became of the drag that the window system runs for it.
     pub(crate) fn hear_of_drag(&mut self, news: DragNews) {
         match news {
+            DragNews::Started(surface) => self.app.drag_out_started(surface),
             DragNews::Over(at) => self.app.drag_over(at),
             DragNews::Dropped(surface, position) => self.app.drop_carried(surface, position),
             DragNews::Ended(action) => self.app.end_drag_out(action),

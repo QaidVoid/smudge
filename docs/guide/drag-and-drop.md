@@ -118,7 +118,7 @@ When another app has taken the drop, `on_drag_action` tells what it did, and the
 
 Any app under the pointer can read the payload before the drop, so give away only what the drag is about. Files need absolute paths. The preview goes along with the pointer as a still picture.
 
-The window system runs such a drag from its first moment. This works on Wayland. Elsewhere, and for a drag with a finger, the drag stays in its window like one without `drag_out`. `supports(Capability::DragOut)` tells which one it is. Wayland has no links to the original, so a source that allows only `DragActions::LINK` stays in the app there. `supports(Capability::DragLink)` tells whether the window system has them. In the `files` example, drag a path from the list into a file manager.
+The window system runs such a drag from its first moment. This works on Wayland. Elsewhere, and for a drag with a finger, the drag stays in its window like one without `drag_out`. A drag with a pen begins in the window too, and leaves it once the compositor takes it, which not every compositor does. `supports(Capability::DragOut)` tells which one it is. Wayland has no links to the original, so a source that allows only `DragActions::LINK` stays in the app there. `supports(Capability::DragLink)` tells whether the window system has them. In the `files` example, drag a path from the list into a file manager.
 
 ## Dragging between windows
 

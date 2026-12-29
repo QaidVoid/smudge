@@ -99,6 +99,7 @@ impl Seats {
     /// Locks every pointer over `window`, which events call `key`, if the window
     /// wants that, and lets go of the ones that are locked on it otherwise.
     pub(super) fn follow_pointer_lock(&mut self, key: u64, window: &Shown) {
+        let mut is_free = false;
         for seat in &mut self.seats {
             let Some(mouse) = &mut seat.mouse else {
                 continue;
@@ -113,10 +114,11 @@ impl Seats {
                 }
             } else if locked {
                 mouse.lock = None;
-                if over {
-                    mouse.show(window);
-                }
+                is_free |= over;
             }
+        }
+        if is_free {
+            (window.shell.show_cursor)(self, key, window);
         }
     }
 }
@@ -141,8 +143,8 @@ impl Dispatch<ZwpLockedPointerV1, u32> for State {
         };
         lock.holds = holds;
         let window = Some(lock.window).filter(|key| mouse.over == Some(*key));
-        if let Some(window) = window.and_then(|key| state.0.window(key)) {
-            mouse.show(&window);
+        if let Some((key, window)) = window.and_then(|key| Some((key, state.0.window(key)?))) {
+            (state.0.show_cursor)(&mut seats, key, &window);
         }
     }
 }

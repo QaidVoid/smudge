@@ -77,7 +77,7 @@ use std::time::Duration;
 use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 use rustix::io::Errno;
 use smudge_core::geometry::{Point, Size};
-use smudge_core::input::InputEvent;
+use smudge_core::input::{InputEvent, PointerButton, PointerKind};
 use smudge_core::window::{Capability, SurfaceError, SurfaceId, SurfaceRole, ToplevelKind};
 use wayland_client::backend::{ReadEventsGuard, WaylandError};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
@@ -109,6 +109,11 @@ use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v
 };
 use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_manager_v1::{
     self, ZwpRelativePointerManagerV1,
+};
+use wayland_protocols::wp::tablet::zv2::client::{
+    zwp_tablet_manager_v2::{self, ZwpTabletManagerV2},
+    zwp_tablet_pad_ring_v2::{self, ZwpTabletPadRingV2},
+    zwp_tablet_pad_strip_v2::{self, ZwpTabletPadStripV2},
 };
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::{
     self, ZwpTextInputManagerV3,
@@ -162,6 +167,7 @@ mod popup;
 mod present;
 #[cfg(feature = "a11y")]
 mod reader;
+mod tablet;
 mod text_input;
 mod toplevel;
 mod touch;
@@ -216,6 +222,9 @@ pub(crate) struct Shell {
     blurs: Cell<bool>,
     /// Whether the region that blurs has changed for some window.
     blur_changed: Cell<bool>,
+    /// Shows the cursor of a window to all that point at it. Only a pointer to it keeps
+    /// the code for cursors out of the apps that never make a shell.
+    show_cursor: fn(&mut Seats, u64, &Shown),
     viewporter: Option<WpViewporter>,
     /// Missing without the viewporter, which a fraction needs too.
     fractional: Option<WpFractionalScaleManagerV1>,
@@ -225,6 +234,8 @@ pub(crate) struct Shell {
     /// Missing where nobody tells of the gestures on a touchpad.
     gestures: Option<ZwpPointerGesturesV1>,
     pointer_locks: PointerLocks,
+    /// Missing where nobody tells of graphics tablets.
+    tablets: Option<ZwpTabletManagerV2>,
     /// Missing where no program gets a token.
     activation: Option<XdgActivationV1>,
     /// Missing where no app can lock the session.
@@ -471,6 +482,7 @@ impl Prepared {
             effects: globals.bind(&queue, 1..=1, ()).ok(),
             blurs: Cell::default(),
             blur_changed: Cell::default(),
+            show_cursor: Seats::show_cursor,
             fractional: match viewporter {
                 Some(_) => globals.bind(&queue, 1..=1, ()).ok(),
                 None => None,
@@ -480,6 +492,7 @@ impl Prepared {
             shapes: globals.bind(&queue, 1..=1, ()).ok(),
             gestures: globals.bind(&queue, 1..=1, ()).ok(),
             pointer_locks: PointerLocks::new(&globals, &queue),
+            tablets: globals.bind(&queue, 1..=1, ()).ok(),
             activation,
             lock: locks.map(SessionLock::new),
             theme: RefCell::default(),
@@ -853,6 +866,13 @@ impl Run {
             let Some(Heard { input, press, .. }) = window.in_time(first) else {
                 continue;
             };
+            let is_gone = takes_pen(&input);
+            if (is_gone || (press.is_none() && hovers_with_pen(&input)))
+                && let Some(data) = &self.state.0.data
+                && let Some(news) = data.follow_pen(is_gone)
+            {
+                driver.hear_of_drag(news);
+            }
             let mut panes = driver.panes.iter_mut();
             let pane = panes.find(|pane| match &pane.backend {
                 Backend::Layer(window) => window.0.is(key),
@@ -865,6 +885,8 @@ impl Run {
             let mut together = std::mem::take(&mut pane.spare_inputs);
             let moves = |input: &InputEvent| matches!(input, InputEvent::PointerMoved { .. });
             let first_moves = moves(&input);
+            let presses = matches!(input, InputEvent::PointerDown { .. });
+            let lifts = matches!(input, InputEvent::PointerUp { .. });
             together.push(input);
             let alike = |next: &Heard| {
                 let same_press = match (&press, &next.press) {
@@ -872,7 +894,7 @@ impl Run {
                     (Some(one), Some(other)) => first_moves && moves(&next.input) && one.is(other),
                     _ => false,
                 };
-                next.window == key && same_press
+                next.window == key && same_press && !takes_pen(&next.input)
             };
             while let Some(next) = each.next_if(alike) {
                 together.push(next.input);
@@ -889,9 +911,19 @@ impl Run {
                 }
             };
             act_for(seat);
+            let pen = press.as_ref().and_then(|press| {
+                let data = self.state.0.data.clone()?;
+                Some((data, seat?, press.serial, press.by_pen?))
+            });
+            if let Some((data, seat, serial, _)) = pen.as_ref().filter(|_| presses) {
+                data.pressed_by_pen(*seat, *serial);
+            }
             self.state.0.press.replace(press);
             driver.event(surface, BackendEvent::Input(together));
             act_for(None);
+            if let Some((data, _, _, PointerButton::Primary)) = pen.filter(|_| lifts) {
+                data.withdraw_drag();
+            }
             self.open_windows(driver);
             let press = self.state.0.press.take();
             let kept = press
@@ -1185,6 +1217,18 @@ impl Run {
     }
 }
 
+/// Returns whether `input` says where a pen is.
+fn hovers_with_pen(input: &InputEvent) -> bool {
+    matches!(input, InputEvent::PointerMoved { pointer, .. }
+        if matches!(pointer.kind, PointerKind::Pen | PointerKind::Eraser))
+}
+
+/// Returns whether `input` says that a pen went away that pressed something.
+fn takes_pen(input: &InputEvent) -> bool {
+    matches!(input, InputEvent::PointerCancelled { pointer }
+        if matches!(pointer.kind, PointerKind::Pen | PointerKind::Eraser))
+}
+
 /// Returns whether the compositor sent something. A read without that waits for every
 /// other thread that is about to read the connection.
 #[cfg(feature = "a11y")]
@@ -1290,6 +1334,9 @@ ignore!(
     WpFractionalScaleManagerV1 in wp_fractional_scale_manager_v1,
     ZxdgOutputManagerV1 in zxdg_output_manager_v1,
     ZwpTextInputManagerV3 in zwp_text_input_manager_v3,
+    ZwpTabletManagerV2 in zwp_tablet_manager_v2,
+    ZwpTabletPadRingV2 in zwp_tablet_pad_ring_v2,
+    ZwpTabletPadStripV2 in zwp_tablet_pad_strip_v2,
 );
 
 #[cfg(test)]

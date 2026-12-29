@@ -48,6 +48,7 @@ use wayland_protocols::wp::relative_pointer::zv1::server::{
     zwp_relative_pointer_manager_v1::{self, ZwpRelativePointerManagerV1},
     zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
 };
+use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_manager_v2::ZwpTabletManagerV2;
 use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::viewporter::server::{
     wp_viewport::{self, WpViewport},
@@ -105,6 +106,7 @@ use crate::data::Data;
 use crate::primary::Primary;
 use wayland_protocols::wp::primary_selection::zv1::server::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1;
 use crate::input_methods::TextInput;
+use crate::pens::Pens;
 #[cfg(feature = "a11y")]
 use crate::server::{Server, start_bus};
 use crate::server::{PATIENCE, private, private_dir, wait_for};
@@ -155,6 +157,8 @@ pub(crate) struct Offer {
     pub(crate) shapes: bool,
     /// Whether it tells of the gestures on a touchpad.
     pub(crate) gestures: bool,
+    /// Whether it tells of graphics tablets.
+    pub(crate) tablets: bool,
     /// Whether it can keep the pointer in place.
     pub(crate) constraints: bool,
     /// Whether it tells how far a mouse moves.
@@ -427,6 +431,8 @@ pub(crate) struct Desk {
     pub(crate) data: Data,
     /// What a person selected last.
     pub(crate) primary: Primary,
+    /// The graphics tablets.
+    pub(crate) pens: Pens,
     /// The locks that the clients asked for.
     pub(crate) locks: Vec<Lock>,
     /// Whether a new one gets no answer.
@@ -715,6 +721,9 @@ impl Desk {
         if offer.gestures {
             display.create_global::<Desk, ZwpPointerGesturesV1, ()>(1, ());
         }
+        if offer.tablets {
+            display.create_global::<Desk, ZwpTabletManagerV2, ()>(1, ());
+        }
         if offer.shapes {
             display.create_global::<Desk, WpCursorShapeManagerV1, ()>(1, ());
         }
@@ -780,6 +789,7 @@ impl Desk {
             text_inputs: Vec::new(),
             data: Data::default(),
             primary: Primary::default(),
+            pens: Pens::default(),
             locks: Vec::new(),
             holds_locks: false,
             offered,
@@ -1018,6 +1028,19 @@ impl Desk {
     ) {
         event(&self.pointers[which], &self.surfaces[at].object);
         self.pointers[which].frame();
+    }
+
+    /// Notes that a client shows `surface`, whose `tip` points, as the cursor of what
+    /// entered with `serial`.
+    pub(crate) fn set_cursor(&mut self, serial: u32, surface: Option<WlSurface>, tip: (i32, i32)) {
+        let said = surface.map(|surface| {
+            let picture = self.surface(&surface).picture.as_ref();
+            let picture = picture.expect("a cursor with a picture");
+            let (width, scale) = (picture.size.0, picture.scale);
+            format!("{width} pixels at scale {scale}, tip {} {}", tip.0, tip.1)
+        });
+        let said = said.unwrap_or_else(|| String::from("nothing"));
+        self.cursors.push(format!("{said} {serial}"));
     }
 
     /// Returns how many pointers clients ever asked for.
@@ -1897,14 +1920,7 @@ requests!(WlPointer, (), wl_pointer, |desk, _, request, _, _| {
         hotspot_y,
     } = request
     {
-        let said = surface.map(|surface| {
-            let picture = desk.surface(&surface).picture.as_ref();
-            let picture = picture.expect("a cursor with a picture");
-            let (width, scale) = (picture.size.0, picture.scale);
-            format!("{width} pixels at scale {scale}, tip {hotspot_x} {hotspot_y}")
-        });
-        let said = said.unwrap_or_else(|| String::from("nothing"));
-        desk.cursors.push(format!("{said} {serial}"));
+        desk.set_cursor(serial, surface, (hotspot_x, hotspot_y));
     }
 });
 requests!(
@@ -1914,6 +1930,10 @@ requests!(
     |_, _, request, _, init| {
         use wp_cursor_shape_manager_v1::Request;
         if let Request::GetPointer {
+            cursor_shape_device,
+            ..
+        }
+        | Request::GetTabletToolV2 {
             cursor_shape_device,
             ..
         } = request

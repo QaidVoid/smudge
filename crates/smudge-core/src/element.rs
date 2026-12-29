@@ -3756,7 +3756,8 @@ impl<W: Widget> Element<W> {
     /// This has no effect without
     /// [`Capability::DragOut`](crate::window::Capability::DragOut), for a drag with a
     /// finger, and where the window system knows none of `actions`. The drag stays in
-    /// its window there.
+    /// its window there. A drag with a pen leaves it only where the window system takes
+    /// a drag from a pen.
     ///
     /// ```
     /// use smudge_core::drag::{DragAction, DragActions, DragPayload};

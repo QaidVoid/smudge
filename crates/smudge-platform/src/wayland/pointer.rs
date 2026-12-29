@@ -5,23 +5,20 @@ use std::rc::Rc;
 
 use smudge_core::geometry::Point;
 use smudge_core::input::{GesturePhase, InputEvent, Pointer, PointerButton};
-use smudge_core::window::{Cursor, ResizeEdge};
 use wayland_client::protocol::wl_pointer::{self, Axis, ButtonState, WlPointer};
 use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
-use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
-    self, Shape, WpCursorShapeDeviceV1,
-};
 
+use super::cursor::Face;
 use super::gestures::Gestures;
 use super::keyboard::Keyboard;
 use super::lock::Answer;
 use super::pointer_lock::PointerLock;
+use super::tablet::Tablets;
 use super::text_input::{self, TextInput};
 use super::touch::Screen;
 use super::window::Shown;
 use super::{Shell, State};
-use crate::raw_handle::OwnedSurface;
 
 /// The newest version of a seat that this module knows.
 const SEAT_VERSION: u32 = 9;
@@ -41,6 +38,8 @@ pub(super) struct Press {
     pub(super) serial: u32,
     /// Whether a menu got the pointer and the keyboard for it already.
     pub(super) used: Rc<Cell<bool>>,
+    /// The button that it is, if a pen pressed it.
+    pub(super) by_pen: Option<PointerButton>,
 }
 
 impl Press {
@@ -50,6 +49,7 @@ impl Press {
             seat: seat.clone(),
             serial,
             used: Rc::default(),
+            by_pen: None,
         }
     }
 
@@ -85,6 +85,8 @@ pub(super) struct Seat {
     pub(super) mouse: Option<Mouse>,
     /// Missing while the seat has none.
     pub(super) screen: Option<Screen>,
+    /// Missing where the compositor tells of no graphics tablets.
+    pub(super) tablets: Option<Tablets>,
     /// Missing while the seat has none.
     pub(super) keyboard: Option<Keyboard>,
 }
@@ -93,6 +95,7 @@ impl Drop for Seat {
     fn drop(&mut self) {
         self.mouse = None;
         self.screen = None;
+        self.tablets = None;
         self.keyboard = None;
         if self.handle.version() >= wl_seat::REQ_RELEASE_SINCE {
             self.handle.release();
@@ -107,10 +110,7 @@ pub(super) struct Mouse {
     pub(super) lock: Option<PointerLock>,
     /// Missing where the compositor tells of no gestures.
     pub(super) gestures: Option<Gestures>,
-    /// What shows a cursor by its name, from a compositor that can.
-    shapes: Option<WpCursorShapeDeviceV1>,
-    /// What shows a picture of the cursor otherwise.
-    picture: Option<OwnedSurface>,
+    face: Face,
     /// The window under it.
     pub(super) over: Option<u64>,
     /// The serial of the event that put it there.
@@ -126,9 +126,7 @@ impl Drop for Mouse {
     fn drop(&mut self) {
         self.lock = None;
         self.gestures = None;
-        if let Some(shapes) = &self.shapes {
-            shapes.destroy();
-        }
+        self.face = Face::default();
         if self.pointer.version() >= wl_pointer::REQ_RELEASE_SINCE {
             self.pointer.release();
         }
@@ -168,8 +166,8 @@ impl Scrolled {
 pub(super) struct Seats {
     /// Each seat that the compositor offers.
     pub(super) seats: Vec<Seat>,
-    /// The number that the app knows the last finger by, of all seats.
-    pub(super) last_finger: u64,
+    /// The number that the app knows the last finger or pen by, of all seats.
+    pub(super) last_pointer: u64,
     /// The input since the run loop last looked, in order.
     inputs: Vec<Heard>,
     /// The text input of each seat, where the compositor has input methods.
@@ -223,6 +221,7 @@ impl Seats {
         let mut inputs: Vec<_> = over
             .map(|mouse| heard(InputEvent::pointer_moved(mouse.position)))
             .collect();
+        inputs.extend(self.pens_over(key).map(heard));
         let focused = self.has_keyboard(key);
         inputs.extend(focused.then(|| heard(InputEvent::WindowFocus(true))));
         inputs.extend(keys);
@@ -240,13 +239,14 @@ impl Seats {
         if let Some(at) = self.seats.iter().position(|seat| seat.global == global) {
             self.leave(global);
             self.cancel_fingers(global);
+            self.take_pens(global, |_| true);
             self.unfocus(global);
             self.hear_said(Said::TextInput(global, text_input::Said::Gone));
             self.seats.remove(at);
         }
     }
 
-    /// Takes the pointers, the keyboards and the fingers from the windows that
+    /// Takes the pointers, the keyboards, the fingers and the pens from the windows that
     /// `loses` names, which hear that they went.
     pub(super) fn take_from(&mut self, loses: impl Fn(u64) -> bool) {
         for at in 0..self.seats.len() {
@@ -261,12 +261,14 @@ impl Seats {
                 self.unfocus(global);
             }
             self.cancel_fingers_on(global, &loses);
+            self.take_pens(global, &loses);
         }
     }
 
-    /// Shows the cursor of `window`, whose name is `key`, for every pointer over
-    /// it.
+    /// Shows the cursor of `window`, whose name is `key`, for every pointer and
+    /// every pen over it.
     pub(super) fn show_cursor(&mut self, key: u64, window: &Shown) {
+        self.show_pens(key, window);
         let mice = self.seats.iter_mut().filter_map(|seat| seat.mouse.as_mut());
         for mouse in mice.filter(|mouse| mouse.over == Some(key)) {
             mouse.show(window);
@@ -318,38 +320,15 @@ impl Seats {
 
 impl Mouse {
     /// Shows the cursor of `window`, or none if it hides or the pointer is locked there.
-    /// Without names and without a theme the compositor decides what shows, and
-    /// nothing hides, because no picture could bring the cursor back.
     pub(super) fn show(&mut self, window: &Shown) {
-        let shell = &*window.shell;
         let holds = |lock: &PointerLock| lock.holds && self.over == Some(lock.window);
         let locked = self.lock.as_ref().is_some_and(holds);
         let cursor = window.cursor().filter(|_| !locked);
-        if let Some(shapes) = &self.shapes {
-            return match cursor {
-                Some(cursor) => shapes.set_shape(self.entered, shape(cursor)),
-                None => self.pointer.set_cursor(self.entered, None, 0, 0),
-            };
-        }
-        let mut theme = shell.theme.borrow_mut();
-        let picture = theme.picture(shell, cursor.unwrap_or_default(), window.cursor_scale());
-        let Some(picture) = picture else {
-            return;
-        };
-        if cursor.is_none() {
-            return self.pointer.set_cursor(self.entered, None, 0, 0);
-        }
-        let surface = self.picture.get_or_insert_with(|| {
-            OwnedSurface::new(shell.compositor.create_surface(&shell.queue, 0))
+        let entered = self.entered;
+        let pointer = &self.pointer;
+        self.face.show(window, cursor, entered, |surface, x, y| {
+            pointer.set_cursor(entered, surface, x, y);
         });
-        let tip = |pixel: u32| (pixel / picture.scale) as i32;
-        let (width, height) = (picture.size.0 as i32, picture.size.1 as i32);
-        surface.set_buffer_scale(picture.scale as i32);
-        surface.attach(Some(&picture.buffer), 0, 0);
-        surface.damage_buffer(0, 0, width, height);
-        surface.commit();
-        let (x, y) = (tip(picture.tip.0), tip(picture.tip.1));
-        self.pointer.set_cursor(self.entered, Some(surface), x, y);
     }
 }
 
@@ -359,18 +338,21 @@ impl Shell {
         let version = version.min(SEAT_VERSION);
         let handle: WlSeat = self.registry.bind(global, version, &self.queue, global);
         self.add_text_input(&handle, global);
+        let tablets = self.tablets.as_ref();
+        let tablets = tablets.map(|all| Tablets::new(all, &handle, &self.queue, global));
         self.seats.borrow_mut().seats.push(Seat {
             global,
             handle,
             mouse: None,
             screen: None,
+            tablets,
             keyboard: None,
         });
     }
 }
 
 /// Returns the button that Linux numbers `code`.
-fn button(code: u32) -> PointerButton {
+pub(super) fn button(code: u32) -> PointerButton {
     match code {
         0x110 => PointerButton::Primary,
         0x111 => PointerButton::Secondary,
@@ -378,27 +360,6 @@ fn button(code: u32) -> PointerButton {
         0x113 | 0x116 => PointerButton::Back,
         0x114 | 0x115 => PointerButton::Forward,
         other => PointerButton::Other(other as u16),
-    }
-}
-
-/// Returns the name of `cursor`.
-fn shape(cursor: Cursor) -> Shape {
-    match cursor {
-        Cursor::Pointer => Shape::Pointer,
-        Cursor::Text => Shape::Text,
-        Cursor::ColumnResize => Shape::ColResize,
-        Cursor::RowResize => Shape::RowResize,
-        Cursor::Resize(edge) => match edge {
-            ResizeEdge::North => Shape::NResize,
-            ResizeEdge::South => Shape::SResize,
-            ResizeEdge::East => Shape::EResize,
-            ResizeEdge::West => Shape::WResize,
-            ResizeEdge::NorthEast => Shape::NeResize,
-            ResizeEdge::NorthWest => Shape::NwResize,
-            ResizeEdge::SouthEast => Shape::SeResize,
-            ResizeEdge::SouthWest => Shape::SwResize,
-        },
-        _ => Shape::Default,
     }
 }
 
@@ -458,8 +419,7 @@ impl Dispatch<WlSeat, u32> for State {
             let gestures = state.0.gestures.as_ref();
             seat.mouse = Some(Mouse {
                 gestures: gestures.map(|all| Gestures::new(all, &pointer, queue, *global)),
-                shapes: shapes.map(|all| all.get_pointer(&pointer, queue, ())),
-                picture: None,
+                face: Face::new(shapes.map(|all| all.get_pointer(&pointer, queue, ()))),
                 pointer,
                 lock: None,
                 over: None,
@@ -581,17 +541,5 @@ fn along(way: &mut Point, axis: Axis) -> &mut f32 {
         &mut way.x
     } else {
         &mut way.y
-    }
-}
-
-impl Dispatch<WpCursorShapeDeviceV1, ()> for State {
-    fn event(
-        _: &mut Self,
-        _: &WpCursorShapeDeviceV1,
-        _: wp_cursor_shape_device_v1::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
     }
 }

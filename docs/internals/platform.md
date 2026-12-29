@@ -20,7 +20,7 @@ Apps see only `run` and its options. The parts that [another crate's window](#a-
 
 On Linux, the first window chooses the backend of the run. A layer surface starts the Wayland backend of `smudge-platform` itself, in `wayland.rs`, and an ordinary window starts winit. With `SMUDGE_BACKEND=native` in the environment, an ordinary first window of a debug build starts the Wayland backend too, and the app can then open layer surfaces beside it. A release build does not read the variable, so that the linker can leave the Wayland backend out of every app that never makes a `LayerAttributes`. That is about a tenth of a small app. A build without the `wayland` feature has winit only and does not read it either. An unset or empty variable changes nothing, and any other value ends the run with an error, as an unknown value of `SMUDGE_RENDERER` does. Only the chosen backend connects to the window system. Without a Wayland session, `native` fails and does not fall back.
 
-The variable is for work on this backend. An ordinary first window still lacks tablets there.
+The variable is for work on this backend.
 
 Everything in the left column that belongs to one window lives in a `Pane`, in `driver/pane.rs`: the presenter, the pacing, the accessibility tree and the devtools overlay. The driver keeps the panes of the open windows in a list, and [several windows](#several-windows) says how it runs them.
 
@@ -203,6 +203,16 @@ The speed of a finger comes from the times that the compositor gives its events,
 Pinches and swipes on a touchpad come from `zwp_pointer_gestures_v1`, in `wayland/gestures.rs`. A pinch becomes `InputEvent::Pinch`, and what it moves on the way becomes `InputEvent::Pan`, as a swipe does. The compositor tells the scale since the start, and the app hears of the change since the last event.
 
 A pointer is locked with `zwp_pointer_constraints_v1`, in `wayland/pointer_lock.rs`, once it is over a window that wants that. The request may never be answered, so the cursor hides and motion counts only between `locked` and `unlocked`. Motion comes from `zwp_relative_pointer_v1`, before the compositor makes it faster. There is no confinement to the window instead, because it comes from the same global, and nothing tells that only it works.
+
+## Pens on Wayland
+
+Pens come from `zwp_tablet_v2`, in `wayland/tablet.rs`. The compositor tells what a tool does in parts and ends them with a frame. The app hears of one move for each frame and then of the button that changed in it. If a frame changes several buttons, the parts before each of them are told first, so nothing has to be kept in a list. A press comes with the pressure and the tilt of its frame.
+
+Each end of a pen is a tool. It gets a new number each time it comes near. When a tool leaves with something held, and when its tablet, its seat or the tool itself is gone, the window hears that the press was cancelled and that the pen left. A compositor that sends the releases before it says that the pen leaves ends the press as usual.
+
+The press of a pen has a serial like that of a button. The protocol for dragging content out was made for the mouse and for fingers, though, and a compositor may ignore a serial that it does not expect, without a word. So the app goes on with a drag of a pen and hands it over at the first sign that the compositor runs it. Such a sign is a drag over one of its windows, an action for its source, or the pen being taken away.
+
+The objects of the buttons beside a tablet are destroyed. A pad waits until the compositor has named all its parts, because an object that is gone could not take the names of the others.
 
 ## The Android window
 
