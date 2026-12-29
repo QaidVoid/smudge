@@ -229,6 +229,12 @@ mod a11y_delivery;
 mod exchange;
 #[cfg(all(feature = "_window", target_os = "linux"))]
 mod icon;
+#[cfg(all(
+    feature = "a11y",
+    any(feature = "wayland", feature = "x11"),
+    target_os = "linux"
+))]
+mod reader;
 #[cfg(all(feature = "_window", any(target_os = "windows", target_os = "macos")))]
 #[cfg_attr(target_os = "windows", allow(unsafe_code))]
 mod reduced_motion;

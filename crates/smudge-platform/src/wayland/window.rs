@@ -40,8 +40,6 @@ use super::outputs::SCALE_STEPS;
 use super::pointer::Heard;
 use super::popup::Popup;
 use super::present::ShmPresenter;
-#[cfg(feature = "a11y")]
-use super::reader::Reader;
 use super::toplevel::Toplevel;
 use super::{Shell, State};
 use crate::backend::{SurfaceInfo, SurfaceRequest};
@@ -53,6 +51,8 @@ use crate::error::PlatformError;
 use crate::gpu::{GpuPath, Target};
 use crate::present::Presenter;
 use crate::raw_handle::OwnedSurface;
+#[cfg(feature = "a11y")]
+use crate::reader::Reader;
 use crate::renderer::RendererChoice;
 use crate::wayland_data_device::WaylandDataDevice;
 use smudge_core::app::DragOut;

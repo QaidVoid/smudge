@@ -73,6 +73,8 @@ mod output;
 mod pointer_lock;
 mod popup;
 mod present;
+#[cfg(feature = "a11y")]
+mod reader;
 mod selection;
 #[cfg(test)]
 mod server;
@@ -128,6 +130,9 @@ pub(crate) struct Shell {
     /// What is pressed.
     press: Cell<Option<Press>>,
     selections: RefCell<Selections>,
+    /// What wakes the run for assistive technology.
+    #[cfg(feature = "a11y")]
+    waker: Waker,
     /// The menus that are open, the last one at the end.
     menus: RefCell<Vec<Weak<Shown>>>,
     /// The pointer that the app grabbed for them.
@@ -174,7 +179,11 @@ impl Drop for Shell {
 
 impl Shell {
     /// Asks the server on `connection` what it can do, and all of it at once.
-    fn new(connection: RustConnection, screen: usize) -> Result<Shell, PlatformError> {
+    fn new(
+        connection: RustConnection,
+        screen: usize,
+        #[cfg(feature = "a11y")] waker: Waker,
+    ) -> Result<Shell, PlatformError> {
         let names = [
             format!("_XSETTINGS_S{screen}"),
             format!("_NET_WM_CM_S{screen}"),
@@ -278,6 +287,8 @@ impl Shell {
             news: Cell::default(),
             press: Cell::default(),
             selections: RefCell::default(),
+            #[cfg(feature = "a11y")]
+            waker,
             menus: RefCell::default(),
             grabbed: Cell::default(),
             incoming: RefCell::default(),
@@ -536,10 +547,16 @@ impl Prepared {
         if let Some(missing) = missing(&setup.options.window.role) {
             return Err(PlatformError::Unsupported(missing));
         }
-        let shell = Rc::new(Shell::new(connection, screen)?);
         let bell = Bell::new()
             .map_err(|error| BackendError::new("the event loop could not be created", error))?;
         let (waker, posted) = bell.waker();
+        let shell = Shell::new(
+            connection,
+            screen,
+            #[cfg(feature = "a11y")]
+            waker.clone(),
+        );
+        let shell = Rc::new(shell?);
         Ok(Prepared {
             setup,
             shell,
@@ -700,7 +717,11 @@ impl Run {
             if driver.closing() {
                 return Ok(());
             }
-            self.each(driver, |_, _, window| window.answer_without_frame());
+            self.each(driver, |_, _, window| {
+                window.answer_without_frame();
+                #[cfg(feature = "a11y")]
+                window.tell_place();
+            });
             self.sleep(driver, until)?;
         }
     }

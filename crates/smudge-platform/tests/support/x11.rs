@@ -48,6 +48,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
 /// The number of the X server without a window manager.
 const DISPLAY: &str = ":7";
 
+/// The variable with another program to use as that server, and its arguments. Its screen
+/// has 800 by 600 pixels.
+const SERVER: &str = "SMUDGE_X_SERVER";
+
 /// The place of the box that is a button, as the pointer sees it.
 const BOX: (i16, i16) = (20, 20);
 
@@ -62,8 +66,11 @@ pub(crate) struct Bare {
 impl Bare {
     pub(crate) fn start(name: &str) -> Result<Bare, String> {
         let session = Wayland::start(name, &[("zwlr_layer_shell_v1", 4)])?;
-        let mut server = Command::new("Xwayland");
-        server.args([DISPLAY, "-geometry", "800x600", "-noreset", "-ac"]);
+        let words = std::env::var(SERVER);
+        let words = words.unwrap_or_else(|_| String::from("Xwayland -geometry 800x600"));
+        let mut words = words.split_whitespace();
+        let mut server = Command::new(words.next().ok_or("the server has no name")?);
+        server.args([DISPLAY, "-noreset", "-ac"]).args(words);
         let server = session.serve(&server, "bare.log")?;
         let socket = session.temporary().join(".X11-unix/X7");
         let stream = wait_for(|| UnixStream::connect(&socket).ok());
@@ -82,6 +89,12 @@ impl Bare {
             connection,
             root,
         })
+    }
+
+    /// Returns the socket of the message bus of its clients.
+    #[cfg(feature = "a11y")]
+    pub(crate) fn bus(&self) -> std::path::PathBuf {
+        self.session.bus()
     }
 
     /// Prepares the client `name` of this server.

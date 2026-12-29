@@ -112,6 +112,48 @@ jobs:
       - name: Test hot reload in a window
         run: cargo fetch --locked --target x86_64-unknown-linux-gnu && cargo test --locked -p cargo-smudge --test dev patches_the_view_of_an_app_made_for_android
 
+  x11:
+    name: Windows on X11 (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: shared memory
+            server: Xvfb -screen 0 800x600x24
+            checks: x11
+          - name: no shared memory
+            server: Xvfb -screen 0 800x600x24 -extension MIT-SHM
+            checks: x11
+          - name: 16 bits
+            server: Xvfb -screen 0 800x600x16
+            checks: an_x11_window_shows_its_colors
+    env:
+      SMUDGE_REQUIRE_SERVERS: '1'
+      SMUDGE_X_SERVER: ${{ matrix.server }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      # Xwayland loads libegl1 at its start and crashes without it, but its
+      # package does not ask for it.
+      - name: Install the message bus, the sandbox and the client libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb bubblewrap dbus-daemon libwayland-client0 libxkbcommon0 xwayland libegl1 libx11-6 libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0
+      # Ubuntu lets only programs with a profile of their own create the
+      # namespace that the sandbox needs.
+      - name: Let the sandbox start
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # The compositor is labwc 0.20.3 from the Alpine image the script pins.
+      # It offers every global the checks name, which Sway 1.12 does not.
+      - name: Unpack the compositor
+        run: echo "SMUDGE_LABWC=$(crates/smudge-platform/tests/support/labwc.sh "$RUNNER_TEMP/labwc")" >> "$GITHUB_ENV"
+      - name: Test
+        run: cargo test --locked -p smudge-platform --all-features --test servers -- ${{ matrix.checks }}
+
   windows:
     name: Processes of one app on Windows
     runs-on: windows-latest

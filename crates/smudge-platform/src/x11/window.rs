@@ -28,6 +28,8 @@ use super::control::{Asked, Doubts, Standing};
 use super::look::Look;
 use super::popup::Popup;
 use super::present::{Picture, X11Presenter};
+#[cfg(feature = "a11y")]
+use super::reader::Read;
 use super::selection::X11Clipboard;
 use super::{Shell, input};
 use crate::backend::monitors::Place;
@@ -121,6 +123,8 @@ pub(crate) struct Shown {
     /// What the window manager wants to hear once the window has its next size, and
     /// then once it has shown a frame of that size.
     resize: Cell<Resize>,
+    #[cfg(feature = "a11y")]
+    pub(super) read: RefCell<Read>,
 }
 
 /// How far a window is with the size that the window manager waits for.
@@ -710,6 +714,8 @@ impl X11Window {
             cursor_visible: Cell::new(true),
             cursor_known: Cell::default(),
             resize: Cell::default(),
+            #[cfg(feature = "a11y")]
+            read: RefCell::default(),
         });
         let mut windows = shell.windows.borrow_mut();
         windows.retain(|window| window.strong_count() > 0);

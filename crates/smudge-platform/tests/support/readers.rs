@@ -68,6 +68,11 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         "a_shell_is_read_only_while_accessibility_is_on",
         a_shell_is_read_only_while_accessibility_is_on,
     ),
+    #[cfg(feature = "x11")]
+    (
+        "a_form_in_an_x11_window_reads_the_same_with_and_without_winit",
+        a_form_in_an_x11_window_reads_the_same_with_and_without_winit,
+    ),
     (
         "a_shell_without_a_message_bus_says_nothing_of_it",
         a_shell_without_a_message_bus_says_nothing_of_it,
@@ -658,6 +663,49 @@ fn a_form_reads_the_same_on_both_backends() -> Result<(), String> {
             let (windows, fields) = focused(nodes);
             (windows == ["Form"] && fields == ["Name"]).then(|| nodes.to_vec())
         });
+        read.push(nodes.into_iter().map(|(_, node)| node).collect::<Vec<_>>());
+        assert!(client.finish());
+    }
+    assert!(read[0].len() > 10, "{:#?}", read[0]);
+    assert_eq!(read[0], read[1]);
+    Ok(())
+}
+
+#[cfg(feature = "x11")]
+fn a_form_in_an_x11_window_reads_the_same_with_and_without_winit() -> Result<(), String> {
+    use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
+
+    let mut read = Vec::new();
+    for native in [false, true] {
+        let bare = crate::x11::Bare::start("form-x11")?;
+        let mut reader = Reader::start(&bare.bus(), true);
+        let client = Client::start(bare.command("form-window", native));
+        let window = wait_for(|| bare.windows().first().copied());
+        let window = window.expect("the window shows");
+        bare.focus(window);
+        let place = ConfigureWindowAux::new().x(100).y(50);
+        bare.connection
+            .configure_window(window, &place)
+            .expect("the server listens")
+            .check()
+            .expect("the window is there");
+        let nodes = reader.wait("no form with the focus", |nodes| {
+            let (windows, fields) = focused(nodes);
+            (windows == ["Form"] && fields == ["Name"]).then(|| nodes.to_vec())
+        });
+        let (field, inside) = nodes
+            .iter()
+            .find(|(_, node)| node.is(FOCUSED))
+            .expect("a field has the focus");
+        let (x, y, width, height) = inside.bounds.expect("the field has a place");
+        let there = wait_for(|| {
+            let component = "org.a11y.atspi.Component";
+            let on_screen = Some((0_u32,).into());
+            let bounds = reader.ask(field, component, "GetExtents", on_screen).ok()?;
+            let bounds: ((i32, i32, i32, i32),) = bounds.body().deserialize().ok()?;
+            (bounds.0 == (x + 100, y + 50, width, height)).then_some(())
+        });
+        assert!(there.is_some(), "the field is elsewhere on the screen");
         read.push(nodes.into_iter().map(|(_, node)| node).collect::<Vec<_>>());
         assert!(client.finish());
     }

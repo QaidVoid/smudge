@@ -967,7 +967,7 @@ impl Backend {
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(ref window) => window.tell_readers(update),
             #[cfg(all(feature = "x11", target_os = "linux"))]
-            Backend::X11(_) => drop(update),
+            Backend::X11(ref window) => window.tell_readers(update),
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => drop(update),
         }

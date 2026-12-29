@@ -5,7 +5,7 @@ use x11rb::connection::Connection as _;
 use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
     BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ClientMessageEvent, ConfigureWindowAux,
-    ConnectionExt as _, CreateWindowAux, EventMask, ImageFormat, Window, WindowClass,
+    ConnectionExt as _, CreateWindowAux, EventMask, ImageFormat, ImageOrder, Window, WindowClass,
 };
 
 use crate::keys::skip_to;
@@ -14,6 +14,10 @@ use crate::server::{Client, wait_for};
 use crate::x11::Bare;
 
 pub(crate) const CHECKS: &[(&str, Check)] = &[
+    (
+        "an_x11_window_shows_its_colors_again_after_another_one_covered_it",
+        an_x11_window_shows_its_colors_again_after_another_one_covered_it,
+    ),
     (
         "a_popup_of_an_x11_window_stays_beside_it_and_on_the_screen",
         a_popup_of_an_x11_window_stays_beside_it_and_on_the_screen,
@@ -27,6 +31,66 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         an_x11_popup_lets_the_desktop_through_where_a_program_mixes_the_windows,
     ),
 ];
+
+/// Returns the color of the first pixel of `window` with eight bits for red, green and blue.
+fn color(bare: &Bare, window: Window) -> Option<[u32; 3]> {
+    let setup = bare.connection.setup();
+    let kind = ImageFormat::Z_PIXMAP;
+    let image = bare.connection.get_image(kind, window, 0, 0, 1, 1, !0);
+    let image = image.ok()?.reply().ok()?;
+    let mut depths = setup.roots[0].allowed_depths.iter();
+    let visuals = &depths.find(|one| one.depth == image.depth)?.visuals;
+    let visual = visuals.iter().find(|one| one.visual_id == image.visual)?;
+    let mut formats = setup.pixmap_formats.iter();
+    let format = formats.find(|one| one.depth == image.depth)?;
+    let bytes = image.data.get(..usize::from(format.bits_per_pixel) / 8)?;
+    let add = |pixel: u32, byte: &u8| pixel << 8 | u32::from(*byte);
+    let pixel = if setup.image_byte_order == ImageOrder::LSB_FIRST {
+        bytes.iter().rev().fold(0, add)
+    } else {
+        bytes.iter().fold(0, add)
+    };
+    let masks = [visual.red_mask, visual.green_mask, visual.blue_mask];
+    Some(masks.map(|mask| {
+        let value = |of: u32| of >> mask.trailing_zeros();
+        value(pixel & mask) * 255 / value(mask)
+    }))
+}
+
+fn an_x11_window_shows_its_colors_again_after_another_one_covered_it() -> Result<(), String> {
+    let bare = Bare::start("colors-x11")?;
+    let (mut client, window) = start(&bare);
+    client.say("open menu root below 10 4 40 20 100 60");
+    let popup = wait_for(|| bare.windows().into_iter().find(|one| *one != window));
+    let popup = popup.expect("the popup shows");
+    let colors = [(window, [255; 3]), (popup, [0, 0, 255])];
+    let show = || {
+        let same = |(window, wanted): &(Window, [u32; 3])| color(&bare, *window) == Some(*wanted);
+        wait_for(|| colors.iter().all(same).then_some(())).is_some()
+    };
+    assert!(show(), "the colors are others");
+    let connection = &bare.connection;
+    let cover = connection.generate_id().expect("a number is free");
+    let looks = CreateWindowAux::new()
+        .override_redirect(1)
+        .background_pixel(0);
+    let kind = WindowClass::INPUT_OUTPUT;
+    connection
+        .create_window(0, cover, bare.root, 0, 0, 800, 600, 0, kind, 0, &looks)
+        .expect("the server listens")
+        .check()
+        .expect("a window opens");
+    let _ = connection.map_window(cover);
+    let _ = connection.clear_area(false, window, 0, 0, 50, 50);
+    connection
+        .destroy_window(cover)
+        .expect("the server listens")
+        .check()
+        .expect("the window is there");
+    assert!(show(), "what was covered stays empty");
+    assert!(client.finish(), "the client ended with an error");
+    Ok(())
+}
 
 const MENU: &str = "open menu root below 10 4 40 20 100 60 grab";
 const MORE: &str = "open more menu after 0 0 100 20 80 40 grab";
