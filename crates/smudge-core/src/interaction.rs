@@ -557,21 +557,6 @@ fn clamp_into(point: Point, rect: Rect) -> Point {
     }
 }
 
-/// Returns whether `position` lies in the region where `node` responds to
-/// the pointer, which is everywhere unless it set
-/// [`responds_at`](Handlers::responds_at).
-fn in_region(node: &super::Node, position: Point) -> bool {
-    node.handlers.responds_at.as_ref().is_none_or(|region| {
-        let origin = node.rect.origin();
-        node.owner.call(|| {
-            region(Point {
-                x: position.x - origin.x,
-                y: position.y - origin.y,
-            })
-        })
-    })
-}
-
 impl Handlers {
     /// Returns whether any handler is set that makes the node a pointer
     /// target.
@@ -1054,7 +1039,7 @@ impl WidgetTree {
         let corner = self
             .nodes
             .get(focused)
-            .map(|node| node.rect.origin())
+            .map(|node| self.window_point(focused, node.rect.origin()))
             .unwrap_or_default();
         self.run_context_menu(Some(focused), corner)
     }
@@ -1289,7 +1274,7 @@ impl WidgetTree {
                 (rect.y0, rect.y1)
             }
         };
-        let shown = node.content.intersect(node.clip);
+        let shown = node.content.intersect(self.clip_in(id));
         let (start, end) = along(if shown.is_empty() {
             node.content
         } else {
@@ -1423,7 +1408,7 @@ impl WidgetTree {
             };
             if !node.interaction.has(Interaction::DISABLED)
                 && let Some(cursor) = node.cursor
-                && in_region(node, self.pointer)
+                && self.in_region(node, self.pointer)
             {
                 return cursor;
             }
@@ -1480,7 +1465,7 @@ impl WidgetTree {
         if disabled {
             self.hover_enabled_enters.remove(id);
         } else if (held || self.pointer_inside())
-            && (affected_path || affects_raw || self.nodes[id].clip.contains(self.pointer))
+            && (affected_path || affects_raw || self.clip_holds(id, self.pointer))
         {
             self.hover_enabled_enters.insert(id);
         }
@@ -1516,13 +1501,7 @@ impl WidgetTree {
         } else if within_hover {
             self.hover_membership_dirty = true;
         }
-        if !affected_path
-            && self.pointer_inside()
-            && self
-                .nodes
-                .get(id)
-                .is_some_and(|node| node.clip.contains(self.pointer))
-        {
+        if !affected_path && self.pointer_inside() && self.clip_holds(id, self.pointer) {
             self.hover_response_changes.insert_disabled(id);
         }
     }
@@ -1531,9 +1510,9 @@ impl WidgetTree {
         self.hovered.is_some()
             && self
                 .hover_hit
-                .and_then(|id| self.nodes.get(id))
-                .is_some_and(|node| {
-                    !node.rect.contains(self.pointer) || !node.clip.contains(self.pointer)
+                .filter(|&id| self.nodes.contains_key(id))
+                .is_some_and(|id| {
+                    !self.rect_holds(id, self.pointer) || !self.clip_holds(id, self.pointer)
                 })
     }
 
@@ -1598,7 +1577,7 @@ impl WidgetTree {
                 && self
                     .nodes
                     .get(id)
-                    .is_some_and(|node| in_region(node, position))
+                    .is_some_and(|node| self.in_region(node, position))
             {
                 style_only = Some(id);
             }
@@ -1622,7 +1601,8 @@ impl WidgetTree {
             !self.hover_layout_pinned
                 && self.outside_withdrawn(Some(raw)) == Some(raw)
                 && self.nodes.get(raw).is_some_and(|node| {
-                    node.clip.contains(self.pointer) && !node.interaction.has(Interaction::DISABLED)
+                    self.clip_holds(raw, self.pointer)
+                        && !node.interaction.has(Interaction::DISABLED)
                 })
         })?;
         if responders.is_some_and(|roots| {
@@ -1738,7 +1718,7 @@ impl WidgetTree {
                 };
                 !disabled
                     && (self.can_respond(id) || self.sheet_wants_projected_hover(id, hovered))
-                    && in_region(&self.nodes[id], position)
+                    && self.in_region(&self.nodes[id], position)
             })?;
         loop {
             let hovered = |member| Self::projected_hover_member(&ancestry[first..], member);
@@ -1746,7 +1726,7 @@ impl WidgetTree {
                 !disabled
                     && !self.can_respond(id)
                     && self.sheet_wants_projected_hover(id, hovered)
-                    && in_region(&self.nodes[id], position)
+                    && self.in_region(&self.nodes[id], position)
             });
             let Some(deeper) = deeper else {
                 return Some(ancestry[first].0);
@@ -1959,8 +1939,10 @@ impl WidgetTree {
             let hit = self.hit_any_with_clip::<true, true>(position, false, query, None);
             if require_eligible_change && !witness.displaced.get() && hit != self.hover_hit {
                 for id in self.accepted_hit_ancestors() {
-                    if !scopes.get(id).is_empty() {
-                        self.hit::<true, true, false>(id, position, false, query, None);
+                    if !scopes.get(id).is_empty()
+                        && let Some(at) = self.planes.back(self.plane_around(id), position)
+                    {
+                        self.hit::<true, true, false>(id, at, false, query, None);
                         if witness.displaced.get() {
                             break;
                         }
@@ -2157,8 +2139,10 @@ impl WidgetTree {
         let hit = self.hit_any_with_clip::<false, false>(position, false, None, query);
         if !witness.displaced.get() && hit != self.hover_hit {
             for id in self.accepted_hit_ancestors() {
-                if clips.contains(id) {
-                    self.hit::<false, false, false>(id, position, false, None, query);
+                if clips.contains(id)
+                    && let Some(at) = self.planes.back(self.plane_around(id), position)
+                {
+                    self.hit::<false, false, false>(id, at, false, None, query);
                     if witness.displaced.get() {
                         break;
                     }
@@ -2189,7 +2173,7 @@ impl WidgetTree {
                 let responds = if stylesheet_only {
                     !self.can_respond(id)
                         && self.styles_want_state(id, Interaction::HOVERED | Interaction::PRESSED)
-                        && in_region(node, position)
+                        && self.in_region(node, position)
                 } else {
                     self.can_respond_at(id, position)
                 };
@@ -2233,8 +2217,26 @@ impl WidgetTree {
     fn intrinsic_response_at(&self, id: WidgetId, position: Point) -> bool {
         self.can_respond(id)
             && self.nodes.get(id).is_some_and(|node| {
-                !node.interaction.has(Interaction::DISABLED) && in_region(node, position)
+                !node.interaction.has(Interaction::DISABLED) && self.in_region(node, position)
             })
+    }
+
+    /// Returns whether `position` in the window lies in the region where `node`
+    /// responds to the pointer, which is everywhere unless it set
+    /// [`responds_at`](Handlers::responds_at).
+    fn in_region(&self, node: &super::Node, position: Point) -> bool {
+        node.handlers.responds_at.as_ref().is_none_or(|region| {
+            let Some(position) = self.planes.back(node.plane, position) else {
+                return false;
+            };
+            let origin = node.rect.origin();
+            node.owner.call(|| {
+                region(Point {
+                    x: position.x - origin.x,
+                    y: position.y - origin.y,
+                })
+            })
+        })
     }
 
     /// Returns whether a press or hover at `position` can land on the node:
@@ -2248,7 +2250,7 @@ impl WidgetTree {
         }
         self.nodes
             .get(id)
-            .is_some_and(|node| in_region(node, position))
+            .is_some_and(|node| self.in_region(node, position))
     }
 
     /// Returns whether a press at `position` can land on the node: its
@@ -2263,7 +2265,7 @@ impl WidgetTree {
                     .variants
                     .as_ref()
                     .is_some_and(|variants| variants.pressed.is_some()))
-                && in_region(node, position)
+                && self.in_region(node, position)
         })
     }
 
@@ -2333,9 +2335,10 @@ impl WidgetTree {
                 }
             })
         };
-        if node.withdrawn() || !node.clip.contains(position) || passes() {
+        if node.withdrawn() || !self.clip_around(id).contains(position) || passes() {
             return None;
         }
+        let position = self.step_in(id, position)?;
         let animating_style = node.resolved.paint.transition.is_some() && !self.reduced_motion;
         let clipping = node.resolved.layout.overflow.clips();
         let has_children = !node.children.is_empty();
@@ -2548,18 +2551,16 @@ impl WidgetTree {
     /// selection and went down at `began_at`.
     fn finger_drag(&self, id: WidgetId, position: Point, began_at: Point) -> FingerDrag {
         let node = &self.nodes[id];
+        let window = self.viewport.unwrap_or_default();
+        let window = Rect::new(0.0, 0.0, window.width, window.height);
         let origin = Point {
             x: -node.rect.x0,
             y: -node.rect.y0,
         };
-        let window = self.viewport.unwrap_or_default();
         FingerDrag {
-            shown: node.rect.intersect(node.clip).translated(origin),
-            window: Rect::new(0.0, 0.0, window.width, window.height).translated(origin),
-            went: Point {
-                x: position.x - began_at.x,
-                y: position.y - began_at.y,
-            },
+            shown: node.rect.intersect(self.clip_in(id)).translated(origin),
+            window: self.rect_in(id, window).translated(origin),
+            went: self.step_between(id, began_at, position),
         }
     }
 
@@ -3163,6 +3164,7 @@ impl WidgetTree {
     /// the rectangle of `id`, which is where the node's pointer handlers
     /// measure from. A stale id leaves it as it is.
     pub(super) fn local_position(&self, id: WidgetId, position: Point) -> Point {
+        let position = self.heard_in(id, position);
         let origin = self
             .nodes
             .get(id)
@@ -3178,6 +3180,7 @@ impl WidgetTree {
     /// `id`, inside its border and padding, which is where its drag-over
     /// handler measures from. A stale id leaves it as it is.
     pub(super) fn content_position(&self, id: WidgetId, position: Point) -> Point {
+        let position = self.heard_in(id, position);
         let origin = self
             .nodes
             .get(id)
@@ -3193,10 +3196,7 @@ impl WidgetTree {
     /// the visible area of the node under it and the nodes that observe a
     /// drag that begins inside them.
     fn start_drag(&mut self, origin: WidgetId, position: Point, pin_hover: bool) {
-        let origin_clip = self
-            .nodes
-            .get(origin)
-            .map_or_else(Rect::default, |node| node.clip);
+        let origin_clip = self.window_clip(origin).unwrap_or_default();
         let origin = Some(origin);
         let (chain, inside) = self.drag_chain(origin);
         let observers: Vec<_> = chain
@@ -3207,7 +3207,7 @@ impl WidgetTree {
                     (node.handlers.on_drag.is_some()
                         || (self.enabled_hit(id) && self.observes_drag_claim(id)))
                         && (at >= inside
-                            || node.rect.contains(position)
+                            || self.rect_holds(id, position)
                             || self.selects_by_touch(id))
                 })
             })
@@ -3347,10 +3347,7 @@ impl WidgetTree {
             let step = if taken {
                 Drag::Taken
             } else if self.nodes[id].handlers.drag_delta {
-                Drag::Moved(Point {
-                    x: position.x - began_at.x,
-                    y: position.y - began_at.y,
-                })
+                Drag::Moved(self.step_between(id, began_at, position))
             } else {
                 Drag::Moved(self.local_position(id, position))
             };
@@ -3411,7 +3408,7 @@ impl WidgetTree {
                 break;
             };
             if node.resolved.layout.overflow == crate::style::Overflow::Scroll {
-                let area = self.children_clip(id).unwrap_or(node.clip);
+                let area = self.shown_rect(id, self.children_clip(id).unwrap_or(node.clip));
                 let end = self.scroll_end_offset(id).unwrap_or_default();
                 let beyond_x = pointer.x < area.x0 || pointer.x > area.x1;
                 let beyond_y = pointer.y < area.y0 || pointer.y > area.y1;
@@ -3431,8 +3428,8 @@ impl WidgetTree {
             return area;
         }
         drag.origin
-            .and_then(|id| self.nodes.get(id))
-            .map_or(drag.origin_clip, |node| node.clip)
+            .and_then(|id| self.window_clip(id))
+            .unwrap_or(drag.origin_clip)
     }
 
     /// Runs `on_drag_over` of the deepest node under the pointer that sets it,
@@ -3509,9 +3506,10 @@ impl WidgetTree {
             x: finger.x - began_at.x,
             y: finger.y - began_at.y,
         };
-        let held = selection
-            .held()
-            .and_then(|(id, line)| Some((id, line.translated(self.content_origin(id)?))));
+        let held = selection.held().and_then(|(id, line)| {
+            let line = line.translated(self.content_origin(id)?);
+            Some((id, self.window_rect(id, line)))
+        });
         let (target, stays) = selection.aim(finger, went, held.map(|(_, line)| line));
         let mut nearest = None;
         for &child in self.nodes.get(scope).map_or(&[][..], |node| &node.children) {
@@ -4147,7 +4145,7 @@ impl WidgetTree {
         {
             return None;
         }
-        let rect = node.rect.intersect(node.clip);
+        let rect = self.shown_rect(id, node.rect);
         (!rect.is_empty()).then_some(rect)
     }
 

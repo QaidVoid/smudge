@@ -22,9 +22,9 @@ use std::collections::HashSet;
 
 use crate::animation::{ClipCorners, ClipSource};
 use crate::damage::DamageAccumulator;
-use crate::geometry::{Corners, Rect};
+use crate::geometry::{Corners, Point, Rect};
 use crate::paint::PaintOp;
-use crate::style::{FontSize, Part, shown_opacity};
+use crate::style::{FontSize, Part, bounded_or, shown_opacity};
 use crate::stylesheet::Ink;
 use crate::stylesheet::cascade::Parent;
 use crate::theme::ColorValue;
@@ -187,13 +187,13 @@ impl WidgetTree {
     }
 
     /// Paints every queued node and adds the pixels each one may have changed
-    /// to `damage`.
+    /// to `window`.
     ///
     /// A node is painted when it is still live and its flag is not
     /// [`Dirty::Clean`], which means its layout or its paint properties
     /// changed. The pass regenerates the node's operations. A node that has the
     /// same clip and place as before, and as many operations, adds the old and
-    /// the new bounds of each operation that changed to `damage`. Any other node
+    /// the new bounds of each operation that changed to it. Any other node
     /// adds the bounds it painted last frame and the ones it paints now. A
     /// node's painted bounds are the union of its operations' bounds in the
     /// node's paint coordinates, kept together with the clip the layout pass
@@ -223,7 +223,7 @@ impl WidgetTree {
     ///
     /// Every painted node ends [`Dirty::Clean`]. The bounds of nodes removed
     /// since the last frame, and of the subtrees a reorder restacked, are
-    /// added to `damage` as well.
+    /// added as well.
     ///
     /// The pass reuses the queue and every node's operation buffer, so it
     /// allocates nothing once those buffers have grown to the size they need.
@@ -231,12 +231,15 @@ impl WidgetTree {
     /// Returns the count and any late pointer retest.
     pub(crate) fn paint(
         &mut self,
-        damage: &mut DamageAccumulator,
+        window: &mut DamageAccumulator,
     ) -> (u32, Option<LateClipRetest>) {
+        self.open_planes();
         let mut pictures = std::mem::take(&mut self.pictures);
         let mut damage = Damages {
-            window: damage,
+            window: &mut *window,
             pictures: &mut pictures,
+            planes: std::mem::take(&mut self.planes),
+            scale: self.scale,
         };
         self.sample_text_transitions();
         self.projected_eligibility_clips.get_mut().clear();
@@ -355,7 +358,9 @@ impl WidgetTree {
                 node.theme.reset_consulted();
                 let sample_external = track_external_motion
                     && node.can_watch_clip()
-                    && node.clip.contains(self.pointer);
+                    && (damage.planes).hold(node.plane, node.clip, self.pointer);
+                let before_turn = damage.planes.turned(node.plane, id);
+                let mut turn = node.resolved.paint.transform();
                 let (style, radius_settled, external_motion) = match node.transition.as_deref_mut()
                 {
                     Some(transition) => {
@@ -381,6 +386,7 @@ impl WidgetTree {
                             before
                         };
                         if node.resolved.paint.transition.is_some() {
+                            turn = transition.turned(self.now);
                             (transition.animated(), radius_settled, external)
                         } else {
                             (&node.resolved, true, external)
@@ -401,6 +407,17 @@ impl WidgetTree {
                 if opacity != node.opacity {
                     node.opacity = opacity;
                     self.subtree_changed.push(id);
+                }
+                if let Some(before) = before_turn {
+                    let rect = node.paint_rect;
+                    let share = node.resolved.paint.transform_origin().unwrap_or(CENTER);
+                    let by = turn.unwrap_or_default().around(Point {
+                        x: rect.x0 + rect.width() * bounded_or(share.x, CENTER.x),
+                        y: rect.y0 + rect.height() * bounded_or(share.y, CENTER.y),
+                    });
+                    if by != before {
+                        self.turning.push((id, by));
+                    }
                 }
                 let clip_radii = if style.layout.overflow.clips() {
                     let outer = style
@@ -445,8 +462,9 @@ impl WidgetTree {
                                 inside: node.paint_shift.rect(inside),
                                 radii: clip_radii,
                             };
-                            if original.is_some_and(|start| {
-                                start.crossed(completed, self.pointer, corners)
+                            let pointer = damage.planes.back(node.plane, self.pointer);
+                            if (original.zip(pointer)).is_some_and(|(start, pointer)| {
+                                start.crossed(completed, pointer, corners)
                             }) {
                                 self.settled_eligibility_clips.insert(id);
                             }
@@ -587,6 +605,7 @@ impl WidgetTree {
                     clip: node.clip,
                     shift: node.paint_shift,
                     canvas: node.canvas,
+                    plane: node.plane,
                 })
             };
             let place = |of: PaintedBounds| PaintedBounds {
@@ -662,7 +681,27 @@ impl WidgetTree {
             damage.add_scrolled(&bounds, scroll);
         }
 
+        let mut turning = std::mem::take(&mut self.turning);
+        for &(id, _) in &turning {
+            self.damage_subtree(id, &mut damage);
+        }
+        for &(id, by) in &turning {
+            damage.planes.turn(self.nodes[id].plane, by);
+        }
+        for &(id, _) in &turning {
+            self.damage_subtree(id, &mut damage);
+        }
+        self.planes = damage.planes;
         self.pictures = pictures;
+        let turned = !turning.is_empty();
+        for (id, _) in turning.drain(..) {
+            self.has_turned(id);
+        }
+        self.turning = turning;
+        // A popup that hangs on what turned shows beside it in this frame.
+        if turned && self.place_overlays(false) {
+            painted += self.paint(window).0;
+        }
 
         let retest = if !self.pointer_inside() {
             None
@@ -704,6 +743,9 @@ impl WidgetTree {
         self.settled_eligibility_clips.clear();
     }
 }
+
+/// The point of a node that a transform leaves in place when nothing sets it.
+const CENTER: Point = Point { x: 0.5, y: 0.5 };
 
 impl WidgetTree {
     /// Adds the painted bounds of `root` and every node below it to `damage`.

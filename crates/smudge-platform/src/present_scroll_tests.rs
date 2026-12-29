@@ -15,6 +15,7 @@ use smudge_core::paint::FrameMoves;
 use smudge_core::reactive::{self, RwSignal, prelude::*};
 use smudge_core::style::{Edge, Edges, Length, Shadow, px};
 use smudge_core::theme::{ColorScheme, ColorToken};
+use smudge_core::transform::Transform;
 use smudge_core::widget::{Panel, panel};
 use smudge_cpu::CpuRenderer;
 use smudge_text::{TextSystem, label};
@@ -43,8 +44,11 @@ struct Look {
     page: (Option<Color>, f32, bool),
     /// The opacity of what holds the view.
     opacity: f32,
+    /// The degrees that what holds the view is turned by.
+    turn: f32,
     /// What decorates the rows, as bits: borders, shadows, rounded clips, text
-    /// alone without a box, and headers that stay at the top of the view.
+    /// alone without a box, headers that stay at the top of the view, and rows
+    /// that are turned.
     rows: u8,
     /// Whether a second view scrolls beside the rows or in them.
     second: Second,
@@ -68,6 +72,7 @@ enum Over {
     Shadowed,
     Faded,
     FadedSheet,
+    Turned,
 }
 
 /// The signals that a script writes.
@@ -112,6 +117,10 @@ fn rows(look: &Look, controls: &Controls) -> Element<Panel> {
         }
         if decorated && look.rows & 4 != 0 {
             row = row.corner_radius(5.0).clip(true).opacity(0.7);
+        }
+        if index % 8 == 6 && look.rows & 32 != 0 {
+            let turn = Transform::new().rotate(20.0 * f32::from(index % 3));
+            row = row.transform(turn.scale(1.3));
         }
         if index == 4 {
             let color = controls.row.clone();
@@ -212,6 +221,15 @@ fn over(look: Over, controls: &Controls) -> Element<Panel> {
             .opacity(0.4)
             .background(Color::rgb(0, 160, 0))
             .child(label("Faded")),
+        Over::Turned => {
+            let nudge = controls.nudge.clone();
+            base.inset(inset(40.0, 70.0))
+                .width(px(120.0))
+                .height(px(30.0))
+                .background(Color::rgb(0, 60, 160))
+                .transform(move || Transform::new().rotate(10.0 + nudge.get()))
+                .child(label("Turned"))
+        }
         Over::FadedSheet => base
             .inset(inset(-5.0, -5.0))
             .width(px(400.0))
@@ -256,6 +274,9 @@ fn app(look: &Look, scale: f32) -> (App, Controls) {
             .child(view);
         if let Some(color) = look.page.0 {
             page = page.background(color);
+        }
+        if look.turn != 0.0 {
+            page = page.transform(Transform::new().rotate(look.turn));
         }
         let mut root = panel().width(px(400.0)).height(px(300.0)).child(page);
         if look.second == Second::Beside {
@@ -483,6 +504,7 @@ fn plain() -> Look {
         radius: 0.0,
         page: (None, 0.0, false),
         opacity: 1.0,
+        turn: 0.0,
         rows: 0,
         second: Second::None,
         over: Over::Nothing,
@@ -506,6 +528,7 @@ fn any_look() -> impl Strategy<Value = Look> {
         1 => Just(Over::Shadowed),
         1 => Just(Over::Faded),
         1 => Just(Over::FadedSheet),
+        1 => Just(Over::Turned),
     ];
     let second = prop_oneof![
         3 => Just(Second::None),
@@ -524,19 +547,23 @@ fn any_look() -> impl Strategy<Value = Look> {
         proptest::option::of(any_color()),
         prop_oneof![9 => Just(0.0f32), 1 => Just(9.0)],
         page,
-        prop_oneof![12 => Just(1.0f32), 1 => Just(0.5)],
-        prop_oneof![2 => Just(0u8), 1 => Just(1), 1 => 0u8..32],
+        (
+            prop_oneof![12 => Just(1.0f32), 1 => Just(0.5)],
+            prop_oneof![12 => Just(0.0f32), 1 => Just(7.0), 1 => Just(90.0)],
+        ),
+        prop_oneof![2 => Just(0u8), 1 => Just(1), 1 => 0u8..64],
         second,
         over,
     )
         .prop_map(
-            |(at, row, view, radius, page, opacity, rows, second, over)| Look {
+            |(at, row, view, radius, page, (opacity, turn), rows, second, over)| Look {
                 at,
                 row,
                 view,
                 radius,
                 page,
                 opacity,
+                turn,
                 rows,
                 second,
                 over,
@@ -645,6 +672,7 @@ fn content_over_and_around_a_view_keeps_its_pixels() {
         Over::Shadowed,
         Over::Faded,
         Over::FadedSheet,
+        Over::Turned,
     ] {
         let look = Look { over, ..plain() };
         let script = [
@@ -659,7 +687,7 @@ fn content_over_and_around_a_view_keeps_its_pixels() {
 }
 
 #[test]
-fn a_view_in_a_faded_or_rounded_container_draws_its_damage() {
+fn a_view_in_a_faded_rounded_or_turned_container_draws_its_damage() {
     let faded = Look {
         opacity: 0.5,
         ..plain()
@@ -670,6 +698,11 @@ fn a_view_in_a_faded_or_rounded_container_draws_its_damage() {
         ..plain()
     };
     assert_eq!(one_scroll(&rounded).0, None);
+    let turned = Look {
+        turn: 90.0,
+        ..plain()
+    };
+    assert_eq!(one_scroll(&turned).0, None);
 }
 
 #[test]

@@ -134,6 +134,8 @@ pub(crate) struct GlyphMask {
     left: i32,
     /// Distance from the glyph's baseline y to the mask's top edge.
     top: i32,
+    /// Whether the glyph is made of curves, and not of pixels.
+    scalable: bool,
 }
 
 impl GlyphMask {
@@ -168,6 +170,12 @@ impl GlyphMask {
         self.pixels
     }
 
+    /// Returns whether the glyph is made of curves, so that a transform can draw
+    /// it again as sharp, and not of pixels.
+    pub(crate) fn is_scalable(&self) -> bool {
+        self.scalable
+    }
+
     /// The memory the mask occupies, in bytes.
     fn size_in_bytes(&self) -> usize {
         self.data.len()
@@ -182,6 +190,7 @@ impl GlyphMask {
             height: 0,
             left: 0,
             top: 0,
+            scalable: true,
         }
     }
 }
@@ -346,7 +355,7 @@ impl GlyphCache {
             return Some(pixels);
         }
         self.misses += 1;
-        let mask = rasterize(key, font, coords, foreground, &mut self.bad_strikes)?;
+        let mask = rasterize(key, font, coords, foreground, None, &mut self.bad_strikes)?;
         let pixels = mask.pixels;
         if !self.fits_in_current(mask.size_in_bytes()) {
             #[cfg(not(target_family = "wasm"))]
@@ -442,6 +451,39 @@ pub(crate) fn with_foreground(key: MaskKey, foreground: Color) -> MaskKey {
     }
 }
 
+/// Rasterizes the glyph of an entry that is [scalable](GlyphMask::is_scalable)
+/// through `map`, which leads from the physical pixels around its origin to the
+/// surface, and returns it with the pixel of the surface that it starts at.
+///
+/// Nothing keeps it, because its pixels depend on the exact place.
+pub(crate) fn turned(
+    key: MaskKey,
+    font: &FontBlob,
+    coords: &[i16],
+    foreground: Color,
+    map: Transform,
+) -> Option<(GlyphMask, f32, f32)> {
+    let (x, y) = (map.tx.floor(), map.ty.floor());
+    let map = map.post_translate(-x, -y);
+    let draw = |key| {
+        let key = with_foreground(key, foreground);
+        rasterize(
+            key,
+            font,
+            coords,
+            foreground,
+            Some(map),
+            &mut HashSet::new(),
+        )
+    };
+    let mut mask = draw(key)?;
+    if mask.pixels == Pixels::Unemboldened {
+        mask = draw(without_embolden(key))?;
+    }
+    let (left, top) = (x + mask.left as f32, y + mask.top as f32);
+    Some((mask, left, top))
+}
+
 /// Rasterizes one glyph into a color image, or into an alpha mask when it
 /// has no color form that draws.
 ///
@@ -461,6 +503,7 @@ fn rasterize(
     font: &FontBlob,
     coords: &[i16],
     foreground: Color,
+    turn: Option<Transform>,
     bad_strikes: &mut HashSet<color_glyph::BitmapKey>,
 ) -> Option<GlyphMask> {
     if key.size <= 0 || key.size as f32 / 64.0 > MAX_GLYPH_SIZE {
@@ -478,6 +521,7 @@ fn rasterize(
         mask_cutoff: key.mask_cutoff,
         slope: (key.skew as f32 / 64.0).to_radians().tan(),
         shift: key.subpixel as f32 / 4.0,
+        turn,
         max_dimension: MAX_MASK_DIMENSION,
     };
     let glyph = GlyphId::new(key.glyph_id);
@@ -513,6 +557,7 @@ fn rasterize(
             height: image.height,
             left: image.left,
             top: image.top,
+            scalable: image.scalable,
         });
     }
     let outline = font.outline_glyphs().get(glyph)?;
@@ -535,9 +580,21 @@ fn rasterize(
     let slope = placement.slope;
     let (top, bottom) = (-y_min * slope, -y_max * slope);
     let shift = placement.shift;
-    let x0 = (x_min + top.min(bottom) + shift).floor() - 1.0;
+    let (x_min, x_max) = (
+        x_min + top.min(bottom) + shift,
+        x_max + top.max(bottom) + shift,
+    );
+    let (x_min, y_min, x_max, y_max) = match turn {
+        None => (x_min, y_min, x_max, y_max),
+        Some(turn) => {
+            let bounds = tiny_skia::Rect::from_ltrb(x_min, y_min, x_max, y_max)?;
+            let around = bounds.transform(turn)?;
+            (around.left(), around.top(), around.right(), around.bottom())
+        }
+    };
+    let x0 = x_min.floor() - 1.0;
     let y0 = y_min.floor() - 1.0;
-    let width = ((x_max + top.max(bottom) + shift).ceil() + 1.0 - x0) as u32;
+    let width = (x_max.ceil() + 1.0 - x0) as u32;
     let height = (y_max.ceil() + 1.0 - y0) as u32;
     if width == 0 || height == 0 || width > MAX_MASK_DIMENSION || height > MAX_MASK_DIMENSION {
         return None;
@@ -563,7 +620,12 @@ fn rasterize(
     let Some(path) = builder.finish() else {
         return Some(GlyphMask::empty());
     };
-    let placement = Transform::from_row(1.0, 0.0, -slope, 1.0, shift - x0, -y0);
+    let placement = match turn {
+        None => Transform::from_row(1.0, 0.0, -slope, 1.0, shift - x0, -y0),
+        Some(turn) => Transform::from_row(1.0, 0.0, -slope, 1.0, shift, 0.0)
+            .post_concat(turn)
+            .post_translate(-x0, -y0),
+    };
     let mut mask = Mask::new(width, height)?;
     mask.fill_path(&path, FillRule::Winding, true, placement);
     if embolden > 0.0 {
@@ -586,6 +648,7 @@ fn rasterize(
         height,
         left: x0 as i32,
         top: y0 as i32,
+        scalable: true,
     })
 }
 

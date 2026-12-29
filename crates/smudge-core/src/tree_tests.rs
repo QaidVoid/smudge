@@ -293,6 +293,7 @@ fn removing_a_painted_node_damages_its_painted_bounds() {
         bounds,
         inner: Rect::default(),
         inside: bounds,
+        plane: 0,
         clip,
         shift: crate::paint::Shift::default(),
         canvas: super::picture::Canvas::WINDOW,

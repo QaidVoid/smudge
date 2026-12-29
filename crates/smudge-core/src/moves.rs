@@ -231,8 +231,8 @@ impl Finder {
         *self.clips.last().expect("the outermost clip stays")
     }
 
-    /// Returns what the scroll moves, or `None` when its content is in a group or
-    /// a rounded clip, or does not move by whole pixels.
+    /// Returns what the scroll moves, or `None` when its content is in a group, a
+    /// transform or a rounded clip, or does not move by whole pixels.
     fn start(
         &mut self,
         items: &[DisplayItem],
@@ -243,11 +243,13 @@ impl Finder {
     ) -> Option<Moving> {
         self.restart(surface);
         let first = scopes.iter().find(|(id, _)| *id == scroll.id)?.1;
-        let (mut groups, mut rounded) = (0, 0);
+        let (mut groups, mut rounded, mut turns) = (0, 0, 0);
         for (index, item) in items.iter().enumerate().take(first + 1) {
             match item {
                 DisplayItem::PushGroup(_) => groups += 1,
                 DisplayItem::PopGroup => groups -= 1,
+                DisplayItem::PushTransform(_) => turns += 1,
+                DisplayItem::PopTransform => turns -= 1,
                 DisplayItem::PushClip(rect) => {
                     let edges = physical(self.place().now, *rect, surface.scale);
                     let mut clip = self.clip();
@@ -269,7 +271,7 @@ impl Finder {
                 return None;
             }
         }
-        if groups != 0 || rounded != 0 {
+        if groups != 0 || rounded != 0 || turns != 0 {
             return None;
         }
         let region = hull.intersect(self.clip().inner)?;
@@ -298,7 +300,10 @@ impl Finder {
         let start = self.areas.len();
         let mut groups = 0;
         let mut near = self.place().near(moving.region, surface.scale);
-        for (index, item) in items.iter().enumerate() {
+        let mut next = 0;
+        while let Some(item) = items.get(next) {
+            let index = next;
+            next += 1;
             let place = self.place();
             match item {
                 DisplayItem::Op(op) => {
@@ -359,6 +364,22 @@ impl Finder {
                 }
                 DisplayItem::PushGroup(_) => groups += 1,
                 DisplayItem::PopGroup => groups -= 1,
+                DisplayItem::PushTransform(map) => {
+                    let (inside, end) = turned(&items[next..]);
+                    next += end;
+                    let bounds = map.rect(inside);
+                    let shown = |shift: Shift| {
+                        PixelRect::from_logical(
+                            shift.rect(bounds),
+                            surface.scale,
+                            surface.width,
+                            surface.height,
+                        )
+                        .and_then(|area| area.intersect(self.clip().outer))
+                        .unwrap_or_default()
+                    };
+                    self.mark(shown(place.now), shown(place.before), moving);
+                }
                 _ => {
                     self.follow(item, index, scopes, scroll);
                     near = self.place().near(moving.region, surface.scale);
@@ -433,6 +454,41 @@ impl Place {
         let whole = |step: f64| step.fract() == 0.0 && step.abs() < f64::from(1 << 20);
         (whole(x) && whole(y) && (x, y) != (0.0, 0.0)).then_some((x as i32, y as i32))
     }
+}
+
+/// Returns a rectangle around what `items` draw up to the end of the transform
+/// they are in, in the coordinates inside of it, and how many items that is. It
+/// takes clips for as large as what they hold.
+fn turned(items: &[DisplayItem]) -> (Rect, usize) {
+    let mut shift = Shift::default();
+    let mut shifts = Vec::new();
+    let mut bounds = Rect::default();
+    let mut next = 0;
+    while let Some(item) = items.get(next) {
+        next += 1;
+        match item {
+            DisplayItem::Op(op) => bounds = bounds.union(shift.rect(op.bounds())),
+            DisplayItem::PushOffset(by) => {
+                shifts.push(shift);
+                shift.push_offset(*by);
+            }
+            DisplayItem::PushPlace(by) => {
+                shifts.push(shift);
+                shift.push_place(*by);
+            }
+            DisplayItem::PopOffset | DisplayItem::PopPlace => {
+                shift = shifts.pop().unwrap_or(shift);
+            }
+            DisplayItem::PushTransform(map) => {
+                let (inside, end) = turned(&items[next..]);
+                next += end;
+                bounds = bounds.union(shift.rect(map.rect(inside)));
+            }
+            DisplayItem::PopTransform => break,
+            _ => {}
+        }
+    }
+    (bounds, next)
 }
 
 /// Returns the pixels of the target that a copy by `by` fills from `rect`.

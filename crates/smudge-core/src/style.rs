@@ -17,6 +17,7 @@ use crate::geometry::{Color, Point, Rect};
 use crate::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
 use crate::text::{TextRole, TextScale};
 use crate::theme::{ColorToken, ColorValue, CornerValues, LengthValue, Spacing, Theme};
+use crate::transform::Transform;
 
 /// A painted detail that is styled separately from its node.
 ///
@@ -518,6 +519,8 @@ pub(crate) enum StyleField {
     Underline,
     Opacity,
     Transition,
+    Transform,
+    TransformOrigin,
 }
 
 /// Fields explicitly set by builders or by a patch, independent of value.
@@ -615,6 +618,14 @@ impl PropSet {
         copy!(Underline, paint.underline);
         copy!(Opacity, paint.opacity);
         copy!(Transition, paint.transition);
+        if self.contains(StyleField::Transform) {
+            style.paint.set_transform(source.paint.transform());
+        }
+        if self.contains(StyleField::TransformOrigin) {
+            style
+                .paint
+                .set_transform_origin(source.paint.transform_origin());
+        }
     }
 }
 
@@ -1093,6 +1104,33 @@ impl PaintProps {
         }
     }
 
+    /// Returns how the node is turned, scaled, skewed and moved, or `None` when
+    /// it is drawn where the layout put it.
+    pub fn transform(&self) -> Option<Transform> {
+        self.rare.as_ref()?.transform
+    }
+
+    /// Sets what [`PaintProps::transform`] returns. It allocates only for a
+    /// transform.
+    pub fn set_transform(&mut self, transform: Option<Transform>) {
+        if transform != self.transform() {
+            Rc::make_mut(self.rare.get_or_insert_default()).transform = transform;
+        }
+    }
+
+    /// Returns the point of the node that a transform leaves in place, as shares
+    /// of its width and its height, or `None` for the center.
+    pub fn transform_origin(&self) -> Option<Point> {
+        self.rare.as_ref()?.origin
+    }
+
+    /// Sets what [`PaintProps::transform_origin`] returns.
+    pub fn set_transform_origin(&mut self, origin: Option<Point>) {
+        if origin != self.transform_origin() {
+            Rc::make_mut(self.rare.get_or_insert_default()).origin = origin;
+        }
+    }
+
     /// Returns `own`, the stroke a shape has without a style, with the width,
     /// the cap and the join this style sets. What the style leaves unset stays
     /// as it is in `own`.
@@ -1220,6 +1258,9 @@ pub(crate) struct Rare {
     pub(crate) fade: Option<crate::animation::Spring>,
     /// The gradients in the place of the colors, by their [`GradientSlot`].
     pub(crate) gradients: [Option<Rc<BoxGradient>>; 3],
+    pub(crate) transform: Option<Transform>,
+    /// The point that the transform leaves in place, as shares of the box.
+    pub(crate) origin: Option<Point>,
 }
 
 /// What a gradient of a style paints.

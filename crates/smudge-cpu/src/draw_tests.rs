@@ -345,6 +345,7 @@ fn a_frame_without_layers_frees_the_buffers_of_earlier_ones() {
         externals: None,
         paths: &mut paths,
         glows: &[],
+        turn: None,
     };
 
     layers.open(Some(FULL), 0.5);

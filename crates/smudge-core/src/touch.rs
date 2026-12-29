@@ -703,7 +703,7 @@ impl WidgetTree {
                 self.long_press(new, false);
             }
             if self.touch.contacts[new].hold == Hold::Waiting
-                && self.pan_target(new, &scrolls).is_none()
+                && self.pan_target(new, &|_, room| scrolls(room)).is_none()
             {
                 self.press_contact(new);
             }
@@ -737,13 +737,7 @@ impl WidgetTree {
         match self.touch.contacts[at].hold {
             Hold::Waiting => self.leave_slop(at, before),
             Hold::Pressing => self.pointer_move(pointer, position),
-            Hold::Panning(node) => self.pan(
-                node,
-                Point {
-                    x: before.x - position.x,
-                    y: before.y - position.y,
-                },
-            ),
+            Hold::Panning(node) => self.pan(node, self.step_between(node, position, before)),
             Hold::Gesture
                 if self
                     .touch
@@ -1132,16 +1126,14 @@ impl WidgetTree {
 
     /// Returns the deepest node that the finger at `at` came down on, that
     /// is still there and whose room `fits`.
-    fn pan_target(&self, at: usize, fits: &dyn Fn(Rect) -> bool) -> Option<WidgetId> {
+    fn pan_target(&self, at: usize, fits: &dyn Fn(WidgetId, Rect) -> bool) -> Option<WidgetId> {
         let contact = &self.touch.contacts[at];
         if self.covered(contact) {
             return None;
         }
-        contact
-            .chain
-            .iter()
-            .copied()
-            .find(|&id| self.can_receive_input(id) && self.pan_room(id).is_some_and(fits))
+        contact.chain.iter().copied().find(|&id| {
+            self.can_receive_input(id) && self.pan_room(id).is_some_and(|room| fits(id, room))
+        })
     }
 
     fn pan(&mut self, id: WidgetId, step: Point) {
@@ -1199,31 +1191,32 @@ impl WidgetTree {
             let Some(share) = share else {
                 continue;
             };
-            let side = |room: Rect| {
-                if vertical {
+            let side = |id: WidgetId, room: Rect| {
+                let (vertical, back) = if self.is_turned(id) {
+                    let way = self.step_between(id, start, position);
+                    let vertical = way.y.abs() >= way.x.abs();
+                    (vertical, if vertical { way.y > 0.0 } else { way.x > 0.0 })
+                } else {
+                    (vertical, back)
+                };
+                let (backward, forward) = if vertical {
                     (room.y0 < 0.0, room.y1 > 0.0)
                 } else {
                     (room.x0 < 0.0, room.x1 > 0.0)
-                }
+                };
+                (if back { backward } else { forward }, backward || forward)
             };
             let node = self
-                .pan_target(at, &|room| {
-                    let (backward, forward) = side(room);
-                    if back { backward } else { forward }
-                })
-                .or_else(|| {
-                    self.pan_target(at, &|room| {
-                        let (backward, forward) = side(room);
-                        backward || forward
-                    })
-                });
+                .pan_target(at, &|id, room| side(id, room).0)
+                .or_else(|| self.pan_target(at, &|id, room| side(id, room).1));
             if let Some(node) = node {
                 self.start_pan(at, node);
+                let step = self.step_between(node, position, before);
                 self.pan(
                     node,
                     Point {
-                        x: (before.x - position.x) * (1.0 - share),
-                        y: (before.y - position.y) * (1.0 - share),
+                        x: step.x * (1.0 - share),
+                        y: step.y * (1.0 - share),
                     },
                 );
                 return;
@@ -1265,6 +1258,7 @@ impl WidgetTree {
         let Some(room) = self.pan_room(node) else {
             return;
         };
+        let velocity = self.step_between(node, Point::default(), velocity);
         let along = |speed: f32, low: f32, high: f32| {
             if low < 0.0 || high > 0.0 { -speed } else { 0.0 }
         };
@@ -1486,6 +1480,7 @@ impl WidgetTree {
         delta: Point,
     ) {
         let position = self.local_position(id, position);
+        let delta = self.step_between(id, Point::default(), delta);
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };

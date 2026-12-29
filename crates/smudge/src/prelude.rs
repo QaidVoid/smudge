@@ -127,6 +127,7 @@ pub use smudge_core::theme::{
     ColorScheme, ColorToken, CornerRadii, CornerValues, LengthValue, RadiusToken, SpaceToken,
     Spacing, Theme,
 };
+pub use smudge_core::transform::Transform;
 pub use smudge_core::widget::{Panel, panel};
 pub use smudge_core::window::{Cursor, WindowAttributes};
 pub use smudge_text::{

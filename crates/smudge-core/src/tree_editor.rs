@@ -5,6 +5,7 @@ use crate::editor::{
     EditorBook, EditorEdit, EditorHooks, EditorKey, EditorOrigin, FocusedEditor, OriginScope,
 };
 use crate::geometry::Rect;
+use crate::transform::Affine;
 use crate::widget::Widget;
 use crate::window::SurfaceId;
 
@@ -65,12 +66,18 @@ impl WidgetTree {
         }
     }
 
-    /// Records where the focused node's content box lies now, and what cuts
-    /// it.
-    pub(super) fn editor_moved(&self, content: Rect, clip: Rect) {
+    /// Records where the content box of the focused node `id` lies now, and what
+    /// cuts it.
+    pub(super) fn editor_moved(&self, id: WidgetId) {
         if let Some(book) = self.editors.get() {
-            book.place(content, clip, true);
+            self.place_editor(book, id, true);
         }
+    }
+
+    fn place_editor(&self, book: &EditorBook, id: WidgetId, laid_out: bool) {
+        let content = self.nodes[id].content;
+        let map = Affine::translation(content.origin()).then(self.window_map(id));
+        book.place(content, self.clip_in(id), map, laid_out);
     }
 }
 
@@ -86,7 +93,7 @@ fn attach(tree: &WidgetTree, book: &Rc<EditorBook>) {
         if let Some(state) = widget.editor_state() {
             state.editor_link().attach(book, tree.focus_revision);
             let laid_out = node.rect != Rect::default();
-            book.place(node.content, node.clip, laid_out);
+            tree.place_editor(book, id, laid_out);
             book.focus(id, tree.focus_revision, node.owner.clone());
         }
     });

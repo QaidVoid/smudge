@@ -170,30 +170,7 @@ impl CssGradient {
         if !at.eq_ignore_ascii_case("at") {
             return Ok(false);
         }
-        let mut center = [None; 2];
-        for (word, own) in place.iter().zip([0, 1]) {
-            let (axis, part) = match word.to_ascii_lowercase().as_str() {
-                "left" => (0, 0.0),
-                "right" => (0, 100.0),
-                "top" => (1, 0.0),
-                "bottom" => (1, 100.0),
-                "center" => (own, 50.0),
-                _ => {
-                    center[own] = Some(length(word, true, false, true)?);
-                    continue;
-                }
-            };
-            let axis = if center[axis].is_some() {
-                1 - axis
-            } else {
-                axis
-            };
-            center[axis] = Some(CssLength::Percent(part));
-        }
-        if place.is_empty() || place.len() > 2 || center.iter().flatten().count() != place.len() {
-            return Err("expected one or two places after 'at'".into());
-        }
-        self.center = center.map(|place| place.unwrap_or(CssLength::Percent(50.0)));
+        self.center = self::place(place).map_err(|error| format!("{error} after 'at'"))?;
         Ok(true)
     }
 
@@ -228,8 +205,36 @@ const ONE_TURN: &str = "expected an angle after 'from', and only 'at' and a plac
 const ONLY_CIRCLES: &str =
     "a radial gradient is only supported as a circle, such as 'radial-gradient(circle, red, blue)'";
 
+/// Reads a point of a box: one or two words, each a length or a side.
+pub(super) fn place(words: &[&str]) -> Result<[CssLength; 2], String> {
+    let mut center = [None; 2];
+    for (word, own) in words.iter().zip([0, 1]) {
+        let (axis, part) = match word.to_ascii_lowercase().as_str() {
+            "left" => (0, 0.0),
+            "right" => (0, 100.0),
+            "top" => (1, 0.0),
+            "bottom" => (1, 100.0),
+            "center" => (own, 50.0),
+            _ => {
+                center[own] = Some(length(word, true, false, true)?);
+                continue;
+            }
+        };
+        let axis = if center[axis].is_some() {
+            1 - axis
+        } else {
+            axis
+        };
+        center[axis] = Some(CssLength::Percent(part));
+    }
+    if words.is_empty() || words.len() > 2 || center.iter().flatten().count() != words.len() {
+        return Err("expected one or two places".into());
+    }
+    Ok(center.map(|place| place.unwrap_or(CssLength::Percent(50.0))))
+}
+
 /// Returns an angle in degrees.
-fn angle(word: &str) -> Option<f32> {
+pub(super) fn angle(word: &str) -> Option<f32> {
     let (value, unit) = numeric_prefix(word)?;
     let whole = match unit.to_ascii_lowercase().as_str() {
         "deg" => 1.0,

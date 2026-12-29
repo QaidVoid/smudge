@@ -519,7 +519,6 @@ impl WidgetTree {
             note_scroll(&mut self.scrolls, id, node.scroll_offset)
         };
         node.scroll_offset = offset;
-        let parent = node.parent;
         if !node.resolved.layout.overflow.clips() {
             self.forget_extent(id);
         }
@@ -536,14 +535,38 @@ impl WidgetTree {
         {
             *moved = true;
         }
-        let Some(viewport) = self.viewport else {
+        let Some(moved) = self.walk_again(id, scroll) else {
             return;
         };
+        // A scroll moves the hosts of the overlays inside it, which follow.
+        if self.place_overlays(false) || moved {
+            // The subtree moved under a pointer that stays still, so the
+            // hovered chain is rebuilt from the last pointer position, as the
+            // layout pass does. A hover style can mark a node for layout,
+            // which the frame's layout pass applies after this. A held press
+            // or a drag in the air keeps the hover where it is, and a
+            // pointer outside the window hears nothing, as in the layout
+            // pass.
+            if self.pointer_inside() && !self.holds_pointer() {
+                self.refresh_hover();
+            }
+            self.redeliver_drag_over();
+            self.redeliver_drag(id);
+        }
+    }
+
+    /// Writes the rectangles of `id` and its subtree again where the last layout
+    /// put them, and returns whether one of them moved, or `None` for a node that
+    /// is hidden or that no layout has placed. `scroll` is the number of the
+    /// scroll that moves the content of `id`, or 0.
+    pub(super) fn walk_again(&mut self, id: WidgetId, scroll: u8) -> Option<bool> {
+        let viewport = self.viewport?;
+        let parent = self.nodes[id].parent;
         let mut ancestor = Some(id);
         while let Some(current) = ancestor {
             let node = &self.nodes[current];
             if node.resolved.layout.hidden {
-                return;
+                return None;
             }
             ancestor = node.parent;
         }
@@ -566,27 +589,15 @@ impl WidgetTree {
             }
             (None, None) => (Point::default(), window, Shift::default()),
         };
-        // A scroll moves the hosts of the overlays inside it, which follow.
         self.walked = self.nodes[id].canvas;
-        self.scrolling = scroll;
+        self.walked_plane = self.plane_around(id);
+        self.scrolling = if self.walked_plane == 0 { scroll } else { 0 };
         let moved = self.update_subtree(id, origin, clip, false, shift);
         self.scrolling = 0;
         self.sticks = false;
         self.walked = Canvas::WINDOW;
-        if self.place_overlays(false) || moved {
-            // The subtree moved under a pointer that stays still, so the
-            // hovered chain is rebuilt from the last pointer position, as the
-            // layout pass does. A hover style can mark a node for layout,
-            // which the frame's layout pass applies after this. A held press
-            // or a drag in the air keeps the hover where it is, and a
-            // pointer outside the window hears nothing, as in the layout
-            // pass.
-            if self.pointer_inside() && !self.holds_pointer() {
-                self.refresh_hover();
-            }
-            self.redeliver_drag_over();
-            self.redeliver_drag(id);
-        }
+        self.walked_plane = 0;
+        Some(moved)
     }
 
     /// Records that a view which measures its range may have other room to
@@ -1218,7 +1229,9 @@ impl WidgetTree {
         let frame = self.child_frame(parent);
         let (origin, shift) = frame.child(&self.nodes[id], false);
         let shift = self.stick(id, origin, shift);
+        self.walked_plane = self.plane_around(id);
         let changed = self.update_subtree(id, origin, frame.clip, false, shift);
+        self.walked_plane = 0;
         self.sticks = false;
         self.end_box(id);
         changed
@@ -1553,6 +1566,13 @@ impl WidgetTree {
 
         let layout = node.layout;
         let clip = if hidden { Rect::default() } else { clip };
+        let around = self.walked_plane;
+        let clip = if node.plane == around {
+            clip
+        } else {
+            self.enter_plane(id, clip, shift)
+        };
+        let node = self.nodes.get(id).expect("the id is a live node");
         let (paint_rect, paint_content, rect, content) = if hidden {
             Default::default()
         } else {
@@ -1581,7 +1601,10 @@ impl WidgetTree {
                 });
         let node = self.nodes.get_mut(id).expect("the id is a live node");
         let moved = node.rect != rect || node.content != content;
-        let changed = moved || node.clip != clip || node.canvas != self.walked;
+        let changed = moved
+            || node.clip != clip
+            || node.canvas != self.walked
+            || node.plane != self.walked_plane;
         let repaint = node.paint_rect != paint_rect
             || node.paint_content != paint_content
             || node.clip.is_empty() != clip.is_empty();
@@ -1600,12 +1623,14 @@ impl WidgetTree {
                 && painted.shift.place == shift.place
                 && painted.canvas == self.walked;
             let scroll = if alone { self.scrolling } else { 0 };
-            if painted.near_clip(room) {
-                self.pending_damage.push((*painted, scroll));
-            }
+            let was = *painted;
             (painted.clip, painted.shift, painted.canvas) = (clip, shift, self.walked);
-            if painted.near_clip(room) {
-                self.pending_damage.push((*painted, scroll));
+            painted.plane = self.walked_plane;
+            let is = *painted;
+            for bounds in [was, is] {
+                if bounds.near_clip(room) {
+                    self.pend_damage(&bounds, scroll);
+                }
             }
         }
         let node = self.nodes.get_mut(id).expect("the id is a live node");
@@ -1634,8 +1659,9 @@ impl WidgetTree {
         node.content = content;
         node.clip = clip;
         node.canvas = self.walked;
+        node.plane = self.walked_plane;
         if self.focused.is_some_and(|focus| focus.id == id) {
-            self.editor_moved(content, clip);
+            self.editor_moved(id);
         }
         let node = self.nodes.get_mut(id).expect("the id is a live node");
         if clip.is_empty() {
@@ -1721,6 +1747,7 @@ impl WidgetTree {
             self.sticks = sticks;
             index += 1;
         }
+        self.walked_plane = around;
         subtree_changed
     }
 

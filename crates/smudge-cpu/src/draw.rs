@@ -15,11 +15,13 @@ use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::paint::{DisplayItem, ExternalTable, GlyphRun, PaintOp, Shift};
 use smudge_core::path::{FillRule, LineCap, LineJoin, Path, PathPaint, Segment, Stroke};
 use smudge_core::style::Edges;
+use smudge_core::transform::Affine;
 
 use crate::glyph_cache::{GlyphCache, MAX_GLYPH_SIZE, MaskKey, Pixels};
 use crate::gradients::{PlacedShade, Shade};
 use crate::paths::{PathKey, PathScratch, Source};
 use crate::renderer::ShownGlow;
+use crate::turned::{Turn, TurnedShape};
 
 #[path = "coverage.rs"]
 pub(crate) mod coverage;
@@ -59,6 +61,12 @@ pub(crate) enum Walked<'a> {
         /// The logical offset the operation is drawn at.
         offset: Shift,
     },
+    /// The transform that the operations from here on are drawn under, or `None`
+    /// when they are upright.
+    Turn(Option<Turn>),
+    /// The start of a clip under a transform, whose every pixel needs coverage,
+    /// until the matching [`Walked::Close`].
+    Cut(TurnedShape),
     /// The start of a group drawn at this opacity.
     Open(f32),
     /// The start of a clip whose partly covered pixels need coverage, whose
@@ -106,6 +114,8 @@ pub(crate) fn walk<'a>(
     let mut current = Some(root);
     let mut offset = Shift::default();
     let mut near = reach(current, offset, surface.scale);
+    let mut turns = Turns::default();
+    let mut cut;
     for (index, item) in items.iter().enumerate() {
         match item {
             DisplayItem::Op(op) => {
@@ -117,14 +127,17 @@ pub(crate) fn walk<'a>(
                 {
                     continue;
                 }
-                if let Some(clip) = current
-                    && let Some(area) = PixelRect::from_logical(
+                let area = match &turns.now {
+                    None => PixelRect::from_logical(
                         offset.rect(bounds),
                         surface.scale,
                         surface.width,
                         surface.height,
-                    )
-                    .and_then(|area| area.intersect(clip))
+                    ),
+                    Some(turn) => turn.area(offset.rect(bounds), surface.width, surface.height),
+                };
+                if let Some(clip) = current
+                    && let Some(area) = area.and_then(|area| area.intersect(clip))
                 {
                     on_item(Walked::Op {
                         index,
@@ -132,6 +145,14 @@ pub(crate) fn walk<'a>(
                         area,
                         offset,
                     });
+                }
+            }
+            DisplayItem::PushClip(_) | DisplayItem::PushRoundedClip { .. }
+                if turns.now.is_some() =>
+            {
+                (current, cut) = turns.push_clip(item, offset, surface, clips);
+                if let Some(cut) = cut {
+                    on_item(Walked::Cut(cut));
                 }
             }
             DisplayItem::PushClip(rect) => {
@@ -172,11 +193,26 @@ pub(crate) fn walk<'a>(
             }
             DisplayItem::PushGroup(opacity) => on_item(Walked::Open(*opacity)),
             DisplayItem::PopGroup => on_item(Walked::Close),
+            DisplayItem::PushTransform(map) => {
+                if turns.push(*map, &mut offset, surface, clips) {
+                    on_item(Walked::Turn(turns.now));
+                }
+                current = clips.last().and_then(|(clip, _)| *clip);
+            }
+            DisplayItem::PopTransform => {
+                if turns.pop(&mut offset, clips) {
+                    on_item(Walked::Turn(turns.now));
+                }
+                current = clips.last().and_then(|(clip, _)| *clip);
+            }
             // An item added after this renderer draws nothing here.
             _ => {}
         }
         if !matches!(item, DisplayItem::Op(_)) {
-            near = reach(current, offset, surface.scale);
+            near = match &turns.now {
+                None => reach(current, offset, surface.scale),
+                Some(turn) => turn.near(current, offset),
+            };
         }
     }
 }
@@ -239,6 +275,90 @@ fn push_clip<'a>(
     });
     clips.push((inner, covered));
     inner
+}
+
+/// The transforms that are open while a list is walked.
+#[derive(Default)]
+struct Turns {
+    /// The transform that operations are drawn under, or `None` when they are
+    /// upright.
+    now: Option<Turn>,
+    /// What was open around each transform.
+    around: Vec<(Option<Turn>, Shift)>,
+}
+
+impl Turns {
+    /// Opens a transform and the clip that goes with it, and returns whether
+    /// operations are drawn under another one from here on. One that only moves
+    /// goes into `offset`, and one that flattens what it holds closes the clip.
+    #[cold]
+    #[inline(never)]
+    fn push(
+        &mut self,
+        map: Affine,
+        offset: &mut Shift,
+        surface: Surface,
+        clips: &mut Vec<(Option<PixelRect>, bool)>,
+    ) -> bool {
+        self.around.push((self.now, *offset));
+        let mut clip = clips.last().and_then(|(clip, _)| *clip);
+        let moved = map.moved();
+        if let Some(by) = moved {
+            offset.push_place(by);
+        } else {
+            let to_surface = (self.now).map_or(Affine::scaling(surface.scale), |turn| turn.map);
+            let at = Affine::translation(offset.point(Point::default()));
+            self.now = Turn::new(map.then(at).then(to_surface));
+            clip = clip.filter(|_| self.now.is_some());
+            *offset = Shift::default();
+        }
+        clips.push((clip, false));
+        moved.is_none()
+    }
+
+    /// Closes a transform and its clip, and returns whether one was open.
+    #[cold]
+    #[inline(never)]
+    fn pop(&mut self, offset: &mut Shift, clips: &mut Vec<(Option<PixelRect>, bool)>) -> bool {
+        let Some(around) = self.around.pop() else {
+            return false;
+        };
+        (self.now, *offset) = around;
+        if clips.len() > 1 {
+            clips.pop();
+        }
+        true
+    }
+
+    /// Pushes the clip of `item` onto `clips`, and returns the pixels operations
+    /// inside it can change and its shape when there are any.
+    #[cold]
+    #[inline(never)]
+    fn push_clip(
+        &self,
+        item: &DisplayItem,
+        offset: Shift,
+        surface: Surface,
+        clips: &mut Vec<(Option<PixelRect>, bool)>,
+    ) -> (Option<PixelRect>, Option<TurnedShape>) {
+        let (rect, radii) = match item {
+            DisplayItem::PushRoundedClip { rect, radii } => (*rect, *radii),
+            DisplayItem::PushClip(rect) => (*rect, Corners::ZERO),
+            _ => (Rect::default(), Corners::ZERO),
+        };
+        let outer = clips.last().and_then(|(clip, _)| *clip);
+        let cut = self.now.as_ref().and_then(|turn| {
+            let rect = offset.rect(rect);
+            let area = turn.area(rect, surface.width, surface.height)?;
+            Some((
+                area.intersect(outer?)?,
+                TurnedShape::new(rect, radii, turn)?,
+            ))
+        });
+        let (inner, cut) = cut.unzip();
+        clips.push((inner, cut.is_some()));
+        (inner, cut)
+    }
 }
 
 /// The most bands a coverage clip has: the boundaries of its four corner
@@ -469,6 +589,17 @@ pub(crate) enum Step {
         /// when they change none.
         extent: Option<PixelRect>,
     },
+    /// The transform of the operations from here on, as its index in
+    /// [`RasterPlan::turns`], or `None` when they are upright.
+    Turn(Option<usize>),
+    /// The start of a clip under a transform.
+    Cut {
+        /// The index of the clip in [`RasterPlan::cuts`].
+        cut: usize,
+        /// The physical pixels the clip's operations can change, or `None`
+        /// when they change none.
+        extent: Option<PixelRect>,
+    },
     /// The end of the group the last unclosed [`Step::Open`] started, or of
     /// the coverage clip the last unclosed [`Step::Coverage`] started.
     Close,
@@ -491,6 +622,10 @@ pub(crate) struct RasterPlan {
     steps: Vec<Step>,
     /// The coverage clips the steps open, kept apart so a step stays small.
     coverage: Vec<CoverageClip>,
+    /// The transforms that the steps draw under.
+    turns: Vec<Turn>,
+    /// The clips under a transform that the steps open.
+    cuts: Vec<TurnedShape>,
     /// The index in `steps` of each group still open while the plan builds.
     open: Vec<usize>,
     /// The clip stack scratch of the walk, reused between builds and walks.
@@ -505,6 +640,8 @@ impl RasterPlan {
         RasterPlan {
             steps: Vec::new(),
             coverage: Vec::new(),
+            turns: Vec::new(),
+            cuts: Vec::new(),
             open: Vec::new(),
             clips: Vec::new(),
             offsets: Vec::new(),
@@ -524,9 +661,12 @@ impl RasterPlan {
     pub(crate) fn build(&mut self, items: &[DisplayItem], scale: f32, width: u32, height: u32) {
         self.steps.clear();
         self.coverage.clear();
+        self.turns.clear();
+        self.cuts.clear();
         self.open.clear();
         let steps = &mut self.steps;
         let coverage = &mut self.coverage;
+        let (turns, cuts) = (&mut self.turns, &mut self.cuts);
         let open = &mut self.open;
         walk(
             |item| match item {
@@ -560,6 +700,20 @@ impl RasterPlan {
                     });
                     coverage.push(clip);
                 }
+                Walked::Turn(turn) => {
+                    steps.push(Step::Turn(turn.map(|turn| {
+                        turns.push(turn);
+                        turns.len() - 1
+                    })));
+                }
+                Walked::Cut(cut) => {
+                    open.push(steps.len());
+                    steps.push(Step::Cut {
+                        cut: cuts.len(),
+                        extent: None,
+                    });
+                    cuts.push(cut);
+                }
                 Walked::Close => close(steps, open),
             },
             &mut self.clips,
@@ -587,6 +741,16 @@ impl RasterPlan {
         &self.steps
     }
 
+    /// Returns the transform of a [`Step::Turn`].
+    pub(crate) fn turn(&self, index: Option<usize>) -> Option<Turn> {
+        index.map(|index| self.turns[index])
+    }
+
+    /// Returns the clips that [`Step::Cut`] steps index.
+    pub(crate) fn cuts(&self) -> &[TurnedShape] {
+        &self.cuts
+    }
+
     /// Returns the coverage clips that [`Step::Coverage`] steps index.
     pub(crate) fn coverage(&self) -> &[CoverageClip] {
         &self.coverage
@@ -596,7 +760,9 @@ impl RasterPlan {
 /// Adds `area` to the extent of the group or coverage clip whose start is
 /// `steps[group]`.
 fn widen(steps: &mut [Step], group: usize, area: PixelRect) {
-    if let Step::Open { extent, .. } | Step::Coverage { extent, .. } = &mut steps[group] {
+    if let Step::Open { extent, .. } | Step::Coverage { extent, .. } | Step::Cut { extent, .. } =
+        &mut steps[group]
+    {
         *extent = Some(extent.map_or(area, |extent| extent.union(area)));
     }
 }
@@ -614,6 +780,9 @@ fn close(steps: &mut Vec<Step>, open: &mut Vec<usize>) {
             extent: Some(area), ..
         }
         | Step::Coverage {
+            extent: Some(area), ..
+        }
+        | Step::Cut {
             extent: Some(area), ..
         },
     ) = (open.last(), steps[group])
@@ -665,6 +834,8 @@ const MAX_PIECES: usize = 2 * MAX_BANDS;
 enum LayerKind {
     /// A group, blended at this opacity, out of 255.
     Group(u32),
+    /// A clip under a transform, blended by how much of each pixel it covers.
+    Cut(TurnedShape),
     /// A coverage clip. Only the pixels of its bands' side spans are held,
     /// as `pieces`, and the rest of what it clips draws straight into the
     /// layer under it.
@@ -728,6 +899,14 @@ impl Layers {
         });
     }
 
+    /// Opens a clip under a transform for the operations inside it that change
+    /// `region`.
+    #[cold]
+    pub(crate) fn open_cut(&mut self, cut: &TurnedShape, region: Option<PixelRect>) {
+        self.open(region, 1.0);
+        self.open.last_mut().expect("the layer was opened").kind = LayerKind::Cut(*cut);
+    }
+
     /// Opens `clip` for the operations inside it that change `region`.
     ///
     /// The parts of its bands' side spans inside `region` get transparent
@@ -788,6 +967,14 @@ impl Layers {
                         composite(&layer.pixels, region, target, part, |_| move |_| opacity);
                     });
                 }
+                LayerKind::Cut(cut) => {
+                    route(&mut self.open, base, region, &mut |target, part| {
+                        composite(&layer.pixels, region, target, part, |y| {
+                            let row = cut.coverage(y);
+                            move |x| (row(x) * 255.0 + 0.5) as u32
+                        });
+                    });
+                }
                 LayerKind::Coverage {
                     clip,
                     pieces,
@@ -846,7 +1033,7 @@ fn route(
         return;
     };
     match &layer.kind {
-        LayerKind::Group(_) => {
+        LayerKind::Group(_) | LayerKind::Cut(_) => {
             let region = layer.region.unwrap_or(area);
             draw(&mut base.over(&mut layer.pixels, region), area);
         }
@@ -950,6 +1137,8 @@ pub(crate) struct Canvas<'a> {
     pub(crate) paths: &'a mut PathScratch,
     /// The masks of the frame's blurred strokes.
     pub(crate) glows: &'a [ShownGlow],
+    /// The transform that operations are drawn under.
+    pub(crate) turn: Option<Turn>,
 }
 
 impl Canvas<'_> {
@@ -976,6 +1165,10 @@ impl Canvas<'_> {
     /// operation apply to it: the operation's geometry is drawn moved by it,
     /// while `area` is where the moved operation can land.
     pub(crate) fn draw(&mut self, op: &PaintOp, area: PixelRect, offset: Shift) {
+        if let Some(turn) = self.turn {
+            self.draw_turned(op, area, offset, turn);
+            return;
+        }
         match *op {
             PaintOp::FillRect {
                 rect,
@@ -1220,16 +1413,8 @@ impl Canvas<'_> {
         (fill, stroke): (Option<&Brush>, Option<&Stroke>),
         place: PathPlace,
     ) -> bool {
-        let Some(path) = skia_path(&paint.path) else {
-            return false;
-        };
         let PathPlace { bounds, origin, .. } = place;
         let scale = self.scale;
-        let pixels = self.paths.take(bounds.area() as usize * 4);
-        let pixmap = tiny_skia::PixmapMut::from_bytes(pixels, bounds.width, bounds.height);
-        let Some(mut pixmap) = pixmap else {
-            return false;
-        };
         let transform = tiny_skia::Transform::from_row(
             scale,
             0.0,
@@ -1238,6 +1423,26 @@ impl Canvas<'_> {
             origin.x * scale - bounds.x as f32,
             origin.y * scale - bounds.y as f32,
         );
+        self.rasterize_through(paint, (fill, stroke), bounds, transform)
+    }
+
+    /// Rasterizes parts of `paint` through `transform` into the path buffer, made
+    /// for the pixels of `bounds`, and returns whether there is something in it.
+    pub(crate) fn rasterize_through(
+        &mut self,
+        paint: &PathPaint,
+        (fill, stroke): (Option<&Brush>, Option<&Stroke>),
+        bounds: PixelRect,
+        transform: tiny_skia::Transform,
+    ) -> bool {
+        let Some(path) = skia_path(&paint.path) else {
+            return false;
+        };
+        let pixels = self.paths.take(bounds.area() as usize * 4);
+        let pixmap = tiny_skia::PixmapMut::from_bytes(pixels, bounds.width, bounds.height);
+        let Some(mut pixmap) = pixmap else {
+            return false;
+        };
         let solid = |brush: &Brush| skia_paint(brush.color().unwrap_or(Color::WHITE));
         if let Some(brush) = fill {
             let rule = match paint.fill_rule {
@@ -1488,7 +1693,7 @@ impl Canvas<'_> {
     /// part of the surface is drawn. Filling the run this way took a full
     /// repaint of a 1920 by 1080 scene of 200 rounded, bordered panels from
     /// 18.6 ms to 2.9 ms in a release build.
-    fn fill<C: Fn(u32) -> f32>(
+    pub(crate) fn fill<C: Fn(u32) -> f32>(
         &mut self,
         area: PixelRect,
         color: Color,
@@ -1547,6 +1752,7 @@ impl Canvas<'_> {
             externals: self.externals,
             paths: self.paths,
             glows: self.glows,
+            turn: self.turn,
         }
     }
 }
@@ -1601,6 +1807,24 @@ impl<'a> GlyphPlacement<'a> {
         })
     }
 
+    /// Returns the key of a glyph at a quarter-pixel phase.
+    #[inline]
+    pub(crate) fn key(&self, glyph_id: u32, subpixel: u32, instance: u32) -> MaskKey {
+        MaskKey {
+            font_id: self.run.font.id,
+            font_index: self.run.font.index,
+            glyph_id,
+            instance,
+            size: self.size,
+            native_ppem: self.native_ppem,
+            mask_cutoff: self.mask_cutoff,
+            embolden: self.embolden,
+            skew: self.skew,
+            subpixel,
+            foreground: None,
+        }
+    }
+
     /// Yields the mask key and integer origin for each glyph that can be placed.
     pub(crate) fn positions(&self, instance: u32) -> impl Iterator<Item = (MaskKey, i64, i64)> {
         self.run.glyphs.iter().filter_map(move |glyph| {
@@ -1615,19 +1839,8 @@ impl<'a> GlyphPlacement<'a> {
                 return None;
             }
             let origin_x = x.floor();
-            let key = MaskKey {
-                font_id: self.run.font.id,
-                font_index: self.run.font.index,
-                glyph_id: glyph.id,
-                instance,
-                size: self.size,
-                native_ppem: self.native_ppem,
-                mask_cutoff: self.mask_cutoff,
-                embolden: self.embolden,
-                skew: self.skew,
-                subpixel: ((x - origin_x) * 4.0) as u32 % 4,
-                foreground: None,
-            };
+            let subpixel = ((x - origin_x) * 4.0) as u32 % 4;
+            let key = self.key(glyph.id, subpixel, instance);
             Some((key, origin_x as i64, y as i64))
         })
     }
@@ -1642,11 +1855,18 @@ pub(crate) fn warm_glyphs(
     ink: Color,
     scale: f32,
     offset: Shift,
+    is_turned: bool,
 ) -> bool {
     let Some(placement) = GlyphPlacement::new(run, origin, ink, scale, offset) else {
         return true;
     };
     let instance = cache.instance(&run.coords);
+    if is_turned {
+        return run.glyphs.iter().all(|glyph| {
+            let key = placement.key(glyph.id, 0, instance);
+            cache.entry(key, &run.font, &run.coords, ink).is_some()
+        });
+    }
     placement
         .positions(instance)
         .all(|(key, _, _)| cache.entry(key, &run.font, &run.coords, ink).is_some())
@@ -1685,19 +1905,19 @@ pub(crate) fn hides(items: &[DisplayItem], scale: f32, rect: PixelRect) -> bool 
 /// a corner whose ellipse reaches past the edge across from it, which then
 /// cuts it off.
 #[derive(Copy, Clone)]
-struct Shape {
+pub(crate) struct Shape {
     /// The left edge.
-    x0: f32,
+    pub(crate) x0: f32,
     /// The top edge.
-    y0: f32,
+    pub(crate) y0: f32,
     /// The right edge.
-    x1: f32,
+    pub(crate) x1: f32,
     /// The bottom edge.
-    y1: f32,
+    pub(crate) y1: f32,
     /// The horizontal radius of each corner.
-    radius: Corners,
+    pub(crate) radius: Corners,
     /// The vertical radius of each corner.
-    vertical: Corners,
+    pub(crate) vertical: Corners,
 }
 
 impl Shape {
@@ -1705,7 +1925,7 @@ impl Shape {
     ///
     /// Returns `None` when the rectangle is empty or holds a coordinate that is
     /// not finite.
-    fn new(rect: Rect, radius: Corners, scale: f32) -> Option<Shape> {
+    pub(crate) fn new(rect: Rect, radius: Corners, scale: f32) -> Option<Shape> {
         let scaled = Corners {
             top_left: radius.top_left * scale,
             top_right: radius.top_right * scale,
@@ -1731,7 +1951,7 @@ impl Shape {
     /// side above or below it. It is square when either comes to zero or
     /// less. Equal sides give quarter circles `by` inside this shape's, and
     /// the inner shape always lies inside this one.
-    fn inset(&self, by: Edges<f32>) -> Option<Shape> {
+    pub(crate) fn inset(&self, by: Edges<f32>) -> Option<Shape> {
         let (x0, y0) = (self.x0 + by.left, self.y0 + by.top);
         let (x1, y1) = (self.x1 - by.right, self.y1 - by.bottom);
         let finite = x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite();
@@ -1907,7 +2127,7 @@ fn blend(target: &mut [u8; 4], color: Color, alpha: u32) {
 ///
 /// Coordinates outside the image clamp to the edge texels, so a rect that
 /// reaches past the image stretches its edge texels.
-fn sample_bilinear(pixels: &[u8], width: u32, height: u32, u: f32, v: f32) -> [u8; 4] {
+pub(crate) fn sample_bilinear(pixels: &[u8], width: u32, height: u32, u: f32, v: f32) -> [u8; 4] {
     // Clamping the coordinate, not the texel pair, keeps the fraction in
     // step with the clamped texel pair at the edges.
     let (fw, fh) = (width as f32, height as f32);
@@ -1963,7 +2183,7 @@ pub(crate) fn blend_image(target: &mut [u8; 4], sample: [u8; 4], alpha: u32) {
 }
 
 /// Returns `channel` multiplied by `alpha` out of 255, rounded.
-fn premultiply(channel: u8, alpha: u32) -> u8 {
+pub(crate) fn premultiply(channel: u8, alpha: u32) -> u8 {
     ((u32::from(channel) * alpha + 127) / 255) as u8
 }
 /// Builds a tiny-skia path from `path`, or `None` when it has no segment

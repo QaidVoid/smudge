@@ -81,6 +81,8 @@ pub(crate) mod touch;
 #[cfg(feature = "devtools")]
 #[path = "tree_inspect.rs"]
 mod tree_inspect;
+#[path = "turned.rs"]
+mod turned;
 
 use self::interaction::{Handlers, HoverRegionSample, Interaction, PendingPressHover};
 
@@ -156,6 +158,9 @@ struct PaintedBounds {
     shift: Shift,
     /// What the node painted on.
     canvas: picture::Canvas,
+    /// The plane of a transform that the clip lies on and that the shift leads
+    /// to, or 0 for the window.
+    plane: u16,
 }
 
 impl PaintedBounds {
@@ -354,6 +359,9 @@ struct Node {
     paint_shift: Shift,
     /// What the node shows in, set by the same walk.
     canvas: picture::Canvas,
+    /// The plane that the rectangles of the node lie on, set by the same walk, or
+    /// 0 for the window. A node with a transform has the one that it opens.
+    plane: u16,
     /// The node's rectangle in paint coordinates, `rect` translated by
     /// `paint_shift`.
     ///
@@ -638,11 +646,6 @@ impl Node {
         #[cfg(test)]
         tests::PRESENCE_CHECKS.set(tests::PRESENCE_CHECKS.get() + 1);
         self.resolved.layout.hidden || self.exit.is_some()
-    }
-
-    /// The part of the node's rectangle that shows inside its clip.
-    fn visible_bounds(&self) -> Option<Rect> {
-        visible_part(self.rect, self.clip)
     }
 
     /// Whether the node's rectangle or what it painted last shows inside
@@ -1170,6 +1173,15 @@ pub(crate) struct WidgetTree {
     beside: Option<beside::Beside>,
     /// What the walk over the geometry is on.
     walked: picture::Canvas,
+    /// The plane that the walk that writes the rectangles is on.
+    walked_plane: u16,
+    /// The planes that nodes with a transform opened.
+    planes: turned::Planes,
+    /// The nodes that the paint pass found at another transform, kept for its
+    /// storage.
+    turning: Vec<(WidgetId, crate::transform::Affine)>,
+    /// Whether a node ever had a transform.
+    transforms_mounted: bool,
     /// What the pointer is on, or `None` while a press reaches everything.
     pub(crate) pointer_on: Option<picture::Canvas>,
     /// How many overlays opened so far, which orders them within a layer.
@@ -1536,6 +1548,10 @@ impl WidgetTree {
             #[cfg(not(target_arch = "wasm32"))]
             beside: None,
             walked: picture::Canvas::WINDOW,
+            walked_plane: 0,
+            planes: turned::Planes::default(),
+            turning: Vec::new(),
+            transforms_mounted: false,
             pointer_on: Some(picture::Canvas::WINDOW),
             overlay_count: 0,
             paint_queue: Vec::new(),
@@ -1811,6 +1827,7 @@ impl WidgetTree {
             .transition
             .map(|spring| Box::new(Transition::new(spring)));
         self.transitions_mounted |= transition.is_some();
+        self.transforms_mounted |= resolved.paint.transform().is_some();
         let node = Node {
             widget,
             parent,
@@ -1841,6 +1858,7 @@ impl WidgetTree {
             content: Rect::default(),
             paint_shift: Shift::default(),
             canvas: picture::Canvas::WINDOW,
+            plane: 0,
             paint_rect: Rect::default(),
             paint_content: Rect::default(),
             clip: Rect::default(),
@@ -2088,8 +2106,9 @@ impl WidgetTree {
             self.forget_kept_node(current);
             self.focus_targets.remove(&current);
             if let Some(painted) = painted {
-                self.pending_damage.push((painted, 0));
+                self.pend_damage(&painted, 0);
             }
+            self.leave_plane(current);
             self.taffy
                 .remove(taffy)
                 .expect("every widget node has a live layout node");
@@ -2448,6 +2467,17 @@ impl WidgetTree {
         }
     }
 
+    /// Queues `bounds` as damage of the next frame, which the scroll of this
+    /// number moved, if any. What lies on a turned plane goes there as it lies in
+    /// the window now, because the plane can move until then.
+    fn pend_damage(&mut self, bounds: &PaintedBounds, scroll: u8) {
+        let bounds = match bounds.plane {
+            0 => *bounds,
+            _ => self.planes.flatten(bounds, self.scale),
+        };
+        self.pending_damage.push((bounds, scroll));
+    }
+
     /// Adds the painted bounds of every node below `id`, `id` included, to the
     /// pending damage.
     ///
@@ -2461,10 +2491,10 @@ impl WidgetTree {
             let Some(node) = self.nodes.get(current) else {
                 continue;
             };
-            if let Some(painted) = node.painted {
-                self.pending_damage.push((painted, 0));
-            }
             stack.extend_from_slice(&node.children);
+            if let Some(painted) = node.painted {
+                self.pend_damage(&painted, 0);
+            }
         }
     }
 
@@ -3392,7 +3422,7 @@ impl WidgetTree {
             if (paired_clip || track_bound_clip)
                 && !node.children.is_empty()
                 && !node.withdrawn()
-                && node.clip.contains(self.pointer)
+                && self.clip_holds(id, self.pointer)
             {
                 UnacknowledgedClip::record(
                     &mut self.unacknowledged_clips,
@@ -3436,6 +3466,7 @@ impl WidgetTree {
                 transition.mark_radius_source(radius_changes, clip_source);
             }
         }
+        self.transforms_mounted |= resolved.paint.transform().is_some();
         node.resolved = resolved;
         node.theme = next_theme;
         node.missing_text = missing_text;
@@ -3652,7 +3683,11 @@ impl WidgetTree {
         if node.resolved.layout.hidden {
             return;
         }
-        visit(depth, node.widget.type_name(), node.rect);
+        visit(
+            depth,
+            node.widget.type_name(),
+            self.window_rect(id, node.rect),
+        );
         for &child in &node.children {
             self.visit_from(child, depth + 1, visit);
         }
@@ -4323,7 +4358,7 @@ impl WidgetTree {
         let node = self.reachable_node(id)?;
         let role = Self::query_role(node)?;
         let parent = self.nearest_projected_ancestor(id);
-        let mut out = Self::project_node(id, node, role, parent);
+        let mut out = self.project_node(id, node, role, parent);
         self.collect_projected_children(id, &mut out.children);
         Some(out)
     }
@@ -4368,7 +4403,7 @@ impl WidgetTree {
             return;
         };
         let index = nodes.len();
-        nodes.push(Self::project_node(id, node, role, projected_parent));
+        nodes.push(self.project_node(id, node, role, projected_parent));
         index_of.insert(id, index);
         if let Some(parent) = projected_parent
             && let Some(&parent_index) = index_of.get(&parent)
@@ -4382,6 +4417,7 @@ impl WidgetTree {
 
     /// Builds the projected form of one node.
     fn project_node(
+        &self,
         id: WidgetId,
         node: &Node,
         role: Role,
@@ -4420,7 +4456,7 @@ impl WidgetTree {
         } = semantics;
         let content = node.content.origin();
         for run in &mut text_runs {
-            run.bounds = run.bounds.translated(content);
+            run.bounds = self.window_rect(id, run.bounds.translated(content));
         }
         let extra = node.a11y_extra.as_deref();
         let default_label = extra
@@ -4472,7 +4508,7 @@ impl WidgetTree {
             description: description.filter(|description| !description.is_empty()),
             selected: extra.and_then(|extra| extra.selected).or(selected),
             expanded: extra.and_then(|extra| extra.expanded).or(expanded),
-            bounds: node.rect,
+            bounds: self.window_rect(id, node.rect),
             focusable: node.interaction.has(Interaction::FOCUSABLE),
             disabled: node.interaction.has(Interaction::DISABLED),
             invalid: invalid || node.interaction.has(Interaction::INVALID),
@@ -4486,7 +4522,11 @@ impl WidgetTree {
 
     /// See [`App::visible_bounds`](crate::app::App::visible_bounds).
     pub(crate) fn visible_bounds(&self, id: WidgetId) -> Option<Rect> {
-        self.nodes.get(id)?.visible_bounds()
+        let node = self.nodes.get(id)?;
+        match node.plane {
+            0 => visible_part(node.rect, node.clip),
+            _ => Some(self.shown_rect(id, node.rect)).filter(|rect| !rect.is_empty()),
+        }
     }
 
     /// See [`App::has_visible_part`](crate::app::App::has_visible_part).
@@ -4497,7 +4537,7 @@ impl WidgetTree {
                 continue;
             };
             let focused = self.focused.is_some_and(|focus| focus.id == id);
-            if focused || node.visible_bounds().is_some() {
+            if focused || self.visible_bounds(id).is_some() {
                 return true;
             }
             stack.extend(&node.children);

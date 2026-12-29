@@ -448,6 +448,12 @@ impl Priority {
         );
         field!(Opacity, Opacity, paint.opacity.to_string());
         field!(Transition, Transition, format!("{:?}", paint.transition));
+        field!(Transform, Transform, format!("{:?}", paint.transform()));
+        field!(
+            TransformOrigin,
+            TransformOrigin,
+            format!("{:?}", paint.transform_origin())
+        );
         out
     }
 }

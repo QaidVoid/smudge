@@ -68,6 +68,7 @@ use crate::theme::{
     ColorToken, ColorValue, CornerRadii, CornerValues, LengthValue, RadiusToken, RadiusValue,
     SpaceToken, Spacing,
 };
+use crate::transform::Transform;
 pub use crate::tree::container::ContainerAxis;
 use crate::tree::interaction::{Handlers, PanHandlers};
 use crate::tree::overlay::Opening;
@@ -627,6 +628,8 @@ static_values!(
     Vec<Track>,
     Point,
     Placement,
+    Transform,
+    (f32, f32),
 );
 
 impl From<crate::window::Cursor> for Value<Option<crate::window::Cursor>> {
@@ -893,6 +896,8 @@ pub(crate) enum Prop {
     Radius,
     Underline,
     Opacity,
+    Transform,
+    TransformOrigin,
     ScrollOffset,
     Disabled,
     Invalid,
@@ -947,6 +952,8 @@ impl Prop {
             Self::TextAlign => StyleField::TextAlign,
             Self::Underline => StyleField::Underline,
             Self::Opacity => StyleField::Opacity,
+            Self::Transform => StyleField::Transform,
+            Self::TransformOrigin => StyleField::TransformOrigin,
             Self::Radius => StyleField::CornerRadius,
             Self::WritingDirection
             | Self::ScrollOffset
@@ -3032,6 +3039,59 @@ impl<W: Widget> Element<W> {
         })
     }
 
+    /// Rotates, scales, skews or moves the node and everything in it.
+    ///
+    /// The layout does not change, so the nodes around it stay where they are
+    /// and the node may be drawn over them. The pointer finds the node where it
+    /// is drawn, and the handlers in it hear places in its own coordinates. A
+    /// scroll view and any other parent that clips cuts it off as usual. The
+    /// menus and tooltips that the node opens stay upright and go beside it.
+    ///
+    /// A [`transition`](Element::transition) moves it from one transform to the
+    /// next, each of its parts on its own, so a rotation from 0 to 360 degrees
+    /// goes all the way around. Neither that nor a value that a signal changes
+    /// lays anything out. The first transform of a node gives it coordinates of
+    /// its own, which it keeps. From then on what it holds is painted also where
+    /// it lies outside of the window.
+    ///
+    /// ```
+    /// use smudge_core::animation::Spring;
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_core::transform::Transform;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let open = RwSignal::new(false);
+    /// let arrow = panel()
+    ///     .transform(move || Transform::new().rotate(if open.get() { 90.0 } else { 0.0 }))
+    ///     .transition(Spring::SNAPPY);
+    /// ```
+    pub fn transform(self, transform: impl Into<Value<Transform>>) -> Self {
+        self.paint_value(Prop::Transform, transform, |paint, transform| {
+            paint.set_transform(Some(transform));
+        })
+    }
+
+    /// Sets the point that [`Element::transform`] leaves in place, in percent of
+    /// the width and the height of the node from its top left corner. Without
+    /// it, that is the center, which is `(50.0, 50.0)`.
+    ///
+    /// ```
+    /// use smudge_core::transform::Transform;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let sign = panel()
+    ///     .transform(Transform::new().rotate(8.0))
+    ///     .transform_origin((0.0, 0.0));
+    /// ```
+    pub fn transform_origin(self, origin: impl Into<Value<(f32, f32)>>) -> Self {
+        self.paint_value(Prop::TransformOrigin, origin, |paint, (x, y)| {
+            paint.set_transform_origin(Some(Point {
+                x: x / 100.0,
+                y: y / 100.0,
+            }));
+        })
+    }
+
     /// Sets how opaque the element is drawn while `opacity` returns a number,
     /// as [`Element::opacity`] does, and leaves it to the stylesheets
     /// otherwise.
@@ -4250,8 +4310,8 @@ impl<W: Widget> Element<W> {
         self
     }
 
-    /// Moves the node's background, border color, text color, corner radius
-    /// and opacity under `spring` whenever their values change, from a hover or
+    /// Moves the node's background, border color, text color, corner radius,
+    /// opacity and transform under `spring` whenever their values change, from a hover or
     /// another state, a binding or a theme switch, instead of switching at
     /// once.
     ///

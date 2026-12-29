@@ -1203,7 +1203,7 @@ impl WidgetTree {
         }
         let node = self.nodes.get(focused)?;
         let area = node.with_widget(Widget::ime_area)?;
-        Some(node.paint_shift.rect(area))
+        Some(self.window_rect(focused, node.paint_shift.rect(area)))
     }
 
     /// Returns what the focused widget's text is for, as
@@ -1270,8 +1270,9 @@ impl WidgetTree {
         let rows = |id: WidgetId| {
             let node = self.nodes.get(id)?;
             let top = node.content.y0;
-            let shows = !node.content.intersect(node.clip).is_empty();
-            shows.then_some((node.clip.y0 - top, node.clip.y1 - top))
+            let clip = self.clip_in(id);
+            let shows = !node.content.intersect(clip).is_empty();
+            shows.then_some((clip.y0 - top, clip.y1 - top))
         };
         let mut place: Option<(Rect, WidgetId, Point)> = None;
         for (id, part) in self.touch_selection()?.selected(&rows) {
@@ -1279,7 +1280,8 @@ impl WidgetTree {
                 continue;
             };
             let origin = node.content.origin();
-            let part = part.translated(origin).intersect(node.clip);
+            let part = self.shown_rect(id, part.translated(origin));
+            let origin = self.window_point(id, origin);
             if part.is_empty() {
                 continue;
             }
@@ -2141,9 +2143,18 @@ impl WidgetTree {
         if index >= self.focus_stops(id) {
             return None;
         }
-        self.focus_rect(FocusPoint::indexed(id, index))
+        self.shown_focus_rect(FocusPoint::indexed(id, index))
     }
 
+    /// Returns an upright rectangle in the window around what
+    /// [`WidgetTree::focus_rect`] returns.
+    pub(super) fn shown_focus_rect(&self, point: FocusPoint) -> Option<Rect> {
+        let rect = self.focus_rect(point)?;
+        Some(self.window_rect(point.id, rect))
+    }
+
+    /// Returns the rectangle of the focus point in the coordinates that the
+    /// rectangle of its node has.
     pub(super) fn focus_rect(&self, point: FocusPoint) -> Option<Rect> {
         let node = self.nodes.get(point.id)?;
         match point.stop {
@@ -2758,8 +2769,8 @@ impl WidgetTree {
         self.reveal_rect(id, target, scroll)
     }
 
-    /// Scrolls the ancestors of `from` that asked for it so `target`, in
-    /// window coordinates, is in view, as [`WidgetTree::resolve_reveal`]
+    /// Scrolls the ancestors of `from` that asked for it so `target`, in the
+    /// coordinates that the rectangle of `from` has, is in view, as [`WidgetTree::resolve_reveal`]
     /// describes.
     fn reveal_rect(
         &mut self,
@@ -2775,6 +2786,7 @@ impl WidgetTree {
         // scroll to bring it into view.
         let mut next = self.pointer_parent(from);
         while let Some(id) = next {
+            target = self.stepped_out(child, target);
             let node = &self.nodes[id];
             next = self.pointer_parent(id);
             let flows = self.nodes[child].resolved.layout.position != Position::Absolute;
@@ -2803,7 +2815,11 @@ impl WidgetTree {
                 next = None;
             }
             let row_span = indexed_span.take();
-            let mut view = self.uncovered(node.content);
+            let mut view = if self.is_turned(id) {
+                node.content
+            } else {
+                self.uncovered(node.content)
+            };
             if let Some(beside) = self.beside_sticky {
                 view = beside(self, id, from, target, view);
             }

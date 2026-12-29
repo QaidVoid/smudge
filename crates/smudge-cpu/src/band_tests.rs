@@ -344,7 +344,8 @@ fn warmed_bands_draw_resident_old_glyphs_and_fall_back_if_one_is_evicted() {
         AT,
         Color::BLACK,
         1.0,
-        Shift::default()
+        Shift::default(),
+        false,
     ));
     let budget = probe.bytes();
     assert!(budget > 0);

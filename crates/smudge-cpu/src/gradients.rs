@@ -10,6 +10,7 @@ use std::f32::consts::TAU;
 use smudge_core::brush::{Brush, Extend, Gradient, GradientShape, GradientStop};
 use smudge_core::geometry::{Color, PixelRect, Point};
 use smudge_core::paint::Shift;
+use smudge_core::transform::Affine;
 
 use crate::draw::coverage::Curves;
 use crate::draw::{Canvas, blend_image};
@@ -79,6 +80,9 @@ pub(crate) struct PlacedShade {
     shade: Shade,
     origin: Point,
     scale: f32,
+    /// Leads from physical pixels to where the origin is taken from, under a
+    /// transform.
+    back: Option<Affine>,
 }
 
 impl PlacedShade {
@@ -89,14 +93,33 @@ impl PlacedShade {
             shade: Shade::new(gradient),
             origin: offset.point(Point::default()),
             scale,
+            back: None,
+        }
+    }
+
+    /// Places a gradient of an operation that `offset` moves inside of a
+    /// transform, from which `back` leads to it.
+    #[cold]
+    pub(crate) fn turned(gradient: &Gradient, offset: Shift, back: Affine) -> PlacedShade {
+        PlacedShade {
+            back: Some(back),
+            ..PlacedShade::new(gradient, offset, 1.0)
         }
     }
 
     /// Returns the premultiplied color of a pixel, taken at its center.
     pub(crate) fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
+        let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+        let place = match self.back {
+            Some(back) => back.point(Point { x, y }),
+            None => Point {
+                x: x / self.scale,
+                y: y / self.scale,
+            },
+        };
         self.shade.at(Point {
-            x: (x as f32 + 0.5) / self.scale - self.origin.x,
-            y: (y as f32 + 0.5) / self.scale - self.origin.y,
+            x: place.x - self.origin.x,
+            y: place.y - self.origin.y,
         })
     }
 

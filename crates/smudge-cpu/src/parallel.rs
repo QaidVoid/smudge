@@ -133,6 +133,7 @@ impl RasterJob<'_> {
             externals: None,
             paths: &mut scratch.paths,
             glows: self.glows,
+            turn: None,
         };
         for part in self.damage.iter().filter_map(|rect| rect.intersect(band)) {
             paint_rect(
@@ -230,7 +231,7 @@ impl Painter {
 }
 
 /// Finds external images that may be drawn after all worker operations.
-/// A group or a coverage clip changes how the external blends, and later
+/// A group, a transform or a coverage clip changes how the external blends, and later
 /// overlapping drawing cannot move below it. With overlapping damage,
 /// replaying an external per rectangle could blend it twice over the same
 /// pixels.
@@ -242,10 +243,15 @@ fn collect_external_tail(
     tail.clear();
     let items = frame.list.items();
     let mut depth = 0;
+    let mut is_turned = false;
     for step in plan {
         let op = match *step {
             Step::Op(op) => op,
-            Step::Open { .. } | Step::Coverage { .. } => {
+            Step::Turn(turn) => {
+                is_turned = turn.is_some();
+                continue;
+            }
+            Step::Open { .. } | Step::Coverage { .. } | Step::Cut { .. } => {
                 depth += 1;
                 continue;
             }
@@ -264,7 +270,7 @@ fn collect_external_tail(
                     .iter()
                     .any(|rect| op.area.intersect(*rect).is_some());
             if visible {
-                if depth != 0 {
+                if depth != 0 || is_turned {
                     return false;
                 }
                 tail.push(op);
@@ -304,12 +310,23 @@ fn warm_cache(
     damage: &[PixelRect],
 ) -> bool {
     let epoch = cache.epoch();
+    let mut is_turned = false;
     for step in plan {
+        if let Step::Turn(turn) = step {
+            is_turned = turn.is_some();
+        }
         if let Step::Op(op) = step
             && let DisplayItem::Op(PaintOp::Glyphs { origin, brush, run }) = &items[op.index]
             && damage.iter().any(|rect| rect.intersect(op.area).is_some())
-            && (!warm_glyphs(cache, run, *origin, brush.stand_in(), scale, op.offset)
-                || cache.epoch() != epoch)
+            && (!warm_glyphs(
+                cache,
+                run,
+                *origin,
+                brush.stand_in(),
+                scale,
+                op.offset,
+                is_turned,
+            ) || cache.epoch() != epoch)
         {
             return false;
         }

@@ -55,7 +55,7 @@ impl WidgetTree {
             id,
             depth,
             type_name: node.widget.type_name(),
-            rect: node.rect,
+            rect: self.window_rect(id, node.rect),
             hidden,
         });
         for &child in &node.children {
@@ -108,6 +108,7 @@ impl WidgetTree {
                 (false, false) => bounds.union(inner),
             }
         });
+        let seen = |rect: Rect| self.window_rect(id, rect);
         Some(NodeDetails {
             id,
             type_name: node.widget.type_name(),
@@ -125,12 +126,12 @@ impl WidgetTree {
             },
             dirty: node.dirty,
             boxes: BoxModel {
-                margin,
-                border,
-                padding,
-                content: node.content,
+                margin: seen(margin),
+                border: seen(border),
+                padding: seen(padding),
+                content: seen(node.content),
             },
-            painted,
+            painted: painted.map(seen),
             ops: node.ops.len() + node.inner_ops.len(),
             semantics: self.semantics_node(id),
             bindings: crate::reactive::runtime::bindings_of(&node.owner),
@@ -197,14 +198,18 @@ impl WidgetTree {
                 self.collect_tab_stops(top, true, &mut order);
             }
         }
-        let rect = |id: WidgetId| self.nodes.get(id).map(|node| node.rect);
+        let rect = |id: WidgetId| {
+            self.nodes
+                .get(id)
+                .map(|node| self.window_rect(id, node.rect))
+        };
         FocusInfo {
             focused: self.focused(),
-            focused_rect: self.focused.and_then(|point| self.focus_rect(point)),
+            focused_rect: self.focused.and_then(|point| self.shown_focus_rect(point)),
             keyboard: self.keyboard_nav(),
             order: order
                 .into_iter()
-                .filter_map(|point| Some((point.id, self.focus_rect(point)?)))
+                .filter_map(|point| Some((point.id, self.shown_focus_rect(point)?)))
                 .collect(),
             trap: trap.and_then(rect),
         }
@@ -214,16 +219,17 @@ impl WidgetTree {
     pub(crate) fn pointer_info(&self) -> PointerInfo {
         let mut info = PointerInfo::default();
         let mut next = self.hovered;
-        while let Some(node) = next.and_then(|id| self.nodes.get(id)) {
+        while let Some(id) = next
+            && let Some(node) = self.nodes.get(id)
+        {
             if !node.interaction.has(Interaction::DISABLED) {
-                info.hovered.push(node.rect);
+                info.hovered.push(self.window_rect(id, node.rect));
             }
-            next = next.and_then(|id| self.pointer_parent(id));
+            next = self.pointer_parent(id);
         }
         info.pressed = self
             .pressed
-            .and_then(|id| self.nodes.get(id))
-            .map(|node| node.rect);
+            .and_then(|id| Some(self.window_rect(id, self.nodes.get(id)?.rect)));
         if let Some(root) = self.root {
             self.collect_pressable(root, &mut info.pressable);
         }
@@ -245,7 +251,7 @@ impl WidgetTree {
             return;
         }
         if node.handlers.takes_press() && !node.interaction.has(Interaction::DISABLED) {
-            out.push(node.rect);
+            out.push(self.window_rect(id, node.rect));
         }
         for &child in &node.children {
             self.collect_pressable(child, out);
@@ -315,7 +321,7 @@ impl WidgetTree {
             && !node.interaction.has(Interaction::DISABLED)
             && !self.has_role(id)
         {
-            out.push((id, node.rect));
+            out.push((id, self.window_rect(id, node.rect)));
         }
         for &child in &node.children {
             self.collect_roleless_pressable(child, out);

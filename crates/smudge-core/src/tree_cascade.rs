@@ -654,7 +654,7 @@ impl WidgetTree {
                 && self.nodes.get(id).is_some_and(|node| {
                     !node.withdrawn()
                         && !node.interaction.has(Interaction::DISABLED)
-                        && (old_hovered == Some(id) || node.clip.contains(self.pointer))
+                        && (old_hovered == Some(id) || self.clip_holds(id, self.pointer))
                 });
             let bits = Interaction::HOVERED | Interaction::PRESSED;
             let was_responder = could_respond.then(|| self.sheet_wants_state(id, bits));

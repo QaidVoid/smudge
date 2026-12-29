@@ -27,6 +27,7 @@ use crate::brush::Brush;
 use crate::geometry::{Color, Corners, PixelRect, Point, Rect};
 use crate::moves;
 use crate::style::Edges;
+use crate::transform::Affine;
 use crate::tree::WidgetId;
 
 /// The bytes of one font file, shared by every glyph run that uses it.
@@ -575,6 +576,19 @@ pub enum DisplayItem {
     PushGroup(f32),
     /// Blends the group the matching [`DisplayItem::PushGroup`] opened.
     PopGroup,
+    /// Turns, scales, skews and moves every following item until the matching
+    /// [`DisplayItem::PopTransform`].
+    ///
+    /// The map leads from the coordinates inside of the scope to those that
+    /// surround it, where the open places and offsets apply to its result. It
+    /// nests with everything else, and the places, offsets and clips pushed
+    /// inside of the scope are turned with the items. A renderer draws what is
+    /// upright and sharp without it as smooth edges, and draws nothing under a
+    /// map without an [inverse](Affine::inverse).
+    PushTransform(Affine),
+    /// Restores the coordinates that were active before the matching
+    /// [`DisplayItem::PushTransform`].
+    PopTransform,
     /// Says that the next `len` items draw the same as in every other list of
     /// this surface that has them under the same `id` and `version`.
     ///
@@ -708,8 +722,9 @@ fn scaled(length: f64, scale: f32) -> f64 {
 /// nested, so every [`DisplayItem::PushClip`] needs a later
 /// [`DisplayItem::PopClip`], which [`DisplayList::finish`] checks in debug
 /// builds. Offsets nest the same way with [`DisplayItem::PushOffset`] and
-/// [`DisplayItem::PopOffset`], and places with [`DisplayItem::PushPlace`] and
-/// [`DisplayItem::PopPlace`].
+/// [`DisplayItem::PopOffset`], places with [`DisplayItem::PushPlace`] and
+/// [`DisplayItem::PopPlace`], and transforms with
+/// [`DisplayItem::PushTransform`] and [`DisplayItem::PopTransform`].
 ///
 /// Two lists are equal when their items are.
 #[derive(Clone, Default)]
@@ -999,6 +1014,33 @@ impl DisplayList {
         self.edit().push(DisplayItem::PopClip);
     }
 
+    /// Starts a scope that maps every following item by `map` until the matching
+    /// [`DisplayList::pop_transform`].
+    ///
+    /// ```
+    /// use smudge_core::geometry::{Color, Corners, Point, Rect};
+    /// use smudge_core::paint::{DisplayList, PaintOp};
+    /// use smudge_core::transform::Transform;
+    ///
+    /// let mut list = DisplayList::new();
+    /// list.push_transform(Transform::new().rotate(45.0).around(Point { x: 4.0, y: 4.0 }));
+    /// list.push_op(PaintOp::FillRect {
+    ///     rect: Rect::new(0.0, 0.0, 8.0, 8.0),
+    ///     radius: Corners::ZERO,
+    ///     brush: Color::BLACK.into(),
+    /// });
+    /// list.pop_transform();
+    /// list.finish();
+    /// ```
+    pub fn push_transform(&mut self, map: Affine) {
+        self.edit().push(DisplayItem::PushTransform(map));
+    }
+
+    /// Ends the most recent transform scope.
+    pub fn pop_transform(&mut self) {
+        self.edit().push(DisplayItem::PopTransform);
+    }
+
     /// Starts an offset scope, which translates every following item by
     /// `offset` until the matching [`DisplayList::pop_offset`].
     ///
@@ -1097,7 +1139,7 @@ impl DisplayList {
         self.debug_assert_balanced();
     }
 
-    /// Panics unless every clip, offset scope and group was pushed before
+    /// Panics unless every clip, scope and group was pushed before
     /// it was popped.
     #[cfg(debug_assertions)]
     fn debug_assert_balanced(&self) {
@@ -1105,6 +1147,7 @@ impl DisplayList {
         let mut open_offsets = 0usize;
         let mut open_places = 0usize;
         let mut open_groups = 0usize;
+        let mut open_transforms = 0usize;
         for item in &self.items {
             match item {
                 DisplayItem::PushClip(_) | DisplayItem::PushRoundedClip { .. } => open += 1,
@@ -1127,9 +1170,18 @@ impl DisplayList {
                     debug_assert!(open_groups > 0, "PopGroup with no open group");
                     open_groups = open_groups.saturating_sub(1);
                 }
+                DisplayItem::PushTransform(_) => open_transforms += 1,
+                DisplayItem::PopTransform => {
+                    debug_assert!(open_transforms > 0, "PopTransform with no open transform");
+                    open_transforms = open_transforms.saturating_sub(1);
+                }
                 DisplayItem::Op(_) | DisplayItem::Piece { .. } => {}
             }
         }
+        debug_assert_eq!(
+            open_transforms, 0,
+            "PushTransform with no matching PopTransform"
+        );
         debug_assert_eq!(open, 0, "PushClip with no matching PopClip");
         debug_assert_eq!(open_offsets, 0, "PushOffset with no matching PopOffset");
         debug_assert_eq!(open_places, 0, "PushPlace with no matching PopPlace");

@@ -15,6 +15,7 @@ use slotmap::SecondaryMap;
 use crate::geometry::{Corners, Point, Rect};
 use crate::paint::{DisplayList, PaintOp, Shift};
 use crate::style::{Overflow, Position};
+use crate::transform::Affine;
 
 use super::picture::Canvas;
 use super::{WidgetId, WidgetTree};
@@ -126,9 +127,12 @@ impl WidgetTree {
     /// view has another such scope around it alone. A node drawn below full opacity wraps
     /// itself and its subtree in a
     /// [`PushGroup`](crate::paint::DisplayItem::PushGroup) at that opacity
-    /// and a matching [`PopGroup`](crate::paint::DisplayItem::PopGroup). A
-    /// hidden node, and a node at no opacity, contribute nothing, and
-    /// neither does their subtree.
+    /// and a matching [`PopGroup`](crate::paint::DisplayItem::PopGroup). One
+    /// with a transform has a
+    /// [`PushTransform`](crate::paint::DisplayItem::PushTransform) around that
+    /// group. A hidden node, one at no opacity and one that its transform
+    /// flattens to a line or a point contribute nothing, and neither does their
+    /// subtree.
     ///
     /// The overlays follow the main tree, in the order they opened, each
     /// with no clip or offset around it, so they draw over everything.
@@ -209,7 +213,7 @@ impl WidgetTree {
                     x: place.x - from.x + stuck.x,
                     y: place.y - from.y + stuck.y,
                 };
-                let reach = self.extent(child).translated(by);
+                let reach = self.shown_extent(child).translated(by);
                 if !self.nodes[child].resolved.layout.hidden {
                     extent = around(extent, reach);
                 }
@@ -217,6 +221,15 @@ impl WidgetTree {
         }
         node.extent.set(extent);
         extent
+    }
+
+    /// Returns the extent of `id` as it is drawn, in the same coordinates.
+    fn shown_extent(&self, id: WidgetId) -> Rect {
+        let extent = self.extent(id);
+        match self.turned(id) {
+            None => extent,
+            Some(by) => by.rect(extent),
+        }
     }
 
     /// Notes that the extent of `id` may differ, and with it that of the
@@ -243,7 +256,7 @@ impl WidgetTree {
                 area: self.paint_area(area, shift),
             };
         }
-        let (extent, area) = (self.extent(child), sight.area);
+        let (extent, area) = (self.shown_extent(child), sight.area);
         extent.x0 > area.x1 || extent.x1 < area.x0 || extent.y0 > area.y1 || extent.y1 < area.y0
     }
 
@@ -355,6 +368,15 @@ impl WidgetTree {
                 && !node.clip.is_empty()
                 && !external(&node.ops)
                 && !external(&node.inner_ops));
+        let turned = self.turned(id).filter(|by| *by != Affine::IDENTITY);
+        if let Some(by) = turned {
+            if by.inverse().is_none() {
+                return true;
+            }
+            whole = false;
+            pieces = None;
+            list.push_transform(by);
+        }
         let grouped = node.opacity < 1.0;
         if grouped {
             list.push_group(node.opacity);
@@ -381,6 +403,9 @@ impl WidgetTree {
             if grouped {
                 list.pop_group();
             }
+            if turned.is_some() {
+                list.pop_transform();
+            }
             return whole;
         }
         // The runs of children the scroll offset moves share one offset
@@ -399,7 +424,7 @@ impl WidgetTree {
                 continue;
             };
             if child_style.layout.hidden
-                || (skips_children && self.misses(child, self.nodes[child].clip, &mut sight))
+                || (skips_children && self.misses(child, self.clip_around(child), &mut sight))
             {
                 continue;
             }
@@ -442,6 +467,9 @@ impl WidgetTree {
         }
         if grouped {
             list.pop_group();
+        }
+        if turned.is_some() {
+            list.pop_transform();
         }
         whole
     }

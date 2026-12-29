@@ -43,6 +43,8 @@ pub(crate) struct GlyphImage {
     /// Whether the paint used the foreground color, so the image depends on
     /// it.
     pub(crate) foreground: bool,
+    /// Whether the glyph is made of curves, and not of pixels.
+    pub(crate) scalable: bool,
 }
 
 /// Where a glyph is drawn: its size and slant, and the subpixel shift of its
@@ -59,6 +61,9 @@ pub(crate) struct Placement {
     pub(crate) slope: f32,
     /// The fraction of a pixel the origin sits right of its whole pixel.
     pub(crate) shift: f32,
+    /// The map that the glyph is drawn through instead of the shift, from the
+    /// physical pixels around its origin, or `None` when it is upright.
+    pub(crate) turn: Option<Transform>,
     /// The widest or tallest image that is rasterized.
     pub(crate) max_dimension: u32,
 }
@@ -84,8 +89,14 @@ pub(crate) fn rasterize(
     [ColorGlyphFormat::ColrV1, ColorGlyphFormat::ColrV0]
         .into_iter()
         .find_map(|format| colr(font, glyph, format, location, placement, foreground))
-        .or_else(|| bitmap(font, glyph, location, placement, face, rejected, false))
-        .or_else(|| bitmap(font, glyph, location, placement, face, rejected, true))
+        .or_else(|| {
+            let mut strike =
+                |coverage| bitmap(font, glyph, location, placement, face, rejected, coverage);
+            match placement.turn {
+                None => strike(false).or_else(|| strike(true)),
+                Some(_) => None,
+            }
+        })
 }
 
 /// Paints the COLR glyph of `format`, or returns `None` when there is none
@@ -120,7 +131,13 @@ fn colr(
         return None;
     }
     let scale = placement.size / upem;
-    let to_pixels = |x: f32, y: f32| (scale * x + placement.slope * scale * y, -scale * y);
+    let to_pixels = |x: f32, y: f32| {
+        let mut at = tiny_skia::Point::from_xy(scale * x + placement.slope * scale * y, -scale * y);
+        if let Some(turn) = &placement.turn {
+            turn.map_point(&mut at);
+        }
+        (at.x, at.y)
+    };
     let corners = [
         to_pixels(bounds.x_min, bounds.y_min),
         to_pixels(bounds.x_max, bounds.y_min),
@@ -132,14 +149,15 @@ fn colr(
         |(x0, y0, x1, y1), &(x, y)| (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
     );
     let frame = Frame::new(x_min, y_min, x_max, y_max, placement)?;
-    let base = Transform::from_row(
-        scale,
-        0.0,
-        placement.slope * scale,
-        -scale,
-        placement.shift - frame.left as f32,
-        -frame.top as f32,
-    );
+    let (left, top) = (frame.left as f32, frame.top as f32);
+    let upright =
+        |x: f32, y: f32| Transform::from_row(scale, 0.0, placement.slope * scale, -scale, x, y);
+    let base = match placement.turn {
+        None => upright(placement.shift - left, -top),
+        Some(turn) => upright(0.0, 0.0)
+            .post_concat(turn)
+            .post_translate(-left, -top),
+    };
     let mut painter = Painter {
         outlines: font.outline_glyphs(),
         location,
@@ -167,6 +185,7 @@ fn colr(
         top: frame.top,
         coverage: false,
         foreground: painter.used_foreground,
+        scalable: true,
     })
 }
 
@@ -893,6 +912,7 @@ fn resample<const CHANNELS: usize>(
         top: frame.top,
         coverage: CHANNELS == 1,
         foreground: false,
+        scalable: false,
     })
 }
 

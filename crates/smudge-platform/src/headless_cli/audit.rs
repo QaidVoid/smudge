@@ -9,6 +9,7 @@ use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers};
 use smudge_core::inspect::A11yWarningKind;
 use smudge_core::paint::{DisplayItem, PaintOp};
 use smudge_core::semantics::{Role, SemanticsNode};
+use smudge_core::transform::Affine;
 use smudge_core::tree::WidgetId;
 use smudge_cpu::CpuRenderer;
 
@@ -210,21 +211,21 @@ struct Shown {
 fn shown_text(app: &App) -> Vec<Shown> {
     let everywhere = Rect::new(f32::MIN, f32::MIN, f32::MAX, f32::MAX);
     let (mut offsets, mut clips, mut groups) =
-        (vec![Point::default()], vec![everywhere], vec![1.0]);
+        (vec![Affine::IDENTITY], vec![everywhere], vec![1.0]);
     let mut shown: Vec<Shown> = Vec::new();
     for item in app.display_list().items() {
         let offset = offsets.last().copied().unwrap_or_default();
         let clip = clips.last().copied().unwrap_or(everywhere);
         match item {
-            DisplayItem::PushOffset(by) | DisplayItem::PushPlace(by) => offsets.push(Point {
-                x: offset.x + by.x,
-                y: offset.y + by.y,
-            }),
-            DisplayItem::PopOffset | DisplayItem::PopPlace => {
+            DisplayItem::PushOffset(by) | DisplayItem::PushPlace(by) => {
+                offsets.push(Affine::translation(*by).then(offset));
+            }
+            DisplayItem::PushTransform(map) => offsets.push(map.then(offset)),
+            DisplayItem::PopOffset | DisplayItem::PopPlace | DisplayItem::PopTransform => {
                 offsets.pop();
             }
             DisplayItem::PushClip(rect) | DisplayItem::PushRoundedClip { rect, .. } => {
-                clips.push(clip.intersect(rect.translated(offset)));
+                clips.push(clip.intersect(offset.rect(*rect)));
             }
             DisplayItem::PopClip => {
                 clips.pop();
@@ -237,17 +238,17 @@ fn shown_text(app: &App) -> Vec<Shown> {
             }
             DisplayItem::Op(op @ PaintOp::Glyphs { brush, run, .. }) if !run.glyphs.is_empty() => {
                 shown.push(Shown {
-                    area: op.bounds().translated(offset).intersect(clip),
+                    area: offset.rect(op.bounds()).intersect(clip),
                     color: brush.stand_in(),
                     opacity: groups.last().copied().unwrap_or(1.0),
                 });
             }
             DisplayItem::Op(PaintOp::FillRect { rect, brush, .. }) if brush.draws() => {
-                let over = rect.translated(offset).intersect(clip);
+                let over = offset.rect(*rect).intersect(clip);
                 shown.retain(|text| over.intersect(text.area).is_empty());
             }
             DisplayItem::Op(PaintOp::Image { rect, .. } | PaintOp::External { rect, .. }) => {
-                let over = rect.translated(offset).intersect(clip);
+                let over = offset.rect(*rect).intersect(clip);
                 shown.retain(|text| over.intersect(text.area).is_empty());
             }
             _ => {}

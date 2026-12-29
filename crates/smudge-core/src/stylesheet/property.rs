@@ -126,6 +126,8 @@ properties! {
     Transition => ("transition", true, false),
     AnimationDuration => ("animation-duration", true, false),
     Fade => ("fade", true, false),
+    Transform => ("transform", true, false),
+    TransformOrigin => ("transform-origin", true, false),
     Display => ("display", false, false),
     FlexDirection => ("flex-direction", false, false),
     FlexWrap => ("flex-wrap", false, false),
@@ -184,6 +186,8 @@ pub(crate) enum CssValue {
     Shadows(Rc<[CssShadow]>),
     Spring(Option<Spring>),
     Duration(std::time::Duration),
+    Transform(Option<Rc<crate::transform::Transform>>),
+    Origin(crate::geometry::Point),
     Display(LayoutDisplay),
     Direction(Direction),
     Align(Option<Align>),
@@ -584,6 +588,70 @@ fn mark_path(input: &str) -> Result<CssValue, &'static str> {
     })))
 }
 
+/// Reads the functions of a transform, which go in the order that they are
+/// applied in from the last one on.
+fn transform(input: &str) -> Result<Option<Rc<crate::transform::Transform>>, String> {
+    if input.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    let mut transform = crate::transform::Transform::new();
+    let mut ranks = 0;
+    for part in space_values(input)? {
+        let (name, inner) =
+            function(part).ok_or("expected none or functions such as rotate(5deg)")?;
+        let name = name.to_ascii_lowercase();
+        let (rank, first, most) = match name.as_str() {
+            "translate" => (1, 0, 2),
+            "translatex" => (1, 0, 1),
+            "translatey" => (1, 1, 1),
+            "rotate" => (2, 2, 1),
+            "skew" => (3, 3, 2),
+            "skewx" => (3, 3, 1),
+            "skewy" => (3, 4, 1),
+            "scale" => (4, 5, 2),
+            "scalex" => (4, 5, 1),
+            "scaley" => (4, 6, 1),
+            _ => return Err(format!("'{name}()' is not supported in a transform")),
+        };
+        if rank <= ranks {
+            return Err(
+                "a transform takes each of translate, rotate, skew and scale once, in this order"
+                    .into(),
+            );
+        }
+        ranks = rank;
+        let values = comma_values(inner)?;
+        if values.len() > most {
+            return Err(format!("'{name}()' has too many values"));
+        }
+        for (at, value) in values.iter().enumerate() {
+            transform.parts[first + at] = match rank {
+                1 => match length(value, false, false, true)? {
+                    CssLength::Px(value) => value,
+                    _ => return Err("a transform moves by lengths in px".into()),
+                },
+                4 => number(value)?,
+                _ => super::gradient::angle(value).ok_or("expected an angle such as 45deg")?,
+            };
+        }
+        if name == "scale" && values.len() == 1 {
+            transform.parts[6] = transform.parts[5];
+        }
+    }
+    Ok(Some(Rc::new(transform)))
+}
+
+/// Reads the point that a transform leaves in place, as shares of the box.
+fn origin(input: &str) -> Result<crate::geometry::Point, String> {
+    match super::gradient::place(&space_values(input)?)? {
+        [CssLength::Percent(x), CssLength::Percent(y)] => Ok(crate::geometry::Point {
+            x: x / 100.0,
+            y: y / 100.0,
+        }),
+        _ => Err("the origin of a transform is in percent of the box".into()),
+    }
+}
+
 /// The most characters `content` holds, which is plenty for a sign.
 const CONTENT_LIMIT: usize = 64;
 
@@ -851,6 +919,8 @@ fn parse_non_global(prop: &Property, input: &str) -> Result<Values, String> {
         }
         Transition | Fade => spring(input)?,
         AnimationDuration => duration(input)?,
+        Transform => V::Transform(transform(input)?),
+        TransformOrigin => V::Origin(origin(input)?),
         Display => {
             if input.eq_ignore_ascii_case("none") {
                 return Err("display: none is unsupported; use Element::hidden".into());

@@ -1,0 +1,6 @@
+---
+source: crates/smudge-test/tests/turned.rs
+expression: "drawn(&under(tilted(), words), 2.0).encode_png()"
+extension: png
+snapshot_kind: binary
+---

@@ -3,12 +3,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use proptest::prelude::*;
 use smudge_core::app::FrameOutput;
 use smudge_core::brush::{Brush, Gradient};
 use smudge_core::geometry::{Color, Corners, Point, Rect};
 use smudge_core::paint::{DisplayList, External, ExternalTable, PaintOp};
 use smudge_core::path::{Path, PathPaint, Stroke};
 use smudge_core::style::Edges;
+use smudge_core::transform::{Affine, Transform};
 use smudge_test::drawn::glyph_ops;
 use smudge_test::places::{line_at, placed_rows, without_places};
 use smudge_text::{TextLayout, TextStyle, TextSystem};
@@ -1093,5 +1095,151 @@ fn a_gradient_that_shows_nothing_writes_nothing() {
         .with_stop(1.0, Color::rgba(9, 9, 9, 0));
     for gradient in [none, clear_stops] {
         assert_eq!(clear(gradient.into()), []);
+    }
+}
+
+/// Returns where the matrix at the start of `floats` brings a point.
+fn turned(floats: &[f32], x: f32, y: f32) -> [f32; 2] {
+    [0, 3].map(|row| floats[row] * x + floats[row + 1] * y + floats[row + 2])
+}
+
+fn tilt() -> Affine {
+    let tilt = Transform::new().rotate(30.0).skew(10.0, 0.0);
+    tilt.around(Point { x: 20.0, y: 20.0 })
+}
+
+#[test]
+fn a_turned_shape_is_drawn_through_a_matrix_where_the_transform_puts_it() {
+    let (ints, floats) = drawn(2.0, |list| {
+        list.push_place(Point { x: 3.0, y: 4.0 });
+        list.push_transform(tilt());
+        list.push_op(fill(10.0, 12.0, 30.0, 20.0));
+        list.pop_transform();
+        list.pop_place();
+        list.push_op(fill(0.0, 0.0, 5.0, 5.0));
+    });
+    let command = [wire::TURN, wire::RECT, RED_ARGB, wire::RESTORE];
+    assert_eq!(ints, [&command[..], &[wire::RECT, RED_ARGB]].concat());
+    let [x0, y0, x1, y1] = [0, 1, 2, 3].map(|edge| floats[9 + edge]);
+    for (at, corner) in [([x0, y0], (10.0, 12.0)), ([x1, y1], (30.0, 20.0))] {
+        let to = tilt().point(Point {
+            x: corner.0,
+            y: corner.1,
+        });
+        let [x, y] = turned(&floats, at[0], at[1]);
+        let expected = [2.0 * (to.x + 3.0), 2.0 * (to.y + 4.0)];
+        assert!(
+            (x - expected[0]).abs() < 0.01 && (y - expected[1]).abs() < 0.01,
+            "{x} {y} is not {expected:?}"
+        );
+    }
+    assert_eq!(floats[13..], [0.0, 0.0, 10.0, 10.0]);
+}
+
+#[test]
+fn a_transform_that_only_moves_encodes_like_a_place() {
+    let by = Point { x: 2.5, y: 7.25 };
+    let moved = drawn(1.5, |list| {
+        list.push_transform(Affine::translation(by));
+        list.push_op(fill(1.0, 2.0, 30.0, 20.0));
+        list.pop_transform();
+        list.push_op(fill(1.0, 2.0, 30.0, 20.0));
+    });
+    let placed = drawn(1.5, |list| {
+        list.push_place(by);
+        list.push_op(fill(1.0, 2.0, 30.0, 20.0));
+        list.pop_place();
+        list.push_op(fill(1.0, 2.0, 30.0, 20.0));
+    });
+    assert_eq!(moved, placed);
+}
+
+#[test]
+fn what_a_transform_flattens_or_moves_away_leaves_no_trace() {
+    let away = Affine::translation(Point { x: 900.0, y: 0.0 }).then(tilt());
+    let maps = [
+        Affine::scaling(0.0),
+        Affine::scaling(f32::NAN),
+        Affine::scaling(1e30).then(Affine::scaling(1e30)),
+        away,
+    ];
+    for map in maps {
+        let drawn = drawn(2.0, |list| {
+            list.push_transform(map);
+            list.push_clip(Rect::new(0.0, 0.0, 40.0, 40.0));
+            list.push_op(fill(10.0, 12.0, 30.0, 20.0));
+            list.pop_clip();
+            list.pop_transform();
+        });
+        assert_eq!(drawn, nothing(), "{map:?}");
+    }
+}
+
+#[test]
+fn text_in_an_enlarged_node_takes_larger_letters_and_smooth_ones_when_turned() {
+    TextSystem::bundled_only().install();
+    let runs = TextLayout::new("o", &TextStyle::default(), None).paint_runs();
+    let letter = glyph_ops(runs, Point { x: 5.0, y: 4.0 }, RED).remove(0);
+    let encoded = |map: Affine| {
+        drawn(1.0, |list| {
+            list.push_transform(map);
+            list.push_op(letter.clone());
+            list.pop_transform();
+        })
+    };
+    let ((ints, small), (_, large)) = (encoded(tilt()), encoded(Affine::scaling(2.0).then(tilt())));
+    assert_eq!(ints[..2], [wire::TURN, wire::STRETCH]);
+    let high = |floats: &[f32]| floats[9 + 7] - floats[9 + 1];
+    assert!(high(&large) > 1.6 * high(&small));
+}
+
+#[test]
+fn a_clip_under_a_transform_cuts_soft_and_shapes_that_overlap_there_as_one() {
+    let commands = |count: usize| {
+        commands_of(|list| {
+            list.push_transform(tilt());
+            list.push_clip(Rect::new(10.0, 10.0, 30.0, 30.0));
+            for _ in 0..count {
+                list.push_op(fill(5.0, 5.0, 25.0, 25.0));
+            }
+            list.pop_clip();
+            list.pop_transform();
+        })
+    };
+    assert_eq!(commands(1)[1..3], [wire::CLIP_PART, 0]);
+    assert_eq!(commands(2)[1..3], [wire::CLIP_PART, 1]);
+}
+
+#[test]
+fn a_hosted_view_hides_while_a_node_around_it_is_turned() {
+    let (ints, hides) = with_external(seven(), 1.0, |list, view| {
+        list.push_transform(Affine::scaling(0.5));
+        list.push_op(view(SLOT, Corners::ZERO));
+        list.pop_transform();
+    });
+    assert!(hides);
+    assert_eq!(ints, [wire::PLACE, 7, 5, 10, 30, 25, 0, 0, 0]);
+}
+
+proptest! {
+    #[test]
+    fn no_transform_is_too_wild_for_the_encoder(
+        maps in prop::collection::vec(prop::array::uniform6(prop::num::f32::ANY), 1..4),
+        small in prop::collection::vec(prop::array::uniform6(-3.0f32..3.0), 0..3),
+    ) {
+        let (ints, floats) = drawn(1.5, |list| {
+            for [xx, xy, yx, yy, dx, dy] in small.iter().chain(&maps).copied() {
+                list.push_transform(Affine { xx, xy, yx, yy, dx, dy });
+                list.push_rounded_clip(Rect::new(0.0, 0.0, 40.0, 40.0), Corners::all(5.0));
+                list.push_op(fill(-5.0, 12.0, 30.0, 20.0));
+            }
+            for _ in 0..small.len() + maps.len() {
+                list.pop_clip();
+                list.pop_transform();
+            }
+        });
+        prop_assert!(floats.iter().all(|float| float.is_finite()));
+        let opened = ints.iter().filter(|int| **int == wire::TURN).count();
+        prop_assert!(opened <= small.len() + maps.len());
     }
 }

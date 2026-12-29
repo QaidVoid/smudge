@@ -621,6 +621,8 @@ impl Devtools {
                 DisplayItem::PopPlace => list.pop_place(),
                 DisplayItem::PushGroup(opacity) => list.push_group(*opacity),
                 DisplayItem::PopGroup => list.pop_group(),
+                DisplayItem::PushTransform(map) => list.push_transform(*map),
+                DisplayItem::PopTransform => list.pop_transform(),
                 _ => {}
             }
         }

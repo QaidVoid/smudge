@@ -119,7 +119,7 @@
 //! Lengths are physical pixels from the top left corner of the view. Four
 //! edges are the left, the top, the right and the bottom one. Four radii go
 //! around the shape from its top left corner. A color is `0xAARRGGBB` with
-//! straight alpha. Every number is finite, and every clip, layer and group ends
+//! straight alpha. Every number is finite, and every clip, layer, group and matrix ends
 //! with a [`RESTORE`] of its own.
 //!
 //! # The keyboard
@@ -501,7 +501,7 @@ pub(crate) const CLIP_CORNERS: i32 = 8;
 /// Draws what follows as one layer until the matching [`RESTORE`]. Integers:
 /// its alpha from 1 to 254. Floats: the four edges of its bounds.
 pub(crate) const GROUP: i32 = 9;
-/// Ends the innermost clip or group.
+/// Ends the innermost clip, group or matrix.
 pub(crate) const RESTORE: i32 = 10;
 /// Fills like [`RING`], where only a part of the inner rounded rectangle is
 /// open. Floats: those of a [`RING`], then the four edges of that part.
@@ -547,6 +547,10 @@ pub(crate) const KEPT: i32 = 19;
 /// Fills a path inside a group, with the integers and floats of [`FILL_PATH`],
 /// but only where the group holds something, whose colors it replaces.
 pub(crate) const MASK_PATH: i32 = 20;
+
+/// Draws what follows through a matrix until the matching [`RESTORE`]. Floats:
+/// the nine numbers of the matrix, row by row.
+pub(crate) const TURN: i32 = 21;
 
 /// The most glyphs of one [`GLYPHS`]. Java counts their corners in a short.
 pub(crate) const GLYPHS_MOST: usize = 4096;

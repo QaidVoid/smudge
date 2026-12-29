@@ -324,6 +324,22 @@ pub(super) fn apply(
             };
             set_rare(style, fade, |rare| &mut rare.fade);
         }
+        Transform => {
+            let transform = match (from, value) {
+                (Some((source, _)), _) => source.paint.transform(),
+                (None, CssValue::Transform(transform)) => transform.as_deref().copied(),
+                _ => return,
+            };
+            style.paint.set_transform(transform);
+        }
+        TransformOrigin => {
+            let origin = match (from, value) {
+                (Some((source, _)), _) => source.paint.transform_origin(),
+                (None, CssValue::Origin(origin)) => Some(*origin),
+                _ => return,
+            };
+            style.paint.set_transform_origin(origin);
+        }
         BoxShadow => {
             if let Some((source, _)) = from {
                 style.paint.shadows = source.paint.shadows.as_ref().map(|layers| {

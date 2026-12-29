@@ -16,6 +16,7 @@ use smudge_core::paint::{DisplayItem, ExternalTable, GlyphRun, PaintOp, Shift};
 use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
 use smudge_core::sort::sort_small;
 use smudge_core::style::Edges;
+use smudge_core::transform::Affine;
 use smudge_core::tree::WidgetId;
 use smudge_cpu::glows::{self, Glows};
 use smudge_cpu::shadows::{REACH, ShadowKey};
@@ -46,12 +47,22 @@ const END: f32 = 1e-3;
 /// that holds it and on the surface.
 const ROUNDING: f32 = 1e-3;
 
+/// How far from the origin the pixels under a transform can lie, so a transform
+/// that flattens nearly everything stays within what a pixel can count.
+const FARTHEST: f64 = 4_194_304.0;
+
+/// How many times as large glyphs are at most kept to stay sharp under a
+/// transform.
+const SHARPEST: f32 = 8.0;
+
 /// Writes frames into streams that it keeps and reuses.
 pub(crate) struct Encoder {
     ints: Stream<i32>,
     floats: Stream<f32>,
     scopes: Vec<Scope>,
     offsets: Vec<(Shift, Point)>,
+    /// What each open transform changed, or `None` for one that only moves.
+    turns: Vec<Option<Upright>>,
     /// What the current commands draw on, in physical pixels: the surface, or
     /// the pixels of a part that Java keeps.
     surface: PixelRect,
@@ -171,7 +182,20 @@ impl<T: Copy + Default> Stream<T> {
     }
 }
 
-/// A clip or a group that is open, or the whole list.
+/// What the commands around a transform draw on.
+struct Upright {
+    surface: PixelRect,
+    origin: [f64; 2],
+    far: [f32; 2],
+    scale: f32,
+    shift: Shift,
+    exact: Point,
+    end: Point,
+    /// Leads from the pixels under the transform to the ones around it.
+    map: Affine,
+}
+
+/// A clip, a group or a transform that is open, or the whole list.
 struct Scope {
     /// The pixels its operations can change, or `None` when it shows nothing.
     visible: Option<PixelRect>,
@@ -201,6 +225,8 @@ struct Soft {
     /// Whether it clips to whole pixels, because it holds a hosted view. Such a
     /// view can show through a hole in the window, which no layer can cut.
     whole: bool,
+    /// Whether it lies under a transform, where every edge can cut pixels.
+    turned: bool,
 }
 
 impl Soft {
@@ -212,6 +238,7 @@ impl Soft {
             twice: PixelRect::default(),
             layer: false,
             whole: false,
+            turned: false,
         }
     }
 
@@ -232,7 +259,9 @@ impl Soft {
             [area.x + area.width, area.y + area.height].map(|edge| edge as f32 - ROUNDING);
         let side = x0 < left || y0 < top || x1 > right || y1 > bottom;
         let [top_left, top_right, bottom_right, bottom_left] = self.radii;
-        side || (x0 < left + top_left && y0 < top + top_left)
+        self.turned
+            || side
+            || (x0 < left + top_left && y0 < top + top_left)
             || (x1 > right - top_right && y0 < top + top_right)
             || (x1 > right - bottom_right && y1 > bottom - bottom_right)
             || (x0 < left + bottom_left && y1 > bottom - bottom_left)
@@ -248,6 +277,15 @@ enum Kind {
     Group,
     /// A part that Java keeps, which has pixels of its own.
     Piece,
+    /// A transform, which has pixels of its own.
+    Turn,
+}
+
+/// Returns the edges of `area`.
+fn pixels(area: PixelRect) -> Rect {
+    let [x, y, width, height] = [area.x, area.y, area.width, area.height];
+    let [x0, y0, x1, y1] = [x, y, x + width, y + height].map(|edge| edge as f32);
+    Rect::new(x0, y0, x1, y1)
 }
 
 /// The integers of a [`wire::PLACE`]. The sixth says whether the view shows.
@@ -302,6 +340,7 @@ impl Encoder {
             floats: Stream::new(1 << 11),
             scopes: Vec::new(),
             offsets: Vec::new(),
+            turns: Vec::new(),
             surface: PixelRect::default(),
             scale: 1.0,
             shift: Shift::default(),
@@ -490,6 +529,7 @@ impl Encoder {
             y: (self.surface.height as f32 / self.scale).round(),
         };
         self.offsets.clear();
+        self.turns.clear();
         self.scopes.clear();
         self.open(Some(self.surface), Kind::Plain);
         if frame.clear_color.a > 0 {
@@ -500,7 +540,10 @@ impl Encoder {
             items = rest;
             if let DisplayItem::Piece { id, version, len } = *item {
                 let (piece, rest) = items.split_at(len.min(items.len()));
-                if self.keeps && is_large(piece) && self.piece(id, version, piece, frame.externals)
+                if self.keeps
+                    && self.turns.is_empty()
+                    && is_large(piece)
+                    && self.piece(id, version, piece, frame.externals)
                 {
                     items = rest;
                 }
@@ -525,6 +568,15 @@ impl Encoder {
             | DisplayItem::PushPlace(_)
             | DisplayItem::PopOffset
             | DisplayItem::PopPlace => self.moves(item),
+            DisplayItem::PushTransform(map) => self.turn(*map),
+            DisplayItem::PopTransform => match self.turns.pop() {
+                Some(None) => self.moves(&DisplayItem::PopPlace),
+                Some(turn) => {
+                    self.turns.push(turn);
+                    self.close();
+                }
+                None => {}
+            },
             _ => self.skipped += 1,
         }
     }
@@ -548,6 +600,98 @@ impl Encoder {
                 }
             }
         }
+    }
+
+    /// Opens a transform. What it holds is drawn upright on pixels of its own,
+    /// which start where they can first show, and Java draws these through a
+    /// matrix. They are smaller than the ones around when the transform enlarges,
+    /// so text stays sharp.
+    fn turn(&mut self, map: Affine) {
+        if let Some(by) = map.moved() {
+            self.moves(&DisplayItem::PushPlace(by));
+            self.turns.push(None);
+            return;
+        }
+        let stretch = map.xx.hypot(map.xy).max(map.yx.hypot(map.yy));
+        let finer = [2.0, 4.0, SHARPEST].into_iter();
+        let finer = finer.fold(
+            1.0,
+            |finer, next| if stretch > finer { next } else { finer },
+        );
+        let at = Affine::translation(self.shift.point(Point::default()));
+        let map = map.then(at).then(Affine::scaling(self.scale));
+        let before = Upright {
+            surface: self.surface,
+            origin: self.origin,
+            far: self.far,
+            scale: self.scale,
+            shift: self.shift,
+            exact: self.exact,
+            end: self.end,
+            map,
+        };
+        let shown = self.visible().zip(map.inverse());
+        let shown = shown.map(|(area, back)| back.rect(pixels(area)));
+        let scale = self.scale * finer;
+        let sides = shown.map(|shown| {
+            let edge = |edge: f32| (f64::from(edge) * f64::from(scale)).clamp(-FARTHEST, FARTHEST);
+            let start = [shown.x0, shown.y0].map(|start| edge(start).floor() - 1.0);
+            let end = [shown.x1, shown.y1].map(|end| edge(end).ceil() + 1.0);
+            (start, [end[0] - start[0], end[1] - start[1]])
+        });
+        let visible = sides.map(|(start, sides)| {
+            self.origin = start;
+            self.surface = PixelRect {
+                x: 0,
+                y: 0,
+                width: sides[0] as u32,
+                height: sides[1] as u32,
+            };
+            self.surface
+        });
+        self.scale = scale;
+        self.far = [self.surface.width, self.surface.height].map(|side| side as f32);
+        self.exact = Point::default();
+        self.end = Point {
+            x: f32::NAN,
+            y: f32::NAN,
+        };
+        self.shift = Shift::default();
+        self.shift.offset = self.offset();
+        self.open(visible, Kind::Turn);
+        let [x, y] = self.origin.map(|start| start as f32);
+        let map = Affine::translation(Point { x, y })
+            .then(Affine::scaling(scale.recip()))
+            .then(map);
+        self.turns.push(Some(Upright { map, ..before }));
+        if visible.is_some() {
+            self.ints.put([wire::TURN]);
+            self.floats.put([
+                map.xx, map.yx, map.dx, map.xy, map.yy, map.dy, 0.0, 0.0, 1.0,
+            ]);
+        }
+    }
+
+    /// Goes back to the pixels around the innermost transform, and returns which
+    /// of them the ones of `area` under it can change.
+    fn upright(&mut self, area: PixelRect) -> PixelRect {
+        let Some(before) = self.turns.pop().flatten() else {
+            return area;
+        };
+        self.surface = before.surface;
+        self.origin = before.origin;
+        self.far = before.far;
+        self.scale = before.scale;
+        self.shift = before.shift;
+        self.exact = before.exact;
+        self.end = before.end;
+        if area.area() == 0 {
+            return area;
+        }
+        let around = before.map.rect(pixels(area));
+        PixelRect::from_logical(around, 1.0, self.surface.width, self.surface.height)
+            .and_then(|area| area.intersect(self.visible()?))
+            .unwrap_or_default()
     }
 
     /// Returns the open offsets in whole physical pixels, from the pixels that
@@ -791,6 +935,9 @@ impl Encoder {
         let node = self.node();
         self.clips.clear();
         self.rims.clear();
+        whole &= !items
+            .iter()
+            .any(|item| matches!(item, DisplayItem::PushTransform(_)));
         for item in items {
             let rect = match item {
                 DisplayItem::Op(op) => {
@@ -869,7 +1016,11 @@ impl Encoder {
         let Some(mut scope) = self.scopes.pop() else {
             return;
         };
-        let area = scope.drawn;
+        let mut area = scope.drawn;
+        if scope.kind == Kind::Turn {
+            self.flush();
+            area = self.upright(area);
+        }
         if area.area() == 0 {
             if scope.kind != Kind::Plain && scope.start.0 < self.recorded {
                 self.ints.put([wire::RESTORE]);
@@ -903,6 +1054,10 @@ impl Encoder {
         }
         self.drew(area);
         if group {
+            self.overlap(area);
+        }
+        if scope.kind == Kind::Turn {
+            self.overlap(area);
             self.overlap(area);
         }
     }
@@ -952,7 +1107,7 @@ impl Encoder {
     /// the innermost group, which is a shape of its own when it ends.
     fn overlap(&mut self, area: PixelRect) {
         let scopes = self.scopes.iter_mut().rev();
-        for scope in scopes.take_while(|scope| scope.kind != Kind::Group) {
+        for scope in scopes.take_while(|scope| !matches!(scope.kind, Kind::Group | Kind::Turn)) {
             if let Some(soft) = &mut scope.soft {
                 soft.drew(area);
             }
@@ -1052,13 +1207,17 @@ impl Encoder {
         };
         self.open(Some(visible), Kind::Clip);
         let radii = self.radii(radii, edges);
-        if radii == [0.0; 4] && edges.iter().all(|edge| edge.fract() == 0.0) {
+        let turned = self.is_turned();
+        if !turned && radii == [0.0; 4] && edges.iter().all(|edge| edge.fract() == 0.0) {
             self.ints.put([wire::CLIP]);
             self.floats.put(edges);
             return;
         }
         if let Some(scope) = self.scopes.last_mut() {
-            scope.soft = Some(Soft::new(edges, radii));
+            scope.soft = Some(Soft {
+                turned,
+                ..Soft::new(edges, radii)
+            });
         }
         if radii == [0.0; 4] {
             self.ints.put([wire::CLIP_PART, 0]);
@@ -1068,6 +1227,11 @@ impl Encoder {
             self.floats.put(edges);
             self.floats.put(radii);
         }
+    }
+
+    /// Returns whether a transform is open that does more than to move.
+    fn is_turned(&self) -> bool {
+        self.turns.iter().any(Option::is_some)
     }
 
     fn group(&mut self, opacity: f32) {
@@ -1111,12 +1275,18 @@ impl Encoder {
                     .as_ref()
                     .is_none_or(|soft| soft.radii == [0.0; 4])
         };
-        let plain = radius == Corners::ZERO && self.scopes.iter().all(plain);
+        let turned = self.is_turned();
+        let plain = !turned && radius == Corners::ZERO && self.scopes.iter().all(plain);
         self.hides |= area.is_some() && !plain;
         let shown = area.filter(|_| plain);
         let mut high = rect;
         high.y1 = high.y1.max(rect.y0 + 1.0 / self.scale);
-        let edges = self.edges(high).unwrap_or_default();
+        let mut edges = self.edges(high).unwrap_or_default();
+        for turn in self.turns.iter().rev().flatten() {
+            let [x0, y0, x1, y1] = edges;
+            let around = turn.map.rect(Rect::new(x0, y0, x1, y1));
+            edges = [around.x0, around.y0, around.x1, around.y1];
+        }
         let [left, top, right, bottom] = edges.map(|edge| (edge + 0.01).round() as i32);
         let bottom = if high == rect { bottom } else { top };
         let draws = i32::from(shown.is_some());
@@ -1263,6 +1433,11 @@ impl Encoder {
     fn flush(&mut self) {
         self.quads
             .sort_unstable_by_key(|quad| (quad.turn, quad.bitmap, argb(quad.tint)));
+        let command = if self.is_turned() {
+            wire::STRETCH
+        } else {
+            wire::GLYPHS
+        };
         for group in self
             .quads
             .chunk_by(|quad, next| quad.bitmap == next.bitmap && quad.tint == next.tint)
@@ -1270,8 +1445,7 @@ impl Encoder {
         {
             self.bitmaps_used.push(group[0].bitmap);
             let (bitmap, count) = (group[0].bitmap as i32, group.len() as i32);
-            self.ints
-                .put([wire::GLYPHS, bitmap, argb(group[0].tint), count]);
+            self.ints.put([command, bitmap, argb(group[0].tint), count]);
             for quad in group {
                 self.floats.put(corners(quad.edges));
             }

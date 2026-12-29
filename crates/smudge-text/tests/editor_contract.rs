@@ -1,10 +1,11 @@
 //! Behavior tests for the library's fields as an input method sees them.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
 use proptest::prelude::*;
+use smudge_core::animation::Spring;
 use smudge_core::app::App;
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
 use smudge_core::editor::{
@@ -14,8 +15,10 @@ use smudge_core::editor::{
 use smudge_core::element::{AnyElement, IntoElement};
 use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::input::{ClipboardAction, ImePurpose, InputEvent, Key, Modifiers};
+use smudge_core::paint::{DisplayItem, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::px;
+use smudge_core::transform::{Affine, Transform};
 use smudge_core::widget::panel;
 use smudge_core::window::{SurfaceId, SurfaceRole, SurfaceState, ToplevelKind, WindowAttributes};
 use smudge_test::Harness;
@@ -749,6 +752,193 @@ fn the_transform_places_the_content_box_after_a_scroll() {
     assert_eq!(corner(&mut field), Point { x: 4.0, y: -36.0 });
     let moved = field.harness.app().ime_area().unwrap();
     assert_eq!(moved.y0 - anchor.y0, -40.0);
+}
+
+/// Returns the drawn caret of the field: the operation of the caret's size, and
+/// the map from its coordinates to the window.
+fn drawn_caret(field: &Field) -> (Rect, Affine) {
+    let mut maps = vec![Affine::IDENTITY];
+    let mut carets = Vec::new();
+    for item in field.harness.list().items() {
+        let map = *maps.last().expect("the list is balanced");
+        match item {
+            DisplayItem::PushOffset(by) | DisplayItem::PushPlace(by) => {
+                maps.push(Affine::translation(*by).then(map));
+            }
+            DisplayItem::PushTransform(by) => maps.push(by.then(map)),
+            DisplayItem::PopOffset | DisplayItem::PopPlace | DisplayItem::PopTransform => {
+                maps.pop();
+            }
+            DisplayItem::Op(PaintOp::FillRect { rect, .. })
+                if rect.width() <= 2.0 && rect.height() > 5.0 =>
+            {
+                carets.push((*rect, map));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(carets.len(), 1, "one caret shows");
+    carets[0]
+}
+
+fn assert_near(one: Rect, other: Rect) {
+    let edges = |rect: Rect| [rect.x0, rect.y0, rect.x1, rect.y1];
+    let apart = edges(one).into_iter().zip(edges(other));
+    let near = apart.map(|(one, other)| (one - other).abs() < 0.05);
+    assert!(
+        near.into_iter().all(|near| near),
+        "{one:?} is not {other:?}"
+    );
+}
+
+/// Checks that everything which tells where the caret is agrees with where the
+/// frame drew it.
+///
+/// Nothing draws a new frame in between, so a node that moves stays where it was.
+fn check_turned_caret(field: &mut Field) {
+    let caret = field.span().selection().1;
+    let (rect, map) = drawn_caret(field);
+    let drawn = map.rect(rect);
+    let content = field.read(|view| view.caret_rect(view.caret()).expect("it is laid out"));
+    let to_surface = field.read(|view| view.to_surface());
+    assert_near(to_surface.map_rect(content), drawn);
+    let around = field.harness.app().ime_area().expect("a focused field");
+    assert_near(around.union(drawn), around);
+
+    let middle = map.point(Point {
+        x: (rect.x0 + rect.x1) / 2.0,
+        y: (rect.y0 + rect.y1) / 2.0,
+    });
+    let back = to_surface.inverse_point(middle).expect("nothing is flat");
+    assert!(
+        content.x0 - 0.01 <= back.x
+            && back.x <= content.x1 + 0.01
+            && content.y0 <= back.y
+            && back.y <= content.y1,
+        "{back:?} is not in {content:?}"
+    );
+    let elsewhere = map.point(Point {
+        x: rect.x0 - 12.0,
+        y: (rect.y0 + rect.y1) / 2.0,
+    });
+    field.harness.click(elsewhere);
+    assert_ne!(field.span().selection().1, caret);
+    field.harness.click(middle);
+    assert_eq!(field.span().selection().1, caret);
+
+    let told = Rc::new(Cell::new(None));
+    let tell = Rc::clone(&told);
+    field.harness.app().set_editor_observer(move |event| {
+        if event.phase == EditorPhase::Did {
+            tell.set(Some(event.editor.to_surface()));
+        }
+    });
+    field.harness.press_key(Key::ArrowLeft);
+    assert_eq!(told.take(), Some(to_surface));
+    field.harness.press_key(Key::ArrowRight);
+    assert_eq!(field.span().selection().1, caret);
+}
+
+/// Moves the focus to the only field, with the caret inside of its text.
+fn enter(field: &mut Field) {
+    field.harness.press_key(Key::Tab);
+    field.harness.press_key(Key::End);
+    field.harness.press_key(Key::ArrowLeft);
+    field.harness.settle();
+}
+
+fn turned(scale: f32) -> Transform {
+    let turned = Transform::new().translate(40.0, 20.0);
+    turned.rotate(30.0).scale(scale)
+}
+
+#[test]
+fn a_field_inside_turned_nodes_knows_where_its_caret_is() {
+    let grown = RwSignal::new(2.0);
+    let scrolled = RwSignal::new(Point { x: 0.0, y: 12.0 });
+    let (scale, offset) = (grown.clone(), scrolled.clone());
+    let mut field = Field::new("turned", move |value| {
+        let scale = scale.clone();
+        let offset = offset.clone();
+        panel()
+            .width(px(90.0))
+            .height(px(60.0))
+            .transition(Spring::SMOOTH)
+            .transform(move || turned(scale.get()))
+            .child(
+                panel()
+                    .column()
+                    .height(px(60.0))
+                    .scroll_offset(move || offset.get())
+                    .child(panel().height(px(20.0)).shrink(0.0))
+                    .child(
+                        text_input(value)
+                            .padding(px(4.0))
+                            .width(px(80.0))
+                            .height(px(28.0))
+                            .shrink(0.0),
+                    )
+                    .child(panel().height(px(200.0)).shrink(0.0)),
+            )
+            .into_any()
+    });
+    enter(&mut field);
+    check_turned_caret(&mut field);
+    scrolled.set(Point { x: 0.0, y: 5.0 });
+    field.harness.frame();
+    check_turned_caret(&mut field);
+
+    let before = field.read(|view| view.to_surface());
+    grown.set(1.2);
+    field.harness.advance(Duration::from_millis(16));
+    field.harness.advance(Duration::from_millis(32));
+    let between = field.read(|view| view.to_surface());
+    assert_ne!(between, before);
+    check_turned_caret(&mut field);
+}
+
+#[test]
+fn a_field_that_is_turned_itself_knows_where_its_caret_is() {
+    let turned = RwSignal::new(30.0);
+    let degrees = turned.clone();
+    let mut field = Field::new("turned", move |value| {
+        let degrees = degrees.clone();
+        panel()
+            .child(
+                text_input(value)
+                    .padding(px(4.0))
+                    .width(px(80.0))
+                    .height(px(28.0))
+                    .transition(Spring::SMOOTH)
+                    .transform(move || Transform::new().rotate(degrees.get()))
+                    .transform_origin((0.0, 100.0)),
+            )
+            .into_any()
+    });
+    enter(&mut field);
+    check_turned_caret(&mut field);
+    turned.set(5.0);
+    field.harness.advance(Duration::from_millis(16));
+    field.harness.advance(Duration::from_millis(32));
+    check_turned_caret(&mut field);
+}
+
+#[test]
+fn a_field_that_is_scaled_to_nothing_has_no_way_back() {
+    let wide = RwSignal::new(1.0);
+    let scale = wide.clone();
+    let mut field = Field::new("flat", move |value| {
+        let scale = scale.clone();
+        panel()
+            .transform(move || Transform::new().scale_xy(scale.get(), 1.0))
+            .child(text_input(value).height(px(28.0)))
+            .into_any()
+    });
+    enter(&mut field);
+    wide.set(0.0);
+    field.harness.frame();
+    let back = field.read(|view| view.to_surface().inverse_point(Point { x: 5.0, y: 5.0 }));
+    assert_eq!(back, None);
 }
 
 #[test]

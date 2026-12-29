@@ -5,9 +5,10 @@ use std::rc::Rc;
 
 use smudge_core::app::FrameOutput;
 use smudge_core::brush::Brush;
-use smudge_core::geometry::{Corners, Rect};
+use smudge_core::geometry::{Corners, Point, Rect};
 use smudge_core::paint::{DisplayItem, PaintOp, Shift};
 use smudge_core::style::Edges;
+use smudge_core::transform::Affine;
 
 use crate::encode::{Place, Placed, Source};
 
@@ -19,7 +20,9 @@ const LINE: f32 = 4.0;
 #[derive(Default)]
 pub(crate) struct Covers {
     shift: Shift,
-    shifts: Vec<Shift>,
+    /// Leads from the innermost open transform to the window, or nowhere.
+    turn: Option<Affine>,
+    shifts: Vec<(Shift, Option<Affine>)>,
     /// The window and the open clips on it, each without what the ones around it
     /// cut off.
     clips: Vec<Rect>,
@@ -49,6 +52,7 @@ impl Covers {
         places: &mut [Placed],
     ) {
         self.shift = Shift::default();
+        self.turn = None;
         self.shifts.clear();
         self.clips.clear();
         let [width, height] = [size.0, size.1].map(|side| side as f32 / frame.scale);
@@ -72,15 +76,27 @@ impl Covers {
                     self.clips.pop();
                 }
                 DisplayItem::PushOffset(by) => {
-                    self.shifts.push(self.shift);
+                    self.shifts.push((self.shift, self.turn));
                     self.shift.push_offset(*by);
                 }
                 DisplayItem::PushPlace(by) => {
-                    self.shifts.push(self.shift);
+                    self.shifts.push((self.shift, self.turn));
                     self.shift.push_place(*by);
                 }
-                DisplayItem::PopOffset | DisplayItem::PopPlace => {
-                    self.shift = self.shifts.pop().unwrap_or_default();
+                DisplayItem::PushTransform(map) => {
+                    self.shifts.push((self.shift, self.turn));
+                    let at = Affine::translation(self.shift.point(Point::default()));
+                    let turn = map.then(at).then(self.turn.unwrap_or_default());
+                    let flat = turn.inverse().is_none();
+                    let clip = self.clips.last().copied().filter(|_| !flat);
+                    self.clips.push(clip.unwrap_or_default());
+                    (self.shift, self.turn) = (Shift::default(), Some(turn));
+                }
+                DisplayItem::PopOffset | DisplayItem::PopPlace | DisplayItem::PopTransform => {
+                    if matches!(item, DisplayItem::PopTransform) {
+                        self.clips.pop();
+                    }
+                    (self.shift, self.turn) = self.shifts.pop().unwrap_or_default();
                 }
                 DisplayItem::PushGroup(opacity) => {
                     self.unseen += usize::from(self.unseen > 0 || opacity * 255.0 < 0.5);
@@ -129,6 +145,7 @@ impl Covers {
         let area = self.visible(cover.rect);
         let hole = cover
             .hole
+            .filter(|_| self.turn.is_none())
             .map(|(hole, radii)| (self.shift.rect(hole), radii));
         for view in &mut self.views {
             let shared = area.intersect(view.area);
@@ -142,7 +159,9 @@ impl Covers {
     /// window.
     fn visible(&self, rect: Rect) -> Rect {
         let clip = self.clips.last().copied().unwrap_or_default();
-        self.shift.rect(rect).intersect(clip)
+        let rect = self.shift.rect(rect);
+        let rect = self.turn.map_or(rect, |turn| turn.rect(rect));
+        rect.intersect(clip)
     }
 }
 

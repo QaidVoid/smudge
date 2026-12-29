@@ -274,6 +274,10 @@ impl Views {
                         DisplayItem::PushOffset(delta) | DisplayItem::PushPlace(delta) => {
                             self.visibility.push_offset(*delta);
                         }
+                        DisplayItem::PushTransform(map) => {
+                            self.visibility.push_transform(*map);
+                        }
+                        DisplayItem::PopTransform => self.visibility.pop_transform(),
                         DisplayItem::PopOffset | DisplayItem::PopPlace => {
                             self.visibility.pop_offset()
                         }

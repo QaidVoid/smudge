@@ -279,9 +279,12 @@ impl Painter {
             height: surface.height,
         };
         let [right, bottom] = [surface.width, surface.height].map(|side| side as f32);
+        let mut turn = None;
         walk(
             |item| {
-                if let Walked::Op {
+                if let Walked::Turn(next) = item {
+                    turn = next;
+                } else if let Walked::Op {
                     op, area, offset, ..
                 } = item
                     && let PaintOp::Path(paint) = op
@@ -289,7 +292,10 @@ impl Painter {
                 {
                     let Point { x, y } = offset.point(Point::default());
                     let (right, bottom) = (right / surface.scale, bottom / surface.scale);
-                    let around = Rect::new(-x, -y, right - x, bottom - y);
+                    let around = match &turn {
+                        None => Rect::new(-x, -y, right - x, bottom - y),
+                        Some(turn) => turn.near(Some(whole), offset),
+                    };
                     let glow = self.glows.draw(paint, surface.scale, around);
                     self.shown.extend(glow.map(|(rect, mask)| ShownGlow {
                         op: std::ptr::from_ref(op).addr(),
@@ -348,6 +354,7 @@ impl Painter {
                 matches!(
                     item,
                     DisplayItem::PushGroup(_)
+                        | DisplayItem::PushTransform(_)
                         | DisplayItem::PopGroup
                         | DisplayItem::PushRoundedClip { .. }
                 )
@@ -428,6 +435,7 @@ fn serial_canvas<'a>(
         externals: Some(frame.externals),
         paths,
         glows,
+        turn: None,
     }
 }
 
@@ -702,6 +710,7 @@ fn paint_rect(
     if !hides(items, canvas.scale, rect) {
         canvas.clear(rect, clear);
     }
+    canvas.turn = None;
     for step in plan.steps() {
         match *step {
             Step::Op(planned) => {
@@ -720,6 +729,11 @@ fn paint_rect(
                     &plan.coverage()[clip],
                     extent.and_then(|extent| extent.intersect(rect)),
                 );
+            }
+            Step::Turn(turn) => canvas.turn = plan.turn(turn),
+            Step::Cut { cut, extent } => {
+                let extent = extent.and_then(|extent| extent.intersect(rect));
+                layers.open_cut(&plan.cuts()[cut], extent);
             }
             Step::Close => layers.close(canvas),
         }
@@ -763,7 +777,7 @@ fn paint_single(
                 depth -= 1;
                 layers.close(canvas);
             }
-            Walked::Open(_) => {}
+            Walked::Open(_) | Walked::Turn(_) | Walked::Cut(_) => {}
         },
         clips,
         offsets,

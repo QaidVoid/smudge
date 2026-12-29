@@ -10,6 +10,7 @@ use smudge_core::image::Image;
 use smudge_core::paint::{DisplayItem, DisplayList, PaintOp};
 use smudge_core::path::{Path, PathPaint};
 use smudge_core::style::Edges;
+use smudge_core::transform::Affine;
 
 /// Returns `list` with its places added to the rectangles and positions of
 /// its items, so that no item opens a place.
@@ -39,6 +40,15 @@ pub fn without_places(list: &DisplayList) -> DisplayList {
             DisplayItem::PopPlace => place = places.pop().unwrap_or_default(),
             DisplayItem::PushGroup(opacity) => flat.push_group(*opacity),
             DisplayItem::PopGroup => flat.pop_group(),
+            DisplayItem::PushTransform(map) => {
+                places.push(place);
+                flat.push_transform(map.then(Affine::translation(place)));
+                place = Point::default();
+            }
+            DisplayItem::PopTransform => {
+                flat.pop_transform();
+                place = places.pop().unwrap_or_default();
+            }
             item => panic!("no place is known for {item:?}"),
         }
     }

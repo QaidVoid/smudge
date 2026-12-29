@@ -30,6 +30,7 @@ use crate::input::InputEvent;
 use crate::reactive::Owner;
 use crate::semantics::{TextAffinity, TextOffset};
 use crate::style::WritingDirection;
+use crate::transform::Affine;
 use crate::tree::{WidgetId, WidgetTree};
 use crate::window::SurfaceId;
 
@@ -613,35 +614,30 @@ pub struct EditorEvent<'a> {
 /// Where an editor lies on its surface.
 ///
 /// It maps the editor's content box, whose top left corner is the origin, to
-/// the surface, both in logical pixels. It is a translation, since widgets
-/// have no other transforms.
+/// the surface, both in logical pixels. The transforms of the editor and of
+/// everything around it are a part of it, so the box can lie rotated, scaled or
+/// skewed there.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct EditorTransform {
-    offset: Point,
+    map: Affine,
 }
 
 impl EditorTransform {
     /// Returns where a point of the content box lies on the surface.
     pub fn map_point(&self, point: Point) -> Point {
-        Point {
-            x: point.x + self.offset.x,
-            y: point.y + self.offset.y,
-        }
+        self.map.point(point)
     }
 
     /// Returns the smallest upright rectangle around where `rect` lies on the
     /// surface.
     pub fn map_rect(&self, rect: Rect) -> Rect {
-        rect.translated(self.offset)
+        self.map.rect(rect)
     }
 
     /// Returns which point of the content box lies at `point` of the surface,
-    /// or `None` when the transform cannot be inverted.
+    /// or `None` when a transform flattens the box to a line or a point.
     pub fn inverse_point(&self, point: Point) -> Option<Point> {
-        Some(Point {
-            x: point.x - self.offset.x,
-            y: point.y - self.offset.y,
-        })
+        Some(self.map.inverse()?.point(point))
     }
 }
 
@@ -1171,12 +1167,13 @@ impl EditorBook {
         self.advance();
     }
 
-    /// Records where the content box lies on the surface and what cuts it,
-    /// and whether a layout has placed it at all.
-    pub(crate) fn place(&self, content: Rect, clip: Rect, laid_out: bool) {
+    /// Records the content box and what cuts it, both in the same coordinates,
+    /// the map from the box to the surface, and whether a layout has placed it at
+    /// all.
+    pub(crate) fn place(&self, content: Rect, clip: Rect, map: Affine, laid_out: bool) {
         self.laid_out.set(laid_out);
         let offset = content.origin();
-        self.transform.set(EditorTransform { offset });
+        self.transform.set(EditorTransform { map });
         let back = Point {
             x: -offset.x,
             y: -offset.y,

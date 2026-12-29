@@ -22,6 +22,7 @@ use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Corners, Point, Size};
 use smudge_core::renderer::Renderer;
 use smudge_core::style::{Align, Edges, FontFamily, Length, Shadow, px};
+use smudge_core::transform::Transform;
 use smudge_core::widget::{Panel, panel};
 use smudge_cpu::CpuRenderer;
 use smudge_gpu::wgpu::{Device, Queue};
@@ -375,6 +376,202 @@ const TOLERANCES: &[Tolerance] = &[
         mean: 0.9376,
         max: 224,
         over_eight: 0.0239,
+    },
+    Tolerance {
+        scene: "turned cbdt emoji",
+        scale: 1.0,
+        mean: 1.723,
+        max: 194,
+        over_eight: 0.048,
+    },
+    Tolerance {
+        scene: "turned cbdt emoji",
+        scale: 2.0,
+        mean: 0.665,
+        max: 224,
+        over_eight: 0.0219,
+    },
+    Tolerance {
+        scene: "turned glows",
+        scale: 1.0,
+        mean: 0.304,
+        max: 104,
+        over_eight: 0.0076,
+    },
+    Tolerance {
+        scene: "turned glows",
+        scale: 2.0,
+        mean: 0.178,
+        max: 51,
+        over_eight: 0.0033,
+    },
+    Tolerance {
+        scene: "turned gradients",
+        scale: 1.0,
+        mean: 0.498,
+        max: 66,
+        over_eight: 0.0139,
+    },
+    Tolerance {
+        scene: "turned gradients",
+        scale: 2.0,
+        mean: 0.272,
+        max: 95,
+        over_eight: 0.0067,
+    },
+    Tolerance {
+        scene: "turned borders",
+        scale: 1.0,
+        mean: 0.266,
+        max: 119,
+        over_eight: 0.0074,
+    },
+    Tolerance {
+        scene: "turned borders",
+        scale: 2.0,
+        mean: 0.131,
+        max: 168,
+        over_eight: 0.0035,
+    },
+    Tolerance {
+        scene: "turned shadows",
+        scale: 1.0,
+        mean: 0.165,
+        max: 63,
+        over_eight: 0.0046,
+    },
+    Tolerance {
+        scene: "turned shadows",
+        scale: 2.0,
+        mean: 0.114,
+        max: 93,
+        over_eight: 0.0024,
+    },
+    Tolerance {
+        scene: "turned rounded clips",
+        scale: 1.0,
+        mean: 0.325,
+        max: 161,
+        over_eight: 0.0089,
+    },
+    Tolerance {
+        scene: "turned rounded clips",
+        scale: 2.0,
+        mean: 0.133,
+        max: 114,
+        over_eight: 0.0044,
+    },
+    Tolerance {
+        scene: "turned groups",
+        scale: 1.0,
+        mean: 0.041,
+        max: 24,
+        over_eight: 0.0006,
+    },
+    Tolerance {
+        scene: "turned groups",
+        scale: 2.0,
+        mean: 0.021,
+        max: 41,
+        over_eight: 0.0003,
+    },
+    Tolerance {
+        scene: "turned images",
+        scale: 1.0,
+        mean: 0.125,
+        max: 86,
+        over_eight: 0.0035,
+    },
+    Tolerance {
+        scene: "turned images",
+        scale: 2.0,
+        mean: 0.071,
+        max: 69,
+        over_eight: 0.0016,
+    },
+    Tolerance {
+        scene: "turned paths",
+        scale: 1.0,
+        mean: 0.945,
+        max: 177,
+        over_eight: 0.0346,
+    },
+    Tolerance {
+        scene: "turned paths",
+        scale: 2.0,
+        mean: 0.413,
+        max: 150,
+        over_eight: 0.016,
+    },
+    Tolerance {
+        scene: "turned gradients in boxes",
+        scale: 1.0,
+        mean: 0.957,
+        max: 126,
+        over_eight: 0.0324,
+    },
+    Tolerance {
+        scene: "turned gradients in boxes",
+        scale: 2.0,
+        mean: 0.538,
+        max: 158,
+        over_eight: 0.0164,
+    },
+    Tolerance {
+        scene: "turned text",
+        scale: 1.0,
+        mean: 0.652,
+        max: 86,
+        over_eight: 0.0272,
+    },
+    Tolerance {
+        scene: "turned text",
+        scale: 2.0,
+        mean: 0.321,
+        max: 117,
+        over_eight: 0.0128,
+    },
+    Tolerance {
+        scene: "turned gradients in text",
+        scale: 1.0,
+        mean: 1.003,
+        max: 90,
+        over_eight: 0.0413,
+    },
+    Tolerance {
+        scene: "turned gradients in text",
+        scale: 2.0,
+        mean: 0.5,
+        max: 117,
+        over_eight: 0.0199,
+    },
+    Tolerance {
+        scene: "turned colr emoji",
+        scale: 1.0,
+        mean: 0.599,
+        max: 96,
+        over_eight: 0.0218,
+    },
+    Tolerance {
+        scene: "turned colr emoji",
+        scale: 2.0,
+        mean: 0.312,
+        max: 114,
+        over_eight: 0.0095,
+    },
+    Tolerance {
+        scene: "twice turned box grid",
+        scale: 1.0,
+        mean: 2.0,
+        max: 191,
+        over_eight: 0.05,
+    },
+    Tolerance {
+        scene: "twice turned box grid",
+        scale: 2.0,
+        mean: 2.0,
+        max: 101,
+        over_eight: 0.0215,
     },
 ];
 
@@ -2450,12 +2647,33 @@ fn scenes() -> &'static [Scene] {
         ("colr emoji", colr_emoji),
         ("colr sweep", colr_sweep),
         ("cbdt emoji", cbdt_emoji),
+        ("turned cbdt emoji", || turned(cbdt_emoji())),
         ("paths", paths),
         ("glows", glows),
+        ("turned glows", || turned(glows())),
         ("gradients", gradients),
+        ("turned gradients", || turned(gradients())),
         ("gradients in boxes", gradients_in_boxes),
         ("gradients in text", gradients_in_text),
+        ("turned borders", || turned(borders())),
+        ("turned shadows", || turned(shadows())),
+        ("turned rounded clips", || turned(rounded_clips())),
+        ("turned groups", || turned(groups())),
+        ("turned images", || turned(images())),
+        ("turned paths", || turned(paths())),
+        ("turned gradients in boxes", || turned(gradients_in_boxes())),
+        ("turned text", || turned(text_lines())),
+        ("turned gradients in text", || turned(gradients_in_text())),
+        ("turned colr emoji", || turned(colr_emoji())),
+        ("twice turned box grid", || turned(turned(box_grid()))),
     ]
+}
+
+/// Returns `scene` rotated and skewed around the middle of the window.
+fn turned(scene: Element<Panel>) -> Element<Panel> {
+    let tilt = Transform::new().rotate(17.0).skew(9.0, 0.0).scale(0.9);
+    let scene = scene.width(px(VIEWPORT.width)).height(px(VIEWPORT.height));
+    panel().child(scene.transform(tilt))
 }
 
 /// A canvas that fills by both rules, strokes with every join and cap, and

@@ -118,8 +118,10 @@ impl Bars {
                 self.shift.push_place(*by);
             }
             DisplayItem::PopPlace => self.shift = self.places.pop().unwrap_or_default(),
-            DisplayItem::PushOffset(_) => self.scrolled += 1,
-            DisplayItem::PopOffset => self.scrolled = self.scrolled.saturating_sub(1),
+            DisplayItem::PushOffset(_) | DisplayItem::PushTransform(_) => self.scrolled += 1,
+            DisplayItem::PopOffset | DisplayItem::PopTransform => {
+                self.scrolled = self.scrolled.saturating_sub(1)
+            }
             _ => {}
         }
     }

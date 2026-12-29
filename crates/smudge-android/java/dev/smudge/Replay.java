@@ -77,6 +77,7 @@ final class Replay {
     static final int PIECE = 18;
     static final int KEPT = 19;
     static final int MASK_PATH = 20;
+    static final int TURN = 21;
 
     static final int GLYPHS_MOST = 4096;
 
@@ -660,6 +661,14 @@ final class Replay {
                     canvas.saveLayerAlpha(
                             floats[f], floats[f + 1], floats[f + 2], floats[f + 3], ints[at++]);
                     f += 4;
+                    break;
+                case TURN:
+                    scope(-1, f);
+                    canvas.save();
+                    System.arraycopy(floats, f, SOURCES, 0, 9);
+                    matrix.setValues(SOURCES);
+                    canvas.concat(matrix);
+                    f += 9;
                     break;
                 case RESTORE:
                     erase(canvas);

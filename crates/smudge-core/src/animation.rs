@@ -30,6 +30,7 @@ use crate::geometry::{Color, Corners};
 use crate::style::{Style, WritingDirection};
 use crate::stylesheet::Ink;
 use crate::theme::{ColorValue, RadiusValue, Theme};
+use crate::transform::Transform;
 use crate::tree::WidgetId;
 
 /// How close to its target, and how slow, a value must be to count as
@@ -49,7 +50,9 @@ const VALUE: Tolerance = Tolerance {
 };
 
 /// The tolerance of a linear color channel, tight enough that no 8-bit
-/// channel jumps when the color arrives, near black included.
+/// channel jumps when the color arrives, near black included. The parts of a
+/// transform have it too, because a wide node makes a small step of its scale
+/// large.
 const COLOR: Tolerance = Tolerance {
     distance: 1e-4,
     speed: 1e-3,
@@ -412,6 +415,8 @@ pub(crate) struct Transition {
     radius_hover_resting: ClipCorners,
     /// The opacity of the node's subtree, once the node has painted.
     opacity: Option<Motion<1>>,
+    /// The parts of the node's transform, once it had one, with one left over.
+    turn: Option<Box<[Motion<4>; 2]>>,
     /// The style the node paints with, its resolved style with the moving
     /// props in place.
     animated: Style,
@@ -471,6 +476,7 @@ impl Transition {
             radius_hover_feedback: ClipCorners::default(),
             radius_hover_resting: ClipCorners::default(),
             opacity: None,
+            turn: None,
             animated: Style::default(),
         }
     }
@@ -581,6 +587,7 @@ impl Transition {
             jump,
             spring,
         );
+        let moving_turn = self.update_turn(paint.transform(), now, jump, spring);
         let opacity_target = [f64::from(crate::style::shown_opacity(paint.opacity))];
         let opacity = self
             .opacity
@@ -600,10 +607,52 @@ impl Transition {
             moving_background
                 || moving_border
                 || moving_text
+                || moving_turn
                 || !radius_settled
                 || !opacity_settled,
             radius_settled,
         )
+    }
+
+    /// Moves the parts of the transform, each by its own, and returns whether
+    /// one of them still moves. A node that never had a transform has no motion.
+    fn update_turn(
+        &mut self,
+        target: Option<Transform>,
+        now: Instant,
+        jump: bool,
+        spring: Spring,
+    ) -> bool {
+        if target.is_none() && self.turn.is_none() {
+            return false;
+        }
+        let halves = |of: Transform| {
+            let [x, y, degrees, across, down, wide, high] = of.parts.map(f64::from);
+            [[x, y, degrees, across], [down, wide, high, 0.0]]
+        };
+        let goal = halves(target.unwrap_or_default());
+        let start = match self.opacity {
+            Some(_) => halves(Transform::new()),
+            None => goal,
+        };
+        let turn = self
+            .turn
+            .get_or_insert_with(|| Box::new(start.map(|at| Motion::rest(spring, at, now, COLOR))));
+        let mut moves = false;
+        for (half, goal) in turn.iter_mut().zip(goal) {
+            moves |= !half.step(goal, now, jump, spring).2;
+        }
+        moves
+    }
+
+    /// Returns the transform that the last update left the node at.
+    pub(crate) fn turned(&self, now: Instant) -> Option<Transform> {
+        let halves = self.turn.as_deref()?.each_ref();
+        let [[x, y, degrees, across], [down, wide, high, _]] =
+            halves.map(|half| half.at(now).0.map(|part| part as f32));
+        Some(Transform {
+            parts: [x, y, degrees, across, down, wide, high],
+        })
     }
 
     fn sample_radius(

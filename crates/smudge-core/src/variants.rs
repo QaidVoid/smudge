@@ -41,7 +41,7 @@ use std::rc::Rc;
 
 use crate::animation::Spring;
 use crate::brush::BoxGradient;
-use crate::geometry::Size;
+use crate::geometry::{Point, Size};
 use crate::path::{Dash, LineCap, LineJoin};
 use crate::style::{
     Align, Direction, Display, EdgeValues, Edges, FontFamilies, GradientSlot, Justify, Length,
@@ -49,6 +49,7 @@ use crate::style::{
 };
 use crate::theme::{ColorValue, CornerValues, LengthValue, RadiusValue, Spacing};
 
+use crate::transform::Transform;
 use crate::tree::interaction::Interaction;
 
 /// One recorded setter of a style patch.
@@ -545,6 +546,27 @@ impl PatchBuilder {
     pub fn opacity(self, opacity: f32) -> Self {
         self.push(StyleField::Opacity, move |style| {
             style.paint.opacity = opacity
+        })
+    }
+
+    /// Rotates, scales, skews or moves the node, as
+    /// [`Element::transform`](crate::element::Element::transform) does.
+    pub fn transform(self, transform: Transform) -> Self {
+        self.push(StyleField::Transform, move |style| {
+            style.paint.set_transform(Some(transform))
+        })
+    }
+
+    /// Sets the point that the transform leaves in place, in percent of the
+    /// node's width and height, as
+    /// [`Element::transform_origin`](crate::element::Element::transform_origin)
+    /// does.
+    pub fn transform_origin(self, (x, y): (f32, f32)) -> Self {
+        self.push(StyleField::TransformOrigin, move |style| {
+            style.paint.set_transform_origin(Some(Point {
+                x: x / 100.0,
+                y: y / 100.0,
+            }))
         })
     }
 

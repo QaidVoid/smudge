@@ -18,6 +18,7 @@ use smudge_core::path::{
     FillRule, LineCap, LineJoin, Path, PathPaint, Segment, Stroke as PathStroke,
 };
 use smudge_core::style::Edges;
+use smudge_core::transform::Affine as Turn;
 use smudge_cpu::glows::Glows;
 
 use crate::color_cache::ColorCache;
@@ -178,6 +179,8 @@ impl Encoder {
                     self.visibility.push_offset(*delta);
                 }
                 DisplayItem::PopOffset | DisplayItem::PopPlace => self.visibility.pop_offset(),
+                DisplayItem::PushTransform(map) => self.visibility.push_transform(*map),
+                DisplayItem::PopTransform => self.visibility.pop_transform(),
                 DisplayItem::PushGroup(opacity) => {
                     groups += 1;
                     let opacity = if opacity.is_nan() {
@@ -223,6 +226,13 @@ pub(crate) struct Visibility {
     whole: KurboRect,
     visible: KurboRect,
     clips: Vec<KurboRect>,
+    /// Half a physical pixel toward the origin, in the coordinates of the current
+    /// scope.
+    half: Vec2,
+    /// What the open transforms changed, for their ends.
+    turns: Vec<(Affine, KurboRect, Vec2, bool)>,
+    /// Whether an open transform does more than to move.
+    is_turned: bool,
 }
 
 impl Visibility {
@@ -234,6 +244,40 @@ impl Visibility {
         self.whole = KurboRect::new(0.0, 0.0, f64::from(width), f64::from(height));
         self.visible = self.whole;
         self.clips.clear();
+        self.half = Vec2::splat(-0.5 / f64::from(scale));
+        self.turns.clear();
+        self.is_turned = false;
+    }
+
+    /// Starts a scope inside of `map`. One that `map` flattens shows nothing.
+    pub(crate) fn push_transform(&mut self, map: Turn) {
+        let before = (self.offset, self.visible, self.half, self.is_turned);
+        self.turns.push(before);
+        if map.inverse().is_none() {
+            self.visible = KurboRect::ZERO;
+            return;
+        }
+        self.is_turned |= map.moved().is_none();
+        let Turn {
+            xx,
+            xy,
+            yx,
+            yy,
+            dx,
+            dy,
+        } = map;
+        self.offset *= Affine::new([xx, xy, yx, yy, dx, dy].map(f64::from));
+        if self.is_turned {
+            let back = self.transform().inverse();
+            self.half = back * KurboPoint::new(-0.5, -0.5) - back * KurboPoint::ZERO;
+        }
+    }
+
+    /// Ends the last transform, if one is open.
+    pub(crate) fn pop_transform(&mut self) {
+        if let Some(before) = self.turns.pop() {
+            (self.offset, self.visible, self.half, self.is_turned) = before;
+        }
     }
 
     /// Maps the current offset scope's logical coordinates into physical pixels.
@@ -311,9 +355,14 @@ impl Visibility {
         if !(width > 0.0 && height > 0.0 && width.is_finite() && height.is_finite()) {
             return false;
         }
+        let visible = self.visible;
+        if self.is_turned {
+            let drawn = self.transform().transform_rect_bbox(kurbo_rect(ink));
+            let shown = drawn.inflate(1.0, 1.0).intersect(visible);
+            return shown.width() <= 0.0 || shown.height() <= 0.0;
+        }
         let scale = self.scale.as_coeffs()[0];
         let by = self.offset.translation();
-        let visible = self.visible;
         (f64::from(ink.x1) + by.x) * scale + 1.0 <= visible.x0
             || (f64::from(ink.y1) + by.y) * scale + 1.0 <= visible.y0
             || (f64::from(ink.x0) + by.x) * scale - 1.0 >= visible.x1
@@ -350,7 +399,9 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
     } = encoder;
     let transform = visibility.transform();
     let scale = visibility.scale.as_coeffs()[0] as f32;
-    let paint = |brush: &Brush| (peniko_brush(brush), from_centers(brush, scale));
+    let half = visibility.half;
+    let back = visibility.is_turned.then(|| transform.inverse());
+    let paint = |brush: &Brush| (turned_brush(brush, back), from_centers(brush, half));
     match *op {
         PaintOp::FillRect {
             rect,
@@ -362,7 +413,7 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
             radius,
             blur,
             color,
-        } => shadow(scene, transform, rect, radius, blur, color),
+        } => shadow(scene, (transform, half), rect, radius, blur, color),
         PaintOp::StrokeRect {
             rect,
             radius,
@@ -446,8 +497,7 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
                     );
                 return;
             }
-            let [xx, yx, ..] = transform.as_coeffs();
-            let physical = run.size * xx.hypot(yx) as f32;
+            let physical = run.size * scale;
             let shear = Affine::skew(-f64::from(skew).to_radians().tan(), 0.0);
             for glyph in &run.glyphs {
                 let (x, y) = (origin.x + glyph.x, origin.y + glyph.y);
@@ -499,7 +549,7 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
             }
         }
         PaintOp::Path(ref paint) => {
-            draw_path(scene, ring, transform, paint, scale);
+            draw_path(scene, ring, (transform, back), paint, half);
             if let Some(stroke) = &paint.stroke
                 && visibility.shown(paint.bounds()).is_some()
                 && let Some((rect, mask)) = glows.draw(paint, scale, visibility.surface())
@@ -577,9 +627,9 @@ fn draw_brush(
 fn draw_path(
     scene: &mut Scene,
     path: &mut BezPath,
-    transform: Affine,
+    (transform, back): (Affine, Option<Affine>),
     paint: &PathPaint,
-    scale: f32,
+    half: Vec2,
 ) {
     if !paint.path.is_drawable() {
         return;
@@ -591,26 +641,47 @@ fn draw_path(
             FillRule::EvenOdd => Fill::EvenOdd,
             _ => Fill::NonZero,
         };
-        let place = from_centers(brush, scale);
-        scene.fill(rule, transform, &peniko_brush(brush), place, path);
+        let place = from_centers(brush, half);
+        scene.fill(rule, transform, &turned_brush(brush, back), place, path);
     }
     let sharp = |stroke: &&PathStroke| stroke.draws() && stroke.deviation().is_none();
     if let Some(stroke) = paint.stroke.as_ref().filter(sharp) {
         scene.stroke(
             &kurbo_stroke(stroke, &paint.path),
             transform,
-            &peniko_brush(&stroke.brush),
-            from_centers(&stroke.brush, scale),
+            &turned_brush(&stroke.brush, back),
+            from_centers(&stroke.brush, half),
             path,
         );
     }
 }
 
-/// Moves a gradient so that each pixel takes the color at its center. The
-/// scene takes the one at its corner.
-fn from_centers(brush: &Brush, scale: f32) -> Option<Affine> {
-    let half = -0.5 / f64::from(scale);
-    brush.gradient().map(|_| Affine::translate((half, half)))
+/// Moves a gradient by `half` a pixel, so that each pixel takes the color at its
+/// center. The scene takes the one at its corner.
+fn from_centers(brush: &Brush, half: Vec2) -> Option<Affine> {
+    brush.gradient().map(|_| Affine::translate(half))
+}
+
+/// Returns `brush` as the scene takes it under a transform, from which `back`
+/// leads. The scene maps both ends of a line and keeps its colors at right angles
+/// to it, which a skewed line does not have. The far end therefore moves along
+/// its color to where the line is at right angles.
+fn turned_brush(brush: &Brush, back: Option<Affine>) -> peniko::Brush {
+    let mut brush = peniko_brush(brush);
+    if let Some(back) = back
+        && let peniko::Brush::Gradient(gradient) = &mut brush
+        && let peniko::GradientKind::Linear(line) = &mut gradient.kind
+    {
+        let [xx, xy, yx, yy, ..] = back.as_coeffs();
+        let along = line.end - line.start;
+        let across = Vec2::new(xx * along.x + xy * along.y, yx * along.x + yy * along.y);
+        let step = across * (along.hypot2() / across.hypot2());
+        let step = Vec2::new(xx * step.x + yx * step.y, xy * step.x + yy * step.y);
+        if step.is_finite() {
+            line.end = line.start + step;
+        }
+    }
+    brush
 }
 
 /// Returns `brush` as the scene takes it. That counts the first stop as the
@@ -887,11 +958,17 @@ fn fill(
 
 /// Blurs a rounded rectangle, or fills it when its blur is invalid or zero.
 ///
-/// The transform carries a uniform scale and an offset. The blur brush samples
-/// integer pixel coordinates, so its rectangle shifts half a physical pixel
-/// toward the origin to sample pixel centers instead. The support geometry
-/// stays in place, independent of that brush phase.
-fn shadow(scene: &mut Scene, transform: Affine, rect: Rect, radius: f32, blur: f32, color: Color) {
+/// The blur brush samples integer pixel coordinates, so its rectangle shifts by
+/// `half` a physical pixel toward the origin to sample pixel centers instead. The
+/// support geometry stays in place, independent of that brush phase.
+fn shadow(
+    scene: &mut Scene,
+    (transform, half): (Affine, Vec2),
+    rect: Rect,
+    radius: f32,
+    blur: f32,
+    color: Color,
+) {
     if ![rect.x0, rect.y0, rect.x1, rect.y1]
         .iter()
         .all(|edge| edge.is_finite())
@@ -914,11 +991,10 @@ fn shadow(scene: &mut Scene, transform: Affine, rect: Rect, radius: f32, blur: f
     let rect = kurbo_rect(rect);
     let std_dev = f64::from(blur) / 2.0;
     let support = rect.inflate(2.5 * std_dev, 2.5 * std_dev);
-    let phase = -0.5 / transform.as_coeffs()[0];
     scene.draw_blurred_rounded_rect_in(
         &support,
         transform,
-        rect + Vec2::new(phase, phase),
+        rect + half,
         peniko_color(color),
         f64::from(radius.top_left),
         std_dev,

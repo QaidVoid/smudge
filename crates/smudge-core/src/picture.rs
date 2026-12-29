@@ -11,6 +11,7 @@ use crate::damage::DamageAccumulator;
 use crate::geometry::{Point, Rect, Size};
 use crate::window::PopupPlace;
 
+use super::turned::Planes;
 use super::{PaintedBounds, WidgetId, WidgetTree};
 
 /// Names what a node shows in: the window, or the picture of an overlay.
@@ -78,6 +79,9 @@ pub(crate) type Pictures = [Picture; 0];
 pub(super) struct Damages<'a> {
     pub(super) window: &'a mut DamageAccumulator,
     pub(super) pictures: &'a mut Pictures,
+    pub(super) planes: Planes,
+    /// The physical pixels of the window for each logical one.
+    pub(super) scale: f32,
 }
 
 impl Damages<'_> {
@@ -94,6 +98,13 @@ impl Damages<'_> {
 
     /// Adds what `bounds` drew, which the scroll of this number moved, if any.
     pub(super) fn add_scrolled(&mut self, bounds: &PaintedBounds, scroll: u8) {
+        let flat;
+        let bounds = if bounds.plane == 0 {
+            bounds
+        } else {
+            flat = self.planes.flatten(bounds, self.scale);
+            &flat
+        };
         if bounds.canvas == Canvas::WINDOW {
             self.window.scroll = scroll;
             bounds.damage(self.window, Point::default());

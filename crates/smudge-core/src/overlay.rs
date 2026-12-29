@@ -374,8 +374,15 @@ impl WidgetTree {
         if let Some(mark) = overlay.mark()
             && let Some(host) = self.marked_host(overlay.root)
         {
-            let (rect, clip) = (self.nodes[host].rect, self.nodes[host].clip);
-            let (x, y) = (rect.x0 + mark.x0, rect.y0 + (mark.y0 + mark.y1) * 0.5);
+            let origin = self.nodes[host].rect.origin();
+            let Point { x, y } = self.window_point(
+                host,
+                Point {
+                    x: origin.x + mark.x0,
+                    y: origin.y + (mark.y0 + mark.y1) * 0.5,
+                },
+            );
+            let clip = self.window_clip(host).unwrap_or_default();
             if x < clip.x0 - 1.0 || x > clip.x1 + 1.0 || y < clip.y0 || y > clip.y1 {
                 return false;
             }
@@ -449,12 +456,7 @@ impl WidgetTree {
             ) {
                 return Some(hit);
             }
-            if overlay.placement == Placement::Sheet
-                || self
-                    .nodes
-                    .get(overlay.root)
-                    .is_some_and(|node| node.rect.contains(position))
-            {
+            if overlay.placement == Placement::Sheet || self.rect_holds(overlay.root, position) {
                 return None;
             }
         }
@@ -487,7 +489,7 @@ impl WidgetTree {
             let (anchor, direction) = self
                 .nodes
                 .get(host)
-                .map(|node| (node.rect, node.resolved_direction))
+                .map(|node| (self.window_rect(host, node.rect), node.resolved_direction))
                 .unwrap_or_default();
             if self.lost_its_opener(&self.overlays[at]) {
                 let open = self.overlays[at].open.clone();
@@ -578,7 +580,7 @@ impl WidgetTree {
         if overlay.placement != Placement::After
             || overlay.layer != Layer::Popup
             || node.rect.is_empty()
-            || !node.rect.intersect(node.clip).is_empty()
+            || !self.shown_rect(host, node.rect).is_empty()
         {
             return false;
         }
@@ -654,7 +656,7 @@ impl WidgetTree {
         if self.focused().is_some_and(|id| {
             let node = &self.nodes[id];
             self.is_within(id, root)
-                && !node.rect.intersect(node.clip).is_empty()
+                && !self.shown_rect(id, node.rect).is_empty()
                 && !self.is_scrolled_by_touch(id)
         }) && !self.measured_reveal_pending()
         {
@@ -716,7 +718,7 @@ impl WidgetTree {
             KeyboardMove::Comes => true,
             KeyboardMove::Grows => self.focused().is_some_and(|id| {
                 let node = &self.nodes[id];
-                let shown = node.rect.intersect(node.clip);
+                let shown = self.shown_rect(id, node.rect);
                 let window = self.viewport.unwrap_or_default();
                 let window = Rect::new(0.0, 0.0, window.width, window.height);
                 !shown.intersect(self.uncovered(window)).is_empty()
@@ -838,8 +840,8 @@ impl WidgetTree {
     /// Returns whether a node of the subtree of `id` lies over `position`.
     fn reaches(&self, id: WidgetId, position: Point) -> bool {
         self.nodes.get(id).is_some_and(|node| {
-            node.clip.contains(position)
-                && (node.rect.contains(position)
+            self.clip_holds(id, position)
+                && (self.rect_holds(id, position)
                     || node.children.iter().any(|&id| self.reaches(id, position)))
         })
     }
