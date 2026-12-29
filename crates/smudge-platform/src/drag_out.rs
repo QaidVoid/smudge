@@ -15,7 +15,17 @@ use crate::driver::pane::Pane;
 pub(crate) enum DragNews {
     /// The window system runs the drag that began on this surface and that the app went
     /// on with until now.
-    #[cfg(feature = "wayland")]
+    #[cfg(all(
+        feature = "wayland",
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
     Started(SurfaceId),
     /// It is over this place of a window of the app, or over none.
     Over(Option<(SurfaceId, Point)>),
@@ -27,7 +37,7 @@ pub(crate) enum DragNews {
 
 /// The picture beside the pointer during a drag.
 #[cfg_attr(
-    not(target_os = "linux"),
+    not(any(target_os = "linux", feature = "embed")),
     expect(dead_code, reason = "no drag leaves a window there")
 )]
 pub(crate) struct DragIcon {
@@ -68,13 +78,29 @@ impl Backend {
     /// whether it may.
     fn start_drag(&self, out: &DragOut) -> bool {
         match self {
-            #[cfg(all(feature = "wayland", not(target_os = "linux")))]
+            #[cfg(all(
+                feature = "wayland",
+                unix,
+                not(any(
+                    target_os = "linux",
+                    target_os = "redox",
+                    target_family = "wasm",
+                    target_os = "android",
+                    target_os = "ios",
+                    target_os = "macos"
+                ))
+            ))]
             Backend::Winit(window) => window.start_drag(out),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(window) => window.start_drag(out),
             #[cfg(all(feature = "x11", target_os = "linux"))]
             Backend::X11(window) => window.start_drag(out),
-            #[cfg(test)]
+            #[cfg(all(
+                feature = "embed",
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ))]
+            Backend::Embedded(window) => window.start_drag(out),
+            #[cfg(all(test, feature = "_window"))]
             Backend::Fake(window) => window.start_drag(out),
             _ => false,
         }
@@ -83,13 +109,29 @@ impl Backend {
     /// Shows `icon` beside the pointer for as long as the drag goes on.
     fn show_drag(&self, icon: &DragIcon) {
         match self {
-            #[cfg(all(feature = "wayland", not(target_os = "linux")))]
+            #[cfg(all(
+                feature = "wayland",
+                unix,
+                not(any(
+                    target_os = "linux",
+                    target_os = "redox",
+                    target_family = "wasm",
+                    target_os = "android",
+                    target_os = "ios",
+                    target_os = "macos"
+                ))
+            ))]
             Backend::Winit(window) => window.show_drag(icon),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(window) => window.show_drag(icon),
             #[cfg(all(feature = "x11", target_os = "linux"))]
             Backend::X11(window) => window.show_drag(icon),
-            #[cfg(test)]
+            #[cfg(all(
+                feature = "embed",
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ))]
+            Backend::Embedded(window) => window.show_drag(icon),
+            #[cfg(all(test, feature = "_window"))]
             Backend::Fake(window) => window.show_drag(icon),
             _ => {}
         }
@@ -98,13 +140,29 @@ impl Backend {
     /// Takes the drag back from the window system.
     fn end_drag(&self) {
         match self {
-            #[cfg(all(feature = "wayland", not(target_os = "linux")))]
+            #[cfg(all(
+                feature = "wayland",
+                unix,
+                not(any(
+                    target_os = "linux",
+                    target_os = "redox",
+                    target_family = "wasm",
+                    target_os = "android",
+                    target_os = "ios",
+                    target_os = "macos"
+                ))
+            ))]
             Backend::Winit(window) => window.end_drag(),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(window) => window.end_drag(),
             #[cfg(all(feature = "x11", target_os = "linux"))]
             Backend::X11(window) => window.end_drag(),
-            #[cfg(test)]
+            #[cfg(all(
+                feature = "embed",
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ))]
+            Backend::Embedded(window) => window.end_drag(),
+            #[cfg(all(test, feature = "_window"))]
             Backend::Fake(window) => window.end_drag(),
             _ => {}
         }
@@ -129,7 +187,17 @@ impl Driver {
     /// Tells the app what became of the drag that the window system runs for it.
     pub(crate) fn hear_of_drag(&mut self, news: DragNews) {
         match news {
-            #[cfg(feature = "wayland")]
+            #[cfg(all(
+                feature = "wayland",
+                unix,
+                not(any(
+                    target_os = "redox",
+                    target_family = "wasm",
+                    target_os = "android",
+                    target_os = "ios",
+                    target_os = "macos"
+                ))
+            ))]
             DragNews::Started(surface) => self.app.drag_out_started(surface),
             DragNews::Over(at) => self.app.drag_over(at),
             DragNews::Dropped(surface, position) => self.app.drop_carried(surface, position),
@@ -151,6 +219,6 @@ impl Driver {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "_window"))]
 #[path = "drag_out_tests.rs"]
 mod tests;

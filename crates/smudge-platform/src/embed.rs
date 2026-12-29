@@ -91,12 +91,16 @@ use crate::present::{Attempt, PresentStats, PresentedFrame, Presenter, RasterDra
 use crate::renderer::RendererChoice;
 use crate::window::{RunUntil, WindowOptions};
 
+mod drag;
 mod keysym;
 pub(crate) mod target;
 pub(crate) mod text_input;
 
 #[cfg(feature = "a11y")]
 pub use accesskit;
+#[cfg(unix)]
+pub use drag::dropped_files;
+pub use drag::{HostDrag, HostDragIcon};
 pub use keysym::key_from_keysym;
 use target::Frames;
 pub use target::{BadTarget, FrameToken, PixelFormat, PixelTarget, Presentation, Rendered};
@@ -151,6 +155,19 @@ pub enum HostRequest {
     /// host resets its input method. When the focus goes from one field to
     /// another, `None` comes before the new one.
     TextInput(SurfaceId, Option<HostTextInput>),
+    /// A drag that other programs may take began on a surface, and the host
+    /// runs it from now on. Only a host with [`Capability::DragOut`] gets this.
+    ///
+    /// The surface hears nothing more of the pointer. The host tells where the
+    /// drag is with [`Embedded::drag_over`], and ends it with
+    /// [`Embedded::drop_drag`] on a surface of the app and with
+    /// [`Embedded::end_drag`] anywhere else. `None` says that the app took the
+    /// drag back, as it does when a surface gets Escape. The drag is over then
+    /// and needs no answer.
+    Drag(SurfaceId, Option<HostDrag>),
+    /// The picture that goes along with the pointer during the drag that began
+    /// on a surface. It comes once, after the next frame of that surface.
+    DragIcon(SurfaceId, HostDragIcon),
 }
 
 /// Why a surface was not drawn.

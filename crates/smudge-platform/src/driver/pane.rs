@@ -1478,6 +1478,10 @@ impl Pane {
     /// Hands `input` to the app and asks for the frame it needs.
     pub(crate) fn input(&mut self, app: &mut App, input: InputEvent) {
         #[cfg(any(
+            all(
+                feature = "embed",
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ),
             all(feature = "x11", target_os = "linux"),
             all(
                 feature = "wayland",
@@ -1494,6 +1498,10 @@ impl Pane {
         let dragging = app.is_dragging_out();
         self.dispatch(app, input);
         #[cfg(any(
+            all(
+                feature = "embed",
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ),
             all(feature = "x11", target_os = "linux"),
             all(
                 feature = "wayland",

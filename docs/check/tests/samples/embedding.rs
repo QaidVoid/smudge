@@ -201,6 +201,52 @@ fn send_a_key(
     }
 }
 
+mod drags {
+    use smudge::core::drag::DragActions;
+    use smudge::embed::HostDragIcon;
+
+    trait Drags {
+        fn start(&mut self, types: Vec<(String, std::sync::Arc<[u8]>)>, actions: DragActions);
+        fn cancel(&mut self);
+        fn show_icon(&mut self, icon: HostDragIcon);
+    }
+
+    use smudge::core::geometry::Point;
+    use smudge::core::window::SurfaceId;
+    use smudge::embed::{Embedded, HostRequest};
+
+    /// What is below the pointer during a drag.
+    enum Below {
+        App(SurfaceId, Point),
+        Program,
+        Nothing,
+    }
+
+    fn drag_moved(app: &mut Embedded, below: &Below) {
+        app.drag_over(match *below {
+            Below::App(surface, position) => Some((surface, position)),
+            Below::Program | Below::Nothing => None,
+        });
+    }
+
+    fn drag_dropped(app: &mut Embedded, below: &Below) {
+        match *below {
+            Below::App(surface, position) => app.drop_drag(surface, position),
+            Below::Program => {}
+            Below::Nothing => app.end_drag(None),
+        }
+    }
+
+    fn answer(host: &mut impl Drags, request: HostRequest) {
+        match request {
+            HostRequest::Drag(_, Some(drag)) => host.start(drag.types(), drag.actions),
+            HostRequest::Drag(_, None) => host.cancel(),
+            HostRequest::DragIcon(_, icon) => host.show_icon(icon),
+            _ => {}
+        }
+    }
+}
+
 fn draw_a_title_bar(
     app: &mut smudge::embed::Embedded,
 ) -> Result<(), smudge::commands::SurfaceError> {

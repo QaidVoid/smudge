@@ -135,6 +135,10 @@ mod desktop_theme;
 #[cfg(feature = "_devtools")]
 mod devtools;
 #[cfg(any(
+    all(
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ),
     all(feature = "x11", target_os = "linux"),
     all(
         feature = "wayland",
@@ -250,6 +254,11 @@ mod a11y_actions;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 mod a11y_delivery;
 #[cfg(any(
+    all(
+        feature = "embed",
+        unix,
+        not(any(target_family = "wasm", target_os = "android"))
+    ),
     all(feature = "x11", target_os = "linux"),
     all(
         feature = "wayland",
@@ -263,6 +272,26 @@ mod a11y_delivery;
         ))
     )
 ))]
+#[cfg_attr(
+    not(any(
+        all(feature = "x11", target_os = "linux"),
+        all(
+            feature = "wayland",
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        )
+    )),
+    expect(
+        dead_code,
+        reason = "a host program needs the names of the types alone"
+    )
+)]
 mod exchange;
 #[cfg(all(feature = "_window", target_os = "linux"))]
 mod icon;

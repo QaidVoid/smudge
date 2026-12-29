@@ -432,6 +432,51 @@ if let Some(key) = key_from_keysym(keysym, character) {
 
 What the app copies stays inside it until the host gives it a clipboard with `set_clipboard`.
 
+### Drags to and from other programs
+
+An app offers other programs a drag with [`drag_out`](/guide/drag-and-drop#dragging-out-of-the-app). A host that can carry it names `Capability::DragOut`. Without that the drag stays in its surface.
+
+```rust
+use smudge::core::geometry::Point;
+use smudge::core::window::SurfaceId;
+use smudge::embed::{Embedded, HostRequest};
+
+/// What is below the pointer during a drag.
+enum Below {
+    App(SurfaceId, Point),
+    Program,
+    Nothing,
+}
+
+fn drag_moved(app: &mut Embedded, below: &Below) {
+    app.drag_over(match *below {
+        Below::App(surface, position) => Some((surface, position)),
+        Below::Program | Below::Nothing => None,
+    });
+}
+
+fn drag_dropped(app: &mut Embedded, below: &Below) {
+    match *below {
+        Below::App(surface, position) => app.drop_drag(surface, position),
+        Below::Program => {}
+        Below::Nothing => app.end_drag(None),
+    }
+}
+
+fn answer(host: &mut impl Drags, request: HostRequest) {
+    match request {
+        HostRequest::Drag(_, Some(drag)) => host.start(drag.types(), drag.actions),
+        HostRequest::Drag(_, None) => host.cancel(),
+        HostRequest::DragIcon(_, icon) => host.show_icon(icon),
+        _ => {}
+    }
+}
+```
+
+`HostRequest::Drag` says that the host runs the drag from now on. The app wants no pointer events for it, and its picture comes with the next frame of the surface. `HostDrag::types` holds the bytes for each MIME type that another program may ask for. After a drop on another program, the host waits until that has everything, and then calls `end_drag` with what the program did. The source may delete its own after `DragAction::Move`, so an earlier call loses data.
+
+Files that another program drags reach the app as `InputEvent::FileHovered` with each motion, and then as `FileDropped` or `FileHoverCancelled`. `dropped_files` reads them from the `text/uri-list` of that program. Other types from other programs have no way into an app yet, also in a window of its own.
+
 ### Input methods
 
 An input method composes text that no single key types, such as Chinese, or it is the keyboard on a screen. A host that has one names `Capability::InputMethod`. Then `HostRequest::TextInput` tells it which field of the focused surface takes text:

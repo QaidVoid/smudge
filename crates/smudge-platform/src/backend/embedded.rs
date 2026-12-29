@@ -4,13 +4,15 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use smudge_core::app::DragOut;
 use smudge_core::image::Image;
 use smudge_core::window::{
     Capability, Cursor, SurfaceId, WindowAttributes, WindowCommand, WindowState,
 };
 
 use super::{SurfaceInfo, SurfaceRequest};
-use crate::embed::{HostRequest, HostTextInput};
+use crate::drag_out::DragIcon;
+use crate::embed::{HostDrag, HostDragIcon, HostRequest, HostTextInput};
 
 /// What the surfaces of an embedded app tell their host.
 pub(crate) struct Host {
@@ -252,6 +254,39 @@ impl EmbeddedWindow {
             _ => return false,
         }
         true
+    }
+
+    /// Hands `out` to the host, which said that it runs drags.
+    pub(crate) fn start_drag(&self, out: &DragOut) -> bool {
+        let drag = HostDrag {
+            payload: out.payload.clone(),
+            actions: out.actions,
+        };
+        self.host.push(HostRequest::Drag(out.surface, Some(drag)));
+        true
+    }
+
+    /// Hands the host the picture of the drag that began on this surface.
+    pub(crate) fn show_drag(&self, icon: &DragIcon) {
+        if let Some(surface) = self.surface {
+            self.host
+                .push(HostRequest::DragIcon(surface, HostDragIcon::of(icon)));
+        }
+    }
+
+    /// Takes the drag back, also when the host has not heard of it yet.
+    pub(crate) fn end_drag(&self) {
+        let Some(surface) = self.surface else {
+            return;
+        };
+        let mut requests = self.host.requests.borrow_mut();
+        let before = requests.len();
+        requests.retain(|request| !matches!(request, HostRequest::Drag(_, Some(_))));
+        let unheard = requests.len() < before;
+        requests.retain(|request| !matches!(request, HostRequest::DragIcon(..)));
+        if !unheard {
+            requests.push(HostRequest::Drag(surface, None));
+        }
     }
 
     /// Returns what the pointer looks like over the surface.

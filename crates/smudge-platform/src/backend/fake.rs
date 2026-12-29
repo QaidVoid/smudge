@@ -68,6 +68,10 @@ pub(crate) struct Screen {
     pub(crate) requests: RefCell<Vec<String>>,
     /// What was asked of the window system about drags, as text.
     #[cfg(any(
+        all(
+            feature = "embed",
+            not(any(target_arch = "wasm32", target_os = "android"))
+        ),
         all(feature = "x11", target_os = "linux"),
         all(
             feature = "wayland",
@@ -153,6 +157,10 @@ impl FakeWindow {
     }
 
     #[cfg(any(
+        all(
+            feature = "embed",
+            not(any(target_arch = "wasm32", target_os = "android"))
+        ),
         all(feature = "x11", target_os = "linux"),
         all(
             feature = "wayland",
@@ -174,6 +182,10 @@ impl FakeWindow {
     }
 
     #[cfg(any(
+        all(
+            feature = "embed",
+            not(any(target_arch = "wasm32", target_os = "android"))
+        ),
         all(feature = "x11", target_os = "linux"),
         all(
             feature = "wayland",
@@ -199,6 +211,10 @@ impl FakeWindow {
     }
 
     #[cfg(any(
+        all(
+            feature = "embed",
+            not(any(target_arch = "wasm32", target_os = "android"))
+        ),
         all(feature = "x11", target_os = "linux"),
         all(
             feature = "wayland",

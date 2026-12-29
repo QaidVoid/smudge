@@ -1162,6 +1162,10 @@ impl Driver {
             self.watch_motion();
             let drawn = self.on(surface, draw).transpose()?;
             #[cfg(any(
+                all(
+                    feature = "embed",
+                    not(any(target_arch = "wasm32", target_os = "android"))
+                ),
                 all(feature = "x11", target_os = "linux"),
                 all(
                     feature = "wayland",
