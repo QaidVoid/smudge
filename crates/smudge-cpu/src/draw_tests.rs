@@ -407,3 +407,50 @@ fn a_glyph_keeps_its_row_on_both_sides_of_the_start_of_the_surface() {
         assert_eq!(row(down), 1.0, "{down} pixels down");
     }
 }
+
+/// Blends one channel by a plain division.
+fn mixed(source: u8, target: u8, alpha: u32) -> u8 {
+    let sum = u32::from(source) * alpha + u32::from(target) * (255 - alpha) + 127;
+    (sum / 255) as u8
+}
+
+#[test]
+fn blending_two_channels_at_once_changes_no_byte() {
+    for source in 0..=255u8 {
+        for below in [0, 1, 40, 127, 128, 200, 254, 255, source] {
+            for alpha in 0..=255u32 {
+                let color = Color::rgb(source, !source, below);
+                let before = [below, source, !below, !below];
+                let mut target = before;
+                super::blend(&mut target, color, alpha);
+                let expected = [
+                    mixed(source, below, alpha),
+                    mixed(!source, source, alpha),
+                    mixed(below, !below, alpha),
+                    mixed(255, !below, alpha),
+                ];
+                assert_eq!(target, expected, "{color:?} at {alpha} over {before:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_mask_scales_its_coverage_by_the_alpha_of_the_ink() {
+    let coverage: Vec<u8> = (0..=255).collect();
+    for alpha in 0..=255 {
+        let ink = Color::rgba(200, 40, 90, alpha);
+        let mut row = [[7, 130, 250, 255]; 256];
+        super::blend_mask(&mut row, ink, &coverage);
+        for (pixel, coverage) in row.iter().zip(&coverage) {
+            let part = (u32::from(*coverage) * u32::from(alpha) + 127) / 255;
+            let expected = [
+                mixed(200, 7, part),
+                mixed(40, 130, part),
+                mixed(90, 250, part),
+                255,
+            ];
+            assert_eq!(*pixel, expected, "coverage {coverage} at {alpha}");
+        }
+    }
+}

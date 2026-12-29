@@ -1407,10 +1407,10 @@ impl Canvas<'_> {
                     + (ix0 as usize - *left as usize))
                     * 4;
                 let row = &mut pixels[start..start + row_bytes];
-                let targets = row.as_chunks_mut::<4>().0.iter_mut();
+                let targets = row.as_chunks_mut::<4>().0;
                 if color {
                     let source = &entry.data()[mask_offset * 4..(mask_offset + columns) * 4];
-                    for (target, &sample) in targets.zip(source.as_chunks::<4>().0) {
+                    for (target, &sample) in targets.iter_mut().zip(source.as_chunks::<4>().0) {
                         if sample[3] != 0 {
                             blend_image(target, sample, u32::from(ink.a));
                         }
@@ -1418,17 +1418,11 @@ impl Canvas<'_> {
                 } else {
                     let coverage = &entry.data()[mask_offset..mask_offset + columns];
                     if let Some(shade) = &shade {
-                        shade.blend_row(targets, (ix0 as u32, y as u32), coverage);
+                        shade.blend_row(targets.iter_mut(), (ix0 as u32, y as u32), coverage);
                         mask_offset += mask_width as usize;
                         continue;
                     }
-                    for (target, &coverage) in targets.zip(coverage) {
-                        if coverage == 0 {
-                            continue;
-                        }
-                        let alpha = (u32::from(coverage) * u32::from(ink.a) + 127) / 255;
-                        blend(target, ink, alpha);
-                    }
+                    blend_mask(targets, ink, coverage);
                 }
                 mask_offset += mask_width as usize;
             }
@@ -1862,6 +1856,23 @@ fn erf7(x: f32) -> f32 {
     z / (1.0 + z * z).sqrt()
 }
 
+/// Blends `ink` into a row of pixels through the coverage of a glyph.
+fn blend_mask(targets: &mut [[u8; 4]], ink: Color, coverage: &[u8]) {
+    let covered = targets.iter_mut().zip(coverage);
+    let covered = covered.filter(|(_, coverage)| **coverage != 0);
+    if ink.a == 255 {
+        covered.for_each(|(target, coverage)| blend(target, ink, u32::from(*coverage)));
+    } else {
+        covered.for_each(|(target, coverage)| {
+            blend(
+                target,
+                ink,
+                u32::from(premultiply(*coverage, u32::from(ink.a))),
+            );
+        });
+    }
+}
+
 /// Draws `color` at `alpha` into a premultiplied pixel.
 fn put(target: &mut [u8; 4], color: Color, alpha: u32) {
     match alpha {
@@ -1872,15 +1883,23 @@ fn put(target: &mut [u8; 4], color: Color, alpha: u32) {
 }
 
 /// Blends straight-alpha `color` at `alpha` over a premultiplied pixel.
+///
+/// It works on two channels at a time, each in 16 bits of its own. The sum of
+/// a channel is at most 255 * 255 + 127, for which `(sum + 1 + (sum >> 8)) >> 8`
+/// equals `sum / 255`, and no step carries into the other channel.
+#[inline]
 fn blend(target: &mut [u8; 4], color: Color, alpha: u32) {
+    const LOW: u32 = 0x00ff_00ff;
     let rest = 255 - alpha;
-    let mix = |source: u8, target: u8| {
-        ((u32::from(source) * alpha + u32::from(target) * rest + 127) / 255) as u8
+    let mix = |source: u32, target: u32| {
+        let sum = source * alpha + target * rest + 0x007f_007f;
+        ((sum + 0x0001_0001 + ((sum >> 8) & LOW)) >> 8) & LOW
     };
-    target[0] = mix(color.r, target[0]);
-    target[1] = mix(color.g, target[1]);
-    target[2] = mix(color.b, target[2]);
-    target[3] = mix(255, target[3]);
+    let source = u32::from_le_bytes([color.r, color.g, color.b, 255]);
+    let below = u32::from_le_bytes(*target);
+    let even = mix(source & LOW, below & LOW);
+    let odd = mix((source >> 8) & LOW, (below >> 8) & LOW);
+    *target = (even | (odd << 8)).to_le_bytes();
 }
 
 /// Samples a premultiplied RGBA8 image bilinearly at `u` and `v`, which are

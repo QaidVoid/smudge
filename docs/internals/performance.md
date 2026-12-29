@@ -104,6 +104,17 @@ A shape works out what its rows share once, and what the pixels of a row share o
 
 Both changes are in the right column. S4 and S10 are mostly text and run the same number of instructions as before. Keeping the coverage of one straight row for the next one brought nothing beyond the noise, neither in the scenes nor on cards of 400 by 370 pixels, so every row works out its own.
 
+The mask of a glyph and the edges of shapes blend two channels at a time in one 32-bit number, without a division. Every byte stays the same, and it needs no vector instructions, so the web uses the same code. These builds start every function on a boundary of 64 bytes.
+
+| Scene | One channel at a time | Two channels at a time |
+|---|---:|---:|
+| S4 | 1,353.0 µs | 1,045.7 µs |
+| S11 | 1,326.3 µs | 1,035.5 µs |
+| S12 | 1,401.5 µs | 1,041.0 µs |
+| S1 | 2,385.0 µs | 2,329.2 µs |
+
+Chunks of four pixels take a third off S4 on x86-64, but in a web build without vector instructions they take 29 to 102 percent longer than one channel at a time on masks of 6 to 12 pixels. Two channels at a time take 12 to 37 percent less there.
+
 ## On a desktop, CPU renderer
 
 These historical runs used a Ryzen 7 7700 on Linux and one raster thread. Headless frames are 1280 by 800 (S2: 1920 by 1080) and include everything up to finished pixels. Window frames add the copy to the window buffer and were drawn in a tiled window of 1270 by 1388.
