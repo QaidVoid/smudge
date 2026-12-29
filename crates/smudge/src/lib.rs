@@ -295,6 +295,11 @@ pub use smudge_gpu as gpu;
 #[cfg(feature = "markdown")]
 pub use smudge_markdown as markdown;
 
+/// Texts in several languages, and numbers, dates and times in the way of each.
+/// With the `locale` feature.
+#[cfg(feature = "locale")]
+pub use smudge_locale as locale;
+
 /// Devtools drawn over a running app's window. With the `devtools` feature.
 #[cfg(feature = "devtools")]
 pub use smudge_devtools as devtools;

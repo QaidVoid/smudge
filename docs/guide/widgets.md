@@ -972,7 +972,7 @@ let german = || {
 let day = date_field(RwSignal::new(None)).locale(german);
 ```
 
-`locale` takes a closure as well, so the names follow the language when it is a signal. The [style names](/reference/style-names) list the parts of the calendar for a stylesheet.
+`locale` takes a closure as well, so the names follow the language when it is a signal. With the `locale` feature, `texts::formats().calendar()` returns all of this for [the language of the app](./localization#calendars-and-fields). The [style names](/reference/style-names) list the parts of the calendar for a stylesheet.
 
 ## Dialogs and toasts
 

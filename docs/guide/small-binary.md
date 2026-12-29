@@ -310,6 +310,25 @@ The same setup measured the raster formats `image-webp` and `image-ico` on 2026-
 | WebP increase | 142,172 | 49,377 | 134,079 | 48,449 |
 | ICO increase | 2,773 | 863 | 2,591 | 1,230 |
 
+### Languages
+
+`locale` is off by default, and turning it on adds nothing by itself. An app
+pays for the code when it writes its first text with it, and then for each
+language that it names. The dialog of the [size budgets](#size-budgets) with
+`system-fonts` alone, with seven texts in each language and every kind of
+format in use:
+
+| Languages | Added bytes | Added gzip bytes |
+|---|---:|---:|
+| None, with the feature on | 16 | 14 |
+| One | 46,520 | 24,617 |
+| Two | 48,120 | 25,347 |
+| Five | 56,904 | 27,827 |
+
+This was measured on 2026-12-29 with the size profile. The names and patterns
+of a language take between one and four kilobytes. See
+[Languages and formats](./localization).
+
 ### Syntax highlighting
 
 `syntax-highlighting` is off by default. It turns on `markdown`, which

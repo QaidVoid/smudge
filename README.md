@@ -126,6 +126,7 @@ Most apps depend on `smudge` alone, which re-exports the rest.
 | `smudge-core` | Widget tree, signals, layout, paint and damage. No window or GPU dependency. |
 | `smudge-text` | Fonts, text layout, labels, rich text, the text input and the text area. |
 | `smudge-widgets` | Containers, controls, menus, tooltips, dropdowns, tabs, the canvas and virtual lists. |
+| `smudge-locale` | Texts in several languages, and formats for numbers, dates and times. |
 | `smudge-markdown` | Markdown rendered from a source that grows while it shows. |
 | `smudge-cpu` | The CPU renderer. |
 | `smudge-gpu` | The GPU renderer, and app-drawn wgpu content. |

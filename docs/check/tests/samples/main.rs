@@ -30,6 +30,8 @@ mod index;
 #[rustfmt::skip]
 mod layout;
 #[rustfmt::skip]
+mod localization;
+#[rustfmt::skip]
 mod markdown;
 #[rustfmt::skip]
 mod quick_start;

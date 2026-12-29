@@ -1,0 +1,29 @@
+[package]
+name = "smudge-locale"
+description = "Translated texts and formats by language for the Smudge GUI library"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+smudge-core = { version = "0.8.0-alpha.1", path = "../smudge-core", default-features = false }
+smudge-widgets = { version = "0.8.0-alpha.1", path = "../smudge-widgets", default-features = false }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+proptest = "1.12.0"
+smudge-test = { path = "../smudge-test" }
+smudge-text = { path = "../smudge-text" }
+
+[features]
+default = ["bundled-fonts"]
+# Embeds the fonts in the text crate's assets, as the feature of the same
+# name in the widgets crate does, so a direct consumer finds a font.
+bundled-fonts = ["smudge-widgets/bundled-fonts"]
+# Counts the fonts the app registers itself as its font source, as the
+# feature of the same name in the text crate describes.
+app-fonts = ["smudge-widgets/app-fonts"]

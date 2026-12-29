@@ -83,6 +83,11 @@ const PAGES: &[(&str, &str, &str)] = &[
         include_str!("layout.rs"),
     ),
     (
+        "docs/guide/localization.md",
+        include_str!("../../../guide/localization.md"),
+        include_str!("localization.rs"),
+    ),
+    (
         "docs/guide/markdown.md",
         include_str!("../../../guide/markdown.md"),
         include_str!("markdown.rs"),

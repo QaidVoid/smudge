@@ -3314,6 +3314,7 @@ dependencies = [
  "smudge-devtools",
  "smudge-gpu",
  "smudge-image",
+ "smudge-locale",
  "smudge-markdown",
  "smudge-platform",
  "smudge-test",
@@ -3448,6 +3449,17 @@ dependencies = [
  "smudge-test",
  "smudge-widgets",
  "zune-jpeg",
+]
+
+[[package]]
+name = "smudge-locale"
+version = "0.8.0-alpha.1"
+dependencies = [
+ "proptest",
+ "smudge-core",
+ "smudge-test",
+ "smudge-text",
+ "smudge-widgets",
 ]
 
 [[package]]

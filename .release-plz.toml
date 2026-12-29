@@ -37,6 +37,7 @@ changelog_include = [
   "smudge-devtools",
   "smudge-gpu",
   "smudge-image",
+  "smudge-locale",
   "smudge-markdown",
   "smudge-platform",
   "smudge-test",
