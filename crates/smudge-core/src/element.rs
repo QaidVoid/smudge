@@ -1398,6 +1398,22 @@ impl Binding {
         }
     }
 
+    /// A binding that pins the node to its end once `signal` turns true, also
+    /// in a frame without a layout.
+    fn follow(signal: RwSignal<bool>) -> Binding {
+        Binding {
+            key: None,
+            install: Box::new(move |id, queue| {
+                let queue = queue.clone();
+                RenderEffect::new_unwrapped(move || {
+                    if signal.get() {
+                        queue.push(Box::new(move |tree| tree.follow_now(id)));
+                    }
+                })
+            }),
+        }
+    }
+
     /// A binding that asks the tree to show a rectangle of the node.
     fn reveal(get: impl Fn() -> Option<Rect> + 'static, nearest_only: bool) -> Binding {
         Binding {
@@ -4809,6 +4825,7 @@ impl<W: Widget> Element<W> {
     /// let view = Element::new(Panel).follow(following);
     /// ```
     pub fn follow(mut self, signal: RwSignal<bool>) -> Self {
+        self.bindings.push(Binding::follow(signal.clone()));
         self.follow_end = Some(signal);
         self
     }

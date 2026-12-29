@@ -1343,3 +1343,19 @@ fn a_view_follows_its_end_again_with_a_text_that_keeps_its_size() {
     app.frame();
     assert_eq!(below_root(&app)[0].y1, 100.0);
 }
+
+#[test]
+fn a_view_that_begins_to_follow_shows_its_end_without_any_other_change() {
+    let follows = RwSignal::new(false);
+    let signal = follows.clone();
+    let mut app = App::new(config(RepaintMode::Damage), move || {
+        let tall = panel().height(px(300.0)).shrink(0.0);
+        panel().column().clip(true).follow(signal).child(tall)
+    });
+    app.frame();
+    assert_eq!(below_root(&app)[0].y1, 300.0);
+    follows.set(true);
+    app.frame();
+    assert!(!app.stats().layout_ran);
+    assert_eq!(below_root(&app)[0].y1, 100.0);
+}

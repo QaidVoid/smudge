@@ -304,3 +304,22 @@ proptest! {
         compare(&steps, &arounds);
     }
 }
+
+#[test]
+fn a_following_view_shows_its_end_after_a_text_changed_and_changed_back() {
+    let around = Around {
+        is_row: false,
+        wraps: false,
+        is_block: false,
+        align: None,
+        width: None,
+    };
+    let steps = [
+        Step::Follow(true),
+        Step::Write(0, 1),
+        Step::Focus,
+        Step::Write(0, 0),
+        Step::Ask(30.0),
+    ];
+    compare(&steps, &[around.clone(), around.clone(), around]);
+}

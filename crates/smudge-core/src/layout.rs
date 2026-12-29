@@ -913,29 +913,42 @@ impl WidgetTree {
         let nodes = &self.nodes;
         self.following.retain(|id| nodes.contains_key(*id));
         for at in 0..self.following.len() {
-            let id = self.following[at];
-            let node = &self.nodes[id];
-            let active = !node.resolved.layout.hidden
-                && node
-                    .follow
-                    .as_ref()
-                    .is_some_and(|signal| signal.read(|active| *active));
-            if !active {
-                continue;
-            }
-            let current = node.scroll_offset;
-            let Some(end) = self.scroll_end_offset(id) else {
-                continue;
-            };
-            node.with_widget(|widget| widget.follow_pinned(end.y));
-            self.set_scroll_offset(
-                id,
-                Point {
-                    x: current.x,
-                    y: end.y,
-                },
-            );
+            self.pin_to_end(self.following[at]);
         }
+    }
+
+    /// Pins `id` to the end of its content when it follows it, with the sizes of
+    /// the last pass. A pass that is still to come does that by itself.
+    pub(crate) fn follow_now(&mut self, id: WidgetId) {
+        if !self.layout_is_dirty() {
+            self.pin_to_end(id);
+        }
+    }
+
+    fn pin_to_end(&mut self, id: WidgetId) {
+        let Some(node) = self.nodes.get(id) else {
+            return;
+        };
+        let active = !node.resolved.layout.hidden
+            && node
+                .follow
+                .as_ref()
+                .is_some_and(|signal| signal.read(|active| *active));
+        if !active {
+            return;
+        }
+        let current = node.scroll_offset;
+        let Some(end) = self.scroll_end_offset(id) else {
+            return;
+        };
+        node.with_widget(|widget| widget.follow_pinned(end.y));
+        self.set_scroll_offset(
+            id,
+            Point {
+                x: current.x,
+                y: end.y,
+            },
+        );
     }
 
     /// Moves each widget that chose an offset for its new range, before a
