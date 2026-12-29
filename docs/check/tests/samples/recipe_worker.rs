@@ -78,16 +78,19 @@ mod without_progress {
         );
         let (wake, woken) = std::sync::mpsc::channel();
         app.set_remote_waker(move || { let _ = wake.send(()); });
-        app.run_tasks();
-        while !app.run_tasks() {
+        loop {
+            app.run_tasks();
+            app.frame();
+            let nodes = app.semantics_nodes();
+            let shown = nodes.iter().find(|node| node.role == Role::Label);
+            let text = shown.and_then(|node| node.value.as_deref());
+            if text == Some("Saved island.map") {
+                break;
+            }
+            assert_eq!(text, Some("Exporting island.map"));
             let patience = std::time::Duration::from_secs(20);
             woken.recv_timeout(patience).expect("the job ends");
         }
-        app.frame();
-        let nodes = app.semantics_nodes();
-        let shown = nodes.iter().find(|node| node.role == Role::Label);
-        let text = shown.and_then(|node| node.value.as_deref());
-        assert_eq!(text, Some("Saved island.map"));
     }
 }
 
