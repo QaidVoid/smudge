@@ -15,7 +15,8 @@ use smudge_core::window::{
 
 use super::{WindowOptions, run_view, run_with};
 use crate::PlatformError;
-use crate::backend::winit::{prepare, straight_rgba};
+#[cfg(not(target_os = "linux"))]
+use crate::backend::winit::straight_rgba;
 use crate::driver::opening_size;
 #[cfg(all(
     feature = "_window",
@@ -131,7 +132,7 @@ fn a_first_window_that_the_system_cannot_show_fails_before_any_window_opens() {
         (popup.clear_color(Color::TRANSPARENT), Capability::Popup),
     ] {
         let setup = Setup::new(window.into(), panel, |_| {}).expect("the color is opaque");
-        let refused = prepare(setup).err();
+        let refused = super::Prepared::new(setup).err();
         let Some(PlatformError::Unsupported(named)) = refused else {
             panic!("the window system showed what it cannot: {refused:?}");
         };
@@ -282,6 +283,7 @@ fn a_frame_that_ran_late_starts_the_next_at_once_without_catching_up() {
     assert_eq!(next_frame_at(started, period, started + period), None);
 }
 
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn an_icon_reaches_the_window_system_with_straight_alpha() {
     let premultiplied = [128, 64, 0, 128, 10, 20, 30, 255, 0, 0, 0, 0];
@@ -2219,6 +2221,7 @@ mod pointer_focus {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn an_event_loop_that_ends_itself_lost_its_connection() {
     use winit::error::EventLoopError;

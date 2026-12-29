@@ -5503,14 +5503,13 @@ impl<W: Widget> Element<W> {
     ///
     /// `true` is what the app wants, and the system decides when the pointer
     /// is locked. A Wayland compositor can take the lock away and give it back,
-    /// while `locked` stays `true`. In an app with layer surfaces, the pointer
-    /// shows and no motion arrives until the compositor holds it again. In
-    /// every other window it stays hidden, and motion arrives for as long as
-    /// the system tells of it.
+    /// while `locked` stays `true`. The pointer then shows, and no motion arrives
+    /// until the compositor holds it again.
     ///
     /// Where the window system cannot keep the pointer in place, it keeps it
-    /// inside the window, hidden, and the raw motion still arrives. An app with
-    /// layer surfaces has no such substitute, and the pointer stays free. On the
+    /// inside the window, hidden, and the raw motion still arrives. A Wayland
+    /// compositor without locks has no such substitute, and the pointer stays free
+    /// there. On the
     /// web the browser grants the lock only during a user gesture, so turn
     /// the signal on from a press handler.
     ///

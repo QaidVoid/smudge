@@ -107,9 +107,7 @@ mod shared;
 pub use attributes::{
     Capability, SurfaceError, SurfaceRole, SurfaceState, ToplevelKind, WindowAttributes,
 };
-pub use layer::{
-    ExclusiveZone, KeyboardInteractivity, LayerAttributes, ShellLayer, layer_made, update_layer,
-};
+pub use layer::{ExclusiveZone, KeyboardInteractivity, LayerAttributes, ShellLayer, update_layer};
 pub use locale::{Locale, language, locale};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use outputs::output_size;
@@ -583,7 +581,8 @@ pub fn set_visible(visible: bool) {
 /// the region says.
 ///
 /// Where [`supports`] denies [`Capability::InputRegion`], the call does nothing but
-/// warn, once in a run. Only a desktop shell on Wayland has it. With no application
+/// warn, once in a run. Wayland has it, and so does X11 where the server can shape
+/// windows. With no application
 /// above the running code the call does nothing.
 ///
 /// ```
@@ -777,9 +776,8 @@ pub fn title() -> String {
 /// The latest icon set before the windowing layer looks wins. A window
 /// system that shows a size of its own scales the image. On Wayland the
 /// desktop takes the icon from the desktop file the window's app id names,
-/// except where the compositor shows an icon for each window and the first
-/// window of the app has the role [`SurfaceRole::Layer`]. On macOS and the web
-/// the window has no icon, so the call changes nothing there. With no
+/// except where the compositor shows an icon for each window. On macOS and the
+/// web the window has no icon, so the call changes nothing there. With no
 /// application above the running code the call does nothing.
 pub fn set_icon(icon: Option<crate::image::Image>) {
     if let Some(book) = running_book() {

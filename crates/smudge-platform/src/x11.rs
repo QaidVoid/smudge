@@ -1,4 +1,4 @@
-//! Windows on an X11 server, without the windowing library.
+//! Windows on an X11 server.
 //!
 //! One connection carries all windows of an app. The events of the server only change
 //! what [`Shown`] holds, and the run loop looks at that afterwards, so no code of the
@@ -65,7 +65,6 @@ use crate::error::{BackendError, PlatformError};
 mod atoms;
 mod control;
 mod cursor;
-mod debug_build;
 mod drag;
 mod ime;
 mod input;
@@ -87,7 +86,6 @@ mod settings;
 mod window;
 mod xim;
 
-pub(crate) use debug_build::DebugBuild;
 pub(crate) use present::X11Presenter;
 pub(crate) use window::{Shown, X11Window};
 
@@ -560,11 +558,8 @@ pub(crate) struct Prepared {
 
 /// Connects to the X11 server of the session, to run `setup` there.
 ///
-/// Returns [`PlatformError::Unsupported`] where it cannot show the first window, and
-/// [`PlatformError::Renderer`] when `setup` asks for the GPU in a build or with options
-/// that rule it out.
+/// Returns [`PlatformError::Unsupported`] where it cannot show the first window.
 pub(crate) fn prepare(setup: Setup) -> Result<Prepared, PlatformError> {
-    setup.renderer.wants_gpu(setup.options.show_damage)?;
     let (connection, screen) = RustConnection::connect(None)
         .map_err(|error| BackendError::new("the window system could not be reached", error))?;
     Prepared::on(connection, screen, setup)

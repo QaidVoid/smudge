@@ -628,10 +628,7 @@ pub struct KeyEvent {
 /// It only helps the input method. A keyboard can send any text for every
 /// purpose, so a field that takes only some text checks it itself.
 ///
-/// Android learns every purpose, and so does the input method on Wayland when
-/// the app's first window has the role
-/// [`SurfaceRole::Layer`](crate::window::SurfaceRole::Layer). For other windows
-/// Wayland learns only that a field is for a password.
+/// Android learns every purpose, and so does the input method on Wayland.
 ///
 /// Windows and X11 learn nothing, so there a password field turns the input
 /// method off and takes plain keys, as native password fields do. macOS learns

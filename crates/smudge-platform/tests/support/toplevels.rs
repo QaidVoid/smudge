@@ -39,7 +39,7 @@ use crate::linux::{Check, this};
 use crate::popups::button;
 use crate::scripted::{Desk, Offer, Screen, Scripted, Token, Toplevel};
 use crate::server::screen::Picture;
-use crate::server::{BACKEND, Client, Wayland, wait_for};
+use crate::server::{Client, Wayland, wait_for};
 use crate::wayland;
 
 pub(crate) const CHECKS: &[(&str, Check)] = &[
@@ -300,7 +300,7 @@ fn start(compositor: &Scripted) -> Client {
 fn with_plain(compositor: &Scripted, framed: bool, first: bool) -> (Client, usize) {
     if first {
         let name = if framed { "first-framed" } else { "first" };
-        return (start_native(compositor, name), 0);
+        return (start_first(compositor, name), 0);
     }
     let name = if framed { "opens-framed" } else { "opens" };
     let mut client = start_with(compositor, name, |_| {});
@@ -309,12 +309,9 @@ fn with_plain(compositor: &Scripted, framed: bool, first: bool) -> (Client, usiz
     (client, 1)
 }
 
-/// Starts the client `name`, whose first window is an ordinary one, without the
-/// windowing library.
-pub(crate) fn start_native(compositor: &Scripted, name: &str) -> Client {
-    start_with(compositor, name, |command| {
-        command.env(BACKEND, "native");
-    })
+/// Starts the client `name`, whose first window is an ordinary one.
+pub(crate) fn start_first(compositor: &Scripted, name: &str) -> Client {
+    start_with(compositor, name, |_| {})
 }
 
 /// Reads something of the window numbered `at`, which shows.
@@ -1668,7 +1665,7 @@ fn the_frame_changes_hands_when_the_compositor_says_so() -> Result<(), String> {
 
     let compositor = Scripted::start("leaves-bare", offer(&[PLAIN]));
     compositor.with(|desk| desk.leaves_frames = true);
-    let client = start_native(&compositor, "first-bare-framed");
+    let client = start_first(&compositor, "first-bare-framed");
     assert_eq!(corner(&compositor, 0), BLUE, "it wants none");
     assert!(client.finish());
     Ok(())
@@ -1761,7 +1758,7 @@ fn a_framed_window_comes_back_with_its_frame_and_its_size() -> Result<(), String
         ..offer(&[PLAIN])
     };
     let compositor = Scripted::start("late-bar", bare);
-    let mut client = start_native(&compositor, "first-hidden-framed");
+    let mut client = start_first(&compositor, "first-hidden-framed");
     settle(&compositor, &mut client);
     client.say("show plain");
     stands(&compositor, 0, (300, 200), true);
@@ -2123,8 +2120,7 @@ fn a_window_is_the_same_maximized_later_or_at_once() -> Result<(), String> {
                 (true, "plain") => "first",
                 (true, _) => "first-maximized",
             };
-            let mut command = session.client(&this(program));
-            command.env(BACKEND, "native");
+            let command = session.client(&this(program));
             let mut client = Client::start(command);
             if !first {
                 client.say(&format!("open {name}"));

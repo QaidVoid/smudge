@@ -34,7 +34,7 @@ fn a_strip_lists_and_activates_the_windows_of_other_apps() {
         let mut command = Command::new(program);
         command.args(["--window", title]);
         let window = Client::start(session.client(&command));
-        says(&window, "connected false");
+        says(&window, "connected true");
         window
     };
     let mut letters = window("Letters");

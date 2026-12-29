@@ -75,10 +75,9 @@ pub struct WindowAttributes {
     /// The window's icon, which [`set_icon`] changes while it is open.
     ///
     /// On Wayland the desktop takes the icon from the desktop file that
-    /// [`app_id`](Self::app_id) names. The setting reaches a compositor that shows
-    /// an icon for each window only from an app whose first window has the role
-    /// [`SurfaceRole::Layer`]. On macOS and the web the window has no icon, so the
-    /// setting has no effect there.
+    /// [`app_id`](Self::app_id) names, except where the compositor shows an icon
+    /// for each window. On macOS and the web the window has no icon, so the setting
+    /// has no effect there.
     pub icon: Option<Image>,
     /// The color the renderer fills the surface with before it draws.
     ///
@@ -352,8 +351,7 @@ pub enum Capability {
     /// Showing a popup that extends past its window.
     Popup,
     /// Showing surfaces of a desktop shell. An app has it on a Wayland
-    /// compositor that offers them, if its first window is one, also one that
-    /// is not [`visible`](WindowAttributes::visible).
+    /// compositor that offers them.
     LayerShell,
     /// Taking a window off the screen and showing it again.
     ///
@@ -374,17 +372,15 @@ pub enum Capability {
     /// Tokens for the front: a program that the app starts comes to the front with
     /// one, and so does an ordinary window of the app that
     /// [`WindowHandle::focus`](super::WindowHandle::focus) asks it for. A Wayland
-    /// compositor can offer them to an app whose first window has the role
-    /// [`SurfaceRole::Layer`]. Other window systems let a window ask for the front
+    /// compositor can offer them. Other window systems let a window ask for the front
     /// without one.
     Activate,
     /// Locking the session, with a surface of the app on each monitor. A Wayland
-    /// compositor can offer it to an app whose first window has the role
-    /// [`SurfaceRole::Layer`].
+    /// compositor can offer it.
     SessionLock,
     /// Handing what is dragged to other apps, and to the other windows of this one.
     ///
-    /// A Wayland compositor can offer it. Where it is missing, a drag stays in its
+    /// X11 has it, and a Wayland compositor can offer it. Where it is missing, a drag stays in its
     /// window.
     DragOut,
     /// Letting another app refer to what is dragged, in place of a copy.

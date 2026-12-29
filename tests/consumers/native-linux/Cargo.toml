@@ -1,0 +1,25 @@
+[package]
+name = "consumer-native-linux"
+description = "An app whose windows load no library of a window system on Linux"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+smudge = { path = "../../../crates/smudge", default-features = false, features = ["bundled-fonts"] }
+
+[features]
+# The default features of `smudge`.
+default = ["window", "a11y", "smudge/grid"]
+window = ["wayland", "x11", "smudge/window"]
+wayland = ["smudge/wayland"]
+x11 = ["smudge/x11"]
+a11y = ["smudge/a11y"]
+
+# Standalone, so this build has the features it names and no others.
+[workspace]
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-client = { version = "0.31.15", default-features = false }
+wayland-protocols-misc = { version = "0.3.12", default-features = false, features = ["client"] }
+wayland-protocols-wlr = { version = "0.3.12", default-features = false, features = ["client"] }

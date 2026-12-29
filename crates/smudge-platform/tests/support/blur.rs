@@ -25,7 +25,7 @@ use crate::linux::{Check, this};
 use crate::popups::SHADOW;
 use crate::scripted::{Offer, Scripted};
 use crate::server::Client;
-use crate::toplevels::{gone, start_native};
+use crate::toplevels::{gone, start_first};
 
 pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
@@ -319,7 +319,7 @@ fn a_transparent_window_shows_what_is_behind_it() -> Result<(), String> {
 
 fn a_transparent_first_window_blurs_from_its_first_picture_on() -> Result<(), String> {
     let compositor = Scripted::start("blur-first", effects(true));
-    let mut client = start_native(&compositor, "blurs-first");
+    let mut client = start_first(&compositor, "blurs-first");
     wait_for_blur(&compositor, 0, (300, 200), [0, 0, 300, 200], 8);
     let blue = [128, 0, 0, 128];
     assert_eq!(shows(&compositor, 0), (false, blue, [0; 4]));
@@ -337,7 +337,7 @@ fn a_transparent_window_blurs_and_shows_through_inside_of_a_frame() -> Result<()
         ..effects(true)
     };
     let compositor = Scripted::start("blur-framed", offer);
-    let mut client = start_native(&compositor, "blurs-framed");
+    let mut client = start_first(&compositor, "blurs-framed");
     let looks = |client: &mut Client, at: usize, size: (i32, i32)| {
         wait_for_blur(&compositor, at, size, [0, 0, size.0, size.1], 8);
         settle(&compositor, client);

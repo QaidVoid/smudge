@@ -46,7 +46,7 @@ use crate::linux::Check;
 use crate::locks::{self, cover_on, covered};
 use crate::popups::{close_menu, grab, grabs};
 use crate::scripted::{Desk, Offer, Scripted};
-use crate::server::{BACKEND, Client};
+use crate::server::Client;
 use crate::toplevels::asked;
 use crate::widgets::first_row;
 
@@ -852,9 +852,7 @@ fn a_pen_moves_and_resizes_a_window() -> Result<(), String> {
 
 fn a_pen_reaches_an_ordinary_first_window() -> Result<(), String> {
     let compositor = Scripted::start("pen-window", offer(&[PLAIN]));
-    let mut client = start_with(&compositor, "pen-window", |command| {
-        command.env(BACKEND, "native");
-    });
+    let mut client = start_with(&compositor, "pen-window", |_| {});
     shown(&compositor, 0);
     settle(&compositor, &mut client);
     equip(&compositor);
@@ -888,7 +886,6 @@ fn a_press_of_a_pen_lets_a_copy_count() -> Result<(), String> {
 fn drags(name: &str) -> (Scripted, Client) {
     let compositor = compositor(name, 1);
     let mut client = start_with(&compositor, "drags", |command| {
-        command.env(BACKEND, "native");
         command.env("SMUDGE_CHECK_CONTENT", "text");
     });
     shown(&compositor, 0);

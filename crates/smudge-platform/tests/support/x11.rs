@@ -15,8 +15,9 @@ use smudge_platform::run_with;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xfixes::ConnectionExt as _;
 use x11rb::protocol::xproto::{
-    AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, EventMask, GrabMode,
-    GrabStatus, InputFocus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT, Window,
+    AtomEnum, AutoRepeatMode, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ChangeKeyboardControlAux,
+    ConnectionExt as _, EventMask, GrabMode, GrabStatus, InputFocus, KEY_PRESS_EVENT,
+    KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT, Window,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::{DefaultStream, RustConnection};
@@ -24,24 +25,24 @@ use x11rb::rust_connection::{DefaultStream, RustConnection};
 use crate::keys::{A, skip_to};
 use crate::layers::{exit, listen_for};
 use crate::linux::{Check, this};
-use crate::server::{BACKEND, Client, Server, Wayland, wait_for};
+use crate::server::{Client, Server, Wayland, wait_for};
 
 pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
-        "the_mouse_and_the_keys_say_the_same_in_x11_windows_with_and_without_winit",
-        the_mouse_and_the_keys_say_the_same_in_x11_windows_with_and_without_winit,
+        "an_x11_window_hears_the_mouse_and_the_keys",
+        an_x11_window_hears_the_mouse_and_the_keys,
     ),
     (
-        "an_x11_window_without_winit_shows_the_cursor_of_the_app",
-        an_x11_window_without_winit_shows_the_cursor_of_the_app,
+        "an_x11_window_shows_the_cursor_of_the_app",
+        an_x11_window_shows_the_cursor_of_the_app,
     ),
     (
-        "an_x11_window_without_winit_keeps_the_pointer",
-        an_x11_window_without_winit_keeps_the_pointer,
+        "an_x11_window_keeps_the_pointer",
+        an_x11_window_keeps_the_pointer,
     ),
     (
-        "an_x11_window_without_winit_leaves_a_pointer_that_another_app_holds",
-        an_x11_window_without_winit_leaves_a_pointer_that_another_app_holds,
+        "an_x11_window_leaves_a_pointer_that_another_app_holds",
+        an_x11_window_leaves_a_pointer_that_another_app_holds,
     ),
     (
         "an_x11_window_types_what_a_program_put_on_a_spare_key",
@@ -87,6 +88,13 @@ impl Bare {
         connection
             .xfixes_query_version(5, 0)
             .map_err(|error| error.to_string())?;
+        // A busy machine can hold a key down for long enough that the server repeats it.
+        let once = ChangeKeyboardControlAux::new().auto_repeat_mode(AutoRepeatMode::OFF);
+        connection
+            .change_keyboard_control(&once)
+            .map_err(|error| error.to_string())?
+            .check()
+            .map_err(|error| error.to_string())?;
         Ok(Bare {
             session,
             _server: server,
@@ -102,13 +110,12 @@ impl Bare {
     }
 
     /// Prepares the client `name` of this server.
-    pub(crate) fn command(&self, name: &str, native: bool) -> Command {
+    pub(crate) fn command(&self, name: &str) -> Command {
         let mut command = self
             .session
             .x11_client(&this(name))
             .expect("the compositor has an X server");
         command.env("DISPLAY", DISPLAY);
-        command.env(BACKEND, if native { "native" } else { "" });
         command
     }
 
@@ -185,7 +192,7 @@ impl Bare {
 }
 
 /// Returns the lines that `client` says for all that a mouse and a keyboard do. One
-/// after a line like it is left out, because the windowing library tells of a click of a
+/// after a line like it is left out, because a server can tell of a click of a
 /// wheel twice where the device has no other wheel.
 fn hear_all(bare: &Bare, client: Client) -> Vec<String> {
     skip_to(&client, "ready");
@@ -220,36 +227,17 @@ fn hear_all(bare: &Bare, client: Client) -> Vec<String> {
     lines
 }
 
-fn the_mouse_and_the_keys_say_the_same_in_x11_windows_with_and_without_winit() -> Result<(), String>
-{
+fn an_x11_window_hears_the_mouse_and_the_keys() -> Result<(), String> {
     let bare = Bare::start("same-x11")?;
-    let said = [false, true].map(|native| {
-        let client = Client::start(bare.command("hears", native));
-        let lines = hear_all(&bare, client);
-        let gone = wait_for(|| bare.windows().is_empty().then_some(()));
-        assert!(gone.is_some(), "the window stays");
-        lines
-    });
-    let [expected, said] = said;
+    let said = hear_all(&bare, Client::start(bare.command("hears")));
+    let expected: Vec<_> = include_str!("x11_input.txt").lines().collect();
     assert_eq!(said, expected);
-    for known in [
-        "clicked",
-        "wheel 0 40",
-        "wheel -40 0",
-        "down 'A' Some(\"A\")",
-        "over false",
-    ] {
-        assert!(
-            said.iter().any(|line| line.contains(known)),
-            "no {known} in {said:#?}"
-        );
-    }
     Ok(())
 }
 
-fn an_x11_window_without_winit_shows_the_cursor_of_the_app() -> Result<(), String> {
+fn an_x11_window_shows_the_cursor_of_the_app() -> Result<(), String> {
     let bare = Bare::start("cursor-x11")?;
-    let mut client = Client::start(bare.command("hears", true));
+    let mut client = Client::start(bare.command("hears"));
     skip_to(&client, "ready");
     bare.point(BOX.0, BOX.1);
     skip_to(&client, "over true");
@@ -266,9 +254,9 @@ fn an_x11_window_without_winit_shows_the_cursor_of_the_app() -> Result<(), Strin
     Ok(())
 }
 
-fn an_x11_window_without_winit_keeps_the_pointer() -> Result<(), String> {
+fn an_x11_window_keeps_the_pointer() -> Result<(), String> {
     let bare = Bare::start("lock-x11")?;
-    let mut client = Client::start(bare.command("hears", true));
+    let mut client = Client::start(bare.command("hears"));
     skip_to(&client, "ready");
     bare.point(BOX.0, BOX.1);
     skip_to(&client, "over true");
@@ -301,10 +289,10 @@ fn an_x11_window_without_winit_keeps_the_pointer() -> Result<(), String> {
     Ok(())
 }
 
-fn an_x11_window_without_winit_leaves_a_pointer_that_another_app_holds() -> Result<(), String> {
+fn an_x11_window_leaves_a_pointer_that_another_app_holds() -> Result<(), String> {
     let bare = Bare::start("refused-lock-x11")?;
     let errors = bare.session.temporary().join("errors");
-    let mut command = bare.command("hears", true);
+    let mut command = bare.command("hears");
     command.stderr(File::create(&errors).map_err(|error| error.to_string())?);
     let mut client = Client::start(command);
     skip_to(&client, "ready");
@@ -349,38 +337,31 @@ fn an_x11_window_types_what_a_program_put_on_a_spare_key() -> Result<(), String>
     const SPARE: u32 = 0;
     const SHIFT: u8 = 42 + 8;
     let bare = Bare::start("spare-x11")?;
-    for native in [false, true] {
-        let client = Client::start(bare.command("hears", native));
-        skip_to(&client, "ready");
-        let window = wait_for(|| bare.windows().first().copied());
-        bare.focus(window.expect("the window shows"));
-        skip_to(&client, "focused true");
-        let types = |character: char| {
-            let wanted = format!("down '{character}' Some(\"{character}\")");
-            let (before, last) = client.until(|line| line.starts_with(&wanted));
-            assert!(
-                last.is_some(),
-                "no {wanted} in {before:#?}, native {native}"
-            );
-        };
-        for [small, large] in [['ж', 'Ж'], ['é', 'É']] {
-            let keysyms = [small, large].map(|one| 0x0100_0000 | u32::from(one));
-            bare.connection
-                .change_keyboard_mapping(1, SPARE as u8 + 8, 2, &keysyms)
-                .expect("the server listens")
-                .check()
-                .expect("the server has the key");
-            bare.key(SPARE);
-            types(small);
-            bare.fake(KEY_PRESS_EVENT, SHIFT, (0, 0));
-            bare.key(SPARE);
-            bare.fake(KEY_RELEASE_EVENT, SHIFT, (0, 0));
-            types(large);
-        }
-        assert!(client.finish(), "the client ended with an error");
-        let gone = wait_for(|| bare.windows().is_empty().then_some(()));
-        assert!(gone.is_some(), "the window stays");
+    let client = Client::start(bare.command("hears"));
+    skip_to(&client, "ready");
+    let window = wait_for(|| bare.windows().first().copied());
+    bare.focus(window.expect("the window shows"));
+    skip_to(&client, "focused true");
+    let types = |character: char| {
+        let wanted = format!("down '{character}' Some(\"{character}\")");
+        let (before, last) = client.until(|line| line.starts_with(&wanted));
+        assert!(last.is_some(), "no {wanted} in {before:#?}");
+    };
+    for [small, large] in [['ж', 'Ж'], ['é', 'É']] {
+        let keysyms = [small, large].map(|one| 0x0100_0000 | u32::from(one));
+        bare.connection
+            .change_keyboard_mapping(1, SPARE as u8 + 8, 2, &keysyms)
+            .expect("the server listens")
+            .check()
+            .expect("the server has the key");
+        bare.key(SPARE);
+        types(small);
+        bare.fake(KEY_PRESS_EVENT, SHIFT, (0, 0));
+        bare.key(SPARE);
+        bare.fake(KEY_RELEASE_EVENT, SHIFT, (0, 0));
+        types(large);
     }
+    assert!(client.finish(), "the client ended with an error");
     Ok(())
 }
 

@@ -14,11 +14,11 @@ use zbus::blocking::connection::Builder;
 use zbus::export::serde::Serialize;
 use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Value};
 
-use super::{
-    BACKEND, Client, Server, connect, private, private_dir, required, start_bus, version, wait_for,
-};
 use crate::keys::{A, skip_to};
 use crate::linux::{Check, this};
+use crate::server::{
+    Client, Server, connect, private, private_dir, required, start_bus, version, wait_for,
+};
 
 pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
@@ -210,12 +210,11 @@ impl Mutter {
         applied.expect("the monitor takes the scale");
     }
 
-    /// Starts the client `name` in the session, without the windowing library, and waits
-    /// until its window `window` has the keyboard and is as large as it gets.
+    /// Starts the client `name` in the session, and waits until its window `window`
+    /// has the keyboard and is as large as it gets.
     fn client(&self, name: &str, window: &str) -> Client {
         let mut command = private(&this(name), &self.dir);
         command.env("WAYLAND_DISPLAY", "wayland-0");
-        command.env(BACKEND, "native");
         let client = Client::start(command);
         for focused in [false, true] {
             skip_to(&client, &format!("{window} focused {focused}"));

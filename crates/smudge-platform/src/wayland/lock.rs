@@ -576,7 +576,7 @@ impl Run {
                 .output(output.id)
                 .decorations(false);
             let attributes = if self.state.0.layers.is_some() {
-                attributes.layer(LayerAttributes::uncounted())
+                attributes.layer(LayerAttributes::default())
             } else {
                 attributes
             };

@@ -132,6 +132,10 @@ pub(super) struct Reader {
 /// Results of one readiness poll, for socket dispatch and the main-loop wake.
 pub(super) struct Readiness {
     /// The shared display has bytes (or reported closure).
+    #[cfg_attr(
+        all(target_os = "linux", not(test)),
+        expect(dead_code, reason = "the loop of the windows reads the display there")
+    )]
     pub(super) display: bool,
     /// One or more completed pipes have replies for the window.
     pub(super) transfers: bool,

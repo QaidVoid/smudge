@@ -1,0 +1,202 @@
+it left down 'a' "a"
+it left up 'a' "a"
+it left down '1' "1"
+it left up '1' "1"
+it left down Enter "\r"
+it left up Enter "\r"
+it left down Escape "\u{1b}"
+it left up Escape "\u{1b}"
+it left down Tab "\t"
+it left up Tab "\t"
+it left down Space " "
+it left up Space " "
+it left down Backspace "\u{8}"
+it left up Backspace "\u{8}"
+it left down Delete "\u{7f}"
+it left up Delete "\u{7f}"
+it left down Other
+it left up Other
+it left down Home
+it left up Home
+it left down ArrowUp
+it left up ArrowUp
+it left down PageUp
+it left up PageUp
+it left down ArrowLeft
+it left up ArrowLeft
+it left down ArrowRight
+it left up ArrowRight
+it left down End
+it left up End
+it left down ArrowDown
+it left up ArrowDown
+it left down PageDown
+it left up PageDown
+it left down Function(1)
+it left up Function(1)
+it left down Function(12)
+it left up Function(12)
+it left down Other
+it left up Other
+it left down Other
+it left up Other
+it left down Other
+it left up Other
+it left down Other
+it left up Other
+it left down Other
+it left up control Other
+it left down Other
+it left up shift Other
+it left down Other
+it left up alt Other
+it left down Other
+it left up Other
+it left down Other
+it left up Other
+it left down Other
+it left up Other
+it left down Other
+it left up meta Other
+it left down '7' "7"
+it left up '7' "7"
+it left down '8' "8"
+it left up '8' "8"
+it left down '5' "5"
+it left up '5' "5"
+it left down '.' "."
+it left up '.' "."
+it left down Enter "\r"
+it left up Enter "\r"
+it left down '/' "/"
+it left up '/' "/"
+it left down '*' "*"
+it left up '*' "*"
+it left down '-' "-"
+it left up '-' "-"
+it left down '+' "+"
+it left up '+' "+"
+it left down Enter
+it left up Enter
+it left down Enter
+it left up Enter
+it left down ' ' " "
+it left up ' ' " "
+it left down '7' "7"
+it left up '7' "7"
+it left down '8' "8"
+it left up '8' "8"
+it left down '5' "5"
+it left up '5' "5"
+it left down '.' "."
+it left up '.' "."
+it left down Enter "\r"
+it left up Enter "\r"
+it left down shift 'A' "A"
+it left up shift 'A' "A"
+it left down shift '!' "!"
+it left up shift '!' "!"
+it left down shift Tab
+it left up shift Tab
+it left down shift Space " "
+it left up shift Space " "
+it left down shift '"' "\""
+it left up shift '"' "\""
+it left down shift Home
+it left up shift Home
+it left down 'A' "A"
+it left up 'A' "A"
+it left down '1' "1"
+it left up '1' "1"
+it left down ''' "'"
+it left up ''' "'"
+it left down shift 'a' "a"
+it left up shift 'a' "a"
+it left down shift 'A' "A"
+it left up 'a' "a"
+it left down 'é' "é"
+it left up 'é' "é"
+it left down '€' "€"
+it left up '€' "€"
+it left down 'ß' "ß"
+it left up 'ß' "ß"
+it left down shift 'É' "É"
+it left up shift 'É' "É"
+it left down 'É' "É"
+it left up 'É' "É"
+it left down control 'c' "c"
+it left up control 'c' "c"
+it left down control Space " "
+it left up control Space " "
+it left down control Enter "\r"
+it left up control Enter "\r"
+it left down control '2' "2"
+it left up control '2' "2"
+it left down shift control 'C' "C"
+it left up shift control 'C' "C"
+it left down alt 'a' "a"
+it left up alt 'a' "a"
+it left down meta 'x' "x"
+it left up meta 'x' "x"
+it left down 'ф' "ф"
+it left up 'ф' "ф"
+it left down 'й' "й"
+it left up 'й' "й"
+it left down 'э' "э"
+it left up 'э' "э"
+it left down '1' "1"
+it left up '1' "1"
+it left down Enter "\r"
+it left up Enter "\r"
+it left down shift 'Ф' "Ф"
+it left up shift 'Ф' "Ф"
+it left down 'Ф' "Ф"
+it left up 'Ф' "Ф"
+it left down control 'с' "с"
+it left up control 'с' "с"
+it left down 'ф' "ф"
+it left up 'ф' "ф"
+it left down Other
+it left up Other
+it left down 'é' "é"
+it left up 'e' "e"
+it left down Other
+it left up Other
+it left down '´' "´"
+it left up Other
+it left down Other
+it left up Other
+it left down Space "'"
+it left up Space " "
+it left down 'a' "a"
+it left up 'a' "a"
+it left down Other
+it left up Other
+it left down Other
+it left up 'x' "x"
+it left down 'a' "a"
+it left up 'a' "a"
+it left down Other
+it left up Other
+it left down Other
+it left up shift Other
+it left down 'é' "é"
+it left up 'e' "e"
+it left down Other
+it left up Other
+it left down Other
+it left up 'a' "a"
+it left down 'æ' "æ"
+it left up 'e' "e"
+it left down Other
+it left up Other
+it left down Other
+it left up 'q' "q"
+it left down 'two q' "two q"
+it left up 'q' "q"
+it left down Other
+it left up Other
+it left down '€' "€"
+it left up 'e' "e"
+it left down Function(12)
+it left up Function(12)

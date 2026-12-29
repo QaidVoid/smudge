@@ -1,8 +1,11 @@
 //! The monitors as plain values, and where a window goes on one.
 
-use dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position};
+#[cfg(not(target_os = "linux"))]
+use dpi::Position;
+use dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use smudge_core::geometry::{Point, Size};
 use smudge_core::window::{Output, OutputId};
+#[cfg(not(target_os = "linux"))]
 use winit::monitor::MonitorHandle;
 
 /// A monitor as the windowing library describes it.
@@ -21,6 +24,7 @@ pub(crate) struct Monitor {
 }
 
 impl Monitor {
+    #[cfg(not(target_os = "linux"))]
     /// Reads everything about a monitor at once. On Windows the windowing
     /// library panics when the monitor has just gone, so ask only for one that
     /// it listed a moment ago.
@@ -100,11 +104,12 @@ impl Place {
         PhysicalPosition::new(place.x.round() as i32, place.y.round() as i32)
     }
 
-    /// Returns the position as the window system counts it.
+    /// Returns the position as the windowing library counts it.
     ///
     /// The monitors of a Mac share one space of logical pixels. There the
     /// windowing library would divide a physical position by the scale the
     /// window has now, which can be that of another monitor.
+    #[cfg(not(target_os = "linux"))]
     pub(super) fn position(self) -> Position {
         if cfg!(target_os = "macos") {
             self.logical.into()
@@ -150,6 +155,7 @@ impl<H: PartialEq> Monitors<H> {
 
     /// Returns the id of the monitor that the windowing library calls
     /// `handle`.
+    #[cfg(any(test, not(target_os = "linux")))]
     pub(crate) fn id(&self, handle: &H) -> Option<OutputId> {
         let found = self.0.iter().find(|(_, known, _)| known == handle);
         found.map(|(id, ..)| *id)

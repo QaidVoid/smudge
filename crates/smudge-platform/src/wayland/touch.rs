@@ -147,6 +147,9 @@ impl Dispatch<WlTouch, u32> for State {
                 x,
                 y,
             } => {
+                if let Some(data) = &shell.data {
+                    data.pressed(global, serial);
+                }
                 if let Some(before) = seats.lift(global, number) {
                     seats.cancel(&before);
                 }

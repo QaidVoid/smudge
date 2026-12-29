@@ -17,7 +17,7 @@ use smudge_platform::{
 use crate::layers::{PLAIN, exit, hidden, listen_for, offer, settle, shown, strip};
 use crate::linux::{Check, this};
 use crate::scripted::Scripted;
-use crate::server::{BACKEND, Client, Wayland, wait_for};
+use crate::server::{Client, Wayland, wait_for};
 use crate::toplevels::fronts;
 
 pub(crate) const CHECKS: &[(&str, Check)] = &[
@@ -42,7 +42,6 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
 /// Starts the app on `compositor`, and waits until it hears of its own start.
 fn first(compositor: &Scripted, name: &str) -> Client {
     let mut command = compositor.client(&this(name));
-    command.env(BACKEND, "native");
     command.env("XDG_ACTIVATION_TOKEN", "of the first");
     let client = Client::start(command);
     assert_eq!(client.line().as_deref(), Some("[] None"));

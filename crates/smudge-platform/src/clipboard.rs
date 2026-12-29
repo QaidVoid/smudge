@@ -4,9 +4,9 @@
 //! reach the operating system's clipboard without the app doing anything.
 //! On a Wayland session whose compositor offers a data-control protocol, the
 //! clipboard talks to the compositor directly. Other Wayland windows use
-//! their core data device. If neither is available, try arboard; when that
-//! cannot be opened, the window falls back to the app's in-memory
-//! clipboard, which keeps the keys working inside the app.
+//! their core data device. Where the windowing library opens the windows, which it
+//! does everywhere but on Linux, arboard comes next. A window without any of them
+//! uses the app's in-memory clipboard, which keeps the keys working inside the app.
 
 #[cfg(all(
     feature = "wayland",
@@ -38,7 +38,10 @@ pub(crate) use wayland::{
 
 #[cfg(target_os = "macos")]
 use arboard::SetExtApple as _;
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "linux", target_os = "macos", target_os = "ios"))
+))]
 use arboard::SetExtLinux as _;
 #[cfg(windows)]
 use arboard::SetExtWindows as _;
@@ -49,9 +52,9 @@ pub(crate) fn open(
     core: impl FnOnce() -> Option<Box<dyn Clipboard>>,
 ) -> Option<Box<dyn Clipboard>> {
     first_available(open_data_control, core, || {
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "linux"))]
         return None;
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "linux")))]
         Some(Box::new(ArboardClipboard {
             inner: arboard::Clipboard::new().ok()?,
         }) as Box<dyn Clipboard>)
@@ -87,13 +90,13 @@ fn open_data_control() -> Option<Box<dyn Clipboard>> {
 }
 
 /// The operating system's clipboard, reached through arboard.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "linux")))]
 struct ArboardClipboard {
     /// The arboard clipboard, which talks to the platform.
     inner: arboard::Clipboard,
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "linux")))]
 impl Clipboard for ArboardClipboard {
     fn get(&mut self) -> Option<String> {
         // A read can fail while another application owns the clipboard, or

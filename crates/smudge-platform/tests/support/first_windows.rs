@@ -1,7 +1,5 @@
-//! An app that starts with an ordinary window, without the windowing library, on a
+//! An app that starts with an ordinary window, on a
 //! compositor that a check scripts.
-
-use std::process::Command;
 
 use crate::wayland;
 use wayland_protocols::xdg::shell::server::xdg_toplevel::State;
@@ -9,15 +7,15 @@ use wayland_protocols::xdg::shell::server::xdg_toplevel::State;
 use crate::layers::{PLAIN, WIDE, offer, settle, shown, start_with};
 use crate::linux::{Check, this};
 use crate::scripted::{Desk, Offer, Screen, Scripted};
-use crate::server::{BACKEND, Client, Wayland, wait_for};
+use crate::server::{Client, Wayland, wait_for};
 use crate::toplevels::{
-    BLUE, RED, corner, fronts, gone, shows_icon, start_native, still, striped, wait_for_size,
+    BLUE, RED, corner, fronts, gone, shows_icon, start_first, still, striped, wait_for_size,
 };
 
 pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
-        "only_the_chosen_backend_asks_for_windows",
-        only_the_chosen_backend_asks_for_windows,
+        "one_connection_alone_asks_for_windows",
+        one_connection_alone_asks_for_windows,
     ),
     (
         "a_first_window_opens_as_a_later_one_does",
@@ -78,29 +76,21 @@ pub(crate) fn tell_connection() {
     println!("connected {}", wayland::connection().is_some());
 }
 
-fn only_the_chosen_backend_asks_for_windows() -> Result<(), String> {
-    for (backend, own) in [("", false), ("native", true)] {
-        let compositor = Scripted::start("connects", offer(&[PLAIN]));
-        let mut client = start_with(&compositor, "first", |command| {
-            command.env(BACKEND, backend);
-        });
-        let (_, said) = client.until(|line| line.starts_with("connected"));
-        assert_eq!(said, Some(format!("connected {own}")), "{backend:?}");
-        compositor.wait("no window shows", |desk| {
-            let mut each = desk.surfaces.iter();
-            each.any(|one| one.picture.is_some()).then_some(())
-        });
-        settle(&compositor, &mut client);
-        let asked = compositor.with(|desk| desk.windowing);
-        assert_eq!(asked, 1, "{backend:?}");
-        assert!(client.finish());
-    }
+fn one_connection_alone_asks_for_windows() -> Result<(), String> {
+    let compositor = Scripted::start("connects", offer(&[PLAIN]));
+    let mut client = start_first(&compositor, "first");
+    let (_, said) = client.until(|line| line.starts_with("connected"));
+    assert_eq!(said.as_deref(), Some("connected true"));
+    shown(&compositor, 0);
+    settle(&compositor, &mut client);
+    assert_eq!(compositor.with(|desk| desk.windowing), 1);
+    assert!(client.finish());
     Ok(())
 }
 
 fn a_first_window_opens_as_a_later_one_does() -> Result<(), String> {
     let compositor = Scripted::start("first", offer(&[PLAIN]));
-    let mut client = start_native(&compositor, "first");
+    let mut client = start_first(&compositor, "first");
     let trace = shown(&compositor, 0);
     let first = [
         "get_toplevel",
@@ -138,7 +128,7 @@ fn a_first_window_has_the_frame_that_nobody_else_draws() -> Result<(), String> {
             ..offer(&[PLAIN])
         };
         let compositor = Scripted::start("first-framed", offer);
-        let client = start_native(&compositor, name);
+        let client = start_first(&compositor, name);
         assert_eq!(corner(&compositor, 0), wanted, "{name}, {decorations}");
         wait_for_size(&compositor, 0, (300, 200));
         assert!(client.finish());
@@ -148,7 +138,7 @@ fn a_first_window_has_the_frame_that_nobody_else_draws() -> Result<(), String> {
 
 fn the_app_ends_when_a_person_closes_its_first_window() -> Result<(), String> {
     let compositor = Scripted::start("first-closes", offer(&[PLAIN]));
-    let mut client = start_native(&compositor, "first");
+    let mut client = start_first(&compositor, "first");
     shown(&compositor, 0);
     client.say("open bare");
     shown(&compositor, 1);
@@ -163,7 +153,7 @@ fn the_app_ends_when_a_person_closes_its_first_window() -> Result<(), String> {
 fn a_first_window_that_starts_hidden_shows_and_ends_the_run() -> Result<(), String> {
     for name in ["first-hidden", "first-hidden-last"] {
         let compositor = Scripted::start("first-hidden", offer(&[PLAIN]));
-        let mut client = start_native(&compositor, name);
+        let mut client = start_first(&compositor, name);
         settle(&compositor, &mut client);
         let surfaces = compositor.with(|desk| desk.surfaces.len());
         assert_eq!(surfaces, 0, "nobody showed {name}");
@@ -184,7 +174,7 @@ fn a_first_window_that_hides_comes_back_with_its_size_and_frame() -> Result<(), 
         ..offer(&[PLAIN])
     };
     let compositor = Scripted::start("first-hides", bare);
-    let mut client = start_native(&compositor, "first-framed");
+    let mut client = start_first(&compositor, "first-framed");
     shown(&compositor, 0);
     compositor.with(|desk| desk.tell(0, (320, 240), &[]));
     wait_for_size(&compositor, 0, (320, 240));
@@ -213,7 +203,7 @@ fn a_first_window_shows_its_icon() -> Result<(), String> {
         ..offer(&[sharp])
     };
     let compositor = Scripted::start("first-icon", icons);
-    let mut client = start_native(&compositor, "first-icon");
+    let mut client = start_first(&compositor, "first-icon");
     shows_icon(&compositor, 0, striped(RED, RED));
     client.say("icon icon red blue");
     shows_icon(&compositor, 0, striped(RED, BLUE));
@@ -221,7 +211,7 @@ fn a_first_window_shows_its_icon() -> Result<(), String> {
     shows_icon(&compositor, 0, Vec::new());
     assert!(client.finish());
 
-    let mut client = start_native(&compositor, "first-icon-hidden");
+    let mut client = start_first(&compositor, "first-icon-hidden");
     settle(&compositor, &mut client);
     client.say("show icon");
     shows_icon(&compositor, 1, striped(RED, RED));
@@ -231,7 +221,7 @@ fn a_first_window_shows_its_icon() -> Result<(), String> {
 
 fn a_strip_opens_beside_an_ordinary_first_window() -> Result<(), String> {
     let compositor = Scripted::start("beside", offer(&[PLAIN, WIDE]));
-    let mut client = start_native(&compositor, "first");
+    let mut client = start_first(&compositor, "first");
     shown(&compositor, 0);
     client.say("open strip");
     let trace = shown(&compositor, 1);
@@ -252,7 +242,7 @@ fn an_ordinary_first_window_needs_no_desktop_shell() -> Result<(), String> {
         ..offer(&[PLAIN])
     };
     let compositor = Scripted::start("no-shell", plain);
-    let mut client = start_native(&compositor, "first");
+    let mut client = start_first(&compositor, "first");
     shown(&compositor, 0);
     client.say("open strip");
     let (lines, last) = client.until(|line| line == "strip Failed(Unsupported(LayerShell))");
@@ -266,9 +256,7 @@ fn an_ordinary_first_window_needs_no_desktop_shell() -> Result<(), String> {
 fn a_first_window_uses_the_token_of_the_start() -> Result<(), String> {
     let compositor = Scripted::start("first-token", offer(&[PLAIN]));
     let mut client = start_with(&compositor, "first", |command| {
-        command
-            .env(BACKEND, "native")
-            .env("XDG_ACTIVATION_TOKEN", "of the start");
+        command.env("XDG_ACTIVATION_TOKEN", "of the start");
     });
     shown(&compositor, 0);
     client.say("open bare");
@@ -286,7 +274,7 @@ fn a_first_window_draws_when_the_compositor_asks_for_it() -> Result<(), String> 
         ..offer(&[PLAIN])
     };
     let compositor = Scripted::start("first-paced", old);
-    let mut client = start_native(&compositor, "first");
+    let mut client = start_first(&compositor, "first");
     shown(&compositor, 0);
     settle(&compositor, &mut client);
     compositor.with(|desk| desk.holds_frames = true);
@@ -310,7 +298,7 @@ fn a_first_window_draws_when_the_compositor_asks_for_it() -> Result<(), String> 
 
 fn a_first_window_never_writes_a_buffer_that_is_held() -> Result<(), String> {
     let compositor = Scripted::start("first-held", offer(&[PLAIN]));
-    let mut client = start_native(&compositor, "first");
+    let mut client = start_first(&compositor, "first");
     shown(&compositor, 0);
     settle(&compositor, &mut client);
     compositor.with(|desk| desk.keeps_buffers = true);
@@ -343,8 +331,7 @@ fn a_first_window_repaints_what_it_would_draw_anew() -> Result<(), String> {
     let session = Wayland::start("repaints", &needs)?;
     for scale in [1.0, 1.25, 2.0] {
         session.arrange((1280, 720), scale);
-        let mut command = session.client(&this("first"));
-        command.env(BACKEND, "native");
+        let command = session.client(&this("first"));
         let mut client = Client::start(command);
         let (lines, there) = client.until(|line| line.starts_with("plain on "));
         assert!(there.is_some(), "{lines:#?}");
@@ -372,29 +359,25 @@ fn a_first_window_repaints_what_it_would_draw_anew() -> Result<(), String> {
 
 fn an_app_says_why_its_first_window_cannot_open() -> Result<(), String> {
     let compositor = Scripted::start("first-why", offer(&[PLAIN]));
-    let native = |name: &str| {
+    let says = |name: &str, compositors: [Option<&str>; 2], reason: &str| {
         let mut command = compositor.client(&this(name));
-        command.env(BACKEND, "native");
-        command
-    };
-    let mut nowhere = native("first");
-    nowhere.env_remove("WAYLAND_DISPLAY");
-    let mut wrong = native("first");
-    wrong.env("WAYLAND_DISPLAY", "wayland-of-nobody");
-    let unknown = |name: &str| {
-        let mut command = compositor.client(&this(name));
-        command.env(BACKEND, "Native");
-        command
-    };
-    let known = "SMUDGE_BACKEND is set to \"Native\"; expected native";
-    let says = |command: Command, reason: &str| {
+        for (variable, value) in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+            .iter()
+            .zip(compositors)
+        {
+            command.env_remove(variable);
+            command.envs(value.map(|value| (variable, value)));
+        }
         let said = Client::start(command).line().unwrap_or_default();
         assert!(said.contains(reason), "{said}");
     };
-    says(nowhere, "the session has no Wayland compositor");
-    says(wrong, "the compositor could not be reached: ");
-    says(unknown("first"), known);
-    says(unknown("strips"), known);
+    let nowhere = "neither WAYLAND_DISPLAY nor DISPLAY names one";
+    says("first", [None, None], nowhere);
+    says("first", [Some(""), Some("")], nowhere);
+    let unreachable = "the compositor could not be reached: ";
+    says("first", [Some("wayland-of-nobody"), None], unreachable);
+    says("first", [None, Some("none")], unreachable);
+    says("strips", [None, None], "missing LayerShell");
     assert_eq!(compositor.with(|desk| desk.surfaces.len()), 0);
 
     let none = Offer {
@@ -402,7 +385,7 @@ fn an_app_says_why_its_first_window_cannot_open() -> Result<(), String> {
         ..offer(&[PLAIN])
     };
     let compositor = Scripted::start("first-none", none);
-    let client = start_native(&compositor, "first");
+    let client = start_first(&compositor, "first");
     assert_eq!(client.line().as_deref(), Some("missing Toplevel"));
     Ok(())
 }

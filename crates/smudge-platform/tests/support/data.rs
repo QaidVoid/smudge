@@ -45,6 +45,7 @@ use crate::layers::{
 use crate::linux::{Check, this};
 use crate::scripted::{Desk, Offer, Scripted};
 use crate::server::{Client, Wayland, wait_for};
+use crate::touch::{down, equip};
 
 /// The type of plain text that programs of today agree on.
 const TEXT: &str = "text/plain;charset=utf-8";
@@ -65,6 +66,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         text_goes_from_one_app_to_another,
     ),
     (
+        "an_app_behind_another_one_copies_on_a_real_compositor",
+        an_app_behind_another_one_copies_on_a_real_compositor,
+    ),
+    (
         "an_app_pastes_its_own_text_without_a_pipe",
         an_app_pastes_its_own_text_without_a_pipe,
     ),
@@ -80,6 +85,14 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_copy_that_the_compositor_drops_fails",
         a_copy_that_the_compositor_drops_fails,
+    ),
+    (
+        "a_copy_that_loses_the_keyboard_meanwhile_stays",
+        a_copy_that_loses_the_keyboard_meanwhile_stays,
+    ),
+    (
+        "an_app_with_a_clipboard_binds_each_device_once",
+        an_app_with_a_clipboard_binds_each_device_once,
     ),
     (
         "a_program_that_never_sends_leaves_the_app_alone",
@@ -187,6 +200,8 @@ pub(crate) struct Data {
     pub(crate) copies: Vec<(usize, u32)>,
     /// Whether a copy changes nothing, as after a newer one of another program.
     pub(crate) refuses: bool,
+    /// Whether the client loses the keyboard with its next copy, and hears nothing of it.
+    blurs: bool,
     /// The types that the clients asked for.
     pub(crate) asked: Vec<String>,
     /// The pipes that wait for the check to write into them.
@@ -465,6 +480,9 @@ impl Dispatch<WlDataDevice, usize> for Desk {
         let at = desk
             .surface_of_client(client)
             .expect("a client with a surface");
+        if std::mem::take(&mut desk.data.blurs) {
+            return desk.blur(*seat, at);
+        }
         desk.tell_clipboard(*seat, at);
     }
 }
@@ -657,6 +675,12 @@ fn a_copy_names_the_newest_press_of_its_seat() -> Result<(), String> {
         [(0, 3)],
         "the newest, not the highest"
     );
+
+    equip(&compositor, true);
+    compositor.with(|desk| desk.touch(0, down(21, 0, 5.0, 5.0)));
+    settle(&compositor, &mut client);
+    ask(&mut client, "copy on a finger");
+    assert_eq!(copies(&compositor)[3..], [(0, 21)]);
     assert!(client.finish());
     Ok(())
 }
@@ -687,6 +711,35 @@ fn a_copy_that_the_compositor_drops_fails() -> Result<(), String> {
     compositor.with(|desk| desk.data.refuses = true);
     assert_eq!(ask(&mut client, "copy second"), "copied false");
     assert_eq!(ask(&mut client, "paste"), "pasted first");
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_copy_that_loses_the_keyboard_meanwhile_stays() -> Result<(), String> {
+    let compositor = compositor("blurs-it", 1);
+    let mut client = app(&compositor, 0);
+    compositor.with(|desk| {
+        desk.focus(0, 5, 0);
+        desk.data.blurs = true;
+    });
+    settle(&compositor, &mut client);
+    assert_eq!(ask(&mut client, "copy text"), "copied false");
+    settle(&compositor, &mut client);
+    let sources = compositor.with(|desk| desk.data.sources.len());
+    assert_eq!(sources, 1, "the compositor has the text");
+    compositor.with(|desk| desk.focus(0, 6, 0));
+    settle(&compositor, &mut client);
+    assert_eq!(ask(&mut client, "paste"), "pasted text");
+    assert_eq!(compositor.with(|desk| desk.data.asked.len()), 0);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn an_app_with_a_clipboard_binds_each_device_once() -> Result<(), String> {
+    let compositor = compositor("once", 2);
+    let client = app(&compositor, 0);
+    equip(&compositor, true);
+    assert_eq!(compositor.with(|desk| desk.devices()), (2, 2, 2));
     assert!(client.finish());
     Ok(())
 }
@@ -885,6 +938,24 @@ fn two_apps_share_text_on_a_real_compositor() -> Result<(), String> {
     share("share", "copy ある日", "copied true", |other| {
         ask(other, "paste") == "pasted ある日" && ask(other, "read") == "read ある日"
     })
+}
+
+/// The compositor lets a program copy that has no keyboard, through data control.
+fn an_app_behind_another_one_copies_on_a_real_compositor() -> Result<(), String> {
+    let session = Wayland::start("behind", &[("zwlr_layer_shell_v1", 4)])?;
+    let mut one = Client::start(session.client(&this("copies")));
+    assert_eq!(ask(&mut one, "copy before"), "copied true");
+    let mut other = Client::start(session.client(&this("copies")));
+    let arrived = wait_for(|| (ask(&mut other, "paste") == "pasted before").then_some(()));
+    assert!(arrived.is_some(), "the first text does not arrive");
+    assert_eq!(ask(&mut one, "copy after"), "copied true");
+    let arrived = wait_for(|| (ask(&mut other, "paste") == "pasted after").then_some(()));
+    assert!(
+        arrived.is_some(),
+        "the text of the app behind does not arrive"
+    );
+    assert!(other.finish() && one.finish());
+    Ok(())
 }
 
 /// Starts two apps on a real compositor. The first one answers `done` to `says`,

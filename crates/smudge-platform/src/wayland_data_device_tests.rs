@@ -18,7 +18,7 @@ use smudge_core::window::SurfaceId;
 use smudge_test::Harness;
 use wayland_client::protocol::{
     wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_keyboard, wl_pointer,
-    wl_registry, wl_seat, wl_surface, wl_touch,
+    wl_registry, wl_seat, wl_surface,
 };
 use wayland_client::{ConnectError, Connection, Dispatch, Proxy, QueueHandle, WEnum};
 
@@ -214,13 +214,10 @@ fn inert_seats() -> Option<(Connection, State)> {
     let mut state = State::default();
     for name in [7, 8] {
         let backend = conn.backend().downgrade();
-        let mut seat = Seat::new(
+        let seat = Seat::new(
             wl_seat::WlSeat::inert(backend.clone()),
-            wl_data_device::WlDataDevice::inert(backend.clone()),
+            wl_data_device::WlDataDevice::inert(backend),
         );
-        seat.keyboard = Some(wl_keyboard::WlKeyboard::inert(backend.clone()));
-        seat.pointer = Some(wl_pointer::WlPointer::inert(backend.clone()));
-        seat.touch = Some(wl_touch::WlTouch::inert(backend));
         state.seats.insert(name, seat);
     }
     Some((conn, state))
@@ -233,68 +230,41 @@ fn serials_follow_input_dispatch_order_and_stay_on_the_keyboard_seat() {
     };
     let queue = conn.new_event_queue::<State>().handle();
     let backend = conn.backend().downgrade();
-    let keyboard = wl_keyboard::WlKeyboard::inert(backend.clone());
-    let pointer = wl_pointer::WlPointer::inert(backend.clone());
-    let touch = wl_touch::WlTouch::inert(backend.clone());
     let surface = wl_surface::WlSurface::inert(backend);
     let enter = |state: &mut State, seat, serial| {
-        State::event(
-            state,
-            &keyboard,
-            wl_keyboard::Event::Enter {
+        state.hear_keyboard(
+            seat,
+            &wl_keyboard::Event::Enter {
                 serial,
                 surface: surface.clone(),
                 keys: Vec::new(),
             },
-            &seat,
             &conn,
             &queue,
         )
     };
     enter(&mut state, 8, 4);
     enter(&mut state, 7, u32::MAX);
-    State::event(
-        &mut state,
-        &pointer,
-        wl_pointer::Event::Button {
+    state.hear_pointer(
+        7,
+        &wl_pointer::Event::Button {
             serial: 0,
             time: 0,
             button: 272,
             state: WEnum::Value(wl_pointer::ButtonState::Pressed),
         },
-        &7,
-        &conn,
-        &queue,
     );
     assert_eq!(state.focused_seat().and_then(|seat| seat.serial), Some(0));
-    State::event(
-        &mut state,
-        &touch,
-        wl_touch::Event::Down {
-            serial: 1,
-            time: 0,
-            surface: surface.clone(),
-            id: 1,
-            x: 0.0,
-            y: 0.0,
-        },
-        &7,
-        &conn,
-        &queue,
-    );
+    state.serial(7, 1, false);
     assert_eq!(state.focused_seat().and_then(|seat| seat.serial), Some(1));
-    State::event(
-        &mut state,
-        &pointer,
-        wl_pointer::Event::Button {
+    state.hear_pointer(
+        8,
+        &wl_pointer::Event::Button {
             serial: 2,
             time: 0,
             button: 272,
             state: WEnum::Value(wl_pointer::ButtonState::Pressed),
         },
-        &8,
-        &conn,
-        &queue,
     );
     assert_eq!(
         state.keyboard_seat,
@@ -302,16 +272,14 @@ fn serials_follow_input_dispatch_order_and_stay_on_the_keyboard_seat() {
         "pointer must not choose another seat"
     );
     assert_eq!(state.focused_seat().and_then(|seat| seat.serial), Some(1));
-    State::event(
-        &mut state,
-        &keyboard,
-        wl_keyboard::Event::Key {
+    state.hear_keyboard(
+        8,
+        &wl_keyboard::Event::Key {
             serial: 3,
             time: 0,
             key: 30,
             state: WEnum::Value(wl_keyboard::KeyState::Pressed),
         },
-        &8,
         &conn,
         &queue,
     );
@@ -384,28 +352,23 @@ fn copy_refuses_a_lost_focus_even_when_another_seat_keeps_focus() {
     };
     let queue = conn.new_event_queue::<State>().handle();
     let backend = conn.backend().downgrade();
-    let keyboard = wl_keyboard::WlKeyboard::inert(backend.clone());
     let surface = wl_surface::WlSurface::inert(backend.clone());
     state.manager = Some(wl_data_device_manager::WlDataDeviceManager::inert(backend));
     for name in [8, 7] {
-        State::event(
-            &mut state,
-            &keyboard,
-            wl_keyboard::Event::Enter {
+        state.hear_keyboard(
+            name,
+            &wl_keyboard::Event::Enter {
                 serial: name,
                 surface: surface.clone(),
                 keys: Vec::new(),
             },
-            &name,
             &conn,
             &queue,
         );
     }
-    State::event(
-        &mut state,
-        &keyboard,
-        wl_keyboard::Event::Leave { serial: 9, surface },
-        &7,
+    state.hear_keyboard(
+        7,
+        &wl_keyboard::Event::Leave { serial: 9, surface },
         &conn,
         &queue,
     );
@@ -601,6 +564,8 @@ fn selection_must_echo_this_copy_not_an_unrelated_offer() {
             state.seats.get_mut(&7).expect("seat").lose_focus();
         }
         assert_eq!(state.finish_copy(pending, sync), success);
+        assert!(source.is_alive(), "the app may have lost the keyboard");
+        state.settle_copies();
         assert_eq!(
             source.is_alive(),
             matching,
@@ -815,17 +780,14 @@ fn a_refocus_enter_cannot_settle_before_its_selection_arrives() {
             observed: false,
             barrier: Arc::clone(&old_barrier),
         });
-        let keyboard = seat.keyboard.as_ref().expect("keyboard").clone();
         let surface = wl_surface::WlSurface::inert(conn.backend().downgrade());
-        State::event(
-            &mut state,
-            &keyboard,
-            wl_keyboard::Event::Enter {
+        state.hear_keyboard(
+            7,
+            &wl_keyboard::Event::Enter {
                 serial: 20,
                 surface,
                 keys: Vec::new(),
             },
-            &7,
             &conn,
             &queue,
         );

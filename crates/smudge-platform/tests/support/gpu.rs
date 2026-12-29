@@ -1,4 +1,4 @@
-//! The GPU renderer on windows without the windowing library, drawn by a software
+//! The GPU renderer on windows, drawn by a software
 //! Vulkan driver into memory that the scripted compositor can read.
 
 use std::fs;
@@ -11,7 +11,7 @@ use crate::layers::{PLAIN, WIDE, offer, settle, shown, start_with};
 use crate::linux::Check;
 use crate::locks::{covered, lock_with};
 use crate::scripted::{Desk, EVERYTHING, Offer, Picture, Scripted};
-use crate::server::{BACKEND, Client};
+use crate::server::Client;
 use crate::toplevels::{gone, wait_for_size};
 
 pub(crate) const CHECKS: &[(&str, Check)] = &[
@@ -74,10 +74,7 @@ pub(crate) fn software() -> Option<PathBuf> {
 /// Makes `command` a client whose windows the `choice` of a renderer draws, with
 /// no Vulkan driver but `driver`.
 pub(crate) fn draws(command: &mut Command, choice: &str, driver: &Path) {
-    command
-        .env(BACKEND, "native")
-        .env("SMUDGE_RENDERER", choice)
-        .env(DRIVERS, driver);
+    command.env("SMUDGE_RENDERER", choice).env(DRIVERS, driver);
 }
 
 fn start(compositor: &Scripted, name: &str, choice: &str, driver: &Path) -> Client {

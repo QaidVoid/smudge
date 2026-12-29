@@ -48,6 +48,9 @@ mod layers;
 #[path = "support/locks.rs"]
 mod locks;
 #[cfg(target_os = "linux")]
+#[path = "support/mutter.rs"]
+mod mutter;
+#[cfg(target_os = "linux")]
 #[path = "support/own.rs"]
 mod own;
 #[cfg(target_os = "linux")]
@@ -135,16 +138,14 @@ mod linux {
     use smudge_core::style::{Align, px};
     use smudge_core::timer;
     use smudge_core::widget::panel;
-    use smudge_core::window::{self, Capability, LayerAttributes, WindowAttributes};
+    use smudge_core::window::{self, Capability, WindowAttributes};
     use smudge_platform::{RunUntil, WindowOptions, run_with};
     use smudge_text::label;
     use smudge_widgets::{button, column, row};
 
     #[cfg(feature = "a11y")]
     use crate::readers::{CHECKS as READERS, client as reader};
-    use crate::server::{
-        BACKEND, Client, NATIVE, ON_X11, Wayland, private, private_dir, required, wait_for,
-    };
+    use crate::server::{Client, ON_X11, Wayland, private, private_dir, required, wait_for};
 
     #[cfg(feature = "x11")]
     use crate::x11::CHECKS as X11;
@@ -263,10 +264,6 @@ mod linux {
             a_held_key_repeats_in_an_idle_wayland_window,
         ),
         (
-            "a_strip_beside_an_ordinary_window_is_refused",
-            a_strip_beside_an_ordinary_window_is_refused,
-        ),
-        (
             "a_wayland_window_covers_the_monitor_it_asks_for",
             a_wayland_window_covers_the_monitor_it_asks_for,
         ),
@@ -279,8 +276,8 @@ mod linux {
             an_x11_app_ends_without_an_error_while_a_second_window_is_open,
         ),
         (
-            "an_x11_window_without_winit_loads_no_library_of_the_window_system",
-            an_x11_window_without_winit_loads_no_library_of_the_window_system,
+            "an_x11_window_loads_no_library_of_the_window_system",
+            an_x11_window_loads_no_library_of_the_window_system,
         ),
         (
             "timers_go_on_while_an_animated_wayland_window_is_covered",
@@ -288,54 +285,15 @@ mod linux {
         ),
     ];
 
-    /// The checks of files about other things that start a client with an ordinary
-    /// window. They run once more without the windowing library, as every check of
-    /// [`CHECKS`] and of `hiding` does.
-    const WITH_WINDOWS: &[&str] = &[
-        "a_strip_docks_sleeps_and_takes_clicks",
-        "the_same_keys_mean_the_same_in_a_strip_and_in_a_window",
-        "an_overlay_takes_the_keyboard_and_closes_with_escape",
-        "a_menu_of_a_panel_takes_the_keys_and_gives_them_back",
-        "a_started_program_comes_to_the_front",
-        "a_later_start_reaches_an_app_without_a_window",
-        "a_dragged_wayland_window_content_reaches_another_program",
-    ];
-
-    /// Why a check says nothing about any backend.
-    const NO_WINDOW: &str = "it opens no window";
-
-    /// The checks with ordinary windows of the windowing library that do not run once
-    /// more without it, each with the reason. Those about X11 are not in here.
-    const NOT_NATIVE: &[(&str, &str)] = &[
-        (
-            "a_child_gets_no_descriptor_but_the_standard_ones",
-            NO_WINDOW,
-        ),
-        (
-            "the_compositor_keeps_its_x_server_out_of_the_shared_directory",
-            NO_WINDOW,
-        ),
-        (
-            "a_strip_beside_an_ordinary_window_is_refused",
-            "the strip opens, as a_strip_opens_beside_an_ordinary_first_window checks",
-        ),
-        (
-            "only_the_chosen_backend_asks_for_windows",
-            "it starts an app on each backend",
-        ),
-        (
-            "an_ordinary_first_window_leaves_the_app_a_connection_without_winit",
-            "it starts an app on each backend",
-        ),
-        (
-            "a_form_reads_the_same_on_both_backends",
-            "it starts an app on each backend",
-        ),
+    /// The checks that open no window, and so need no window system.
+    const WITHOUT_WINDOWS: &[&str] = &[
+        "a_child_gets_no_descriptor_but_the_standard_ones",
+        "the_compositor_keeps_its_x_server_out_of_the_shared_directory",
     ];
 
     /// The checks with ordinary windows that run once more on the X server beside the
-    /// compositor, without the windowing library.
-    const ON_NATIVE_X11: &[&str] = &[
+    /// compositor.
+    const AGAIN_ON_X11: &[&str] = &[
         "a_wayland_window_opens_presents_and_closes",
         "a_window_drops_the_zero_bytes_of_its_names",
         "a_second_wayland_window_outlives_the_first",
@@ -355,23 +313,13 @@ mod linux {
         "the_first_x11_window_uses_the_token_of_the_start",
     ];
 
-    /// Returns why the check `name` does not run without the windowing library, if
-    /// it does not.
-    fn not_native(name: &str) -> Option<&'static str> {
-        if name.contains("x11") {
-            return Some("it is about X11");
-        }
-        let found = NOT_NATIVE.iter().find(|(not, _)| *not == name);
-        found.map(|(_, reason)| *reason)
-    }
-
     /// Returns whether this build has what the check `name` is about: Wayland, or X11
     /// where the name says so, and the features for a screen reader and the GPU.
     fn is_built(name: &str) -> bool {
         let system = if name.contains("x11") {
             cfg!(feature = "x11")
         } else {
-            cfg!(feature = "wayland") || NOT_NATIVE.contains(&(name, NO_WINDOW))
+            cfg!(feature = "wayland") || WITHOUT_WINDOWS.contains(&name)
         };
         system
             && (cfg!(feature = "a11y") || !name.contains("screen_reader"))
@@ -379,9 +327,8 @@ mod linux {
     }
 
     /// Runs every check, one after the other, and fails when one of them does. Names
-    /// as the arguments pick the checks that contain one of them. Those with an ordinary
-    /// window run once more with `native` before their name, and those that X11 can
-    /// pass with `native-x11`.
+    /// as the arguments pick the checks that contain one of them. Those that X11 can pass
+    /// too run once more with `x11` before their name.
     /// With [`CLIENT`] and a name as the arguments, the program is that client
     /// instead, which fails when its run does.
     pub(super) fn main() -> ExitCode {
@@ -416,7 +363,7 @@ mod linux {
             .chain(crate::pens::CHECKS)
             .chain(crate::own::CHECKS)
             .chain(crate::pointer_locks::CHECKS)
-            .chain(crate::server::mutter::CHECKS)
+            .chain(crate::mutter::CHECKS)
             .chain(READERS)
             .chain(X11)
             .chain(X11_WINDOWS)
@@ -430,35 +377,16 @@ mod linux {
             count += 1;
             failed += u32::from(!passes(name, check));
         }
-        NATIVE.store(true, Ordering::Relaxed);
-        let mut applies = true;
-        for (name, check) in checks.clone() {
-            let mut always = CHECKS.iter().chain(crate::hiding::CHECKS);
-            let has_window = always.any(|(own, _)| own == name)
-                || WITH_WINDOWS.contains(name)
-                || NOT_NATIVE.iter().any(|(not, _)| not == name);
-            let native = format!("native {name}");
-            if !cfg!(feature = "wayland") || !has_window || !is_picked(&native) {
-                continue;
-            }
-            if let Some(reason) = not_native(name) {
-                println!("test {native} ... does not apply: {reason}");
-                applies = false;
-            } else {
-                count += 1;
-                failed += u32::from(!passes(&native, check));
-            }
-        }
         ON_X11.store(true, Ordering::Relaxed);
         for (name, check) in checks {
-            let native = format!("native-x11 {name}");
-            if cfg!(feature = "x11") && ON_NATIVE_X11.contains(name) && is_picked(&native) {
+            let again = format!("x11 {name}");
+            if cfg!(feature = "x11") && AGAIN_ON_X11.contains(name) && is_picked(&again) {
                 count += 1;
-                failed += u32::from(!passes(&native, check));
+                failed += u32::from(!passes(&again, check));
             }
         }
         println!("{count} checks, {failed} failed");
-        if count == 0 && applies {
+        if count == 0 {
             println!("no check has a name with one of {names:?} in it");
         }
         ExitCode::from(u8::from(failed > 0))
@@ -562,15 +490,6 @@ mod linux {
         panel()
     }
 
-    /// Asks for a surface of a desktop shell with every press, and prints what
-    /// becomes of it.
-    fn shell_beside() -> impl IntoElement {
-        button("A strip").on_press(|| {
-            let strip = WindowAttributes::new().layer(LayerAttributes::new());
-            println!("{:?}", window::open(strip, panel).state());
-        })
-    }
-
     /// Runs as a client until the test closes the input.
     fn client(name: &str) -> ExitCode {
         if name == "wait" {
@@ -627,7 +546,6 @@ mod linux {
             "keys" => key_log().into_any(),
             "monitors" => covers().into_any(),
             "moves" => moves().into_any(),
-            "shell" => shell_beside().into_any(),
             _ => counter().into_any(),
         };
         let ended = run_with(options, build, |_| {
@@ -900,25 +818,6 @@ mod linux {
         Ok(())
     }
 
-    fn a_strip_beside_an_ordinary_window_is_refused() -> Result<(), String> {
-        const SPACE: u32 = 57;
-        const TAB: u32 = 15;
-        let session = Wayland::start("shell", UNION)?;
-        let client = Client::start(session.client(&this("shell")));
-        let shown = wait_for(|| session.titles().first().cloned());
-        assert_eq!(shown.as_deref(), Some(TITLE));
-        let press = |key| [true, false].map(|down| session.key(key, down));
-        press(TAB);
-        let next = || client.until(|line| line != "presented").1;
-        for _ in 0..2 {
-            press(SPACE);
-            let said = next();
-            assert_eq!(said.as_deref(), Some("Failed(Unsupported(LayerShell))"));
-        }
-        assert!(client.finish(), "the client ended with an error");
-        Ok(())
-    }
-
     fn a_wayland_window_covers_the_monitor_it_asks_for() -> Result<(), String> {
         let session = Wayland::start("monitors", UNION)?;
         let client = Client::start(session.client(&this("monitors")));
@@ -951,11 +850,9 @@ mod linux {
         Ok(())
     }
 
-    fn an_x11_window_without_winit_loads_no_library_of_the_window_system() -> Result<(), String> {
+    fn an_x11_window_loads_no_library_of_the_window_system() -> Result<(), String> {
         let session = Wayland::start("libraries", UNION)?;
-        let mut command = session.x11_client(&this("window"))?;
-        command.env(BACKEND, "native");
-        let client = Client::start(command);
+        let client = Client::start(session.x11_client(&this("window"))?);
         assert_eq!(client.line().as_deref(), Some("presented"));
         let maps = fs::read_to_string(format!("/proc/{}/maps", client.id()));
         let maps = maps.expect("the client runs");

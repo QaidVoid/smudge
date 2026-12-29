@@ -9,7 +9,10 @@
 use std::cell::RefCell;
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 use std::rc::{Rc, Weak};
-#[cfg(all(feature = "_window", not(target_os = "android")))]
+#[cfg(all(
+    feature = "_window",
+    not(any(target_os = "android", target_os = "linux"))
+))]
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,11 +27,17 @@ use smudge_gpu::wgpu::{AdapterInfo, DeviceType};
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 use smudge_gpu::{GpuDevice, GpuError};
 use web_time::Instant;
-#[cfg(all(feature = "_window", not(target_os = "android")))]
+#[cfg(all(
+    feature = "_window",
+    not(any(target_os = "android", target_os = "linux"))
+))]
 use winit::window::Window;
 
 use super::present::{Attempt, PresentStats, present_skipped};
-#[cfg(all(feature = "_window", not(target_os = "android")))]
+#[cfg(all(
+    feature = "_window",
+    not(any(target_os = "android", target_os = "linux"))
+))]
 use crate::backend::winit::SharedWindow;
 use crate::error::PlatformError;
 #[cfg(all(feature = "wayland", target_os = "linux"))]
@@ -83,13 +92,14 @@ thread_local! {
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 pub(crate) enum Target {
     /// A window of the windowing library.
+    #[cfg(not(target_os = "linux"))]
     Winit(Arc<Window>),
     /// A window on the Wayland connection of this crate.
     #[cfg(all(feature = "wayland", target_os = "linux"))]
     Wayland(Rc<Shown>),
     /// A window on the X11 connection of this crate.
     #[cfg(all(feature = "x11", target_os = "linux"))]
-    X11(Rc<crate::x11::Shown>, crate::x11::DebugBuild),
+    X11(Rc<crate::x11::Shown>),
 }
 
 #[cfg(all(feature = "_window", not(target_os = "android")))]
@@ -97,11 +107,12 @@ impl Target {
     /// Returns whether what is behind the window shows through it.
     fn is_see_through(&self) -> bool {
         match self {
+            #[cfg(not(target_os = "linux"))]
             Target::Winit(_) => false,
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Target::Wayland(shown) => shown.is_see_through(),
             #[cfg(all(feature = "x11", target_os = "linux"))]
-            Target::X11(shown, _) => shown.is_see_through(),
+            Target::X11(shown) => shown.is_see_through(),
         }
     }
 }
@@ -114,6 +125,7 @@ fn create_surface(
     window: &Target,
 ) -> Result<wgpu::Surface<'static>, String> {
     let surface = match window {
+        #[cfg(not(target_os = "linux"))]
         Target::Winit(window) => instance.create_surface(SharedWindow(Arc::clone(window))),
         #[cfg(all(feature = "wayland", target_os = "linux"))]
         Target::Wayland(shown) => {
@@ -121,7 +133,7 @@ fn create_surface(
             instance.create_surface(surface.ok_or("the window has no surface")?)
         }
         #[cfg(all(feature = "x11", target_os = "linux"))]
-        Target::X11(shown, _) => {
+        Target::X11(shown) => {
             instance.create_surface(shown.for_driver().ok_or("the window is gone")?)
         }
     };
@@ -318,28 +330,30 @@ impl GpuPath {
         over: Option<&FrameOutput<'_>>,
         driven: bool,
     ) -> Result<Attempt<(PresentStats, Duration)>, PlatformError> {
+        #[cfg(all(feature = "x11", not(feature = "wayland"), target_os = "linux"))]
+        let _ = driven;
         #[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "linux"))]
         let driven = match &self.window {
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Target::Wayland(shown) => !shown.is_unanswered() && (driven || !self.behind),
             #[cfg(all(feature = "x11", target_os = "linux"))]
-            Target::X11(shown, _) => {
+            Target::X11(shown) => {
                 self.behind |= shown.take_lost();
                 !self.behind
             }
-            Target::Winit(_) => driven,
         };
         if present_skipped(frame.damage, driven, false)
             && over.is_none_or(|over| over.damage.is_empty())
         {
-            #[cfg(all(feature = "wayland", target_os = "linux"))]
-            if let Target::Wayland(shown) = &self.window {
-                shown.await_next_frame();
-                shown.commit();
-            }
-            #[cfg(all(feature = "x11", target_os = "linux"))]
-            if let Target::X11(shown, _) = &self.window {
-                shown.presented();
+            #[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "linux"))]
+            match &self.window {
+                #[cfg(feature = "wayland")]
+                Target::Wayland(shown) => {
+                    shown.await_next_frame();
+                    shown.commit();
+                }
+                #[cfg(feature = "x11")]
+                Target::X11(shown) => shown.presented(),
             }
             return Ok(Attempt::Skipped);
         }
@@ -363,11 +377,12 @@ impl GpuPath {
         let acquire = acquire_start.elapsed();
         #[cfg(all(feature = "_window", not(target_os = "android")))]
         match &self.window {
+            #[cfg(not(target_os = "linux"))]
             Target::Winit(window) => window.pre_present_notify(),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Target::Wayland(shown) => shown.prepare_present(frame.clear_color.is_opaque()),
             #[cfg(all(feature = "x11", target_os = "linux"))]
-            Target::X11(..) => {}
+            Target::X11(_) => {}
         }
         let start = Instant::now();
         let drawn = match over {
@@ -377,16 +392,14 @@ impl GpuPath {
         drawn.map_err(|error| {
             PlatformError::Renderer(format!("the GPU renderer failed: {error}"))
         })?;
-        #[cfg(all(feature = "wayland", target_os = "linux"))]
-        if let Target::Wayland(shown) = &self.window {
-            shown.presented();
-        }
-        #[cfg(all(feature = "x11", target_os = "linux"))]
-        if let Target::X11(shown, _) = &self.window {
-            shown.presented();
-        }
         #[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "linux"))]
         {
+            match &self.window {
+                #[cfg(feature = "wayland")]
+                Target::Wayland(shown) => shown.presented(),
+                #[cfg(feature = "x11")]
+                Target::X11(shown) => shown.presented(),
+            }
             self.behind = false;
         }
         let raster = start.elapsed();

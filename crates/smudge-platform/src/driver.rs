@@ -1810,6 +1810,7 @@ impl Driver {
                 feature = "wayland",
                 unix,
                 not(any(
+                    target_os = "linux",
                     target_os = "redox",
                     target_family = "wasm",
                     target_os = "android",
@@ -2155,7 +2156,10 @@ impl Driver {
 
     /// Returns the surface with a widget that holds the pointer lock and wants
     /// raw motion.
-    #[cfg(all(feature = "_window", not(target_os = "android")))]
+    #[cfg(all(
+        feature = "_window",
+        not(any(target_os = "android", target_os = "linux"))
+    ))]
     pub(crate) fn pointer_lock(&self) -> Option<SurfaceId> {
         let mut panes = self.panes.iter();
         panes.find(|pane| pane.pointer_locked).map(|pane| pane.id)
@@ -2358,7 +2362,11 @@ pub(crate) fn apply_appearance(app: &mut App, report: crate::color_scheme::Appea
 }
 
 /// Returns the logical size a window with these attributes opens with.
-#[cfg(all(feature = "_window", not(target_os = "android")))]
+#[cfg(all(
+    feature = "_window",
+    not(target_os = "android"),
+    any(test, feature = "x11", not(target_os = "linux"))
+))]
 pub(crate) fn opening_size(options: &WindowAttributes) -> Size {
     let mut size = options.size;
     if let Some(min) = options.min_size {

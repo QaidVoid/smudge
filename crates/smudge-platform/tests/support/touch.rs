@@ -137,12 +137,12 @@ fn start(compositor: &Scripted, name: &str) -> Client {
 }
 
 /// Lets each seat have a touch screen or none, and waits until the client knows.
-fn equip(compositor: &Scripted, touches: bool) {
+pub(crate) fn equip(compositor: &Scripted, touches: bool) {
     let count = compositor.with(move |desk| {
         let mut devices = Capability::Pointer | Capability::Keyboard;
         devices.set(Capability::Touch, touches);
         desk.equip(devices);
-        desk.seats()
+        desk.keyboards()
     });
     compositor.wait("the client ignores its touch screens", move |desk| {
         let there = desk.touches();
@@ -151,7 +151,7 @@ fn equip(compositor: &Scripted, touches: bool) {
 }
 
 /// Puts the finger `id` down with `serial` at a place on a surface.
-fn down(serial: u32, id: i32, x: f64, y: f64) -> impl Fn(&WlTouch, &WlSurface) {
+pub(crate) fn down(serial: u32, id: i32, x: f64, y: f64) -> impl Fn(&WlTouch, &WlSurface) {
     move |touch, surface| touch.down(serial, serial, surface, id, x, y)
 }
 

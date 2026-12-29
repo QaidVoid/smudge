@@ -12,8 +12,7 @@
 //! crate links no window system, and an app runs in a host program through the
 //! `embed` module or in a window of another crate through [`backend`]. On Linux
 //! and the BSDs it stands for the `wayland` and the `x11` feature. One of them
-//! alone opens its windows on that window system only, and loads no library of
-//! the other. Elsewhere each of the three is the same.
+//! alone opens its windows on that window system only. Elsewhere each of the three is the same.
 //!
 //! On Android the crate builds without a windowing library, a clipboard, an
 //! accessibility adapter or desktop styles. Another crate provides the window
@@ -24,8 +23,8 @@
 //! `hot-reload` feature on Linux, which loads the patch libraries a patch
 //! builder sends, the one system call that reads the reduced-motion
 //! setting on Windows, and the one foreign-display call of the Wayland
-//! drag-and-drop client, which adopts the display the windowing library
-//! owns because a file drop reaches no other connection, and the lines that
+//! drag-and-drop client on the BSDs, which adopts the display the windowing
+//! library owns because a file drop reaches no other connection, and the lines that
 //! lend a window's Wayland surface or the number of an X11 window to a dialog
 //! library, because its handle types can be made only with unsafe code. Every other
 //! build forbids unsafe code.
@@ -35,10 +34,12 @@
         all(feature = "hot-reload", feature = "_window", target_os = "linux"),
         all(feature = "_window", target_os = "windows"),
         all(feature = "x11", not(feature = "gpu"), target_os = "linux"),
+        all(feature = "wayland", feature = "gpu", target_os = "linux"),
         all(
             feature = "wayland",
             unix,
             not(any(
+                target_os = "linux",
                 target_os = "redox",
                 target_family = "wasm",
                 target_os = "android",
@@ -54,10 +55,12 @@
         all(feature = "hot-reload", feature = "_window", target_os = "linux"),
         all(feature = "_window", target_os = "windows"),
         all(feature = "x11", not(feature = "gpu"), target_os = "linux"),
+        all(feature = "wayland", feature = "gpu", target_os = "linux"),
         all(
             feature = "wayland",
             unix,
             not(any(
+                target_os = "linux",
                 target_os = "redox",
                 target_family = "wasm",
                 target_os = "android",
@@ -87,7 +90,8 @@ pub mod backend;
 mod bell;
 #[cfg(all(
     feature = "_window",
-    not(any(target_arch = "wasm32", target_os = "android"))
+    not(any(target_arch = "wasm32", target_os = "android")),
+    any(feature = "wayland", not(target_os = "linux"))
 ))]
 mod clipboard;
 #[cfg(all(
@@ -134,7 +138,11 @@ mod driver;
 ))]
 pub mod embed;
 mod error;
-#[cfg(all(feature = "_window", not(target_os = "android")))]
+#[cfg(all(
+    feature = "_window",
+    not(target_os = "android"),
+    any(test, not(target_os = "linux"))
+))]
 mod events;
 pub mod files;
 #[cfg(feature = "gpu")]
@@ -180,9 +188,12 @@ mod keysym;
         target_os = "macos"
     ))
 ))]
-#[allow(
-    unsafe_code,
-    reason = "The compositor sends selection and drag events to the window's existing display connection."
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        unsafe_code,
+        reason = "The compositor sends selection and drag events to the window's existing display connection."
+    )
 )]
 mod wayland_data_device;
 // Loading a patch library and calling the patched view are unsafe by nature,
@@ -207,9 +218,12 @@ mod present;
     target_os = "linux",
     any(feature = "wayland", all(feature = "x11", not(feature = "gpu")))
 ))]
-#[allow(
-    unsafe_code,
-    reason = "a handle can be made from a pointer or a number only with unsafe code"
+#[cfg_attr(
+    any(feature = "gpu", feature = "x11"),
+    allow(
+        unsafe_code,
+        reason = "a handle can be made from a pointer or a number only with unsafe code"
+    )
 )]
 mod raw_handle;
 // Windows answers the reduced-motion setting only through a system call.

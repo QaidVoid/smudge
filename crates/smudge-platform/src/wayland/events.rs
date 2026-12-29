@@ -153,7 +153,7 @@ pub(super) fn shell() -> Option<Rc<Shell>> {
 /// takes in the events of all queues, and [`on_events`] tells of those only
 /// once something else wakes the app.
 ///
-/// Returns `None` for an app whose first window is not a layer surface, on
+/// Returns `None` for an app whose windows are on X11, on
 /// other threads, and before and after the run. It does so too where the
 /// compositor that `WAYLAND_DISPLAY` names cannot be reached. A program that was
 /// started with `WAYLAND_SOCKET` alone got a socket that is already connected and

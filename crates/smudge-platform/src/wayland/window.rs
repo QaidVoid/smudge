@@ -1144,7 +1144,7 @@ impl LayerWindow {
     ) -> LayerWindow {
         let layer = match &attributes.role {
             SurfaceRole::Layer(layer) => layer.clone(),
-            _ => LayerAttributes::uncounted(),
+            _ => LayerAttributes::default(),
         };
         let covers = toplevel.as_ref().is_none_or(Toplevel::starts_fullscreen);
         let output = guard.as_ref().map(|guard| guard.output);

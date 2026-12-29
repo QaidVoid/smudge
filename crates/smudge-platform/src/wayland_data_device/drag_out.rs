@@ -140,12 +140,20 @@ pub(super) struct Outgoing {
     /// The seat whose pointer drags.
     seat: u32,
     source: WlDataSource,
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "no drag leaves a window there")
+    )]
     icon: Icon,
     /// What the app under the pointer would do with it.
     action: Option<DragAction>,
     /// Whether the compositor gave no sign yet that it runs the drag.
     is_asked: bool,
     /// Whether a pen began it.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "no drag leaves a window there")
+    )]
     by_pen: bool,
     /// The surface where the app goes on with the drag until there is such a sign.
     waits: Option<SurfaceId>,

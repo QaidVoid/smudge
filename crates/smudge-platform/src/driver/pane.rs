@@ -1380,7 +1380,11 @@ impl Pane {
     /// the input method is off. Such an event must reach no editor, and not
     /// the translator either, which would later report the composition's end
     /// to the widget that is composing by then.
-    #[cfg(all(feature = "_window", not(target_os = "android")))]
+    #[cfg(all(
+        feature = "_window",
+        not(target_os = "android"),
+        any(test, feature = "x11", not(target_os = "linux"))
+    ))]
     pub(crate) fn drops_composition(&self) -> bool {
         self.ime_held || !self.ime_allowed
     }
@@ -1389,7 +1393,7 @@ impl Pane {
     /// have new accessibility readers.
     #[cfg(all(
         feature = "_window",
-        not(any(target_arch = "wasm32", target_os = "android"))
+        not(any(target_arch = "wasm32", target_os = "android", target_os = "linux"))
     ))]
     pub(crate) fn follow_new_window(&mut self) {
         self.backend.lend_handles(self.id);

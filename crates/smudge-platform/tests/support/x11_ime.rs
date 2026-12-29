@@ -364,7 +364,7 @@ fn spot(list: &Attribute) -> (i16, i16) {
 
 /// Starts the app, whose field `a` has the keyboard.
 fn start(bare: &Bare) -> (Client, Window) {
-    let mut command = bare.command("composes-in-a-window", true);
+    let mut command = bare.command("composes-in-a-window");
     command.env("XMODIFIERS", "@im=test");
     let client = Client::start(command);
     skip_to(&client, "input methods true");

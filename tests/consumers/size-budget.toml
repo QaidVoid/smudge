@@ -24,24 +24,26 @@ growth_percent = 2
 # libraries it may load at its start and the names of others it may have. The
 # check is crates/cargo-smudge/tests/native_size.rs, which prints these rows
 # with the numbers of the current code.
+# The code that talks to Wayland and to X11 is all in these rows, in place of
+# libraries of the machine.
 
 [linux-default]
-bytes = 9302520
+bytes = 9719912
 growth_percent = 2
 compiler = "rustc 1.101.0 (4fe83d837 2026-12-22)"
 needed = "libc.so.6 libgcc_s.so.1 libm.so.6"
-embedded = "libX11-xcb.so libX11-xcb.so.1 libX11.so libX11.so.6 libXcursor.so libXcursor.so.1 libXi.so libXi.so.6 libwayland-client.so libwayland-client.so.0 libxcb.so.1 libxkbcommon-x11.so libxkbcommon-x11.so.0 libxkbcommon.so libxkbcommon.so.0"
+embedded = ""
 
 [linux-system-fonts]
-bytes = 5743968
+bytes = 6158432
 growth_percent = 2
 compiler = "rustc 1.101.0 (4fe83d837 2026-12-22)"
 needed = "libc.so.6 libgcc_s.so.1 libm.so.6"
-embedded = "libX11-xcb.so libX11-xcb.so.1 libX11.so libX11.so.6 libXcursor.so libXcursor.so.1 libXi.so libXi.so.6 libfontconfig.so.1 libwayland-client.so libwayland-client.so.0 libxcb.so.1 libxkbcommon-x11.so libxkbcommon-x11.so.0 libxkbcommon.so libxkbcommon.so.0"
+embedded = "libfontconfig.so.1"
 
 [linux-minimal]
-bytes = 4265928
+bytes = 4682080
 growth_percent = 2
 compiler = "nightly-2026-11-14"
 needed = "libc.so.6 libm.so.6"
-embedded = "libX11-xcb.so libX11-xcb.so.1 libX11.so libX11.so.6 libXcursor.so libXcursor.so.1 libXi.so libXi.so.6 libfontconfig.so.1 libwayland-client.so libwayland-client.so.0 libxcb.so.1 libxkbcommon-x11.so libxkbcommon-x11.so.0 libxkbcommon.so libxkbcommon.so.0"
+embedded = "libfontconfig.so.1"

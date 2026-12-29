@@ -3,9 +3,6 @@
 //! Run with `cargo run --example sketch -p smudge`, then draw. A line gets wider the
 //! harder the pen presses, and the other end of the pen erases. The mouse draws lines
 //! of one width, and erases while the switch is on.
-//!
-//! On Wayland, where a tablet needs the backend of the library itself, run it with
-//! `SMUDGE_BACKEND=native cargo run --example sketch -p smudge`.
 
 use std::rc::Rc;
 

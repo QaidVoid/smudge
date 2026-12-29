@@ -27,7 +27,6 @@ use x11rb::protocol::xproto::{
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::control::{Asked, Doubts, Standing};
-use super::debug_build::DebugBuild;
 #[cfg(feature = "gpu")]
 use super::lent::LentWindow;
 use super::look::Look;
@@ -743,7 +742,7 @@ pub(super) fn limits(attributes: &WindowAttributes, scale: f32, size: (u32, u32)
 }
 
 /// The backend's side of a window.
-pub(crate) struct X11Window(pub(super) Rc<Shown>, DebugBuild);
+pub(crate) struct X11Window(pub(super) Rc<Shown>);
 
 impl Drop for X11Window {
     fn drop(&mut self) {
@@ -814,7 +813,7 @@ impl X11Window {
         let mut windows = shell.windows.borrow_mut();
         windows.retain(|window| window.strong_count() > 0);
         windows.push(Rc::downgrade(&shown));
-        X11Window(shown, DebugBuild::proof())
+        X11Window(shown)
     }
 
     /// Carries out `request`, and returns whether the window took it.
@@ -916,7 +915,7 @@ impl X11Window {
         let gpu = choice.wants_gpu(show_damage)?;
         #[cfg(feature = "gpu")]
         if let Some(explicit) = gpu {
-            let target = Target::X11(Rc::clone(&self.0), DebugBuild::proof());
+            let target = Target::X11(Rc::clone(&self.0));
             let size = (size.0.max(1), size.1.max(1));
             if let Some(gpu) = GpuPath::new(target, size, explicit)? {
                 self.0.drop_picture();
@@ -926,7 +925,7 @@ impl X11Window {
         #[cfg(not(feature = "gpu"))]
         let _ = gpu;
         let presenter = X11Presenter::new(&self.0, size, show_damage)?;
-        Ok(Presenter::X11(Box::new(presenter), DebugBuild::proof()))
+        Ok(Presenter::X11(Box::new(presenter)))
     }
 
     /// Lends the handles of the window to the code of `surface` while it is there.

@@ -70,16 +70,16 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     ),
     #[cfg(feature = "x11")]
     (
-        "a_form_in_an_x11_window_reads_the_same_with_and_without_winit",
-        a_form_in_an_x11_window_reads_the_same_with_and_without_winit,
+        "a_form_reads_the_same_in_an_x11_window",
+        a_form_reads_the_same_in_an_x11_window,
     ),
     (
         "a_shell_without_a_message_bus_says_nothing_of_it",
         a_shell_without_a_message_bus_says_nothing_of_it,
     ),
     (
-        "a_form_reads_the_same_on_both_backends",
-        a_form_reads_the_same_on_both_backends,
+        "a_form_reads_the_same_beside_a_strip",
+        a_form_reads_the_same_beside_a_strip,
     ),
 ];
 
@@ -394,6 +394,14 @@ fn a_reader_reads_the_windows_of_a_shell_and_presses_there() -> Result<(), Strin
     Ok(())
 }
 
+/// Waits for the client `form-window` or `form-beside`, and returns its nodes.
+fn read_form(reader: &mut Reader) -> Vec<(Address, Node)> {
+    reader.wait("no form with the focus", |nodes| {
+        let (windows, fields) = focused(nodes);
+        (windows == ["Form"] && fields == ["Name"]).then(|| nodes.to_vec())
+    })
+}
+
 /// Returns the names of the windows and of the nodes that have the focus.
 fn focused(nodes: &[(Address, Node)]) -> (Vec<&str>, Vec<&str>) {
     let named = |state| {
@@ -653,16 +661,13 @@ fn a_shell_without_a_message_bus_says_nothing_of_it() -> Result<(), String> {
     Ok(())
 }
 
-fn a_form_reads_the_same_on_both_backends() -> Result<(), String> {
+fn a_form_reads_the_same_beside_a_strip() -> Result<(), String> {
     let mut read = Vec::new();
     for name in ["form-window", "form-beside"] {
         let session = Wayland::start(name, &[("zwlr_layer_shell_v1", 4)])?;
         let mut reader = Reader::start(&session.bus(), true);
         let client = Client::start(session.client(&this(name)));
-        let nodes = reader.wait("no form with the focus", |nodes| {
-            let (windows, fields) = focused(nodes);
-            (windows == ["Form"] && fields == ["Name"]).then(|| nodes.to_vec())
-        });
+        let nodes = read_form(&mut reader);
         read.push(nodes.into_iter().map(|(_, node)| node).collect::<Vec<_>>());
         assert!(client.finish());
     }
@@ -672,45 +677,46 @@ fn a_form_reads_the_same_on_both_backends() -> Result<(), String> {
 }
 
 #[cfg(feature = "x11")]
-fn a_form_in_an_x11_window_reads_the_same_with_and_without_winit() -> Result<(), String> {
+fn a_form_reads_the_same_in_an_x11_window() -> Result<(), String> {
     use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
 
-    let mut read = Vec::new();
-    for native in [false, true] {
-        let bare = crate::x11::Bare::start("form-x11")?;
-        let mut reader = Reader::start(&bare.bus(), true);
-        let client = Client::start(bare.command("form-window", native));
-        let window = wait_for(|| bare.windows().first().copied());
-        let window = window.expect("the window shows");
-        bare.focus(window);
-        let place = ConfigureWindowAux::new().x(100).y(50);
-        bare.connection
-            .configure_window(window, &place)
-            .expect("the server listens")
-            .check()
-            .expect("the window is there");
-        let nodes = reader.wait("no form with the focus", |nodes| {
-            let (windows, fields) = focused(nodes);
-            (windows == ["Form"] && fields == ["Name"]).then(|| nodes.to_vec())
-        });
-        let (field, inside) = nodes
-            .iter()
-            .find(|(_, node)| node.is(FOCUSED))
-            .expect("a field has the focus");
-        let (x, y, width, height) = inside.bounds.expect("the field has a place");
-        let there = wait_for(|| {
-            let component = "org.a11y.atspi.Component";
-            let on_screen = Some((0_u32,).into());
-            let bounds = reader.ask(field, component, "GetExtents", on_screen).ok()?;
-            let bounds: ((i32, i32, i32, i32),) = bounds.body().deserialize().ok()?;
-            (bounds.0 == (x + 100, y + 50, width, height)).then_some(())
-        });
-        assert!(there.is_some(), "the field is elsewhere on the screen");
-        read.push(nodes.into_iter().map(|(_, node)| node).collect::<Vec<_>>());
-        assert!(client.finish());
-    }
-    assert!(read[0].len() > 10, "{:#?}", read[0]);
-    assert_eq!(read[0], read[1]);
+    let session = Wayland::start("form-here", &[("zwlr_layer_shell_v1", 4)])?;
+    let mut reader = Reader::start(&session.bus(), true);
+    let client = Client::start(session.client(&this("form-window")));
+    let expected = read_form(&mut reader);
+    assert!(client.finish());
+
+    let bare = crate::x11::Bare::start("form-x11")?;
+    let mut reader = Reader::start(&bare.bus(), true);
+    let client = Client::start(bare.command("form-window"));
+    let window = wait_for(|| bare.windows().first().copied());
+    let window = window.expect("the window shows");
+    bare.focus(window);
+    let place = ConfigureWindowAux::new().x(100).y(50);
+    bare.connection
+        .configure_window(window, &place)
+        .expect("the server listens")
+        .check()
+        .expect("the window is there");
+    let nodes = read_form(&mut reader);
+    let (field, inside) = nodes
+        .iter()
+        .find(|(_, node)| node.is(FOCUSED))
+        .expect("a field has the focus");
+    let (x, y, width, height) = inside.bounds.expect("the field has a place");
+    let there = wait_for(|| {
+        let component = "org.a11y.atspi.Component";
+        let on_screen = Some((0_u32,).into());
+        let bounds = reader.ask(field, component, "GetExtents", on_screen).ok()?;
+        let bounds: ((i32, i32, i32, i32),) = bounds.body().deserialize().ok()?;
+        (bounds.0 == (x + 100, y + 50, width, height)).then_some(())
+    });
+    assert!(there.is_some(), "the field is elsewhere on the screen");
+    let [expected, read] =
+        [expected, nodes].map(|nodes| nodes.into_iter().map(|(_, node)| node).collect::<Vec<_>>());
+    assert!(expected.len() > 10, "{expected:#?}");
+    assert_eq!(read, expected);
+    assert!(client.finish());
     Ok(())
 }
 

@@ -43,8 +43,6 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 
-#[path = "mutter.rs"]
-pub(crate) mod mutter;
 #[path = "screen.rs"]
 pub(crate) mod screen;
 
@@ -131,7 +129,7 @@ impl Drop for Server {
 impl Server {
     /// Starts `program` with `variables` in the sandbox of `dir`, where its
     /// errors go to the file `errors`.
-    fn start(
+    pub(crate) fn start(
         program: &Command,
         variables: &[(&str, &str)],
         dir: &Path,
@@ -157,7 +155,7 @@ impl Server {
 ///
 /// The system lets a connection wait for as long as the server is busy, so
 /// another thread waits for it, which ends with the server.
-fn connect(socket: PathBuf) -> Option<UnixStream> {
+pub(crate) fn connect(socket: PathBuf) -> Option<UnixStream> {
     let (answer, answered) = channel();
     thread::spawn(move || {
         let connected = wait_for(|| UnixStream::connect(&socket).ok());
@@ -171,7 +169,7 @@ fn connect(socket: PathBuf) -> Option<UnixStream> {
 /// # Errors
 ///
 /// Returns that the program does not start in its sandbox.
-fn version(program: &str, dir: &Path) -> Result<String, String> {
+pub(crate) fn version(program: &str, dir: &Path) -> Result<String, String> {
     let mut command = Command::new(program);
     command.arg("--version");
     let missing = || format!("{program} does not start, or bwrap does not");
@@ -555,13 +553,6 @@ pub(crate) fn start_bus(dir: &Path) -> Result<Server, String> {
     }
 }
 
-/// The variable that lets an app with an ordinary first window run without the
-/// windowing library.
-pub(crate) const BACKEND: &str = "SMUDGE_BACKEND";
-
-/// Whether [`private`] sets [`BACKEND`] for every program.
-pub(crate) static NATIVE: AtomicBool = AtomicBool::new(false);
-
 /// Whether [`Wayland::client`] prepares a client of the X server beside the compositor.
 pub(crate) static ON_X11: AtomicBool = AtomicBool::new(false);
 
@@ -588,9 +579,6 @@ pub(crate) fn private(program: &Command, dir: &Path) -> Command {
             format!("unix:path={}", dir.join("bus").display()),
         )
         .stdin(Stdio::null());
-    if NATIVE.load(Ordering::Relaxed) {
-        command.env(BACKEND, "native");
-    }
     command
 }
 

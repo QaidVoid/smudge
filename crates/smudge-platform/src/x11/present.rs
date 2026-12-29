@@ -337,7 +337,7 @@ impl X11Presenter {
                 stats: PresentStats {
                     buffer_age: age,
                     with_damage,
-                    bytes_copied: bytes,
+                    bytes_copied: drawn.bytes_copied + bytes,
                     surface_width: self.size.0,
                     surface_height: self.size.1,
                     raster: drawn.raster,

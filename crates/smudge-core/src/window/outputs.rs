@@ -34,10 +34,9 @@ pub struct Output {
     pub position: Point,
     /// Its size in logical pixels.
     ///
-    /// In an app of ordinary windows on Wayland it is that of a monitor that is
-    /// not turned, and it is smaller than the real one when the scale is a
-    /// fraction, because the windowing library rounds [`scale`](Self::scale) up
-    /// there. An app of desktop shell surfaces reads both as they are.
+    /// On a Wayland compositor that does not tell the logical size of a monitor, it is
+    /// smaller than the real one when the scale is a fraction, because the compositor
+    /// rounds [`scale`](Self::scale) up there.
     pub size: Size,
     /// The physical pixels per logical pixel.
     pub scale: f32,

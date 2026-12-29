@@ -301,6 +301,9 @@ impl Dispatch<WlKeyboard, u32> for State {
         let Some(keyboard) = keyboard.filter(|keyboard| keyboard.handle == *handle) else {
             return;
         };
+        if let Some(data) = &shell.data {
+            data.hear_keyboard(global, &event);
+        }
         let input = match event {
             wl_keyboard::Event::Keymap { format, fd, size } => {
                 let known = format == WEnum::Value(KeymapFormat::XkbV1);

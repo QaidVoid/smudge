@@ -34,7 +34,7 @@ use x11rb::wrapper::ConnectionExt as _;
 use crate::keys::skip_to;
 use crate::layers::{exit, listen_for};
 use crate::linux::{Check, this};
-use crate::server::{BACKEND, Client, Wayland, wait_for};
+use crate::server::{Client, Wayland, wait_for};
 use crate::x11::Bare;
 
 pub(crate) const CHECKS: &[(&str, Check)] = &[
@@ -45,6 +45,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_window_manager_knows_an_x11_window_before_it_shows",
         a_window_manager_knows_an_x11_window_before_it_shows,
+    ),
+    (
+        "an_x11_window_opens_where_no_compositor_can_be_reached",
+        an_x11_window_opens_where_no_compositor_can_be_reached,
     ),
     (
         "a_dialog_library_gets_the_number_of_an_x11_window",
@@ -191,7 +195,7 @@ fn window_on(bare: &Bare) -> Window {
 fn a_window_manager_hears_what_an_x11_window_asks_for() -> Result<(), String> {
     let bare = Bare::start("asks-x11")?;
     let eyes = eyes(&bare);
-    let mut client = Client::start(bare.command("obeys", true));
+    let mut client = Client::start(bare.command("obeys"));
     skip_to(&client, "can nothing");
     let window = window_on(&bare);
     let manager = eyes.manage();
@@ -305,9 +309,39 @@ fn a_window_manager_hears_what_an_x11_window_asks_for() -> Result<(), String> {
     Ok(())
 }
 
+fn an_x11_window_opens_where_no_compositor_can_be_reached() -> Result<(), String> {
+    let bare = Bare::start("reaches-x11")?;
+    for (name, value) in [
+        ("WAYLAND_DISPLAY", ""),
+        ("WAYLAND_DISPLAY", "wayland-of-nobody"),
+        ("WAYLAND_SOCKET", "none"),
+    ] {
+        let mut command = bare.command("obeys");
+        command.env(name, value);
+        let client = Client::start(command);
+        window_on(&bare);
+        assert!(client.finish(), "{name} is {value:?}");
+        let gone = wait_for(|| bare.windows().is_empty().then_some(()));
+        assert!(gone.is_some(), "the window stays");
+    }
+    if cfg!(feature = "wayland") {
+        for (name, why) in [
+            ("", "missing LayerShell"),
+            ("wayland-of-nobody", "the compositor could not be reached"),
+        ] {
+            let mut command = bare.command("strips");
+            command.env("WAYLAND_DISPLAY", name);
+            let said = Client::start(command).line().unwrap_or_default();
+            assert!(said.contains(why), "{said}");
+        }
+        assert!(bare.windows().is_empty());
+    }
+    Ok(())
+}
+
 fn a_dialog_library_gets_the_number_of_an_x11_window() -> Result<(), String> {
     let bare = Bare::start("lent-x11")?;
-    let mut client = Client::start(bare.command("obeys", true));
+    let mut client = Client::start(bare.command("obeys"));
     let window = window_on(&bare);
     let known = format!("x11:{window:x} and {window} on screen 0");
     client.say("parent");
@@ -345,7 +379,7 @@ fn a_window_manager_knows_an_x11_window_before_it_shows() -> Result<(), String> 
     let bare = Bare::start("knows-x11")?;
     let eyes = eyes(&bare);
     eyes.manage();
-    let mut client = Client::start(bare.command("obeys", true));
+    let mut client = Client::start(bare.command("obeys"));
     let parent = window_on(&bare);
     client.say("dialog");
     let dialog = wait_for(|| {
@@ -398,7 +432,7 @@ fn a_window_manager_knows_an_x11_window_before_it_shows() -> Result<(), String> 
 
 fn an_x11_window_obeys_the_app_without_a_window_manager() -> Result<(), String> {
     let bare = Bare::start("obeys-x11")?;
-    let mut client = Client::start(bare.command("obeys", true));
+    let mut client = Client::start(bare.command("obeys"));
     skip_to(&client, "size 200 100 at 1");
     let window = window_on(&bare);
     client.say("place 120 90");
@@ -472,7 +506,7 @@ fn an_x11_window_has_the_scale_of_its_monitor() -> Result<(), String> {
             .check()
             .map_err(|error| error.to_string())?;
     }
-    let mut client = Client::start(bare.command("obeys", true));
+    let mut client = Client::start(bare.command("obeys"));
     skip_to(&client, "size 200 100 at 1");
     skip_to(&client, "monitors plain 1, dense 2");
     let window = window_on(&bare);
@@ -517,18 +551,8 @@ fn an_x11_window_has_the_scale_of_its_monitor() -> Result<(), String> {
 }
 
 fn an_x11_window_stays_above_and_out_of_the_lists() -> Result<(), String> {
-    for native in [false, true] {
-        stays_above(native)?;
-    }
-    Ok(())
-}
-
-/// Checks the commands in the session of a window manager. The windowing library cannot
-/// take a window out of the lists.
-fn stays_above(native: bool) -> Result<(), String> {
     let session = Wayland::start("levels-x11", &[("zwlr_layer_shell_v1", 4)])?;
-    let mut command = session.x11_client(&this("obeys"))?;
-    command.env(BACKEND, if native { "native" } else { "" });
+    let command = session.x11_client(&this("obeys"))?;
     let number = command.get_envs().find(|(name, _)| *name == "DISPLAY");
     let number = number.and_then(|(_, value)| value?.to_str()?.strip_prefix(':'));
     let number = number.expect("the X server has a number");
@@ -555,10 +579,8 @@ fn stays_above(native: bool) -> Result<(), String> {
     becomes("above", "_NET_WM_STATE_ABOVE", true);
     becomes("below", "_NET_WM_STATE_BELOW", true);
     becomes("between", "_NET_WM_STATE_BELOW", false);
-    if native {
-        becomes("unlist", "_NET_WM_STATE_SKIP_TASKBAR", true);
-        becomes("list", "_NET_WM_STATE_SKIP_TASKBAR", false);
-    }
+    becomes("unlist", "_NET_WM_STATE_SKIP_TASKBAR", true);
+    becomes("list", "_NET_WM_STATE_SKIP_TASKBAR", false);
     client.say("place 300 200");
     skip_to(&client, "at 300 200");
     client.say("maximize");
@@ -567,11 +589,9 @@ fn stays_above(native: bool) -> Result<(), String> {
     skip_to(&client, "maximized false");
     client.say("cover");
     skip_to(&client, "fullscreen true");
-    if native {
-        let bypasses = || eyes.numbers(window, "_NET_WM_BYPASS_COMPOSITOR") == [1];
-        let done = wait_for(|| bypasses().then_some(()));
-        assert!(done.is_some(), "the compositor still draws the window");
-    }
+    let bypasses = || eyes.numbers(window, "_NET_WM_BYPASS_COMPOSITOR") == [1];
+    let done = wait_for(|| bypasses().then_some(()));
+    assert!(done.is_some(), "the compositor still draws the window");
     assert!(client.finish(), "the client ended with an error");
     Ok(())
 }

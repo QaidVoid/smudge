@@ -26,6 +26,10 @@ pub(crate) enum DragNews {
 }
 
 /// The picture beside the pointer during a drag.
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "no drag leaves a window there")
+)]
 pub(crate) struct DragIcon {
     /// The premultiplied `0xAARRGGBB` pixels.
     pub(crate) pixels: Vec<u32>,
@@ -64,7 +68,7 @@ impl Backend {
     /// whether it may.
     fn start_drag(&self, out: &DragOut) -> bool {
         match self {
-            #[cfg(feature = "wayland")]
+            #[cfg(all(feature = "wayland", not(target_os = "linux")))]
             Backend::Winit(window) => window.start_drag(out),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(window) => window.start_drag(out),
@@ -79,7 +83,7 @@ impl Backend {
     /// Shows `icon` beside the pointer for as long as the drag goes on.
     fn show_drag(&self, icon: &DragIcon) {
         match self {
-            #[cfg(feature = "wayland")]
+            #[cfg(all(feature = "wayland", not(target_os = "linux")))]
             Backend::Winit(window) => window.show_drag(icon),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(window) => window.show_drag(icon),
@@ -94,7 +98,7 @@ impl Backend {
     /// Takes the drag back from the window system.
     fn end_drag(&self) {
         match self {
-            #[cfg(feature = "wayland")]
+            #[cfg(all(feature = "wayland", not(target_os = "linux")))]
             Backend::Winit(window) => window.end_drag(),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(window) => window.end_drag(),

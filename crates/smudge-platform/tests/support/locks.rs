@@ -39,7 +39,7 @@ use crate::linux::{Check, busy_ticks, this};
 use crate::scripted::{Desk, Offer, Scripted, Surface};
 use crate::server::screen::Picture;
 use crate::server::{Client, Wayland, wait_for};
-use crate::toplevels::{corner, frame, gone, start_native};
+use crate::toplevels::{corner, frame, gone, start_first};
 use crate::wayland;
 
 pub(crate) const CHECKS: &[(&str, Check)] = &[
@@ -1462,7 +1462,7 @@ fn an_app_with_an_ordinary_first_window_locks_the_session() -> Result<(), String
         };
         let compositor = Scripted::start("window-locks", bare);
         send_keymap(&compositor, KEYMAP);
-        let mut client = start_native(&compositor, "window-locker");
+        let mut client = start_first(&compositor, "window-locker");
         assert_eq!(corner(&compositor, 0), [0, 255, 0], "the app draws a frame");
         lock_with(&mut client);
         assert_eq!(covered(&compositor, 2), ["PLAIN-1", "WIDE-1"]);
@@ -1493,7 +1493,7 @@ fn an_app_with_an_ordinary_first_window_locks_the_session() -> Result<(), String
                 ..offer(&[PLAIN])
             },
         );
-        let mut client = start_native(&compositor, "hidden-window-locker");
+        let mut client = start_first(&compositor, "hidden-window-locker");
         lock_with(&mut client);
         covered(&compositor, 1);
         client.say("unlock");
@@ -1508,7 +1508,7 @@ fn an_app_with_an_ordinary_first_window_locks_the_session() -> Result<(), String
         ..offer(&[PLAIN])
     };
     let compositor = Scripted::start("window-cannot", offer);
-    let mut client = start_native(&compositor, "window-locker");
+    let mut client = start_first(&compositor, "window-locker");
     shown(&compositor, 0);
     client.say("lock");
     skip_to(&client, "lock: Err(Unsupported)");

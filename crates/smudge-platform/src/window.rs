@@ -5,15 +5,20 @@ use std::ops::ControlFlow as ScriptFlow;
 use std::rc::Rc;
 
 use smudge_core::app::{App, FrameStats, RepaintMode};
+#[cfg(all(feature = "wayland", target_os = "linux"))]
+use smudge_core::diagnostics::warn;
 use smudge_core::element::AnyElement;
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::Size;
 use smudge_core::window::WindowAttributes;
-#[cfg(all(feature = "wayland", target_os = "linux"))]
-use smudge_core::window::{SurfaceRole, layer_made};
+#[cfg(all(feature = "_window", target_os = "linux"))]
+use smudge_core::window::{Capability, SurfaceRole};
 
-#[cfg(all(feature = "_window", not(target_os = "android")))]
+#[cfg(all(
+    feature = "_window",
+    not(any(target_os = "android", target_os = "linux"))
+))]
 use crate::backend::winit;
 #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
 use crate::backend::{PlatformEvent, Waker};
@@ -193,9 +198,9 @@ pub struct WindowOptions {
     /// The frame around the root of a window whose decorations the window
     /// system leaves to the app.
     ///
-    /// An app whose first window is a layer surface draws it around its ordinary
-    /// windows where the compositor draws no frame for them, as long as
-    /// [`WindowAttributes::decorations`] is on. A compositor can change its mind
+    /// On Wayland an app draws it around its ordinary windows where the compositor
+    /// draws no frame for them, as long as [`WindowAttributes::decorations`] is on. A
+    /// compositor can change its mind
     /// while the window is open. The frame comes or goes then, and the content
     /// stays mounted and keeps its state.
     ///
@@ -703,115 +708,97 @@ fn start(setup: Setup) -> Result<(), PlatformError> {
 /// An app and the event loop that its first window asks for.
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 enum Prepared {
-    /// The loop of the windowing library, for ordinary windows.
+    /// The loop of the windowing library.
+    #[cfg(not(target_os = "linux"))]
     Winit(Box<winit::Prepared>),
-    /// The loop for the surfaces of a desktop shell, and for ordinary windows
-    /// where [`wants_native`] says so.
+    /// The loop for all windows on Wayland.
     #[cfg(all(feature = "wayland", target_os = "linux"))]
-    Layer(Box<crate::wayland::Prepared>),
-    /// The loop for ordinary windows on X11 where [`wants_native`] says so.
+    Wayland(Box<crate::wayland::Prepared>),
+    /// The loop for all windows on X11.
     #[cfg(all(feature = "x11", target_os = "linux"))]
-    X11(Box<crate::x11::Prepared>, crate::x11::DebugBuild),
+    X11(Box<crate::x11::Prepared>),
 }
 
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 impl Prepared {
     /// Creates the event loop that runs `setup`.
+    #[cfg(not(target_os = "linux"))]
     fn new(setup: Setup) -> Result<Prepared, PlatformError> {
-        #[cfg(target_os = "linux")]
-        let native = wants_native()?;
-        #[cfg(all(feature = "wayland", target_os = "linux"))]
-        if layer_made() && matches!(setup.options.window.role, SurfaceRole::Layer(_)) {
-            return crate::wayland::prepare(setup).map(|layer| Prepared::Layer(Box::new(layer)));
-        }
-        #[cfg(target_os = "linux")]
-        if native {
-            return Prepared::native(setup);
-        }
         winit::prepare(setup).map(|prepared| Prepared::Winit(Box::new(prepared)))
     }
 
-    /// Creates the event loop of this crate that runs `setup`: that of Wayland where
-    /// the session has a compositor, and that of X11 elsewhere.
+    /// Creates the event loop that runs `setup`: that of Wayland where the session
+    /// names a compositor, and otherwise that of X11 where it names a server. An
+    /// ordinary window opens on X11 too where the compositor cannot be reached.
     #[cfg(target_os = "linux")]
-    fn native(setup: Setup) -> Result<Prepared, PlatformError> {
-        #[cfg(all(feature = "wayland", feature = "x11"))]
-        {
-            let has = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-            if has("DISPLAY") && !has("WAYLAND_DISPLAY") && !has("WAYLAND_SOCKET") {
-                return crate::x11::prepare(setup)
-                    .map(|x11| Prepared::X11(Box::new(x11), crate::x11::DebugBuild::proof()));
-            }
+    fn new(setup: Setup) -> Result<Prepared, PlatformError> {
+        let names = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+        let on_wayland = names("WAYLAND_DISPLAY") || names("WAYLAND_SOCKET");
+        let on_x11 = names("DISPLAY");
+        let starts_with_layer = matches!(setup.options.window.role, SurfaceRole::Layer(_));
+        setup.renderer.wants_gpu(setup.options.show_damage)?;
+        if matches!(setup.options.window.role, SurfaceRole::Popup(_)) {
+            return Err(PlatformError::Unsupported(Capability::Popup));
+        }
+        if starts_with_layer && !(on_wayland && cfg!(feature = "wayland")) {
+            return Err(PlatformError::Unsupported(Capability::LayerShell));
         }
         #[cfg(feature = "wayland")]
-        return crate::wayland::prepare(setup).map(|layer| Prepared::Layer(Box::new(layer)));
-        #[cfg(not(feature = "wayland"))]
-        return crate::x11::prepare(setup)
-            .map(|x11| Prepared::X11(Box::new(x11), crate::x11::DebugBuild::proof()));
+        if on_wayland {
+            match crate::wayland::connect() {
+                Err(error) if cfg!(feature = "x11") && on_x11 && !starts_with_layer => {
+                    warn(&format!("{error}, so the app opens its windows on X11"));
+                }
+                connection => {
+                    let prepared = crate::wayland::Prepared::on(connection?, setup)?;
+                    return Ok(Prepared::Wayland(Box::new(prepared)));
+                }
+            }
+        }
+        #[cfg(feature = "x11")]
+        if on_x11 {
+            return crate::x11::prepare(setup).map(|x11| Prepared::X11(Box::new(x11)));
+        }
+        let why = if on_wayland {
+            "the session runs on Wayland, for which the build needs the feature `wayland`"
+        } else if on_x11 {
+            "the session runs on X11, for which the build needs the feature `x11`"
+        } else {
+            "neither WAYLAND_DISPLAY nor DISPLAY names one"
+        };
+        Err(BackendError::new("the window system could not be reached", why).into())
     }
 
     /// Returns what posts to the event loop.
-    #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
+    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
     fn waker(&self) -> Waker {
         match self {
-            Prepared::Winit(prepared) => prepared.waker(),
-            #[cfg(all(feature = "wayland", target_os = "linux"))]
-            Prepared::Layer(prepared) => prepared.waker(),
-            #[cfg(all(feature = "x11", target_os = "linux"))]
-            Prepared::X11(prepared, _) => prepared.waker(),
+            #[cfg(feature = "wayland")]
+            Prepared::Wayland(prepared) => prepared.waker(),
+            #[cfg(feature = "x11")]
+            Prepared::X11(prepared) => prepared.waker(),
         }
     }
 
     /// Runs the app until it ends.
     fn run(self) -> Result<(), PlatformError> {
         match self {
+            #[cfg(not(target_os = "linux"))]
             Prepared::Winit(prepared) => prepared.run(),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
-            Prepared::Layer(prepared) => prepared.run(),
+            Prepared::Wayland(prepared) => prepared.run(),
             #[cfg(all(feature = "x11", target_os = "linux"))]
-            Prepared::X11(prepared, _) => prepared.run(),
+            Prepared::X11(prepared) => prepared.run(),
         }
     }
 }
 
-/// Returns whether a window of this program can need a frame of the app, which
-/// only the Wayland backend of this crate draws.
+/// Returns whether a window of this program can need a frame of the app, which some
+/// compositors on Wayland leave to it.
 #[doc(hidden)]
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 pub fn draws_frames() -> bool {
-    #[cfg(all(feature = "wayland", target_os = "linux"))]
-    return cfg!(debug_assertions) || layer_made();
-    #[cfg(not(all(feature = "wayland", target_os = "linux")))]
-    false
-}
-
-/// The environment variable that lets a debug build with an ordinary first
-/// window run without the windowing library.
-#[cfg(all(feature = "_window", target_os = "linux"))]
-const BACKEND_ENVIRONMENT: &str = "SMUDGE_BACKEND";
-
-/// Returns whether ordinary windows open on a connection of this crate.
-/// An unset or empty [`BACKEND_ENVIRONMENT`] leaves them to the windowing library,
-/// and so does a release build, which would otherwise carry both backends for
-/// every app.
-///
-/// # Errors
-///
-/// Returns [`PlatformError::Backend`] when the variable holds an unknown value.
-#[cfg(all(feature = "_window", target_os = "linux"))]
-fn wants_native() -> Result<bool, PlatformError> {
-    if !cfg!(debug_assertions) {
-        return Ok(false);
-    }
-    match std::env::var(BACKEND_ENVIRONMENT).ok().as_deref() {
-        None | Some("") => Ok(false),
-        Some("native") => Ok(true),
-        Some(value) => Err(BackendError::new(
-            "the window system could not be chosen",
-            format!("{BACKEND_ENVIRONMENT} is set to {value:?}; expected native"),
-        )
-        .into()),
-    }
+    cfg!(all(feature = "wayland", target_os = "linux"))
 }
 
 /// Gathers what the app runs with on a window of this crate, where the

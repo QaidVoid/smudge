@@ -176,7 +176,8 @@ impl ShmPresenter {
                 stats: PresentStats {
                     buffer_age,
                     with_damage,
-                    bytes_copied: bytes.sum::<u64>() * u64::from(self.size.0) * 4,
+                    bytes_copied: drawn.bytes_copied
+                        + bytes.sum::<u64>() * u64::from(self.size.0) * 4,
                     surface_width: self.size.0,
                     surface_height: self.size.1,
                     raster: drawn.raster,

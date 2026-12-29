@@ -35,7 +35,7 @@ use crate::layers::{
 };
 use crate::linux::{Check, this};
 use crate::scripted::{Desk, Offer, Rate, Scripted, Surface};
-use crate::server::{BACKEND, Client, Wayland, wait_for};
+use crate::server::{Client, Wayland, wait_for};
 
 /// A keymap with an English and a Russian layout.
 pub(crate) const KEYMAP: &str = include_str!("keymap.xkb");
@@ -167,8 +167,8 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     ),
     ("a_keymap_reads_no_other_file", a_keymap_reads_no_other_file),
     (
-        "the_same_keys_mean_the_same_in_x11_windows_with_and_without_winit",
-        the_same_keys_mean_the_same_in_x11_windows_with_and_without_winit,
+        "keys_mean_the_same_in_an_x11_window",
+        keys_mean_the_same_in_an_x11_window,
     ),
     (
         "the_same_keys_mean_the_same_in_a_strip_and_in_a_window",
@@ -721,7 +721,7 @@ fn a_text_field_takes_what_is_typed_in(name: &str) -> Result<(), String> {
     send_keymap(&compositor, KEYMAP);
     let compose = compositor.write("compose", COMPOSE.as_bytes());
     let mut client = start_with(&compositor, name, |command| {
-        command.env("XCOMPOSEFILE", compose).env(BACKEND, "native");
+        command.env("XCOMPOSEFILE", compose);
     });
     shown(&compositor, 0);
     settle(&compositor, &mut client);
@@ -1187,51 +1187,42 @@ fn the_same_keys_mean_the_same_in_a_strip_and_in_a_window() -> Result<(), String
     };
     let window = start("types-window");
     wait_for_window(&session, &window);
-    let expected = type_all(&session, &window);
-    let keys: usize = KINDS.iter().map(|(_, _, keys)| keys.len()).sum();
-    assert_eq!(expected.len(), 2 * keys + 2, "{expected:#?}");
+    are_known(&type_all(&session, &window), ON_WAYLAND);
 
     let strip = start("types-alone");
     skip_to(&window, "it focused false");
     skip_to(&strip, "it focused true");
-    let said = type_all(&session, &strip);
-    for (at, (said, expected)) in said.iter().zip(&expected).enumerate() {
-        assert_eq!(said, expected, "line {at}");
-    }
-    assert_eq!(said.len(), expected.len());
-    for known in [
-        "'é' \"é\"",
-        "control 'c' \"c\"",
-        "'ф' \"ф\"",
-        "'two q' \"two q\"",
-    ] {
-        let known = format!("it left down {known}");
-        assert!(said.contains(&known), "{known} is not in {said:#?}");
-    }
+    are_known(&type_all(&session, &strip), ON_WAYLAND);
     assert!(strip.finish());
     assert!(window.finish());
     Ok(())
 }
 
-fn the_same_keys_mean_the_same_in_x11_windows_with_and_without_winit() -> Result<(), String> {
+fn keys_mean_the_same_in_an_x11_window() -> Result<(), String> {
     let session = Wayland::start("same-keys-x11", &[("zwlr_layer_shell_v1", 4)])?;
     let compose = session.write("compose", COMPOSE.as_bytes());
-    let mut said = Vec::new();
-    for backend in ["", "native"] {
-        let mut command = session.x11_client(&this("types-window"))?;
-        command.env("XCOMPOSEFILE", &compose).env(BACKEND, backend);
-        let window = Client::start(command);
-        wait_for_window(&session, &window);
-        said.push(type_all(&session, &window));
-        assert!(window.finish());
-        let gone = wait_for(|| session.titles().is_empty().then_some(()));
-        assert!(gone.is_some(), "the window stays");
-    }
-    for (at, (said, expected)) in said[1].iter().zip(&said[0]).enumerate() {
+    let mut command = session.x11_client(&this("types-window"))?;
+    command.env("XCOMPOSEFILE", &compose);
+    let window = Client::start(command);
+    wait_for_window(&session, &window);
+    are_known(&type_all(&session, &window), ON_X11);
+    assert!(window.finish());
+    Ok(())
+}
+
+/// What [`type_all`] returns in a window on Wayland.
+const ON_WAYLAND: &str = include_str!("keys_wayland.txt");
+/// What [`type_all`] returns in a window on X11, where the server itself follows the
+/// keys for modifiers and locks.
+const ON_X11: &str = include_str!("keys_x11.txt");
+
+/// Checks that `said` is `expected`, line for line.
+fn are_known(said: &[String], expected: &str) {
+    let expected: Vec<_> = expected.lines().collect();
+    for (at, (said, expected)) in said.iter().zip(&expected).enumerate() {
         assert_eq!(said, expected, "line {at}");
     }
-    assert_eq!(said[1].len(), said[0].len());
-    Ok(())
+    assert_eq!(said.len(), expected.len());
 }
 
 fn an_overlay_takes_the_keyboard_and_closes_with_escape() -> Result<(), String> {

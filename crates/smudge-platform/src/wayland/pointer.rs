@@ -389,11 +389,14 @@ impl Dispatch<WlSeat, u32> for State {
         let touches = has.contains(Capability::Touch);
         let has = has.contains(Capability::Pointer);
         let mut seats = state.0.seats.borrow_mut();
+        let data = state.0.data.as_ref();
         if !has {
             seats.leave(*global);
+            data.inspect(|data| data.lose_pointer(*global));
         }
         if !types {
             seats.unfocus(*global);
+            data.inspect(|data| data.lose_keyboard(*global));
         }
         if !touches {
             seats.cancel_fingers(*global);
@@ -452,6 +455,9 @@ impl Dispatch<WlPointer, u32> for State {
         let Some(mouse) = mouse.filter(|mouse| mouse.pointer == *pointer) else {
             return;
         };
+        if let Some(data) = &shell.data {
+            data.hear_pointer(*global, &event);
+        }
         let framed = pointer.version() >= wl_pointer::EVT_FRAME_SINCE;
         let press;
         let input = match event {

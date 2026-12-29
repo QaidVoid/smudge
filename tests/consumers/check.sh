@@ -11,9 +11,10 @@
 # app-font ones build on wasm, wasm with system fonts alone fails, an app that
 # forbids unsafe code checks for Android, so does an app with a crate that
 # brings Android parts and one with ads, a window from another crate shows an app through public
-# items only, an app uses a Wayland protocol of its own, an app for Wayland
-# alone loads no X11 library, one for X11 alone loads no Wayland library, and a
-# build with no font source fails instead of drawing no text. An app in two
+# items only, an app uses a Wayland protocol of its own, the windows of an app on
+# Linux load no library of a window system, also in a build for Wayland alone and
+# in one for X11 alone, and a build with no font source fails instead of drawing
+# no text. An app in two
 # languages builds on native and wasm, and one without the feature for them
 # does not carry their crate. One builds and matches every
 # pointer event as an application crate does, and one has a text editor of its
@@ -21,8 +22,8 @@
 # that draws its title bars through the `embed` feature. It needs the pixman
 # and xkbcommon development files and is skipped without them, except in CI.
 # Its window opens on a headless desktop, which needs labwc and bwrap and is
-# skipped without them, as are the app with a protocol of its own and the
-# windows of the ones for Wayland alone and for X11 alone. The check
+# skipped without them, as are the app with a protocol of its own and the one
+# whose windows load no library. The check
 # also reads the IR of generic reactive and text code compiled in an
 # application crate, which must reach the runtime and the text system through
 # calls into the core and the text crate and never address their thread-locals,
@@ -254,23 +255,32 @@ echo 'consumer: a window from another crate shows an app'
 echo 'consumer: an app uses a Wayland protocol of its own'
 ( cd wayland-protocols && cargo test -q )
 
-echo 'consumer: an app for Wayland alone loads no X11 library'
-wayland_deps="$(cd wayland-only && cargo tree --features smudge/a11y,smudge/gpu --edges normal --prefix none --target x86_64-unknown-linux-gnu)"
-if printf '%s\n' "$wayland_deps" | grep -E '^(as-raw-xcb-connection|tiny-xlib|x11-dl) v'; then
-    echo 'the consumer for Wayland alone depends on the X11 libraries' >&2
+echo 'consumer: the windows of an app on Linux load no library of a window system'
+linux_tree() {
+    (cd native-linux && cargo tree --edges normal,features --prefix none --target x86_64-unknown-linux-gnu "$@") | sort -u
+}
+refuse_crates() {
+    what="$1"
+    pattern="$2"
+    shift 2
+    if linux_tree "$@" | grep -E "$pattern"; then
+        echo "$what depends on the crates above" >&2
+        exit 1
+    fi
+}
+libraries='^(accesskit_winit|arboard|smithay-[a-z-]+|softbuffer|tiny-xlib|winit|x11-dl) v|^wayland-backend feature "client_system"'
+refuse_crates 'an app on Linux' "$libraries"
+refuse_crates 'an app for Wayland alone' "$libraries|^x11rb v" --no-default-features --features wayland,a11y
+refuse_crates 'an app for X11 alone' "$libraries|^wayland-[a-z-]+ v" --no-default-features --features x11,a11y
+if [ "$(linux_tree | sed -n 's/^x11rb v\([0-9.]*\).*/\1/p' | sort -u | wc -l)" != 1 ]; then
+    echo 'an app on Linux needs exactly one version of x11rb' >&2
     exit 1
 fi
-( cd wayland-only && cargo test -q --features smudge/a11y && cargo test -q --features x11 && cargo test -q --features winit-x11 )
-( cd wayland-only && RUSTFLAGS="-D warnings" cargo check -q --target wasm32-unknown-unknown )
-
-echo 'consumer: an app for X11 alone loads no Wayland library'
-x11_deps="$(cd x11-only && cargo tree --features smudge/a11y,smudge/gpu --edges normal --prefix none --target x86_64-unknown-linux-gnu)"
-if printf '%s\n' "$x11_deps" | grep -E '^(smithay|wayland)-[a-z-]+ v'; then
-    echo 'the consumer for X11 alone depends on Wayland crates' >&2
-    exit 1
-fi
-( cd x11-only && cargo test -q --features smudge/a11y && cargo test -q --features wayland && cargo test -q --features winit-wayland )
-( cd x11-only && RUSTFLAGS="-D warnings" cargo check -q --target wasm32-unknown-unknown )
+( cd native-linux && cargo test -q )
+for system in wayland x11; do
+    ( cd native-linux && cargo test -q --no-default-features --features "$system" )
+    ( cd native-linux && RUSTFLAGS="-D warnings" cargo check -q --no-default-features --features "$system" --target wasm32-unknown-unknown )
+done
 
 echo 'consumer: application code reaches the runtime and the text system through calls'
 for profile in dev release; do

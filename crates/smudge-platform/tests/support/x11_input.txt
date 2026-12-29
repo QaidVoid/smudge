@@ -1,0 +1,40 @@
+button down ButtonEvent { button: Primary, position: Point { x: 21.0, y: 20.0 }, modifiers: Modifiers { shift: false, control: false, alt: false, meta: false }, pointer: Pointer { id: PointerId(0), kind: Mouse, pressure: None, tilt: None, time: None, on_touchpad: false } }
+at 21 20
+button up ButtonEvent { button: Primary, position: Point { x: 21.0, y: 20.0 }, modifiers: Modifiers { shift: false, control: false, alt: false, meta: false }, pointer: Pointer { id: PointerId(0), kind: Mouse, pressure: None, tilt: None, time: None, on_touchpad: false } }
+clicked
+lifted 21 20
+moved 25 23
+button down ButtonEvent { button: Secondary, position: Point { x: 25.0, y: 23.0 }, modifiers: Modifiers { shift: false, control: false, alt: false, meta: false }, pointer: Pointer { id: PointerId(0), kind: Mouse, pressure: None, tilt: None, time: None, on_touchpad: false } }
+button up ButtonEvent { button: Secondary, position: Point { x: 25.0, y: 23.0 }, modifiers: Modifiers { shift: false, control: false, alt: false, meta: false }, pointer: Pointer { id: PointerId(0), kind: Mouse, pressure: None, tilt: None, time: None, on_touchpad: false } }
+button down ButtonEvent { button: Middle, position: Point { x: 25.0, y: 23.0 }, modifiers: Modifiers { shift: false, control: false, alt: false, meta: false }, pointer: Pointer { id: PointerId(0), kind: Mouse, pressure: None, tilt: None, time: None, on_touchpad: false } }
+button up ButtonEvent { button: Middle, position: Point { x: 25.0, y: 23.0 }, modifiers: Modifiers { shift: false, control: false, alt: false, meta: false }, pointer: Pointer { id: PointerId(0), kind: Mouse, pressure: None, tilt: None, time: None, on_touchpad: false } }
+button down ButtonEvent { button: Back, position: Point { x: 25.0, y: 23.0 }, modifiers: Modifiers { shift: false, control: false, alt: false, meta: false }, pointer: Pointer { id: PointerId(0), kind: Mouse, pressure: None, tilt: None, time: None, on_touchpad: false } }
+button up ButtonEvent { button: Back, position: Point { x: 25.0, y: 23.0 }, modifiers: Modifiers { shift: false, control: false, alt: false, meta: false }, pointer: Pointer { id: PointerId(0), kind: Mouse, pressure: None, tilt: None, time: None, on_touchpad: false } }
+button down ButtonEvent { button: Forward, position: Point { x: 25.0, y: 23.0 }, modifiers: Modifiers { shift: false, control: false, alt: false, meta: false }, pointer: Pointer { id: PointerId(0), kind: Mouse, pressure: None, tilt: None, time: None, on_touchpad: false } }
+button up ButtonEvent { button: Forward, position: Point { x: 25.0, y: 23.0 }, modifiers: Modifiers { shift: false, control: false, alt: false, meta: false }, pointer: Pointer { id: PointerId(0), kind: Mouse, pressure: None, tilt: None, time: None, on_touchpad: false } }
+wheel 0 -40
+wheel 0 40
+wheel -40 0
+wheel 40 0
+button down ButtonEvent { button: Primary, position: Point { x: 25.0, y: 23.0 }, modifiers: Modifiers { shift: false, control: false, alt: false, meta: false }, pointer: Pointer { id: PointerId(0), kind: Mouse, pressure: None, tilt: None, time: None, on_touchpad: false } }
+at 25 23
+button up ButtonEvent { button: Primary, position: Point { x: 25.0, y: 23.0 }, modifiers: Modifiers { shift: false, control: false, alt: false, meta: false }, pointer: Pointer { id: PointerId(0), kind: Mouse, pressure: None, tilt: None, time: None, on_touchpad: false } }
+clicked
+lifted 25 23
+down 'a' Some("a") Modifiers { shift: false, control: false, alt: false, meta: false }
+up 'a' Some("a") Modifiers { shift: false, control: false, alt: false, meta: false }
+down Enter Some("\r") Modifiers { shift: false, control: false, alt: false, meta: false }
+up Enter Some("\r") Modifiers { shift: false, control: false, alt: false, meta: false }
+down Other None Modifiers { shift: false, control: false, alt: false, meta: false }
+up Other None Modifiers { shift: true, control: false, alt: false, meta: false }
+down ArrowUp None Modifiers { shift: false, control: false, alt: false, meta: false }
+up ArrowUp None Modifiers { shift: false, control: false, alt: false, meta: false }
+down Other None Modifiers { shift: false, control: false, alt: false, meta: false }
+down 'A' Some("A") Modifiers { shift: true, control: false, alt: false, meta: false }
+up 'A' Some("A") Modifiers { shift: true, control: false, alt: false, meta: false }
+wheel 40 0
+up Other None Modifiers { shift: true, control: false, alt: false, meta: false }
+over false
+over true
+moved 20 20
+down Escape Some("\u{1b}") Modifiers { shift: false, control: false, alt: false, meta: false }

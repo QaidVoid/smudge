@@ -2,9 +2,11 @@
 //!
 //! These events reach the client that owns the focused surface or the surface
 //! under a drag. So the devices live on the connection of the windows, with a
-//! queue of their own. On winit's display a thread reads the socket and wakes the
-//! main loop when that queue has work. The native backend reads its socket itself,
-//! and the thread only follows the pipes of drags there.
+//! queue of their own. On Linux the loop of the windows reads the socket and tells what
+//! its keyboards, pointers and touch screens do, and a thread only follows the pipes of
+//! drags. On the other systems the connection is the one of the windowing library. The
+//! thread also reads its socket there and wakes the main loop when that queue has work,
+//! and the devices are bound once more for their serials.
 //! Protocol dispatch does not run app callbacks; the window delivers any drag
 //! events after releasing its borrow of this client.
 
@@ -20,6 +22,7 @@ use std::task::{Context, Poll, Waker};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_os = "linux"))]
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use smudge_core::clipboard::{Clipboard, Reading};
@@ -27,18 +30,23 @@ use smudge_core::dropped_file::DroppedFile;
 use smudge_core::geometry::Point;
 use smudge_core::input::InputEvent;
 use smudge_core::window::SurfaceId;
-use wayland_client::backend::{Backend, WaylandError};
+#[cfg(not(target_os = "linux"))]
+use wayland_client::backend::Backend;
+use wayland_client::backend::WaylandError;
 use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_shm::WlShm;
 use wayland_client::protocol::{
     wl_callback, wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source,
-    wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_surface, wl_touch,
+    wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_surface,
 };
-use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, event_created_child,
-};
+#[cfg(not(target_os = "linux"))]
+use wayland_client::protocol::wl_touch;
+#[cfg(not(target_os = "linux"))]
+use wayland_client::WEnum;
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, event_created_child};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1;
+#[cfg(not(target_os = "linux"))]
 use winit::event_loop::OwnedDisplayHandle;
 
 use crate::clipboard::{
@@ -65,6 +73,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How long the reading thread waits for the window to take the events that are
 /// already there, during which it cannot watch the display.
+#[cfg(any(test, not(target_os = "linux")))]
 const READ_POLL: Duration = Duration::from_millis(200);
 
 /// The size of each read from the pipe a drop receives its list through.
@@ -82,6 +91,7 @@ pub(crate) struct WaylandDataDevice(Rc<RefCell<Client>>);
 
 impl WaylandDataDevice {
     /// Opens the device client when the display offers a manager.
+    #[cfg(not(target_os = "linux"))]
     pub(crate) fn open(
         display: OwnedDisplayHandle,
         wake: impl Fn() + Send + Sync + 'static,
@@ -94,14 +104,15 @@ impl WaylandDataDevice {
         // objects are dropped. The foreign backend does not close winit's display.
         let backend = unsafe { Backend::from_foreign_display(foreign.cast()) };
         let connection = Connection::from_backend(backend);
-        Self::start(connection, wake, None, Some(display))
+        Self::start(connection, wake, None, display)
     }
 
     /// Opens the device client on the `connection` of a loop that reads the socket
     /// itself and sleeps until `bell` wakes it.
+    #[cfg(target_os = "linux")]
     pub(crate) fn on(connection: Connection, bell: Waker) -> Option<Self> {
         let ring = bell.clone();
-        Self::start(connection, move || ring.wake_by_ref(), Some(bell), None)
+        Self::start(connection, move || ring.wake_by_ref(), Some(bell))
     }
 
     /// Opens the device client on `connection`. The thread follows the socket too,
@@ -110,7 +121,7 @@ impl WaylandDataDevice {
         connection: Connection,
         wake: impl Fn() + Send + Sync + 'static,
         bell: Option<Waker>,
-        display: Option<OwnedDisplayHandle>,
+        #[cfg(not(target_os = "linux"))] display: OwnedDisplayHandle,
     ) -> Option<Self> {
         let (globals, queue) = registry_queue_init::<State>(&connection).ok()?;
         let handle = queue.handle();
@@ -130,13 +141,15 @@ impl WaylandDataDevice {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let reader = {
-            let connection = bell.is_none().then(|| connection.clone());
+            #[cfg(not(target_os = "linux"))]
+            let connection = connection.clone();
             let stop = Arc::clone(&stop);
             let thread = std::thread::Builder::new().name("smudge-data-device".into());
-            thread.spawn(move || match connection {
-                Some(connection) => read_socket(connection, wake, stop, drag_reader),
-                None => read_pipes(wake, stop, drag_reader),
-            })
+            #[cfg(not(target_os = "linux"))]
+            let read = move || read_socket(connection, wake, stop, drag_reader);
+            #[cfg(target_os = "linux")]
+            let read = move || read_pipes(wake, stop, drag_reader);
+            thread.spawn(read)
         };
         let Ok(reader) = reader else {
             state.release_all();
@@ -151,6 +164,7 @@ impl WaylandDataDevice {
             bell,
             stop,
             reader: Some(reader),
+            #[cfg(not(target_os = "linux"))]
             _display: display,
         }))))
     }
@@ -183,6 +197,7 @@ impl WaylandDataDevice {
         let Client {
             state, connection, ..
         } = &mut *client;
+        #[cfg(not(target_os = "linux"))]
         state.settle_copies();
         state.dispatch_drags(target);
         state.finish_transfers();
@@ -225,17 +240,58 @@ impl WaylandDataDevice {
     /// Lets the clipboard act for the seat whose global is `seat`, as long as it has
     /// the keyboard, while the app handles what somebody pressed there. Without one,
     /// it acts for the seat that typed last.
+    #[cfg(target_os = "linux")]
     pub(crate) fn act_for(&self, seat: Option<u32>) {
         self.0.borrow_mut().state.acting = seat;
     }
 
-    /// Notes that somebody pressed something with a pen on `seat`, whose `serial` lets a
-    /// copy count.
+    /// Notes that somebody pressed something with a pen or a finger on `seat`, whose
+    /// `serial` lets a copy count.
     #[cfg(target_os = "linux")]
-    pub(crate) fn pressed_by_pen(&self, seat: u32, serial: u32) {
+    pub(crate) fn pressed(&self, seat: u32, serial: u32) {
+        self.0
+            .borrow_mut()
+            .knowing(seat)
+            .serial(seat, serial, false);
+    }
+
+    /// Takes an `event` of the keyboard of `seat`.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn hear_keyboard(&self, seat: u32, event: &wl_keyboard::Event) {
         let mut client = self.0.borrow_mut();
-        client.dispatch();
-        client.state.serial(seat, serial, false);
+        let (connection, queue) = (client.connection.clone(), client.queue.handle());
+        let state = client.knowing(seat);
+        state.hear_keyboard(seat, event, &connection, &queue);
+    }
+
+    /// Takes an `event` of the pointer of `seat`.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn hear_pointer(&self, seat: u32, event: &wl_pointer::Event) {
+        self.0.borrow_mut().knowing(seat).hear_pointer(seat, event);
+    }
+
+    /// Notes that `seat` has no keyboard anymore.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn lose_keyboard(&self, seat: u32) {
+        if let Some(seat) = self.0.borrow_mut().state.seats.get_mut(&seat) {
+            seat.lose_focus();
+        }
+    }
+
+    /// Notes that `seat` has no pointer anymore.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn lose_pointer(&self, seat: u32) {
+        if let Some(seat) = self.0.borrow_mut().state.seats.get_mut(&seat) {
+            seat.press = Press::default();
+        }
+    }
+
+    /// Gives up the copies that the compositor refused. The windows have to hear
+    /// everything that was read before this, because a copy counts as refused only while
+    /// the app has the keyboard.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn settle_copies(&self) {
+        self.0.borrow_mut().state.settle_copies();
     }
 }
 
@@ -257,10 +313,21 @@ struct Client {
     /// Joined before releasing the protocol objects or the display.
     reader: Option<JoinHandle<()>>,
     /// Last field: owns a foreign display until the other fields are dropped.
-    _display: Option<OwnedDisplayHandle>,
+    #[cfg(not(target_os = "linux"))]
+    _display: OwnedDisplayHandle,
 }
 
 impl Client {
+    /// Returns the state once it knows the seat whose global is `name`. The windows can
+    /// hear of a new one first.
+    #[cfg(target_os = "linux")]
+    fn knowing(&mut self, name: u32) -> &mut State {
+        if !self.state.seats.contains_key(&name) {
+            self.dispatch();
+        }
+        &mut self.state
+    }
+
     /// Dispatches the events already read from the display without waiting. The
     /// bell rings for each that anything but the loop reads later.
     fn dispatch(&mut self) -> bool {
@@ -306,7 +373,7 @@ impl Client {
         if !self.dispatch() {
             return None;
         }
-        self.state.settle_copies();
+        self.state.confirm_copies();
         let seat = self.state.focused_seat()?;
         let (reader, writer) = std::io::pipe().ok()?;
         if slot == Slot::Selected {
@@ -353,7 +420,7 @@ impl Client {
         if !self.dispatch() {
             return false;
         }
-        self.state.settle_copies();
+        self.state.confirm_copies();
         let queue = self.queue.handle();
         let Some(copy) = self.state.begin_copy(text.into(), secret, &queue) else {
             return false;
@@ -461,8 +528,9 @@ impl CoreClipboard {
     }
 }
 
-/// Follows winit's display and the drag pipes in one reader loop, which sleeps while
-/// nothing arrives.
+/// Follows the display of the windowing library and the drag pipes in one reader loop,
+/// which sleeps while nothing arrives.
+#[cfg(not(target_os = "linux"))]
 fn read_socket(
     connection: Connection,
     wake: impl Fn() + Send + Sync + 'static,
@@ -526,6 +594,7 @@ fn read_socket(
 }
 
 /// Follows the drag pipes alone, and sleeps while there are none.
+#[cfg(target_os = "linux")]
 fn read_pipes(wake: impl Fn(), stop: Arc<AtomicBool>, mut reader: Reader) {
     while !stop.load(Ordering::Relaxed) {
         match reader.poll(None, false, None) {
@@ -680,6 +749,49 @@ impl State {
         }
     }
 
+    /// Follows the keyboard of the seat `name`.
+    fn hear_keyboard(
+        &mut self,
+        name: u32,
+        event: &wl_keyboard::Event,
+        connection: &Connection,
+        queue: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::Enter { serial, .. } => {
+                if let Some(seat) = self.seats.get_mut(&name) {
+                    seat.focused = true;
+                    if let Some(pending) = &mut seat.pending
+                        && !pending.observed
+                    {
+                        let barrier = Arc::new(AtomicBool::new(false));
+                        connection.display().sync(queue, Arc::clone(&barrier));
+                        pending.barrier = barrier;
+                    }
+                    self.serial(name, *serial, true);
+                }
+            }
+            wl_keyboard::Event::Key { serial, .. } => self.serial(name, *serial, true),
+            wl_keyboard::Event::Leave { .. } => {
+                if let Some(seat) = self.seats.get_mut(&name) {
+                    seat.lose_focus();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Follows the pointer of the seat `name`.
+    fn hear_pointer(&mut self, name: u32, event: &wl_pointer::Event) {
+        if let Some(seat) = self.seats.get_mut(&name) {
+            seat.press.follow(event);
+        }
+        self.check_drag(name, event);
+        if let wl_pointer::Event::Button { serial, .. } = event {
+            self.serial(name, *serial, false);
+        }
+    }
+
     /// Installs a selection offer and retires whichever offer is superseded.
     fn selection(
         &mut self,
@@ -737,7 +849,8 @@ impl State {
         })
     }
 
-    /// Promotes only the echoed source, even if focus moved after acceptance.
+    /// Promotes only the echoed source, even if focus moved after acceptance. One without
+    /// an echo stays, because the app may have lost the keyboard without knowing yet.
     fn finish_copy(&mut self, copy: PendingCopy, synced: bool) -> bool {
         let Some(seat) = self.seats.get_mut(&copy.name) else {
             return false;
@@ -749,7 +862,7 @@ impl State {
         {
             return false;
         }
-        seat.settle_copy() && synced
+        seat.confirm_copy() && synced
     }
 
     /// Hands `text` to the compositor as what was selected last.
@@ -764,6 +877,13 @@ impl State {
         };
         primary.set(primaries, CopyText::new(name, text), serial, queue);
         true
+    }
+
+    /// Takes over the copies that the compositor accepted.
+    fn confirm_copies(&mut self) {
+        for seat in self.seats.values_mut() {
+            seat.confirm_copy();
+        }
     }
 
     /// Revisits outstanding writes when their seat gets an echo or refocuses.
@@ -1048,8 +1168,11 @@ struct Seat {
     /// Receives drags and selections for this seat.
     device: wl_data_device::WlDataDevice,
     /// Additional input objects, used only to obtain event serials.
+    #[cfg(not(target_os = "linux"))]
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    #[cfg(not(target_os = "linux"))]
     pointer: Option<wl_pointer::WlPointer>,
+    #[cfg(not(target_os = "linux"))]
     touch: Option<wl_touch::WlTouch>,
     /// Whether a surface of this client has keyboard focus.
     focused: bool,
@@ -1075,8 +1198,11 @@ impl Seat {
         Self {
             seat,
             device,
+            #[cfg(not(target_os = "linux"))]
             keyboard: None,
+            #[cfg(not(target_os = "linux"))]
             pointer: None,
+            #[cfg(not(target_os = "linux"))]
             touch: None,
             focused: false,
             serial: None,
@@ -1089,25 +1215,26 @@ impl Seat {
         }
     }
 
-    /// Settles only an observed or definitively superseded selection source.
-    fn settle_copy(&mut self) -> bool {
-        let Some(pending) = &self.pending else {
+    /// Promotes the pending source if the compositor accepted it.
+    fn confirm_copy(&mut self) -> bool {
+        let Some(pending) = self.pending.take_if(|pending| pending.observed) else {
             return false;
         };
-        if !pending.observed && (!self.focused || !pending.barrier.load(Ordering::Relaxed)) {
-            return false;
-        }
-        let Some(pending) = self.pending.take() else {
-            return false;
-        };
-        if !pending.observed {
-            pending.source.destroy();
-            return false;
-        }
         if let Some((previous, _)) = self.source.replace((pending.source, pending.data.text)) {
             previous.destroy();
         }
         true
+    }
+
+    /// Settles only an observed or definitively superseded selection source.
+    fn settle_copy(&mut self) {
+        if self.confirm_copy() || !self.focused {
+            return;
+        }
+        let refused = |pending: &mut PendingSource| pending.barrier.load(Ordering::Relaxed);
+        if let Some(pending) = self.pending.take_if(refused) {
+            pending.source.destroy();
+        }
     }
 
     /// Reads the owned text before considering any compositor offer.
@@ -1129,6 +1256,7 @@ impl Seat {
     }
 
     /// Drops the keyboard and makes its focus and serial unusable.
+    #[cfg(not(target_os = "linux"))]
     fn release_keyboard(&mut self) {
         if let Some(device) = self.keyboard.take().filter(|device| device.version() >= 3) {
             device.release();
@@ -1140,12 +1268,10 @@ impl Seat {
     fn lose_focus(&mut self) {
         self.focused = false;
         self.serial = None;
-        if let Some(primary) = &mut self.primary {
-            primary.offered(None);
-        }
     }
 
     /// Drops the pointer after loss of capability.
+    #[cfg(not(target_os = "linux"))]
     fn release_pointer(&mut self) {
         if let Some(device) = self.pointer.take().filter(|device| device.version() >= 3) {
             device.release();
@@ -1154,6 +1280,7 @@ impl Seat {
     }
 
     /// Drops the touch interface after loss of capability.
+    #[cfg(not(target_os = "linux"))]
     fn release_touch(&mut self) {
         if let Some(device) = self.touch.take().filter(|device| device.version() >= 3) {
             device.release();
@@ -1174,9 +1301,12 @@ impl Seat {
         if let Some(drag) = self.drag.offer.take() {
             drag.offer.destroy();
         }
-        self.release_keyboard();
-        self.release_pointer();
-        self.release_touch();
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.release_keyboard();
+            self.release_pointer();
+            self.release_touch();
+        }
         if let Some(primary) = self.primary.take() {
             primary.release();
         }
@@ -1225,6 +1355,21 @@ impl Dispatch<wl_data_device_manager::WlDataDeviceManager, ()> for State {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl Dispatch<wl_seat::WlSeat, u32> for State {
+    fn event(
+        _: &mut Self,
+        _: &wl_seat::WlSeat,
+        _: wl_seat::Event,
+        _: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // The windows tell what the devices of the seat do.
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 impl Dispatch<wl_seat::WlSeat, u32> for State {
     fn event(
         state: &mut Self,
@@ -1265,6 +1410,7 @@ impl Dispatch<wl_seat::WlSeat, u32> for State {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 impl Dispatch<wl_keyboard::WlKeyboard, u32> for State {
     fn event(
         state: &mut Self,
@@ -1281,32 +1427,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, u32> for State {
         {
             return;
         }
-        match event {
-            wl_keyboard::Event::Keymap { fd, .. } => drop(fd),
-            wl_keyboard::Event::Enter { serial, .. } => {
-                if let Some(seat) = state.seats.get_mut(name) {
-                    seat.focused = true;
-                    if let Some(pending) = &mut seat.pending
-                        && !pending.observed
-                    {
-                        let barrier = Arc::new(AtomicBool::new(false));
-                        connection.display().sync(queue, Arc::clone(&barrier));
-                        pending.barrier = barrier;
-                    }
-                    state.serial(*name, serial, true);
-                }
-            }
-            wl_keyboard::Event::Key { serial, .. } => state.serial(*name, serial, true),
-            wl_keyboard::Event::Leave { .. } => {
-                if let Some(seat) = state.seats.get_mut(name) {
-                    seat.lose_focus();
-                }
-            }
-            _ => {}
-        }
+        state.hear_keyboard(*name, &event, connection, queue);
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 impl Dispatch<wl_pointer::WlPointer, u32> for State {
     fn event(
         state: &mut Self,
@@ -1323,16 +1448,11 @@ impl Dispatch<wl_pointer::WlPointer, u32> for State {
         {
             return;
         }
-        if let Some(seat) = state.seats.get_mut(name) {
-            seat.press.follow(&event);
-        }
-        state.check_drag(*name, &event);
-        if let wl_pointer::Event::Button { serial, .. } = event {
-            state.serial(*name, serial, false);
-        }
+        state.hear_pointer(*name, &event);
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 impl Dispatch<wl_touch::WlTouch, u32> for State {
     fn event(
         state: &mut Self,

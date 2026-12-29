@@ -1,7 +1,5 @@
 //! Surfaces of a desktop shell, which stick to the edges of a monitor.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use super::WindowCommand;
 use crate::style::Edges;
 
@@ -108,32 +106,8 @@ impl LayerAttributes {
     }
 }
 
-/// Whether an app has made attributes of a layer surface.
-static MADE: AtomicBool = AtomicBool::new(false);
-
-/// Returns whether the app has made any [`LayerAttributes`]. Until it has, no
-/// surface has the role [`SurfaceRole::Layer`](super::SurfaceRole::Layer).
-///
-/// The linker leaves the backend of layer surfaces out of a program where only
-/// the backend itself makes such attributes, because this is then always
-/// `false`.
-#[doc(hidden)]
-pub fn layer_made() -> bool {
-    MADE.load(Ordering::Relaxed)
-}
-
 impl Default for LayerAttributes {
     fn default() -> LayerAttributes {
-        MADE.store(true, Ordering::Relaxed);
-        LayerAttributes::uncounted()
-    }
-}
-
-impl LayerAttributes {
-    /// Returns the default attributes for a backend to compare with or to fill,
-    /// which [`layer_made`] does not count.
-    #[doc(hidden)]
-    pub fn uncounted() -> LayerAttributes {
         LayerAttributes {
             layer: ShellLayer::default(),
             anchor: Edges::all(false),

@@ -97,7 +97,7 @@ const MORE: &str = "open more menu after 0 0 100 20 80 40 grab";
 
 /// Starts the client and returns it with its window, once that shows.
 fn start(bare: &Bare) -> (Client, Window) {
-    let client = Client::start(bare.command("window-menus", true));
+    let client = Client::start(bare.command("window-menus"));
     let window = wait_for(|| bare.windows().first().copied());
     (client, window.expect("the window shows"))
 }
@@ -347,7 +347,7 @@ fn an_x11_popup_lets_the_desktop_through_where_a_program_mixes_the_windows() -> 
     );
     assert_eq!(depth(window), 24);
     assert_eq!(first(window).map(|pixel| pixel[0]), Some(255));
-    let later = Client::start(bare.command("window-menus", true));
+    let later = Client::start(bare.command("window-menus"));
     skip_to(&later, "clear true");
     let clear = wait_for(|| {
         let mut windows = bare.windows().into_iter();

@@ -1170,15 +1170,17 @@ impl Desk {
         self.screens[which].frame();
     }
 
-    /// Returns how many seats clients ever asked for.
-    pub(crate) fn seats(&self) -> usize {
-        self.seats.len()
-    }
-
     /// Returns how many touch screens clients follow.
     pub(crate) fn touches(&self) -> usize {
         let each = self.screens.iter();
         each.filter(|screen| screen.is_alive()).count()
+    }
+
+    /// Returns how many keyboards, pointers and touch screens clients follow.
+    pub(crate) fn devices(&self) -> (usize, usize, usize) {
+        let keyboards = self.keyboards.iter().filter(|one| one.is_alive());
+        let pointers = self.pointers.iter().filter(|one| one.is_alive());
+        (keyboards.count(), pointers.count(), self.touches())
     }
 
     /// Hands out the token numbered `at`.

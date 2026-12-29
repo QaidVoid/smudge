@@ -30,8 +30,8 @@ use crate::x11::Bare;
 
 pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
-        "text_of_any_length_goes_between_x11_apps_with_and_without_winit",
-        text_of_any_length_goes_between_x11_apps_with_and_without_winit,
+        "text_of_any_length_goes_between_x11_apps",
+        text_of_any_length_goes_between_x11_apps,
     ),
     (
         "an_x11_app_outlives_a_paste_from_a_broken_program",
@@ -255,14 +255,14 @@ fn pastes(client: &mut Client, line: &str, length: usize) {
     assert!(done.is_some(), "{line} never brings {length} bytes");
 }
 
-fn text_of_any_length_goes_between_x11_apps_with_and_without_winit() -> Result<(), String> {
+fn text_of_any_length_goes_between_x11_apps() -> Result<(), String> {
     let bare = Bare::start("copies-x11")?;
-    let start = |native| {
-        let client = Client::start(bare.command("exchanges", native));
+    let start = || {
+        let client = Client::start(bare.command("exchanges"));
         skip_to(&client, "ready");
         client
     };
-    let (mut own, mut twin, mut winit) = (start(true), start(true), start(false));
+    let (mut own, mut twin) = (start(), start());
     let exchange = |from: &mut Client, to: &mut Client, length: usize| {
         from.say(&format!("copy {length}"));
         skip_to(from, "copied true");
@@ -273,8 +273,6 @@ fn text_of_any_length_goes_between_x11_apps_with_and_without_winit() -> Result<(
     for length in [1, 40_000, LONG] {
         exchange(&mut own, &mut twin, length);
         exchange(&mut twin, &mut own, length);
-        exchange(&mut own, &mut winit, length);
-        exchange(&mut winit, &mut own, length);
     }
     own.say("copy 7");
     skip_to(&own, "copied true");
@@ -320,7 +318,7 @@ fn text_of_any_length_goes_between_x11_apps_with_and_without_winit() -> Result<(
         LONG,
         "a transfer mixes with an older one"
     );
-    for client in [own, twin, winit] {
+    for client in [own, twin] {
         assert!(client.finish(), "a client ended with an error");
     }
     Ok(())
@@ -328,7 +326,7 @@ fn text_of_any_length_goes_between_x11_apps_with_and_without_winit() -> Result<(
 
 fn an_x11_app_outlives_a_paste_from_a_broken_program() -> Result<(), String> {
     let bare = Bare::start("broken-paste-x11")?;
-    let mut client = Client::start(bare.command("exchanges", true));
+    let mut client = Client::start(bare.command("exchanges"));
     skip_to(&client, "ready");
     let other = Other::new(&bare);
     let text = other.atom("UTF8_STRING");
@@ -427,7 +425,7 @@ fn an_x11_app_gives_what_it_copied_away_as_it_ends() -> Result<(), String> {
     let bare = Bare::start("saves-x11")?;
     let other = Other::new(&bare);
     other.own("CLIPBOARD_MANAGER");
-    let mut client = Client::start(bare.command("exchanges", true));
+    let mut client = Client::start(bare.command("exchanges"));
     skip_to(&client, "ready");
     client.say("copy 6");
     skip_to(&client, "copied true");
@@ -462,7 +460,7 @@ fn an_x11_app_gives_what_it_copied_away_as_it_ends() -> Result<(), String> {
 
 fn files_of_another_program_fall_on_an_x11_window() -> Result<(), String> {
     let bare = Bare::start("drops-x11")?;
-    let mut client = Client::start(bare.command("exchanges", true));
+    let mut client = Client::start(bare.command("exchanges"));
     skip_to(&client, "ready");
     let window = window_on(&bare);
     let other = Other::new(&bare);
@@ -573,7 +571,7 @@ fn pull(bare: &Bare, from: (i16, i16), to: (i16, i16)) {
 
 fn a_drag_of_an_x11_app_reaches_its_windows_and_another_program() -> Result<(), String> {
     let bare = Bare::start("drags-x11")?;
-    let mut takes = Client::start(bare.command("exchanges", true));
+    let mut takes = Client::start(bare.command("exchanges"));
     skip_to(&takes, "ready");
     let taker = window_on(&bare);
     let moves = |window: Window, x: i32, y: i32| {
@@ -585,7 +583,7 @@ fn a_drag_of_an_x11_app_reaches_its_windows_and_another_program() -> Result<(), 
             .expect("the window is there");
     };
     moves(taker, 500, 20);
-    let mut command = bare.command("drags", true);
+    let mut command = bare.command("drags");
     command.env(CONTENT, "files");
     let client = Client::start(command);
     let two = wait_for(|| {

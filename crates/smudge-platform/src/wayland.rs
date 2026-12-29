@@ -1,12 +1,11 @@
 //! A connection to the Wayland compositor for the protocols of an app's own.
 //!
-//! An app whose first window has the role [`SurfaceRole::Layer`] can use
-//! protocols that Smudge does not know, such as a list of the windows of other
-//! apps: [`connection`] returns a connection that belongs to the app alone, on
-//! which it makes an event queue, and [`on_events`] tells when to look into that
-//! queue. Any other app has no such connection.
+//! An app can use protocols that Smudge does not know, such as a list of the
+//! windows of other apps: [`connection`] returns a connection that belongs to the
+//! app alone, on which it makes an event queue, and [`on_events`] tells when to look
+//! into that queue. An app in a session on X11 has no such connection.
 //!
-//! [`request_token`] and [`pass_token`] let a program that such an app starts
+//! [`request_token`] and [`pass_token`] let a program that the app starts
 //! come to the front, [`focus_with`] does the same for a window of the app with a
 //! token from another program, and [`lock`] locks the session.
 //!
@@ -61,8 +60,6 @@
 //!     Some(count)
 //! }
 //! ```
-//!
-//! [`SurfaceRole::Layer`]: smudge_core::window::SurfaceRole::Layer
 
 use std::cell::{Cell, RefCell};
 use std::io::ErrorKind;
@@ -394,35 +391,18 @@ pub(crate) struct Prepared {
     bell: Bell,
 }
 
-/// Connects to the compositor of the session, to run `setup` there.
-///
-/// Returns [`PlatformError::Unsupported`] where it cannot show the first window,
-/// also where the session has no compositor for a layer surface, and
-/// [`PlatformError::Renderer`] when `setup` asks for the GPU in a build or with
-/// options that rule it out.
-pub(crate) fn prepare(setup: Setup) -> Result<Prepared, PlatformError> {
-    let starts_with_layer = matches!(setup.options.window.role, SurfaceRole::Layer(_));
-    setup.renderer.wants_gpu(setup.options.show_damage)?;
-    let named = |name: &&str| std::env::var_os(name).is_some();
-    if !["WAYLAND_DISPLAY", "WAYLAND_SOCKET"].iter().any(named) {
-        return Err(if starts_with_layer {
-            PlatformError::Unsupported(Capability::LayerShell)
-        } else {
-            BackendError::new(
-                "the window system could not be reached",
-                "the session has no Wayland compositor",
-            )
-            .into()
-        });
-    }
-    let connection = Connection::connect_to_env()
-        .map_err(|error| BackendError::new("the compositor could not be reached", error))?;
-    Prepared::on(connection, setup)
+/// Connects to the compositor that the environment names.
+pub(crate) fn connect() -> Result<Connection, BackendError> {
+    Connection::connect_to_env()
+        .map_err(|error| BackendError::new("the compositor could not be reached", error))
 }
 
 impl Prepared {
     /// Finds on `connection` what the windows of `setup` need.
-    fn on(connection: Connection, setup: Setup) -> Result<Prepared, PlatformError> {
+    ///
+    /// Returns [`PlatformError::Unsupported`] where the compositor cannot show the
+    /// first window.
+    pub(crate) fn on(connection: Connection, setup: Setup) -> Result<Prepared, PlatformError> {
         let globals = registry_queue_init::<State>(&connection)
             .map_err(|error| BackendError::new("the compositor did not answer", error))?;
         let (globals, mut events) = globals;
@@ -663,6 +643,9 @@ impl Run {
                 return Err(broken(error));
             }
             let shell = &self.state.0;
+            if let Some(data) = &shell.data {
+                data.settle_copies();
+            }
             let open = |key| shell.window(key).is_some();
             shell.seats.borrow_mut().repeat_keys(self.heard, open);
             if self.state.0.closes.take() {
@@ -896,7 +879,7 @@ impl Run {
                 Some((data, seat?, press.serial, press.by_pen?))
             });
             if let Some((data, seat, serial, _)) = pen.as_ref().filter(|_| presses) {
-                data.pressed_by_pen(*seat, *serial);
+                data.pressed(*seat, *serial);
             }
             self.state.0.press.replace(press);
             driver.event(surface, BackendEvent::Input(together));

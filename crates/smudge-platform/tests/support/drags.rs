@@ -43,7 +43,7 @@ use crate::data::{compositor, said_of_drags};
 use crate::layers::{assert_says, exit, listen_for, said, settle, shown, start_with};
 use crate::linux::{Check, this};
 use crate::scripted::{Desk, Scripted};
-use crate::server::{BACKEND, Client, Wayland, in_time, wait_for};
+use crate::server::{Client, Wayland, in_time, wait_for};
 
 /// The checks of this module by their names.
 pub(crate) const CHECKS: &[(&str, Check)] = &[
@@ -82,7 +82,7 @@ fn start(name: &str, content: &str) -> (Scripted, Client, PathBuf) {
     let errors = compositor.write("errors", b"");
     let mut client = start_with(&compositor, "drags", |command| {
         let log = fs::File::create(&errors).expect("the directory is writable");
-        command.env(BACKEND, "native").env(CONTENT, content);
+        command.env(CONTENT, content);
         command.stderr(log);
     });
     shown(&compositor, 0);
@@ -522,7 +522,7 @@ fn a_dragged_wayland_window_content_reaches_another_program() -> Result<(), Stri
         ("text", "", b"", None),
     ];
     for (content, kind, wanted, did) in cases {
-        let mut command = session.client(&this("drags"));
+        let mut command = session.client(&this("drags-alone"));
         command.env(CONTENT, content);
         let client = Client::start(command);
         let red = |pixel: [u8; 3]| pixel == RED;
@@ -619,12 +619,12 @@ fn source(kind: String) -> Element<Panel> {
 
 /// Runs as the client `name`, if it is the one of this module.
 pub(crate) fn client(name: &str) -> Option<ExitCode> {
-    if name != "drags" {
+    let is_alone = name == "drags-alone";
+    if name != "drags" && !is_alone {
         return None;
     }
     let kind = std::env::var(CONTENT).expect("what to drag");
     let attributes = || WindowAttributes::new().size(Size::new(200.0, 160.0));
-    let is_alone = std::env::var_os(BACKEND).is_none();
     Some(exit(run_with(
         attributes(),
         move || {

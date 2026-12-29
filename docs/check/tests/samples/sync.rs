@@ -405,25 +405,17 @@ fn the_small_binary_forwarding_sample_matches_the_built_consumer() {
 }
 
 #[test]
-fn the_wayland_sample_of_the_small_binary_guide_matches_the_built_consumer() {
+fn the_small_binary_samples_for_one_window_system_name_its_feature_alone() {
     let page = include_str!("../../../guide/small-binary.md");
-    let consumer = include_str!("../../../../tests/consumers/wayland-only/Cargo.toml");
-    let sample = page
-        .split("```toml")
-        .find(|block| block.contains("\"wayland\""))
-        .expect("the page shows how to build for Wayland alone");
-    assert_eq!(smudge_dependency(sample), smudge_dependency(consumer));
-}
-
-#[test]
-fn the_x11_sample_of_the_small_binary_guide_matches_the_built_consumer() {
-    let page = include_str!("../../../guide/small-binary.md");
-    let consumer = include_str!("../../../../tests/consumers/x11-only/Cargo.toml");
-    let sample = page
-        .split("```toml")
-        .find(|block| block.contains("\"x11\""))
-        .expect("the page shows how to build for X11 alone");
-    assert_eq!(smudge_dependency(sample), smudge_dependency(consumer));
+    let consumer = include_str!("../../../../tests/consumers/native-linux/Cargo.toml");
+    for system in ["wayland", "x11"] {
+        let sample = page
+            .split("```toml")
+            .find(|block| block.contains(&format!("\"{system}\"")))
+            .expect("the page shows how to build for one window system");
+        let expected = smudge_dependency(consumer).replace('[', &format!("[\"{system}\", "));
+        assert_eq!(smudge_dependency(sample), expected);
+    }
 }
 
 /// `bytes` with a comma between groups of three digits, as the guide writes

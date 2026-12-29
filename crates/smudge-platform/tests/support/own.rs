@@ -33,7 +33,7 @@ use crate::layers::{
 };
 use crate::linux::{Check, busy_ticks, this};
 use crate::scripted::Scripted;
-use crate::server::{BACKEND, Client};
+use crate::server::Client;
 
 /// How many requests are more than a socket holds.
 const MANY: usize = 60_000;
@@ -76,8 +76,8 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         an_app_that_was_given_its_socket_has_no_other_connection,
     ),
     (
-        "an_ordinary_first_window_leaves_the_app_a_connection_without_winit",
-        an_ordinary_first_window_leaves_the_app_a_connection_without_winit,
+        "an_ordinary_first_window_leaves_the_app_a_connection",
+        an_ordinary_first_window_leaves_the_app_a_connection,
     ),
 ];
 
@@ -258,32 +258,22 @@ fn an_app_that_was_given_its_socket_has_no_other_connection() -> Result<(), Stri
     Ok(())
 }
 
-fn an_ordinary_first_window_leaves_the_app_a_connection_without_winit() -> Result<(), String> {
-    for (backend, has_one) in [("native", true), ("", false)] {
-        let compositor = Scripted::start("own-window", offer(&[PLAIN]));
-        let mut client = start_with(&compositor, "own-window", |command| {
-            command.env(BACKEND, backend);
-        });
-        compositor.wait("no window shows", |desk| {
-            let mut each = desk.surfaces.iter();
-            each.any(|one| one.picture.is_some()).then_some(())
-        });
-        settle(&compositor, &mut client);
-        let before = opened(&compositor);
-        if has_one {
-            connect(&compositor, &mut client, 1);
-            compositor.with(|desk| desk.type_at(0, type_at(&[])));
-            assert_eq!(said(&compositor, &mut client), [""; 0]);
-            compositor.with(|desk| desk.type_at(1, type_at(&[])));
-            assert_eq!(said(&compositor, &mut client), ["own keyboard"]);
-        } else {
-            client.say("connect");
-            skip_to(&client, "no connection");
-        }
-        let more = opened(&compositor) - before;
-        assert_eq!(more, usize::from(has_one), "{backend:?}");
-        assert!(client.finish());
-    }
+fn an_ordinary_first_window_leaves_the_app_a_connection() -> Result<(), String> {
+    let compositor = Scripted::start("own-window", offer(&[PLAIN]));
+    let mut client = start_with(&compositor, "own-window", |_| {});
+    compositor.wait("no window shows", |desk| {
+        let mut each = desk.surfaces.iter();
+        each.any(|one| one.picture.is_some()).then_some(())
+    });
+    settle(&compositor, &mut client);
+    let before = opened(&compositor);
+    connect(&compositor, &mut client, 1);
+    compositor.with(|desk| desk.type_at(0, type_at(&[])));
+    assert_eq!(said(&compositor, &mut client), [""; 0]);
+    compositor.with(|desk| desk.type_at(1, type_at(&[])));
+    assert_eq!(said(&compositor, &mut client), ["own keyboard"]);
+    assert_eq!(opened(&compositor) - before, 1);
+    assert!(client.finish());
     Ok(())
 }
 

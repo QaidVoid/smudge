@@ -37,7 +37,7 @@ const BLUE: [u8; 3] = [255, 0, 0];
 const RED: [u8; 3] = [0, 0, 255];
 
 fn start(bare: &Bare, choice: &str, driver: &Path) -> Client {
-    let mut command = bare.command("first", true);
+    let mut command = bare.command("first");
     draws(&mut command, choice, driver);
     Client::start(command)
 }
