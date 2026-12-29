@@ -22,6 +22,7 @@ let card = panel()
 | `border` | The border width in logical pixels, the same on all four sides. |
 | `border_edges` | An `Edges<f32>` with the width of each side, such as a bottom border alone under a header. |
 | `border_color` | Same as `background`. |
+| `background_gradient`, `border_gradient`, `text_gradient` | A `BoxGradient`, or a closure returning one, [in the place of the color](#gradients). |
 | `border_dash` | A `Dash` pattern, `None` for a solid border, or a closure returning an `Option<Dash>`. |
 | `stroke_cap`, `stroke_join`, `stroke_width` | A `LineCap`, a `LineJoin` and an `f32` in logical pixels, or a closure returning one, for the lines that a [spinner, a mark or a live chart](/guide/themes#change-the-lines-a-control-draws) draws. |
 | `corner_radius` | An `f32`, a `RadiusToken`, or a closure, the same on all four corners. |
@@ -37,6 +38,43 @@ Where two sides of different widths meet at a rounded corner, the border's inner
 A node with rounded corners that clips its children, with `clip(true)` or a scroll overflow, clips them to its rounded padding box, so a full-bleed or scrolled child never covers its corners. Each corner of the clip has the corner radius less the wider of the two border sides that meet there, and a press in a cut-off corner does not reach the children.
 
 The border widths take space from the content, so changing them lays the node out again. None of the other properties affect size, so changing them repaints the node without laying anything out again.
+
+### Gradients
+
+`background_gradient`, `border_gradient` and `text_gradient` paint with a `BoxGradient` in the place of a color:
+
+```rust
+use smudge::prelude::*;
+
+let sky = BoxGradient::linear(160.0)
+    .with_color(ColorToken::ACCENT)
+    .with_color_at(Color::rgb(120, 70, 220), pct(70.0))
+    .with_color(Color::rgb(230, 90, 140));
+let hero = panel()
+    .padding(px(24.0))
+    .corner_radius(12.0)
+    .background_gradient(sky.clone())
+    .child(label("Good morning").text_color(Color::WHITE));
+let title = label("Pulse").font_size(32.0).text_gradient(sky);
+```
+
+A `BoxGradient` stretches with the box of its element, so it needs no coordinates:
+
+| Constructor | Runs |
+|---|---|
+| `BoxGradient::linear(angle)` | Across the box. The angle is in degrees clockwise from up, so 90 runs to the right and 180 down. |
+| `BoxGradient::radial()` | In circles from the center to the farthest corner, or as far as `with_radius` says. |
+| `BoxGradient::conic(angle)` | Once around the center, clockwise from the angle. |
+
+`with_center` moves the center of the last two. `with_color` adds a color between its neighbors, and `with_color_at` adds one at a place in percent or in pixels along the way. Two colors at one place make a hard edge. `repeating` starts a linear or radial gradient again after its last color, which makes stripes and rings. The colors can be theme tokens, and a closure can return the gradient, so it can follow a signal.
+
+Gradients always blend in sRGB, and the alpha is part of what blends, so one into `Color::TRANSPARENT` only fades. All renderers draw them in 512 steps.
+
+The gradient of a border runs across the whole box and shows through the band of the border. The gradient of a text runs across the content box of a label or of a rich text. Spans with a color of their own keep it, and so do emoji. Text in children does not continue the gradient. It inherits one color, the first of the gradient that is not transparent. Painted [parts](#parts), the text of fields and the caret take that color too.
+
+A later color replaces a gradient, and a later gradient a color, also in the states and variants below. A [transition](#transitions) moves between two colors only, and a gradient switches at once.
+
+A stylesheet writes them as `linear-gradient()`, `radial-gradient(circle)` and `conic-gradient()`. [The reference](/reference/stylesheets#gradients) lists what it takes.
 
 ### Dashed borders
 

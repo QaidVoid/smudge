@@ -172,14 +172,41 @@ horizontal. Three set top, both sides, bottom. One applies everywhere.
 For radii start at the top left and move clockwise. Omitted corners repeat
 as for edges. Shorthands set their longhands together.
 
+### Gradients
+
+`background`, `border-color`, `border` and `color` take a gradient in the
+place of a color. It stretches with the box, for `color` with the content box
+of a label or a rich text.
+
+- `linear-gradient(120deg, red, blue)`. In the place of the angle, in `deg`,
+  `grad`, `rad` or `turn`, a side or a corner such as `to right` or
+  `to bottom left`. Without either it runs down.
+- `radial-gradient(circle at top, red, blue)`. The word `circle`, a radius or
+  both have to stand there. Without a radius it reaches the farthest corner.
+- `conic-gradient(from 45deg at center, red, blue)`. Both parts before the
+  colors can be left out.
+- `repeating-linear-gradient()` and `repeating-radial-gradient()` start again
+  after the last color.
+
+Colors may have one or two places after them, in percent or as a length, and
+around a conic gradient in percent or as an angle. `at` takes one or two of
+`left`, `right`, `top`, `bottom`, `center`, percentages and lengths.
+
+```css
+.hero { background: linear-gradient(160deg, var(--accent), #7846dc 70%, #e65a8c); }
+.ring { border: 3px solid conic-gradient(from 90deg, #40b0ff, #8040ff, #40b0ff); }
+.title { color: linear-gradient(to right, var(--accent), #e65a8c); }
+.stripes { background: repeating-linear-gradient(45deg, #222 0 6px, #333 6px 12px); }
+```
+
 ### Appearance
 
 Default, desktop and app sheets can set these properties.
 
 | Property | Values | Inherits |
 | --- | --- | --- |
-| `background-color`, `background` | One color | No |
-| `border-color` | One color for all edges | No |
+| `background-color`, `background` | One color or [gradient](#gradients) | No |
+| `border-color` | One color or [gradient](#gradients) for all edges | No |
 | `border-width` | One to four lengths | No |
 | `border-top-width`, `border-right-width`, `border-bottom-width`, `border-left-width` | Length | No |
 | `border-style` | `solid` clears the dash pattern. `none` sets widths to zero | No |
@@ -189,12 +216,12 @@ Default, desktop and app sheets can set these properties.
 | `stroke-width` | Length. Zero draws no line | No |
 | `mark-path` | `path("...")` with SVG path data, then optionally `fill` or `stroke`. [Only for marks](#marks-and-signs) | No |
 | `content` | One quoted string of at most 64 characters. An empty one shows nothing. [Only for signs](#marks-and-signs) | No |
-| `border` | Width, `solid` or `none`, and color in any order. Also `none` alone | No |
+| `border` | Width, `solid` or `none`, and color or [gradient](#gradients) in any order. Also `none` alone | No |
 | `border-radius` | One to four lengths | No |
 | `border-top-left-radius`, `border-top-right-radius`, `border-bottom-right-radius`, `border-bottom-left-radius` | Length | No |
 | `box-shadow` | `none` or comma-separated outer shadows. Each has signed x and y offsets, optional blur length, then optional signed spread. A color may precede or follow all lengths and defaults to `currentColor` | No |
 | `opacity` | Number clamped to 0 through 1 for the subtree | No |
-| `color` | Color | Yes |
+| `color` | Color, or a [gradient](#gradients), of which children inherit one color | Yes |
 | `text-decoration`, `text-decoration-line` | `underline`, `none` | No |
 | `padding` | One to four lengths or percentages | No |
 | `padding-top`, `padding-right`, `padding-bottom`, `padding-left` | Length or percentage | No |
@@ -431,7 +458,10 @@ button { backgroun-color: red; padding: 4px; }
   visibility use `Element::hidden` in app code. For writing direction use
   `Element::writing_direction`. Neither `display: none` nor `direction`
   belongs in a sheet.
+- Gradients blend in sRGB. A color interpolation method such as
+  `in oklab` is an error. So are ellipses, `closest-side` and the like,
+  a place without a color and `repeating-conic-gradient()`.
 - No `rem`, viewport units, percentage arithmetic,
-  gradients, inset shadows, `@font-face`, `@supports` or `@layer`. Use
+  inset shadows, `@font-face`, `@supports` or `@layer`. Use
   `border-dash` rather than `border-style: dashed`. Transitions use
   springs rather than property and duration lists.

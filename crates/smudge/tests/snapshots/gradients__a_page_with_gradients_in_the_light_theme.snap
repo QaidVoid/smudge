@@ -1,0 +1,6 @@
+---
+source: crates/smudge/tests/gradients.rs
+expression: "picture(ColorScheme::Light)"
+extension: png
+snapshot_kind: binary
+---

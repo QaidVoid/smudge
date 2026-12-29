@@ -29,6 +29,22 @@ fn card() {
 }
 
 #[test]
+fn gradients() {
+    use smudge::prelude::*;
+    
+    let sky = BoxGradient::linear(160.0)
+        .with_color(ColorToken::ACCENT)
+        .with_color_at(Color::rgb(120, 70, 220), pct(70.0))
+        .with_color(Color::rgb(230, 90, 140));
+    let hero = panel()
+        .padding(px(24.0))
+        .corner_radius(12.0)
+        .background_gradient(sky.clone())
+        .child(label("Good morning").text_color(Color::WHITE));
+    let title = label("Pulse").font_size(32.0).text_gradient(sky);
+}
+
+#[test]
 fn dashed_border() {
     use smudge::prelude::*;
     
