@@ -143,10 +143,13 @@ jobs:
           echo "SMUDGE_MUTTER=$(crates/smudge-platform/tests/support/mutter.sh "$RUNNER_TEMP/mutter")" >> "$GITHUB_ENV"
       - name: Test that a static app loads no library
         run: cargo test --locked -p cargo-smudge --test static_app
+      # Cargo counts a program for this target as static only with the flag.
       # The path of a socket has a limit of 107 bytes, which the usual target
       # directory with the name of the target in it comes close to.
       - name: Test the windows of static programs
-        run: CARGO_TARGET_DIR="$HOME/static" cargo test --locked --target x86_64-unknown-linux-musl -p smudge-platform --no-default-features --features window,a11y,embed,headless-cli --test servers --test desktop_theme --test instance
+        run: RUSTFLAGS=-Ctarget-feature=+crt-static CARGO_TARGET_DIR="$HOME/static" cargo test --locked --target x86_64-unknown-linux-musl -p smudge-platform --no-default-features --features window,a11y,embed,headless-cli --test servers --test desktop_theme --test instance
+      - name: Test the fonts of static programs
+        run: RUSTFLAGS=-Ctarget-feature=+crt-static CARGO_TARGET_DIR="$HOME/static" cargo test --locked --target x86_64-unknown-linux-musl -p smudge-text --features system-fonts --test static_fonts
 
   x11:
     name: Windows on X11 (${{ matrix.name }})

@@ -128,6 +128,20 @@ fn answers_alone(client: Client, trace: &Path) {
 }
 
 #[test]
+fn a_static_app_needs_a_font_beside_those_of_the_machine() {
+    let fonts = [
+        "--no-default-features",
+        "--features",
+        "a11y,grid,system-fonts",
+    ];
+    let built = dialog::build(&dialog::STATIC, &fonts).map(|_| "it builds");
+    let refused = |reason: &str| reason.starts_with(dialog::NO_STATIC_FONT);
+    if !built.as_ref().is_err_and(|reason| refused(reason)) {
+        assert!(or_skip(built).is_none());
+    }
+}
+
+#[test]
 fn a_static_app_takes_input_on_wayland_and_loads_no_library() {
     let Some(app) = app() else { return };
     let needs = [("zwlr_screencopy_manager_v1", 1)];

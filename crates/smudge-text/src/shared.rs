@@ -46,7 +46,7 @@ impl SharedLayout {
     ///
     /// Panics under the conditions of [`TextSystem::with`].
     pub(crate) fn find(key: LayoutKey<'_>) -> Option<SharedLayout> {
-        let generation = TextSystem::font_generation_untracked();
+        let generation = TextSystem::generation_for_all();
         match TextSystem::with(|system| system.shared.find(key, generation)) {
             Lookup::Found(shared) => Some(shared),
             Lookup::Repeats => {
@@ -166,6 +166,19 @@ impl SharedLayouts {
             shared,
         };
         self.insert_hashed(self.hash(key), entry);
+    }
+
+    /// Drops the layouts of text that lacked a font, after one was found.
+    pub(crate) fn forget_waiting(&mut self) {
+        let newer_bytes = &mut self.newer_bytes;
+        self.newer.retain(|_, entry| {
+            let waits = entry.shared.layout.waits;
+            if waits {
+                *newer_bytes -= cost(&entry.text);
+            }
+            !waits
+        });
+        self.older.retain(|_, entry| !entry.shared.layout.waits);
     }
 
     fn hash(&self, key: LayoutKey<'_>) -> u64 {

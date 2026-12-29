@@ -18,6 +18,7 @@ use std::{
 };
 
 use crate::counts::FrameCounts;
+use crate::machine::{MachineFonts, SEARCHES};
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 
 /// The font and layout contexts a thread lays text out with.
@@ -39,6 +40,8 @@ pub struct TextSystem {
     /// The host families found for characters font matching left without a
     /// glyph.
     pub(crate) fallback: crate::fallback::CharFallback,
+    /// The fonts of the machine, in a program that looks for them itself.
+    pub(crate) machine: Option<Box<MachineFonts>>,
     /// The layouts that labels with the same text share.
     pub(crate) shared: crate::shared::SharedLayouts,
     /// True once this system is known to have a font.
@@ -62,7 +65,7 @@ impl TextSystem {
     }
 
     /// Creates a system that sees no fonts at all.
-    fn empty() -> TextSystem {
+    pub(crate) fn empty() -> TextSystem {
         let collection = fontique::Collection::new(fontique::CollectionOptions {
             shared: false,
             system_fonts: false,
@@ -84,6 +87,7 @@ impl TextSystem {
             layouts: parley::LayoutContext::new(),
             rich_layouts: parley::LayoutContext::new(),
             fallback: crate::fallback::CharFallback::default(),
+            machine: None,
             shared: crate::shared::SharedLayouts::default(),
             has_fonts: false,
             warned_empty: false,
@@ -96,10 +100,14 @@ impl TextSystem {
     ///
     /// System fonts are discovered only when the `system-fonts` feature is
     /// enabled, and only on Linux, FreeBSD, Windows, Android and Apple
-    /// platforms. Without it, and in a static program on Linux, this behaves
-    /// like [`TextSystem::bundled_only`].
+    /// platforms. Without it, this behaves like [`TextSystem::bundled_only`].
     /// Without `bundled-fonts`, text depends entirely on the faces the host
     /// has and the fonts the app registers.
+    ///
+    /// A static program on Linux cannot load fontconfig, so it reads the usual
+    /// folders itself, on a thread of its own, once a character or a family is
+    /// needed that no known font has. The text is laid out again when the
+    /// thread found one.
     ///
     /// Android has hundreds of font files, and reading them all takes a good
     /// part of the start of a small app. Without `bundled-fonts`, the system
@@ -208,7 +216,11 @@ impl TextSystem {
     /// Creates a system once every font of the host is read.
     fn with_all_system_fonts() -> TextSystem {
         if !crate::SYSTEM_FONTS {
-            return TextSystem::bundled_only();
+            let mut system = TextSystem::bundled_only();
+            if SEARCHES && cfg!(not(test)) {
+                system.machine = Some(Box::new(MachineFonts::of_the_system()));
+            }
+            return system;
         }
         let mut system = TextSystem::of(parley::FontContext::default());
         system.register_bundled_fonts();
@@ -295,7 +307,15 @@ impl TextSystem {
         let parley::FontFamilyName::Named(name) = name else {
             return;
         };
-        if self.fonts.collection.family_by_name(name).is_none()
+        let known = self.fonts.collection.family_by_name(name).is_some();
+        if SEARCHES
+            && let Some(machine) = &mut self.machine
+            && (!known || machine.has_a_part_of(name))
+            && machine.want_family(name, &mut self.fonts)
+        {
+            return;
+        }
+        if !known
             && self
                 .warned_families
                 .insert(name.chars().flat_map(char::to_lowercase).collect())
@@ -368,11 +388,88 @@ impl TextSystem {
     /// system does not invalidate existing layouts.
     #[inline(never)]
     pub fn font_generation() -> u64 {
-        FONT_NOTIFIER.with(|notifier| {
-            notifier
-                .get_or_init(|| new_font_generation(FONT_GENERATION.get()))
-                .get()
-        })
+        let generation = Self::track_fonts();
+        if SEARCHES {
+            return generation.max(tracked(&FOUND_NOTIFIER));
+        }
+        generation
+    }
+
+    /// Tracks the changes that concern every text, which the discovery of a
+    /// font for a text that lacks something is not.
+    pub(crate) fn track_fonts() -> u64 {
+        if SEARCHES {
+            crate::machine::listen();
+        }
+        tracked(&FONT_NOTIFIER)
+    }
+
+    /// Tracks the discovery of fonts for text that lacks something.
+    #[inline(never)]
+    pub(crate) fn track_found() {
+        tracked(&FOUND_NOTIFIER);
+    }
+
+    /// The last revision that concerned every text.
+    pub(crate) fn generation_for_all() -> u64 {
+        if SEARCHES {
+            GENERATION_FOR_ALL.get()
+        } else {
+            FONT_GENERATION.get()
+        }
+    }
+
+    /// Whether the fonts changed since the revision `since` in a way that
+    /// concerns every text, and not only the text that lacked something.
+    pub(crate) fn changed_for_all(since: u64) -> bool {
+        !SEARCHES || GENERATION_FOR_ALL.get() > since
+    }
+
+    /// Takes the fonts that a search on the machine found and lays the text
+    /// out again that lacked them. Does nothing while the search runs.
+    pub(crate) fn take_found() {
+        Self::with(|system| {
+            let Some(machine) = &mut system.machine else {
+                return;
+            };
+            let Some(stand_ins) = machine.take_found(&mut system.fonts) else {
+                return;
+            };
+            system.fallback.add(stand_ins);
+            system.has_fonts = false;
+            if machine.is_outdated() {
+                system.fallback = crate::fallback::CharFallback::default();
+                bump_font_generation();
+                return;
+            }
+            system.shared.forget_waiting();
+            bump_found();
+        });
+    }
+
+    /// Chooses the fonts of the machine again after the language of the app
+    /// changed, when text showed that depends on it.
+    pub(crate) fn follow_language() {
+        Self::with(|system| {
+            let machine = system.machine.as_ref();
+            if machine.is_some_and(|machine| machine.chose_by_language()) {
+                system.fallback = crate::fallback::CharFallback::default();
+                bump_font_generation();
+            }
+        });
+    }
+
+    /// Whether the family `name` was reported as unknown.
+    #[cfg(test)]
+    pub(crate) fn has_reported(&self, name: &str) -> bool {
+        self.warned_families.contains(&name.to_lowercase())
+    }
+
+    /// Returns whether the text laid out since the last call lacks something
+    /// that a search on the machine looks for.
+    pub(crate) fn take_waits(&mut self) -> bool {
+        let machine = self.machine.as_mut();
+        SEARCHES && machine.is_some_and(|machine| machine.take_waits())
     }
 
     /// Current font revision without subscribing an editor's caller or
@@ -385,7 +482,9 @@ impl TextSystem {
     /// The current thread's available font families, sorted by name.
     ///
     /// Includes bundled and application fonts, and system fonts when enabled.
-    /// A reactive read updates after registration or system replacement.
+    /// A reactive read updates after registration or system replacement. In a
+    /// static program on Linux, the first call starts to read the folders of
+    /// the system, and a reactive read updates once they are read.
     ///
     /// # Panics
     ///
@@ -395,12 +494,12 @@ impl TextSystem {
         let _ = CATALOG_INSTALL_REVISION.with(RwSignal::get);
         let mut names: Vec<String> = Self::with(|system| {
             system.finish_scan();
-            system
-                .fonts
-                .collection
-                .family_names()
-                .map(str::to_owned)
-                .collect()
+            let names = system.fonts.collection.family_names();
+            let mut names: Vec<String> = names.map(str::to_owned).collect();
+            if SEARCHES && let Some(machine) = &mut system.machine {
+                names.extend_from_slice(machine.names(&mut system.fonts));
+            }
+            names
         });
         names.sort_unstable();
         names.dedup();
@@ -470,6 +569,9 @@ impl TextSystem {
         self.finish_scan();
         let blob = fontique::Blob::new(std::sync::Arc::new(data));
         let collection = &mut self.fonts.collection;
+        if SEARCHES && let Some(machine) = &mut self.machine {
+            machine.give_way(&blob, collection);
+        }
         let mut registered = collection.register_fonts(blob, None);
         if registered.is_empty() {
             return Err(FontError::NoFace);
@@ -612,8 +714,12 @@ thread_local! {
     static CURRENT: RefCell<Option<TextSystem>> = const { RefCell::new(None) };
     /// The count of font changes on this thread, even before any tracked read.
     static FONT_GENERATION: Cell<u64> = const { Cell::new(0) };
+    /// The last of these changes that concerned every text.
+    static GENERATION_FOR_ALL: Cell<u64> = const { Cell::new(0) };
     /// The first tracked read creates a signal that outlives any one widget.
     static FONT_NOTIFIER: OnceCell<RwSignal<u64>> = const { OnceCell::new() };
+    /// The same for fonts that a search on the machine found.
+    static FOUND_NOTIFIER: OnceCell<RwSignal<u64>> = const { OnceCell::new() };
     /// Replacing the catalog updates inspector bindings without invalidating
     /// every mounted text layout in every app on this thread.
     static CATALOG_INSTALL_REVISION: RwSignal<u64> = new_font_generation(0);
@@ -629,12 +735,31 @@ fn new_font_generation(initial: u64) -> RwSignal<u64> {
     signal
 }
 
+/// Reads the signal in `notifier`, which the first call creates.
+fn tracked(notifier: &'static std::thread::LocalKey<OnceCell<RwSignal<u64>>>) -> u64 {
+    notifier.with(|notifier| {
+        notifier
+            .get_or_init(|| new_font_generation(FONT_GENERATION.get()))
+            .get()
+    })
+}
+
 /// Counts a change of this thread's fonts and wakes the text that reads it.
 #[inline(never)]
 fn bump_font_generation() {
+    bump(&FONT_NOTIFIER);
+    GENERATION_FOR_ALL.set(FONT_GENERATION.get());
+}
+
+/// Counts the discovery of fonts and wakes the text that may lack them.
+fn bump_found() {
+    bump(&FOUND_NOTIFIER);
+}
+
+fn bump(notifier: &'static std::thread::LocalKey<OnceCell<RwSignal<u64>>>) {
     let next = FONT_GENERATION.get() + 1;
     FONT_GENERATION.set(next);
-    FONT_NOTIFIER.with(|notifier| {
+    notifier.with(|notifier| {
         if let Some(signal) = notifier.get() {
             signal.set(next);
         }

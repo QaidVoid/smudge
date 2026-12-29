@@ -246,7 +246,6 @@ if [ "$(uname -sm)" = 'Linux x86_64' ]; then
     if [ -n "${CI:-}" ]; then
         refuses_static 'the `gpu` feature needs the graphics driver' '--features smudge/gpu'
     fi
-    refuses_static 'a static program on Linux finds no fonts of the system' '--no-default-features --features system-fonts'
 fi
 
 echo 'consumer: the wasm font rule'

@@ -28,10 +28,12 @@ pub mod allocations;
 pub mod drawn;
 mod editor;
 pub mod gradients;
+mod made_font;
 pub mod pieces;
 pub mod places;
 
 pub use editor::TestEditor;
+pub use made_font::{MadeFont, font_collection};
 
 use std::cell::Cell;
 use std::fmt::Write as _;

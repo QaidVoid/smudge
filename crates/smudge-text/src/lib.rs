@@ -22,8 +22,9 @@
 //! `bundled-fonts` feature, the default, on `smudge`, `smudge-widgets` or
 //! this crate, or the `system-fonts` feature on `smudge` or this crate. The
 //! system fonts count only where they can be found: on Linux, FreeBSD,
-//! Windows, Android and Apple platforms, and neither on the web nor in a
-//! static program on Linux. An app that registers fonts of its own with
+//! Windows, Android and Apple platforms, and not on the web. A static program
+//! on Linux finds them only after its text lacked something, so it needs
+//! another source beside them. An app that registers fonts of its own with
 //! [`TextSystem::register_font`] can enable the `app-fonts` feature on
 //! `smudge`, `smudge-widgets` or this crate instead, which makes those fonts
 //! its source.
@@ -45,10 +46,11 @@ mod document;
 mod elide;
 mod fallback;
 
-/// Whether text can use the fonts of the system, because the `system-fonts`
-/// feature is on and the target is one where they can be found. Elsewhere,
-/// the web included, text finds none. A static program on Linux finds none
-/// either, because it cannot load fontconfig, which knows where they are.
+/// Whether the fonts of the system are a font source, because the
+/// `system-fonts` feature is on and the target is one where they can be found.
+/// Elsewhere, the web included, text finds none. In a static program on Linux
+/// they are none either. It cannot load fontconfig, which knows the fonts for
+/// ordinary text, and looks for a font only when text lacks something.
 pub const SYSTEM_FONTS: bool = cfg!(all(
     feature = "system-fonts",
     not(all(target_os = "linux", target_feature = "crt-static")),
@@ -86,9 +88,9 @@ const _: () = assert!(
     target_feature = "crt-static"
 ))]
 compile_error!(
-    "a static program on Linux finds no fonts of the system, because it cannot load \
-     fontconfig, which knows where they are: enable the `bundled-fonts` feature on smudge, \
-     smudge-widgets or smudge-text beside `system-fonts` or in its place, or the `app-fonts` \
+    "a static program on Linux needs a font beside those of the system, because it cannot \
+     load fontconfig and only looks for characters that its own fonts lack: enable the `bundled-fonts` feature on smudge, \
+     smudge-widgets or smudge-text beside `system-fonts`, or the `app-fonts` \
      feature when the app registers fonts of its own"
 );
 
@@ -100,6 +102,7 @@ mod input_index;
 mod label;
 mod layout;
 mod line_breaks;
+mod machine;
 mod restore;
 mod rich_text;
 mod selection;

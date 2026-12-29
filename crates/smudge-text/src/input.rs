@@ -836,8 +836,19 @@ impl Editor {
         let mut previous = self.style.replace(style.clone());
         previous.color = style.color;
         let fonts = TextSystem::font_generation_untracked();
-        let changed = self.font_generation.replace(fonts) != fonts || previous != *style;
+        let since = self.font_generation.replace(fonts);
+        let found = since != fonts && (TextSystem::changed_for_all(since) || self.waits());
+        let changed = found || previous != *style;
         self.invalidate_layouts(changed);
+    }
+
+    /// Whether a search looks for a font that the text lacks.
+    pub(crate) fn waits(&self) -> bool {
+        let table = self.paragraphs.borrow();
+        (0..table.paragraphs.len()).any(|index| {
+            let layout = table.paragraphs[index].layout.as_ref();
+            layout.is_some_and(|layout| layout.waits)
+        })
     }
 
     /// Returns the writing direction of the field that owns the editor.

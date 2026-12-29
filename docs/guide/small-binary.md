@@ -131,10 +131,10 @@ What a static program cannot do follows from one rule: it cannot load a library 
 |---|---|
 | [`gpu`](/reference/features) | Does not compile, because the graphics driver is a library of the machine. The CPU renderer draws every window. |
 | `hot-reload` and `dev` | Do not compile, because each patch is a library. Use them in the development build. |
-| [`system-fonts`](#system-fonts) | Finds no font, because fontconfig is a library. Alone, it does not compile. Beside `bundled-fonts` or `app-fonts` it changes nothing. |
+| [`system-fonts`](#system-fonts) | Finds [the fonts that the text lacks](#fonts-of-the-machine), without fontconfig, which is a library. Alone, it does not compile, so keep `bundled-fonts` or `app-fonts` on. |
 | Users from a directory service | musl reads `/etc/passwd` and asks no other service. Smudge itself takes the folders of the user from `HOME` and the `XDG` variables. |
 
-The bundled fonts have no Chinese, Japanese, Korean or Arabic characters and no emoji. An app that shows them [registers a font](./text-and-input#your-own-fonts) that has them. The clipboard, input methods, screen readers, and the colors and settings of the desktop work as in every other build.
+The clipboard, input methods, screen readers, and the colors and settings of the desktop work as in every other build.
 
 These are the sizes of the dialog of [Size budgets](#size-budgets) with the default features, measured on 2026-12-29:
 
@@ -143,9 +143,30 @@ These are the sizes of the dialog of [Size budgets](#size-budgets) with the defa
 | `--static`, with the size profile | 9,864,648 | 8,131,504 |
 | `--static --profile minimal` | 7,983,616 | 6,473,800 |
 
-The first window shows as fast as in the dynamic build, and the app takes about as much memory. Frames that change a lot of text take longer, because the memory allocator of musl is slower. In six scenes of the repository's benchmark, the median frame took between the same time and 1.5 times as long. A label grid whose texts all change went from 2.9 to 3.2 ms, and a growing transcript in Markdown from 0.12 to 0.18 ms. An app can choose another allocator with `#[global_allocator]`. One that is written in C needs a C compiler for musl.
+The first window shows as fast as in the dynamic build, and the app takes about as much memory. Frames that change a lot of text take longer, because the memory allocator of musl is slower. In six scenes of the repository's benchmark, the median frame took between the same time and 1.5 times as long. A label grid whose texts all change went from 2.9 to 3.2 ms, and a growing transcript in Markdown from 0.12 to 0.18 ms. An app that needs the speed sets an allocator of its own, here the one of the crate `mimalloc`. It is written in C, so the build needs a C compiler for musl:
+
+```rs
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+```
 
 Smudge opens the `x86_64` build on Wayland and on X11 for every change, and checks that it loads no library from its start to its end. The `aarch64` build passed the same steps in an emulator on 2026-12-29, and no change is checked on it. It runs at a fixed address, because Rust makes no other static program for that target.
+
+### Fonts of the machine
+
+The bundled fonts have no Chinese, Japanese, Korean or Arabic characters and no emoji. An app that shows them turns on `system-fonts` beside `bundled-fonts`, or [registers a font](./text-and-input#your-own-fonts) that has them.
+
+With `system-fonts`, the bundled fonts and those that the app registers still come first. The first character that they lack, or the first family that a style names and they do not have, starts a thread that reads the font folders once. These are `fonts` in `$XDG_DATA_HOME` or `~/.local/share`, in each folder of `$XDG_DATA_DIRS`, in `/usr/local/share` and in `/usr/share`, and `~/.fonts`. No frame waits for it. The text shows the box of a missing character, or the bundled face, until the font is there, and then only the text that lacked something is laid out again. An app that lacks nothing starts no thread and reads no folder.
+
+The feature adds 54,016 bytes to the static dialog. Measured on 2026-12-29 on a machine with 590 font faces, a Chinese font was there 16 ms after the first character that needed it, and 135 ms after it when the files had to come from the disk.
+
+Chinese, Japanese and Korean fonts draw many of the same characters in different shapes. The font is chosen for the language that the app shows, when it [names its languages](./localization), then for the locale in `LC_ALL`, `LC_CTYPE` or `LANG`, and otherwise in the order simplified Chinese, Japanese, traditional Chinese and Korean.
+
+Three things differ from a build with fontconfig:
+
+- The rules of fontconfig do not count, such as a preferred font or a replacement for a family that is not installed.
+- Generic families such as `SystemUi` stay with the bundled fonts, because the desktop's choice is one of these rules.
+- `TextSystem::prefer_family` takes a family of the machine only after a text showed it. `TextSystem::family_names` starts to read the folders, and a binding that calls it runs again with the whole list.
 
 ## Fast debug builds
 
@@ -261,7 +282,7 @@ The five embedded font faces, Noto Sans in regular, bold, italic and bold italic
 
 Replacing the embedded faces with system font discovery saves 1,826,576 bytes on the default release profile and 1,847,696 on the size profile. What is lost: determinism. Layout wraps and breaks lines for whichever faces the host has, so text settles differently on machines with different fonts, and a machine without a face that covers the application's text draws missing glyphs.
 
-System fonts are found on Linux, FreeBSD, Windows, Android and Apple platforms. Elsewhere, the web included, `system-fonts` finds nothing, and neither does a [static program](#one-file-for-any-linux) on Linux, so an application there keeps `bundled-fonts` or `app-fonts` on, and a build that relies on system fonts alone fails.
+System fonts are found on Linux, FreeBSD, Windows, Android and Apple platforms. Elsewhere, the web included, `system-fonts` finds nothing. A [static program](#fonts-of-the-machine) on Linux only looks for what its own fonts lack. An application there keeps `bundled-fonts` or `app-fonts` on, and a build that relies on system fonts alone fails.
 
 ### `system-fonts`
 

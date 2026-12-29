@@ -1354,6 +1354,11 @@ impl Placeholder {
         self.runs = None;
     }
 
+    /// Whether a search looks for a font that the text lacks.
+    pub(crate) fn waits(&self) -> bool {
+        self.layout.as_ref().is_some_and(|layout| layout.waits)
+    }
+
     /// Drops everything that depends on the text style.
     pub(crate) fn invalidate_style(&mut self) {
         self.layout = None;

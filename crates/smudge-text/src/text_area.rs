@@ -1119,12 +1119,18 @@ fn handle_key(chrome: &InputChrome, event: &KeyEvent) -> Handled {
 struct FontGenerationKey;
 
 /// Lays the text out again with the fonts of `generation` when they changed
-/// since the last layout.
+/// since the last layout. Fonts that were found for text that lacked something
+/// concern no other text.
 fn apply_font_generation(area: &mut TextArea, generation: u64) -> Dirty {
     if area.font_generation == generation {
         return Dirty::Clean;
     }
-    area.font_generation = generation;
+    let since = std::mem::replace(&mut area.font_generation, generation);
+    if !TextSystem::changed_for_all(since)
+        && !(area.chrome.editor.waits() || area.placeholder.borrow().waits())
+    {
+        return Dirty::Clean;
+    }
     area.invalidate_layout();
     Dirty::Layout
 }

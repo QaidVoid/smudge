@@ -14,6 +14,8 @@ use std::collections::HashSet;
 
 use smudge_core::sort::sort_small;
 
+use crate::machine::{Lacking, MachineFonts, SEARCHES};
+
 /// The characters looked up so far and the families they were found in.
 #[derive(Default)]
 pub(crate) struct CharFallback {
@@ -54,6 +56,9 @@ impl CharFallback {
     /// Looks up the characters of `text` that `layout` drew as the missing
     /// glyph, and answers whether a family was found for any of them.
     ///
+    /// A character that no known family maps is looked for on the `machine`,
+    /// which may find one later.
+    ///
     /// The layout's lines are broken without a width to reach its glyphs,
     /// so the caller breaks them again at the width it wants.
     pub(crate) fn find_missing<B: parley::Brush>(
@@ -61,6 +66,7 @@ impl CharFallback {
         layout: &mut parley::Layout<B>,
         text: &str,
         fonts: &mut parley::FontContext,
+        mut machine: Option<&mut MachineFonts>,
     ) -> bool {
         layout.break_all_lines(None);
         let mut missing = Vec::new();
@@ -74,22 +80,43 @@ impl CharFallback {
                         continue;
                     }
                     let chars = text.get(cluster.text_range()).unwrap_or_default().chars();
-                    missing.extend(chars.filter(|&c| self.looked_up.insert(c)));
+                    let emoji = SEARCHES && cluster.is_emoji();
+                    for c in chars {
+                        if self.looked_up.insert(c) {
+                            missing.push(Lacking { c, emoji });
+                        } else if SEARCHES && let Some(machine) = &mut machine {
+                            machine.lacks(c);
+                        }
+                    }
                 }
             }
         }
         let mut found = false;
-        for c in missing {
+        for lacking in missing {
+            let c = lacking.c;
             if self.mapped_by_found(c, fonts) {
                 continue;
             }
-            if let Some(name) = family_mapping(c, fonts) {
+            if let Some(name) = family_mapping(c, fonts, machine.as_deref()) {
                 self.families
                     .push(parley::FontFamilyName::Named(Cow::Owned(name)));
                 found = true;
+            } else if SEARCHES && let Some(machine) = &mut machine {
+                machine.want_char(lacking, fonts);
             }
         }
         found
+    }
+
+    /// Adds the families `names`, which stand in for characters that the known
+    /// ones lack.
+    pub(crate) fn add(&mut self, names: Vec<String>) {
+        for name in names {
+            let name = parley::FontFamilyName::Named(Cow::Owned(name));
+            if !self.families.contains(&name) {
+                self.families.push(name);
+            }
+        }
     }
 
     /// Whether a family found earlier already maps `c`.
@@ -102,9 +129,18 @@ impl CharFallback {
 }
 
 /// Finds a host family whose default face maps `c`, trying symbol families
-/// first so a symbol draws in a face made for symbols where one exists.
-fn family_mapping(c: char, fonts: &mut parley::FontContext) -> Option<String> {
-    ordered_family_names(fonts).find(|name| maps(name, c, fonts))
+/// first so a symbol draws in a face made for symbols where one exists. The
+/// families of the `machine` are left to its own search, which knows the
+/// language.
+fn family_mapping(
+    c: char,
+    fonts: &mut parley::FontContext,
+    machine: Option<&MachineFonts>,
+) -> Option<String> {
+    ordered_family_names(fonts).find(|name| {
+        let brought = SEARCHES && machine.is_some_and(|machine| machine.brought(name));
+        !brought && maps(name, c, fonts)
+    })
 }
 
 /// Loaded family names in fallback order, with symbol faces first.
@@ -128,7 +164,7 @@ pub(crate) fn face_maps(data: &[u8], index: u32, mut chars: impl Iterator<Item =
 }
 
 /// Whether the default face of the family named `name` maps `c`.
-fn maps(name: &str, c: char, fonts: &mut parley::FontContext) -> bool {
+pub(crate) fn maps(name: &str, c: char, fonts: &mut parley::FontContext) -> bool {
     let Some(family) = fonts.collection.family_by_name(name) else {
         return false;
     };

@@ -13,8 +13,9 @@ default = ["bundled-fonts"]
 bundled-fonts = ["dep:ruzstd"]
 # Discovers system fonts in addition to the bundled ones. Not available on
 # wasm, which has no system fonts. Fontconfig is loaded at runtime through
-# dlopen, so building needs no fontconfig development files.
-system-fonts = ["parley/system", "fontique/fontconfig-dlopen"]
+# dlopen, so building needs no fontconfig development files. A static program
+# on Linux goes without it and reads the usual folders itself.
+system-fonts = ["dep:fontique"]
 # Counts the fonts the app registers with `TextSystem::register_font` as
 # its font source, so the build needs neither of the two above. Text draws
 # nothing until the app registers a font, so it registers one before the
@@ -51,3 +52,6 @@ harness = false
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"], optional = true }
+
+[target.'cfg(not(all(target_os = "linux", target_feature = "crt-static")))'.dependencies]
+fontique = { version = "0.13.0", default-features = false, features = ["system", "fontconfig-dlopen"], optional = true }

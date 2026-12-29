@@ -820,12 +820,20 @@ pub(crate) fn set_selected(label: &mut Label, range: Option<TextSelection>) -> D
 struct FontGenerationKey;
 
 /// Lays the text out again with the fonts of `generation` when they changed
-/// since the last layout.
+/// since the last layout. Fonts that were found for text that lacked something
+/// concern no other text.
 fn apply_font_generation(label: &mut Label, generation: u64) -> Dirty {
     if label.font_generation == generation {
         return Dirty::Clean;
     }
-    label.font_generation = generation;
+    let since = std::mem::replace(&mut label.font_generation, generation);
+    if !TextSystem::changed_for_all(since)
+        && !label
+            .layout
+            .with(|layout| layout.is_some_and(|layout| layout.waits))
+    {
+        return Dirty::Clean;
+    }
     label.invalidate_layout();
     Dirty::Layout
 }

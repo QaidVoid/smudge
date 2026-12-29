@@ -840,30 +840,10 @@ fn an_updated_emoji_font_draws_before_the_one_it_updates() {
     }
 }
 
-/// Puts fonts into one collection file.
-#[cfg(feature = "bundled-fonts")]
-fn collection_of(fonts: &[&[u8]]) -> Vec<u8> {
-    let mut file = b"ttcf\0\x01\0\0".to_vec();
-    file.extend((fonts.len() as u32).to_be_bytes());
-    file.resize(12 + 4 * fonts.len(), 0);
-    for (face, font) in fonts.iter().enumerate() {
-        file.resize(file.len().next_multiple_of(4), 0);
-        let start = file.len();
-        file[12 + 4 * face..][..4].copy_from_slice(&(start as u32).to_be_bytes());
-        file.extend(*font);
-        for table in 0..usize::from(u16::from_be_bytes([font[4], font[5]])) {
-            let place = start + 12 + 16 * table + 8;
-            let offset = u32::from_be_bytes(file[place..][..4].try_into().expect("four bytes"));
-            file[place..][..4].copy_from_slice(&(offset + start as u32).to_be_bytes());
-        }
-    }
-    file
-}
-
 #[cfg(feature = "bundled-fonts")]
 #[test]
 fn an_updated_emoji_font_draws_with_the_face_that_was_asked_for() {
-    let file = collection_of(&[smudge_test::COLR_FONT, smudge_test::CBDT_FONT]);
+    let file = smudge_test::font_collection(&[smudge_test::COLR_FONT, smudge_test::CBDT_FONT]);
     let path = std::env::temp_dir().join(format!("smudge-emoji-{}.ttc", std::process::id()));
     std::fs::write(&path, file).expect("the directory for temporary files is writable");
     let faces: Vec<_> = (0..2)

@@ -527,7 +527,7 @@ impl RichText {
         style: &TextStyle,
         upright: &[bool],
     ) -> f32 {
-        TextSystem::font_generation();
+        TextSystem::track_fonts();
         let mut text = String::new();
         let mut fonts = Vec::with_capacity(spans.len());
         for span in spans {
@@ -536,9 +536,11 @@ impl RichText {
             fonts.push((start..text.len(), span_font(span)));
         }
         apply_upright(&mut fonts, upright);
-        RichLayout::new(&text, style, &fonts, None, RichLayoutOptions::default())
-            .size()
-            .width
+        let layout = RichLayout::new(&text, style, &fonts, None, RichLayoutOptions::default());
+        if layout.waits {
+            TextSystem::track_found();
+        }
+        layout.size().width
     }
 
     /// Returns each link of the paragraph: the byte range it covers in
@@ -1774,12 +1776,22 @@ pub(crate) fn set_selected(rich: &mut RichText, selected: Option<TextSelection>)
 struct FontGenerationKey;
 
 /// Lays the text out again with the fonts of `generation` when they changed
-/// since the last layout.
+/// since the last layout. Fonts that were found for text that lacked something
+/// concern no other text.
 fn apply_font_generation(rich: &mut RichText, generation: u64) -> Dirty {
     if rich.font_generation == generation {
         return Dirty::Clean;
     }
-    rich.font_generation = generation;
+    let since = std::mem::replace(&mut rich.font_generation, generation);
+    if !TextSystem::changed_for_all(since)
+        && !rich
+            .layout
+            .borrow()
+            .as_ref()
+            .is_some_and(|layout| layout.waits)
+    {
+        return Dirty::Clean;
+    }
     rich.invalidate_layout();
     Dirty::Layout
 }

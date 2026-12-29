@@ -8,6 +8,9 @@ use crate::budget::repository;
 /// The option of `cargo smudge build` for one file that loads no library.
 pub(crate) const STATIC: [&str; 1] = ["--static"];
 
+/// What the build says when a static app has the fonts of the machine alone.
+pub(crate) const NO_STATIC_FONT: &str = "a static program on Linux needs a font";
+
 /// Copies the app to `dir`, so that its build has a lockfile of its own, and
 /// takes the workspace's versions.
 fn copy_app(dir: &Path) {
@@ -34,7 +37,7 @@ fn copy_app(dir: &Path) {
 ///
 /// # Errors
 ///
-/// Returns what the build says that the machine lacks.
+/// Returns what the build says that the machine or the app lacks.
 ///
 /// # Panics
 ///
@@ -61,7 +64,11 @@ pub(crate) fn build(options: &[&str], arguments: &[&str]) -> Result<(PathBuf, St
         .output()
         .expect("a build could not start");
     let said = String::from_utf8_lossy(&output.stderr).into_owned();
-    let lacks = ["the minimal profile needs", "a static build needs"];
+    let lacks = [
+        "the minimal profile needs",
+        "a static build needs",
+        NO_STATIC_FONT,
+    ];
     if let Some(lack) = lacks.iter().find_map(|lack| said.find(lack)) {
         return Err(said[lack..].trim().to_owned());
     }

@@ -11,6 +11,7 @@ use std::{borrow::Cow, collections::HashMap, ops::Range};
 use icu_segmenter::GraphemeClusterSegmenter;
 
 use crate::glyphs::{ellipsis_from_marks, ellipsis_glyph, marker_from_face};
+use crate::machine::SEARCHES;
 use crate::style::TextStyle;
 use crate::system::TextSystem;
 use parley::StyleProperty;
@@ -49,6 +50,8 @@ pub struct TextLayout {
     /// lays the text out anew.
     fallback_ellipsis: Option<Option<Ellipsis>>,
     breaks: LineBreaks,
+    /// Whether a search on the machine looks for a font that the text lacks.
+    pub(crate) waits: bool,
 }
 
 /// The truncation of a laid out text block: how many lines survive and how
@@ -178,8 +181,12 @@ impl TextLayout {
     /// Panics under the conditions of [`TextSystem::with`], in particular
     /// when called from inside another `with` call on the same thread.
     pub fn new(text: &str, style: &TextStyle, max_width: Option<f32>) -> TextLayout {
-        TextSystem::font_generation();
-        Self::new_directed(text, style, max_width, WritingDirection::LeftToRight)
+        TextSystem::track_fonts();
+        let layout = Self::new_directed(text, style, max_width, WritingDirection::LeftToRight);
+        if layout.waits {
+            TextSystem::track_found();
+        }
+        layout
     }
 
     /// Lays out widget text with the base direction of its node.
@@ -220,6 +227,7 @@ impl TextLayout {
             truncation: None,
             fallback_ellipsis: None,
             breaks: LineBreaks::default(),
+            waits: false,
         }
     }
 
@@ -235,7 +243,9 @@ impl TextLayout {
         direction: WritingDirection,
         system: &mut TextSystem,
     ) {
+        system.take_waits();
         self.build_into_with_fallback(text, style, direction, system, !text.is_ascii());
+        self.waits = system.take_waits();
     }
 
     /// Normally the platform's ASCII families cover plain text. An ellipsis
@@ -250,9 +260,12 @@ impl TextLayout {
     ) {
         self.shape(text, style, direction, system);
         if search_missing
-            && system
-                .fallback
-                .find_missing(&mut self.layout, text, &mut system.fonts)
+            && system.fallback.find_missing(
+                &mut self.layout,
+                text,
+                &mut system.fonts,
+                system.machine.as_deref_mut(),
+            )
         {
             self.shape(text, style, direction, system);
         }
@@ -451,6 +464,7 @@ impl TextLayout {
         own: &mut dyn FnMut(&parley::Run<'_, ()>) -> Option<Ellipsis>,
     ) {
         let mut fallback = self.fallback_ellipsis.take();
+        let resolved = fallback.is_some();
         self.truncate_with(text, max_lines, width, &mut |run| {
             own(run).or_else(|| {
                 fallback
@@ -458,6 +472,9 @@ impl TextLayout {
                     .clone()
             })
         });
+        if SEARCHES && !resolved && fallback.is_some() {
+            self.waits |= TextSystem::with(TextSystem::take_waits);
+        }
         self.fallback_ellipsis = fallback;
     }
 
@@ -874,7 +891,7 @@ fn cut_line(
 /// Looks for the ellipsis character through the full family chain, then
 /// looks for a full stop through the same chain.
 pub(crate) fn style_ellipsis(style: &TextStyle) -> Option<Ellipsis> {
-    TextSystem::font_generation();
+    TextSystem::track_fonts();
     TextSystem::with(|system| {
         let mut layout = TextLayout::empty();
         for (text, mark, dots) in [("\u{2026}", '\u{2026}', 1), ("...", '.', 3)] {
@@ -1432,6 +1449,8 @@ pub(crate) struct RichLayout {
     /// Inline objects compress their source spans to single characters when shaping.
     offsets: Vec<InlineOffsets>,
     breaks: LineBreaks,
+    /// Whether a search on the machine looks for a font that the text lacks.
+    pub(crate) waits: bool,
 }
 
 /// The width of a tab in spaces of its font.
@@ -1564,15 +1583,23 @@ impl RichLayout {
         let (text, offsets) = object_text(text, spans);
         let shown = with_blank_controls(&text);
         TextSystem::with(|system| {
+            system.take_waits();
             system.check_fonts(&shown, &base.family);
             if spans.iter().any(|(_, font)| font.monospace) {
                 system.finish_scan();
             }
-            let family = system.fallback.stack(&base.family);
             if let Some(code_family) = options.code_family {
                 system.check_fonts(&shown, code_family);
             }
-            let mut build = |spacing: &[(Range<usize>, f32)]| {
+            let build = |system: &mut TextSystem, spacing: &[(Range<usize>, f32)]| {
+                let family = system.fallback.stack(&base.family);
+                let code_family = SEARCHES.then(|| {
+                    let monospace = parley::GenericFamily::Monospace.into();
+                    system
+                        .fallback
+                        .stack(options.code_family.unwrap_or(&monospace))
+                });
+                let code_family = code_family.as_ref().or(options.code_family);
                 let mut builder =
                     system
                         .rich_layouts
@@ -1583,7 +1610,7 @@ impl RichLayout {
                 if options.overflow_wrap_anywhere {
                     builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::Anywhere));
                 }
-                builder.push_default(StyleProperty::FontFamily(family.clone()));
+                builder.push_default(StyleProperty::FontFamily(family));
                 builder.push_default(StyleProperty::FontSize(base.size));
                 builder.push_default(StyleProperty::FontWeight(base.weight));
                 if base.italic {
@@ -1618,7 +1645,7 @@ impl RichLayout {
                         builder.push(StyleProperty::FontStyle(slant), range.clone());
                     }
                     if font.monospace {
-                        match options.code_family {
+                        match code_family {
                             Some(parley::FontFamily::List(names)) => {
                                 let family = parley::FontFamily::from(names.as_ref());
                                 builder.push(StyleProperty::FontFamily(family), range.clone());
@@ -1649,11 +1676,28 @@ impl RichLayout {
                 crate::counts::count(|counts| counts.shapes += 1);
                 builder.build(&shown)
             };
-            let mut layout = build(&[]);
-            if matches!(shown, Cow::Owned(_)) {
-                let spacing = control_spacing(&mut layout, &text);
-                layout = build(&spacing);
+            let build_spaced = |system: &mut TextSystem| {
+                let mut layout = build(system, &[]);
+                if matches!(shown, Cow::Owned(_)) {
+                    let spacing = control_spacing(&mut layout, &text);
+                    layout = build(system, &spacing);
+                }
+                layout
+            };
+            let mut layout = build_spaced(system);
+            if SEARCHES
+                && !text.is_ascii()
+                && system.machine.is_some()
+                && system.fallback.find_missing(
+                    &mut layout,
+                    &text,
+                    &mut system.fonts,
+                    system.machine.as_deref_mut(),
+                )
+            {
+                layout = build_spaced(system);
             }
+            let waits = system.take_waits();
             let mut breaks = LineBreaks::default();
             breaks.rebreak(&mut layout, max_width);
             let boxed = spans
@@ -1667,6 +1711,7 @@ impl RichLayout {
                 boxed_width: max_width,
                 offsets,
                 breaks,
+                waits,
             }
         })
     }
