@@ -2,7 +2,6 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use smudge_core::animation::Spring;
@@ -10,7 +9,7 @@ use smudge_core::app::{App, AppConfig, RepaintMode};
 use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::{InputEvent, Key, Modifiers};
-use smudge_core::paint::{DisplayItem, GlyphRun, PaintOp};
+use smudge_core::paint::{DisplayItem, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*, signal_local};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{FontFamilies, FontFamily, em, px};
@@ -19,6 +18,7 @@ use smudge_core::theme::{ColorScheme, ColorToken, Theme};
 use smudge_core::timer::VirtualClock;
 use smudge_core::widget::{PaintCx, Widget, panel};
 use smudge_test::Harness;
+use smudge_test::drawn::{DrawnRun, drawn_runs};
 use smudge_text::{
     RichTextExt, Span, SpanStyle, TextAreaExt, TextInputExt, TextLayout, TextStyle, TextSystem,
     label, rich_text, text_area, text_input,
@@ -27,18 +27,8 @@ use smudge_text::{
 const RED: Color = Color::rgb(190, 30, 60);
 const BLUE: Color = Color::rgb(20, 50, 210);
 
-fn runs(harness: &mut Harness) -> Vec<Arc<GlyphRun>> {
-    harness
-        .app()
-        .frame()
-        .list
-        .items()
-        .iter()
-        .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::Glyphs(run)) => Some(Arc::clone(run)),
-            _ => None,
-        })
-        .collect()
+fn runs(harness: &mut Harness) -> Vec<DrawnRun> {
+    drawn_runs(harness.app().frame().list)
 }
 
 fn caret(harness: &mut Harness) -> (Rect, Color) {
@@ -234,7 +224,7 @@ fn a_button_label_uses_the_buttons_color_on_every_spring_frame() {
             .items()
             .iter()
             .find_map(|item| match item {
-                DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.color),
+                DisplayItem::Op(PaintOp::Glyphs { color, .. }) => Some(*color),
                 _ => None,
             })
             .expect("the button painted its label")

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use smudge_core::brush::Gradient;
 use smudge_core::geometry::{Color, Corners, Point, Rect};
 use smudge_core::image::Image;
-use smudge_core::paint::{DisplayItem, DisplayList, GlyphRun, PaintOp};
+use smudge_core::paint::{DisplayItem, DisplayList, PaintOp};
 use smudge_core::path::{Path, PathPaint};
 use smudge_core::style::Edges;
 
@@ -56,13 +56,9 @@ fn moved(op: &PaintOp, by: Point) -> PaintOp {
         | PaintOp::StrokeSides { rect, .. }
         | PaintOp::Image { rect, .. }
         | PaintOp::External { rect, .. } => *rect = rect.translated(by),
-        PaintOp::Glyphs(run) => {
-            let run = Arc::make_mut(run);
-            run.ink_bounds = run.ink_bounds.translated(by);
-            for glyph in &mut run.glyphs {
-                glyph.x += by.x;
-                glyph.y += by.y;
-            }
+        PaintOp::Glyphs { origin, .. } => {
+            origin.x += by.x;
+            origin.y += by.y;
         }
         PaintOp::Path(paint) => {
             *paint = Arc::new(PathPaint::clone(paint).translated(by));
@@ -77,7 +73,7 @@ fn moved(op: &PaintOp, by: Point) -> PaintOp {
 ///
 /// The rows hold a shadow, a border, `text`, a path with a gradient and an
 /// image, in groups and in square and rounded clips.
-pub fn placed_rows(text: &GlyphRun, scroll: Point) -> DisplayList {
+pub fn placed_rows(text: &PaintOp, scroll: Point) -> DisplayList {
     let mut list = DisplayList::new();
     let back = Point {
         x: -scroll.x,
@@ -124,7 +120,7 @@ pub fn line_at(place: f32) -> DisplayList {
 }
 
 /// Draws the content of one row, from its own top.
-fn draw_row(list: &mut DisplayList, text: &GlyphRun, row: u8, width: f32) {
+fn draw_row(list: &mut DisplayList, text: &PaintOp, row: u8, width: f32) {
     let area = Rect::new(2.0, 1.0, width, 26.0);
     let radius = Corners::all(f32::from(row) * 3.0);
     list.push_op(PaintOp::Shadow {
@@ -139,7 +135,7 @@ fn draw_row(list: &mut DisplayList, text: &GlyphRun, row: u8, width: f32) {
         color: Color::rgba(40, 90, 200, 130),
     });
     list.push_rounded_clip(Rect::new(3.0, 2.0, width - 1.0, 24.0), Corners::all(5.0));
-    list.push_op(PaintOp::Glyphs(Arc::new(text.clone())));
+    list.push_op(text.clone());
     list.push_group(0.5);
     list.push_op(PaintOp::Path(Arc::new(PathPaint::filled(
         Path::new()

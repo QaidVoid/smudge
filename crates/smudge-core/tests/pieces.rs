@@ -7,7 +7,7 @@ use proptest::prelude::*;
 use proptest::test_runner::FileFailurePersistence;
 use smudge_core::app::{App, AppConfig, RepaintMode};
 use smudge_core::element::{Element, Placement, for_each};
-use smudge_core::geometry::{Color, Corners, Point, Size};
+use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 use smudge_core::image::Image;
 use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers};
 use smudge_core::paint::{
@@ -128,18 +128,21 @@ impl Widget for Writing {
                 index: 0,
             },
             size: text.size,
-            color: text.color,
             glyphs: vec![PositionedGlyph {
                 id: 7,
-                x: cx.rect.x0,
-                y: cx.rect.y1,
+                x: 0.0,
+                y: cx.rect.height(),
             }],
             embolden: 0.0,
             skew: 0.0,
             coords: Vec::new(),
-            ink_bounds: cx.rect,
+            ink_bounds: Rect::new(0.0, 0.0, cx.rect.width(), cx.rect.height()),
         };
-        out.push(PaintOp::Glyphs(Arc::new(run)));
+        out.push(PaintOp::Glyphs {
+            origin: cx.rect.origin(),
+            color: text.color,
+            run: Arc::new(run),
+        });
         out.push(PaintOp::Image {
             rect: cx.rect,
             radius: Corners::ZERO,

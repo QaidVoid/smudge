@@ -313,8 +313,10 @@ fn a_timestamped_deletion_paints_the_same_syntax_colors_as_a_plain_one() {
             .items()
             .iter()
             .filter_map(|item| match item {
-                DisplayItem::Op(PaintOp::Glyphs(run)) if run.glyphs[0].y >= row.y0 => {
-                    Some((run.glyphs.len(), run.color))
+                DisplayItem::Op(PaintOp::Glyphs { origin, color, run })
+                    if origin.y + run.glyphs[0].y >= row.y0 =>
+                {
+                    Some((run.glyphs.len(), *color))
                 }
                 _ => None,
             })

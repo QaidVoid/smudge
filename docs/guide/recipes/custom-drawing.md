@@ -132,3 +132,45 @@ let chart = sparkline(move || read.get()).height(px(32.0));
 `measure` has to return the same size for the same input until the node is marked for layout, because the layout keeps its answers. A widget that often returns `Dirty::Layout` for a content of the same size can return `true` from `layout_mark_keeps_size_if_measure_does`. The frame then asks `measure` for the inputs of the last layout again, and only repaints the widget when no answer changed. Leave it `false` when the widget needs a layout for something besides its size, such as scrolling a caret into view.
 
 A write to `samples` reruns the binding, and the next frame repaints exactly this node. To see what a change repaints and what it costs, open [the devtools](/guide/devtools) and read the frames and the reactive panel while the drawing moves.
+
+## Drawing text that moves or changes color
+
+Shaping a text and turning it into glyphs costs more than drawing it. A `GlyphRun` holds the glyphs, their positions relative to an origin and the font, but neither the place nor the color. `PaintOp::Glyphs` adds those two, so a widget keeps the runs of its text and pushes them again wherever and in whichever color it needs them:
+
+```rust
+use std::sync::Arc;
+
+use smudge::core::paint::{GlyphRun, PaintOp};
+use smudge::core::widget::{PaintCx, Widget};
+use smudge::prelude::*;
+use smudge::text::{TextLayout, TextStyle};
+
+struct Caption {
+    runs: Vec<Arc<GlyphRun>>,
+}
+
+impl Caption {
+    fn new(text: &str) -> Caption {
+        let layout = TextLayout::new(text, &TextStyle::default(), None);
+        Caption {
+            runs: layout.paint_runs().into_iter().map(Arc::new).collect(),
+        }
+    }
+}
+
+impl Widget for Caption {
+    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        for run in &self.runs {
+            out.push(PaintOp::Glyphs {
+                origin: cx.content.origin(),
+                color: cx.theme.color(ColorToken::TEXT),
+                run: Arc::clone(run),
+            });
+        }
+    }
+}
+```
+
+Make the runs again only when the text, the font or the width changes. The labels, the rich text and the inputs of the library do the same, so a color that fades and a row that moves shape nothing.
+
+**Coming from 0.7.** `GlyphRun` had a `color` field, and its glyphs and `ink_bounds` were absolute. Both now count from the origin of the operation. Write `PaintOp::Glyphs { origin, color, run }` where you wrote `PaintOp::Glyphs(run)`, leave the color out of the run, and add the origin where you read a glyph's position. `PaintOp::bounds` returns the ink where it is drawn. `TextLayout::paint_runs()` replaces `TextLayout::glyph_runs_at(origin, color)`.

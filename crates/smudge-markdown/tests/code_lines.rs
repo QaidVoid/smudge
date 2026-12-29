@@ -51,7 +51,6 @@ fn lines(harness: &mut Harness) -> Vec<Rect> {
 }
 
 fn check_fence_family(language: &str) {
-    use smudge_core::geometry::Color;
     use smudge_core::paint::{DisplayItem, PaintOp};
     use smudge_core::style::{ComputedText, FontFamily};
     use smudge_core::stylesheet::Stylesheet;
@@ -76,7 +75,7 @@ fn check_fence_family(language: &str) {
                 ..ComputedText::default()
             };
             let expected = TextLayout::new(SOURCE, &TextStyle::from(&text), None);
-            let face = expected.glyph_runs_at(Point::default(), Color::BLACK);
+            let face = expected.paint_runs();
             let line = harness
                 .app()
                 .semantics_nodes()
@@ -91,7 +90,7 @@ fn check_fence_family(language: &str) {
                 .items()
                 .iter()
                 .find_map(|item| match item {
-                    DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run),
+                    DisplayItem::Op(PaintOp::Glyphs { run, .. }) => Some(run),
                     _ => None,
                 })
                 .expect("painted source line");

@@ -61,7 +61,6 @@ fn synthetic(embolden: f32, skew: f32) -> crate::paint::GlyphRun {
             index: 0,
         },
         size: 16.0,
-        color: Color::BLACK,
         glyphs: Vec::new(),
         embolden,
         skew,

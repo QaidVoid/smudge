@@ -563,7 +563,9 @@ fn text_places((_, open, build): Control, align: TextAlign) -> Vec<f32> {
     list.items()
         .iter()
         .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::Glyphs(run)) => run.glyphs.first().map(|glyph| glyph.x),
+            DisplayItem::Op(PaintOp::Glyphs { origin, run, .. }) => {
+                run.glyphs.first().map(|glyph| origin.x + glyph.x)
+            }
             _ => None,
         })
         .collect()

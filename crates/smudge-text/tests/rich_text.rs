@@ -1195,7 +1195,9 @@ fn image_bottom_below_baseline(descent: f32) -> f32 {
         .items()
         .iter()
         .find_map(|item| match item {
-            DisplayItem::Op(PaintOp::Glyphs(run)) => run.glyphs.first().map(|glyph| glyph.y),
+            DisplayItem::Op(PaintOp::Glyphs { origin, run, .. }) => {
+                run.glyphs.first().map(|glyph| origin.y + glyph.y)
+            }
             _ => None,
         })
         .expect("the text paints glyphs");

@@ -9,6 +9,7 @@ use smudge_core::image::Image;
 use smudge_core::paint::{DisplayList, External, ExternalTable, PaintOp};
 use smudge_core::path::{Path, PathPaint, Stroke};
 use smudge_core::style::Edges;
+use smudge_test::drawn::drawn_at;
 use smudge_text::{TextLayout, TextStyle, TextSystem};
 
 use crate::encode::{Encoder, Place, Source};
@@ -146,21 +147,21 @@ fn text_hides_a_view_with_its_ink_alone() {
     TextSystem::bundled_only().install();
     let layout = TextLayout::new("Hello", &TextStyle::default(), None);
     let [run, clear] =
-        [RED, CLEAR].map(|color| layout.glyph_runs_at(Point { x: 0.0, y: 0.0 }, color)[0].clone());
+        [RED, CLEAR].map(|color| drawn_at(layout.paint_runs(), Point::default(), color).remove(0));
     let high = run.ink_bounds.height();
     let at = |y: f32| {
         let run = run.clone();
         let y = y - run.ink_bounds.y0;
         hides(|list| {
             list.push_offset(Point { x: 20.0, y });
-            list.push_op(PaintOp::Glyphs(Arc::new(run)));
+            list.push_op(run.op());
             list.pop_offset();
         })
     };
     assert!(at(VIEW.y0));
     assert!(!hides(|list| {
         list.push_offset(Point { x: 20.0, y: 25.0 });
-        list.push_op(PaintOp::Glyphs(Arc::new(clear)));
+        list.push_op(clear.clone().op());
         list.pop_offset();
     }));
     assert!(!at(VIEW.y0 - high + 1.0));

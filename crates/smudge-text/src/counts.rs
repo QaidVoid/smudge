@@ -15,6 +15,9 @@ pub struct FrameCounts {
     /// How many times a label or a rich text answered for its size from what
     /// it had, without shaping or breaking.
     pub text_cache_hits: u32,
+    /// How many runs of glyphs were made from laid out text, for painting. A
+    /// text that only moves or changes its color keeps those it has.
+    pub glyph_runs: u32,
 }
 
 thread_local! {
@@ -39,6 +42,7 @@ pub(crate) fn during<R>(frame: impl FnOnce() -> R) -> (R, FrameCounts) {
         outer.shapes += counts.shapes;
         outer.line_breaks += counts.line_breaks;
         outer.text_cache_hits += counts.text_cache_hits;
+        outer.glyph_runs += counts.glyph_runs;
     });
     (result, counts)
 }

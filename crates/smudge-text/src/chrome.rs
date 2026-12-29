@@ -1229,25 +1229,22 @@ pub(crate) struct ParagraphCache {
     /// The buffer the paint before last filled, which the next paint
     /// swaps in and fills again, so a steady frame allocates nothing.
     scratch: Vec<PaintedParagraph>,
-    /// The origin the glyph positions are absolute to.
-    origin: Point,
-    /// The color every run was built with.
-    color: Color,
 }
 
 /// The glyph runs of one paragraph of the editor.
 struct PaintedParagraph {
     /// Resolved highlight ranges relative to this paragraph's text.
     highlights: Vec<(Range<usize>, Color)>,
-    /// The paragraph's offset from the top of the text, which an edit
-    /// above changes without laying this paragraph out again.
-    y: f32,
+    /// The paragraph's place in the text, which an edit above changes without
+    /// laying this paragraph out again.
+    offset: Point,
     /// The editor's build count when the paragraph's layout was built,
     /// which changes when the paragraph is laid out again.
     stamp: u64,
-    /// The runs, shared by the cache entries that reuse them and by the
-    /// paint operations that show them.
-    runs: Rc<Vec<Arc<GlyphRun>>>,
+    /// The runs with the color of their highlight, if they have one, shared by
+    /// the cache entries that reuse them and by the paint operations that show
+    /// them.
+    runs: Rc<Vec<(Arc<GlyphRun>, Option<Color>)>>,
 }
 
 /// Appends the glyph runs of the editor's text for the paragraphs whose
@@ -1256,9 +1253,8 @@ struct PaintedParagraph {
 ///
 /// Paragraphs entirely outside the range paint nothing and cache nothing,
 /// so a tall document paints its viewport alone. A paragraph's runs are
-/// reused while they were built at the same origin and color, the
-/// paragraph sits where it sat, its layout was not built again, and its
-/// paragraph-relative highlight ranges and resolved colors match.
+/// reused while its layout was not built again and its paragraph-relative
+/// highlight ranges and their resolved colors match.
 pub(crate) fn paint_paragraphs(
     cache: &mut Option<ParagraphCache>,
     editor: &Editor,
@@ -1268,26 +1264,16 @@ pub(crate) fn paint_paragraphs(
     highlights: &[(Range<usize>, Color)],
     out: &mut Vec<PaintOp>,
 ) {
-    let stale = match cache {
-        Some(cached) => cached.origin != origin || cached.color != color,
-        None => true,
-    };
-    if stale {
-        *cache = Some(ParagraphCache {
-            paragraphs: Vec::new(),
-            scratch: Vec::new(),
-            origin,
-            color,
-        });
-    }
-    let cache = cache.as_mut().expect("the cache is present");
+    let cache = cache.get_or_insert_with(|| ParagraphCache {
+        paragraphs: Vec::new(),
+        scratch: Vec::new(),
+    });
     std::mem::swap(&mut cache.paragraphs, &mut cache.scratch);
     cache.paragraphs.clear();
     let previous = &mut cache.scratch;
     let painted = &mut cache.paragraphs;
     editor.visible_paragraphs(visible, |paragraph| {
         let offset = paragraph.offset();
-        let top = offset.y;
         let stamp = paragraph.stamp();
         let bytes = paragraph.byte_range();
         let local_highlights = || {
@@ -1298,9 +1284,7 @@ pub(crate) fn paint_paragraphs(
             })
         };
         let cached = previous.iter_mut().find(|entry| {
-            entry.y == top
-                && entry.stamp == stamp
-                && entry.highlights.iter().cloned().eq(local_highlights())
+            entry.stamp == stamp && entry.highlights.iter().cloned().eq(local_highlights())
         });
         let (runs, local_highlights) = match cached {
             Some(entry) => (
@@ -1309,27 +1293,27 @@ pub(crate) fn paint_paragraphs(
             ),
             None => {
                 let local_highlights = local_highlights().collect::<Vec<_>>();
-                let absolute = Point {
-                    x: origin.x + offset.x,
-                    y: origin.y + offset.y,
-                };
-                let runs = paragraph
-                    .highlighted_glyph_runs_at(absolute, color, &local_highlights)
-                    .into_iter()
-                    .map(Arc::new)
-                    .collect::<Vec<_>>();
+                let runs = paragraph.highlighted_paint_runs(&local_highlights);
                 (Rc::new(runs), local_highlights)
             }
         };
         painted.push(PaintedParagraph {
             highlights: local_highlights,
-            y: top,
+            offset,
             stamp,
             runs,
         });
     });
     for paragraph in &cache.paragraphs {
-        out.extend(paragraph.runs.iter().cloned().map(PaintOp::Glyphs));
+        let origin = Point {
+            x: origin.x + paragraph.offset.x,
+            y: origin.y + paragraph.offset.y,
+        };
+        out.extend(paragraph.runs.iter().map(|(run, own)| PaintOp::Glyphs {
+            origin,
+            color: own.unwrap_or(color),
+            run: Arc::clone(run),
+        }));
     }
 }
 
@@ -1340,21 +1324,9 @@ pub(crate) struct Placeholder {
     /// The layout of the text, or `None` before it is needed and after
     /// every change that invalidates it.
     layout: Option<TextLayout>,
-    /// The glyph runs, with the origin and the resolved color they were
-    /// built at.
-    runs: Option<CachedRuns>,
-}
-
-/// The glyph runs of one piece of text, with the origin and the resolved
-/// color they were built at.
-struct CachedRuns {
-    /// The origin the glyph positions are absolute to.
-    origin: Point,
-    alignment: Option<f32>,
-    /// The color every run was built with.
-    color: Color,
-    /// The runs, shared by the paint operations that show them.
-    runs: Vec<Arc<GlyphRun>>,
+    /// The glyph runs, shared by the paint operations that show them, with the
+    /// width that their lines are aligned in.
+    runs: Option<(Option<f32>, Vec<Arc<GlyphRun>>)>,
 }
 
 impl Placeholder {
@@ -1388,9 +1360,8 @@ impl Placeholder {
         self.runs = None;
     }
 
-    /// Appends the placeholder's glyph runs, laid out once and rebuilt when
-    /// the origin or the color moved. The field's alignment applies to the
-    /// placeholder's own size.
+    /// Appends the placeholder's glyph runs, laid out once. The field's
+    /// alignment applies to the placeholder's own size.
     pub(crate) fn paint(
         &mut self,
         style: &TextStyle,
@@ -1409,9 +1380,10 @@ impl Placeholder {
         let layout = self
             .layout
             .get_or_insert_with(|| TextLayout::new_directed(&self.text, style, None, direction));
-        let previous = self.runs.as_ref();
-        let realign = previous.and_then(|cached| cached.alignment) != alignment;
-        if realign && let Some(width) = alignment {
+        self.runs.take_if(|(aligned, _)| *aligned != alignment);
+        if self.runs.is_none()
+            && let Some(width) = alignment
+        {
             break_rtl(&mut layout.layout, None, width);
         }
         let align = chrome.align_offset(cx.content, layout.size());
@@ -1419,22 +1391,14 @@ impl Placeholder {
             x: cx.content.x0 - chrome.scroll_x.get() + align.x,
             y: cx.content.y0 - chrome.scroll_y.get() + align.y,
         };
-        if realign || previous.is_none_or(|cached| cached.origin != origin || cached.color != color)
-        {
-            let runs = layout
-                .glyph_runs_at(origin, color)
-                .into_iter()
-                .map(Arc::new)
-                .collect();
-            self.runs = Some(CachedRuns {
-                origin,
-                alignment,
-                color,
-                runs,
-            });
-        }
-        if let Some(cached) = &self.runs {
-            out.extend(cached.runs.iter().cloned().map(PaintOp::Glyphs));
-        }
+        let (_, runs) = self.runs.get_or_insert_with(|| {
+            let runs = layout.paint_runs().into_iter().map(Arc::new);
+            (alignment, runs.collect())
+        });
+        out.extend(runs.iter().map(|run| PaintOp::Glyphs {
+            origin,
+            color,
+            run: Arc::clone(run),
+        }));
     }
 }

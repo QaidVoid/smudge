@@ -14,6 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ops::{Deref, Range};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crop::{Rope, RopeSlice};
 
@@ -33,7 +34,7 @@ use smudge_core::style::WritingDirection;
 
 use crate::a11y::text_runs;
 use crate::document::TextDocument;
-use crate::glyphs::{glyph_runs, highlighted_glyph_runs};
+use crate::glyphs::highlighted_glyph_runs;
 use crate::handles::copied;
 use crate::input_index::{Metrics, ParagraphIndex};
 use crate::layout::{
@@ -2084,19 +2085,18 @@ impl Editor {
         })
     }
 
-    /// Converts the laid out text into glyph runs at `origin`, in paint
-    /// order, with every run in `color`.
+    /// Converts the laid out text into glyph runs, in paint order, that count
+    /// from the top left corner of the text box.
     ///
-    /// `origin` is where the top left corner of the text box goes, in the
-    /// caller's paint coordinates. A widget that paints a large document
-    /// walks [`Editor::paragraphs`] instead and builds the runs of the
-    /// paragraphs it shows, so an edit elsewhere does not rebuild them.
+    /// A widget that paints a large document walks [`Editor::paragraphs`]
+    /// instead and builds the runs of the paragraphs it shows, so an edit
+    /// elsewhere does not rebuild them.
     ///
     /// # Panics
     ///
     /// Panics under the conditions of [`TextSystem::with`], in particular
     /// when called from inside another `with` call on the same thread.
-    pub fn glyph_runs_at(&self, origin: Point, color: Color) -> Vec<GlyphRun> {
+    pub fn paint_runs(&self) -> Vec<GlyphRun> {
         self.session(|session| {
             session.refresh_all();
             let mut runs = Vec::new();
@@ -2105,14 +2105,12 @@ impl Editor {
                     .layout
                     .as_ref()
                     .expect("refresh built every layout");
-                runs.extend(glyph_runs(
-                    &layout.layout,
-                    Point {
-                        x: origin.x,
-                        y: origin.y + paragraph.y,
-                    },
-                    color,
-                ));
+                let y = paragraph.y;
+                runs.extend(layout.paint_runs().into_iter().map(|mut run| {
+                    run.glyphs.iter_mut().for_each(|glyph| glyph.y += y);
+                    run.ink_bounds = run.ink_bounds.translated(Point { x: 0.0, y });
+                    run
+                }));
             }
             runs
         })
@@ -2909,26 +2907,22 @@ impl EditorParagraph<'_> {
         self.layout.size()
     }
 
-    /// Converts the paragraph into glyph runs at `origin`, in paint order,
-    /// with every run in `color`.
-    ///
-    /// `origin` is where the top left corner of the paragraph goes, in the
-    /// caller's paint coordinates.
-    pub fn glyph_runs_at(&self, origin: Point, color: Color) -> Vec<GlyphRun> {
-        self.layout.glyph_runs_at(origin, color)
+    /// Converts the paragraph into glyph runs, in paint order, that count from
+    /// its top left corner.
+    pub fn paint_runs(&self) -> Vec<GlyphRun> {
+        self.layout.paint_runs()
     }
 
-    /// Converts this paragraph into glyph runs colored by paragraph-local ranges.
+    /// Converts this paragraph into glyph runs with the color that
+    /// paragraph-local ranges give each, or `None` for the text around them.
     ///
     /// Later intersecting highlights win. A cluster or ligature crossing a
     /// boundary receives one color as a whole, without changing its layout.
-    pub(crate) fn highlighted_glyph_runs_at(
+    pub(crate) fn highlighted_paint_runs(
         &self,
-        origin: Point,
-        color: Color,
         highlights: &[(Range<usize>, Color)],
-    ) -> Vec<GlyphRun> {
-        highlighted_glyph_runs(&self.layout.layout, origin, color, highlights)
+    ) -> Vec<(Arc<GlyphRun>, Option<Color>)> {
+        highlighted_glyph_runs(&self.layout.layout, highlights)
     }
 }
 

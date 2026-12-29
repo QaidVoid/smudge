@@ -144,7 +144,9 @@ fn glyph_span(harness: &mut Harness) -> f32 {
         .items()
         .iter()
         .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.glyphs.iter().map(|glyph| glyph.x)),
+            DisplayItem::Op(PaintOp::Glyphs { origin, run, .. }) => {
+                Some(run.glyphs.iter().map(|glyph| origin.x + glyph.x))
+            }
             _ => None,
         })
         .flatten()

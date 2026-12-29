@@ -43,7 +43,6 @@ use std::io::{self, BufWriter, Write};
 use std::time::{Duration, Instant};
 
 use criterion::Criterion;
-use smudge_core::geometry::{Color, Point};
 use smudge_core::reactive::RwSignal;
 use smudge_core::reactive::prelude::*;
 use smudge_text::{Editor, TextSystem};
@@ -137,7 +136,7 @@ impl Document {
         let mut index = 0;
         editor.paragraphs(|paragraph| {
             if stamps.get(index) != Some(&paragraph.stamp()) {
-                black_box(paragraph.glyph_runs_at(Point::default(), Color::BLACK));
+                black_box(paragraph.paint_runs());
                 if index < stamps.len() {
                     stamps[index] = paragraph.stamp();
                 } else {

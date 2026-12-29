@@ -26,7 +26,7 @@ fn text_colors<E: IntoElement>(
         .items()
         .iter()
         .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.color),
+            DisplayItem::Op(PaintOp::Glyphs { color, .. }) => Some(*color),
             _ => None,
         })
         .collect()

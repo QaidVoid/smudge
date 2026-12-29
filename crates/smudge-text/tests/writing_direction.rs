@@ -15,6 +15,7 @@ use smudge_core::style::{WritingDirection, px};
 use smudge_core::theme::ColorScheme;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
+use smudge_test::drawn::{DrawnRun, drawn_runs};
 use smudge_text::{
     GenericFamily, LabelExt, Span, SpanStyle, TextAlign, TextAreaExt, TextInputExt, TextSystem,
     label, rich_text, text_area, text_input,
@@ -73,17 +74,9 @@ fn focus_byte(node: &SemanticsNode) -> usize {
 }
 
 fn glyphs(harness: &mut Harness) -> Vec<PositionedGlyph> {
-    harness
-        .app()
-        .frame()
-        .list
-        .items()
+    drawn_runs(harness.app().frame().list)
         .iter()
-        .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.glyphs.iter().copied()),
-            _ => None,
-        })
-        .flatten()
+        .flat_map(DrawnRun::placed)
         .collect()
 }
 
@@ -96,7 +89,7 @@ fn glyph_sizes(harness: &mut Harness) -> Vec<f32> {
         .items()
         .iter()
         .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.size),
+            DisplayItem::Op(PaintOp::Glyphs { run, .. }) => Some(run.size),
             _ => None,
         })
         .collect()
@@ -2261,7 +2254,9 @@ fn a_cut_line_is_aligned_with_its_ellipsis() {
                     .items()
                     .iter()
                     .filter_map(|item| match item {
-                        DisplayItem::Op(PaintOp::Glyphs(run)) => run.glyphs.last().map(|g| g.y),
+                        DisplayItem::Op(PaintOp::Glyphs { origin, run, .. }) => {
+                            run.glyphs.last().map(|g| origin.y + g.y)
+                        }
                         _ => None,
                     })
                     .fold(0.0, f32::max);

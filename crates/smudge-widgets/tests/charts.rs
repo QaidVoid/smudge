@@ -73,7 +73,7 @@ fn texts(harness: &Harness) -> Vec<Rect> {
     let items = harness.list().items().iter();
     items
         .filter_map(|item| match item {
-            DisplayItem::Op(op @ PaintOp::Glyphs(_)) => Some(op.bounds()),
+            DisplayItem::Op(op @ PaintOp::Glyphs { .. }) => Some(op.bounds()),
             _ => None,
         })
         .collect()

@@ -18,6 +18,7 @@ use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Edges, Length, Overflow, px};
 use smudge_core::widget::panel;
 use smudge_test::allocations::{CountingAllocator, allocations};
+use smudge_test::drawn::glyph_ops;
 use smudge_text::{TextLayout, TextStyle};
 
 #[allow(dead_code, reason = "The encoder does not use the table of methods.")]
@@ -104,9 +105,11 @@ fn scene(view: PaintOp) -> DisplayList {
         list.pop_offset();
     }
     let layout = TextLayout::new("Hello, 123", &TextStyle::default(), None);
-    for run in layout.glyph_runs_at(Point { x: 5.3, y: 40.0 }, Color::BLACK) {
-        list.push_op(PaintOp::Glyphs(run.into()));
-    }
+    list.extend_ops(&glyph_ops(
+        layout.paint_runs(),
+        Point { x: 5.3, y: 40.0 },
+        Color::BLACK,
+    ));
     list.finish();
     list
 }

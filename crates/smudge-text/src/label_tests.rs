@@ -5,8 +5,9 @@
 
 use std::cell::RefCell;
 
-use smudge_core::geometry::{Color, Point, Rect, Size};
+use smudge_core::geometry::{Rect, Size};
 use smudge_core::paint::PaintOp;
+use smudge_core::paint::PositionedGlyph;
 use smudge_core::style::{ComputedText, FontFamily, Style, TextAlign};
 use smudge_core::theme::Theme;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Widget};
@@ -47,10 +48,14 @@ fn painted_glyphs(label: &Label) -> Vec<(u32, f32, f32)> {
     painted_ops(label)
         .iter()
         .filter_map(|op| match op {
-            PaintOp::Glyphs(run) => Some(run),
+            PaintOp::Glyphs { origin, run, .. } => Some((origin, run)),
             _ => None,
         })
-        .flat_map(|run| run.glyphs.iter().map(|glyph| (glyph.id, glyph.x, glyph.y)))
+        .flat_map(|(origin, run)| {
+            let placed =
+                |glyph: &PositionedGlyph| (glyph.id, origin.x + glyph.x, origin.y + glyph.y);
+            run.glyphs.iter().map(placed)
+        })
         .collect()
 }
 
@@ -136,7 +141,7 @@ fn a_style_change_measures_and_paints_the_new_style() {
 fn ellipsis_glyph_id() -> u32 {
     let style = TextStyle::default();
     let ellipsis = TextLayout::new("\u{2026}", &style, None);
-    let runs = ellipsis.glyph_runs_at(Point { x: 0.0, y: 0.0 }, Color::BLACK);
+    let runs = ellipsis.paint_runs();
     runs[0].glyphs[0].id
 }
 
@@ -391,8 +396,10 @@ fn a_truncated_label_searches_the_full_chain_for_three_full_stops() {
     install_sparse_marker_fonts(true);
     let label = sparse_marker_label();
     let ops = painted_ops(&label);
-    let Some(PaintOp::Glyphs(marker)) =
-        ops.iter().rev().find(|op| matches!(op, PaintOp::Glyphs(_)))
+    let Some(PaintOp::Glyphs { run: marker, .. }) = ops
+        .iter()
+        .rev()
+        .find(|op| matches!(op, PaintOp::Glyphs { .. }))
     else {
         panic!("the truncated label paints its text");
     };
@@ -420,7 +427,7 @@ fn a_truncated_label_paints_no_marker_when_no_loaded_face_maps_either() {
     let ops = painted_ops(&label);
     let mut glyph_count = 0;
     for op in ops {
-        if let PaintOp::Glyphs(run) = op {
+        if let PaintOp::Glyphs { run, .. } = op {
             assert!(run.font.data.as_ref().as_ref() == WORDS_ONLY);
             assert!(
                 run.glyphs.iter().all(|g| g.id != 0),
@@ -446,8 +453,10 @@ fn a_late_registered_font_can_supply_a_previously_missing_marker() {
     });
     let label = sparse_marker_label();
     let ops = painted_ops(&label);
-    let Some(PaintOp::Glyphs(marker)) =
-        ops.iter().rev().find(|op| matches!(op, PaintOp::Glyphs(_)))
+    let Some(PaintOp::Glyphs { run: marker, .. }) = ops
+        .iter()
+        .rev()
+        .find(|op| matches!(op, PaintOp::Glyphs { .. }))
     else {
         panic!("the measured label has a glyph run");
     };
@@ -490,8 +499,10 @@ fn a_non_default_face_can_supply_the_marker_when_its_family_default_lacks_it() {
         });
         measure_pass(&mut label);
         let ops = painted_ops(&label);
-        let Some(PaintOp::Glyphs(marker)) =
-            ops.iter().rev().find(|op| matches!(op, PaintOp::Glyphs(_)))
+        let Some(PaintOp::Glyphs { run: marker, .. }) = ops
+            .iter()
+            .rev()
+            .find(|op| matches!(op, PaintOp::Glyphs { .. }))
         else {
             panic!("the measured label has a glyph run");
         };

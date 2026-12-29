@@ -24,7 +24,7 @@ fn a_label_lays_out_real_glyphs() {
 
     let mut glyphs = 0;
     for item in output.list.items() {
-        if let DisplayItem::Op(PaintOp::Glyphs(run)) = item {
+        if let DisplayItem::Op(PaintOp::Glyphs { run, .. }) = item {
             glyphs += run.glyphs.iter().filter(|glyph| glyph.id != 0).count();
         }
     }

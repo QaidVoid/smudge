@@ -103,7 +103,7 @@ fn a_retained_heading_scales_its_code_and_math_once_with_the_inherited_size() {
             .items()
             .iter()
             .filter_map(|item| match item {
-                DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.size),
+                DisplayItem::Op(PaintOp::Glyphs { run, .. }) => Some(run.size),
                 _ => None,
             })
             .collect::<Vec<_>>();

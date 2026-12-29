@@ -13,7 +13,6 @@ use parley::FontFamily;
 use parley::FontWeight;
 use parley::GenericFamily;
 use smudge_core::geometry::Color;
-use smudge_core::geometry::Point;
 use smudge_core::paint::FontBlob;
 use smudge_core::reactive::Owner;
 
@@ -132,11 +131,7 @@ fn runs_lay_out_in_visual_order_across_directions() {
 /// The font the first run of `layout` paints with, or `None` when it paints
 /// no runs.
 fn first_font(layout: &TextLayout) -> Option<FontBlob> {
-    layout
-        .glyph_runs_at(Point { x: 0.0, y: 0.0 }, Color::BLACK)
-        .into_iter()
-        .next()
-        .map(|run| run.font)
+    layout.paint_runs().into_iter().next().map(|run| run.font)
 }
 
 /// A style that names the generic system interface family at `weight`.
@@ -468,10 +463,10 @@ fn spans_keep_their_weight_in_the_default_family_of_an_app_fonts_build() {
         None,
         Default::default(),
     );
-    let (runs, _) = crate::glyphs::rich_glyph_runs(&layout, Point { x: 0.0, y: 0.0 }, &[]);
+    let runs = crate::glyphs::rich_glyph_runs(&layout).runs;
 
-    let first = runs.first().expect("the plain span draws");
-    let last = runs.last().expect("the bold span draws");
+    let (first, _) = runs.first().expect("the plain span draws");
+    let (last, _) = runs.last().expect("the bold span draws");
     assert_eq!(first.embolden, 0.0, "the plain span draws the regular face");
     assert!(
         last.embolden > 0.0,
@@ -556,7 +551,7 @@ fn a_symbol_the_primary_family_lacks_draws_from_the_family_that_maps_it() {
         let layout = TextLayout::new(text, &style, None);
         assert_eq!(missing_glyphs(&layout), 0, "{text:?} draws every glyph");
         let fonts: Vec<FontBlob> = layout
-            .glyph_runs_at(Point { x: 0.0, y: 0.0 }, Color::BLACK)
+            .paint_runs()
             .into_iter()
             .map(|run| run.font)
             .collect();

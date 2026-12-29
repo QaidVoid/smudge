@@ -577,9 +577,9 @@ fn moves_whole(op: &PaintOp, place: Place, by: (i32, i32), scale: f32) -> bool {
             widths,
             ..
         } => shape(rect, *radius, *widths),
-        PaintOp::Glyphs(run) => {
-            let now = physical(place.now, run.ink_bounds, scale);
-            let before = physical(place.before, run.ink_bounds, scale);
+        PaintOp::Glyphs { .. } => {
+            let now = physical(place.now, op.bounds(), scale);
+            let before = physical(place.before, op.bounds(), scale);
             let same = |now: f32, before: f32, by: i32| {
                 f64::from(now) == f64::from(before) + f64::from(by)
             };

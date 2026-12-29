@@ -193,12 +193,12 @@ impl Painter {
             x: at.x + self.place.origin.x,
             y: at.y + self.place.origin.y,
         };
-        self.ops.extend(
-            layout
-                .glyph_runs_at(origin, color)
-                .into_iter()
-                .map(|run| PaintOp::Glyphs(Arc::new(run))),
-        );
+        self.ops
+            .extend(layout.paint_runs().into_iter().map(|run| PaintOp::Glyphs {
+                origin,
+                color,
+                run: Arc::new(run),
+            }));
         layout.size()
     }
 }

@@ -4,6 +4,7 @@ use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, PixelRect, Point};
 use smudge_core::paint::{DisplayList, ExternalTable};
 use smudge_cpu::CpuRenderer;
+use smudge_test::drawn::glyph_ops;
 use smudge_test::places::{line_at, placed_rows, without_places};
 use smudge_text::{TextLayout, TextStyle, TextSystem};
 
@@ -35,8 +36,8 @@ fn draw(list: &DisplayList, scale: f32, areas: &[PixelRect]) -> Vec<u8> {
 #[test]
 fn a_place_draws_like_coordinates_that_hold_it() {
     TextSystem::bundled_only().install();
-    let runs = TextLayout::new("Row gy", &TextStyle::default(), None)
-        .glyph_runs_at(Point { x: 5.0, y: 4.0 }, Color::BLACK);
+    let runs = TextLayout::new("Row gy", &TextStyle::default(), None).paint_runs();
+    let text = glyph_ops(runs, Point { x: 5.0, y: 4.0 }, Color::BLACK).remove(0);
     let areas = [PixelRect {
         x: 9,
         y: 21,
@@ -45,7 +46,7 @@ fn a_place_draws_like_coordinates_that_hold_it() {
     }];
     for scale in [1.0, 1.25, 1.5, 2.0] {
         for scroll in (0..100).map(|step| step as f32 * 0.4) {
-            let list = placed_rows(&runs[0], Point { x: 0.0, y: scroll });
+            let list = placed_rows(&text, Point { x: 0.0, y: scroll });
             let drawn = draw(&list, scale, &areas);
             assert!(drawn.iter().any(|byte| *byte < 200), "the rows show");
             let flat = draw(&without_places(&list), scale, &areas);

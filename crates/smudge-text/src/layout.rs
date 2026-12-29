@@ -590,7 +590,7 @@ impl TextLayout {
     /// Iterates the glyph runs of every line, in visual order.
     ///
     /// A glyph run carries its font, size and positioned glyphs, and no color:
-    /// the caller supplies it when converting runs with `glyph_runs_at`. The
+    /// the caller supplies it when drawing the runs of [`TextLayout::paint_runs`]. The
     /// item type is parley's, and its coordinates are relative to the top
     /// left of the layout. The runs of lines a truncation dropped are not
     /// yielded.

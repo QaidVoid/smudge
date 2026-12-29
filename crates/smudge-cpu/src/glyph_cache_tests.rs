@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use smudge_core::geometry::{Color, Point};
+use smudge_core::geometry::Color;
 use smudge_core::paint::FontBlob;
 use smudge_text::{FontFamily, FontWeight, TextLayout, TextStyle, TextSystem};
 
@@ -23,7 +23,7 @@ fn setup() {
 fn keys(text: &str, index: usize, count: usize) -> (FontBlob, Vec<MaskKey>) {
     let style = TextStyle::default();
     let layout = TextLayout::new(text, &style, None);
-    let runs = layout.glyph_runs_at(Point { x: 0.0, y: 64.0 }, Color::BLACK);
+    let runs = layout.paint_runs();
     let run = runs.first().expect("the text has at least one run");
     let glyph = run.glyphs[index];
     let keys = (0..count)
@@ -83,7 +83,7 @@ fn a_glyph_without_outline_is_cached_as_empty() {
 
     let style = TextStyle::default();
     let layout = TextLayout::new("a b", &style, None);
-    let runs = layout.glyph_runs_at(Point { x: 0.0, y: 20.0 }, Color::BLACK);
+    let runs = layout.paint_runs();
     let run = runs.first().expect("the text shapes to a run");
     let font = clone_font_blob(&run.font);
     let keys: Vec<_> = run
@@ -228,7 +228,7 @@ fn variable_w(weight: f32) -> (FontBlob, u32, Vec<i16>) {
         ..TextStyle::default()
     };
     let layout = TextLayout::new("W", &style, None);
-    let runs = layout.glyph_runs_at(Point { x: 0.0, y: 64.0 }, Color::BLACK);
+    let runs = layout.paint_runs();
     let run = runs.first().expect("the text has a run");
     (
         clone_font_blob(&run.font),

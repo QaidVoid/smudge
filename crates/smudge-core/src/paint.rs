@@ -61,7 +61,8 @@ impl std::fmt::Debug for FontBlob {
     }
 }
 
-/// One glyph of a [`GlyphRun`], positioned in the run's paint coordinates.
+/// One glyph of a [`GlyphRun`], positioned from the origin that the run is
+/// drawn at.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct PositionedGlyph {
     /// The glyph identifier inside the run's font, as shaping produced it.
@@ -72,26 +73,21 @@ pub struct PositionedGlyph {
     pub y: f32,
 }
 
-/// A shaped run of glyphs that all use one font, size and color.
+/// A shaped run of glyphs that all use one font and size.
 ///
-/// Glyph positions are in the run's paint coordinates, which leave out the
-/// scroll offsets of enclosing views (see [`crate::widget::Widget::paint`]),
-/// with each glyph's `x` and `y` at its baseline origin. A renderer
-/// rasterizes each glyph separately and blits it in its run's color, or in
-/// the colors of its font's color tables for a color glyph, so nothing else
+/// The run says neither where it is drawn nor in which color, which
+/// [`PaintOp::Glyphs`] does, so a text that moves or changes its color keeps
+/// its runs. Glyph positions count from the origin of that operation, with
+/// each glyph's `x` and `y` at its baseline origin. A renderer
+/// rasterizes each glyph separately and blits it in the operation's color, or
+/// in the colors of its font's color tables for a color glyph, so nothing else
 /// about the text, such as clusters or line breaking, travels with the run.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct GlyphRun {
     /// The font the glyph identifiers refer to.
     pub font: FontBlob,
     /// The font size in logical pixels.
     pub size: f32,
-    /// The straight-alpha sRGB color the glyphs paint with.
-    ///
-    /// A color glyph, such as an emoji, keeps its font's own colors and
-    /// uses this one only where the font paints in the text color, alpha
-    /// included. Its other parts are not faded by this color's alpha.
-    pub color: Color,
     /// The glyphs of the run, in paint order.
     pub glyphs: Vec<PositionedGlyph>,
     /// How far each glyph's outline is pushed outward, in logical pixels, to
@@ -120,13 +116,28 @@ pub struct GlyphRun {
     /// Text fills it in when it asks for a weight or an italic that a
     /// variable face reaches through its axes.
     pub coords: Vec<i16>,
-    /// The rectangle in the run's paint coordinates that covers the ink of
-    /// every glyph, emboldened and slanted, plus one logical pixel on every
-    /// side for anti-aliasing.
+    /// The rectangle, from the origin that the run is drawn at, that covers
+    /// the ink of every glyph, emboldened and slanted, plus one logical pixel
+    /// on every side for anti-aliasing.
     ///
     /// A renderer may rely on it as the area the run can change: ink outside
     /// it is not guaranteed to be drawn.
     pub ink_bounds: Rect,
+}
+
+/// Compares the fields. A run equals itself without a look at its glyphs, so
+/// comparing operations that share their runs is cheap.
+impl PartialEq for GlyphRun {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+            || (self.font == other.font
+                && self.size == other.size
+                && self.embolden == other.embolden
+                && self.skew == other.skew
+                && self.ink_bounds == other.ink_bounds
+                && self.coords == other.coords
+                && self.glyphs == other.glyphs)
+    }
 }
 
 /// How far a mitered corner of an emboldened outline may reach past the
@@ -236,10 +247,19 @@ pub enum PaintOp {
         color: Color,
     },
     /// A shaped run of glyphs, painted in one font, size and color.
-    ///
-    /// The run is shared in an `Arc` so that rebuilding the display list for a
-    /// frame in which text did not change copies no glyph vectors.
-    Glyphs(Arc<GlyphRun>),
+    Glyphs {
+        /// Where the run's glyph positions and its ink bounds count from.
+        origin: Point,
+        /// The straight-alpha sRGB color the glyphs paint with.
+        ///
+        /// A color glyph, such as an emoji, keeps its font's own colors and
+        /// uses this one only where the font paints in the text color, alpha
+        /// included. Its other parts are not faded by this color's alpha.
+        color: Color,
+        /// The glyphs, shared so that a frame in which only the place or the
+        /// color of a text changed copies none of them.
+        run: Arc<GlyphRun>,
+    },
     /// A premultiplied RGBA image stretched over a rounded rectangle.
     Image {
         /// Area the image stretches over.
@@ -478,7 +498,7 @@ impl PaintOp {
                     (rect.y1 + reach).ceil(),
                 )
             }
-            PaintOp::Glyphs(run) => run.ink_bounds,
+            PaintOp::Glyphs { origin, run, .. } => run.ink_bounds.translated(*origin),
             PaintOp::Image { rect, .. } => *rect,
             PaintOp::Path(paint) => paint.bounds(),
             PaintOp::External { rect, .. } => *rect,

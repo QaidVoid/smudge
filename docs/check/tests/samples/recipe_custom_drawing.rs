@@ -117,3 +117,38 @@ fn a_sparkline_binds_its_samples() {
     let read = samples.clone();
     let chart = sparkline(move || read.get()).height(px(32.0));
 }
+
+#[test]
+fn a_caption_keeps_its_runs() {
+    use std::sync::Arc;
+
+    use smudge::core::paint::{GlyphRun, PaintOp};
+    use smudge::core::widget::{PaintCx, Widget};
+    use smudge::prelude::*;
+    use smudge::text::{TextLayout, TextStyle};
+
+    struct Caption {
+        runs: Vec<Arc<GlyphRun>>,
+    }
+
+    impl Caption {
+        fn new(text: &str) -> Caption {
+            let layout = TextLayout::new(text, &TextStyle::default(), None);
+            Caption {
+                runs: layout.paint_runs().into_iter().map(Arc::new).collect(),
+            }
+        }
+    }
+
+    impl Widget for Caption {
+        fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+            for run in &self.runs {
+                out.push(PaintOp::Glyphs {
+                    origin: cx.content.origin(),
+                    color: cx.theme.color(ColorToken::TEXT),
+                    run: Arc::clone(run),
+                });
+            }
+        }
+    }
+}

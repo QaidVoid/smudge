@@ -12,6 +12,7 @@ use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::image::Image;
 use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
 use smudge_core::path::{Path, PathPaint, Stroke};
+use smudge_test::drawn::glyph_ops;
 use smudge_text::{TextLayout, TextStyle, TextSystem};
 
 use crate::{CpuRenderer, XrgbRenderer};
@@ -73,7 +74,7 @@ pub(crate) fn scene(step: u32) -> DisplayList {
         color: Color::rgba(20, 40, 80, 200),
     });
     let run = TextLayout::new("Ag", &TextStyle::default(), None)
-        .glyph_runs_at(Point { x: 0.0, y: 0.0 }, Color::BLACK)
+        .paint_runs()
         .into_iter()
         .next()
         .expect("the label shapes one run");
@@ -81,7 +82,7 @@ pub(crate) fn scene(step: u32) -> DisplayList {
         x: 4.0 + shift,
         y: 14.0,
     });
-    list.push_op(PaintOp::Glyphs(Arc::new(run)));
+    list.extend_ops(&glyph_ops([run], Point::default(), Color::BLACK));
     list.pop_offset();
     list.push_clip(Rect::new(18.0, 16.0, 31.0, 31.0));
     list.push_op(PaintOp::Image {

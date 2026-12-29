@@ -6,13 +6,13 @@
 //! comparison of damaged and full repaints could see it.
 
 use std::rc::Rc;
-use std::sync::Arc;
 
 use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
 use smudge_core::geometry::{Color, PixelRect, Point, Rect, Size};
 use smudge_core::paint::{DisplayItem, DisplayList, ExternalTable, GlyphRun, PaintOp};
 use smudge_core::style;
 use smudge_cpu::CpuRenderer;
+use smudge_test::drawn::glyph_ops;
 use smudge_text::{
     FontFamily, FontWeight, Span, SpanStyle, TextLayout, TextStyle, TextSystem, rich_text,
 };
@@ -21,12 +21,11 @@ use smudge_text::{
 /// glyphs that reach past their advance.
 const TEXT: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
 
-/// Renders `runs` over the whole surface and returns its pixels.
-fn render(runs: &[GlyphRun], width: u32, height: u32, scale: f32) -> Vec<u8> {
+/// Renders `runs`, drawn at `origin`, over the whole surface and returns its
+/// pixels.
+fn render(runs: &[GlyphRun], origin: Point, width: u32, height: u32, scale: f32) -> Vec<u8> {
     let mut list = DisplayList::new();
-    for run in runs {
-        list.push_op(PaintOp::Glyphs(Arc::new(run.clone())));
-    }
+    list.extend_ops(&glyph_ops(runs.iter().cloned(), origin, Color::BLACK));
     list.finish();
     let mut renderer = CpuRenderer::new(width, height);
     renderer.render(&FrameOutput {
@@ -59,10 +58,10 @@ fn styles() -> [TextStyle; 2] {
     ]
 }
 
-/// Asserts that clipping the runs `runs_at` places at an origin to their
+/// Asserts that clipping `runs` to their
 /// claimed ink bounds changes no pixel, at several scales and at origins
 /// that fall between pixels.
-fn assert_ink_is_claimed(runs_at: impl Fn(Point) -> Vec<GlyphRun>) {
+fn assert_ink_is_claimed(runs: &[GlyphRun]) {
     let surface = Rect::new(0.0, 0.0, 900.0, 40.0);
     for scale in [1.0, 1.25, 1.5, 2.0] {
         let (width, height) = (
@@ -70,20 +69,21 @@ fn assert_ink_is_claimed(runs_at: impl Fn(Point) -> Vec<GlyphRun>) {
             (surface.height() * scale).ceil() as u32,
         );
         for offset in [0.0, 0.3, 0.55, 0.8] {
-            let runs = runs_at(Point {
+            let at = Point {
                 x: 4.0 + offset,
                 y: 4.0 + offset,
-            });
+            };
             let unclipped: Vec<GlyphRun> = runs
                 .iter()
                 .map(|run| GlyphRun {
-                    ink_bounds: surface,
+                    ink_bounds: surface.translated(Point { x: -at.x, y: -at.y }),
                     ..run.clone()
                 })
                 .collect();
 
             assert!(
-                render(&runs, width, height, scale) == render(&unclipped, width, height, scale),
+                render(runs, at, width, height, scale)
+                    == render(&unclipped, at, width, height, scale),
                 "at scale {scale} and offset {offset}, clipping to the claimed ink \
                  bounds changed the image, so a glyph covers pixels its run does \
                  not claim"
@@ -98,8 +98,8 @@ fn glyphs_draw_nothing_outside_their_claimed_ink_bounds() {
     let mut synthesized = 0;
     for style in styles() {
         let layout = TextLayout::new(TEXT, &style, None);
-        assert_ink_is_claimed(|origin| layout.glyph_runs_at(origin, Color::BLACK));
-        let runs = layout.glyph_runs_at(Point { x: 4.0, y: 4.0 }, Color::BLACK);
+        assert_ink_is_claimed(&layout.paint_runs());
+        let runs = layout.paint_runs();
         if runs.iter().any(|run| run.embolden > 0.0) {
             synthesized += 1;
         }
@@ -122,7 +122,7 @@ fn a_variable_font_claims_the_ink_of_the_instance_it_draws() {
         // Large and short, so the heaviest strokes reach past the slack the
         // bounds keep and the line still fits the surface.
         let layout = TextLayout::new("WMl", &style, None);
-        assert_ink_is_claimed(|origin| layout.glyph_runs_at(origin, Color::BLACK));
+        assert_ink_is_claimed(&layout.paint_runs());
     }
 }
 
@@ -161,7 +161,7 @@ fn slanted_mono_runs(weight: Option<FontWeight>) -> Vec<GlyphRun> {
         .items()
         .iter()
         .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::Glyphs(run)) => Some(GlyphRun::clone(run)),
+            DisplayItem::Op(PaintOp::Glyphs { run, .. }) => Some(GlyphRun::clone(run)),
             _ => None,
         })
         .collect()
@@ -175,19 +175,7 @@ fn slanted_glyphs_draw_nothing_outside_their_claimed_ink_bounds() {
             runs.iter().all(|run| run.skew != 0.0),
             "the italic mono draws slanted"
         );
-        assert_ink_is_claimed(|origin| {
-            runs.iter()
-                .map(|run| {
-                    let mut run = run.clone();
-                    for glyph in &mut run.glyphs {
-                        glyph.x += origin.x;
-                        glyph.y += origin.y;
-                    }
-                    run.ink_bounds = run.ink_bounds.translated(origin);
-                    run
-                })
-                .collect()
-        });
+        assert_ink_is_claimed(&runs);
     }
 }
 
@@ -195,10 +183,7 @@ fn slanted_glyphs_draw_nothing_outside_their_claimed_ink_bounds() {
 fn a_quarter_pixel_shift_moves_the_glyph() {
     TextSystem::bundled_only().install();
     let layout = TextLayout::new("H", &TextStyle::default(), None);
-    let at = |x: f32| {
-        let runs = layout.glyph_runs_at(Point { x, y: 4.0 }, Color::BLACK);
-        render(&runs, 32, 32, 1.0)
-    };
+    let at = |x: f32| render(&layout.paint_runs(), Point { x, y: 4.0 }, 32, 32, 1.0);
 
     assert!(
         at(4.0) != at(4.5),
@@ -215,7 +200,7 @@ fn a_glyph_far_outside_the_surface_draws_nothing() {
     TextSystem::bundled_only().install();
     let layout = TextLayout::new("H", &TextStyle::default(), None);
     let runs: Vec<GlyphRun> = layout
-        .glyph_runs_at(Point { x: 4.0, y: 4.0 }, Color::BLACK)
+        .paint_runs()
         .into_iter()
         .map(|mut run| {
             for glyph in &mut run.glyphs {
@@ -227,8 +212,8 @@ fn a_glyph_far_outside_the_surface_draws_nothing() {
         .collect();
 
     assert_eq!(
-        render(&runs, 32, 32, 1.0),
-        render(&[], 32, 32, 1.0),
+        render(&runs, Point::default(), 32, 32, 1.0),
+        render(&[], Point::default(), 32, 32, 1.0),
         "a glyph a long way off the surface leaves it blank"
     );
 }
@@ -256,7 +241,7 @@ fn color_glyphs_draw_nothing_outside_their_claimed_ink_bounds() {
             ..TextStyle::default()
         };
         let layout = TextLayout::new(EMOJI, &style, None);
-        assert_ink_is_claimed(|origin| layout.glyph_runs_at(origin, Color::BLACK));
+        assert_ink_is_claimed(&layout.paint_runs());
     }
 }
 
@@ -294,7 +279,7 @@ fn slanted_color_glyphs_draw_nothing_outside_their_claimed_ink_bounds() {
             .items()
             .iter()
             .filter_map(|item| match item {
-                DisplayItem::Op(PaintOp::Glyphs(run)) => Some(GlyphRun::clone(run)),
+                DisplayItem::Op(PaintOp::Glyphs { run, .. }) => Some(GlyphRun::clone(run)),
                 _ => None,
             })
             .collect();
@@ -302,19 +287,7 @@ fn slanted_color_glyphs_draw_nothing_outside_their_claimed_ink_bounds() {
             runs.iter().any(|run| run.skew != 0.0),
             "{family} draws slanted"
         );
-        assert_ink_is_claimed(|origin| {
-            runs.iter()
-                .map(|run| {
-                    let mut run = run.clone();
-                    for glyph in &mut run.glyphs {
-                        glyph.x += origin.x;
-                        glyph.y += origin.y;
-                    }
-                    run.ink_bounds = run.ink_bounds.translated(origin);
-                    run
-                })
-                .collect()
-        });
+        assert_ink_is_claimed(&runs);
     }
 }
 

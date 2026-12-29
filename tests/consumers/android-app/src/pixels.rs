@@ -291,7 +291,7 @@ fn reference(number: usize, surface: Surface, drawn: Drawn) -> (Vec<u8>, usize) 
     frame.list = &list;
     renderer.render(&frame);
     let missing = frame.list.items().iter().map(|item| match item {
-        DisplayItem::Op(PaintOp::Glyphs(run)) => {
+        DisplayItem::Op(PaintOp::Glyphs { run, .. }) => {
             run.glyphs.iter().filter(|glyph| glyph.id == 0).count()
         }
         _ => 0,

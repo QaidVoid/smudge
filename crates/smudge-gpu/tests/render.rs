@@ -14,6 +14,7 @@ use smudge_core::renderer::Renderer;
 use smudge_core::style::Edges;
 use smudge_cpu::CpuRenderer;
 use smudge_gpu::{GpuError, GpuRenderer, device_features, device_limits, instance, wgpu};
+use smudge_test::drawn::glyph_ops;
 use smudge_text::{FontWeight, Span, SpanStyle, TextSystem, label, rich_text};
 
 /// The size of the test surface, in physical pixels.
@@ -583,7 +584,6 @@ fn a_run_in_a_font_that_does_not_parse_draws_nothing() {
             index: 0,
         },
         size: 16.0,
-        color: Color::BLACK,
         embolden: 0.0,
         skew: 0.0,
         coords: Vec::new(),
@@ -594,7 +594,11 @@ fn a_run_in_a_font_that_does_not_parse_draws_nothing() {
         }],
         ink_bounds: Rect::new(8.0, 16.0, 24.0, 36.0),
     };
-    let pixels = rendered(&mut renderer, &[PaintOp::Glyphs(Arc::new(run))], 1.0);
+    let pixels = rendered(
+        &mut renderer,
+        &glyph_ops([run], Point::default(), Color::BLACK),
+        1.0,
+    );
     assert!(
         pixels
             .as_chunks::<4>()

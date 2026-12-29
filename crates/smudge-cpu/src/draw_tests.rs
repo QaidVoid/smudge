@@ -382,7 +382,6 @@ fn a_glyph_keeps_its_row_on_both_sides_of_the_start_of_the_surface() {
             index: 0,
         },
         size: 16.0,
-        color: Color::BLACK,
         glyphs: vec![PositionedGlyph {
             id: 1,
             x: 0.0,
@@ -396,7 +395,8 @@ fn a_glyph_keeps_its_row_on_both_sides_of_the_start_of_the_surface() {
     let row = |down: f32| {
         let mut shift = Shift::default();
         shift.push_offset(Point { x: 0.0, y: down });
-        let placement = GlyphPlacement::new(&run, 1.0, shift).expect("a run that draws");
+        let placement = GlyphPlacement::new(&run, Point::default(), Color::BLACK, 1.0, shift)
+            .expect("a run that draws");
         let row = placement
             .positions(0)
             .map(|(_, _, y)| y as f32 - down)

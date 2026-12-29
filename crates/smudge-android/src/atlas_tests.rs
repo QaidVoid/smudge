@@ -6,9 +6,10 @@ use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, PixelRect, Point, Rect};
 use smudge_core::paint::{DisplayList, ExternalTable, GlyphRun, PaintOp, Shift};
 use smudge_cpu::CpuRenderer;
+use smudge_test::drawn::{DrawnRun, drawn_at};
 use smudge_text::{FontFamily, FontWeight, TextLayout, TextStyle, TextSystem};
 
-use super::{Atlas, LIMIT, PAGE};
+use super::{Atlas, LIMIT, PAGE, Text};
 use crate::bitmaps::{Bitmaps, Pixels};
 use crate::encode::Encoder;
 use crate::wire;
@@ -192,8 +193,15 @@ fn fonts() {
     system.install();
 }
 
-fn text(text: &str, style: &TextStyle, x: f32, y: f32, color: Color) -> Vec<GlyphRun> {
-    TextLayout::new(text, style, None).glyph_runs_at(Point { x, y }, color)
+fn text(text: &str, style: &TextStyle, x: f32, y: f32, color: Color) -> Vec<DrawnRun> {
+    let runs = TextLayout::new(text, style, None).paint_runs();
+    drawn_at(runs, Point { x, y }, color)
+}
+
+/// Returns `drawn` with the change that `change` makes to its run.
+fn changed(mut drawn: DrawnRun, change: impl FnOnce(&mut GlyphRun)) -> DrawnRun {
+    change(Arc::make_mut(&mut drawn.run));
+    drawn
 }
 
 fn sized(size: f32) -> TextStyle {
@@ -203,10 +211,10 @@ fn sized(size: f32) -> TextStyle {
     }
 }
 
-fn list(runs: impl IntoIterator<Item = GlyphRun>) -> DisplayList {
+fn list(runs: impl IntoIterator<Item = DrawnRun>) -> DisplayList {
     let mut list = DisplayList::new();
     for run in runs {
-        list.push_op(PaintOp::Glyphs(Arc::new(run)));
+        list.push_op(run.op());
     }
     list.finish();
     list
@@ -259,7 +267,7 @@ fn reference(list: &DisplayList, size: (u32, u32), scale: f32) -> Vec<u8> {
 }
 
 /// A line of 30 letters whose size belongs to `step` alone.
-fn letters(step: usize) -> Vec<GlyphRun> {
+fn letters(step: usize) -> Vec<DrawnRun> {
     let letters = "ABCDEFGHJKLMNOPRSTUVXYZabdefgh";
     text(
         letters,
@@ -291,7 +299,7 @@ fn text_has_the_pixels_of_the_cpu_renderer() {
     runs.extend(
         slanted
             .into_iter()
-            .map(|run| GlyphRun { skew: 12.0, ..run }),
+            .map(|run| changed(run, |run| run.skew = 12.0)),
     );
     let emoji = "\u{1F600}\u{2764}\u{2B50}";
     let families = [smudge_test::COLR_FAMILY, smudge_test::CBDT_FAMILY];
@@ -306,14 +314,8 @@ fn text_has_the_pixels_of_the_cpu_renderer() {
     }
     runs.extend(text("g", &sized(300.0), 330.7, -100.0, Color::BLACK));
     let clipped = text(sample, &sized(14.0), 6.0, 299.0, Color::BLACK);
-    let ops = |runs: &[GlyphRun]| {
-        runs.iter()
-            .cloned()
-            .map(Arc::new)
-            .map(PaintOp::Glyphs)
-            .collect()
-    };
-    let (runs, clipped): (Vec<_>, Vec<_>) = (ops(&runs), ops(&clipped));
+    let ops = |runs: Vec<DrawnRun>| runs.into_iter().map(DrawnRun::op).collect();
+    let (runs, clipped): (Vec<_>, Vec<_>) = (ops(runs), ops(clipped));
     for scale in [1.0, 2.0, 2.625] {
         let mut list = DisplayList::new();
         runs.iter().for_each(|run| list.push_op(run.clone()));
@@ -400,15 +402,12 @@ fn text_that_returns_in_any_order_stays_near_the_limit() {
     let limit = 4 * (PAGE * PAGE) as usize;
     let mut atlas = Atlas::new(limit);
     let mut bitmaps = Bitmaps::default();
-    let glyphs: Vec<GlyphRun> = (0..900)
+    let glyphs: Vec<DrawnRun> = (0..900)
         .flat_map(|step| {
             let style = sized(20.0 + step as f32 / 64.0);
             let runs = text("abcdefghij", &style, 0.0, 0.0, Color::BLACK);
             let glyphs = runs[0].glyphs.clone().into_iter();
-            glyphs.map(move |glyph| GlyphRun {
-                glyphs: vec![glyph],
-                ..runs[0].clone()
-            })
+            glyphs.map(move |glyph| changed(runs[0].clone(), |run| run.glyphs = vec![glyph]))
         })
         .collect();
     let area = PixelRect {
@@ -425,7 +424,12 @@ fn text_that_returns_in_any_order_stays_near_the_limit() {
             quads.clear();
             random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let run = &glyphs[(random >> 8) as usize % glyphs.len()];
-            atlas.draw(&mut bitmaps, run, 1.0, Shift::default(), area, &mut quads);
+            let text = Text {
+                run: &run.run,
+                origin: run.origin,
+                ink: run.color,
+            };
+            atlas.draw(&mut bitmaps, text, 1.0, Shift::default(), area, &mut quads);
             assert_eq!(quads.len(), 1);
         }
         atlas.end(&mut bitmaps);
@@ -477,9 +481,9 @@ fn a_frame_that_needs_more_than_the_limit_is_whole() {
 #[test]
 fn a_run_of_twenty_thousand_glyphs_draws_all_of_them() {
     fonts();
-    let mut run = text("abcdefghij", &sized(12.0), 0.0, 0.0, Color::BLACK).remove(0);
+    let run = text("abcdefghij", &sized(12.0), 0.0, 0.0, Color::BLACK).remove(0);
     let letters = run.glyphs.clone();
-    run.glyphs = (0..20_000)
+    let glyphs = (0..20_000)
         .map(|place| {
             let mut glyph = letters[place % letters.len()];
             glyph.x = 4.0 + (place % 200) as f32 * 9.3;
@@ -487,7 +491,10 @@ fn a_run_of_twenty_thousand_glyphs_draws_all_of_them() {
             glyph
         })
         .collect();
-    run.ink_bounds = Rect::new(0.0, 0.0, 2000.0, 1600.0);
+    let run = changed(run, |run| {
+        run.glyphs = glyphs;
+        run.ink_bounds = Rect::new(0.0, 0.0, 2000.0, 1600.0);
+    });
     let list = list([run]);
     let size = (2000, 1600);
     let picture = shown(&mut Encoder::new(), &mut Java::default(), &list, size, 1.0);
@@ -523,7 +530,7 @@ fn rows(top: usize) -> (DisplayList, (u32, u32)) {
             };
             let (x, y) = (column as f32 * 120.0, row as f32 * 120.0);
             for run in text("\u{1F600}", &style, x, y, Color::BLACK) {
-                list.push_op(PaintOp::Glyphs(Arc::new(run)));
+                list.push_op(run.op());
             }
         }
     }
@@ -581,7 +588,7 @@ fn glyphs_outside_every_clip_take_no_memory() {
     list.push_clip(Rect::new(0.0, 0.0, 40.0, 300.0));
     for step in 0..18 {
         for run in letters(step) {
-            list.push_op(PaintOp::Glyphs(Arc::new(run)));
+            list.push_op(run.op());
         }
     }
     list.pop_clip();
@@ -634,19 +641,14 @@ fn a_page_of_scattered_glyphs_draws_from_each_bitmap_once() {
             color: Color::rgb(200, 220, 240),
         });
         let runs: Vec<_> = (0..40).flat_map(|step| line(step, y)).collect();
-        let mut run = runs[0].clone();
-        run.glyphs.truncate(1);
         for (place, run) in runs.iter().enumerate().skip(row % 3) {
             let Some(glyph) = run.glyphs.get((place * 7 + row) % run.glyphs.len()) else {
                 continue;
             };
             let mut glyph = *glyph;
-            glyph.x = 4.0 + 38.0 * place as f32;
-            let run = GlyphRun {
-                glyphs: vec![glyph],
-                ..run.clone()
-            };
-            mixed.push_op(PaintOp::Glyphs(Arc::new(run)));
+            glyph.x = 38.0 * place as f32;
+            let run = changed(run.clone(), |run| run.glyphs = vec![glyph]);
+            mixed.push_op(run.op());
         }
     }
     mixed.finish();
@@ -657,7 +659,7 @@ fn a_page_of_scattered_glyphs_draws_from_each_bitmap_once() {
 }
 
 /// Letters of one size that no other step has, from `y` down.
-fn alphabet(step: usize, y: f32) -> Vec<GlyphRun> {
+fn alphabet(step: usize, y: f32) -> Vec<DrawnRun> {
     let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     let style = sized(30.0 + step as f32 / 8.0);
     text(letters, &style, 4.0, y, Color::BLACK)
@@ -704,7 +706,7 @@ fn sizes(every: usize) -> (DisplayList, (u32, u32)) {
         };
         let (x, y) = ((step % 22) as f32 * 120.0, (step / 22) as f32 * 120.0);
         for run in text("\u{1F600}", &style, x, y, Color::BLACK) {
-            list.push_op(PaintOp::Glyphs(Arc::new(run)));
+            list.push_op(run.op());
         }
     }
     list.finish();

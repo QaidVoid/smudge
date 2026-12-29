@@ -4,7 +4,6 @@
 
 use smudge_core::element::{AnyElement, IntoElement, show};
 use smudge_core::geometry::Color;
-use smudge_core::paint::{DisplayItem, GlyphRun, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{pct, px};
 use smudge_core::stylesheet::Stylesheet;
@@ -15,6 +14,7 @@ use smudge_markdown::{
     provide_code_theme,
 };
 use smudge_test::Harness;
+use smudge_test::drawn::{DrawnRun, drawn_runs};
 use smudge_text::TextSystem;
 
 const CODE: &str = "fn greet() {}\n/* note */\nlet n = 42;\n";
@@ -58,17 +58,8 @@ fn render(build: impl Fn() -> AnyElement + 'static) -> (Harness, Theme) {
     (harness, theme)
 }
 
-fn runs(harness: &mut Harness) -> Vec<GlyphRun> {
-    harness
-        .app()
-        .display_list()
-        .items()
-        .iter()
-        .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::Glyphs(run)) => Some(GlyphRun::clone(run)),
-            _ => None,
-        })
-        .collect()
+fn runs(harness: &mut Harness) -> Vec<DrawnRun> {
+    drawn_runs(harness.app().display_list())
 }
 
 fn with_theme(
@@ -104,11 +95,11 @@ fn diff() -> AnyElement {
         .into_any()
 }
 
-fn colored_with(runs: &[GlyphRun], color: Color) -> Vec<&GlyphRun> {
+fn colored_with(runs: &[DrawnRun], color: Color) -> Vec<&DrawnRun> {
     runs.iter().filter(|run| run.color == color).collect()
 }
 
-fn code_colored(runs: &[GlyphRun], theme: &Theme) -> bool {
+fn code_colored(runs: &[DrawnRun], theme: &Theme) -> bool {
     [
         ColorToken::CODE_KEYWORD,
         ColorToken::CODE_STRING,

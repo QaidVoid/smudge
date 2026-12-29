@@ -56,7 +56,7 @@ fn text_draws_in_the_registered_font() {
 
     let mut runs = Vec::new();
     for item in output.list.items() {
-        if let DisplayItem::Op(PaintOp::Glyphs(run)) = item {
+        if let DisplayItem::Op(PaintOp::Glyphs { run, .. }) = item {
             assert!(
                 run.glyphs.iter().all(|glyph| glyph.id != 0),
                 "every glyph comes from the registered font, none is missing"

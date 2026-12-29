@@ -1049,12 +1049,13 @@ fn a_place_draws_like_coordinates_that_hold_it() {
         return;
     };
     TextSystem::bundled_only().install();
-    let runs = TextLayout::new("Row gy", &TextStyle::default(), None)
-        .glyph_runs_at(Point { x: 5.0, y: 4.0 }, Color::BLACK);
+    let runs = TextLayout::new("Row gy", &TextStyle::default(), None).paint_runs();
+    let text =
+        smudge_test::drawn::glyph_ops(runs, Point { x: 5.0, y: 4.0 }, Color::BLACK).remove(0);
     for scale in SCALES {
         let (width, height) = ((130.0 * scale) as u32, (90.0 * scale) as u32);
         for scroll in [0.0, 7.5, 40.75] {
-            let list = placed_rows(&runs[0], Point { x: 0.0, y: scroll });
+            let list = placed_rows(&text, Point { x: 0.0, y: scroll });
             let [placed, flat] = [&list, &without_places(&list)].map(|list| {
                 let mut gpu = GpuRenderer::new(device.clone(), queue.clone(), width, height)
                     .expect("the test extent is valid");
@@ -1262,28 +1263,31 @@ fn corrupt_color_tables_draw_outlines_on_both_renderers() {
     for (index, (font, ids, outlines)) in cases.into_iter().enumerate() {
         let font = font.expect("the font has the table");
         let mut list = DisplayList::new();
-        list.push_op(PaintOp::Glyphs(Arc::new(GlyphRun {
-            font: FontBlob {
-                id: u64::MAX - index as u64,
-                data: Arc::new(font),
-                index: 0,
-            },
-            size: 60.0,
+        list.push_op(PaintOp::Glyphs {
+            origin: Point::default(),
             color: Color::BLACK,
-            glyphs: ids
-                .into_iter()
-                .zip(0..)
-                .map(|(id, slot)| PositionedGlyph {
-                    id,
-                    x: 10.0 + slot as f32 * 80.0,
-                    y: 90.0,
-                })
-                .collect(),
-            embolden: 0.0,
-            skew: 0.0,
-            coords: Vec::new(),
-            ink_bounds: Rect::new(0.0, 0.0, width as f32, height as f32),
-        })));
+            run: Arc::new(GlyphRun {
+                font: FontBlob {
+                    id: u64::MAX - index as u64,
+                    data: Arc::new(font),
+                    index: 0,
+                },
+                size: 60.0,
+                glyphs: ids
+                    .into_iter()
+                    .zip(0..)
+                    .map(|(id, slot)| PositionedGlyph {
+                        id,
+                        x: 10.0 + slot as f32 * 80.0,
+                        y: 90.0,
+                    })
+                    .collect(),
+                embolden: 0.0,
+                skew: 0.0,
+                coords: Vec::new(),
+                ink_bounds: Rect::new(0.0, 0.0, width as f32, height as f32),
+            }),
+        });
         list.finish();
         let frame = FrameOutput {
             list: &list,
@@ -2532,24 +2536,27 @@ fn single_color_glyph(
     };
 
     let mut list = DisplayList::new();
-    list.push_op(PaintOp::Glyphs(Arc::new(GlyphRun {
-        font: FontBlob {
-            id: identity,
-            data: Arc::new(font.to_vec()),
-            index: 0,
-        },
-        size: 20.0,
+    list.push_op(PaintOp::Glyphs {
+        origin: Point::default(),
         color: Color::BLACK,
-        glyphs: vec![PositionedGlyph {
-            id,
-            x: 8.0,
-            y: 48.0,
-        }],
-        embolden: 0.0,
-        skew: 0.0,
-        coords: Vec::new(),
-        ink_bounds: Rect::new(0.0, 0.0, 96.0, 96.0),
-    })));
+        run: Arc::new(GlyphRun {
+            font: FontBlob {
+                id: identity,
+                data: Arc::new(font.to_vec()),
+                index: 0,
+            },
+            size: 20.0,
+            glyphs: vec![PositionedGlyph {
+                id,
+                x: 8.0,
+                y: 48.0,
+            }],
+            embolden: 0.0,
+            skew: 0.0,
+            coords: Vec::new(),
+            ink_bounds: Rect::new(0.0, 0.0, 96.0, 96.0),
+        }),
+    });
     list.finish();
     let mut cpu = CpuRenderer::new(192, 192);
     let frame = FrameOutput {
@@ -2786,24 +2793,27 @@ fn a_color_glyph_fades_as_one_picture_and_repaints_in_damage() {
         if outer_group {
             list.push_group(f32::from(alpha) / 255.0);
         }
-        list.push_op(PaintOp::Glyphs(Arc::new(GlyphRun {
-            font: FontBlob {
-                id: 9_319,
-                index: 0,
-                data: Arc::clone(&font),
-            },
-            size: 48.0,
+        list.push_op(PaintOp::Glyphs {
+            origin: Point::default(),
             color: Color::rgba(0, 0, 255, if outer_group { 255 } else { alpha }),
-            glyphs: vec![PositionedGlyph {
-                id: 2,
-                x: 10.0,
-                y: 75.0,
-            }],
-            embolden: 0.0,
-            skew: 0.0,
-            coords: vec![],
-            ink_bounds: Rect::new(0.0, 0.0, 96.0, 96.0),
-        })));
+            run: Arc::new(GlyphRun {
+                font: FontBlob {
+                    id: 9_319,
+                    index: 0,
+                    data: Arc::clone(&font),
+                },
+                size: 48.0,
+                glyphs: vec![PositionedGlyph {
+                    id: 2,
+                    x: 10.0,
+                    y: 75.0,
+                }],
+                embolden: 0.0,
+                skew: 0.0,
+                coords: vec![],
+                ink_bounds: Rect::new(0.0, 0.0, 96.0, 96.0),
+            }),
+        });
         if outer_group {
             list.pop_group();
         }
@@ -2886,24 +2896,27 @@ fn the_native_ebdt_mask_has_the_same_tint_and_placement_on_both_renderers() {
     let mut gpu = GpuRenderer::new(device, queue, 64, 64).expect("the test extent is valid");
     let mut cpu = CpuRenderer::new(64, 64);
     let mut list = DisplayList::new();
-    list.push_op(PaintOp::Glyphs(Arc::new(GlyphRun {
-        font: FontBlob {
-            id: 9_320,
-            index: 0,
-            data: Arc::new(smudge_test::MONO_STRIKES_FONT),
-        },
-        size: 16.0,
+    list.push_op(PaintOp::Glyphs {
+        origin: Point::default(),
         color: Color::rgba(20, 110, 220, 128),
-        glyphs: vec![PositionedGlyph {
-            id: 3,
-            x: 6.0,
-            y: 40.0,
-        }],
-        embolden: 0.0,
-        skew: 0.0,
-        coords: vec![],
-        ink_bounds: Rect::new(0.0, 0.0, 64.0, 64.0),
-    })));
+        run: Arc::new(GlyphRun {
+            font: FontBlob {
+                id: 9_320,
+                index: 0,
+                data: Arc::new(smudge_test::MONO_STRIKES_FONT),
+            },
+            size: 16.0,
+            glyphs: vec![PositionedGlyph {
+                id: 3,
+                x: 6.0,
+                y: 40.0,
+            }],
+            embolden: 0.0,
+            skew: 0.0,
+            coords: vec![],
+            ink_bounds: Rect::new(0.0, 0.0, 64.0, 64.0),
+        }),
+    });
     list.finish();
     let frame = FrameOutput {
         list: &list,

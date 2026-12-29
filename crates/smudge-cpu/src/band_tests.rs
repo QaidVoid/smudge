@@ -5,6 +5,7 @@ use std::rc::Rc;
 use smudge_core::image::Image;
 use smudge_core::paint::{External, Shift};
 use smudge_core::path::{Path, PathPaint, Stroke};
+use smudge_test::drawn::glyph_ops;
 
 use super::*;
 use crate::renderer::{Extent, Format, Painter};
@@ -240,9 +241,8 @@ fn offset_clips_glyphs_and_paths_in_nested_groups_match_across_bands() {
             },
             None,
         );
-        for run in layout.glyph_runs_at(Point { x: 91.325, y }, Color::WHITE) {
-            list.push_op(PaintOp::Glyphs(Arc::new(run)));
-        }
+        let at = Point { x: 91.325, y };
+        list.extend_ops(&glyph_ops(layout.paint_runs(), at, Color::WHITE));
     }
     list.pop_offset();
     list.pop_group();
@@ -265,12 +265,12 @@ fn offset_clips_glyphs_and_paths_in_nested_groups_match_across_bands() {
 fn an_unreadable_glyph_mask_keeps_the_frame_serial() {
     TextSystem::bundled_only().install();
     let mut run = TextLayout::new("Ag", &TextStyle::default(), None)
-        .glyph_runs_at(Point { x: 30.0, y: 40.0 }, Color::BLACK)
+        .paint_runs()
         .into_iter()
         .next()
         .expect("the label shapes one run");
     run.glyphs[0].id = u32::MAX;
-    let list = list_of(PaintOp::Glyphs(Arc::new(run)));
+    let list = list_of(glyph_op(run));
     compare(
         &frame(&list, &ExternalTable::default(), &[DAMAGE], 1.0),
         4,
@@ -282,7 +282,7 @@ fn an_unreadable_glyph_mask_keeps_the_frame_serial() {
 fn instance_number_reuse_during_warming_keeps_the_frame_serial() {
     TextSystem::bundled_only().install();
     let run = TextLayout::new("Ag", &TextStyle::default(), None)
-        .glyph_runs_at(Point { x: 30.0, y: 40.0 }, Color::BLACK)
+        .paint_runs()
         .into_iter()
         .next()
         .expect("the label shapes one run");
@@ -290,7 +290,7 @@ fn instance_number_reuse_during_warming_keeps_the_frame_serial() {
     for coord in 1..=crate::glyph_cache::MAX_INSTANCES + 1 {
         let mut run = run.clone();
         run.coords = vec![coord as i16];
-        list.push_op(PaintOp::Glyphs(Arc::new(run)));
+        list.push_op(glyph_op(run));
     }
     list.finish();
     compare(
@@ -298,6 +298,13 @@ fn instance_number_reuse_during_warming_keeps_the_frame_serial() {
         4,
         1,
     );
+}
+
+/// Where the tests draw a lone run.
+const AT: Point = Point { x: 30.0, y: 40.0 };
+
+fn glyph_op(run: GlyphRun) -> PaintOp {
+    glyph_ops([run], AT, Color::BLACK).remove(0)
 }
 
 fn glyph_frame_list(template: &GlyphRun, ids: &[u64]) -> DisplayList {
@@ -313,7 +320,7 @@ fn glyph_frame_list(template: &GlyphRun, ids: &[u64]) -> DisplayList {
             glyph.x += offset.x;
         }
         run.ink_bounds = run.ink_bounds.translated(offset);
-        list.push_op(PaintOp::Glyphs(Arc::new(run)));
+        list.push_op(glyph_op(run));
     }
     list.finish();
     list
@@ -326,12 +333,19 @@ fn warmed_bands_draw_resident_old_glyphs_and_fall_back_if_one_is_evicted() {
 
     TextSystem::bundled_only().install();
     let glyph = TextLayout::new("M", &TextStyle::default(), None)
-        .glyph_runs_at(Point { x: 30.0, y: 40.0 }, Color::BLACK)
+        .paint_runs()
         .into_iter()
         .next()
         .expect("a run with one glyph");
     let mut probe = GlyphCache::new();
-    assert!(warm_glyphs(&mut probe, &glyph, 1.0, Shift::default()));
+    assert!(warm_glyphs(
+        &mut probe,
+        &glyph,
+        AT,
+        Color::BLACK,
+        1.0,
+        Shift::default()
+    ));
     let budget = probe.bytes();
     assert!(budget > 0);
     let mut serial = CpuRenderer::new(WIDTH, HEIGHT);

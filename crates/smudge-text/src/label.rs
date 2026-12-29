@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use smudge_core::element::Element;
 use smudge_core::element::Value;
-use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
+use smudge_core::geometry::{Corners, Point, Rect, Size};
 use smudge_core::paint::GlyphRun;
 use smudge_core::paint::PaintOp;
 use smudge_core::semantics::{Role, Semantics, TextSelection};
@@ -38,9 +38,8 @@ use crate::system::TextSystem;
 ///
 /// Build one with [`label`]. The label keeps the layout of its current text
 /// and rebuilds it only when the text, the style or the offered width
-/// changes, and keeps the glyph runs of that layout and rebuilds them only
-/// when the layout, the position of its content box or the resolved text
-/// color changes.
+/// changes, and keeps the glyph runs of that layout for as long as the
+/// layout stays.
 pub struct Label {
     /// The text the label shows.
     text: String,
@@ -74,9 +73,9 @@ pub struct Label {
     /// It is cached apart from the line breaking, so answering a min-content
     /// request never depends on the width other calls measured at.
     min_content: Option<Size>,
-    /// The glyph runs of the current layout, with the origin and the resolved
-    /// color they were built at. Paint operations share them through an `Arc`.
-    runs: RefCell<Option<CachedRuns>>,
+    /// The glyph runs of the current layout. Paint operations share them
+    /// through an `Arc`.
+    runs: RefCell<Option<Vec<Arc<GlyphRun>>>>,
     /// The font generation the shaped text was laid out under.
     font_generation: u64,
 }
@@ -138,7 +137,7 @@ struct LabelAside {
     layout: LabelLayout,
     broken_width: Option<Option<f32>>,
     placed: LinePlacement,
-    runs: Option<CachedRuns>,
+    runs: Option<Vec<Arc<GlyphRun>>>,
 }
 
 /// Where a label keeps its layout: in itself, or, once a selection scope
@@ -193,17 +192,6 @@ impl LayoutSlot {
             LayoutSlot::Shared { layout, .. } => f(&mut layout.borrow_mut()),
         }
     }
-}
-
-/// The glyph runs of one layout, with the origin and resolved color they were
-/// built at.
-struct CachedRuns {
-    /// The origin the glyph positions are absolute to.
-    origin: Point,
-    /// The color every run was built with.
-    color: Color,
-    /// The runs, shared by the paint operations that show them.
-    runs: Vec<Arc<GlyphRun>>,
 }
 
 impl Label {
@@ -416,10 +404,9 @@ impl Widget for Label {
 
     /// Appends one [`PaintOp::Glyphs`] per run of the current layout.
     ///
-    /// The runs are rebuilt when they were invalidated, when the content box
-    /// paints at another position, or when the resolved text color changed,
-    /// because glyph positions and colors are baked into them. The
-    /// computed color can change with the theme or an ancestor's state.
+    /// The runs are rebuilt when they were invalidated. The operations carry
+    /// the position of the content box and the resolved text color, which can
+    /// change with the theme or an ancestor's state.
     ///
     /// # Panics
     ///
@@ -466,29 +453,14 @@ impl Label {
         }
         let color = cx.text().color;
         let origin = cx.content.origin();
-        let mut cache = self.runs.borrow_mut();
-        let rebuild = match &*cache {
-            Some(cached) => cached.origin != origin || cached.color != color,
-            None => true,
-        };
-        if rebuild {
-            // The color is baked into the runs here rather than into the
-            // layout, so a color change repaints the label without laying
-            // its text out again.
-            let runs = layout
-                .glyph_runs_at(origin, color)
-                .into_iter()
-                .map(Arc::new)
-                .collect();
-            *cache = Some(CachedRuns {
-                origin,
-                color,
-                runs,
-            });
-        }
-        if let Some(cached) = cache.as_ref() {
-            out.extend(cached.runs.iter().cloned().map(PaintOp::Glyphs));
-        }
+        let mut runs = self.runs.borrow_mut();
+        let runs =
+            runs.get_or_insert_with(|| layout.paint_runs().into_iter().map(Arc::new).collect());
+        out.extend(runs.iter().map(|run| PaintOp::Glyphs {
+            origin,
+            color,
+            run: Arc::clone(run),
+        }));
         if cx.style.paint.underline {
             for rect in layout.underlines(origin) {
                 out.push(PaintOp::FillRect {

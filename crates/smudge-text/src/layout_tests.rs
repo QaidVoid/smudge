@@ -7,7 +7,7 @@ use crate::layout::{LineBreaks, LinePlacement, TextLayout, line_width, style_ell
 use crate::style::TextStyle;
 use crate::system::TextSystem;
 use proptest::prelude::*;
-use smudge_core::geometry::{Color, Point, Size};
+use smudge_core::geometry::{Point, Size};
 use smudge_core::style::WritingDirection::RightToLeft;
 
 /// Installs a bundled-only system on this test thread.
@@ -17,9 +17,8 @@ fn setup() {
 
 /// Returns the positioned glyphs of every run, in paint order.
 fn glyph_positions(layout: &TextLayout) -> Vec<(u32, f32, f32)> {
-    let origin = Point { x: 10.0, y: 20.0 };
     let mut positions = Vec::new();
-    for run in layout.glyph_runs_at(origin, smudge_core::geometry::Color::BLACK) {
+    for run in layout.paint_runs() {
         for glyph in &run.glyphs {
             positions.push((glyph.id, glyph.x, glyph.y));
         }
@@ -311,9 +310,8 @@ fn the_cut_recovers_glyphs_the_ellipsis_displaced() {
 /// paint nothing and do not count.
 fn painted_extent(layout: &TextLayout) -> f32 {
     use skrifa::MetadataProvider;
-    let origin = Point { x: 10.0, y: 20.0 };
     let mut extent = 0.0f32;
-    for run in layout.glyph_runs_at(origin, smudge_core::geometry::Color::BLACK) {
+    for run in layout.paint_runs() {
         let data: &[u8] = (*run.font.data).as_ref();
         let font = skrifa::FontRef::from_index(data, run.font.index).expect("a valid font");
         let metrics = font.glyph_metrics(
@@ -325,7 +323,7 @@ fn painted_extent(layout: &TextLayout) -> f32 {
                 continue;
             };
             if bounds.x_max > bounds.x_min {
-                extent = extent.max(glyph.x - origin.x + bounds.x_max);
+                extent = extent.max(glyph.x + bounds.x_max);
             }
         }
     }
@@ -440,7 +438,7 @@ fn a_natural_rtl_label_puts_its_marker_at_the_left_origin() {
     );
     let glyphs = glyph_positions(&layout);
     assert_eq!(glyphs[0].0, ellipsis_glyph_id());
-    assert!((glyphs[0].1 - 10.0).abs() < 0.01);
+    assert!(glyphs[0].1.abs() < 0.01);
     assert!(glyphs.len() > 1);
     assert!(layout.size().width <= 60.0);
 }
@@ -469,10 +467,10 @@ fn a_cut_in_a_latin_run_keeps_the_combining_cluster_as_a_whole() {
         glyphs[1..].iter().map(|glyph| glyph.0).collect::<Vec<_>>(),
         expected
     );
-    let underlines = layout.underlines(Point { x: 10.0, y: 20.0 });
+    let underlines = layout.underlines(Point::default());
     assert_eq!(underlines.len(), 1);
     assert!((underlines[0].x0 - glyphs[0].1 - marker.width()).abs() < 0.01);
-    assert!((underlines[0].x1 - 10.0 - layout.size().width).abs() < 0.01);
+    assert!((underlines[0].x1 - layout.size().width).abs() < 0.01);
     assert!(layout.size().width <= width);
 }
 
@@ -622,7 +620,7 @@ fn natural_rtl_wrapped_rows_and_the_marker_use_the_same_left_origin() {
         .find(|glyph| glyph.0 == ellipsis_glyph_id())
         .unwrap();
     assert!(
-        (marker.1 - 10.0).abs() < 0.01,
+        marker.1.abs() < 0.01,
         "the marker starts at the same origin"
     );
 }
@@ -781,15 +779,9 @@ fn an_ellipsis_from_another_font_paints_with_that_font() {
     let mut layout = TextLayout::new(text, &style, Some(120.0));
     layout.truncate_with(text, Some(1), Some(120.0), &mut |_| Some(foreign.clone()));
 
-    let runs = layout.glyph_runs_at(
-        Point { x: 10.0, y: 20.0 },
-        smudge_core::geometry::Color::BLACK,
-    );
+    let runs = layout.paint_runs();
     let last = runs.last().expect("the cut line paints");
-    let mono_runs = TextLayout::new("\u{2026}", &mono, None).glyph_runs_at(
-        Point { x: 0.0, y: 0.0 },
-        smudge_core::geometry::Color::BLACK,
-    );
+    let mono_runs = TextLayout::new("\u{2026}", &mono, None).paint_runs();
     assert_eq!(
         last.font, mono_runs[0].font,
         "the ellipsis paints with its own font"
@@ -875,7 +867,7 @@ fn truncation_ends_an_emboldened_run_in_an_emboldened_ellipsis() {
     let mut layout = TextLayout::new(text, &style, Some(120.0));
     layout.truncate(text, Some(1), Some(120.0), &style);
 
-    let runs = layout.glyph_runs_at(Point { x: 0.0, y: 0.0 }, Color::BLACK);
+    let runs = layout.paint_runs();
     let ellipsis = runs.last().expect("the cut line paints runs");
     assert_eq!(ellipsis.glyphs.len(), 1, "the ellipsis paints alone");
     assert!(ellipsis.embolden > 0.0, "the mono has no bold face");
@@ -1398,11 +1390,10 @@ fn a_tab_in_rich_text_is_four_spaces_of_its_own_span_wide() {
     let tabbed = of("a\tb\u{1}\tc", 3..6);
 
     assert_eq!(tabbed.size(), of("a    b    c", 6..11).size());
-    let (runs, _) =
-        crate::glyphs::rich_glyph_runs(&tabbed, Point { x: 0.0, y: 0.0 }, &[Color::BLACK]);
+    let runs = crate::glyphs::rich_glyph_runs(&tabbed).runs;
     assert!(
         runs.iter()
-            .flat_map(|run| &run.glyphs)
+            .flat_map(|(run, _)| &run.glyphs)
             .all(|glyph| glyph.id != 0)
     );
 }

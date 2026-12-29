@@ -2,13 +2,12 @@
 //! keyboard, a finger or weak eyes.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use smudge_core::app::App;
 use smudge_core::geometry::{Color, Point, Rect};
 use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers};
 use smudge_core::inspect::A11yWarningKind;
-use smudge_core::paint::{DisplayItem, GlyphRun, PaintOp};
+use smudge_core::paint::{DisplayItem, PaintOp};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::tree::WidgetId;
 use smudge_cpu::CpuRenderer;
@@ -201,7 +200,7 @@ fn traps(app: &mut App, nodes: &[SemanticsNode]) -> Vec<Problem> {
 
 /// A stretch of text that the window shows.
 struct Shown {
-    run: Arc<GlyphRun>,
+    color: Color,
     /// The part of the window that it can show in.
     area: Rect,
     opacity: f32,
@@ -236,11 +235,13 @@ fn shown_text(app: &App) -> Vec<Shown> {
             DisplayItem::PopGroup => {
                 groups.pop();
             }
-            DisplayItem::Op(PaintOp::Glyphs(run)) => shown.push(Shown {
-                area: run.ink_bounds.translated(offset).intersect(clip),
-                run: Arc::clone(run),
-                opacity: groups.last().copied().unwrap_or(1.0),
-            }),
+            DisplayItem::Op(op @ PaintOp::Glyphs { color, run, .. }) if !run.glyphs.is_empty() => {
+                shown.push(Shown {
+                    area: op.bounds().translated(offset).intersect(clip),
+                    color: *color,
+                    opacity: groups.last().copied().unwrap_or(1.0),
+                });
+            }
             DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if color.a > 0 => {
                 let over = rect.translated(offset).intersect(clip);
                 shown.retain(|text| over.intersect(text.area).is_empty());
@@ -252,7 +253,7 @@ fn shown_text(app: &App) -> Vec<Shown> {
             _ => {}
         }
     }
-    shown.retain(|text| !text.area.is_empty() && !text.run.glyphs.is_empty());
+    shown.retain(|text| !text.area.is_empty());
     shown
 }
 
@@ -270,10 +271,10 @@ fn faint(app: &App, renderer: &CpuRenderer, scale: f32, nodes: &[SemanticsNode])
         let Some(node) = smallest.filter(|node| !is_disabled(node, nodes)) else {
             continue;
         };
-        let Some(behind) = background(renderer, text.area, scale, text.run.color) else {
+        let Some(behind) = background(renderer, text.area, scale, text.color) else {
             continue;
         };
-        let ratio = contrast(over(text.run.color, text.opacity, behind), behind);
+        let ratio = contrast(over(text.color, text.opacity, behind), behind);
         if ratio < LEAST_CONTRAST && worst.get(&node.id).is_none_or(|(least, _)| ratio < *least) {
             worst.insert(node.id, (ratio, node));
         }

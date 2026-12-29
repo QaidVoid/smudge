@@ -95,8 +95,8 @@ fn glyphs(harness: &mut Harness) -> (f32, usize) {
     let mut fonts = Vec::new();
     let mut baseline = None;
     for item in frame.list.items() {
-        if let DisplayItem::Op(PaintOp::Glyphs(run)) = item {
-            baseline = baseline.or(run.glyphs.first().map(|glyph| glyph.y));
+        if let DisplayItem::Op(PaintOp::Glyphs { origin, run, .. }) = item {
+            baseline = baseline.or(run.glyphs.first().map(|glyph| origin.y + glyph.y));
             if !fonts.contains(&run.font) {
                 fonts.push(run.font.clone());
             }

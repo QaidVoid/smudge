@@ -360,11 +360,12 @@ fn glyphs_of(font: Vec<u8>, id: u64) -> DisplayList {
     };
     let mut list = DisplayList::new();
     for size in [12.0, 40.0, 130.0] {
-        list.push_op(PaintOp::Glyphs(std::sync::Arc::new(
-            smudge_core::paint::GlyphRun {
+        list.push_op(PaintOp::Glyphs {
+            origin: Point::default(),
+            color: Color::BLACK,
+            run: std::sync::Arc::new(smudge_core::paint::GlyphRun {
                 font: font.clone(),
                 size,
-                color: Color::BLACK,
                 glyphs: (0..16)
                     .map(|id| smudge_core::paint::PositionedGlyph {
                         id,
@@ -376,8 +377,8 @@ fn glyphs_of(font: Vec<u8>, id: u64) -> DisplayList {
                 skew: 10.0,
                 coords: Vec::new(),
                 ink_bounds: Rect::new(0.0, 0.0, 64.0, 64.0),
-            },
-        )));
+            }),
+        });
     }
     list.finish();
     list
@@ -533,20 +534,23 @@ fn font_copy(id: u64, index: u32) -> FontBlob {
 fn text_in(fonts: &[&FontBlob]) -> DisplayList {
     let mut list = DisplayList::new();
     for font in fonts {
-        list.push_op(PaintOp::Glyphs(Arc::new(GlyphRun {
-            font: (*font).clone(),
-            size: 16.0,
+        list.push_op(PaintOp::Glyphs {
+            origin: Point::default(),
             color: Color::BLACK,
-            glyphs: vec![PositionedGlyph {
-                id: 1,
-                x: 4.0,
-                y: 20.0,
-            }],
-            embolden: 0.0,
-            skew: 0.0,
-            coords: Vec::new(),
-            ink_bounds: Rect::new(0.0, 0.0, 64.0, 64.0),
-        })));
+            run: Arc::new(GlyphRun {
+                font: (*font).clone(),
+                size: 16.0,
+                glyphs: vec![PositionedGlyph {
+                    id: 1,
+                    x: 4.0,
+                    y: 20.0,
+                }],
+                embolden: 0.0,
+                skew: 0.0,
+                coords: Vec::new(),
+                ink_bounds: Rect::new(0.0, 0.0, 64.0, 64.0),
+            }),
+        });
     }
     list.finish();
     list
@@ -665,13 +669,13 @@ fn layout_box(op: &PaintOp) -> Rect {
     match op {
         PaintOp::Shadow { rect, .. } => *rect,
         PaintOp::Path(paint) => paint.path.bounds(),
-        PaintOp::Glyphs(run) => {
+        PaintOp::Glyphs { origin, run, .. } => {
             let across = run.glyphs.iter().map(|glyph| glyph.x);
             let (left, right) = across.fold((f32::MAX, f32::MIN), |(left, right), x| {
                 (left.min(x), right.max(x + run.size * 0.5))
             });
             let baseline = run.glyphs.first().map_or(0.0, |glyph| glyph.y);
-            Rect::new(left, baseline - run.size * 0.7, right, baseline)
+            Rect::new(left, baseline - run.size * 0.7, right, baseline).translated(*origin)
         }
         _ => op.bounds(),
     }
@@ -727,7 +731,7 @@ fn runs() -> Vec<Arc<GlyphRun>> {
     );
     let output = app.frame();
     let runs = output.list.items().iter().filter_map(|item| match item {
-        DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.clone()),
+        DisplayItem::Op(PaintOp::Glyphs { run, .. }) => Some(run.clone()),
         _ => None,
     });
     let runs: Vec<_> = runs.collect();
@@ -804,11 +808,14 @@ impl Rng {
                 }
                 PaintOp::Path(Arc::new(PathPaint::stroked(path, stroke)))
             }
-            _ => {
-                let mut run = GlyphRun::clone(&runs[self.below(runs.len() as u64) as usize]);
-                run.color = color;
-                PaintOp::Glyphs(Arc::new(run))
-            }
+            _ => PaintOp::Glyphs {
+                origin: Point {
+                    x: self.within(-100.0, 200.0),
+                    y: self.within(-60.0, 160.0),
+                },
+                color,
+                run: Arc::clone(&runs[self.below(runs.len() as u64) as usize]),
+            },
         }
     }
 
@@ -913,11 +920,15 @@ fn text_outside_the_window_or_its_clip_is_not_encoded() {
     let mut encoder = Encoder::new(SURFACE);
     let font = font_copy(1, 0);
     let run = |y: f32| match text_in(&[&font]).items() {
-        [DisplayItem::Op(PaintOp::Glyphs(run))] => {
+        [DisplayItem::Op(PaintOp::Glyphs { color, run, .. })] => {
             let mut run = GlyphRun::clone(run);
-            run.glyphs[0].y = y;
-            run.ink_bounds = Rect::new(0.0, y - 20.0, 20.0, y + 4.0);
-            PaintOp::Glyphs(Arc::new(run))
+            run.glyphs[0].y = 0.0;
+            run.ink_bounds = Rect::new(0.0, -20.0, 20.0, 4.0);
+            PaintOp::Glyphs {
+                origin: Point { x: 0.0, y },
+                color: *color,
+                run: Arc::new(run),
+            }
         }
         _ => unreachable!("the list holds one run"),
     };

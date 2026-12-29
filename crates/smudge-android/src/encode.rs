@@ -20,7 +20,7 @@ use smudge_core::tree::WidgetId;
 use smudge_cpu::glows::{self, Glows};
 use smudge_cpu::shadows::{REACH, ShadowKey};
 
-use crate::atlas::{self, Atlas, Quad};
+use crate::atlas::{self, Atlas, Quad, Text};
 use crate::bitmaps::{Bitmaps, Pixels};
 use crate::covers::Covers;
 use crate::paths::Paths;
@@ -1167,7 +1167,7 @@ impl Encoder {
         let Some(area) = self.touched(op.bounds()) else {
             return;
         };
-        let text = matches!(op, PaintOp::Glyphs(_));
+        let text = matches!(op, PaintOp::Glyphs { .. });
         if !text && self.waiting.intersect(area).is_some() {
             self.flush();
         }
@@ -1195,7 +1195,11 @@ impl Encoder {
                 blur,
                 color,
             } => self.shadow(rect, radius, blur, color, area),
-            PaintOp::Glyphs(ref run) => self.glyphs(run, area),
+            PaintOp::Glyphs {
+                origin,
+                color,
+                ref run,
+            } => self.glyphs(run, origin, color, area),
             PaintOp::Image {
                 rect,
                 radius,
@@ -1220,14 +1224,14 @@ impl Encoder {
         }
     }
 
-    /// Takes the glyphs of `run` inside `area`, and returns whether there are
-    /// any. They wait until something else draws over them, so the glyphs of
+    /// Takes the glyphs of `run`, drawn at `origin` in `ink`, inside `area`, and
+    /// returns whether there are any. They wait until something else draws over them, so the glyphs of
     /// several runs in one bitmap share a command.
-    fn glyphs(&mut self, run: &GlyphRun, area: PixelRect) -> bool {
+    fn glyphs(&mut self, run: &GlyphRun, origin: Point, ink: Color, area: PixelRect) -> bool {
         let before = self.quads.len();
         self.atlas.draw(
             &mut self.bitmaps,
-            run,
+            Text { run, origin, ink },
             self.scale,
             self.shift,
             area,
@@ -1237,7 +1241,7 @@ impl Encoder {
         if new.is_empty() {
             return false;
         }
-        let same = |quad: &Quad| !quad.color && quad.tint == run.color;
+        let same = |quad: &Quad| !quad.color && quad.tint == ink;
         if self.waiting.intersect(area).is_some()
             && !(waiting.iter().all(same) && new.iter().all(same))
         {

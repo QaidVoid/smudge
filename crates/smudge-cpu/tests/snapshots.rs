@@ -14,6 +14,7 @@ use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::paint::{DisplayItem, DisplayList, ExternalTable, PaintOp};
 use smudge_core::style::Edges;
 use smudge_cpu::CpuRenderer;
+use smudge_test::drawn::glyph_ops;
 use smudge_text::{FontFamily, FontWeight, TextLayout, TextStyle, TextSystem};
 
 /// The scene size in logical pixels.
@@ -235,9 +236,11 @@ fn text_scene() -> DisplayList {
         radius: Corners::ZERO,
         color: Color::WHITE,
     });
-    for run in layout.glyph_runs_at(Point { x: 4.0, y: 4.0 }, Color::BLACK) {
-        list.push_op(PaintOp::Glyphs(Arc::new(run)));
-    }
+    list.extend_ops(&glyph_ops(
+        layout.paint_runs(),
+        Point { x: 4.0, y: 4.0 },
+        Color::BLACK,
+    ));
     list.finish();
     list
 }
@@ -255,7 +258,7 @@ fn render_text(width: u32, height: u32, scale: f32) -> Vec<u8> {
         .items()
         .iter()
         .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.ink_bounds),
+            DisplayItem::Op(op @ PaintOp::Glyphs { .. }) => Some(op.bounds()),
             _ => None,
         })
         .fold(Rect::default(), Rect::union);
@@ -482,11 +485,12 @@ fn render_variable_weights() -> (Vec<Vec<i16>>, Vec<u8>, Vec<u32>) {
             x: 4.0,
             y: 2.0 + line as f32 * VARIABLE_LINE,
         };
-        for run in layout.glyph_runs_at(origin, Color::BLACK) {
+        let runs = layout.paint_runs();
+        for run in &runs {
             assert_eq!(run.embolden, 0.0, "the weight axis draws the weight");
             coords.push(run.coords.clone());
-            list.push_op(PaintOp::Glyphs(Arc::new(run)));
         }
+        list.extend_ops(&glyph_ops(runs, origin, Color::BLACK));
     }
     list.finish();
 

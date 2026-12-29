@@ -9,6 +9,7 @@ use smudge_core::geometry::{Color, Corners, Point, Rect};
 use smudge_core::paint::{DisplayList, External, ExternalTable, PaintOp};
 use smudge_core::path::{Path, PathPaint, Stroke};
 use smudge_core::style::Edges;
+use smudge_test::drawn::glyph_ops;
 use smudge_test::places::{line_at, placed_rows, without_places};
 use smudge_text::{TextLayout, TextStyle, TextSystem};
 
@@ -608,8 +609,7 @@ fn faded_line(line: &str, closer: f32, groups: &[f32]) -> (usize, Vec<u8>) {
         size: 12.0,
         ..TextStyle::default()
     };
-    let mut runs = TextLayout::new(line, &style, None)
-        .glyph_runs_at(Point { x: 1.0, y: 1.0 }, Color::rgba(0, 0, 0, 200));
+    let mut runs = TextLayout::new(line, &style, None).paint_runs();
     for run in &mut runs {
         for (place, glyph) in run.glyphs.iter_mut().enumerate() {
             glyph.x -= closer * place as f32;
@@ -619,9 +619,11 @@ fn faded_line(line: &str, closer: f32, groups: &[f32]) -> (usize, Vec<u8>) {
         for opacity in groups {
             list.push_group(*opacity);
         }
-        for run in runs {
-            list.push_op(PaintOp::Glyphs(run.into()));
-        }
+        list.extend_ops(&glyph_ops(
+            runs,
+            Point { x: 1.0, y: 1.0 },
+            Color::rgba(0, 0, 0, 200),
+        ));
         for _ in groups {
             list.pop_group();
         }
@@ -648,9 +650,8 @@ fn groups_around_each_other_fade_a_text_together() {
 #[test]
 fn a_group_of_a_text_and_a_shape_keeps_its_layer() {
     TextSystem::bundled_only().install();
-    let runs = TextLayout::new("Row", &TextStyle::default(), None)
-        .glyph_runs_at(Point { x: 5.0, y: 4.0 }, Color::BLACK);
-    let run = PaintOp::Glyphs(runs[0].clone().into());
+    let runs = TextLayout::new("Row", &TextStyle::default(), None).paint_runs();
+    let run = glyph_ops(runs, Point { x: 5.0, y: 4.0 }, Color::BLACK).remove(0);
     let below = fill(0.0, 0.0, 40.0, 30.0);
     for ops in [[run.clone(), below.clone()], [below, run]] {
         let ints = commands_of(|list| {
@@ -760,11 +761,11 @@ fn a_picture_larger_than_the_memory_arrives_whole() {
 #[test]
 fn a_place_encodes_like_coordinates_that_hold_it() {
     TextSystem::bundled_only().install();
-    let runs = TextLayout::new("Row gy", &TextStyle::default(), None)
-        .glyph_runs_at(Point { x: 5.0, y: 4.0 }, Color::BLACK);
+    let runs = TextLayout::new("Row gy", &TextStyle::default(), None).paint_runs();
+    let text = glyph_ops(runs, Point { x: 5.0, y: 4.0 }, Color::BLACK).remove(0);
     for scale in [1.0, 1.25, 1.5, 2.0] {
         for scroll in (0..100).map(|step| step as f32 * 0.4) {
-            let list = placed_rows(&runs[0], Point { x: 0.0, y: scroll });
+            let list = placed_rows(&text, Point { x: 0.0, y: scroll });
             let [placed, flat] = [&list, &without_places(&list)].map(|list| {
                 let mut encoder = Encoder::new();
                 encode(&mut encoder, list, CLEAR, scale);

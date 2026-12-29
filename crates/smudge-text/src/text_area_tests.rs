@@ -1,6 +1,8 @@
 //! Headless tests for keys offered to an application before field editing.
 
+use smudge_core::paint::PositionedGlyph;
 use smudge_core::theme::ColorScheme;
+use smudge_test::drawn::{DrawnRun, drawn_runs};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -434,29 +436,9 @@ fn multibyte_selection_clamps_both_ends_and_preserves_direction() {
     assert_eq!(editor.text(), "aQ中\nz");
 }
 
-/// Reads shared glyph runs without accessing the editing widget's state.
-fn area_glyph_handles(harness: &mut Harness) -> Vec<Arc<smudge_core::paint::GlyphRun>> {
-    harness
-        .app()
-        .frame()
-        .list
-        .items()
-        .iter()
-        .filter_map(|item| match item {
-            smudge_core::paint::DisplayItem::Op(smudge_core::paint::PaintOp::Glyphs(run)) => {
-                Some(Arc::clone(run))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
 /// Reads glyph paint operations without accessing the editing widget's state.
-fn area_glyphs(harness: &mut Harness) -> Vec<smudge_core::paint::GlyphRun> {
-    area_glyph_handles(harness)
-        .into_iter()
-        .map(|run| run.as_ref().clone())
-        .collect()
+fn area_glyphs(harness: &mut Harness) -> Vec<DrawnRun> {
+    drawn_runs(harness.app().frame().list)
 }
 
 #[test]
@@ -581,12 +563,12 @@ fn highlight_partition_preserves_wrapped_bidi_and_ligature_glyphs() {
     });
     plain.frame();
     highlighted.frame();
-    let flatten = |runs: Vec<smudge_core::paint::GlyphRun>| {
+    let flatten = |runs: Vec<DrawnRun>| {
         runs.into_iter()
             .flat_map(|run| {
-                run.glyphs
-                    .into_iter()
-                    .map(move |glyph| (run.font.id, glyph.id, glyph.x, glyph.y, run.color))
+                let one =
+                    |glyph: PositionedGlyph| (run.font.id, glyph.id, glyph.x, glyph.y, run.color);
+                run.placed().map(one).collect::<Vec<_>>()
             })
             .collect::<Vec<_>>()
     };
@@ -877,10 +859,10 @@ fn highlights_follow_byte_offsets_when_an_earlier_paragraph_grows() {
             .highlights(move |_| vec![(4..5, red.into())])
     });
     harness.frame();
-    let colored_id = |runs: Vec<smudge_core::paint::GlyphRun>| {
+    let colored_id = |runs: Vec<DrawnRun>| {
         runs.into_iter()
             .filter(|run| run.color == red)
-            .flat_map(|run| run.glyphs.into_iter().map(|glyph| glyph.id))
+            .flat_map(|run| run.placed().map(|glyph| glyph.id).collect::<Vec<_>>())
             .collect::<Vec<_>>()
     };
     let before = colored_id(area_glyphs(&mut harness));
@@ -893,7 +875,7 @@ fn highlights_follow_byte_offsets_when_an_earlier_paragraph_grows() {
     assert_ne!(before, after);
     let editor = crate::Editor::new(RwSignal::new(String::new()));
     editor.set_text("c");
-    let expected = editor.glyph_runs_at(smudge_core::geometry::Point::default(), red);
+    let expected = editor.paint_runs();
     assert_eq!(after[0], expected[0].glyphs[0].id);
 }
 
@@ -922,26 +904,26 @@ fn editing_one_highlighted_paragraph_reuses_other_paragraph_runs() {
     });
     harness.app().set_color_scheme(Some(ColorScheme::Light));
     harness.frame();
-    let before = area_glyph_handles(&mut harness);
+    let before = area_glyphs(&mut harness);
     assert_eq!(before.len(), 3);
     harness.type_text("x");
     harness.frame();
     assert_eq!(value.get(), "/ax\n/b\n/c");
-    let after = area_glyph_handles(&mut harness);
+    let after = area_glyphs(&mut harness);
     assert_eq!(after.len(), 3);
-    assert!(!Arc::ptr_eq(&before[0], &after[0]));
+    assert!(!Arc::ptr_eq(&before[0].run, &after[0].run));
     for index in 1..3 {
-        assert!(Arc::ptr_eq(&before[index], &after[index]));
+        assert!(Arc::ptr_eq(&before[index].run, &after[index].run));
     }
     let dark = Theme::dark();
     let accent = dark.color(ColorToken::ACCENT);
     harness.app().set_color_scheme(Some(ColorScheme::Dark));
     harness.frame();
     assert!(!harness.app().stats().layout_ran);
-    let themed = area_glyph_handles(&mut harness);
+    let themed = area_glyphs(&mut harness);
     assert_eq!(themed.len(), 3);
     for (previous, current) in after.iter().zip(&themed) {
-        assert!(!Arc::ptr_eq(previous, current));
+        assert!(!Arc::ptr_eq(&previous.run, &current.run));
         assert_eq!(current.color, accent);
     }
 }

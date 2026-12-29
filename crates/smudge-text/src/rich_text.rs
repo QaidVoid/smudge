@@ -24,7 +24,7 @@ use smudge_core::element::{Element, Value};
 use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 use smudge_core::image::Image;
 use smudge_core::input::{Handled, Key, KeyEvent};
-use smudge_core::paint::{GlyphRun, PaintOp};
+use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics, TextSelection};
 use smudge_core::style::{
@@ -37,7 +37,7 @@ use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Widget};
 use smudge_core::window::Cursor;
 
 use crate::a11y::{projected_text_runs, scope_range, scope_selection};
-use crate::glyphs::{include_edges, include_positioned_ink, rich_glyph_runs};
+use crate::glyphs::{RichRuns, include_edges, include_positioned_ink, rich_glyph_runs};
 use crate::label::wrap_width;
 use crate::layout::{LinePlacement, RichLayout, RichLayoutOptions, SpanFont, caret_rect};
 use crate::style::TextStyle;
@@ -397,6 +397,9 @@ struct Painted {
     background_ops: Vec<PaintOp>,
     /// The glyph runs, link underlines and strikethroughs.
     ops: Vec<PaintOp>,
+    /// The glyph runs of the layout, which stay when only their place or their
+    /// colors change.
+    runs: RichRuns,
 }
 
 /// What a change of spans asks of the paragraph.
@@ -1147,8 +1150,8 @@ impl Widget for RichText {
     ///
     /// The operations are rebuilt when they were invalidated, when the
     /// content box paints at another position, or when a resolved span
-    /// color changed. Resolving a token marks the node to repaint on a theme
-    /// switch.
+    /// color changed, from glyph runs that stay as long as the layout does.
+    /// Resolving a token marks the node to repaint on a theme switch.
     ///
     /// # Panics
     ///
@@ -1238,20 +1241,24 @@ impl Widget for RichText {
                     }
                 }
             }
-            let (runs, underlines) = rich_glyph_runs(layout, origin, &colors);
+            let runs = painted
+                .take()
+                .map_or_else(|| rich_glyph_runs(layout), |painted| painted.runs);
+            let ink = |span: usize| colors.get(span).copied().unwrap_or(Color::BLACK);
             let mut ops: Vec<PaintOp> = self.image_ops(layout, origin);
-            ops.extend(
-                runs.into_iter()
-                    .map(|run: GlyphRun| PaintOp::Glyphs(Arc::new(run))),
-            );
+            ops.extend(runs.runs.iter().map(|(run, span)| PaintOp::Glyphs {
+                origin,
+                color: ink(*span),
+                run: Arc::clone(run),
+            }));
             if underline_links {
                 ops.extend(
-                    underlines
-                        .into_iter()
-                        .map(|(rect, color)| PaintOp::FillRect {
-                            rect,
+                    runs.underlines
+                        .iter()
+                        .map(|&(rect, span)| PaintOp::FillRect {
+                            rect: rect.translated(origin),
                             radius: Corners::ZERO,
-                            color,
+                            color: ink(span),
                         }),
                 );
             }
@@ -1279,6 +1286,7 @@ impl Widget for RichText {
                 code_radius,
                 background_ops,
                 ops,
+                runs,
             });
         }
         if let Some(painted) = painted.as_ref() {

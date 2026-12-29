@@ -12,7 +12,7 @@ use smudge_core::app::FrameOutput;
 use smudge_core::brush::{Brush, Extend, GradientShape};
 use smudge_core::geometry::{Color, Corners, Point, Rect};
 use smudge_core::paint::{
-    DisplayItem, EMBOLDEN_MITER_LIMIT, ExternalTable, FontBlob, GlyphRun, PaintOp, PositionedGlyph,
+    DisplayItem, EMBOLDEN_MITER_LIMIT, ExternalTable, FontBlob, GlyphRun, PaintOp,
 };
 use smudge_core::path::{
     FillRule, LineCap, LineJoin, Path, PathPaint, Segment, Stroke as PathStroke,
@@ -404,8 +404,12 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
             }
             border(scene, ring, transform, color, rect, radius, widths);
         }
-        PaintOp::Glyphs(ref run) => {
-            if run.color.a == 0 || !run.size.is_finite() || run.size <= 0.0 {
+        PaintOp::Glyphs {
+            origin,
+            color,
+            ref run,
+        } => {
+            if color.a == 0 || !run.size.is_finite() || run.size <= 0.0 {
                 return;
             }
             let Some(font) = font_data(fonts, images.generation, &run.font) else {
@@ -426,13 +430,13 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
                             .with_miter_limit(f64::from(EMBOLDEN_MITER_LIMIT)),
                     )
                     .glyph_transform(slant)
-                    .brush(peniko_color(run.color))
+                    .brush(peniko_color(color))
                     .draw(
                         Fill::NonZero,
                         run.glyphs.iter().map(|glyph| Glyph {
                             id: glyph.id,
-                            x: glyph.x,
-                            y: glyph.y,
+                            x: origin.x + glyph.x,
+                            y: origin.y + glyph.y,
                         }),
                     );
                 return;
@@ -441,12 +445,12 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
             let physical = run.size * xx.hypot(yx) as f32;
             let shear = Affine::skew(-f64::from(skew).to_radians().tan(), 0.0);
             for glyph in &run.glyphs {
-                let placement = transform
-                    * Affine::translate((f64::from(glyph.x), f64::from(glyph.y)))
-                    * shear
-                    * Affine::scale(f64::from(run.size));
-                if !colors.draw(scene, run, glyph, physical, placement) {
-                    outline_glyph(scene, ring, transform, run, glyph, embolden, slant);
+                let (x, y) = (origin.x + glyph.x, origin.y + glyph.y);
+                let place = transform * Affine::translate((f64::from(x), f64::from(y)));
+                let placement = place * shear * Affine::scale(f64::from(run.size));
+                if !colors.draw(scene, run, color, glyph, physical, placement) {
+                    let placed = place * Affine::FLIP_Y * slant.unwrap_or(Affine::IDENTITY);
+                    outline_glyph(scene, ring, placed, run, color, glyph.id, embolden);
                 }
             }
         }
@@ -1214,27 +1218,27 @@ fn push_outline(path: &mut BezPath, bends: &[Bend; 4], reverse: bool) {
     path.close_path();
 }
 
-/// Fills the outline of `glyph` from `run` in the run's color, widened by
-/// `embolden` and sheared by `slant` like vello's own outlines, for a glyph
-/// whose color data vello must not read.
+/// Fills the outline of `glyph` from `run` in `color`, moved by `placed` and
+/// widened by `embolden` like vello's own outlines, for a glyph whose color
+/// data vello must not read.
 ///
 /// The outline is drawn into `path` from skrifa, unhinted at the run's size
 /// and instance. With an embolden, the fill and a stroke twice as wide are
-/// drawn opaque inside a layer at the run color's alpha, so their overlap
+/// drawn opaque inside a layer at the color's alpha, so their overlap
 /// does not blend twice.
 fn outline_glyph(
     scene: &mut Scene,
     path: &mut BezPath,
-    transform: Affine,
+    placed: Affine,
     run: &GlyphRun,
-    glyph: &PositionedGlyph,
+    color: Color,
+    glyph: u32,
     embolden: f64,
-    slant: Option<Affine>,
 ) {
     let Ok(face) = skrifa::FontRef::from_index((*run.font.data).as_ref(), run.font.index) else {
         return;
     };
-    let Some(outline) = face.outline_glyphs().get(GlyphId::new(glyph.id)) else {
+    let Some(outline) = face.outline_glyphs().get(GlyphId::new(glyph)) else {
         return;
     };
     let location: Vec<NormalizedCoord> = run
@@ -1247,24 +1251,17 @@ fn outline_glyph(
     if outline.draw(settings, &mut BezPen(path)).is_err() || path.elements().is_empty() {
         return;
     }
-    let placed = transform
-        * Affine::translate((f64::from(glyph.x), f64::from(glyph.y)))
-        * Affine::FLIP_Y
-        * slant.unwrap_or(Affine::IDENTITY);
     if embolden <= 0.0 {
-        scene.fill(Fill::NonZero, placed, peniko_color(run.color), None, &*path);
+        scene.fill(Fill::NonZero, placed, peniko_color(color), None, &*path);
         return;
     }
-    let opaque = Color {
-        a: 255,
-        ..run.color
-    };
+    let opaque = Color { a: 255, ..color };
     let reach = embolden * f64::from(EMBOLDEN_MITER_LIMIT);
     let bounds = path.bounding_box().inflate(reach, reach);
     scene.push_layer(
         Fill::NonZero,
         BlendMode::default(),
-        f32::from(run.color.a) / 255.0,
+        f32::from(color.a) / 255.0,
         placed,
         &bounds,
     );

@@ -111,7 +111,7 @@ impl Scene {
             .items()
             .iter()
             .filter_map(|item| match item {
-                DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.size),
+                DisplayItem::Op(PaintOp::Glyphs { run, .. }) => Some(run.size),
                 _ => None,
             })
             .collect()
@@ -301,7 +301,7 @@ fn a_stylesheet_replaces_the_bullet_and_not_the_numbers() {
         items
             .iter()
             .filter_map(|item| match item {
-                DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.glyphs.len()),
+                DisplayItem::Op(PaintOp::Glyphs { run, .. }) => Some(run.glyphs.len()),
                 _ => None,
             })
             .sum()
@@ -446,16 +446,15 @@ fn diff_gutters_use_muted_ink_until_the_app_overrides_them() {
                 .expect("visible text on the context row")
                 .bounds;
             let ink = list.items().iter().find_map(|item| {
-                let DisplayItem::Op(PaintOp::Glyphs(run)) = item else {
+                let DisplayItem::Op(PaintOp::Glyphs { origin, color, run }) = item else {
                     return None;
                 };
                 let glyph = run.glyphs.first()?;
-                (glyph.x < bounds.x1
-                    && bounds.contains(Point {
-                        x: glyph.x,
-                        y: glyph.y,
-                    }))
-                .then_some(run.color)
+                let at = Point {
+                    x: origin.x + glyph.x,
+                    y: origin.y + glyph.y,
+                };
+                (at.x < bounds.x1 && bounds.contains(at)).then_some(*color)
             });
             assert_eq!(ink, Some(expected), "{name} in {scheme:?}");
         }
@@ -510,7 +509,9 @@ fn code_stays_at_its_start_in_a_centered_page() {
             .items()
             .iter()
             .filter_map(|item| match item {
-                DisplayItem::Op(PaintOp::Glyphs(run)) => run.glyphs.first().map(|glyph| glyph.x),
+                DisplayItem::Op(PaintOp::Glyphs { origin, run, .. }) => {
+                    run.glyphs.first().map(|glyph| origin.x + glyph.x)
+                }
                 _ => None,
             })
             .collect();

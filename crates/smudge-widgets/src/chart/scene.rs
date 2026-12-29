@@ -2,8 +2,10 @@
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::ops::Range;
+use std::sync::Arc;
 
 use smudge_core::geometry::{Corners, Point, Rect, Size};
+use smudge_core::paint::GlyphRun;
 use smudge_core::path::{Path, Segment};
 use smudge_text::{TextLayout, TextStyle};
 
@@ -27,8 +29,19 @@ const EDGE: f32 = 7.0;
 
 /// A text with its place in the chart.
 pub(super) struct Label {
-    pub(super) text: TextLayout,
+    pub(super) runs: Vec<Arc<GlyphRun>>,
     pub(super) at: Point,
+    size: Size,
+}
+
+impl Label {
+    fn new(text: &TextLayout, at: Point) -> Label {
+        Label {
+            runs: text.paint_runs().into_iter().map(Arc::new).collect(),
+            at,
+            size: text.size(),
+        }
+    }
 }
 
 /// A part of a pie, clockwise from the top, or the other way around where text
@@ -142,7 +155,7 @@ impl Scene {
                 gutter - 8.0 - width
             };
             let at = Point { x, y };
-            self.labels.push(Label { text, at });
+            self.labels.push(Label::new(&text, at));
         }
 
         let ticks = self.set_x(data, &lay);
@@ -159,7 +172,7 @@ impl Scene {
             taken.push((x, x + width));
             let y = self.plot.y1 + 6.0;
             let at = Point { x, y };
-            self.labels.push(Label { text, at });
+            self.labels.push(Label::new(&text, at));
         }
 
         for (text, is_x) in [(x_title, true), (y_title, false)] {
@@ -178,7 +191,7 @@ impl Scene {
                 };
                 Point { x, y: 0.0 }
             };
-            self.labels.push(Label { text, at });
+            self.labels.push(Label::new(&text, at));
         }
         self.part_labels(size);
     }
@@ -190,7 +203,7 @@ impl Scene {
         let mut taken: Vec<Rect> = Vec::with_capacity(self.labels.len());
         self.labels.retain(|label| {
             let Point { x, y } = label.at;
-            let Size { width, height } = label.text.size();
+            let Size { width, height } = label.size;
             let rect = Rect::new(x, y, x + width, y + height);
             let ink = Rect::new(
                 x - 2.0,

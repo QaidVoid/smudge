@@ -228,7 +228,7 @@ fn wrapped_backgrounds_paint_behind_glyphs_without_hanging_spaces() {
     }
     let first_glyph = ops
         .iter()
-        .position(|op| matches!(op, PaintOp::Glyphs(_)))
+        .position(|op| matches!(op, PaintOp::Glyphs { .. }))
         .unwrap();
     let last_background = ops
         .iter()
@@ -281,16 +281,16 @@ fn strikes_paint_only_marked_spans_in_their_resolved_foreground() {
     let glyphs = ops
         .iter()
         .filter_map(|op| match op {
-            PaintOp::Glyphs(run) => Some(run),
+            PaintOp::Glyphs { origin, color, run } => Some((origin, color, run)),
             _ => None,
         })
         .collect::<Vec<_>>();
     assert_eq!(glyphs.len(), 3);
-    for ((rect, color), run) in strikes.iter().zip(&glyphs[1..]) {
-        assert_eq!(*color, run.color);
-        assert!((rect.x0 - run.glyphs[0].x).abs() < 0.01);
+    for ((rect, color), (origin, ink, run)) in strikes.iter().zip(&glyphs[1..]) {
+        assert_eq!(color, *ink);
+        assert!((rect.x0 - origin.x - run.glyphs[0].x).abs() < 0.01);
         assert!(
-            rect.y1 < run.glyphs[0].y,
+            rect.y1 < origin.y + run.glyphs[0].y,
             "the strike is above the baseline"
         );
     }
@@ -335,7 +335,7 @@ fn upright_overrides_follow_the_same_spans_in_paint_and_intrinsic_width() {
         let italic: Vec<_> = ops
             .iter()
             .filter_map(|op| match op {
-                PaintOp::Glyphs(run) => {
+                PaintOp::Glyphs { run, .. } => {
                     Some(run.font.data.as_ref().as_ref() == crate::fonts::SANS_ITALIC)
                 }
                 _ => None,
@@ -453,8 +453,9 @@ fn text_in_a_max_content_grid_column_draws_on_one_line() {
     let baselines: Vec<f32> = paint_ops(&mut harness)
         .iter()
         .filter_map(|op| match op {
-            PaintOp::Glyphs(run) => {
-                Some(run.glyphs.iter().map(|glyph| glyph.y).collect::<Vec<_>>())
+            PaintOp::Glyphs { origin, run, .. } => {
+                let baselines = run.glyphs.iter().map(|glyph| origin.y + glyph.y);
+                Some(baselines.collect::<Vec<_>>())
             }
             _ => None,
         })
@@ -587,10 +588,10 @@ fn measured_span_includes_italic_ink_at_both_edges() {
         None,
         Default::default(),
     );
-    let (runs, _) = crate::glyphs::rich_glyph_runs(&layout, Default::default(), &[]);
+    let runs = crate::glyphs::rich_glyph_runs(&layout).runs;
     let ink = runs
         .iter()
-        .map(|run| run.ink_bounds)
+        .map(|(run, _)| run.ink_bounds)
         .reduce(smudge_core::geometry::Rect::union)
         .unwrap();
     for height in [1.0, f32::INFINITY] {

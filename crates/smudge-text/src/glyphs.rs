@@ -11,6 +11,7 @@
 use std::cell::{LazyCell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use parley::FontData;
 use parley::PositionedLayoutItem;
@@ -25,7 +26,7 @@ use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::TableProvider;
 use skrifa::raw::model::glyph::outline::TransformSink;
 use skrifa::raw::types::{BoundingBox, Point as FontPoint};
-use smudge_core::geometry::{Color, Point, Rect};
+use smudge_core::geometry::{Color, Rect};
 use smudge_core::paint::{EMBOLDEN_MITER_LIMIT, FontBlob, GlyphRun, PositionedGlyph};
 
 use crate::layout::Cut;
@@ -114,53 +115,57 @@ impl Extents {
 }
 
 impl TextLayout {
-    /// Converts the laid out text into glyph runs at `origin`, in paint order.
+    /// Converts the laid out text into glyph runs, in paint order.
     ///
-    /// `origin` is where the top left corner of the layout box goes, in the
-    /// caller's paint coordinates, which leave out the scroll offsets of
-    /// enclosing views, so the first line's baseline lies one ascent below
-    /// it. The layout itself carries no color, so `color` is the
-    /// color every returned run paints with, resolved by the caller at paint
-    /// time. Each run carries the font as bytes, the size its style used, the
-    /// given color, and glyphs positioned in those same coordinates. A run
-    /// whose text is empty produces no runs.
+    /// The runs count from the top left corner of the layout box, so the first
+    /// line's baseline lies one ascent below their origin. Each carries the
+    /// font as bytes and the size its style used. A text without glyphs has no
+    /// runs. [`PaintOp::Glyphs`](smudge_core::paint::PaintOp::Glyphs) adds the
+    /// place and the color, so a widget that keeps the runs can move and recolor
+    /// its text without converting it again.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use smudge_core::geometry::{Color, Point};
+    /// use smudge_core::paint::PaintOp;
+    /// use smudge_text::{TextLayout, TextStyle};
+    ///
+    /// let layout = TextLayout::new("Hello", &TextStyle::default(), None);
+    /// let ops: Vec<PaintOp> = layout
+    ///     .paint_runs()
+    ///     .into_iter()
+    ///     .map(|run| PaintOp::Glyphs {
+    ///         origin: Point { x: 8.0, y: 8.0 },
+    ///         color: Color::BLACK,
+    ///         run: Arc::new(run),
+    ///     })
+    ///     .collect();
+    /// assert_eq!(ops.len(), 1);
+    /// ```
     ///
     /// # Panics
     ///
     /// Panics under the conditions of [`crate::TextSystem::with`], in
     /// particular when called from inside another `with` call on the same
     /// thread.
-    pub fn glyph_runs_at(&self, origin: Point, color: Color) -> Vec<GlyphRun> {
-        glyph_runs_with(&self.layout, origin, color, self.truncation.as_ref())
+    pub fn paint_runs(&self) -> Vec<GlyphRun> {
+        glyph_runs_with(&self.layout, self.truncation.as_ref())
     }
 }
 
-/// Converts the glyph runs of any laid out text into paint operations' runs.
-///
-/// The conversion is shared with the text input, which paints a parley
-/// [`Layout`](parley::Layout) it drives through the editor rather than a
-/// [`TextLayout`] it laid out itself, and truncates nothing.
-pub(crate) fn glyph_runs<B: parley::Brush>(
-    layout: &parley::Layout<B>,
-    origin: Point,
-    color: Color,
-) -> Vec<GlyphRun> {
-    glyph_runs_with(layout, origin, color, None)
-}
-
-/// Converts a uniform-style editor layout into range-colored paint runs.
+/// Converts a uniform-style editor layout into paint runs with the color that
+/// `highlights` gives each, or `None` for the text around them.
 ///
 /// Clusters and whole ligatures take the last intersecting highlight's
 /// color. Partitioning consumes the original positioned glyphs in visual
 /// order, so colors change neither positioning nor shaping.
 pub(crate) fn highlighted_glyph_runs(
     layout: &parley::Layout<()>,
-    origin: Point,
-    color: Color,
     highlights: &[(Range<usize>, Color)],
-) -> Vec<GlyphRun> {
+) -> Vec<(Arc<GlyphRun>, Option<Color>)> {
     if highlights.is_empty() {
-        return glyph_runs(layout, origin, color);
+        let runs = glyph_runs_with(layout, None).into_iter();
+        return runs.map(|run| (Arc::new(run), None)).collect();
     }
     let mut runs = Vec::new();
     let mut groups: Vec<(Range<usize>, usize)> = Vec::new();
@@ -196,7 +201,7 @@ pub(crate) fn highlighted_glyph_runs(
                                 && span.start < range.end
                                 && span.end > range.start
                         })
-                        .map_or(color, |(_, color)| *color);
+                        .map(|(_, color)| *color);
                     (color, count)
                 })
                 .peekable();
@@ -205,7 +210,7 @@ pub(crate) fn highlighted_glyph_runs(
                 while let Some((_, next_count)) = parts.next_if(|(next, _)| *next == color) {
                     count += next_count;
                 }
-                runs.push(paint_run(
+                let part = paint_run(
                     run.run().font(),
                     run.run().font_size(),
                     run.run().synthesis(),
@@ -213,9 +218,9 @@ pub(crate) fn highlighted_glyph_runs(
                     glyphs
                         .by_ref()
                         .take(count)
-                        .map(|glyph| (glyph.id, origin.x + glyph.x, origin.y + glyph.y)),
-                    color,
-                ));
+                        .map(|glyph| (glyph.id, glyph.x, glyph.y)),
+                );
+                runs.push((Arc::new(part), color));
             }
         }
     }
@@ -230,8 +235,6 @@ pub(crate) fn highlighted_glyph_runs(
 /// its font can differ from the cut run's.
 pub(crate) fn glyph_runs_with<B: parley::Brush>(
     layout: &parley::Layout<B>,
-    origin: Point,
-    color: Color,
     truncation: Option<&Truncation>,
 ) -> Vec<GlyphRun> {
     let kept_lines = truncation.map_or(usize::MAX, |truncation| truncation.kept_lines);
@@ -248,9 +251,7 @@ pub(crate) fn glyph_runs_with<B: parley::Brush>(
             if rtl {
                 runs.extend(ellipsis_run(
                     cut,
-                    origin,
                     placed.edge + placed.shift - cut.ellipsis_width(),
-                    color,
                 ));
             }
             placed.shift
@@ -280,30 +281,29 @@ pub(crate) fn glyph_runs_with<B: parley::Brush>(
                 .positioned_glyphs()
                 .skip(skip)
                 .take(kept)
-                .map(|glyph| (glyph.id, origin.x + glyph.x + shift, origin.y + glyph.y));
+                .map(|glyph| (glyph.id, glyph.x + shift, glyph.y));
             runs.push(paint_run(
                 run.run().font(),
                 run.run().font_size(),
                 run.run().synthesis(),
                 coords_of(run.run()),
                 glyphs,
-                color,
             ));
         }
         if !rtl && let Some(cut) = cut {
             let x = cut.place(line.metrics().offset, false, false).edge;
-            runs.extend(ellipsis_run(cut, origin, x, color));
+            runs.extend(ellipsis_run(cut, x));
         }
     }
     runs
 }
 
 /// Paints a marker in its own font and instance at the cut's baseline.
-fn ellipsis_run(cut: &Cut, origin: Point, x: f32, color: Color) -> Option<GlyphRun> {
+fn ellipsis_run(cut: &Cut, x: f32) -> Option<GlyphRun> {
     let ellipsis = cut.ellipsis.as_ref()?;
     let dots = (0..ellipsis.dots).map(|dot| {
-        let dot_x = origin.x + x + dot as f32 * ellipsis.advance;
-        (ellipsis.glyph, dot_x, origin.y + cut.baseline)
+        let dot_x = x + dot as f32 * ellipsis.advance;
+        (ellipsis.glyph, dot_x, cut.baseline)
     });
     Some(paint_run(
         &ellipsis.font,
@@ -311,21 +311,21 @@ fn ellipsis_run(cut: &Cut, origin: Point, x: f32, color: Color) -> Option<GlyphR
         ellipsis.synthesis,
         ellipsis.coords.clone(),
         dots,
-        color,
     ))
 }
 
-/// Converts the glyph runs of a rich layout into paint operations' runs,
-/// each painted with the color `colors` gives the span it belongs to, and
-/// returns them with the underline of every underlined run.
-///
-/// An underline is a rectangle under its run's glyphs, placed and sized by
-/// the run font's underline metrics, and paints in its span's color too.
-pub(crate) fn rich_glyph_runs(
-    layout: &RichLayout,
-    origin: Point,
-    colors: &[Color],
-) -> (Vec<GlyphRun>, Vec<(Rect, Color)>) {
+/// The glyph runs of a rich layout, from its top left corner.
+#[derive(Clone, Default)]
+pub(crate) struct RichRuns {
+    /// Each run with the index of the span that colors it.
+    pub(crate) runs: Vec<(Arc<GlyphRun>, usize)>,
+    /// The rectangle under the glyphs of each underlined run, placed and sized
+    /// by the underline metrics of its font, with the span that colors it.
+    pub(crate) underlines: Vec<(Rect, usize)>,
+}
+
+/// Converts the glyph runs of a rich layout into paint operations' runs.
+pub(crate) fn rich_glyph_runs(layout: &RichLayout) -> RichRuns {
     let mut runs = Vec::new();
     let mut underlines = Vec::new();
     let rtl = layout.layout.is_rtl();
@@ -339,25 +339,22 @@ pub(crate) fn rich_glyph_runs(
             if run.run().font_size() == 0.0 {
                 continue;
             }
-            let color = colors
-                .get(run.style().brush as usize)
-                .copied()
-                .unwrap_or(Color::BLACK);
+            let span = run.style().brush as usize;
             let glyphs = run
                 .positioned_glyphs()
-                .map(|glyph| (glyph.id, origin.x + glyph.x, origin.y + glyph.y));
-            runs.push(paint_run(
+                .map(|glyph| (glyph.id, glyph.x, glyph.y));
+            let painted = paint_run(
                 run.run().font(),
                 run.run().font_size(),
                 run.run().synthesis(),
                 coords_of(run.run()),
                 glyphs,
-                color,
-            ));
+            );
+            runs.push((Arc::new(painted), span));
             if run.style().underline.is_some() {
                 let metrics = run.run().font_metrics();
-                let top = origin.y + run.baseline() - metrics.underline_offset;
-                let mut left = origin.x + run.offset();
+                let top = run.baseline() - metrics.underline_offset;
+                let mut left = run.offset();
                 let mut right = left + run.advance();
                 // The whitespace a wrapped line ends with hangs past its end
                 // edge, inside the run that carries it, and is not underlined.
@@ -365,13 +362,13 @@ pub(crate) fn rich_glyph_runs(
                 if right > left {
                     underlines.push((
                         Rect::new(left, top, right, top + metrics.underline_size.max(1.0)),
-                        color,
+                        span,
                     ));
                 }
             }
         }
     }
-    (runs, underlines)
+    RichRuns { runs, underlines }
 }
 
 /// How far an emboldened outline is pushed outward on every side, as a share
@@ -398,8 +395,8 @@ fn location(coords: &[i16]) -> Vec<NormalizedCoord> {
         .collect()
 }
 
-/// Builds one [`GlyphRun`] out of the glyph identifiers and absolute pen
-/// positions `glyphs` yields, painted with `font` at `size` and at the
+/// Builds one [`GlyphRun`] out of the glyph identifiers and pen positions
+/// `glyphs` yields, painted with `font` at `size` and at the
 /// variable instance `coords` name, emboldened and slanted as `synthesis`
 /// asks.
 ///
@@ -414,8 +411,8 @@ fn paint_run(
     synthesis: parley::fontique::Synthesis,
     coords: Vec<i16>,
     glyphs: impl Iterator<Item = (u32, f32, f32)>,
-    color: Color,
 ) -> GlyphRun {
+    crate::counts::count(|counts| counts.glyph_runs += 1);
     let embolden = if synthesis.embolden() {
         size * EMBOLDEN_SHARE
     } else {
@@ -502,7 +499,6 @@ fn paint_run(
     GlyphRun {
         font: font_blob(font),
         size,
-        color,
         glyphs: painted,
         embolden,
         skew,

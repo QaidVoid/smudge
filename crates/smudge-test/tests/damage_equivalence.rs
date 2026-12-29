@@ -49,7 +49,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
@@ -64,6 +63,7 @@ use smudge_core::style::{Direction, Edges, Length, px};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_test::Harness;
+use smudge_test::drawn::glyph_ops;
 use smudge_text::{TextLayout, TextStyle, TextSystem};
 use smudge_widgets::{ImageView, ScrollExt, ScrollView, column, image, scroll};
 
@@ -842,9 +842,7 @@ impl Widget for TextBlock {
             *cache = Some((self.text.clone(), TextLayout::new(&self.text, &style, None)));
         }
         let layout = &cache.as_ref().expect("the layout was just built").1;
-        for run in layout.glyph_runs_at(cx.rect.origin(), self.color) {
-            out.push(PaintOp::Glyphs(Arc::new(run)));
-        }
+        out.extend(glyph_ops(layout.paint_runs(), cx.rect.origin(), self.color));
     }
 }
 

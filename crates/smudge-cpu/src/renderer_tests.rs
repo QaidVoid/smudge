@@ -9,6 +9,7 @@ use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::paint::{DisplayList, ExternalTable, GlyphRun, PaintOp};
 use smudge_core::path::{Path, PathPaint, Stroke};
+use smudge_test::drawn::glyph_ops;
 use smudge_text::{TextLayout, TextStyle, TextSystem};
 
 use crate::CpuRenderer;
@@ -754,34 +755,21 @@ fn an_offset_at_a_fractional_scale_lands_on_physical_pixels() {
 fn text_under_an_offset_draws_the_same_bytes_as_translated_text() {
     TextSystem::bundled_only().install();
     let run = TextLayout::new("Smudge", &TextStyle::default(), None)
-        .glyph_runs_at(Point { x: 4.0, y: 4.0 }, Color::BLACK)
+        .paint_runs()
         .into_iter()
         .next()
         .expect("the label shapes one run");
-    let moved = {
-        let mut glyphs = run.glyphs.clone();
-        for glyph in &mut glyphs {
-            glyph.x += 10.0;
-            glyph.y += 12.0;
-        }
-        GlyphRun {
-            font: run.font.clone(),
-            size: run.size,
-            color: run.color,
-            glyphs,
-            embolden: run.embolden,
-            skew: run.skew,
-            coords: run.coords.clone(),
-            ink_bounds: run.ink_bounds.translated(Point { x: 10.0, y: 12.0 }),
-        }
-    };
+    let [run, moved] = [(4.0, 4.0), (14.0, 16.0)].map(|(x, y)| {
+        let at = Point { x, y };
+        glyph_ops([run.clone()], at, Color::BLACK).remove(0)
+    });
 
     let mut list = DisplayList::new();
     list.push_offset(Point { x: 10.0, y: 12.0 });
-    list.push_op(PaintOp::Glyphs(Arc::new(run)));
+    list.push_op(run);
     list.pop_offset();
     list.finish();
-    let translated = list_of(PaintOp::Glyphs(Arc::new(moved)));
+    let translated = list_of(moved);
 
     let mut shifted = CpuRenderer::new(40, 40);
     render(&mut shifted, &list, &[surface(40)], 1.0);

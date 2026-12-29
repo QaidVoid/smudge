@@ -1268,7 +1268,7 @@ fn painted(harness: &mut Harness) -> (Vec<Rect>, Vec<Color>) {
     for item in output.list.items() {
         match item {
             DisplayItem::Op(PaintOp::FillRect { rect, .. }) => fills.push(*rect),
-            DisplayItem::Op(PaintOp::Glyphs(run)) => glyph_colors.push(run.color),
+            DisplayItem::Op(PaintOp::Glyphs { color, .. }) => glyph_colors.push(*color),
             _ => {}
         }
     }
@@ -1449,9 +1449,9 @@ fn an_input_composing_a_line_break_keeps_its_first_line_in_view() {
     let output = harness.app().frame();
     let mut top = f32::INFINITY;
     for item in output.list.items() {
-        if let DisplayItem::Op(PaintOp::Glyphs(run)) = item {
+        if let DisplayItem::Op(PaintOp::Glyphs { origin, run, .. }) = item {
             for glyph in &run.glyphs {
-                top = top.min(glyph.y);
+                top = top.min(origin.y + glyph.y);
             }
         }
     }
@@ -2387,7 +2387,7 @@ fn the_caret_uses_the_same_animated_text_color_on_the_same_frame() {
         .items()
         .iter()
         .find_map(|item| match item {
-            DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.color),
+            DisplayItem::Op(PaintOp::Glyphs { color, .. }) => Some(*color),
             _ => None,
         })
         .expect("the app painted text");
@@ -2445,7 +2445,9 @@ fn hiding_and_showing_a_long_input_preserves_its_scroll_position() {
             .items()
             .iter()
             .find_map(|item| match item {
-                DisplayItem::Op(PaintOp::Glyphs(run)) => run.glyphs.first().map(|glyph| glyph.x),
+                DisplayItem::Op(PaintOp::Glyphs { origin, run, .. }) => {
+                    run.glyphs.first().map(|glyph| origin.x + glyph.x)
+                }
                 _ => None,
             })
             .expect("the field painted glyphs")

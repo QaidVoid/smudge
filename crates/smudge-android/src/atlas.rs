@@ -12,7 +12,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use smudge_core::geometry::{Color, PixelRect};
+use smudge_core::geometry::{Color, PixelRect, Point};
 use smudge_core::paint::{GlyphRun, Shift};
 use smudge_cpu::glyphs::{GlyphKey, GlyphMask, Glyphs};
 
@@ -50,6 +50,14 @@ const FREE: u8 = 16;
 
 /// The most glyphs that [`touch`] compares.
 const COMPARED: usize = 256;
+
+/// A run as an operation draws it.
+#[derive(Clone, Copy)]
+pub(crate) struct Text<'a> {
+    pub(crate) run: &'a GlyphRun,
+    pub(crate) origin: Point,
+    pub(crate) ink: Color,
+}
 
 /// The glyphs of the pictures.
 pub(crate) struct Atlas {
@@ -239,11 +247,11 @@ impl Atlas {
         self.pages.end(bitmaps);
     }
 
-    /// Adds the glyphs of `run` that show inside `area` to `quads`.
+    /// Adds the glyphs of `text` that show inside `area` to `quads`.
     pub(crate) fn draw(
         &mut self,
         bitmaps: &mut Bitmaps,
-        run: &GlyphRun,
+        text: Text<'_>,
         scale: f32,
         shift: Shift,
         area: PixelRect,
@@ -251,8 +259,11 @@ impl Atlas {
     ) {
         self.placed.clear();
         let placed = &mut self.placed;
+        let Text { run, origin, ink } = text;
         self.glyphs
-            .place(run, scale, shift, |key, x, y| placed.push((key, x, y)));
+            .place(run, origin, ink, scale, shift, |key, x, y| {
+                placed.push((key, x, y));
+            });
         let [left, top] = [area.x, area.y].map(i64::from);
         let (right, bottom) = (left + i64::from(area.width), top + i64::from(area.height));
         let cut = |extent: Extent, x: i64, y: i64| {
@@ -271,7 +282,7 @@ impl Atlas {
             let shows = |extent| cut(extent, x, y).is_some();
             let Some(slot) = self
                 .pages
-                .slot(&mut self.glyphs, bitmaps, key, run, scale, shows)
+                .slot(&mut self.glyphs, bitmaps, key, text, scale, shows)
             else {
                 continue;
             };
@@ -305,9 +316,9 @@ impl Atlas {
                 bitmap: slot.page,
                 color,
                 tint: if color {
-                    Color::rgba(255, 255, 255, run.color.a)
+                    Color::rgba(255, 255, 255, ink.a)
                 } else {
-                    run.color
+                    ink
                 },
                 turn,
                 gaps: if edges[2] - edges[0] == i64::from(slot.extent.width)
@@ -502,13 +513,14 @@ impl Pages {
         glyphs: &mut Glyphs,
         bitmaps: &mut Bitmaps,
         mut key: GlyphKey,
-        run: &GlyphRun,
+        text: Text<'_>,
         scale: f32,
         shows: impl Fn(Extent) -> bool,
     ) -> Option<Slot> {
+        let Text { run, ink, .. } = text;
         let mut entry = self.entries.get_mut(&key);
         if let Some(Entry::Tinted) = entry {
-            key = key.tinted(run.color);
+            key = key.tinted(ink);
             entry = self.entries.get_mut(&key);
         }
         match entry {
@@ -526,13 +538,13 @@ impl Pages {
             Some(_) => return None,
             None => {}
         }
-        let mask = glyphs.mask(key, run);
+        let mask = glyphs.mask(key, run, ink);
         let Some(mask) = mask.filter(|mask| mask.width > 0 && mask.height > 0) else {
             self.mark(key, Entry::Blank);
             return None;
         };
         if mask.tinted {
-            let tinted = key.tinted(run.color);
+            let tinted = key.tinted(ink);
             if tinted != key {
                 self.mark(key, Entry::Tinted);
             }

@@ -20,6 +20,7 @@ use smudge_core::style::{Edges, Length, Overflow, pct, px};
 use smudge_core::theme::{ColorScheme, ColorToken};
 use smudge_core::timer::VirtualClock;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
+use smudge_test::drawn::glyph_ops;
 use smudge_test::pieces::without_pieces;
 use smudge_text::{FontFamily, TextLayout, TextStyle, TextSystem};
 use smudge_widgets::ScrollExt;
@@ -696,9 +697,7 @@ impl Widget for Content {
             x: x0 + 11.0 + 2.0 * self.kind as f32,
             y: if self.kind == 1 { y1 - 9.0 } else { y0 + 3.0 },
         };
-        for run in layout.glyph_runs_at(start, Color::BLACK) {
-            out.push(PaintOp::Glyphs(run.into()));
-        }
+        out.extend(glyph_ops(layout.paint_runs(), start, Color::BLACK));
     }
 }
 

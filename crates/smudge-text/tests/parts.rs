@@ -2,17 +2,17 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use smudge_core::geometry::{Color, Point, Rect};
 use smudge_core::input::{Key, Modifiers};
-use smudge_core::paint::{DisplayItem, GlyphRun, PaintOp};
+use smudge_core::paint::{DisplayItem, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*, signal_local};
 use smudge_core::style::{Length, em, pct, px};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::{ColorToken, Theme};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
+use smudge_test::drawn::{DrawnRun, drawn_runs};
 use smudge_text::{
     RichTextExt, SelectableExt, Span, SpanStyle, TextAreaExt, TextInputExt, TextSystem, label,
     rich_text, selection_scope, text_area, text_input,
@@ -31,18 +31,8 @@ fn sheet(harness: &mut Harness, css: &str) {
     harness.app().add_stylesheet(stylesheet);
 }
 
-fn glyphs(harness: &mut Harness) -> Vec<Arc<GlyphRun>> {
-    harness
-        .app()
-        .frame()
-        .list
-        .items()
-        .iter()
-        .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::Glyphs(run)) => Some(Arc::clone(run)),
-            _ => None,
-        })
-        .collect()
+fn glyphs(harness: &mut Harness) -> Vec<DrawnRun> {
+    drawn_runs(harness.app().frame().list)
 }
 
 fn boxes(harness: &mut Harness, expected: Color) -> Vec<Rect> {

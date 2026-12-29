@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use smudge_core::app::{App, AppConfig, RepaintMode};
 use smudge_core::element::Element;
@@ -9,8 +10,11 @@ use smudge_core::style::{Align, ComputedText, px};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Widget, panel};
 
+use smudge_test::Harness;
+use smudge_test::drawn::drawn_runs;
+
 use super::FrameCounts;
-use crate::{Label, TextSystem};
+use crate::{Label, TextAreaExt, TextSystem};
 
 /// What the labels of a frame were asked for, and what each answer needs.
 #[derive(Default)]
@@ -137,8 +141,10 @@ fn check(labels: usize, width: f32) {
             app.frame();
             app.stats().clone()
         });
-        let trace = trace.take();
+        let mut trace = trace.take();
+        trace.counts.glyph_runs = counts.glyph_runs;
         assert_eq!(counts, trace.counts, "frame {step}");
+        assert_eq!(counts.glyph_runs as usize, labels, "frame {step}");
         assert_eq!(counts.shapes as usize, labels, "frame {step}");
         assert_eq!(
             stats.measure_queries - stats.layout_cache_hits,
@@ -210,4 +216,103 @@ fn a_question_that_a_label_answered_before_is_a_hit_of_the_layout() {
         );
     }
     assert!(hits > 0);
+}
+
+/// Mounts a label, a rich text, an area with a placeholder, and one with text under
+/// a panel, and checks that `change` alone rebuilds none of their runs.
+fn check_kept_runs(change: impl Fn(&RwSignal<Color>, &RwSignal<f32>)) {
+    TextSystem::bundled_only().install();
+    let (color, space) = (RwSignal::new(Color::BLACK), RwSignal::new(0.0));
+    let (ink, above) = (color.clone(), space.clone());
+    let mut harness = Harness::new(300.0, 300.0, 1.0, move || {
+        let tint = move || ink.get().into();
+        let spacer = panel().width(px(9.0)).height(move || px(above.get()));
+        panel()
+            .column()
+            .align_items(Align::Start)
+            .child(spacer.shrink(0.0))
+            .child(crate::label("A label").text_color(tint.clone()))
+            .child(
+                crate::rich_text(Rc::from([
+                    crate::Span::new("Rich ", crate::SpanStyle::default()),
+                    crate::Span::new(
+                        "text",
+                        crate::SpanStyle {
+                            link: Some(Rc::new(|| ())),
+                            ..Default::default()
+                        },
+                    ),
+                ]))
+                .text_color(tint.clone()),
+            )
+            .child(
+                crate::text_area(RwSignal::new(String::new()))
+                    .placeholder("Name")
+                    .width(px(120.0))
+                    .height(px(30.0))
+                    .text_color(tint.clone()),
+            )
+            .child(
+                crate::text_area(RwSignal::new("one\ntwo".to_owned()))
+                    .width(px(120.0))
+                    .height(px(60.0))
+                    .text_color(tint),
+            )
+    });
+    let (_, first) = TextSystem::frame_counts(|| harness.frame());
+    assert!(first.glyph_runs >= 6, "{first:?}");
+    let before = drawn_runs(harness.list());
+    change(&color, &space);
+    let (report, counts) = TextSystem::frame_counts(|| harness.frame());
+    assert!(!report.damage.is_empty());
+    assert_eq!(counts.glyph_runs, 0);
+    let after = drawn_runs(harness.list());
+    assert_eq!(before.len(), after.len());
+    for (before, after) in before.iter().zip(&after) {
+        assert!(Arc::ptr_eq(&before.run, &after.run));
+    }
+    assert_ne!(before, after);
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_change_of_color_alone_rebuilds_no_run() {
+    check_kept_runs(|color, _| color.set(Color::rgb(190, 30, 60)));
+}
+
+#[test]
+fn a_move_alone_rebuilds_no_run() {
+    check_kept_runs(|_, space| space.set(7.3));
+}
+
+#[test]
+fn a_text_that_changes_after_a_move_draws_as_in_a_fresh_mount() {
+    TextSystem::bundled_only().install();
+    let mount = |text: &RwSignal<String>, space: &RwSignal<f32>| {
+        let (text, space) = (text.clone(), space.clone());
+        let (shown, spans) = (text.clone(), text.clone());
+        Harness::new(200.0, 150.0, 1.0, move || {
+            let spacer = panel().width(px(9.0)).height(move || px(space.get()));
+            panel()
+                .column()
+                .align_items(Align::Start)
+                .child(spacer.shrink(0.0))
+                .child(crate::label(move || shown.get()))
+                .child(crate::rich_text(move || {
+                    Rc::from([crate::Span::new(&*spans.get(), Default::default())])
+                }))
+                .child(crate::text_area(text).width(px(120.0)).height(px(60.0)))
+        })
+    };
+    let (text, space) = (RwSignal::new("one two".to_owned()), RwSignal::new(0.0));
+    let mut harness = mount(&text, &space);
+    harness.frame();
+    for (next, away) in [("one two", 7.0), ("two one", 7.0), ("two on", 0.0)] {
+        text.set(next.to_owned());
+        space.set(away);
+        harness.frame();
+        let mut fresh = mount(&text, &space);
+        fresh.frame();
+        harness.assert_matches(&fresh);
+    }
 }

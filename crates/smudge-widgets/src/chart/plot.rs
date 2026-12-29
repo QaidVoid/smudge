@@ -309,14 +309,17 @@ impl Widget for Plot {
             }
         }
 
-        let ink = cx.text().color;
+        let color = cx.text().color;
         for label in &scene.labels {
-            let at = Point {
+            let origin = Point {
                 x: label.at.x + origin.x,
                 y: label.at.y + origin.y,
             };
-            let runs = label.text.glyph_runs_at(at, ink);
-            out.extend(runs.into_iter().map(|run| PaintOp::Glyphs(Arc::new(run))));
+            out.extend(label.runs.iter().map(|run| PaintOp::Glyphs {
+                origin,
+                color,
+                run: Arc::clone(run),
+            }));
         }
     }
 }

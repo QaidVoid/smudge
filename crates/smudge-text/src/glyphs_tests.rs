@@ -3,7 +3,7 @@
 use crate::layout::TextLayout;
 use crate::style::TextStyle;
 use crate::system::TextSystem;
-use smudge_core::geometry::{Color, Point};
+use smudge_core::geometry::Point;
 
 /// Installs a bundled-only system, so the runs carry the bundled fonts and no
 /// layout depends on the fonts installed on the machine.
@@ -16,7 +16,7 @@ fn runs_carry_the_bundled_font_bytes() {
     setup();
 
     let layout = TextLayout::new("Hand", &TextStyle::default(), None);
-    let runs = layout.glyph_runs_at(Point { x: 0.0, y: 0.0 }, Color::BLACK);
+    let runs = layout.paint_runs();
 
     assert!(!runs.is_empty(), "text with letters shapes to a run");
     assert!(
@@ -32,30 +32,11 @@ fn runs_carry_the_bundled_font_bytes() {
 }
 
 #[test]
-fn positions_are_absolute_and_follow_the_origin() {
-    setup();
-
-    let layout = TextLayout::new("Ay", &TextStyle::default(), None);
-    let at_origin = layout.glyph_runs_at(Point { x: 0.0, y: 0.0 }, Color::BLACK);
-    let moved = layout.glyph_runs_at(Point { x: 30.5, y: 12.25 }, Color::BLACK);
-
-    let mut origin_glyphs = at_origin.into_iter().flat_map(|run| run.glyphs);
-    for run in moved {
-        for glyph in run.glyphs {
-            let local = origin_glyphs.next().expect("both conversions see the text");
-            assert_eq!(glyph.id, local.id);
-            assert_eq!(glyph.x, local.x + 30.5);
-            assert_eq!(glyph.y, local.y + 12.25);
-        }
-    }
-}
-
-#[test]
 fn glyphs_claim_ink_and_whitespace_does_not() {
     setup();
 
     let text = TextLayout::new("Ay", &TextStyle::default(), None);
-    let runs: Vec<_> = text.glyph_runs_at(Point { x: 5.0, y: 20.0 }, Color::BLACK);
+    let runs: Vec<_> = text.paint_runs();
     assert!(!runs.is_empty());
     for run in runs {
         assert!(
@@ -65,7 +46,7 @@ fn glyphs_claim_ink_and_whitespace_does_not() {
     }
 
     let spaces = TextLayout::new("   ", &TextStyle::default(), None);
-    for run in spaces.glyph_runs_at(Point { x: 5.0, y: 20.0 }, Color::BLACK) {
+    for run in spaces.paint_runs() {
         assert!(
             run.ink_bounds.is_empty(),
             "a space has no outline, so the run claims no ink"
@@ -124,10 +105,10 @@ fn a_slanted_bold_run_claims_the_ink_of_its_widened_sheared_outlines() {
         None,
         Default::default(),
     );
-    let (runs, _) = crate::glyphs::rich_glyph_runs(&layout, Point { x: 10.0, y: 10.0 }, &[]);
+    let runs = crate::glyphs::rich_glyph_runs(&layout).runs;
 
     assert!(!runs.is_empty());
-    for run in &runs {
+    for (run, _) in &runs {
         assert!(run.embolden > 0.0, "the mono has no bold face");
         assert_eq!(run.skew, 14.0, "the mono has no italic face");
         let face = skrifa::FontRef::from_index(run.font.data.as_ref().as_ref(), run.font.index)
@@ -225,7 +206,7 @@ fn ink_follows_the_size_and_the_weight_of_text_painted_before() {
             ..TextStyle::default()
         };
         let layout = TextLayout::new("m", &style, None);
-        let runs = layout.glyph_runs_at(Point { x: 10.0, y: 10.0 }, Color::BLACK);
+        let runs = layout.paint_runs();
         assert_eq!(runs.len(), 1);
         let (claimed, drawn) = (runs[0].ink_bounds, drawn_box(&runs[0]));
         for (claimed, drawn) in [
@@ -262,7 +243,7 @@ fn ink_of_color_glyphs_follows_the_size_when_they_are_painted_again() {
                 ..TextStyle::default()
             };
             let layout = TextLayout::new("\u{1f600}", &style, None);
-            let runs = layout.glyph_runs_at(Point { x: 0.0, y: 0.0 }, Color::BLACK);
+            let runs = layout.paint_runs();
             runs[0].ink_bounds.y1 - runs[0].ink_bounds.y0 - 2.0
         });
         assert!(heights[0] > 10.0, "{family} claims {heights:?}");
@@ -335,9 +316,7 @@ fn a_link_span_underlines_its_runs_before_the_hanging_whitespace() {
         Some(width / 2.0),
         Default::default(),
     );
-    let origin = Point { x: 3.0, y: 4.0 };
-
-    let (runs, underlines) = super::rich_glyph_runs(&layout, origin, &[]);
+    let super::RichRuns { runs, underlines } = super::rich_glyph_runs(&layout);
 
     assert!(!runs.is_empty(), "the link span paints glyphs");
     assert!(
@@ -361,7 +340,7 @@ fn a_link_span_underlines_its_runs_before_the_hanging_whitespace() {
         .map(|(rect, _)| rect.x1)
         .fold(f32::MIN, f32::max);
     assert!(
-        (widest - origin.x - (metrics.advance - metrics.hanging_advance)).abs() < 0.01,
+        (widest - (metrics.advance - metrics.hanging_advance)).abs() < 0.01,
         "the first line's underline ends before the hanging whitespace: {widest}"
     );
 }

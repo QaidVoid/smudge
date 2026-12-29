@@ -77,7 +77,7 @@ fn changing_text_color_repaints_all_labels_without_layout() {
             .items()
             .iter()
             .filter_map(|item| match item {
-                DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.color),
+                DisplayItem::Op(PaintOp::Glyphs { color, .. }) => Some(*color),
                 _ => None,
             })
             .collect();
@@ -410,7 +410,7 @@ fn the_transcript_paints_bundled_color_glyphs_in_initial_and_streamed_replies() 
         app.frame().list.items().iter().any(|item| {
             matches!(
                 item,
-                DisplayItem::Op(PaintOp::Glyphs(run))
+                DisplayItem::Op(PaintOp::Glyphs { run, .. })
                     if run.font.data.as_ref().as_ref() == super::AGENT_COLOR_FONT
                         && run.glyphs.iter().any(|glyph| glyph.id == 1)
             )
@@ -579,7 +579,11 @@ fn a_large_static_tree_repaints_its_label_and_splices_at_the_front_every_tenth_m
     let initial = app.frame().list.items().to_vec();
     let [
         front @ DisplayItem::Op(PaintOp::FillRect { .. }),
-        DisplayItem::Op(PaintOp::Glyphs(initial_ink)),
+        DisplayItem::Op(PaintOp::Glyphs {
+            origin,
+            color,
+            run: initial_ink,
+        }),
         tail @ ..,
     ] = initial.as_slice()
     else {
@@ -596,7 +600,7 @@ fn a_large_static_tree_repaints_its_label_and_splices_at_the_front_every_tenth_m
         assert_eq!(*rect, Rect::new(x, y, x + 3.0, y + 3.0));
     }
 
-    let mut ink = initial_ink.color;
+    let mut ink = *color;
     let mut shadow = false;
     for frame in (0..13).chain(0..23) {
         scene.step(&driver, &mut app, frame);
@@ -612,12 +616,18 @@ fn a_large_static_tree_repaints_its_label_and_splices_at_the_front_every_tenth_m
             items
         };
         assert_eq!(&items[0], front);
-        let DisplayItem::Op(PaintOp::Glyphs(run)) = &items[1] else {
+        let DisplayItem::Op(PaintOp::Glyphs {
+            origin: place,
+            color,
+            run,
+        }) = &items[1]
+        else {
             panic!("the label follows the front fill");
         };
-        assert_ne!(run.color, ink, "step {frame}");
-        assert_eq!(run.glyphs, initial_ink.glyphs);
-        ink = run.color;
+        assert_ne!(*color, ink, "step {frame}");
+        assert_eq!(place, origin);
+        assert!(Arc::ptr_eq(run, initial_ink));
+        ink = *color;
         assert!(&items[2..] == tail, "the emitted tail stays intact");
         assert!(!app.stats().layout_ran, "step {frame}");
         assert_eq!(app.stats().nodes_painted, 1 + u32::from(toggled));
@@ -704,7 +714,7 @@ fn the_long_scroll_view_lists_the_rows_in_view_at_rest_and_while_it_scrolls() {
         scene.step(&driver, &mut app, frame);
         let output = app.frame();
         let texts = output.list.items().iter().filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.ink_bounds.y0 as i64),
+            DisplayItem::Op(op @ PaintOp::Glyphs { .. }) => Some(op.bounds().y0 as i64),
             _ => None,
         });
         drawn.push(texts.collect::<Vec<_>>());
@@ -773,7 +783,7 @@ fn typing_into_the_area_changes_one_line() {
             .items()
             .iter()
             .filter_map(|item| match item {
-                DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.clone()),
+                DisplayItem::Op(PaintOp::Glyphs { run, .. }) => Some(run.clone()),
                 _ => None,
             })
             .collect();

@@ -9,6 +9,7 @@ use smudge_core::paint::{
     DisplayList, ExternalTable, FontBlob, GlyphRun, PaintOp, PositionedGlyph,
 };
 use smudge_cpu::CpuRenderer;
+use smudge_test::drawn::{DrawnRun, drawn_at};
 use smudge_text::{FontFamily, TextLayout, TextStyle, TextSystem};
 
 /// The surface width in physical pixels, wide enough for parallel bands.
@@ -27,13 +28,14 @@ fn setup() {
 }
 
 /// The runs `text` lays out in `family` at `size`, at `origin`, in `color`.
-fn runs(family: &'static str, text: &str, size: f32, origin: Point, color: Color) -> Vec<GlyphRun> {
+fn runs(family: &'static str, text: &str, size: f32, origin: Point, color: Color) -> Vec<DrawnRun> {
     let style = TextStyle {
         family: FontFamily::named(family),
         size,
         ..TextStyle::default()
     };
-    TextLayout::new(text, &style, None).glyph_runs_at(origin, color)
+    let runs = TextLayout::new(text, &style, None).paint_runs();
+    drawn_at(runs, origin, color)
 }
 
 /// Rows of emoji from both fonts at sizes that shrink and enlarge the
@@ -51,25 +53,18 @@ fn scene() -> DisplayList {
             (smudge_test::COLR_FAMILY, Color::rgba(20, 90, 220, 160)),
         ] {
             for run in runs(family, text, size, Point { x, y }, color) {
-                list.push_op(PaintOp::Glyphs(Arc::new(run)));
+                list.push_op(run.op());
             }
             x += size * 3.2;
         }
         y += size * 1.3;
     }
-    for run in runs(
-        smudge_test::COLR_FAMILY,
-        text,
-        40.0,
-        Point { x: 400.2, y: 20.6 },
-        Color::BLACK,
-    ) {
-        let slanted = GlyphRun {
-            skew: 14.0,
-            ink_bounds: Rect::new(380.0, 0.0, 819.0, 120.0),
-            ..run
-        };
-        list.push_op(PaintOp::Glyphs(Arc::new(slanted)));
+    let at = Point { x: 400.2, y: 20.6 };
+    for mut slanted in runs(smudge_test::COLR_FAMILY, text, 40.0, at, Color::BLACK) {
+        let run = Arc::make_mut(&mut slanted.run);
+        run.skew = 14.0;
+        run.ink_bounds = Rect::new(380.0 - at.x, -at.y, 819.0 - at.x, 120.0 - at.y);
+        list.push_op(slanted.op());
     }
     list.finish();
     list
@@ -210,20 +205,23 @@ fn glyphs_of(font: Vec<u8>, id: u64, ids: impl Iterator<Item = u32>) -> DisplayL
         })
         .collect();
     let mut list = DisplayList::new();
-    list.push_op(PaintOp::Glyphs(Arc::new(GlyphRun {
-        font: FontBlob {
-            id,
-            data: Arc::new(font),
-            index: 0,
-        },
-        size: 40.0,
+    list.push_op(PaintOp::Glyphs {
+        origin: Point::default(),
         color: Color::BLACK,
-        glyphs,
-        embolden: 0.0,
-        skew: 0.0,
-        coords: Vec::new(),
-        ink_bounds: Rect::new(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
-    })));
+        run: Arc::new(GlyphRun {
+            font: FontBlob {
+                id,
+                data: Arc::new(font),
+                index: 0,
+            },
+            size: 40.0,
+            glyphs,
+            embolden: 0.0,
+            skew: 0.0,
+            coords: Vec::new(),
+            ink_bounds: Rect::new(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
+        }),
+    });
     list.finish();
     list
 }
@@ -345,24 +343,27 @@ fn overlap_scene(alpha: u8, outer_group: bool) -> DisplayList {
     if outer_group {
         list.push_group(f32::from(alpha) / 255.0);
     }
-    list.push_op(PaintOp::Glyphs(Arc::new(GlyphRun {
-        font: FontBlob {
-            id: 9254,
-            index: 0,
-            data: Arc::new(smudge_test::COLR_ALPHA_OVERLAP_FONT.to_vec()),
-        },
-        size: 48.0,
+    list.push_op(PaintOp::Glyphs {
+        origin: Point::default(),
         color: Color::rgba(0, 0, 255, if outer_group { 255 } else { alpha }),
-        glyphs: vec![PositionedGlyph {
-            id: 2,
-            x: 10.0,
-            y: 75.0,
-        }],
-        embolden: 0.0,
-        skew: 0.0,
-        coords: Vec::new(),
-        ink_bounds: Rect::new(0.0, 0.0, 128.0, 128.0),
-    })));
+        run: Arc::new(GlyphRun {
+            font: FontBlob {
+                id: 9254,
+                index: 0,
+                data: Arc::new(smudge_test::COLR_ALPHA_OVERLAP_FONT.to_vec()),
+            },
+            size: 48.0,
+            glyphs: vec![PositionedGlyph {
+                id: 2,
+                x: 10.0,
+                y: 75.0,
+            }],
+            embolden: 0.0,
+            skew: 0.0,
+            coords: Vec::new(),
+            ink_bounds: Rect::new(0.0, 0.0, 128.0, 128.0),
+        }),
+    });
     if outer_group {
         list.pop_group();
     }
@@ -433,20 +434,23 @@ fn animating_the_color_glyph_alpha_matches_a_full_repaint() {
 
 fn monochrome_scene(font: FontBlob, id: u32, size: f32, color: Color) -> DisplayList {
     let mut list = DisplayList::new();
-    list.push_op(PaintOp::Glyphs(Arc::new(GlyphRun {
-        font,
-        size,
+    list.push_op(PaintOp::Glyphs {
+        origin: Point::default(),
         color,
-        glyphs: vec![PositionedGlyph {
-            id,
-            x: 6.0,
-            y: 40.0,
-        }],
-        embolden: 0.0,
-        skew: 0.0,
-        coords: vec![],
-        ink_bounds: Rect::new(0.0, 0.0, 64.0, 64.0),
-    })));
+        run: Arc::new(GlyphRun {
+            font,
+            size,
+            glyphs: vec![PositionedGlyph {
+                id,
+                x: 6.0,
+                y: 40.0,
+            }],
+            embolden: 0.0,
+            skew: 0.0,
+            coords: vec![],
+            ink_bounds: Rect::new(0.0, 0.0, 64.0, 64.0),
+        }),
+    });
     list.finish();
     list
 }

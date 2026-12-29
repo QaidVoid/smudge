@@ -11,7 +11,7 @@
 
 use std::hash::{Hash, Hasher};
 
-use smudge_core::geometry::Color;
+use smudge_core::geometry::{Color, Point};
 use smudge_core::paint::{GlyphRun, Shift};
 
 use crate::draw::GlyphPlacement;
@@ -98,16 +98,19 @@ impl Glyphs {
     /// order, and its origin in whole physical pixels from the corner of the
     /// surface.
     ///
+    /// `origin` and `color` are those of the operation that draws the run.
     /// `scale` is the number of physical pixels per logical pixel, and `shift`
     /// how far the scopes around the run move it.
     pub fn place(
         &mut self,
         run: &GlyphRun,
+        origin: Point,
+        color: Color,
         scale: f32,
         shift: Shift,
         mut on_glyph: impl FnMut(GlyphKey, i64, i64),
     ) {
-        let Some(placement) = GlyphPlacement::new(run, scale, shift) else {
+        let Some(placement) = GlyphPlacement::new(run, origin, color, scale, shift) else {
             return;
         };
         let known = self.cache.instances();
@@ -122,12 +125,12 @@ impl Glyphs {
     }
 
     /// Returns the pixels of the glyph `key`, which the last
-    /// [`Glyphs::place`] named for `run`, or `None` when its font cannot be
-    /// read or it is too large to draw.
-    pub fn mask(&mut self, key: GlyphKey, run: &GlyphRun) -> Option<GlyphMask<'_>> {
+    /// [`Glyphs::place`] named for `run` in `color`, or `None` when its font
+    /// cannot be read or it is too large to draw.
+    pub fn mask(&mut self, key: GlyphKey, run: &GlyphRun, color: Color) -> Option<GlyphMask<'_>> {
         let found = self
             .cache
-            .resolve(key.mask, &run.font, &run.coords, run.color)?;
+            .resolve(key.mask, &run.font, &run.coords, color)?;
         let mask = self.cache.cached(found)?;
         Some(GlyphMask {
             width: mask.width(),

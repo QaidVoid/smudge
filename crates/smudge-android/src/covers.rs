@@ -172,10 +172,10 @@ fn painted(op: &PaintOp, shows: bool) -> Option<Cover> {
             widths,
             color,
         } => border(*rect, *radius, *widths, *color),
-        PaintOp::Glyphs(run) => {
-            let ink = run.ink_bounds;
+        PaintOp::Glyphs { color, run, .. } => {
+            let ink = op.bounds();
             let ink = Rect::new(ink.x0 + 1.0, ink.y0 + 1.0, ink.x1 - 1.0, ink.y1 - 1.0);
-            one(ink, !run.glyphs.is_empty() && run.color.a > 0)
+            one(ink, !run.glyphs.is_empty() && color.a > 0)
         }
         PaintOp::Image { rect, tint, .. } => one(*rect, tint.is_none_or(|tint| tint.a > 0)),
         PaintOp::Path(paint) => {

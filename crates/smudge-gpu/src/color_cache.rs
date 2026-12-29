@@ -85,12 +85,13 @@ impl ColorCache {
         &mut self,
         out: &mut Scene,
         run: &GlyphRun,
+        color: Color,
         glyph: &PositionedGlyph,
         physical: f32,
         placement: Affine,
     ) -> bool {
         let (font, coords, glyph) = (&run.font, &*run.coords, glyph.id);
-        let foreground = Color::rgb(run.color.r, run.color.g, run.color.b);
+        let foreground = Color::rgb(color.r, color.g, color.b);
         let font_key = (font.id, font.index);
         if self.instances.len() >= ENTRIES || self.ids == u32::MAX {
             self.instances.clear();
@@ -138,10 +139,10 @@ impl ColorCache {
         );
         for key in [plain, colored] {
             if let Some(scene) = self.current.entries.get(&key) {
-                return append(scene.as_ref(), out, placement, run.color);
+                return append(scene.as_ref(), out, placement, color);
             }
             if let Some(scene) = self.previous.entries.get(&key) {
-                let answer = append(scene.as_ref(), out, placement, run.color);
+                let answer = append(scene.as_ref(), out, placement, color);
                 let weight = glyph_scene_weight(scene.as_ref());
                 if self.current.fits(self.current.entries.len(), weight)
                     && let Some(scene) = self.previous.entries.remove(&key)
@@ -179,7 +180,7 @@ impl ColorCache {
             Some((scene, false)) => (plain, Some(scene)),
             None => (plain, None),
         };
-        let answer = append(scene.as_ref(), out, placement, run.color);
+        let answer = append(scene.as_ref(), out, placement, color);
         let weight = glyph_scene_weight(scene.as_ref());
         if self.reserve(self.current.entries.len(), weight) {
             self.current.entries.insert(key, scene);

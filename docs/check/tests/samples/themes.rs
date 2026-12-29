@@ -370,7 +370,7 @@ fn a_theme_brings_its_own_check_mark_and_close_sign() {
                     let stroke = path.stroke.as_ref().map(|stroke| stroke.width);
                     shapes.push((path.path.bounds().width(), stroke));
                 }
-                DisplayItem::Op(PaintOp::Glyphs(run)) => {
+                DisplayItem::Op(PaintOp::Glyphs { run, .. }) => {
                     glyphs.extend(run.glyphs.iter().map(|glyph| glyph.id));
                 }
                 _ => {}

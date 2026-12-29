@@ -10,14 +10,13 @@ use super::ColorCache;
 #[test]
 fn a_cached_palette_glyph_replays_without_repainting_when_the_text_color_changes() {
     let mut cache = ColorCache::default();
-    let mut run = GlyphRun {
+    let run = GlyphRun {
         font: FontBlob {
             id: 1,
             data: Arc::new(smudge_test::COLR_FONT),
             index: 0,
         },
         size: 18.0,
-        color: Color::BLACK,
         glyphs: vec![PositionedGlyph {
             id: 1,
             x: 0.0,
@@ -29,10 +28,23 @@ fn a_cached_palette_glyph_replays_without_repainting_when_the_text_color_changes
         ink_bounds: Rect::new(0.0, 0.0, 0.0, 0.0),
     };
     let mut first = Scene::new();
-    assert!(cache.draw(&mut first, &run, &run.glyphs[0], 18.0, Affine::IDENTITY));
-    run.color = Color::rgb(128, 0, 0);
+    assert!(cache.draw(
+        &mut first,
+        &run,
+        Color::BLACK,
+        &run.glyphs[0],
+        18.0,
+        Affine::IDENTITY
+    ));
     let mut next = Scene::new();
-    assert!(cache.draw(&mut next, &run, &run.glyphs[0], 18.0, Affine::IDENTITY));
+    assert!(cache.draw(
+        &mut next,
+        &run,
+        Color::rgb(128, 0, 0),
+        &run.glyphs[0],
+        18.0,
+        Affine::IDENTITY
+    ));
     assert_eq!(
         cache.paints, 1,
         "only the cold glyph traverses its paint graph"
@@ -61,7 +73,6 @@ fn run() -> GlyphRun {
             index: 0,
         },
         size: 18.0,
-        color: Color::BLACK,
         glyphs: vec![],
         embolden: 0.0,
         skew: 0.0,
@@ -83,12 +94,26 @@ fn replaying_full_previous_generations_keeps_negative_entries_bounded() {
     for generation in 0..4 {
         let start = 10_000 + generation * len;
         for id in start..start + len {
-            assert!(!cache.draw(&mut scene, &run, &glyph(id), 18.0, Affine::IDENTITY));
+            assert!(!cache.draw(
+                &mut scene,
+                &run,
+                Color::BLACK,
+                &glyph(id),
+                18.0,
+                Affine::IDENTITY
+            ));
         }
         if generation > 0 {
             let cold = cache.paints;
             for id in start - len..start {
-                assert!(!cache.draw(&mut scene, &run, &glyph(id), 18.0, Affine::IDENTITY));
+                assert!(!cache.draw(
+                    &mut scene,
+                    &run,
+                    Color::BLACK,
+                    &glyph(id),
+                    18.0,
+                    Affine::IDENTITY
+                ));
             }
             assert_eq!(cache.paints, cold, "old negative entries are still hits");
         }
@@ -140,7 +165,14 @@ fn a_previous_scene_replays_without_overfilling_the_byte_budget() {
         );
     }
     let mut out = Scene::new();
-    assert!(cache.draw(&mut out, &run, &glyph(1), physical, Affine::IDENTITY));
+    assert!(cache.draw(
+        &mut out,
+        &run,
+        Color::BLACK,
+        &glyph(1),
+        physical,
+        Affine::IDENTITY
+    ));
     assert!(!out.encoding().draw_tags.is_empty());
     assert_eq!(cache.paints, 0);
     assert!(cache.current.weight <= super::LIMIT);
