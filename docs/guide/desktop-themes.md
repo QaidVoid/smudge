@@ -58,6 +58,14 @@ the accent.
     --text: #2b2117;
     --text-muted: #62513e;
     --border: #836d55;
+    --chart-1: #1f74d8;
+    --chart-2: #cf5410;
+    --chart-3: #008f75;
+    --chart-4: #a87200;
+    --chart-5: #d14f86;
+    --chart-6: #008a17;
+    --chart-7: #6a4ce2;
+    --chart-8: #d93a3b;
     --accent: #873c1d;
     --accent-text: contrast-color(var(--accent));
     --accent-hover: color-mix(in oklab, var(--accent), contrast-color(var(--accent-text)) 12%);

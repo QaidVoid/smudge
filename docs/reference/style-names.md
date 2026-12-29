@@ -34,6 +34,11 @@ A dot always indicates a class.
 | `progress` | Track and painted fill. [`animation-duration`](/reference/stylesheets#repeated-motion) sets the time the stripe takes | `.own-ink` and `.indeterminate` when the share is unknown |
 | `spinner` | Painted arc, which follows `width` and `height` and the stroke properties. [`animation-duration`](/reference/stylesheets#repeated-motion) sets the time of a turn | `.own-ink` keeps accent ink at the root |
 | `live-line` | Live chart, whose line paints with `color` and the stroke properties | `.own-ink` keeps accent ink at the root |
+| `chart` | Chart of data, around its legend and its plot | |
+| `chart-legend`, `chart-legend-entries`, `chart-legend-entry` | The names of the series, the box that wraps them, and one name beside its color | |
+| `chart-plot` | Axes and marks. The labels of the axes paint with `color` in its font, and the lines take the stroke properties | |
+| `chart-swatch` | The color of a series in the legend and the tooltip, drawn as the chart draws the series | |
+| `chart-tooltip`, `chart-tooltip-rows`, `chart-tooltip-row` | The values at the crosshair, their list, and one of them beside its color | The labels use `.title` and `.value` |
 | `toast-host`, `toast` | Notification stack and individual card, with a label and optional button. [`fade`](/reference/stylesheets#fade) on `toast` fades it in and out | `.success`, `.info`, `.warning` or `.error` on the card when a kind is set |
 
 `.own-ink` gives the default color rule enough specificity to apply at

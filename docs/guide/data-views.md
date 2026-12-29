@@ -200,6 +200,62 @@ A press then only moves the focus, Space goes on to your own handlers, and a scr
 
 `.accessible_label(name)` names a table for a screen reader, which says the name before the rows.
 
+## Charts
+
+`chart` draws data that is all there as lines, areas, bars, points or a pie. Its closure returns the series, each with a name and its values, and runs again when a signal that it reads changes:
+
+```rust
+use smudge::prelude::*;
+use smudge::widgets::chart::{Axis, Chart, ChartExt, ChartKind, Series, chart};
+
+fn sales() -> Element<Chart> {
+    let year = RwSignal::new(vec![12.0, 19.0, 15.0]);
+    chart(move || {
+        vec![
+            Series::new("Online", year.get()),
+            Series::new("In shops", [8.0, 7.0, 11.0]),
+        ]
+    })
+    .kind(ChartKind::Bar)
+    .x_axis(Axis::new().labels(["April", "May", "June"]))
+    .y_axis(Axis::new().title("Sales").format(|value| format!("{value} €")))
+    .accessible_label("Sales by month")
+    .height(px(280.0))
+}
+```
+
+`Series::new` puts the values at the places 0, 1, 2 and so on, which `Axis::labels` names. `Series::points` takes pairs of numbers for an axis with a scale of its own. A value that is infinite or not a number leaves a gap in a line and has no bar. For a pie, the values of a series add up to its slice. Bars and areas start at zero, because their length is what a reader compares.
+
+The numbers along an axis are round, and labels that have no room are left out, so they never overlap. `Axis::format` writes them for a unit, a date or a language, also in the tooltip. An axis follows the data unless you set an end of it with a `Scale`:
+
+```rust
+use smudge::prelude::*;
+use smudge::widgets::chart::{Axis, ChartExt, ChartKind, Scale, Series, chart};
+
+let trees = chart(|| {
+    vec![
+        Series::points("Oak", [(3.0, 1.2), (8.0, 4.5), (21.0, 9.8)]),
+        Series::points("Birch", [(2.0, 1.9), (9.0, 7.1)]).color(ColorToken::SUCCESS),
+    ]
+})
+.kind(ChartKind::Scatter)
+.x_axis(Axis::new().title("Age"))
+.y_axis(Axis::new().title("Height").scale(Scale::new().start(0.0).end(12.0)));
+```
+
+A mouse, a pen or a finger over the chart shows the values there. The chart also takes the focus. The left and right arrow keys then go from value to value, Page Up and Page Down go ten further, Home and End go to the ends, and Escape hides the values. Only the crosshair and the tooltip repaint, and the plot stays as it was drawn. In a window that reads from right to left, the chart starts at the right.
+
+Assistive technology hears a group with the name you give it and the data as a table in it, fifty rows at a time. The values that a key moves to are announced. The table takes its headings from the names of the series and the titles of the axes, so set those in the language of your app. Without them they are the words "Series", "X", "Y", "Value" and "Share".
+
+The first eight series have the theme colors `--chart-1` to `--chart-8`. Neighbors among them differ for people who do not see all colors, and each has a contrast of at least 3 to 1 with the surface in the light and the dark theme. A series after those has the color of muted text, so put small series together before you show nine. A chart of two series or more names them in a legend, and the points of up to four series also differ in their shape. `Series::color` sets a color of your own, and a stylesheet can change them all:
+
+```css
+:root { --chart-1: #6a4ce2; --chart-2: #a87200; }
+chart-plot { font-size: 11px; }
+```
+
+A chart is 240 pixels high unless you give it a height. A line has at most four points for each pixel column, however many values it has. Every bar and every point is drawn, so show hundreds of them and not thousands.
+
 ## A live chart
 
 `live_line` draws a signal while it is measured, such as a pulse or the load of a machine. The samples live in a `LiveSeries`, which keeps the newest ones and forgets the oldest. It belongs to the thread of the user interface and lives as long as you keep a handle to it, also after the view that made it is gone. That thread is busy with drawing, so a thread that measures sends its samples through a channel:

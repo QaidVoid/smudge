@@ -1,4 +1,5 @@
-//! Charts. [`live_line`] shows a signal while it is measured.
+//! Charts. [`chart`] shows data as lines, areas, bars, points or a pie, and
+//! [`live_line`] shows a signal while it is measured.
 //!
 //! A [`LiveSeries`] holds the newest samples and lives on the thread of the
 //! user interface. Another thread sends its samples through a
@@ -41,6 +42,13 @@ use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget};
 use smudge_core::window;
 use web_time::Instant;
+
+mod data;
+mod plot;
+mod scene;
+
+pub use data::{Axis, ChartKind, Scale, Series};
+pub use plot::{Chart, ChartExt, chart};
 
 /// How wide a line is unless the app says otherwise, in logical pixels.
 const LINE_WIDTH: f32 = 2.0;
@@ -218,48 +226,55 @@ impl Ring {
         });
         (f64::from(low), f64::from(high))
     }
+}
 
-    /// Draws the samples with `pen` at the places that `x` and `y` tell. Of
-    /// the ones between two gaps that share a column of pixels, only the first,
-    /// the lowest, the highest and the last count.
-    fn draw(&self, pen: &mut Pen, scale: f64, x: impl Fn(u64) -> f64, y: impl Fn(f32) -> f64) {
-        let mut column = f64::NAN;
-        let mut shared: Option<[u64; 4]> = None;
-        let put = |pen: &mut Pen, shared: Option<[u64; 4]>| {
-            let Some(mut numbers) = shared else {
-                return;
-            };
-            numbers.sort_unstable();
-            for (at, &number) in numbers.iter().enumerate() {
-                if at == 0 || numbers[at - 1] != number {
-                    pen.go(x(number), y(self.at(number)));
-                }
-            }
+/// Draws the values that `at` tells for `numbers` with `pen`, at the places that
+/// `x` and `y` tell. Of the ones between two gaps that share a column of pixels,
+/// only the first, the lowest, the highest and the last count.
+fn trace(
+    numbers: Range<u64>,
+    at: impl Fn(u64) -> f64,
+    pen: &mut Pen,
+    scale: f64,
+    x: impl Fn(u64) -> f64,
+    y: impl Fn(f64) -> f64,
+) {
+    let mut column = f64::NAN;
+    let mut shared: Option<[u64; 4]> = None;
+    let put = |pen: &mut Pen, shared: Option<[u64; 4]>| {
+        let Some(mut numbers) = shared else {
+            return;
         };
-        for number in self.numbers.clone() {
-            let value = self.at(number);
-            if value.is_nan() {
-                put(pen, shared.take());
-                pen.lift();
-                continue;
+        numbers.sort_unstable();
+        for (index, &number) in numbers.iter().enumerate() {
+            if index == 0 || numbers[index - 1] != number {
+                pen.go(x(number), y(at(number)));
             }
-            let here = (x(number) * scale).floor();
-            if here != column {
-                put(pen, shared.take());
-                column = here;
-            }
-            let [_, low, high, last] = shared.get_or_insert([number; 4]);
-            if value < self.at(*low) {
-                *low = number;
-            }
-            if value > self.at(*high) {
-                *high = number;
-            }
-            *last = number;
         }
-        put(pen, shared);
-        pen.lift();
+    };
+    for number in numbers {
+        let value = at(number);
+        if value.is_nan() {
+            put(pen, shared.take());
+            pen.lift();
+            continue;
+        }
+        let here = (x(number) * scale).floor();
+        if here != column {
+            put(pen, shared.take());
+            column = here;
+        }
+        let [_, low, high, last] = shared.get_or_insert([number; 4]);
+        if value < at(*low) {
+            *low = number;
+        }
+        if value > at(*high) {
+            *high = number;
+        }
+        *last = number;
     }
+    put(pen, shared);
+    pen.lift();
 }
 
 /// Draws lines, but not where they are too high or too low to be seen.
@@ -287,7 +302,8 @@ impl Pen {
             return;
         };
         self.line = Some([start, to]);
-        self.reach = self.reach.max(x - start.0).max((y - start.1).abs());
+        let gone = (x - start.0).abs().max((y - start.1).abs());
+        self.reach = self.reach.max(gone);
         self.stroke(from, to);
     }
 
@@ -435,11 +451,13 @@ impl Widget for LiveLine {
             reach: 0.0,
             end: None,
         };
-        ring.draw(
+        trace(
+            ring.numbers.clone(),
+            |number| f64::from(ring.at(number)),
             &mut pen,
             scale,
             |number| right - (newest - number) as f64 * step,
-            |value| base - (f64::from(value) - low) / (high - low) * height,
+            |value| base - (value - low) / (high - low) * height,
         );
         out.push(PaintOp::Path(Arc::new(PathPaint::stroked(
             pen.path, stroke,

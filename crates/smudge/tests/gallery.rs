@@ -370,6 +370,24 @@ fn the_layout_section_in_the_dark_theme() {
 }
 
 #[test]
+fn the_charts_section_in_the_light_theme() {
+    let state = Gallery::new();
+    assert_binary_snapshot!(
+        ".png",
+        section_png(&state, ColorScheme::Light, 510.0, view::charts_section)
+    );
+}
+
+#[test]
+fn the_charts_section_in_the_dark_theme() {
+    let state = Gallery::new();
+    assert_binary_snapshot!(
+        ".png",
+        section_png(&state, ColorScheme::Dark, 510.0, view::charts_section)
+    );
+}
+
+#[test]
 fn the_images_section_in_the_light_theme() {
     let state = Gallery::new();
     assert_binary_snapshot!(
@@ -967,7 +985,7 @@ fn a_start_aligned_menu_in_the_right_to_left_dark_theme() {
 #[test]
 fn asking_for_the_wanted_size_leaves_every_section_as_it_is() {
     type Section = fn(&Gallery) -> Element<Panel>;
-    let sections: [(f32, Section); 9] = [
+    let sections: [(f32, Section); 10] = [
         (580.0, view::text_section),
         (180.0, view::buttons_section),
         (440.0, view::toggles_section),
@@ -976,6 +994,7 @@ fn asking_for_the_wanted_size_leaves_every_section_as_it_is() {
         (541.0, view::overlays_section),
         (815.0, view::lists_section),
         (595.0, view::layout_section),
+        (510.0, view::charts_section),
         (185.0, view::images_section),
     ];
     for (height, section) in sections {

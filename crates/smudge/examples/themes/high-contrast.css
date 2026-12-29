@@ -7,6 +7,14 @@
     --text: #ffffff;
     --text-muted: #efefef;
     --border: #efefef;
+    --chart-1: #338ced;
+    --chart-2: #e76624;
+    --chart-3: #00a888;
+    --chart-4: #d28e05;
+    --chart-5: #e24d8b;
+    --chart-6: #0aac23;
+    --chart-7: #9887ef;
+    --chart-8: #eb6263;
     --accent: #ffea00;
     --accent-text: contrast-color(var(--accent));
     --accent-hover: color-mix(in oklab, var(--accent), contrast-color(var(--accent-text)) 12%);

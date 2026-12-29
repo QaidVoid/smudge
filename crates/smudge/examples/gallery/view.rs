@@ -14,6 +14,7 @@ use std::rc::Rc;
 use smudge::core::image::Image;
 use smudge::core::theme::ColorValue;
 use smudge::prelude::*;
+use smudge::widgets::chart::{Axis, Chart, ChartExt, ChartKind, Series, chart};
 use smudge::widgets::{
     CalendarExt, Command, CommandPaletteExt, ContextMenuExt, Date, Time, TooltipExt, autocomplete,
     checkbox, combobox, command, command_palette, date_field, dropdown, menu, menu_check_item,
@@ -1196,6 +1197,80 @@ pub(crate) fn layout_section(g: &Gallery) -> Element<Panel> {
     )
 }
 
+/// Every kind of chart, each with a crosshair for pointer and keyboard.
+pub(crate) fn charts_section(_g: &Gallery) -> Element<Panel> {
+    let months = || Axis::new().labels(["April", "May", "June", "July", "August"]);
+    let sales = || {
+        vec![
+            Series::new("Online", [12.0, 19.0, 15.0, 22.0, 27.0]),
+            Series::new("In shops", [8.0, 7.0, 11.0, 6.0, 9.0]),
+        ]
+    };
+    let trees = || {
+        let points = |up: f64| (1..12).map(f64::from).map(move |x| (x, up + x.sqrt()));
+        vec![
+            Series::points("Oak", points(1.0)),
+            Series::points("Birch", points(2.5)),
+        ]
+    };
+    let shares = || {
+        vec![
+            Series::new("Rent", [900.0]),
+            Series::new("Food", [420.0]),
+            Series::new("Travel", [310.0]),
+        ]
+    };
+    let sized = |width: f32, chart: Element<Chart>| chart.width(px(width)).height(px(180.0));
+    card(
+        "Charts",
+        stack_of([
+            group(
+                "Over time",
+                spread([
+                    sized(
+                        230.0,
+                        chart(sales)
+                            .x_axis(months())
+                            .accessible_label("Sales as lines"),
+                    ),
+                    sized(
+                        230.0,
+                        chart(sales)
+                            .kind(ChartKind::Area)
+                            .x_axis(months())
+                            .accessible_label("Sales as areas"),
+                    ),
+                ]),
+            ),
+            group(
+                "Side by side",
+                spread([
+                    sized(
+                        155.0,
+                        chart(sales)
+                            .kind(ChartKind::Bar)
+                            .x_axis(months())
+                            .accessible_label("Sales as bars"),
+                    ),
+                    sized(
+                        155.0,
+                        chart(trees)
+                            .kind(ChartKind::Scatter)
+                            .x_axis(Axis::new().title("Age"))
+                            .accessible_label("Trees"),
+                    ),
+                    sized(
+                        155.0,
+                        chart(shares)
+                            .kind(ChartKind::Pie)
+                            .accessible_label("Spending"),
+                    ),
+                ]),
+            ),
+        ]),
+    )
+}
+
 /// The image specimens, bound to one shared source signal.
 pub(crate) fn images_section(g: &Gallery) -> Element<Panel> {
     let picture = g.picture.clone();
@@ -1357,6 +1432,7 @@ pub(crate) fn gallery_page(g: &Gallery, theme: Option<Element<Panel>>) -> Elemen
                             .child(overlays_section(g))
                             .child(lists_section(g))
                             .child(layout_section(g))
+                            .child(charts_section(g))
                             .child(images_section(g)),
                     )
                     .grow(1.0),

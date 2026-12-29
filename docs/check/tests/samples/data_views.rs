@@ -276,6 +276,43 @@ fn measure(sender: smudge::core::channel::UiSender<Vec<f32>>) {
 }
 
 #[test]
+fn a_chart_of_bars() {
+    use smudge::prelude::*;
+    use smudge::widgets::chart::{Axis, Chart, ChartExt, ChartKind, Series, chart};
+
+    fn sales() -> Element<Chart> {
+        let year = RwSignal::new(vec![12.0, 19.0, 15.0]);
+        chart(move || {
+            vec![
+                Series::new("Online", year.get()),
+                Series::new("In shops", [8.0, 7.0, 11.0]),
+            ]
+        })
+        .kind(ChartKind::Bar)
+        .x_axis(Axis::new().labels(["April", "May", "June"]))
+        .y_axis(Axis::new().title("Sales").format(|value| format!("{value} €")))
+        .accessible_label("Sales by month")
+        .height(px(280.0))
+    }
+}
+
+#[test]
+fn a_chart_of_points() {
+    use smudge::prelude::*;
+    use smudge::widgets::chart::{Axis, ChartExt, ChartKind, Scale, Series, chart};
+
+    let trees = chart(|| {
+        vec![
+            Series::points("Oak", [(3.0, 1.2), (8.0, 4.5), (21.0, 9.8)]),
+            Series::points("Birch", [(2.0, 1.9), (9.0, 7.1)]).color(ColorToken::SUCCESS),
+        ]
+    })
+    .kind(ChartKind::Scatter)
+    .x_axis(Axis::new().title("Age"))
+    .y_axis(Axis::new().title("Height").scale(Scale::new().start(0.0).end(12.0)));
+}
+
+#[test]
 fn live_chart() {
     use smudge::core::channel::channel;
     use smudge::prelude::*;
