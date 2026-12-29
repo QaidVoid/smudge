@@ -3,7 +3,8 @@ name = "smudge-locale"
 description = "Translated texts and formats by language for the Smudge GUI library"
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+# The language data is generated from the Unicode CLDR.
+license = "(MIT OR Apache-2.0) AND Unicode-3.0"
 repository.workspace = true
 version.workspace = true
 

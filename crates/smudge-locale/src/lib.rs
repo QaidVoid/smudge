@@ -55,6 +55,14 @@
 //!
 //! The formats are from the Unicode CLDR. An app carries those of the languages
 //! that it names, at about two kilobytes for each.
+//!
+//! # License
+//!
+//! The code has the licenses of the other crates of Smudge, MIT or Apache-2.0.
+//! The language data in [`languages`] is generated from the
+//! [Unicode CLDR](https://cldr.unicode.org) 48.2 and has the Unicode License v3,
+//! `Unicode-3.0`, whose text is in `data/LICENSE-UNICODE` of the package. An app
+//! that lists the licenses of its parts names it too.
 
 #![forbid(unsafe_code)]
 

@@ -142,7 +142,7 @@ Hand an amount, a date or a time to a text as the string that these return, and 
 
 The clock follows the setting of the system where there is one, and the first day of the week follows the region of the person, whatever the language is. Dates are in the Gregorian calendar. The app brings the time zone, as [Dates and times](./widgets#dates-and-times) says.
 
-The data is from the Unicode CLDR and the same on every system, so a test on Linux shows what a person on Android reads.
+The data is from the [Unicode CLDR](https://cldr.unicode.org) and the same on every system, so a test on Linux shows what a person on Android reads. It has the Unicode License v3, whose text is in `data/LICENSE-UNICODE` of the `smudge-locale` package. Name it where your app lists the licenses of its parts.
 
 ## Calendars and fields
 
