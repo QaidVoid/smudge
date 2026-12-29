@@ -30,6 +30,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         a_person_moves_maximizes_and_closes_a_window_on_mutter_by_its_frame,
     ),
     (
+        "a_person_resizes_a_window_on_mutter_by_its_shadow",
+        a_person_resizes_a_window_on_mutter_by_its_shadow,
+    ),
+    (
         "a_menu_on_mutter_takes_the_keys_and_closes_with_a_press_elsewhere",
         a_menu_on_mutter_takes_the_keys_and_closes_with_a_press_elsewhere,
     ),
@@ -290,6 +294,25 @@ fn a_person_moves_maximizes_and_closes_a_window_on_mutter_by_its_frame() -> Resu
     session.click(moved(138, -85));
     let ended = wait_for(|| client.has_ended().then_some(()));
     assert!(ended.is_some(), "the window stays open");
+    assert!(client.finish(), "the client ended with an error");
+    Ok(())
+}
+
+fn a_person_resizes_a_window_on_mutter_by_its_shadow() -> Result<(), String> {
+    let session = Mutter::start("mutter-shadow")?;
+    let client = session.client("first-usual", "plain");
+    session.point((MIDDLE.0 - 150 - 6, MIDDLE.1));
+    session.press(true);
+    for _ in 0..10 {
+        session.nudge(-5, 0);
+        thread::sleep(Duration::from_millis(10));
+    }
+    session.press(false);
+    thread::sleep(ANIMATION);
+    session.click((MIDDLE.0 - 150 - 40, MIDDLE.1));
+    skip_to(&client, "plain clicked");
+    session.click((MIDDLE.0 + 150 - 10, MIDDLE.1));
+    skip_to(&client, "plain clicked");
     assert!(client.finish(), "the client ended with an error");
     Ok(())
 }

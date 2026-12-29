@@ -5,7 +5,7 @@ use std::rc::{Rc, Weak};
 use std::sync::{self, Arc};
 
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
-use smudge_core::geometry::{PixelRect, Point, Rect, Size};
+use smudge_core::geometry::{Corners, PixelRect, Point, Rect, Size};
 use smudge_core::input::{InputEvent, PointerButton};
 use smudge_core::style::Edges;
 #[cfg(feature = "gpu")]
@@ -13,7 +13,7 @@ use smudge_core::theme::ColorValue;
 use smudge_core::window::{
     BlurRegion, Capability, Cursor, ExclusiveZone, KeyboardInteractivity as Keyboard,
     LayerAttributes, OutputId, PopupPlace, ShellLayer, SurfaceId, SurfaceRole, TiledEdges,
-    WindowAttributes, WindowCommand,
+    WindowAttributes, WindowCommand, WindowShape,
 };
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_callback::{self, WlCallback};
@@ -41,6 +41,7 @@ use super::outputs::SCALE_STEPS;
 use super::pointer::Heard;
 use super::popup::Popup;
 use super::present::ShmPresenter;
+use super::shade::{Cast, Shade};
 use super::toplevel::Toplevel;
 use super::{Shell, State};
 use crate::backend::{SurfaceInfo, SurfaceRequest};
@@ -117,6 +118,18 @@ impl Role {
     }
 }
 
+/// The part of a window that nothing shows through.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Solid {
+    /// Nothing of it.
+    #[default]
+    None,
+    /// All of it, at every size.
+    All,
+    /// What is inside of its round corners at this size.
+    Inside(Corners, (u32, u32)),
+}
+
 /// The protocol objects of a window that shows.
 struct Objects {
     /// Names them in the events of the compositor.
@@ -124,8 +137,10 @@ struct Objects {
     /// Outlives the role while somebody still holds its handle.
     surface: Arc<OwnedSurface>,
     role: Role,
-    /// Whether the compositor knows that nothing shows through.
-    opaque: Cell<bool>,
+    /// Where the compositor knows that nothing shows through.
+    solid: Cell<Solid>,
+    /// The shadow around it, whose surfaces go before its own.
+    shade: RefCell<Shade>,
     viewport: Option<WpViewport>,
     fractional: Option<WpFractionalScaleV1>,
     /// What blurs behind it. It goes before the surface.
@@ -144,6 +159,7 @@ struct Objects {
 
 impl Drop for Objects {
     fn drop(&mut self) {
+        self.shade.take();
         self.blurred.take();
         if let Some(fractional) = &self.fractional {
             fractional.destroy();
@@ -242,6 +258,8 @@ pub(crate) struct Shown {
     blur: RefCell<Option<BlurRegion>>,
     /// How it sits as a surface of a desktop shell.
     layer: RefCell<LayerAttributes>,
+    /// The round corners and the shadow that the frame of the app has.
+    shape: RefCell<Option<Rc<WindowShape>>>,
     /// Whether what is behind it shows through.
     #[cfg(feature = "gpu")]
     see_through: bool,
@@ -336,7 +354,8 @@ impl Shown {
             key,
             surface: Arc::new(surface),
             role,
-            opaque: Cell::new(false),
+            solid: Cell::default(),
+            shade: RefCell::default(),
             blurred: RefCell::default(),
             framed: Cell::default(),
             drawn: Cell::new(false),
@@ -765,17 +784,91 @@ impl Shown {
 
     /// Tells the compositor what of the window is not shadow, if some of it is.
     /// The rest counts for no place and takes no clicks.
+    ///
+    /// The shadow of an ordinary window is on surfaces of its own, which count for the
+    /// window unless the compositor knows better.
     fn tell_frame(&self, objects: &Objects) {
-        let Role::Popup { object, .. } = &objects.role else {
-            return;
+        let (object, has_shadow) = match &objects.role {
+            Role::Popup { object, .. } => (object, self.shadow() != Edges::all(0)),
+            Role::Toplevel { object, .. } => {
+                let is_known = objects.framed.get().is_some();
+                (object, is_known || self.shape.borrow().is_some())
+            }
+            Role::Layer { .. } | Role::Lock(_) => return,
         };
         let frame = self.frame();
-        if self.shadow() == Edges::all(0) || objects.framed.replace(Some(frame)) == Some(frame) {
+        if !has_shadow || objects.framed.replace(Some(frame)) == Some(frame) {
             return;
         }
         let [x, y, width, height] = frame.map(|length| length as i32);
         object.set_window_geometry(x, y, width.max(1), height.max(1));
-        self.tell_region(&objects.surface);
+        if self.popup.is_some() {
+            self.tell_region(&objects.surface);
+        }
+    }
+
+    /// Lets the shadow around an ordinary window follow it with the next commit.
+    fn tell_shade(&self, objects: &Objects) {
+        let Some(toplevel) = &self.toplevel else {
+            return;
+        };
+        let shape = self.shape.borrow();
+        let fills = toplevel.is_maximized() || toplevel.is_fullscreen();
+        let shape = shape
+            .as_ref()
+            .filter(|shape| !shape.shadows.is_empty() && !fills);
+        let cast = shape.map(|shape| Cast {
+            shape: Rc::clone(shape),
+            size: (self.logical.get().0 as i32, self.logical.get().1 as i32),
+            scale: self.scale.get(),
+            tiled: toplevel.tiled(),
+            grips: toplevel.is_resizable() && self.region.borrow().is_none(),
+        });
+        let mut shade = objects.shade.borrow_mut();
+        shade.follow(&self.shell, &objects.surface, cast);
+    }
+
+    /// Takes the round corners and the shadow of the frame that the next picture has.
+    pub(super) fn reshape(&self, shape: Option<Rc<WindowShape>>) {
+        self.shape.replace(shape);
+    }
+
+    /// Returns the name of the window and the corner of `surface` on it, if that is a
+    /// part of its shadow.
+    pub(super) fn shaded_by(&self, surface: &WlSurface) -> Option<(u64, (i32, i32))> {
+        let objects = self.objects.borrow();
+        let objects = objects.as_ref()?;
+        let corner = objects.shade.borrow().corner_of(surface)?;
+        Some((objects.key, corner))
+    }
+
+    /// Tells the compositor where nothing shows through the next picture, which is
+    /// `opaque` or not.
+    fn tell_solid(&self, objects: &Objects, opaque: bool) {
+        let shape = self.shape.borrow();
+        let round = shape
+            .as_ref()
+            .filter(|shape| shape.corners != Corners::ZERO);
+        let solid = match round {
+            Some(shape) if shape.opaque => Solid::Inside(shape.corners, self.logical.get()),
+            None if opaque => Solid::All,
+            _ => Solid::None,
+        };
+        if objects.solid.replace(solid) == solid {
+            return;
+        }
+        let mut rects = Vec::new();
+        match solid {
+            Solid::None => return objects.surface.set_opaque_region(None),
+            Solid::All => rects.push([0, 0, i32::MAX, i32::MAX]),
+            Solid::Inside(corners, size) => super::shade::solid(corners, size, &mut rects),
+        }
+        let region = self.shell.compositor.create_region(&self.shell.queue, ());
+        for [x, y, width, height] in rects {
+            region.add(x, y, width, height);
+        }
+        objects.surface.set_opaque_region(Some(&region));
+        region.destroy();
     }
 
     /// Tells the compositor which part of the window with `surface` takes clicks,
@@ -945,6 +1038,7 @@ impl Shown {
     /// Hands what was asked of the surface to the compositor as one change.
     pub(crate) fn commit(&self) {
         if let Some(objects) = self.objects.borrow().as_ref() {
+            self.tell_shade(objects);
             self.tell_blur(objects);
             objects.surface.commit();
         }
@@ -972,9 +1066,7 @@ impl Shown {
 
     /// Sends all that belongs to the next picture but its pixels. They have to come
     /// with the next commit, whoever sends that, and [`presented`](Self::presented)
-    /// after it. What is behind an `opaque` picture need not be drawn. A window that
-    /// has shown an opaque one shows no other, because its clear color is fixed
-    /// while it is open.
+    /// after it. What is behind an `opaque` picture need not be drawn.
     pub(crate) fn prepare_present(&self, opaque: bool) {
         let objects = self.objects.borrow();
         let Some(objects) = objects.as_ref() else {
@@ -984,24 +1076,17 @@ impl Shown {
         objects.shows.set((self.logical.get(), self.scale.get()));
         self.await_next_frame();
         self.tell_frame(objects);
+        self.tell_shade(objects);
         self.tell_blur(objects);
+        self.tell_solid(objects, opaque);
         let Objects {
-            surface,
-            viewport,
-            opaque: known,
-            ..
+            surface, viewport, ..
         } = objects;
         if let Some(viewport) = viewport {
             let (width, height) = self.logical.get();
             viewport.set_destination(width as i32, height as i32);
         } else {
             surface.set_buffer_scale((self.scale.get() / SCALE_STEPS) as i32);
-        }
-        if opaque && !known.replace(true) {
-            let region = self.shell.compositor.create_region(&self.shell.queue, ());
-            region.add(0, 0, i32::MAX, i32::MAX);
-            surface.set_opaque_region(Some(&region));
-            region.destroy();
         }
     }
 
@@ -1089,7 +1174,7 @@ impl Shown {
     /// Returns whether what is behind the window shows through it.
     #[cfg(feature = "gpu")]
     pub(crate) fn is_see_through(&self) -> bool {
-        self.see_through
+        self.see_through || self.is_framed()
     }
 
     /// Returns what lends the handles of the window, while it has a surface.
@@ -1162,6 +1247,7 @@ impl LayerWindow {
             region: RefCell::default(),
             blur: RefCell::default(),
             layer: RefCell::new(layer),
+            shape: RefCell::default(),
             #[cfg(feature = "gpu")]
             see_through: matches!(
                 attributes.clears_with(true),
@@ -1200,6 +1286,11 @@ impl LayerWindow {
         self.0.has_keyboard()
     }
 
+    /// Shows the next frame with this shape of the frame that the app draws.
+    pub(crate) fn reshape(&self, shape: Option<Rc<WindowShape>>) {
+        self.0.reshape(shape);
+    }
+
     /// Returns what the windows of this module can do.
     pub(crate) fn capabilities(&self) -> Vec<Capability> {
         self.0.shell.capabilities()
@@ -1222,6 +1313,7 @@ impl LayerWindow {
                 shown.region.replace(region);
                 if let Some(objects) = shown.objects.borrow().as_ref() {
                     shown.tell_region(&objects.surface);
+                    shown.tell_shade(objects);
                     objects.surface.commit();
                 }
             }
@@ -1310,6 +1402,12 @@ impl LayerWindow {
     pub(crate) fn tiled(&self) -> TiledEdges {
         let toplevel = self.0.toplevel.as_ref();
         toplevel.map(Toplevel::tiled).unwrap_or_default()
+    }
+
+    /// Returns whether the compositor shows the window as the one that a person uses.
+    pub(crate) fn active(&self) -> bool {
+        let toplevel = self.0.toplevel.as_ref();
+        toplevel.is_some_and(Toplevel::is_active)
     }
 
     /// Returns whether the compositor has yet to tell when to draw the next

@@ -85,6 +85,8 @@ use wayland_client::protocol::wl_region::{self, WlRegion};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_shm::{self, Format, WlShm};
+use wayland_client::protocol::wl_subcompositor::{self, WlSubcompositor};
+use wayland_client::protocol::wl_subsurface::{self, WlSubsurface};
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle};
 use wayland_protocols::ext::background_effect::v1::client::{
@@ -166,6 +168,7 @@ mod popup;
 mod present;
 #[cfg(feature = "a11y")]
 mod reader;
+mod shade;
 mod tablet;
 mod text_input;
 mod toplevel;
@@ -211,6 +214,8 @@ pub(crate) struct Shell {
     popups: Option<XdgWmBase>,
     /// Missing where the compositor draws no frames around windows.
     decorations: Option<ZxdgDecorationManagerV1>,
+    /// What lets a window consist of several surfaces.
+    parts: Option<WlSubcompositor>,
     /// What names windows for other programs. Missing where the compositor cannot.
     exporter: Option<ZxdgExporterV2>,
     /// Missing where windows have no icons of their own.
@@ -335,6 +340,17 @@ impl Shell {
         open.find_map(|window| window.name_of(surface))
     }
 
+    /// Returns the name of the window that hears of the pointer over `surface`, and the
+    /// corner of the surface on it. That is also so for the shadow of the window.
+    fn under(&self, surface: &WlSurface) -> Option<(u64, (i32, i32))> {
+        if let Some(key) = self.owner(surface) {
+            return Some((key, (0, 0)));
+        }
+        let windows = self.windows.borrow();
+        let mut open = windows.iter().filter_map(|(_, window)| window.upgrade());
+        open.find_map(|window| window.shaded_by(surface))
+    }
+
     /// Names `memory` to the compositor as a picture of `size` pixels in
     /// `format`, and lets `released` turn true whenever it lets go of it.
     fn buffer(
@@ -454,6 +470,7 @@ impl Prepared {
             capabilities,
             popups,
             decorations: globals.bind(&queue, 1..=1, ()).ok(),
+            parts: globals.bind(&queue, 1..=1, ()).ok(),
             exporter: globals.bind(&queue, 1..=1, ()).ok(),
             icons: globals.bind(&queue, 1..=1, ()).ok(),
             icon_sizes: RefCell::default(),
@@ -1294,6 +1311,8 @@ ignore!(
     ZxdgDecorationManagerV1 in zxdg_decoration_manager_v1,
     ZxdgExporterV2 in zxdg_exporter_v2,
     WpViewporter in wp_viewporter,
+    WlSubcompositor in wl_subcompositor,
+    WlSubsurface in wl_subsurface,
     XdgActivationV1 in xdg_activation_v1,
     WpFractionalScaleManagerV1 in wp_fractional_scale_manager_v1,
     ZxdgOutputManagerV1 in zxdg_output_manager_v1,

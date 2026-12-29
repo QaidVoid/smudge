@@ -86,7 +86,7 @@ fn framed(options: impl Into<WindowOptions>) -> WindowOptions {
     }
     options
         .client_frame
-        .get_or_insert_with(|| Rc::new(|content| window_frame(content).into_any()));
+        .get_or_insert_with(|| Rc::new(|content| window_frame(content).floating().into_any()));
     options
 }
 

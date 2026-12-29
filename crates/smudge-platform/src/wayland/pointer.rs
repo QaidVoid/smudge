@@ -7,6 +7,7 @@ use smudge_core::geometry::Point;
 use smudge_core::input::{GesturePhase, InputEvent, Pointer, PointerButton};
 use wayland_client::protocol::wl_pointer::{self, Axis, ButtonState, WlPointer};
 use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
+use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 
 use super::cursor::Face;
@@ -116,6 +117,8 @@ pub(super) struct Mouse {
     /// The serial of the event that put it there.
     entered: u32,
     position: Point,
+    /// The part of the shadow of the window that it is over.
+    part: Option<WlSurface>,
     /// The buttons that are down, in the order they went down, each with its
     /// press.
     pressed: Vec<(u32, Press)>,
@@ -363,6 +366,12 @@ pub(super) fn button(code: u32) -> PointerButton {
     }
 }
 
+/// Returns where `x` and `y` of a surface are on its window, on which the surface has
+/// this `corner`.
+pub(super) fn point_on(corner: (i32, i32), x: f64, y: f64) -> Point {
+    point(x + f64::from(corner.0), y + f64::from(corner.1))
+}
+
 pub(super) fn point(x: f64, y: f64) -> Point {
     Point {
         x: x as f32,
@@ -428,6 +437,7 @@ impl Dispatch<WlSeat, u32> for State {
                 over: None,
                 entered: 0,
                 position: Point::default(),
+                part: None,
                 pressed: Vec::new(),
                 scrolled: Scrolled::default(),
             });
@@ -467,9 +477,12 @@ impl Dispatch<WlPointer, u32> for State {
                 surface_x,
                 surface_y,
             } => {
-                mouse.over = shell.owner(&surface);
+                let under = shell.under(&surface);
+                mouse.over = under.map(|(key, _)| key);
+                mouse.part = shell.owner(&surface).is_none().then_some(surface);
                 mouse.entered = serial;
-                mouse.position = point(surface_x, surface_y);
+                let corner = under.map(|(_, corner)| corner).unwrap_or_default();
+                mouse.position = point_on(corner, surface_x, surface_y);
                 let (over, position) = (mouse.over, mouse.position);
                 if let Some((key, window)) = over.and_then(|key| Some((key, shell.window(key)?))) {
                     mouse.show(&window);
@@ -485,7 +498,9 @@ impl Dispatch<WlPointer, u32> for State {
                 surface_y,
                 ..
             } => {
-                mouse.position = point(surface_x, surface_y);
+                let under = mouse.part.as_ref().and_then(|part| shell.under(part));
+                let corner = under.map(|(_, corner)| corner).unwrap_or_default();
+                mouse.position = point_on(corner, surface_x, surface_y);
                 press = mouse.pressed.last().map(|(_, press)| press.clone());
                 InputEvent::pointer_moved(mouse.position)
             }

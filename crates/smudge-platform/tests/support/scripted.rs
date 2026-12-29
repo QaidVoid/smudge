@@ -6,6 +6,7 @@
 //! client that breaks a rule of the protocol.
 
 use std::fs::File;
+use std::mem;
 use std::os::fd::AsFd;
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
@@ -98,6 +99,8 @@ use wayland_server::protocol::{
     wl_seat::{self, Capability, WlSeat},
     wl_shm::{self, WlShm},
     wl_shm_pool::{self, WlShmPool},
+    wl_subcompositor::{self, WlSubcompositor},
+    wl_subsurface::{self, WlSubsurface},
     wl_surface::{self, WlSurface},
     wl_touch::{self, WlTouch},
 };
@@ -397,6 +400,8 @@ pub(crate) struct Desk {
     monitors: Vec<Monitor>,
     /// Every surface that a client ever made.
     pub(crate) surfaces: Vec<Surface>,
+    /// Every surface that a client ever made a part of another one.
+    pub(crate) parts: Vec<Part>,
     /// Whether the compositor blurs what is behind windows, and who hears of that.
     blurs: bool,
     effects: Vec<EffectManager>,
@@ -491,11 +496,13 @@ pub(crate) struct Surface {
     /// The buffer of the next commit, or none to show nothing from then on.
     attached: Option<Option<WlBuffer>>,
     damage: Vec<[i32; 4]>,
-    frame: Option<WlCallback>,
+    frames: Vec<WlCallback>,
     destination: Option<(i32, i32)>,
+    /// The part of the buffer that it shows, if not all.
+    source: Option<[f64; 4]>,
     scale: i32,
     /// Where the client said that nothing shows through, in logical pixels.
-    opaque: Option<[i32; 4]>,
+    pub(crate) opaque: Option<Vec<[i32; 4]>>,
     /// Where the client said that it takes clicks, if it takes them not everywhere,
     /// and what the next commit makes of that.
     pub(crate) clickable: Option<Vec<[i32; 4]>>,
@@ -509,6 +516,37 @@ pub(crate) struct Surface {
     pub(crate) picture: Option<Picture>,
     /// What each commit with a buffer said that changed.
     pub(crate) presents: Vec<Vec<[i32; 4]>>,
+    /// The size that it showed after each commit, and its parts then.
+    pub(crate) shades: Vec<((i32, i32), Vec<Piece>)>,
+}
+
+/// A surface that is a part of another one, and changes only together with it.
+pub(crate) struct Part {
+    surface: Surface,
+    above: WlSurface,
+    /// Whether the client put it below the other one.
+    is_below: bool,
+    put: (i32, i32),
+    /// What its last commit made of it, and what the last one of the other surface
+    /// showed of that.
+    next: Option<Piece>,
+    shown: Option<Piece>,
+    /// How often the client committed it.
+    pub(crate) commits: usize,
+}
+
+/// What a [`Part`] shows.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Piece {
+    /// Its corner on the other surface, and its size.
+    pub(crate) place: [i32; 4],
+    /// The part of the picture.
+    pub(crate) source: [f64; 4],
+    pub(crate) picture: (i32, i32),
+    /// The strongest alpha of the picture.
+    pub(crate) dark: u8,
+    /// Where it takes clicks, from its own corner.
+    pub(crate) clickable: Vec<[i32; 4]>,
 }
 
 /// The pixels of a surface and how large they show.
@@ -689,6 +727,8 @@ pub(crate) struct Toplevel {
     told: Vec<(u32, (i32, i32))>,
     /// The size that it answered last.
     answered: Option<(i32, i32)>,
+    /// What of the surface the client says is the window.
+    pub(crate) framed: Option<[i32; 4]>,
 }
 
 impl Toplevel {
@@ -760,6 +800,7 @@ impl Desk {
         if offer.names {
             display.create_global::<Desk, ZxdgExporterV2, ()>(1, ());
         }
+        display.create_global::<Desk, WlSubcompositor, ()>(1, ());
         if offer.fractions {
             display.create_global::<Desk, WpViewporter, ()>(1, ());
             display.create_global::<Desk, WpFractionalScaleManagerV1, ()>(1, ());
@@ -774,6 +815,7 @@ impl Desk {
             display,
             monitors: Vec::new(),
             surfaces: Vec::new(),
+            parts: Vec::new(),
             blurs: offer.blurs == Some(true),
             effects: Vec::new(),
             holds_frames: false,
@@ -1016,6 +1058,95 @@ impl Desk {
         role.close();
     }
 
+    /// Returns what lies below the surface numbered `at` as a part of it.
+    pub(crate) fn pieces(&self, at: usize) -> Vec<Piece> {
+        self.pieces_of(&self.surfaces[at].object)
+    }
+
+    fn pieces_of(&self, object: &WlSurface) -> Vec<Piece> {
+        let each = self.parts.iter().filter(|part| part.above == *object);
+        each.filter_map(|part| part.shown.clone()).collect()
+    }
+
+    /// Returns the surface of the first part of the one numbered `at` that takes a
+    /// click at `x` and `y` of that, and the place on it.
+    pub(crate) fn part_at(&self, at: usize, x: i32, y: i32) -> Option<(WlSurface, f64, f64)> {
+        let above = &self.surfaces[at].object;
+        let mut each = self.parts.iter().filter(|part| part.above == *above);
+        each.find_map(|part| {
+            let piece = part.shown.as_ref()?;
+            let (x, y) = (x - piece.place[0], y - piece.place[1]);
+            let hears = |[left, top, width, height]: &[i32; 4]| {
+                (*left..left + width).contains(&x) && (*top..top + height).contains(&y)
+            };
+            let is_hit = piece.clickable.iter().any(hears);
+            is_hit.then(|| (part.surface.object.clone(), f64::from(x), f64::from(y)))
+        })
+    }
+
+    /// Keeps what the client committed to `object`, if it is a part of another surface,
+    /// and returns whether it is one.
+    fn commit_part(&mut self, object: &WlSurface) -> bool {
+        let Some(part) = self.parts.iter_mut().find(|part| part.surface.is(object)) else {
+            return false;
+        };
+        part.commits += 1;
+        assert!(part.is_below, "a part covers the window");
+        let surface = &mut part.surface;
+        let buffer = surface.attached.take().flatten().expect("a picture");
+        let pixels: &Pixels = buffer.data().expect("shared memory");
+        let picture = pixels.size;
+        let source = surface.source.expect("a part of the picture");
+        let [x, y, width, height] = source;
+        assert!(
+            x >= 0.0
+                && y >= 0.0
+                && x + width <= f64::from(picture.0)
+                && y + height <= f64::from(picture.1),
+            "{source:?} is not in the picture of {picture:?}"
+        );
+        let clicks = surface.clicks.take();
+        if let Some(clicks) = clicks {
+            surface.clickable = clicks;
+        }
+        let (width, height) = surface.destination.expect("a size");
+        let alphas = pixels.read();
+        part.next = Some(Piece {
+            place: [0, 0, width, height],
+            source,
+            picture,
+            dark: alphas
+                .iter()
+                .skip(3)
+                .step_by(4)
+                .copied()
+                .max()
+                .expect("a pixel"),
+            clickable: surface
+                .clickable
+                .clone()
+                .expect("it says where it takes clicks"),
+        });
+        true
+    }
+
+    /// Shows the parts of `object` as they were committed.
+    fn show_parts(&mut self, object: &WlSurface) {
+        for part in self.parts.iter_mut().filter(|part| part.above == *object) {
+            let (x, y) = part.put;
+            part.shown = part.next.clone().map(|piece| {
+                let [_, _, width, height] = piece.place;
+                let place = [x, y, width, height];
+                Piece { place, ..piece }
+            });
+        }
+        let pieces = self.pieces_of(object);
+        let surface = self.surface(object);
+        if let Some(shows) = surface.picture.as_ref().and_then(|picture| picture.shows) {
+            surface.shades.push((shows, pieces));
+        }
+    }
+
     /// Runs `event` with the pointer of the client whose surface is numbered
     /// `at`, and that surface.
     pub(crate) fn point(&mut self, at: usize, event: impl Fn(&WlPointer, &WlSurface)) {
@@ -1218,7 +1349,8 @@ impl Desk {
     }
 
     fn surface(&mut self, object: &WlSurface) -> &mut Surface {
-        let mut each = self.surfaces.iter_mut();
+        let parts = self.parts.iter_mut().map(|part| &mut part.surface);
+        let mut each = self.surfaces.iter_mut().chain(parts);
         each.find(|one| one.object == *object).expect("a surface")
     }
 
@@ -1274,7 +1406,7 @@ impl Desk {
         if let Some(blur) = surface.blur.take() {
             surface.blurred = blur;
         }
-        let frame = surface.frame.take();
+        let frames = mem::take(&mut surface.frames);
         let damage = std::mem::take(&mut surface.damage);
         let attached = surface.attached.take();
         if let (Some(None), Some(popup)) = (&attached, &mut surface.popup) {
@@ -1396,17 +1528,17 @@ impl Desk {
             let (wide, high) = surface
                 .destination
                 .unwrap_or((width / surface.scale, height / surface.scale));
-            let covers = |[x, y, width, height]: [i32; 4]| {
-                x <= 0
-                    && y <= 0
-                    && x.saturating_add(width) >= wide
-                    && y.saturating_add(height) >= high
+            let covers = |[x, y, width, height]: &[i32; 4]| {
+                *x <= 0
+                    && *y <= 0
+                    && x.saturating_add(*width) >= wide
+                    && y.saturating_add(*height) >= high
             };
             surface.picture = Some(Picture {
                 size: pixels.size,
                 shows: surface.destination,
                 scale: surface.scale,
-                opaque: surface.opaque.is_some_and(covers),
+                opaque: surface.opaque.iter().flatten().any(covers),
                 format: pixels.format,
                 pixels: whole,
             });
@@ -1435,7 +1567,7 @@ impl Desk {
             );
         }
         self.serial = serial;
-        self.callbacks.extend(frame);
+        self.callbacks.extend(frames);
         if let Some(name) = entered {
             let mut each = self.monitors.iter();
             let monitor = each.find(|one| one.screen.name == name);
@@ -1550,6 +1682,7 @@ macro_rules! offer {
 
 offer!(
     WlCompositor,
+    WlSubcompositor,
     ZxdgOutputManagerV1,
     ZwlrLayerShellV1,
     WpViewporter,
@@ -1987,8 +2120,9 @@ requests!(
                 left: 0,
                 attached: None,
                 damage: Vec::new(),
-                frame: None,
+                frames: Vec::new(),
                 destination: None,
+                source: None,
                 opaque: None,
                 clickable: None,
                 clicks: None,
@@ -1999,12 +2133,63 @@ requests!(
                 blur: None,
                 picture: None,
                 presents: Vec::new(),
+                shades: Vec::new(),
             });
         }
         wl_compositor::Request::CreateRegion { id } => {
             init.init(id, Area::default());
         }
         _ => {}
+    }
+);
+
+requests!(
+    WlSubcompositor,
+    (),
+    wl_subcompositor,
+    |desk, _, request, _, init| {
+        if let wl_subcompositor::Request::GetSubsurface {
+            id,
+            surface,
+            parent,
+        } = request
+        {
+            init.init(id, surface.clone());
+            let mut each = desk.surfaces.iter();
+            let at = each.position(|one| one.is(&surface)).expect("a surface");
+            desk.parts.push(Part {
+                surface: desk.surfaces.remove(at),
+                above: parent,
+                is_below: false,
+                put: (0, 0),
+                next: None,
+                shown: None,
+                commits: 0,
+            });
+        }
+    }
+);
+
+requests!(
+    WlSubsurface,
+    WlSurface,
+    wl_subsurface,
+    |desk, _, request, surface, _| {
+        let mut each = desk.parts.iter_mut();
+        let part = each.find(|part| part.surface.is(surface));
+        let part = part.expect("a part");
+        match request {
+            wl_subsurface::Request::SetPosition { x, y } => part.put = (x, y),
+            wl_subsurface::Request::PlaceBelow { sibling } => {
+                part.is_below = sibling == part.above;
+            }
+            wl_subsurface::Request::SetDesync => panic!("a part changes on its own"),
+            wl_subsurface::Request::Destroy => {
+                assert!(part.surface.alive, "a part goes before its surface");
+                (part.next, part.shown) = (None, None);
+            }
+            _ => {}
+        }
     }
 );
 
@@ -2062,7 +2247,11 @@ requests!(
     wl_surface,
     |desk, object, request, _, init| {
         if matches!(request, wl_surface::Request::Commit) {
-            return desk.commit(object);
+            if desk.commit_part(object) {
+                return;
+            }
+            desk.commit(object);
+            return desk.show_parts(object);
         }
         let surface = desk.surface(object);
         match request {
@@ -2091,9 +2280,9 @@ requests!(
             wl_surface::Request::Damage { .. } => surface.damage.push(EVERYTHING),
             wl_surface::Request::SetBufferScale { scale } => surface.scale = scale,
             wl_surface::Request::SetOpaqueRegion { region } => {
-                surface.opaque = region.and_then(|region| {
+                surface.opaque = region.map(|region| {
                     let area: &Area = region.data().expect("a region");
-                    area.lock().expect("nothing panicked").first().copied()
+                    area.lock().expect("nothing panicked").clone()
                 });
             }
             wl_surface::Request::SetInputRegion { region } => {
@@ -2105,7 +2294,7 @@ requests!(
             }
             wl_surface::Request::Frame { callback } => {
                 surface.trace.push(String::from("frame"));
-                surface.frame = Some(init.init(callback, ()));
+                surface.frames.push(init.init(callback, ()));
             }
             wl_surface::Request::Destroy => {
                 let popup = surface.popup.as_ref();
@@ -2158,8 +2347,17 @@ requests!(
     WlSurface,
     wp_viewport,
     |desk, _, request, surface, _| {
-        if let wp_viewport::Request::SetDestination { width, height } = request {
-            desk.surface(surface).destination = Some((width, height));
+        match request {
+            wp_viewport::Request::SetDestination { width, height } => {
+                desk.surface(surface).destination = Some((width, height));
+            }
+            wp_viewport::Request::SetSource {
+                x,
+                y,
+                width,
+                height,
+            } => desk.surface(surface).source = Some([x, y, width, height]),
+            _ => {}
         }
     }
 );
@@ -2386,6 +2584,7 @@ requests!(
                     decorated: None,
                     told: Vec::new(),
                     answered: None,
+                    framed: None,
                 };
                 let surface = desk.surface(surface);
                 surface.trace.push(String::from("get_toplevel"));
@@ -2414,8 +2613,13 @@ requests!(
                 width,
                 height,
             } => {
-                if let Some(popup) = &mut desk.surface(surface).popup {
-                    popup.framed = Some([x, y, width, height]);
+                let framed = Some([x, y, width, height]);
+                let surface = desk.surface(surface);
+                if let Some(popup) = &mut surface.popup {
+                    popup.framed = framed;
+                }
+                if let Some(toplevel) = &mut surface.toplevel {
+                    toplevel.framed = framed;
                 }
             }
             _ => {}

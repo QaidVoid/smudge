@@ -78,6 +78,9 @@ mod scripted;
 #[path = "support/server.rs"]
 mod server;
 #[cfg(target_os = "linux")]
+#[path = "support/shades.rs"]
+mod shades;
+#[cfg(target_os = "linux")]
 #[path = "support/toplevels.rs"]
 mod toplevels;
 #[cfg(target_os = "linux")]
@@ -351,6 +354,7 @@ mod linux {
             .chain(crate::input_methods::CHECKS)
             .chain(crate::popups::CHECKS)
             .chain(crate::toplevels::CHECKS)
+            .chain(crate::shades::CHECKS)
             .chain(crate::first_windows::CHECKS)
             .chain(crate::blur::CHECKS)
             .chain(crate::gpu::CHECKS)
@@ -873,8 +877,8 @@ mod linux {
         let session = Wayland::start("ends", UNION)?;
         let mut client = Client::start(session.x11_client(&this("first"))?);
         client.say("open dialog plain");
-        let both = wait_for(|| (session.titles().len() == 2).then_some(()));
-        assert!(both.is_some(), "a window is missing");
+        let (_, second) = client.until(|line| line == "dialog focused true");
+        assert!(second.is_some(), "the second window does not open");
         client.say("close plain");
         assert!(client.finish(), "the client ended with an error");
         Ok(())

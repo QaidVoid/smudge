@@ -543,6 +543,7 @@ impl Pane {
         self.geometry = observe_size(self.geometry, physical, scale, maximized);
         self.geometry.fullscreen = self.backend.fullscreen();
         self.geometry.tiled = self.backend.tiled();
+        self.geometry.active = self.backend.active();
         app.set_window_state(self.geometry);
         if !scale.is_finite() || scale <= 0.0 {
             return Ok(());
@@ -651,6 +652,8 @@ impl Pane {
         app.set_damage_areas(areas);
         #[cfg(not(target_arch = "wasm32"))]
         let blur = app.frame_blur();
+        #[cfg(all(feature = "wayland", target_os = "linux"))]
+        let shape = app.frame_shape();
         let started = app.now();
         self.pacing.begin();
         let output = match refreshed {
@@ -664,6 +667,10 @@ impl Pane {
             && let Some(blur) = blur.take()
         {
             self.backend.request(SurfaceRequest::Command(blur));
+        }
+        #[cfg(all(feature = "wayland", target_os = "linux"))]
+        if let Backend::Layer(window) = &self.backend {
+            window.reshape(shape.borrow().clone());
         }
         self.rendered = true;
         #[cfg(feature = "_devtools")]

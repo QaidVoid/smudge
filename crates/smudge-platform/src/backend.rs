@@ -751,6 +751,21 @@ impl Backend {
         }
     }
 
+    /// Returns whether the window system shows the window as the active one, as far as
+    /// it tells apart from the focus.
+    pub(crate) fn active(&self) -> bool {
+        match *self {
+            #[cfg(all(
+                feature = "embed",
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ))]
+            Backend::Embedded(ref window) => window.state().active,
+            #[cfg(all(feature = "wayland", target_os = "linux"))]
+            Backend::Layer(ref window) => window.active(),
+            _ => false,
+        }
+    }
+
     /// Returns whether the app stops while there is no surface. A window from
     /// another crate can lose its surface because nobody looks at the app,
     /// whose timers then wait while it hears from other threads.

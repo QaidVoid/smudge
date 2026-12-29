@@ -1,6 +1,7 @@
 //! The GPU renderer on windows, drawn by a software
 //! Vulkan driver into memory that the scripted compositor can read.
 
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -48,12 +49,19 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
 /// How far a color of the two renderers may be apart.
 pub(crate) const NEAR: u8 = 2;
 
+/// The same along curves and letters, whose edges the two smooth in their own ways.
+const CURVES: u8 = 90;
+
 /// The variable that names the drivers which the Vulkan loader looks at.
 const DRIVERS: &str = "VK_DRIVER_FILES";
 
 /// Returns the description of a Vulkan driver that draws on the processor, or
-/// `None` after the reason to skip a check was printed.
+/// `None` after the reason to skip a check was printed. One that the environment
+/// names comes first.
 pub(crate) fn software() -> Option<PathBuf> {
+    if let Some(named) = env::var_os(DRIVERS) {
+        return Some(named.into());
+    }
     let installed = fs::read_dir("/usr/share/vulkan/icd.d")
         .into_iter()
         .flatten();
@@ -110,24 +118,33 @@ fn look(compositor: &Scripted, client: &mut Client, at: usize) -> (Vec<String>, 
     (trace, picture.expect("it still does"))
 }
 
+/// Not every driver that draws on the processor shows what is behind a window, so
+/// only the scenes that need no such driver say who drew them.
 fn the_gpu_draws_what_the_cpu_draws() -> Result<(), String> {
     let Some(driver) = software() else {
         return Ok(());
     };
     let scenes = [
-        ("first", "", 0, true),
-        ("first-framed", "", 0, true),
-        ("blurs-first", "", 0, false),
-        ("strip", "", 0, true),
-        ("glass", "", 0, false),
-        ("menus", "open menu root below 10 4 40 20 100 60", 1, false),
-        ("first", "open popup plain", 1, true),
-        ("locker", "lock", 0, true),
+        ("first", "", 0, true, true),
+        ("first-framed", "", 0, true, false),
+        ("first-usual", "", 0, false, false),
+        ("blurs-first", "", 0, false, false),
+        ("strip", "", 0, true, true),
+        ("glass", "", 0, false, false),
+        (
+            "menus",
+            "open menu root below 10 4 40 20 100 60",
+            1,
+            false,
+            false,
+        ),
+        ("first", "open popup plain", 1, true, true),
+        ("locker", "lock", 0, true, true),
     ];
-    for (name, line, at, opaque) in scenes {
+    for (name, line, at, opaque, everywhere) in scenes {
         let [cpu, gpu] = ["cpu", "gpu"].map(|choice| {
             let framed = Offer {
-                decorations: false,
+                decorations: everywhere,
                 blurs: Some(false),
                 ..offer(&[WIDE])
             };
@@ -141,14 +158,14 @@ fn the_gpu_draws_what_the_cpu_draws() -> Result<(), String> {
                 client.say(line);
             }
             let look = look(&compositor, &mut client, at);
-            if choice == "gpu" && opaque {
+            if choice == "gpu" && everywhere {
                 assert!(is_driven(&compositor, at), "the processor draws {name}");
             }
             if line == "lock" {
                 client.say("unlock");
             }
             assert!(client.finish(), "{name} on the {choice}");
-            if choice == "gpu" && opaque {
+            if choice == "gpu" && everywhere {
                 assert_clean(&compositor);
             }
             look
@@ -158,11 +175,12 @@ fn the_gpu_draws_what_the_cpu_draws() -> Result<(), String> {
         assert_eq!(cpu.opaque, opaque, "{name}");
         let place = |one: &Picture| (one.size, one.shows, one.scale, one.opaque);
         assert_eq!(place(&gpu), place(&cpu), "{name}");
+        let near = if name == "first-usual" { CURVES } else { NEAR };
         let channels = if opaque { 3 } else { 4 };
         let pairs = gpu.pixels.chunks(4).zip(cpu.pixels.chunks(4));
         let far = pairs.filter(|(one, other)| {
             let mut each = one[..channels].iter().zip(&other[..channels]);
-            each.any(|(one, other)| one.abs_diff(*other) > NEAR)
+            each.any(|(one, other)| one.abs_diff(*other) > near)
         });
         assert_eq!(far.count(), 0, "other pixels in {name}");
     }

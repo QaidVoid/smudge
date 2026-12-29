@@ -101,7 +101,7 @@ impl Blurred {
 
 /// Fills `rects` with the whole pixels of `region` in a window whose content has the
 /// corner and the size `frame`.
-fn cover(region: &BlurRegion, frame: [u32; 4], rects: &mut Vec<[i32; 4]>) {
+pub(super) fn cover(region: &BlurRegion, frame: [u32; 4], rects: &mut Vec<[i32; 4]>) {
     let [x, y, width, height] = frame.map(|length| i32::try_from(length).unwrap_or(i32::MAX));
     let whole = [x, y, x.saturating_add(width), y.saturating_add(height)];
     match region {

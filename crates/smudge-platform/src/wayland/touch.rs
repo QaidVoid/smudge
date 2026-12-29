@@ -8,7 +8,7 @@ use wayland_client::protocol::wl_touch::{self, WlTouch};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use web_time::Instant;
 
-use super::pointer::{Press, Seats, point};
+use super::pointer::{Press, Seats, point_on};
 use super::{Shell, State};
 
 /// The touch screens of a seat, which count as one.
@@ -46,6 +46,8 @@ struct Finger {
     /// The window it went down on, which hears of it until it is up.
     window: u64,
     position: Point,
+    /// The corner of the surface that it went down on, on the window.
+    corner: (i32, i32),
     press: Press,
 }
 
@@ -154,7 +156,9 @@ impl Dispatch<WlTouch, u32> for State {
                     seats.cancel(&before);
                 }
                 let id = PointerId(seats.last_pointer + 1);
-                let (Some(window), Some(seat)) = (shell.owner(&surface), seats.seat(global)) else {
+                let (Some((window, corner)), Some(seat)) =
+                    (shell.under(&surface), seats.seat(global))
+                else {
                     return;
                 };
                 let press = Press::new(&seat.handle, serial);
@@ -164,13 +168,14 @@ impl Dispatch<WlTouch, u32> for State {
                 if screen.fingers.is_empty() {
                     screen.clock = Clock::default();
                 }
-                let position = point(x, y);
+                let position = point_on(corner, x, y);
                 let pointer = Pointer::touch(id).with_time(screen.clock.moment(time));
                 screen.fingers.push(Finger {
                     number,
                     id,
                     window,
                     position,
+                    corner,
                     press: press.clone(),
                 });
                 seats.last_pointer = id.0;
@@ -192,7 +197,7 @@ impl Dispatch<WlTouch, u32> for State {
                 let Some(finger) = each.find(|finger| finger.number == number) else {
                     return;
                 };
-                finger.position = point(x, y);
+                finger.position = point_on(finger.corner, x, y);
                 let input = InputEvent::PointerMoved {
                     position: finger.position,
                     pointer: Pointer::touch(finger.id).with_time(time),

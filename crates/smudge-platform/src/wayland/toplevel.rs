@@ -71,6 +71,8 @@ struct Told {
     fixed: TiledEdges,
     /// Whether nobody sees the window.
     suspended: bool,
+    /// Whether it looks like the one that a person uses.
+    active: bool,
 }
 
 /// The window commands that the compositor has, as far as it said so.
@@ -206,6 +208,11 @@ impl Toplevel {
     /// Returns whether the app draws the frame, which the compositor leaves to it.
     pub(super) fn is_framed(&self) -> bool {
         self.decorated && self.bare.get()
+    }
+
+    /// Returns whether a person may resize the window.
+    pub(super) fn is_resizable(&self) -> bool {
+        self.resizable.get()
     }
 
     /// Returns the ordinary window that a dialog belongs to, also when one of its
@@ -400,6 +407,7 @@ impl Toplevel {
             .with_maximized(self.is_maximized())
             .with_fullscreen(self.is_fullscreen())
             .with_tiled(self.tiled())
+            .with_active(self.is_active())
             .with_resizable(self.resizable.get())
     }
 
@@ -440,6 +448,11 @@ impl Toplevel {
     /// Returns the edges that touch another window or the edge of the screen.
     pub(super) fn tiled(&self) -> TiledEdges {
         self.now.get().tiled
+    }
+
+    /// Returns whether the compositor says that a person uses the window.
+    pub(super) fn is_active(&self) -> bool {
+        self.now.get().active
     }
 
     /// Returns whether the compositor says that nobody sees the window.
@@ -591,6 +604,7 @@ impl Dispatch<XdgToplevel, u64> for State {
                             left: is(Is::ConstrainedLeft),
                         },
                         suspended: is(Is::Suspended),
+                        active: is(Is::Activated),
                     });
                 }
             }

@@ -23,7 +23,7 @@ use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_v2::{self, ZwpTabletV
 
 use super::State;
 use super::cursor::Face;
-use super::pointer::{Press, Seats, button, point};
+use super::pointer::{Press, Seats, button, point_on};
 use super::touch::Clock;
 use super::window::Shown;
 
@@ -48,6 +48,8 @@ struct Tool {
     /// What the app knows it by, with its last pressure and tilt.
     pointer: Pointer,
     position: Point,
+    /// The corner of the surface under it on the window.
+    corner: (i32, i32),
     /// The buttons that are down, of which the tip is one, in the order they went
     /// down.
     pressed: Vec<(PointerButton, Press)>,
@@ -286,6 +288,7 @@ impl Dispatch<ZwpTabletSeatV2, u32> for State {
                     entered: 0,
                     pointer: Pointer::pen(PointerId(0)),
                     position: Point::default(),
+                    corner: (0, 0),
                     pressed: Vec::new(),
                     moved: false,
                     change: None,
@@ -366,7 +369,9 @@ impl Dispatch<ZwpTabletToolV2, ()> for State {
                 let Some(tool) = seats.tool(place) else {
                     return;
                 };
-                tool.over = shell.owner(&surface).map(|window| (window, tablet));
+                let under = shell.under(&surface);
+                tool.over = under.map(|(window, _)| (window, tablet));
+                tool.corner = under.map(|(_, corner)| corner).unwrap_or_default();
                 tool.entered = serial;
                 tool.pointer.id = id;
                 tool.position = Point::default();
@@ -413,7 +418,7 @@ impl Dispatch<ZwpTabletToolV2, ()> for State {
                 capability: WEnum::Value(Capability::Tilt),
             } => tool.pointer.tilt = Some((0.0, 0.0)),
             Event::Motion { x, y } => {
-                tool.position = point(x, y);
+                tool.position = point_on(tool.corner, x, y);
                 tool.moved = true;
             }
             Event::Pressure { pressure } => {

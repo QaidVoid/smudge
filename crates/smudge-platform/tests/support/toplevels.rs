@@ -14,7 +14,7 @@ use smudge_core::image::Image;
 use smudge_core::input::{Handled, Key};
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::Role;
-use smudge_core::style::{pct, px};
+use smudge_core::style::{Shadow, pct, px};
 use smudge_core::timer::after;
 use smudge_core::widget::panel;
 use smudge_core::window::{
@@ -2549,6 +2549,7 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
         "first"
         | "first-framed"
         | "first-usual"
+        | "first-cast"
         | "first-hidden"
         | "first-hidden-framed"
         | "first-hidden-last"
@@ -2562,7 +2563,14 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
         _ => return None,
     });
     let client_frame: Option<ClientFrame> = match name {
-        "opens-usual" | "first-usual" => Some(Rc::new(|content| window_frame(content).into_any())),
+        "opens-usual" | "first-usual" => Some(Rc::new(|content| {
+            window_frame(content).floating().into_any()
+        })),
+        "first-cast" => Some(Rc::new(|content| {
+            let cast = Shadow::new(Point { x: 0.0, y: 2.0 }, 6.0, Color::BLACK);
+            let all = panel().width(pct(100.0)).height(pct(100.0)).child(content);
+            all.shadows(Rc::<[Shadow]>::from([cast])).into_any()
+        })),
         _ if name.ends_with("-framed") => Some(Rc::new(frame)),
         _ => None,
     };
