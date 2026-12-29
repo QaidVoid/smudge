@@ -90,6 +90,10 @@ type ActionHandler = Rc<RefCell<dyn FnMut()>>;
 /// focusable button labeled with the message, pressed with Enter or Space.
 /// A toast may have both a press handler and an action.
 ///
+/// A toast that stays until it is closed, see [`Toast::duration`], is such a
+/// button without a handler too, so that the keyboard and assistive technology
+/// can close it.
+///
 /// ```
 /// use smudge_core::reactive::{RwSignal, prelude::*};
 /// use smudge_widgets::{Toast, ToastKind, Toasts};
@@ -141,7 +145,8 @@ impl Toast {
     /// Shows the toast for `duration` instead of [`TOAST_DURATION`], or
     /// [`TOAST_ACTION_DURATION`] for one with an action. A duration too long
     /// for the clock to count, such as [`Duration::MAX`], keeps the toast
-    /// until it is closed.
+    /// until it is closed. Its card is then a focusable button labeled with
+    /// the message, which a press, Enter, Space and Escape close.
     pub fn duration(mut self, duration: Duration) -> Toast {
         self.duration = Some(duration);
         self
@@ -201,11 +206,11 @@ struct Shown {
 /// A handle that shows toasts, which [`toast_host`] draws. It is cheap to
 /// clone, and every clone shows toasts in the same host.
 ///
-/// A toast with neither an action nor a press handler never takes the
-/// keyboard focus. The action button of a toast with an action, and the
-/// card of one with [`Toast::on_press`], take it as any button does; see
-/// [`Toast`]. A
-/// screen reader hears a toast through the host's announcer, politely, or
+/// A toast that leaves on its own, with neither an action nor a press handler,
+/// never takes the keyboard focus. The action button of a toast with an
+/// action, and the card of one with [`Toast::on_press`] or of one that stays
+/// until it is closed, take it as any button does. See [`Toast`]. A screen
+/// reader hears a toast through the host's announcer, politely, or
 /// at once for one shown with [`Toasts::show_urgent`] or
 /// [`Toasts::show_kind`] with [`ToastKind::Error`].
 #[derive(Clone)]
@@ -257,7 +262,7 @@ impl Toasts {
 
     /// Shows `message` for `duration`, as [`Toasts::show`] does. A duration
     /// too long for the clock to count, such as [`Duration::MAX`], keeps the
-    /// toast until it is pressed.
+    /// toast until it is closed, as [`Toast::duration`] tells.
     pub fn show_for(&self, message: impl Into<String>, duration: Duration) {
         self.show_toast(Toast::new(message).duration(duration));
     }
@@ -569,18 +574,22 @@ fn toast(toasts: &Toasts, id: u64) -> Element<Panel> {
         Some(kind) => card.class(kind.class()),
         None => card,
     };
-    let card = match shown.on_press {
-        Some(on_press) => card
-            .focusable()
+    let stays = now().checked_add(shown.duration).is_none();
+    let card = if stays || shown.on_press.is_some() {
+        card.focusable()
             .activate_on_keys()
             .role(Role::Button)
             .accessible_label(shown.message)
-            .on_press(move || {
-                (on_press.borrow_mut())();
-                pressed.dismiss(id);
-            }),
-        None => card.on_press(move || pressed.dismiss(id)),
+    } else {
+        card
     };
+    let on_press = shown.on_press;
+    let card = card.on_press(move || {
+        if let Some(on_press) = &on_press {
+            (on_press.borrow_mut())();
+        }
+        pressed.dismiss(id);
+    });
     match shown.action {
         Some((text, on_press)) => {
             let acted = toasts.clone();

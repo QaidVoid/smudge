@@ -9,7 +9,7 @@ use smudge_core::element::Placement;
 use smudge_core::geometry::{Color, Point, Rect};
 use smudge_core::input::Key;
 use smudge_core::reactive::RwSignal;
-use smudge_core::semantics::Politeness;
+use smudge_core::semantics::{Politeness, Role};
 use smudge_core::theme::{ColorToken, Theme};
 use smudge_test::Harness;
 use smudge_text::{TextSystem, text_input};
@@ -625,6 +625,46 @@ fn a_card_with_on_press_runs_it_on_a_press_or_enter_and_closes() {
     assert_eq!(presses.get(), 1);
     assert!(shown(&mut harness).is_empty());
     assert_eq!(focused(&mut harness).as_deref(), Some("Name"));
+}
+
+#[test]
+fn a_toast_that_stays_closes_with_the_keyboard_and_gives_the_focus_back() {
+    for key in [Key::Enter, Key::Space, Key::Escape] {
+        let (mut harness, toasts) = scene();
+        toasts.show_for("Toast stays", Duration::MAX);
+        harness.settle();
+        assert_eq!(focused(&mut harness).as_deref(), Some("Name"));
+        harness.press_key(Key::Tab);
+        harness.settle();
+        assert_eq!(focused(&mut harness).as_deref(), Some("Toast stays"));
+        harness.press_key(key.clone());
+        harness.settle();
+        assert!(shown(&mut harness).is_empty(), "{key:?}");
+        assert_eq!(focused(&mut harness).as_deref(), Some("Name"));
+    }
+}
+
+#[test]
+fn assistive_technology_closes_a_toast_that_stays() {
+    let (mut harness, toasts) = scene();
+    toasts.show("Toast leaves");
+    toasts.show_for("Toast stays", Duration::MAX);
+    harness.settle();
+    let nodes = harness.app().semantics_nodes();
+    let mut buttons = nodes.iter().filter(|node| {
+        node.role == Role::Button
+            && node
+                .label
+                .as_deref()
+                .is_some_and(|l| l.starts_with("Toast"))
+    });
+    let card = buttons.next().expect("the toast that stays is a button");
+    assert!(buttons.next().is_none(), "one that leaves is none");
+    assert_eq!(card.label.as_deref(), Some("Toast stays"));
+    let id = card.id;
+    assert!(harness.app().press(id));
+    harness.settle();
+    assert_eq!(shown(&mut harness), ["Toast leaves"]);
 }
 
 #[test]
