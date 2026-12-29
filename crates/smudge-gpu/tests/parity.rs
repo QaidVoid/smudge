@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use smudge_core::app::{App, AppConfig, RepaintMode};
 use smudge_core::element::Element;
+use smudge_core::filter::Filter;
 use smudge_core::geometry::{Color, Corners, Point, Size};
 use smudge_core::renderer::Renderer;
 use smudge_core::style::{Align, Edges, FontFamily, Length, Shadow, px};
@@ -572,6 +573,146 @@ const TOLERANCES: &[Tolerance] = &[
         mean: 2.0,
         max: 101,
         over_eight: 0.0215,
+    },
+    Tolerance {
+        scene: "grayscale",
+        scale: 1.0,
+        mean: 0.1002,
+        max: 50,
+        over_eight: 0.00251,
+    },
+    Tolerance {
+        scene: "grayscale",
+        scale: 2.0,
+        mean: 0.0566,
+        max: 59,
+        over_eight: 0.00112,
+    },
+    Tolerance {
+        scene: "brightness",
+        scale: 1.0,
+        mean: 0.0988,
+        max: 66,
+        over_eight: 0.00176,
+    },
+    Tolerance {
+        scene: "brightness",
+        scale: 2.0,
+        mean: 0.0583,
+        max: 68,
+        over_eight: 0.00084,
+    },
+    Tolerance {
+        scene: "contrast",
+        scale: 1.0,
+        mean: 0.1182,
+        max: 81,
+        over_eight: 0.00226,
+    },
+    Tolerance {
+        scene: "contrast",
+        scale: 2.0,
+        mean: 0.0665,
+        max: 80,
+        over_eight: 0.00107,
+    },
+    Tolerance {
+        scene: "saturate",
+        scale: 1.0,
+        mean: 0.1145,
+        max: 81,
+        over_eight: 0.00221,
+    },
+    Tolerance {
+        scene: "saturate",
+        scale: 2.0,
+        mean: 0.0699,
+        max: 80,
+        over_eight: 0.00109,
+    },
+    Tolerance {
+        scene: "faint blur",
+        scale: 1.0,
+        mean: 0.0835,
+        max: 45,
+        over_eight: 0.00200,
+    },
+    Tolerance {
+        scene: "faint blur",
+        scale: 2.0,
+        mean: 0.0466,
+        max: 15,
+        over_eight: 0.00017,
+    },
+    Tolerance {
+        scene: "small blur",
+        scale: 1.0,
+        mean: 0.0716,
+        max: 9,
+        over_eight: 0.0,
+    },
+    Tolerance {
+        scene: "small blur",
+        scale: 2.0,
+        mean: 0.0469,
+        max: 6,
+        over_eight: 0.0,
+    },
+    Tolerance {
+        scene: "large blur",
+        scale: 1.0,
+        mean: 0.1392,
+        max: 3,
+        over_eight: 0.0,
+    },
+    Tolerance {
+        scene: "large blur",
+        scale: 2.0,
+        mean: 0.079,
+        max: 5,
+        over_eight: 0.0,
+    },
+    Tolerance {
+        scene: "nested filters",
+        scale: 1.0,
+        mean: 0.4754,
+        max: 3,
+        over_eight: 0.0,
+    },
+    Tolerance {
+        scene: "nested filters",
+        scale: 2.0,
+        mean: 0.4943,
+        max: 3,
+        over_eight: 0.0,
+    },
+    Tolerance {
+        scene: "turned filters",
+        scale: 1.0,
+        mean: 0.3983,
+        max: 9,
+        over_eight: 0.0,
+    },
+    Tolerance {
+        scene: "turned filters",
+        scale: 2.0,
+        mean: 0.3843,
+        max: 9,
+        over_eight: 0.0,
+    },
+    Tolerance {
+        scene: "filtered text",
+        scale: 1.0,
+        mean: 1.1214,
+        max: 41,
+        over_eight: 0.04020,
+    },
+    Tolerance {
+        scene: "filtered text",
+        scale: 2.0,
+        mean: 0.3405,
+        max: 14,
+        over_eight: 0.00005,
     },
 ];
 
@@ -2666,7 +2807,56 @@ fn scenes() -> &'static [Scene] {
         ("turned gradients in text", || turned(gradients_in_text())),
         ("turned colr emoji", || turned(colr_emoji())),
         ("twice turned box grid", || turned(turned(box_grid()))),
+        ("grayscale", || filtered(Filter::new().grayscale(0.8))),
+        ("brightness", || filtered(Filter::new().brightness(1.4))),
+        ("contrast", || filtered(Filter::new().contrast(1.6))),
+        ("saturate", || filtered(Filter::new().saturate(2.0))),
+        ("faint blur", || filtered(Filter::new().blur(0.6))),
+        ("small blur", || filtered(Filter::new().blur(2.0))),
+        ("large blur", || filtered(Filter::new().blur(9.0))),
+        ("nested filters", nested_filters),
+        ("turned filters", || turned(nested_filters())),
+        ("filtered text", || {
+            let filter = Filter::new().blur(1.5).brightness(1.2);
+            panel().child(text_lines().filter(filter))
+        }),
     ]
+}
+
+/// Translucent boxes and images under `filter`, partly outside of the window
+/// and of a clip.
+fn filtered(filter: Filter) -> Element<Panel> {
+    panel()
+        .child(at(0.0, 0.0, 240.0, 180.0).background(Color::rgb(230, 236, 244)))
+        .child(
+            at(-10.0, -10.0, 130.0, 110.0)
+                .filter(filter)
+                .child(at(0.0, 0.0, 70.0, 60.0).background(Color::rgb(230, 60, 60)))
+                .child(at(40.0, 20.0, 70.0, 60.0).background(Color::rgba(250, 220, 60, 160))),
+        )
+        .child(
+            at(110.0, 40.0, 70.0, 90.0)
+                .clip(true)
+                .child(images().filter(filter)),
+        )
+}
+
+/// A filtered group in a translucent filtered group.
+fn nested_filters() -> Element<Panel> {
+    panel()
+        .child(at(0.0, 0.0, 240.0, 180.0).background(Color::rgb(40, 120, 200)))
+        .child(
+            at(20.0, 15.0, 150.0, 110.0)
+                .opacity(0.7)
+                .filter(Filter::new().blur(3.0).grayscale(0.5))
+                .background(Color::rgb(240, 240, 230))
+                .child(
+                    at(20.0, 15.0, 80.0, 60.0)
+                        .filter(Filter::new().blur(1.0).saturate(1.8))
+                        .corner_radius(8.0)
+                        .background(Color::rgb(220, 80, 120)),
+                ),
+        )
 }
 
 /// Returns `scene` rotated and skewed around the middle of the window.

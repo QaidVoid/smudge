@@ -8,6 +8,7 @@
 mod color_cache;
 mod color_painter;
 mod encoder;
+mod filter;
 mod pipeline_cache;
 mod renderer;
 mod surface;

@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use smudge_core::brush::Brush;
+use smudge_core::filter::{Part, Scope};
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::paint::{DisplayItem, ExternalTable, GlyphRun, PaintOp, Shift};
 use smudge_core::path::{FillRule, LineCap, LineJoin, Path, PathPaint, Segment, Stroke};
@@ -64,6 +65,12 @@ pub(crate) enum Walked<'a> {
     /// The transform that the operations from here on are drawn under, or `None`
     /// when they are upright.
     Turn(Option<Turn>),
+    /// A picture that was filtered before, and the pixels of it that show.
+    Picture {
+        /// Its scope in the display list.
+        scope: usize,
+        area: PixelRect,
+    },
     /// The start of a clip under a transform, whose every pixel needs coverage,
     /// until the matching [`Walked::Close`].
     Cut(TurnedShape),
@@ -105,6 +112,7 @@ pub(crate) fn walk<'a>(
     items: &'a [DisplayItem],
     surface: Surface,
     root: PixelRect,
+    from: From<'_>,
 ) {
     clips.clear();
     clips.push((Some(root), false));
@@ -112,11 +120,21 @@ pub(crate) fn walk<'a>(
     // The clip that operations see, always the top of `clips`, and the offset
     // operations and clips are translated by, the sum of the open scopes.
     let mut current = Some(root);
-    let mut offset = Shift::default();
-    let mut near = reach(current, offset, surface.scale);
-    let mut turns = Turns::default();
+    let mut offset = from.offset;
+    let mut turns = Turns {
+        now: from.turn,
+        around: Vec::new(),
+    };
+    let mut near = match &turns.now {
+        None => reach(current, offset, surface.scale),
+        Some(turn) => turn.near(current, offset),
+    };
     let mut cut;
-    for (index, item) in items.iter().enumerate() {
+    if turns.now.is_some() {
+        on_item(Walked::Turn(turns.now));
+    }
+    let mut rest = items.iter().enumerate();
+    while let Some((index, item)) = rest.next() {
         match item {
             DisplayItem::Op(op) => {
                 let bounds = op.bounds();
@@ -205,6 +223,17 @@ pub(crate) fn walk<'a>(
                 }
                 current = clips.last().and_then(|(clip, _)| *clip);
             }
+            DisplayItem::PushFilter(_) => {
+                if let Some((scope, area, count)) = from.picture(index) {
+                    if let Some(area) = area.zip(current).and_then(|(area, by)| area.intersect(by))
+                    {
+                        on_item(Walked::Picture { scope, area });
+                    }
+                    if count > 0 {
+                        rest.nth(count - 1);
+                    }
+                }
+            }
             // An item added after this renderer draws nothing here.
             _ => {}
         }
@@ -214,6 +243,42 @@ pub(crate) fn walk<'a>(
                 Some(turn) => turn.near(current, offset),
             };
         }
+    }
+}
+
+/// Where the walk through a list or a part of it starts, and what was made
+/// before for it.
+#[derive(Copy, Clone, Default)]
+pub(crate) struct From<'a> {
+    /// The place of the first item in the whole list.
+    pub(crate) first: usize,
+    /// The offset that the items start at.
+    pub(crate) offset: Shift,
+    /// The transform that they start under.
+    pub(crate) turn: Option<Turn>,
+    /// The parts of the list that are filtered, and what is known of each.
+    pub(crate) scopes: &'a [Scope],
+    pub(crate) parts: &'a [Part],
+    /// How many pixels lie between the corner of the surface and that of the
+    /// rectangles of the parts, on both axes.
+    pub(crate) margin: u32,
+}
+
+impl From<'_> {
+    /// Returns the scope that the item at `index` of the walk opens, the pixels of
+    /// its picture that are there, and how many items belong to it.
+    #[cold]
+    #[inline(never)]
+    fn picture(&self, index: usize) -> Option<(usize, Option<PixelRect>, usize)> {
+        let start = self.first + index;
+        let at = self.scopes.iter().position(|scope| scope.start == start)?;
+        let output = self.parts[at].output;
+        let area = (output.width > 0).then(|| PixelRect {
+            x: output.x.saturating_sub(self.margin),
+            y: output.y.saturating_sub(self.margin),
+            ..output
+        });
+        Some((at, area, self.scopes[at].items.end - start))
     }
 }
 
@@ -592,6 +657,12 @@ pub(crate) enum Step {
     /// The transform of the operations from here on, as its index in
     /// [`RasterPlan::turns`], or `None` when they are upright.
     Turn(Option<usize>),
+    /// A picture that was filtered before, and the pixels of it that show.
+    Picture {
+        /// Its scope in the display list.
+        scope: usize,
+        area: PixelRect,
+    },
     /// The start of a clip under a transform.
     Cut {
         /// The index of the clip in [`RasterPlan::cuts`].
@@ -658,7 +729,15 @@ impl RasterPlan {
     /// always balance. The caller treats the index of a planned operation
     /// as an operation item, which holds because only [`DisplayItem::Op`]
     /// entries become [`Step::Op`].
-    pub(crate) fn build(&mut self, items: &[DisplayItem], scale: f32, width: u32, height: u32) {
+    ///
+    /// `root` is the part of the surface that the steps are for.
+    pub(crate) fn build(
+        &mut self,
+        items: &[DisplayItem],
+        surface: Surface,
+        root: PixelRect,
+        from: From<'_>,
+    ) {
         self.steps.clear();
         self.coverage.clear();
         self.turns.clear();
@@ -706,6 +785,12 @@ impl RasterPlan {
                         turns.len() - 1
                     })));
                 }
+                Walked::Picture { scope, area } => {
+                    steps.push(Step::Picture { scope, area });
+                    if let Some(&group) = open.last() {
+                        widen(steps, group, area);
+                    }
+                }
                 Walked::Cut(cut) => {
                     open.push(steps.len());
                     steps.push(Step::Cut {
@@ -719,17 +804,9 @@ impl RasterPlan {
             &mut self.clips,
             &mut self.offsets,
             items,
-            Surface {
-                scale,
-                width,
-                height,
-            },
-            PixelRect {
-                x: 0,
-                y: 0,
-                width,
-                height,
-            },
+            surface,
+            root,
+            from,
         );
         while !self.open.is_empty() {
             close(&mut self.steps, &mut self.open);
@@ -994,6 +1071,20 @@ impl Layers {
             }
         }
         self.spare.push(layer.pixels);
+    }
+
+    /// Draws `area` of a finished picture, whose pixels cover `region`, into the
+    /// innermost open layer, or into `base` when no layer is open.
+    pub(crate) fn picture(
+        &mut self,
+        base: &mut Canvas<'_>,
+        pixels: &[u8],
+        region: PixelRect,
+        area: PixelRect,
+    ) {
+        route(&mut self.open, base, area, &mut |target, part| {
+            composite(pixels, region, target, part, |_| |_| 255);
+        });
     }
 
     /// Draws `op` into `area` of the innermost open layer, or of `base` when

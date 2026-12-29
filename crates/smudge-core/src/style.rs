@@ -13,6 +13,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::brush::{BoxGradient, Brush};
+use crate::filter::Filter;
 use crate::geometry::{Color, Point, Rect};
 use crate::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
 use crate::text::{TextRole, TextScale};
@@ -521,6 +522,7 @@ pub(crate) enum StyleField {
     Transition,
     Transform,
     TransformOrigin,
+    Filter,
 }
 
 /// Fields explicitly set by builders or by a patch, independent of value.
@@ -620,6 +622,9 @@ impl PropSet {
         copy!(Transition, paint.transition);
         if self.contains(StyleField::Transform) {
             style.paint.set_transform(source.paint.transform());
+        }
+        if self.contains(StyleField::Filter) {
+            style.paint.set_filter(source.paint.filter());
         }
         if self.contains(StyleField::TransformOrigin) {
             style
@@ -1131,6 +1136,19 @@ impl PaintProps {
         }
     }
 
+    /// Returns the filter that changes the picture of the node and everything in
+    /// it, or `None` when it shows as it is drawn.
+    pub fn filter(&self) -> Option<Filter> {
+        self.rare.as_ref()?.filter
+    }
+
+    /// Sets what [`PaintProps::filter`] returns.
+    pub fn set_filter(&mut self, filter: Option<Filter>) {
+        if filter != self.filter() {
+            Rc::make_mut(self.rare.get_or_insert_default()).filter = filter;
+        }
+    }
+
     /// Returns `own`, the stroke a shape has without a style, with the width,
     /// the cap and the join this style sets. What the style leaves unset stays
     /// as it is in `own`.
@@ -1261,6 +1279,7 @@ pub(crate) struct Rare {
     pub(crate) transform: Option<Transform>,
     /// The point that the transform leaves in place, as shares of the box.
     pub(crate) origin: Option<Point>,
+    pub(crate) filter: Option<Filter>,
 }
 
 /// What a gradient of a style paints.

@@ -45,7 +45,9 @@ fn an_encoder_that_goes_leaves_no_view_texture_in_the_renderer() {
     let before = textures();
     let mut encoder = Encoder::new(1024);
     let frame = app.frame();
-    encoder.prepare_views(&device, &queue, &mut renderer, &[&frame], 40, 30);
+    encoder
+        .prepare_views(&device, &queue, &mut renderer, &[&frame], 40, 30)
+        .expect("the device draws");
     assert_eq!(textures(), before + 1);
     encoder.release_views(&mut renderer);
     drop(encoder);

@@ -10,8 +10,10 @@
 //! A node remembers only the number of its plane, which is zero in the window
 //! itself, so a node outside of every transform costs one comparison.
 
+use crate::filter::{self, Filter};
 use crate::geometry::{Point, Rect};
 use crate::paint::Shift;
+use crate::style::Style;
 use crate::transform::Affine;
 
 use super::{PaintedBounds, WidgetId, WidgetTree};
@@ -25,7 +27,31 @@ const OPEN: Rect = Rect {
     y1: 1.0e9,
 };
 
-/// The plane that a node with a transform opens.
+/// How a plane is laid onto the one around it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Laid {
+    /// The transform, in the paint coordinates of the owner of the plane.
+    pub(super) by: Affine,
+    /// How far what lies on it is blurred, in its own logical pixels.
+    pub(super) blur: f32,
+}
+
+impl Laid {
+    const FLAT: Laid = Laid {
+        by: Affine::IDENTITY,
+        blur: 0.0,
+    };
+}
+
+/// Returns whether a node with `style` needs a plane of its own. One with a
+/// blur does, because what lies outside of the clips around it shows inside
+/// them.
+pub(super) fn opens(style: &Style) -> bool {
+    let blurs = |filter: Filter| filter.parts[0] > 0.0;
+    style.paint.transform().is_some() || style.paint.filter().is_some_and(blurs)
+}
+
+/// The plane that a node with a transform or a blur opens.
 #[derive(Clone, Copy, Debug)]
 struct Plane {
     owner: WidgetId,
@@ -36,9 +62,8 @@ struct Plane {
     /// The shift of the owner, which leads from its paint coordinates to those
     /// of the plane around it.
     shift: Shift,
-    /// The transform as it was last drawn, in the paint coordinates of the
-    /// owner.
-    by: Affine,
+    /// How it was last drawn.
+    laid: Laid,
 }
 
 impl Plane {
@@ -48,7 +73,7 @@ impl Plane {
         let at = self.shift.point(Point::default());
         let back = Point { x: -at.x, y: -at.y };
         Affine::translation(back)
-            .then(self.by)
+            .then(self.laid.by)
             .then(Affine::translation(at))
     }
 }
@@ -80,17 +105,17 @@ impl Planes {
         Some(number)
     }
 
-    /// Returns the transform that `id`, which lies on `plane`, was last drawn
-    /// with when it opened that plane.
-    pub(super) fn turned(&self, plane: u16, id: WidgetId) -> Option<Affine> {
+    /// Returns how `id`, which lies on `plane`, was last drawn when it opened
+    /// that plane.
+    pub(super) fn turned(&self, plane: u16, id: WidgetId) -> Option<Laid> {
         let plane = self.get(plane)?;
-        (plane.owner == id).then_some(plane.by)
+        (plane.owner == id).then_some(plane.laid)
     }
 
-    /// Takes the transform that the owner of `plane` is drawn with from now on.
-    pub(super) fn turn(&mut self, plane: u16, by: Affine) {
+    /// Takes how the owner of `plane` is drawn from now on.
+    pub(super) fn turn(&mut self, plane: u16, laid: Laid) {
         if let Some(plane) = self.get_mut(plane) {
-            plane.by = by;
+            plane.laid = laid;
         }
     }
 
@@ -134,11 +159,27 @@ impl Planes {
         map
     }
 
+    /// Returns how far the blurs of `plane` and of those around it carry what
+    /// lies on it, in logical pixels of the window. `scale` is that of the
+    /// window.
+    fn spread(&self, mut plane: u16, scale: f32) -> f32 {
+        let mut pixels = 0.0;
+        while let Some(at) = self.get(plane) {
+            if at.laid.blur > 0.0 {
+                let stretch = self.to_window(plane).stretch() * f64::from(scale);
+                pixels += filter::reach(at.laid.blur, stretch);
+            }
+            plane = at.around;
+        }
+        pixels / scale
+    }
+
     /// Returns `bounds` as they lie in the window, a little larger than they
     /// are drawn there. `scale` is that of the window.
     #[inline(never)]
     pub(super) fn flatten(&self, bounds: &PaintedBounds, scale: f32) -> PaintedBounds {
         let map = self.to_window(bounds.plane);
+        let spread = self.spread(bounds.plane, scale);
         let grown = |rect: Rect, room: f32| {
             Rect::new(
                 rect.x0 - room,
@@ -155,7 +196,7 @@ impl Planes {
                 .max(rect.y0.abs())
                 .max(rect.x1.abs())
                 .max(rect.y1.abs());
-            grown(rect, room + far.min(1.0e6) * 1.0e-6)
+            grown(rect, room + spread + far.min(1.0e6) * 1.0e-6)
         };
         let edge = 1.0 / scale;
         let mut clip = OPEN;
@@ -213,7 +254,28 @@ impl WidgetTree {
     /// Returns the transform that `id` was last drawn with, in its paint
     /// coordinates, or `None` when it never had one.
     pub(super) fn turned(&self, id: WidgetId) -> Option<Affine> {
-        self.planes.turned(self.plane(id), id)
+        (self.planes.turned(self.plane(id), id)).map(|laid| laid.by)
+    }
+
+    /// Returns `extent` of what `id` holds as it is drawn, in the same
+    /// coordinates.
+    pub(super) fn laid_extent(&self, id: WidgetId, extent: Rect) -> Rect {
+        let Some(plane) = self.opened(id) else {
+            return extent;
+        };
+        let rect = plane.laid.by.rect(extent);
+        if plane.laid.blur <= 0.0 {
+            return rect;
+        }
+        let around = self.planes.to_window(plane.around).stretch() * f64::from(self.scale);
+        let stretch = plane.laid.by.stretch();
+        let room = filter::reach(plane.laid.blur, stretch * around) / around as f32;
+        Rect::new(
+            rect.x0 - room,
+            rect.y0 - room,
+            rect.x1 + room,
+            rect.y1 + room,
+        )
     }
 
     /// Returns what the parent of `id` clips it to, on the plane of the parent.
@@ -358,7 +420,7 @@ impl WidgetTree {
     }
 
     /// Opens a plane for each node that waits to be painted and has a transform
-    /// for the first time.
+    /// or a blur for the first time.
     pub(super) fn open_planes(&mut self) {
         if !self.transforms_mounted {
             return;
@@ -366,8 +428,7 @@ impl WidgetTree {
         let mut at = 0;
         while let Some(&id) = self.paint_queue.get(at) {
             at += 1;
-            let turns =
-                (self.nodes.get(id)).is_some_and(|node| node.resolved.paint.transform().is_some());
+            let turns = (self.nodes.get(id)).is_some_and(|node| opens(&node.resolved));
             if turns && self.opened(id).is_none() {
                 self.open_plane(id);
             }
@@ -381,7 +442,7 @@ impl WidgetTree {
             around: node.plane,
             clip: node.clip,
             shift: node.paint_shift,
-            by: Affine::IDENTITY,
+            laid: Laid::FLAT,
         };
         let Some(number) = self.planes.open(plane) else {
             return;

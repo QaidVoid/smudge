@@ -127,7 +127,9 @@ impl WidgetTree {
     /// view has another such scope around it alone. A node drawn below full opacity wraps
     /// itself and its subtree in a
     /// [`PushGroup`](crate::paint::DisplayItem::PushGroup) at that opacity
-    /// and a matching [`PopGroup`](crate::paint::DisplayItem::PopGroup). One
+    /// and a matching [`PopGroup`](crate::paint::DisplayItem::PopGroup). Inside
+    /// of that, one with a filter has a
+    /// [`PushFilter`](crate::paint::DisplayItem::PushFilter). One
     /// with a transform has a
     /// [`PushTransform`](crate::paint::DisplayItem::PushTransform) around that
     /// group. A hidden node, one at no opacity and one that its transform
@@ -225,11 +227,7 @@ impl WidgetTree {
 
     /// Returns the extent of `id` as it is drawn, in the same coordinates.
     fn shown_extent(&self, id: WidgetId) -> Rect {
-        let extent = self.extent(id);
-        match self.turned(id) {
-            None => extent,
-            Some(by) => by.rect(extent),
-        }
+        self.laid_extent(id, self.extent(id))
     }
 
     /// Notes that the extent of `id` may differ, and with it that of the
@@ -381,6 +379,15 @@ impl WidgetTree {
         if grouped {
             list.push_group(node.opacity);
         }
+        let filter = match self.filters.is_empty() {
+            true => None,
+            false => self.filters.get(id),
+        };
+        if let Some(filter) = filter {
+            whole = false;
+            pieces = None;
+            list.push_filter(*filter);
+        }
 
         list.extend_ops(&node.ops);
         if clips {
@@ -399,6 +406,9 @@ impl WidgetTree {
         if node.children.is_empty() {
             if clips {
                 list.pop_clip();
+            }
+            if filter.is_some() {
+                list.pop_filter();
             }
             if grouped {
                 list.pop_group();
@@ -464,6 +474,9 @@ impl WidgetTree {
         }
         if clips {
             list.pop_clip();
+        }
+        if filter.is_some() {
+            list.pop_filter();
         }
         if grouped {
             list.pop_group();

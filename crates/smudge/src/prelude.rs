@@ -115,6 +115,7 @@ pub use smudge_core::dropped_file::DroppedFile;
 pub use smudge_core::element::{
     AnyElement, Element, IntoElement, Slot, catch_error, for_each, show,
 };
+pub use smudge_core::filter::Filter;
 pub use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 pub use smudge_core::path::{Dash, Path, PathPaint, Stroke};
 pub use smudge_core::reactive::prelude::*;

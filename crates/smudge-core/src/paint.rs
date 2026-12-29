@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::app::FrameOutput;
 use crate::brush::Brush;
+use crate::filter::Filter;
 use crate::geometry::{Color, Corners, PixelRect, Point, Rect};
 use crate::moves;
 use crate::style::Edges;
@@ -589,6 +590,20 @@ pub enum DisplayItem {
     /// Restores the coordinates that were active before the matching
     /// [`DisplayItem::PushTransform`].
     PopTransform,
+    /// Draws every following item, until the matching
+    /// [`DisplayItem::PopFilter`], as one picture, which is then changed by this
+    /// filter and drawn over what lies below.
+    ///
+    /// A blur reaches past what the items draw. The clips that are open around
+    /// the scope cut the finished picture, and not what is drawn inside, so
+    /// what lies outside of a clip or of the surface blurs into it. The blur
+    /// grows with the transforms around the scope, by their average where they
+    /// stretch one side more than the other. The scope nests with everything
+    /// else.
+    PushFilter(Filter),
+    /// Filters and draws the picture that the matching
+    /// [`DisplayItem::PushFilter`] opened.
+    PopFilter,
     /// Says that the next `len` items draw the same as in every other list of
     /// this surface that has them under the same `id` and `version`.
     ///
@@ -734,6 +749,8 @@ pub struct DisplayList {
     record: Record,
     /// Where each node that is scrolled starts to offset its content.
     scopes: Vec<(WidgetId, usize)>,
+    /// Whether an item filters.
+    filters: bool,
 }
 
 impl PartialEq for DisplayList {
@@ -979,6 +996,7 @@ impl DisplayList {
     /// Removes every item, leaving the list empty and ready for a new build.
     pub fn clear(&mut self) {
         self.scopes.clear();
+        self.filters = false;
         self.edit().clear();
     }
 
@@ -1039,6 +1057,39 @@ impl DisplayList {
     /// Ends the most recent transform scope.
     pub fn pop_transform(&mut self) {
         self.edit().push(DisplayItem::PopTransform);
+    }
+
+    /// Starts a scope whose picture `filter` changes, until the matching
+    /// [`DisplayList::pop_filter`].
+    ///
+    /// ```
+    /// use smudge_core::filter::Filter;
+    /// use smudge_core::geometry::{Color, Corners, Rect};
+    /// use smudge_core::paint::{DisplayList, PaintOp};
+    ///
+    /// let mut list = DisplayList::new();
+    /// list.push_filter(Filter::new().blur(3.0));
+    /// list.push_op(PaintOp::FillRect {
+    ///     rect: Rect::new(0.0, 0.0, 8.0, 8.0),
+    ///     radius: Corners::ZERO,
+    ///     brush: Color::BLACK.into(),
+    /// });
+    /// list.pop_filter();
+    /// list.finish();
+    /// ```
+    pub fn push_filter(&mut self, filter: Filter) {
+        self.filters = true;
+        self.edit().push(DisplayItem::PushFilter(filter));
+    }
+
+    /// Ends the most recent filter scope.
+    pub fn pop_filter(&mut self) {
+        self.edit().push(DisplayItem::PopFilter);
+    }
+
+    /// Returns whether an item of the list filters a picture.
+    pub fn has_filters(&self) -> bool {
+        self.filters
     }
 
     /// Starts an offset scope, which translates every following item by
@@ -1148,6 +1199,7 @@ impl DisplayList {
         let mut open_places = 0usize;
         let mut open_groups = 0usize;
         let mut open_transforms = 0usize;
+        let mut open_filters = 0usize;
         for item in &self.items {
             match item {
                 DisplayItem::PushClip(_) | DisplayItem::PushRoundedClip { .. } => open += 1,
@@ -1175,6 +1227,11 @@ impl DisplayList {
                     debug_assert!(open_transforms > 0, "PopTransform with no open transform");
                     open_transforms = open_transforms.saturating_sub(1);
                 }
+                DisplayItem::PushFilter(_) => open_filters += 1,
+                DisplayItem::PopFilter => {
+                    debug_assert!(open_filters > 0, "PopFilter with no open filter");
+                    open_filters = open_filters.saturating_sub(1);
+                }
                 DisplayItem::Op(_) | DisplayItem::Piece { .. } => {}
             }
         }
@@ -1182,6 +1239,7 @@ impl DisplayList {
             open_transforms, 0,
             "PushTransform with no matching PopTransform"
         );
+        debug_assert_eq!(open_filters, 0, "PushFilter with no matching PopFilter");
         debug_assert_eq!(open, 0, "PushClip with no matching PopClip");
         debug_assert_eq!(open_offsets, 0, "PushOffset with no matching PopOffset");
         debug_assert_eq!(open_places, 0, "PushPlace with no matching PopPlace");

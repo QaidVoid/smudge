@@ -472,14 +472,16 @@ impl GpuRenderer {
             target: (_, view),
             ..
         } = self;
-        encoder.prepare_views(
-            device,
-            queue,
-            renderer,
-            &[frame],
-            params.width,
-            params.height,
-        );
+        encoder
+            .prepare_views(
+                device,
+                queue,
+                renderer,
+                &[frame],
+                params.width,
+                params.height,
+            )
+            .expect("the device rejected a vello render");
         stage_done();
         encoder.encode(frame, params.width, params.height);
         encoder.keep_atlas();
@@ -487,6 +489,7 @@ impl GpuRenderer {
         renderer
             .render_to_texture(device, queue, encoder.scene(), view, &params)
             .expect("the device rejected a vello render");
+        encoder.settle(renderer);
         stage_done();
     }
 

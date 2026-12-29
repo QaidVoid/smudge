@@ -31,6 +31,7 @@ use crate::theme::ColorValue;
 use crate::widget::{PaintCx, PaintExternals, Widget};
 
 use super::picture::Damages;
+use super::turned::Laid;
 use super::{
     ClipFootprint, ClipRetest, Dirty, HoverRetarget, PaintedBounds, UnacknowledgedClip, WidgetId,
     WidgetTree, retain_inset_clip_outer,
@@ -361,6 +362,7 @@ impl WidgetTree {
                     && (damage.planes).hold(node.plane, node.clip, self.pointer);
                 let before_turn = damage.planes.turned(node.plane, id);
                 let mut turn = node.resolved.paint.transform();
+                let mut filter = node.resolved.paint.filter();
                 let (style, radius_settled, external_motion) = match node.transition.as_deref_mut()
                 {
                     Some(transition) => {
@@ -387,6 +389,7 @@ impl WidgetTree {
                         };
                         if node.resolved.paint.transition.is_some() {
                             turn = transition.turned(self.now);
+                            filter = transition.filtered(self.now);
                             (transition.animated(), radius_settled, external)
                         } else {
                             (&node.resolved, true, external)
@@ -408,6 +411,18 @@ impl WidgetTree {
                     node.opacity = opacity;
                     self.subtree_changed.push(id);
                 }
+                let filter = filter.filter(|filter| !filter.is_identity());
+                let refiltered = (filter.is_some() || !self.filters.is_empty())
+                    && self.filters.get(id) != filter.as_ref();
+                if refiltered {
+                    match filter {
+                        Some(filter) => drop(self.filters.insert(id, filter)),
+                        None => drop(self.filters.remove(id)),
+                    }
+                    if before_turn.is_none() {
+                        self.subtree_changed.push(id);
+                    }
+                }
                 if let Some(before) = before_turn {
                     let rect = node.paint_rect;
                     let share = node.resolved.paint.transform_origin().unwrap_or(CENTER);
@@ -415,8 +430,10 @@ impl WidgetTree {
                         x: rect.x0 + rect.width() * bounded_or(share.x, CENTER.x),
                         y: rect.y0 + rect.height() * bounded_or(share.y, CENTER.y),
                     });
-                    if by != before {
-                        self.turning.push((id, by));
+                    let blur = filter.map_or(0.0, |filter| filter.parts[0].max(0.0));
+                    let laid = Laid { by, blur };
+                    if laid != before || refiltered {
+                        self.turning.push((id, laid));
                     }
                 }
                 let clip_radii = if style.layout.overflow.clips() {
@@ -685,8 +702,8 @@ impl WidgetTree {
         for &(id, _) in &turning {
             self.damage_subtree(id, &mut damage);
         }
-        for &(id, by) in &turning {
-            damage.planes.turn(self.nodes[id].plane, by);
+        for &(id, laid) in &turning {
+            damage.planes.turn(self.nodes[id].plane, laid);
         }
         for &(id, _) in &turning {
             self.damage_subtree(id, &mut damage);

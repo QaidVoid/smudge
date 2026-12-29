@@ -332,6 +332,14 @@ pub(super) fn apply(
             };
             style.paint.set_transform(transform);
         }
+        Filter => {
+            let filter = match (from, value) {
+                (Some((source, _)), _) => source.paint.filter(),
+                (None, CssValue::Filter(filter)) => filter.as_deref().copied(),
+                _ => return,
+            };
+            style.paint.set_filter(filter);
+        }
         TransformOrigin => {
             let origin = match (from, value) {
                 (Some((source, _)), _) => source.paint.transform_origin(),

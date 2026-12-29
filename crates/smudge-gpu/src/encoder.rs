@@ -10,9 +10,10 @@ use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{GlyphId, MetadataProvider};
 use smudge_core::app::FrameOutput;
 use smudge_core::brush::{Brush, Extend, GradientShape};
-use smudge_core::geometry::{Color, Corners, Point, Rect};
+use smudge_core::filter::Margin;
+use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::paint::{
-    DisplayItem, EMBOLDEN_MITER_LIMIT, ExternalTable, FontBlob, GlyphRun, PaintOp,
+    DisplayItem, EMBOLDEN_MITER_LIMIT, ExternalTable, FontBlob, GlyphRun, PaintOp, Shift,
 };
 use smudge_core::path::{
     FillRule, LineCap, LineJoin, Path, PathPaint, Segment, Stroke as PathStroke,
@@ -22,6 +23,7 @@ use smudge_core::transform::Affine as Turn;
 use smudge_cpu::glows::Glows;
 
 use crate::color_cache::ColorCache;
+use crate::filter::Filters;
 use crate::view::Views;
 use vello::kurbo::{
     Affine, BezPath, Cap, CubicBez, Diagonal2, Join, ParamCurve, Point as KurboPoint,
@@ -29,9 +31,9 @@ use vello::kurbo::{
 };
 use vello::peniko::{
     self, BlendMode, Blob, Color as PenikoColor, Compose, Fill, FontData, ImageAlphaType,
-    ImageBrush, ImageData, ImageFormat,
+    ImageBrush, ImageData, ImageFormat, ImageQuality,
 };
-use vello::{FontEmbolden, Glyph, Scene};
+use vello::{AaConfig, FontEmbolden, Glyph, RenderParams, Scene};
 
 /// How many frames in a row a font can go unused before the encoder releases
 /// it.
@@ -66,6 +68,10 @@ pub(crate) struct Encoder {
     visibility: Visibility,
     /// The textures the app's GPU views draw into.
     views: Views,
+    /// The filtered pictures of the frame.
+    filters: Filters,
+    /// The scene that is set aside while a filtered picture is encoded.
+    around: Scene,
 }
 
 impl Encoder {
@@ -85,13 +91,20 @@ impl Encoder {
             ring: BezPath::new(),
             visibility: Visibility::default(),
             views: Views::default(),
+            filters: Filters::default(),
+            around: Scene::new(),
         }
     }
 
     /// Has the GPU views of `frames` that need it draw into their textures
     /// with `device` and `queue`, before the frame is encoded and
     /// `renderer` composites them. Views outside the `width` by `height`
-    /// physical surface or their clips are skipped.
+    /// physical surface or their clips are skipped. Then the filters of the
+    /// first frame draw their pictures.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of vello when it cannot draw a picture.
     pub(crate) fn prepare_views(
         &mut self,
         device: &vello::wgpu::Device,
@@ -100,7 +113,7 @@ impl Encoder {
         frames: &[&FrameOutput<'_>],
         width: u32,
         height: u32,
-    ) {
+    ) -> Result<(), vello::Error> {
         self.views.prepare(
             device,
             queue,
@@ -109,12 +122,23 @@ impl Encoder {
             self.images.max_side,
             (width, height),
         );
+        match frames {
+            [frame, ..] => self.prepare_filters(device, queue, renderer, frame, (width, height)),
+            [] => Ok(()),
+        }
+    }
+
+    /// Lets the textures go that are too large to stay for the next frame, once
+    /// `renderer` drew the scene.
+    pub(crate) fn settle(&mut self, renderer: &mut vello::Renderer) {
+        self.filters.settle(renderer);
     }
 
     /// Releases the textures of the GPU views from `renderer`, before the
     /// encoder goes and the renderer stays.
     pub(crate) fn release_views(&mut self, renderer: &mut vello::Renderer) {
         self.views.release(renderer);
+        self.filters.release(renderer);
     }
 
     /// Replaces the scene's contents with `frame`'s display list, for a
@@ -137,7 +161,13 @@ impl Encoder {
         self.glows.begin();
         self.fonts
             .retain(|_, (_, stamp)| generation - *stamp <= FONT_FRAMES);
-        self.append(frame, width, height);
+        self.visibility.reset(frame.scale, (width, height));
+        let margin = Margin::new(frame.scale).pixels;
+        self.replay(
+            frame.list.items(),
+            frame.externals,
+            Some((0, margin, margin)),
+        );
     }
 
     /// Adds a gradient outside of the surface to a scene without any gradient,
@@ -165,13 +195,89 @@ impl Encoder {
     /// supplies its own edge coverage when the layers are composited.
     pub(crate) fn append(&mut self, frame: &FrameOutput<'_>, width: u32, height: u32) {
         self.visibility.reset(frame.scale, (width, height));
+        self.replay(frame.list.items(), frame.externals, None);
+    }
+
+    /// Draws and filters the pictures of `frame`'s filters, which the next
+    /// [`Encoder::encode`] shows, on a surface of `width` by `height` physical
+    /// pixels.
+    fn prepare_filters(
+        &mut self,
+        device: &vello::wgpu::Device,
+        queue: &vello::wgpu::Queue,
+        renderer: &mut vello::Renderer,
+        frame: &FrameOutput<'_>,
+        (width, height): (u32, u32),
+    ) -> Result<(), vello::Error> {
+        let (items, scale) = (frame.list.items(), frame.scale);
+        let Filters { scopes, parts, .. } = &mut self.filters;
+        scopes.all.clear();
+        if frame.list.has_filters() {
+            scopes.find(items, scale, width, height);
+        }
+        let whole = PixelRect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        scopes.parts(&[whole], (width, height), scale, parts);
+        self.filters.settle(renderer);
+        let margin = f64::from(Margin::new(scale).pixels);
+        for at in 0..self.filters.parts.len() {
+            let input = self.filters.parts[at].input;
+            if input.area() == 0 {
+                continue;
+            }
+            let side = self.images.max_side;
+            let Some((target, width, height)) = self.filters.open(at, device, renderer, side)
+            else {
+                continue;
+            };
+            let target = target.clone();
+            let scope = &self.filters.scopes.all[at];
+            let corner =
+                Affine::translate((margin - f64::from(input.x), margin - f64::from(input.y)));
+            let items = &items[scope.items.clone()];
+            let first = scope.items.start;
+            self.visibility.reset(scale, (width, height));
+            self.visibility.start(corner, scope.shift, scope.map);
+            std::mem::swap(&mut self.scene, &mut self.around);
+            self.scene.reset();
+            self.replay(items, frame.externals, Some((first, input.x, input.y)));
+            self.keep_atlas();
+            let params = RenderParams {
+                base_color: PenikoColor::TRANSPARENT,
+                width,
+                height,
+                antialiasing_method: AaConfig::Area,
+            };
+            let drawn = renderer.render_to_texture(device, queue, &self.scene, &target, &params);
+            std::mem::swap(&mut self.scene, &mut self.around);
+            drawn?;
+            self.filters.finish(at, device, queue, renderer);
+        }
+        Ok(())
+    }
+
+    /// Adds `items` to the scene from where the visibility starts. `pictures` has
+    /// the place of the first item in the frame's list, and that of the corner of
+    /// the scene among the filtered pictures, or is `None` for a list whose
+    /// filters were not prepared, which draws as if it had none.
+    fn replay(
+        &mut self,
+        items: &[DisplayItem],
+        externals: &ExternalTable,
+        pictures: Option<(usize, u32, u32)>,
+    ) {
         let surface = self.visibility.visible;
         let mut groups = 0usize;
-        for item in frame.list.items() {
+        let mut rest = items.iter().enumerate();
+        while let Some((index, item)) = rest.next() {
             match item {
                 DisplayItem::Op(op) => {
                     if !self.visibility.hides(ink(op)) {
-                        encode_op(self, frame.externals, op);
+                        encode_op(self, externals, op);
                     }
                 }
                 DisplayItem::PushClip(rect) => {
@@ -217,6 +323,14 @@ impl Encoder {
                     groups -= 1;
                     self.scene.pop_layer();
                 }
+                DisplayItem::PushFilter(_) => {
+                    if let Some((first, left, top)) = pictures
+                        && let Some(count) = self.draw_filtered(first + index, (left, top))
+                        && count > 0
+                    {
+                        rest.nth(count - 1);
+                    }
+                }
                 // An item added after this renderer draws nothing here.
                 _ => {}
             }
@@ -224,6 +338,26 @@ impl Encoder {
         for _ in 0..self.visibility.clips.len() + groups {
             self.scene.pop_layer();
         }
+    }
+
+    /// Draws the filtered picture that the item at `index` of the frame's list
+    /// shows and returns how many items belong to it. `corner` is that of the
+    /// scene among the filtered pictures. Returns `None` when the picture could
+    /// not be filtered.
+    fn draw_filtered(&mut self, index: usize, corner: (u32, u32)) -> Option<usize> {
+        let mut scopes = self.filters.scopes.all.iter();
+        let at = scopes.position(|scope| scope.start == index)?;
+        if self.filters.parts[at].output.area() > 0 {
+            let (image, area) = self.filters.picture(at)?;
+            let place = Affine::translate((
+                f64::from(area.x) - f64::from(corner.0),
+                f64::from(area.y) - f64::from(corner.1),
+            ));
+            let shown = KurboRect::new(0.0, 0.0, f64::from(area.width), f64::from(area.height));
+            let brush = ImageBrush::new(image.clone()).with_quality(ImageQuality::Low);
+            self.scene.fill(Fill::NonZero, place, &brush, None, &shown);
+        }
+        Some(self.filters.scopes.all[at].items.end - index)
     }
 
     /// Returns the scene of the last [`Encoder::encode`] call, with the
@@ -252,6 +386,19 @@ pub(crate) struct Visibility {
     is_turned: bool,
 }
 
+/// Returns `map` as kurbo has it.
+fn kurbo_map(map: Turn) -> Affine {
+    let Turn {
+        xx,
+        xy,
+        yx,
+        yy,
+        dx,
+        dy,
+    } = map;
+    Affine::new([xx, xy, yx, yy, dx, dy].map(f64::from))
+}
+
 impl Visibility {
     /// Starts a display list at `scale` on the given physical surface.
     pub(crate) fn reset(&mut self, scale: f32, (width, height): (u32, u32)) {
@@ -266,6 +413,25 @@ impl Visibility {
         self.is_turned = false;
     }
 
+    /// Starts at `shift`, under `map` when there is one, which leads to physical
+    /// pixels. `corner` moves those pixels.
+    fn start(&mut self, corner: Affine, shift: Shift, map: Option<Turn>) {
+        let at = shift.point(Point::default());
+        let at = Affine::translate((f64::from(at.x), f64::from(at.y)));
+        let to_pixels = map.map_or(self.scale, kurbo_map) * at;
+        self.offset = self.scale.inverse() * corner * to_pixels;
+        if map.is_some() {
+            self.is_turned = true;
+            self.tilt();
+        }
+    }
+
+    /// Finds where the corner of a pixel lies from its center.
+    fn tilt(&mut self) {
+        let back = self.transform().inverse();
+        self.half = back * KurboPoint::new(-0.5, -0.5) - back * KurboPoint::ZERO;
+    }
+
     /// Starts a scope inside of `map`. One that `map` flattens shows nothing.
     pub(crate) fn push_transform(&mut self, map: Turn) {
         let before = (self.offset, self.visible, self.half, self.is_turned);
@@ -275,18 +441,9 @@ impl Visibility {
             return;
         }
         self.is_turned |= map.moved().is_none();
-        let Turn {
-            xx,
-            xy,
-            yx,
-            yy,
-            dx,
-            dy,
-        } = map;
-        self.offset *= Affine::new([xx, xy, yx, yy, dx, dy].map(f64::from));
+        self.offset *= kurbo_map(map);
         if self.is_turned {
-            let back = self.transform().inverse();
-            self.half = back * KurboPoint::new(-0.5, -0.5) - back * KurboPoint::ZERO;
+            self.tilt();
         }
     }
 
@@ -413,6 +570,7 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
         glows,
         views,
         visibility,
+        ..
     } = encoder;
     let transform = visibility.transform();
     let scale = visibility.scale.as_coeffs()[0] as f32;

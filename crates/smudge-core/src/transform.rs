@@ -310,6 +310,13 @@ impl Affine {
         })
     }
 
+    /// Returns how much longer the map makes a line, on average over every
+    /// direction.
+    pub(crate) fn stretch(self) -> f64 {
+        let [xx, xy, yx, yy, ..] = self.wide();
+        (xx * yy - yx * xy).abs().sqrt()
+    }
+
     /// Returns whether every number of the map is finite.
     pub fn is_finite(self) -> bool {
         self.wide().iter().all(|part| part.is_finite())

@@ -1177,10 +1177,12 @@ pub(crate) struct WidgetTree {
     walked_plane: u16,
     /// The planes that nodes with a transform opened.
     planes: turned::Planes,
-    /// The nodes that the paint pass found at another transform, kept for its
+    /// The nodes that the paint pass found at another transform or blur, kept for its
     /// storage.
-    turning: Vec<(WidgetId, crate::transform::Affine)>,
-    /// Whether a node ever had a transform.
+    turning: Vec<(WidgetId, turned::Laid)>,
+    /// What changes the picture of each node that has a filter now.
+    filters: slotmap::SecondaryMap<WidgetId, crate::filter::Filter>,
+    /// Whether a node ever had a transform or a filter.
     transforms_mounted: bool,
     /// What the pointer is on, or `None` while a press reaches everything.
     pub(crate) pointer_on: Option<picture::Canvas>,
@@ -1551,6 +1553,7 @@ impl WidgetTree {
             walked_plane: 0,
             planes: turned::Planes::default(),
             turning: Vec::new(),
+            filters: slotmap::SecondaryMap::new(),
             transforms_mounted: false,
             pointer_on: Some(picture::Canvas::WINDOW),
             overlay_count: 0,
@@ -1827,7 +1830,7 @@ impl WidgetTree {
             .transition
             .map(|spring| Box::new(Transition::new(spring)));
         self.transitions_mounted |= transition.is_some();
-        self.transforms_mounted |= resolved.paint.transform().is_some();
+        self.transforms_mounted |= turned::opens(&resolved);
         let node = Node {
             widget,
             parent,
@@ -2129,6 +2132,7 @@ impl WidgetTree {
             self.unacknowledged_clips.remove(&current);
             self.pending_clip_sources.remove(&current);
             self.inset_clip_outer_radii.remove(&current);
+            self.filters.remove(current);
             self.hover_enabled_enters.remove(current);
             self.armed_clip_footprints.get_mut().remove(&current);
             self.projected_eligibility_clips.get_mut().remove(&current);
@@ -3466,7 +3470,7 @@ impl WidgetTree {
                 transition.mark_radius_source(radius_changes, clip_source);
             }
         }
-        self.transforms_mounted |= resolved.paint.transform().is_some();
+        self.transforms_mounted |= turned::opens(&resolved);
         node.resolved = resolved;
         node.theme = next_theme;
         node.missing_text = missing_text;

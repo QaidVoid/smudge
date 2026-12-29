@@ -2,18 +2,24 @@
 //! damaged rectangles of each one.
 
 use smudge_core::app::FrameOutput;
+use smudge_core::filter::Margin;
 use smudge_core::geometry::{Color, PixelRect, Point, Rect};
 use smudge_core::image::Image;
 use smudge_core::paint::{DisplayItem, FrameKey, PaintOp, PixelMove, Shift};
 use smudge_core::renderer::Renderer;
+use smudge_core::transform::Affine;
 use tiny_skia::Pixmap;
 
-use crate::draw::{Canvas, GlyphMasks, Layers, RasterPlan, Step, Surface, Walked, hides, walk};
+use crate::draw::{
+    Canvas, From, GlyphMasks, Layers, RasterPlan, Step, Surface, Walked, hides, walk,
+};
+use crate::filters::{Filters, Pictures};
 use crate::glows::Glows;
 use crate::glyph_cache::GlyphCache;
 use crate::paths::PathScratch;
 #[cfg(not(target_family = "wasm"))]
 use crate::pixels::to_bgra;
+use crate::turned::Turn;
 use crate::xrgb::to_words;
 
 #[cfg(not(target_family = "wasm"))]
@@ -117,6 +123,8 @@ pub(crate) struct Painter {
     /// The scratch kept for spawned band workers.
     #[cfg(not(target_family = "wasm"))]
     workers: [Scratch; parallel::MAX_WORKERS - 1],
+    /// The filtered pictures of the frame being repainted.
+    filters: Filters,
     /// Visible external image operations collected in paint order.
     #[cfg(not(target_family = "wasm"))]
     external_tail: Vec<crate::draw::PlannedOp>,
@@ -226,6 +234,7 @@ impl Painter {
             shown: Vec::new(),
             plan: RasterPlan::new(),
             scratch: Scratch::new(),
+            filters: Filters::default(),
             #[cfg(not(target_family = "wasm"))]
             workers: std::array::from_fn(|_| Scratch::new()),
             #[cfg(not(target_family = "wasm"))]
@@ -248,8 +257,16 @@ impl Painter {
         format: Format,
         limit: Option<usize>,
     ) -> usize {
-        let threads = self.paint_damage(pixels, extent, frame, format, limit);
+        let filters = match frame.list.has_filters() {
+            true => self.prepare_filters(frame, extent),
+            false => Filters::default(),
+        };
+        let threads = self.paint_damage(pixels, extent, frame, format, limit, &filters);
+        if frame.list.has_filters() {
+            self.filters = filters;
+        }
         self.scratch.settle();
+        self.filters.settle(frame.list.has_filters());
         #[cfg(not(target_family = "wasm"))]
         for worker in &mut self.workers {
             worker.settle();
@@ -258,7 +275,15 @@ impl Painter {
     }
 
     /// Finds or makes the masks of the blurred strokes that the damage shows.
-    fn prepare_glows(&mut self, frame: &FrameOutput<'_>, surface: Surface) {
+    ///
+    /// `items` start at `from` on a surface of the size of `surface`.
+    fn prepare_glows(
+        &mut self,
+        items: &[DisplayItem],
+        damage: &[PixelRect],
+        surface: Surface,
+        from: From<'_>,
+    ) {
         self.shown.clear();
         self.glows.begin();
         let blurred = |item: &DisplayItem| match item {
@@ -268,7 +293,6 @@ impl Painter {
                 .is_some_and(|stroke| stroke.deviation().is_some()),
             _ => false,
         };
-        let items = frame.list.items();
         if !items.iter().any(blurred) {
             return;
         }
@@ -288,7 +312,7 @@ impl Painter {
                     op, area, offset, ..
                 } = item
                     && let PaintOp::Path(paint) = op
-                    && (frame.damage.iter()).any(|damage| damage.intersect(area).is_some())
+                    && (damage.iter()).any(|rect| rect.intersect(area).is_some())
                 {
                     let Point { x, y } = offset.point(Point::default());
                     let (right, bottom) = (right / surface.scale, bottom / surface.scale);
@@ -309,7 +333,81 @@ impl Painter {
             items,
             surface,
             whole,
+            from,
         );
+    }
+
+    /// Draws and filters the pictures of the frame's filters, as far as the damage
+    /// shows them.
+    #[cold]
+    #[inline(never)]
+    fn prepare_filters(&mut self, frame: &FrameOutput<'_>, extent: Extent) -> Filters {
+        let mut filters = std::mem::take(&mut self.filters);
+        let (items, scale) = (frame.list.items(), frame.scale);
+        let Extent { width, height, .. } = extent;
+        filters.margin = Margin::new(scale).pixels;
+        filters.scopes.find(items, scale, width, height);
+        let Filters { scopes, parts, .. } = &mut filters;
+        scopes.parts(frame.damage, (width, height), scale, parts);
+        let margin = Margin::new(scale);
+        let surface = Surface {
+            scale,
+            width: width + 2 * margin.pixels,
+            height: height + 2 * margin.pixels,
+        };
+        for at in 0..filters.parts.len() {
+            let input = filters.parts[at].input;
+            if input.area() == 0 {
+                filters.pictures.push(Vec::new());
+                continue;
+            }
+            let mut pixels = filters.take(input);
+            let scope = &filters.scopes.all[at];
+            let mut offset = scope.shift;
+            let to_margin = |length| Point {
+                x: length,
+                y: length,
+            };
+            let turn = scope.map.and_then(|map| {
+                Turn::new(map.then(Affine::translation(to_margin(margin.pixels as f32))))
+            });
+            if turn.is_none() {
+                offset.push_place(to_margin(margin.length));
+            }
+            let from = From {
+                first: scope.items.start,
+                offset,
+                turn,
+                scopes: &filters.scopes.all,
+                parts: &filters.parts,
+                margin: 0,
+            };
+            let items = &items[scope.items.clone()];
+            self.prepare_glows(items, &[input], surface, from);
+            self.plan.build(items, surface, input, from);
+            let Scratch { layers, paths } = &mut self.scratch;
+            let mut canvas = Canvas {
+                width: input.width,
+                left: input.x,
+                top: input.y,
+                ..serial_canvas(
+                    &mut pixels,
+                    input.width,
+                    surface,
+                    frame,
+                    &mut self.glyphs,
+                    paths,
+                    &self.shown,
+                )
+            };
+            let pictures = Pictures {
+                filters: &filters,
+                margin: 0,
+            };
+            replay(&mut canvas, layers, items, &self.plan, input, pictures);
+            filters.finish(at, pixels);
+        }
+        filters
     }
 
     /// Repaints the damage for [`Painter::paint`], leaving the layer
@@ -321,6 +419,7 @@ impl Painter {
         frame: &FrameOutput<'_>,
         format: Format,
         limit: Option<usize>,
+        filters: &Filters,
     ) -> usize {
         for rect in frame.damage {
             assert!(
@@ -347,8 +446,19 @@ impl Painter {
             false
         };
         let items = frame.list.items();
-        self.prepare_glows(frame, surface);
+        let pictures = Pictures {
+            filters,
+            margin: filters.margin,
+        };
+        let from = From {
+            scopes: &filters.scopes.all,
+            parts: &filters.parts,
+            margin: filters.margin,
+            ..From::default()
+        };
+        self.prepare_glows(items, frame.damage, surface, from);
         if !parallel
+            && !frame.list.has_filters()
             && let [rect] = frame.damage
             && !items.iter().any(|item| {
                 matches!(
@@ -382,10 +492,17 @@ impl Painter {
             return 1;
         }
 
-        self.plan.build(items, frame.scale, width, height);
+        let whole = PixelRect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        self.plan.build(items, surface, whole, from);
         #[cfg(not(target_family = "wasm"))]
         if let Some(bands) = bands
-            && let Some(workers) = self.paint_bands(pixels, row, surface, frame, format, bands)
+            && let Some(workers) =
+                self.paint_bands(pixels, row, surface, frame, format, (bands, pictures))
         {
             return workers;
         }
@@ -407,6 +524,7 @@ impl Painter {
                 frame.clear_color,
                 &self.plan,
                 rect,
+                pictures,
             );
             format.finish(&mut canvas, rect);
         }
@@ -706,10 +824,23 @@ fn paint_rect(
     clear: Color,
     plan: &RasterPlan,
     rect: PixelRect,
+    pictures: Pictures<'_>,
 ) {
     if !hides(items, canvas.scale, rect) {
         canvas.clear(rect, clear);
     }
+    replay(canvas, layers, items, plan, rect, pictures);
+}
+
+/// Draws every planned operation that reaches into `rect` over what is there.
+fn replay(
+    canvas: &mut Canvas<'_>,
+    layers: &mut Layers,
+    items: &[DisplayItem],
+    plan: &RasterPlan,
+    rect: PixelRect,
+    pictures: Pictures<'_>,
+) {
     canvas.turn = None;
     for step in plan.steps() {
         match *step {
@@ -731,6 +862,12 @@ fn paint_rect(
                 );
             }
             Step::Turn(turn) => canvas.turn = plan.turn(turn),
+            Step::Picture { scope, area } => {
+                if let Some(part) = area.intersect(rect) {
+                    let (pixels, region) = pictures.get(scope);
+                    layers.picture(canvas, pixels, region, part);
+                }
+            }
             Step::Cut { cut, extent } => {
                 let extent = extent.and_then(|extent| extent.intersect(rect));
                 layers.open_cut(&plan.cuts()[cut], extent);
@@ -777,7 +914,7 @@ fn paint_single(
                 depth -= 1;
                 layers.close(canvas);
             }
-            Walked::Open(_) | Walked::Turn(_) | Walked::Cut(_) => {}
+            Walked::Open(_) | Walked::Turn(_) | Walked::Cut(_) | Walked::Picture { .. } => {}
         },
         clips,
         offsets,
@@ -788,6 +925,7 @@ fn paint_single(
             height,
         },
         rect,
+        From::default(),
     );
     for _ in 0..depth {
         layers.close(canvas);

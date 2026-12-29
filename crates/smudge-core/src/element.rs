@@ -47,6 +47,7 @@ use crate::animation::Spring;
 use crate::brush::BoxGradient;
 use crate::drag::{DragAction, DragActions, DragPayload};
 use crate::dropped_file::DroppedFile;
+use crate::filter::Filter;
 use crate::geometry::{Color, Corners, Point, Rect, Size};
 use crate::input::{ButtonEvent, ClipboardAction, GestureEvent, Handled, KeyEvent};
 use crate::paint::PaintOp;
@@ -629,6 +630,7 @@ static_values!(
     Point,
     Placement,
     Transform,
+    Filter,
     (f32, f32),
 );
 
@@ -898,6 +900,7 @@ pub(crate) enum Prop {
     Opacity,
     Transform,
     TransformOrigin,
+    Filter,
     ScrollOffset,
     Disabled,
     Invalid,
@@ -954,6 +957,7 @@ impl Prop {
             Self::Opacity => StyleField::Opacity,
             Self::Transform => StyleField::Transform,
             Self::TransformOrigin => StyleField::TransformOrigin,
+            Self::Filter => StyleField::Filter,
             Self::Radius => StyleField::CornerRadius,
             Self::WritingDirection
             | Self::ScrollOffset
@@ -3092,6 +3096,35 @@ impl<W: Widget> Element<W> {
         })
     }
 
+    /// Blurs the node and everything in it, or changes their colors.
+    ///
+    /// The layout and the pointer do not change. A blur reaches past the node,
+    /// and a parent that clips cuts it off. It goes with a
+    /// [`transform`](Element::transform), and the [`opacity`](Element::opacity)
+    /// applies to the finished picture. Menus and tooltips that the node opens
+    /// are not filtered.
+    ///
+    /// A [`transition`](Element::transition) moves it from one filter to the
+    /// next. Every frame that draws a part of the node filters that part again,
+    /// so a large blur on something that changes all the time costs the most.
+    ///
+    /// ```
+    /// use smudge_core::filter::Filter;
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_core::widget::panel;
+    ///
+    /// let locked = RwSignal::new(true);
+    /// let page = panel().filter(move || {
+    ///     let filter = Filter::new();
+    ///     if locked.get() { filter.blur(8.0) } else { filter }
+    /// });
+    /// ```
+    pub fn filter(self, filter: impl Into<Value<Filter>>) -> Self {
+        self.paint_value(Prop::Filter, filter, |paint, filter| {
+            paint.set_filter(Some(filter));
+        })
+    }
+
     /// Sets how opaque the element is drawn while `opacity` returns a number,
     /// as [`Element::opacity`] does, and leaves it to the stylesheets
     /// otherwise.
@@ -4311,7 +4344,7 @@ impl<W: Widget> Element<W> {
     }
 
     /// Moves the node's background, border color, text color, corner radius,
-    /// opacity and transform under `spring` whenever their values change, from a hover or
+    /// opacity, transform and filter under `spring` whenever their values change, from a hover or
     /// another state, a binding or a theme switch, instead of switching at
     /// once.
     ///

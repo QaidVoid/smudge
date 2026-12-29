@@ -254,10 +254,11 @@ impl GpuDevice {
         };
         match over {
             Some(over) => {
-                encoder.prepare_views(device, queue, renderer, &[frame, over], width, height);
+                encoder.prepare_views(device, queue, renderer, &[frame, over], width, height)
             }
             None => encoder.prepare_views(device, queue, renderer, &[frame], width, height),
         }
+        .map_err(GpuError::Render)?;
         encoder.encode(frame, width, height);
         if let Some(over) = over {
             encoder.append(over, width, height);
@@ -265,7 +266,9 @@ impl GpuDevice {
         encoder.keep_atlas();
         renderer
             .render_to_texture(device, queue, encoder.scene(), target, &params)
-            .map_err(GpuError::Render)
+            .map_err(GpuError::Render)?;
+        encoder.settle(renderer);
+        Ok(())
     }
 
     /// Gives back what `encoder`, which goes now, holds of the renderer.

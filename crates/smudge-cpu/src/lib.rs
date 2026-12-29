@@ -23,6 +23,7 @@
 
 mod color_glyph;
 mod draw;
+mod filters;
 pub mod glows;
 mod glyph_cache;
 #[cfg(not(target_family = "wasm"))]

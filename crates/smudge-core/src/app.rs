@@ -2820,7 +2820,9 @@ impl App {
             let list = &mut surface.list;
             list.record(surface.key, damage, full, clear_color, scale, externals);
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-            if let Some((hulls, others)) = surface.damage.scrolled() {
+            if let Some((hulls, others)) = surface.damage.scrolled()
+                && !list.has_filters()
+            {
                 let start = Instant::now();
                 let finder = &mut surface.finder;
                 list.find_moves(|items, scopes, moves| {

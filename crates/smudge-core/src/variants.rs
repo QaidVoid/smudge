@@ -49,6 +49,7 @@ use crate::style::{
 };
 use crate::theme::{ColorValue, CornerValues, LengthValue, RadiusValue, Spacing};
 
+use crate::filter::Filter;
 use crate::transform::Transform;
 use crate::tree::interaction::Interaction;
 
@@ -567,6 +568,14 @@ impl PatchBuilder {
                 x: x / 100.0,
                 y: y / 100.0,
             }))
+        })
+    }
+
+    /// Blurs the node or changes its colors, as
+    /// [`Element::filter`](crate::element::Element::filter) does.
+    pub fn filter(self, filter: Filter) -> Self {
+        self.push(StyleField::Filter, move |style| {
+            style.paint.set_filter(Some(filter))
         })
     }
 

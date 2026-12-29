@@ -8,6 +8,7 @@ use smudge_core::paint::{DisplayItem, PaintOp};
 
 use super::{Format, Painter, Scratch, ShownGlow, paint_rect, serial_canvas};
 use crate::draw::{Canvas, GlyphMasks, PlannedOp, RasterPlan, Step, Surface, warm_glyphs};
+use crate::filters::Pictures;
 use crate::glyph_cache::GlyphCache;
 
 /// Height of a tile row, in physical pixels.
@@ -116,6 +117,7 @@ struct RasterJob<'a> {
     clear: Color,
     glyphs: &'a GlyphCache,
     glows: &'a [ShownGlow],
+    pictures: Pictures<'a>,
     finish: Format,
 }
 
@@ -143,6 +145,7 @@ impl RasterJob<'_> {
                 self.clear,
                 self.plan,
                 part,
+                self.pictures,
             );
             self.finish.finish(&mut canvas, part);
         }
@@ -159,7 +162,7 @@ impl Painter {
         surface: Surface,
         frame: &FrameOutput<'_>,
         format: Format,
-        bands: Bands,
+        (bands, pictures): (Bands, Pictures<'_>),
     ) -> Option<usize> {
         let items = frame.list.items();
         let plan = self.plan.steps();
@@ -178,6 +181,7 @@ impl Painter {
             clear: frame.clear_color,
             glyphs: &self.glyphs,
             glows: &self.shown,
+            pictures,
             finish: if defer_finish { Format::Rgba } else { format },
         };
         let started = thread::scope(|scope| {
@@ -257,6 +261,12 @@ fn collect_external_tail(
             }
             Step::Close => {
                 depth -= 1;
+                continue;
+            }
+            Step::Picture { area, .. } => {
+                if tail.iter().any(|tail| tail.area.intersect(area).is_some()) {
+                    return false;
+                }
                 continue;
             }
         };

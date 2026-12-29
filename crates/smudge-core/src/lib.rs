@@ -23,6 +23,7 @@ pub mod drag;
 pub mod dropped_file;
 pub mod editor;
 pub mod element;
+pub mod filter;
 pub mod geometry;
 /// Hot reload of the closures the tree stores, for the facade to re-export.
 pub mod hot;

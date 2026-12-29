@@ -67,6 +67,8 @@ pub fn without_pieces(list: &DisplayList) -> DisplayList {
             DisplayItem::PopGroup => plain.pop_group(),
             DisplayItem::PushTransform(map) => plain.push_transform(*map),
             DisplayItem::PopTransform => plain.pop_transform(),
+            DisplayItem::PushFilter(filter) => plain.push_filter(*filter),
+            DisplayItem::PopFilter => plain.pop_filter(),
             DisplayItem::Piece { .. } => {}
             item => panic!("no copy is known for {item:?}"),
         }

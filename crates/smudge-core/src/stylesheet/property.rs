@@ -128,6 +128,7 @@ properties! {
     Fade => ("fade", true, false),
     Transform => ("transform", true, false),
     TransformOrigin => ("transform-origin", true, false),
+    Filter => ("filter", true, false),
     Display => ("display", false, false),
     FlexDirection => ("flex-direction", false, false),
     FlexWrap => ("flex-wrap", false, false),
@@ -188,6 +189,7 @@ pub(crate) enum CssValue {
     Duration(std::time::Duration),
     Transform(Option<Rc<crate::transform::Transform>>),
     Origin(crate::geometry::Point),
+    Filter(Option<Rc<crate::filter::Filter>>),
     Display(LayoutDisplay),
     Direction(Direction),
     Align(Option<Align>),
@@ -641,6 +643,40 @@ fn transform(input: &str) -> Result<Option<Rc<crate::transform::Transform>>, Str
     Ok(Some(Rc::new(transform)))
 }
 
+/// Reads the functions of a filter, in the order that they are applied in.
+fn filter(input: &str) -> Result<Option<Rc<crate::filter::Filter>>, String> {
+    if input.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    let mut filter = crate::filter::Filter::new();
+    for part in space_values(input)? {
+        let (name, inner) = function(part).ok_or("expected none or functions such as blur(4px)")?;
+        let name = name.to_ascii_lowercase();
+        if name == "blur" {
+            filter = match length(inner, false, false, false)? {
+                CssLength::Px(radius) => filter.blur(radius),
+                _ => return Err("the radius of a blur is in px".into()),
+            };
+            continue;
+        }
+        let share = match inner.strip_suffix('%') {
+            Some(percent) => number(percent)? / 100.0,
+            None => number(inner)?,
+        };
+        if share < 0.0 {
+            return Err(format!("'{name}()' takes no negative number"));
+        }
+        filter = match name.as_str() {
+            "brightness" => filter.brightness(share),
+            "contrast" => filter.contrast(share),
+            "grayscale" => filter.grayscale(share),
+            "saturate" => filter.saturate(share),
+            _ => return Err(format!("'{name}()' is not supported in a filter")),
+        };
+    }
+    Ok(Some(Rc::new(filter)))
+}
+
 /// Reads the point that a transform leaves in place, as shares of the box.
 fn origin(input: &str) -> Result<crate::geometry::Point, String> {
     match super::gradient::place(&space_values(input)?)? {
@@ -921,6 +957,7 @@ fn parse_non_global(prop: &Property, input: &str) -> Result<Values, String> {
         AnimationDuration => duration(input)?,
         Transform => V::Transform(transform(input)?),
         TransformOrigin => V::Origin(origin(input)?),
+        Filter => V::Filter(filter(input)?),
         Display => {
             if input.eq_ignore_ascii_case("none") {
                 return Err("display: none is unsupported; use Element::hidden".into());

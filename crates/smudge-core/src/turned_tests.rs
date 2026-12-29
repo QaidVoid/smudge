@@ -11,15 +11,18 @@ fn a_point_has_to_pass_every_clip_around_a_plane() {
         around: 0,
         clip: Rect::new(50.0, 50.0, 110.0, 110.0),
         shift: Shift::default(),
-        by: Transform::new()
-            .scale(3.0)
-            .around(Point { x: 80.0, y: 80.0 }),
+        laid: Laid {
+            by: Transform::new()
+                .scale(3.0)
+                .around(Point { x: 80.0, y: 80.0 }),
+            blur: 0.0,
+        },
     };
     let outer = planes.open(plane).expect("a number is free");
     let inner = Plane {
         around: outer,
         clip: OPEN,
-        by: Affine::IDENTITY,
+        laid: Laid::FLAT,
         ..plane
     };
     let inner = planes.open(inner).expect("a number is free");
