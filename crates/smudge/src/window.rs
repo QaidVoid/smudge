@@ -81,7 +81,7 @@ pub fn run_with_frame_script<E: IntoElement + 'static>(
 /// Returns the options with a frame for the windows that nobody else frames.
 fn framed(options: impl Into<WindowOptions>) -> WindowOptions {
     let mut options = options.into();
-    if !smudge_platform::DRAWS_FRAMES {
+    if !smudge_platform::draws_frames() {
         return options;
     }
     options

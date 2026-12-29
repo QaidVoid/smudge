@@ -239,7 +239,7 @@ pub use present::{PresentStats, PresentStatsHandle, RasterCoverage};
 pub use renderer::{RENDERER_ENVIRONMENT, RendererChoice};
 pub use window::{ClientFrame, EventHook, FrameHook, RunUntil, WindowOptions};
 #[cfg(all(any(feature = "wayland", feature = "x11"), not(target_os = "android")))]
-pub use window::{DRAWS_FRAMES, run, run_view, run_view_with, run_with, run_with_frame_script};
+pub use window::{draws_frames, run, run_view, run_view_with, run_with, run_with_frame_script};
 
 #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
 pub use hot::{HOT_BUILD_ENVIRONMENT, HOT_SOCKET_ENVIRONMENT};

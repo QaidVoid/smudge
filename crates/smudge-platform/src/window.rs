@@ -9,9 +9,9 @@ use smudge_core::element::AnyElement;
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::Size;
-#[cfg(all(feature = "wayland", target_os = "linux"))]
-use smudge_core::window::SurfaceRole;
 use smudge_core::window::WindowAttributes;
+#[cfg(all(feature = "wayland", target_os = "linux"))]
+use smudge_core::window::{SurfaceRole, layer_made};
 
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 use crate::backend::winit;
@@ -716,7 +716,9 @@ impl Prepared {
     /// Creates the event loop that runs `setup`.
     fn new(setup: Setup) -> Result<Prepared, PlatformError> {
         #[cfg(all(feature = "wayland", target_os = "linux"))]
-        if wants_native()? || matches!(setup.options.window.role, SurfaceRole::Layer(_)) {
+        if wants_native()?
+            || (layer_made() && matches!(setup.options.window.role, SurfaceRole::Layer(_)))
+        {
             return crate::wayland::prepare(setup).map(|layer| Prepared::Layer(Box::new(layer)));
         }
         winit::prepare(setup).map(|prepared| Prepared::Winit(Box::new(prepared)))
@@ -742,25 +744,35 @@ impl Prepared {
     }
 }
 
-/// Whether a window of this build can need a frame of the app, which only the
-/// Wayland backend of this crate draws.
+/// Returns whether a window of this program can need a frame of the app, which
+/// only the Wayland backend of this crate draws.
 #[doc(hidden)]
 #[cfg(all(feature = "_window", not(target_os = "android")))]
-pub const DRAWS_FRAMES: bool = cfg!(all(feature = "wayland", target_os = "linux"));
+pub fn draws_frames() -> bool {
+    #[cfg(all(feature = "wayland", target_os = "linux"))]
+    return cfg!(debug_assertions) || layer_made();
+    #[cfg(not(all(feature = "wayland", target_os = "linux")))]
+    false
+}
 
-/// The environment variable that lets an app with an ordinary first window run
-/// without the windowing library.
+/// The environment variable that lets a debug build with an ordinary first
+/// window run without the windowing library.
 #[cfg(all(feature = "wayland", target_os = "linux"))]
 const BACKEND_ENVIRONMENT: &str = "SMUDGE_BACKEND";
 
 /// Returns whether ordinary windows open on a Wayland connection of this crate.
-/// An unset or empty [`BACKEND_ENVIRONMENT`] leaves them to the windowing library.
+/// An unset or empty [`BACKEND_ENVIRONMENT`] leaves them to the windowing library,
+/// and so does a release build, which would otherwise carry both backends for
+/// every app.
 ///
 /// # Errors
 ///
 /// Returns [`PlatformError::Backend`] when the variable holds an unknown value.
 #[cfg(all(feature = "wayland", target_os = "linux"))]
 fn wants_native() -> Result<bool, PlatformError> {
+    if !cfg!(debug_assertions) {
+        return Ok(false);
+    }
     match std::env::var(BACKEND_ENVIRONMENT).ok().as_deref() {
         None | Some("") => Ok(false),
         Some("native") => Ok(true),

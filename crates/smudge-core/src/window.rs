@@ -107,7 +107,9 @@ mod shared;
 pub use attributes::{
     Capability, SurfaceError, SurfaceRole, SurfaceState, ToplevelKind, WindowAttributes,
 };
-pub use layer::{ExclusiveZone, KeyboardInteractivity, LayerAttributes, ShellLayer, update_layer};
+pub use layer::{
+    ExclusiveZone, KeyboardInteractivity, LayerAttributes, ShellLayer, layer_made, update_layer,
+};
 pub use locale::{Locale, language, locale};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use outputs::output_size;
