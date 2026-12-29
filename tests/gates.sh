@@ -6,7 +6,7 @@
 #                             needs, as AGENTS.md describes
 #
 # The tests run in the workspace's target directory, while lint, docs, the
-# wasm check and the Android check run beside them, each in a target
+# wasm check, the Android check and the FreeBSD check run beside them, each in a target
 # directory of its own, so cargo's build lock does not make them wait for the
 # tests. The consumer check builds in target/consumers already. The hot reload
 # suite takes longer than every other test together, so when it is needed, the
@@ -73,6 +73,7 @@ consumers=true
 window=false
 wasm=true
 android=true
+freebsd=true
 frame=true
 if [[ "${1:-}" == "--changed" ]]; then
     if ! files="$(changed_files)"; then
@@ -124,6 +125,10 @@ if ! $full; then
             android=true
         fi
     done
+    freebsd=false
+    if grep -qx smudge-platform <<<"$crates"; then
+        freebsd=true
+    fi
     frame=false
     if grep -qx smudge-core <<<"$crates"; then
         frame=true
@@ -305,6 +310,13 @@ check_android() {
         cargo check --target aarch64-linux-android --features smudge/devtools,smudge/terminal,smudge/locale,smudge/image-jpeg,smudge/image-gif,smudge/image-svg,smudge/image-webp,smudge/image-ico "${args[@]}"
 }
 
+# The windows of the BSDs come from another library than those of Linux, and
+# nothing else builds that code.
+check_freebsd() {
+    CARGO_TARGET_DIR="$target/gate-freebsd" CARGO_BUILD_JOBS=4 RUSTFLAGS="-D warnings" \
+        cargo check --target x86_64-unknown-freebsd --features smudge/gpu,smudge/devtools,smudge/embed -p smudge-platform -p smudge
+}
+
 # Two consumers test the contracts of smudge-platform from outside: one shows an
 # app in a window of its own, and one uses Wayland protocols of its own.
 check_window() {
@@ -326,6 +338,9 @@ if $wasm; then
 fi
 if $android; then
     begin android check_android
+fi
+if $freebsd; then
+    begin freebsd check_freebsd
 fi
 if $consumers; then
     begin consumers env CARGO_BUILD_JOBS=4 tests/consumers/check.sh

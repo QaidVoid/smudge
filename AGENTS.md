@@ -7,7 +7,7 @@ Smudge is a native Rust GUI library. It has a retained widget tree, fine-grained
 - Crates live in `crates/<name>/`. Each crate has one clear responsibility. A new crate is justified only by a heavy dependency or a real boundary, not by tidiness.
 - `smudge-core` must build without any windowing, GPU or rasterizer dependency.
 - Every crate manifest inherits the workspace package fields and lints, and has a one-line `description`, which crates.io requires.
-- Everything targets Rust edition 2024 on the stable toolchain the contributor has installed. No version is pinned, and the oldest supported release is the workspace's `rust-version`. The gates need rustfmt, clippy and the wasm and Android targets: `rustup component add rustfmt clippy` and `rustup target add wasm32-unknown-unknown aarch64-linux-android`. They need no Android NDK, because nothing is linked for Android.
+- Everything targets Rust edition 2024 on the stable toolchain the contributor has installed. No version is pinned, and the oldest supported release is the workspace's `rust-version`. The gates need rustfmt, clippy and the wasm, Android and FreeBSD targets: `rustup component add rustfmt clippy` and `rustup target add wasm32-unknown-unknown aarch64-linux-android x86_64-unknown-freebsd`. They need no Android NDK and no FreeBSD toolchain, because nothing is linked for either.
 
 ## Version control
 
@@ -84,9 +84,9 @@ The Android SDK, the NDK and a JDK are build tools, not dependencies. `cargo smu
 
 ## Validation gates
 
-`tests/gates.sh` runs the gates and prints `GATES_OK` when they all pass. It runs the tests in the workspace's target directory, and lint, docs, the wasm check, the Android check and the consumer check beside them, each in a target directory of its own, so they do not wait on each other. Each step's log goes to `target/gates/<step>.log`.
+`tests/gates.sh` runs the gates and prints `GATES_OK` when they all pass. It runs the tests in the workspace's target directory, and lint, docs, the wasm check, the Android check, the FreeBSD check and the consumer check beside them, each in a target directory of its own, so they do not wait on each other. Each step's log goes to `target/gates/<step>.log`.
 
-- **Before every commit**, run `tests/gates.sh --changed`. It checks the format, lints and documents the whole workspace, and tests the crates the change touches and every workspace crate that depends on them. A change to the docs tests `docs-check` and checks its samples for wasm. It runs the hot reload suite (`crates/cargo-smudge/tests/dev.rs`) only when the change touches `cargo-smudge`, the hot module or the carry of `smudge-core`, the hot module of `smudge-platform` or the `hot` example; the consumer check only when a manifest, the lockfile, the consumers, the bundled fonts and their registration, or the font source check change; the tests of the `platform-backend` consumer alone when `smudge-platform` is tested and the consumer check does not run; the wasm check and the Android check only when a crate in their lists is tested; and the release `frame` test only when `smudge-core` is. A change to anything outside the crates, the docs and the consumers, such as the workspace manifest, the toolchain or the script itself, runs every gate.
+- **Before every commit**, run `tests/gates.sh --changed`. It checks the format, lints and documents the whole workspace, and tests the crates the change touches and every workspace crate that depends on them. A change to the docs tests `docs-check` and checks its samples for wasm. It runs the hot reload suite (`crates/cargo-smudge/tests/dev.rs`) only when the change touches `cargo-smudge`, the hot module or the carry of `smudge-core`, the hot module of `smudge-platform` or the `hot` example; the consumer check only when a manifest, the lockfile, the consumers, the bundled fonts and their registration, or the font source check change; the tests of the `platform-backend` consumer alone when `smudge-platform` is tested and the consumer check does not run; the wasm check and the Android check only when a crate in their lists is tested; the FreeBSD check only when `smudge-platform` is; and the release `frame` test only when `smudge-core` is. A change to anything outside the crates, the docs and the consumers, such as the workspace manifest, the toolchain or the script itself, runs every gate.
 - **At the end of every story, and before anything is pushed**, run `tests/gates.sh` with no argument, which runs every gate over the whole workspace.
 
 The gates are these commands:
@@ -101,6 +101,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 RUSTFLAGS="-D warnings" cargo check --target wasm32-unknown-unknown --features smudge/devtools,smudge/terminal,smudge/locale,smudge/image-jpeg,smudge/image-gif,smudge/image-svg,smudge/image-webp,smudge/image-ico -p smudge-core -p smudge-cpu -p smudge-image -p smudge-platform -p smudge-text -p smudge-widgets -p smudge-markdown -p smudge-devtools -p smudge -p smudge-locale
 RUSTFLAGS="-D warnings" cargo check --target wasm32-unknown-unknown -p docs-check --tests
 RUSTFLAGS="-D warnings" cargo check --target aarch64-linux-android --features smudge/devtools,smudge/terminal,smudge/locale,smudge/image-jpeg,smudge/image-gif,smudge/image-svg,smudge/image-webp,smudge/image-ico -p smudge-core -p smudge-cpu -p smudge-image -p smudge-platform -p smudge-text -p smudge-widgets -p smudge-markdown -p smudge-devtools -p smudge -p smudge-locale -p smudge-a11y -p smudge-android
+RUSTFLAGS="-D warnings" cargo check --target x86_64-unknown-freebsd --features smudge/gpu,smudge/devtools,smudge/embed -p smudge-platform -p smudge
 tests/consumers/check.sh
 ```
 
