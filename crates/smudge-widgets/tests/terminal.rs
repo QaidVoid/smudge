@@ -14,7 +14,7 @@ use smudge_core::geometry::{Point, Size};
 use smudge_core::input::{ClipboardAction, InputEvent, Key, Modifiers, PointerButton};
 use smudge_core::reactive::{RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
-use smudge_core::style::pct;
+use smudge_core::style::{FontFamily, pct};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::ColorScheme;
 use smudge_core::widget::panel;
@@ -636,7 +636,7 @@ fn bold_and_italic_text_look_different() {
 #[test]
 fn a_terminal_in_both_themes() {
     for (name, scheme) in [("light", ColorScheme::Light), ("dark", ColorScheme::Dark)] {
-        let mut term = Term::new();
+        let mut term = Term::with(|view| view.font_family(FontFamily::named("Noto Sans Mono")));
         term.harness.app().set_color_scheme(Some(scheme));
         term.print(SHOW);
         let (from, to) = (term.at(1, 4), term.at(2, 5));
