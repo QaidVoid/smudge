@@ -1001,7 +1001,7 @@ impl Pane {
     fn apply_window_title(&mut self, app: &mut App) {
         if let Some(title) = app.take_window_title() {
             self.set_title(title);
-            if self.presenter.is_some() {
+            if self.is_shown() || self.backend.keeps_its_place() {
                 self.backend.request(SurfaceRequest::Title(&self.title));
             }
         }
@@ -1113,8 +1113,8 @@ impl Pane {
     }
 
     /// Hands on what the app asks of the system, and shows the title, the icon
-    /// and the cursor it asks for. Without a surface a title and an icon wait
-    /// for the next one.
+    /// and the cursor it asks for. Without a surface an icon waits for the next one,
+    /// and so does a title where the backend does not keep it.
     pub(super) fn apply_look(&mut self, app: &mut App) {
         self.apply_requests(app);
         if let Some(icon) = app.take_window_icon() {

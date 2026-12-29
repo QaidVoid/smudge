@@ -18,8 +18,8 @@ use smudge_core::style::{pct, px};
 use smudge_core::timer::after;
 use smudge_core::widget::panel;
 use smudge_core::window::{
-    self, Capability, KeyboardInteractivity, PopupPlace, ResizeEdge, SurfaceRole, ToplevelKind,
-    WindowAttributes, WindowHandle,
+    self, Capability, Cursor, KeyboardInteractivity, PopupPlace, ResizeEdge, SurfaceRole,
+    ToplevelKind, WindowAttributes, WindowHandle,
 };
 use smudge_platform::{ClientFrame, RunUntil, WindowOptions, run_with};
 use smudge_widgets::window_frame;
@@ -121,6 +121,14 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_hidden_window_comes_back_maximized",
         a_hidden_window_comes_back_maximized,
+    ),
+    (
+        "a_window_comes_back_between_the_limits_that_changed_while_it_was_hidden",
+        a_window_comes_back_between_the_limits_that_changed_while_it_was_hidden,
+    ),
+    (
+        "a_window_comes_back_with_the_look_that_changed_while_it_was_hidden",
+        a_window_comes_back_with_the_look_that_changed_while_it_was_hidden,
     ),
     (
         "a_window_that_hides_before_it_shows_opens_later",
@@ -861,6 +869,106 @@ fn a_hidden_window_comes_back_maximized() -> Result<(), String> {
     let covers = String::from("set_fullscreen anywhere");
     assert!(trace.contains(&covers), "{trace:#?}");
     assert!(!trace.contains(&String::from("set_maximized")));
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_window_comes_back_between_the_limits_that_changed_while_it_was_hidden() -> Result<(), String> {
+    let compositor = Scripted::start("hides-limits", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    let mut at = 1;
+    for (hidden, opening, size, limits) in [
+        (
+            &["least 400 260"][..],
+            &[][..],
+            (400, 260),
+            [(400, 260), (600, 500)],
+        ),
+        (
+            &["least 100 50", "most 350 240"],
+            &[],
+            (350, 240),
+            [(100, 50), (350, 240)],
+        ),
+        (
+            &["size 900 700"],
+            &["least 200 100"],
+            (350, 240),
+            [(200, 100), (350, 240)],
+        ),
+        (
+            &["most none"],
+            &["least 420 300", "size 380 320"],
+            (420, 320),
+            [(420, 300), (0, 0)],
+        ),
+        (
+            &["least 450 330", "fixed true"],
+            &[],
+            (450, 330),
+            [(450, 330); 2],
+        ),
+    ] {
+        let say = |client: &mut Client, lines: &[&str]| {
+            for line in lines {
+                let (what, how) = line.split_once(' ').expect("a command");
+                client.say(&format!("{what} plain {how}"));
+            }
+        };
+        client.say("hide plain");
+        gone(&compositor, at);
+        at += 1;
+        compositor.with(|desk| desk.silent = true);
+        say(&mut client, hidden);
+        client.say("show plain");
+        asks(&compositor, at);
+        say(&mut client, opening);
+        settle(&compositor, &mut client);
+        compositor.with(move |desk| {
+            desk.silent = false;
+            desk.tell(at, (0, 0), &[]);
+        });
+        wait_for_size(&compositor, at, size);
+        assert_eq!(read(&compositor, at, |window| window.limits), limits);
+    }
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_window_comes_back_with_the_look_that_changed_while_it_was_hidden() -> Result<(), String> {
+    let compositor = Scripted::start("hides-look", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    compositor.with(|desk| desk.tell(1, (800, 600), &[State::Fullscreen]));
+    wait_for_size(&compositor, 1, (800, 600));
+    client.say("hide plain");
+    gone(&compositor, 1);
+    compositor.with(|desk| desk.silent = true);
+    client.say("title plain Sound");
+    client.say("cover plain false");
+    client.say("cursor plain hand");
+    client.say("show plain");
+    asks(&compositor, 2);
+    let (title, trace) = compositor.with(|desk| {
+        let window = &desk.surfaces[2];
+        let toplevel = window.toplevel.as_ref().expect("an ordinary window");
+        (toplevel.title.clone(), window.trace.clone())
+    });
+    assert_eq!(title, "Sound", "it opens with the new title");
+    let covers = |one: &String| one.starts_with("set_fullscreen");
+    assert!(!trace.iter().any(covers), "{trace:#?}");
+    compositor.with(|desk| {
+        desk.silent = false;
+        desk.tell(2, (0, 0), &[]);
+    });
+    wait_for_size(&compositor, 2, (300, 200));
+    compositor.with(|desk| enter(desk, 0, 2));
+    compositor.wait("the old cursor", |desk| {
+        (desk.cursors.last()? == "Pointer 1").then_some(())
+    });
     assert!(client.finish());
     Ok(())
 }
@@ -1962,6 +2070,8 @@ thread_local! {
     static COLORS: RefCell<HashMap<String, RwSignal<Color>>> = RefCell::default();
     /// How wide the box in the corner of each window is.
     static DOTS: RefCell<HashMap<String, RwSignal<f32>>> = RefCell::default();
+    /// The cursor over each window.
+    static CURSORS: RefCell<HashMap<String, RwSignal<Option<Cursor>>>> = RefCell::default();
     /// Events, and what to do when each of them happens.
     static ARMED: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
     /// The windows that opened, by their names.
@@ -2068,6 +2178,8 @@ fn content(name: String) -> impl IntoElement {
     COLORS.with_borrow_mut(|all| all.insert(types.clone(), color.clone()));
     let dot = RwSignal::new(0.0);
     DOTS.with_borrow_mut(|all| all.insert(types.clone(), dot.clone()));
+    let cursor = RwSignal::new(None);
+    CURSORS.with_borrow_mut(|all| all.insert(types.clone(), cursor.clone()));
     let (clicks, rested) = (types.clone(), types.clone());
     let drags = Rc::new(Cell::new(false));
     let (pressed, released) = (Rc::clone(&drags), Rc::clone(&drags));
@@ -2075,6 +2187,7 @@ fn content(name: String) -> impl IntoElement {
         .width(pct(100.0))
         .height(pct(100.0))
         .background(move || color.get().into())
+        .cursor(move || cursor.get())
         .child(
             panel()
                 .width(move || px(dot.get()))
@@ -2257,6 +2370,12 @@ fn follow(line: &str) -> bool {
             within(name, || window::set_min_size(Some(size(width, height))));
         }
         ["most", name, "none"] => within(name, || window::set_max_size(None)),
+        ["most", name, width, height] => {
+            within(name, || window::set_max_size(Some(size(width, height))));
+        }
+        ["cursor", name, "hand"] => {
+            CURSORS.with_borrow(|all| all[name].set(Some(Cursor::Pointer)));
+        }
         ["paint", name] => COLORS.with_borrow(|all| all[name].set(Color::rgb(255, 0, 0))),
         ["dot", name] => DOTS.with_borrow(|all| all[name].set(25.0)),
         ["shade", name, green] => {

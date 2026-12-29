@@ -46,6 +46,8 @@ pub(super) struct Toplevel {
     /// The size in logical pixels that the window chooses, which is the last one
     /// that it had by itself.
     own: Cell<(u32, u32)>,
+    /// Whether the window opens and has no size of the compositor yet.
+    opens: Cell<bool>,
     /// What the compositor says with its next `configure`.
     told: Cell<Told>,
     /// What it said with the last one.
@@ -122,6 +124,7 @@ impl Toplevel {
             fullscreen: Cell::new(attributes.fullscreen),
             parent: parent.map(Rc::downgrade).unwrap_or_default(),
             own: Cell::new(own),
+            opens: Cell::default(),
             told: Cell::default(),
             now: Cell::default(),
         }
@@ -143,6 +146,7 @@ impl Toplevel {
         if let Some(app_id) = &self.app_id {
             toplevel.set_app_id(short(app_id));
         }
+        self.opens.set(true);
         self.limit(&toplevel);
         if let Some(parent) = self.parent() {
             parent.with_role(|role| {
@@ -194,10 +198,13 @@ impl Toplevel {
         Some(parent)
     }
 
-    /// Shows `title` in the window, whose protocol object is `toplevel`.
-    pub(super) fn rename(&self, toplevel: &XdgToplevel, title: &str) {
+    /// Shows `title` in the window whose protocol object is `toplevel`, or the next
+    /// time that it shows if there is none.
+    pub(super) fn rename(&self, toplevel: Option<&XdgToplevel>, title: &str) {
         if *self.title.borrow() != title {
-            toplevel.set_title(short(title));
+            if let Some(toplevel) = toplevel {
+                toplevel.set_title(short(title));
+            }
             self.title.replace(title.to_owned());
         }
     }
@@ -228,11 +235,17 @@ impl Toplevel {
     }
 
     /// Tells the compositor how small and how large a person can make the window
-    /// whose protocol object is `toplevel`. The next commit makes it count.
+    /// whose protocol object is `toplevel`. The next commit makes it count. A window
+    /// that opens starts with a size between its limits.
     ///
     /// The protocol ends the connection of an app whose most is less than its least,
     /// also in between the two requests, so the old most goes first.
     fn limit(&self, toplevel: &XdgToplevel) {
+        if self.opens.get() {
+            let (width, height) = self.own.get();
+            let own = Size::new(width as f32, height as f32);
+            self.own.set(within(own, self.least.get(), self.most.get()));
+        }
         let limits = if self.resizable.get() {
             limits(self.least.get(), self.most.get())
         } else {
@@ -252,7 +265,7 @@ impl Toplevel {
         if !self.keep(&WindowCommand::SetSize(size)) {
             return None;
         }
-        if !self.resizable.get() {
+        if self.opens.get() || !self.resizable.get() {
             self.limit(toplevel);
         }
         let now = self.now.get();
@@ -375,6 +388,7 @@ impl Toplevel {
     pub(super) fn settle(&self) -> (u32, u32) {
         let told = self.told.get();
         self.now.set(told);
+        self.opens.set(false);
         self.maximized.set(told.maximized);
         self.fullscreen.set(told.fullscreen);
         let own = self.own.get();

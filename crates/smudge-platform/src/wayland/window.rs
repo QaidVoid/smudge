@@ -1223,12 +1223,14 @@ impl LayerWindow {
             }
             SurfaceRequest::Command(WindowCommand::MoveTo(output)) => return shown.go_to(output),
             SurfaceRequest::Title(title) => {
-                let objects = shown.objects.borrow();
-                let role = objects.as_ref().map(|objects| &objects.role);
-                let (Some(own), Some(Role::Toplevel { toplevel, .. })) = (&shown.toplevel, role)
-                else {
+                let Some(own) = &shown.toplevel else {
                     return false;
                 };
+                let objects = shown.objects.borrow();
+                let toplevel = objects.as_ref().and_then(|objects| match &objects.role {
+                    Role::Toplevel { toplevel, .. } => Some(toplevel),
+                    _ => None,
+                });
                 own.rename(toplevel, title);
             }
             SurfaceRequest::Icon(image) => {

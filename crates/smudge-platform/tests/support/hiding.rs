@@ -140,6 +140,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         a_wayland_window_comes_back_within_the_limits_that_the_app_set,
     ),
     (
+        "a_wayland_window_opens_with_the_title_that_it_got_while_it_was_hidden",
+        a_wayland_window_opens_with_the_title_that_it_got_while_it_was_hidden,
+    ),
+    (
         "a_wayland_window_that_the_gpu_draws_hides_and_comes_back",
         a_wayland_window_that_the_gpu_draws_hides_and_comes_back,
     ),
@@ -873,6 +877,30 @@ fn a_wayland_window_comes_back_within_the_limits_that_the_app_set() -> Result<()
     client.say("show plain");
     sees(&session, BLUE, (400, 260));
     assert!(client.finish());
+    Ok(())
+}
+
+/// A compositor can choose the place of a window by its title before it shows.
+fn a_wayland_window_opens_with_the_title_that_it_got_while_it_was_hidden() -> Result<(), String> {
+    let compositor = compositor("hides-title", 1);
+    let mut client = start_with(&compositor, "first", |_| {});
+    window(&compositor);
+    client.say("hide plain");
+    no_window(&compositor);
+    client.say("title plain Sound");
+    settle(&compositor, &mut client);
+    compositor.with(|desk| desk.silent = true);
+    client.say("show plain");
+    let title = compositor.wait("no window opens", |desk| {
+        let asks = |one: &&crate::scripted::Surface| {
+            one.alive && one.toplevel.is_some() && one.trace.iter().any(|said| said == "commit")
+        };
+        let toplevel = desk.surfaces.iter().find(asks)?.toplevel.as_ref()?;
+        Some(toplevel.title.clone())
+    });
+    assert_eq!(title, "Sound");
+    compositor.with(|desk| desk.silent = false);
+    drop(client);
     Ok(())
 }
 
