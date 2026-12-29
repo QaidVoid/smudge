@@ -94,6 +94,8 @@ The gates are these commands:
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo clippy --all-targets --no-default-features --features smudge/wayland,smudge/gpu,smudge/a11y,smudge/embed,smudge/bundled-fonts -p smudge-platform -p smudge -- -D warnings
+cargo clippy --all-targets --no-default-features --features smudge/x11,smudge/gpu,smudge/a11y,smudge/embed,smudge/bundled-fonts -p smudge-platform -p smudge -- -D warnings
 cargo test --workspace --all-features
 cargo test --release -p smudge-core --test frame
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
@@ -104,6 +106,8 @@ RUSTFLAGS="-D warnings" cargo check --target aarch64-linux-android --features sm
 RUSTFLAGS="-D warnings" cargo check --target x86_64-unknown-freebsd --features smudge/gpu,smudge/devtools,smudge/embed -p smudge-platform -p smudge
 tests/consumers/check.sh
 ```
+
+The two `cargo clippy` commands for a single window system run on Linux only. They catch code that a build for Wayland alone or for X11 alone leaves unused, which the build with every feature hides.
 
 The consumer check builds the crates under `tests/consumers` outside the workspace, from the workspace's lockfile. They pin down the feature unification the font and accessibility features rely on: a direct `smudge-widgets` consumer finds a font, a font from another dependency reaches the facade, a library that forwards the font choice builds on native and wasm, the machine's fonts alone draw text, the app's own fonts alone draw text and build on wasm, a headless build needs no window, an app in a host program links no window system, also with `a11y`, `gpu`, `devtools` and `hot-reload`, every configuration the small-binary guide documents builds on native, the bundled-font and app-font configurations build on wasm, wasm with system fonts alone fails, an Android app without unsafe code of its own checks for Android, a window from another crate shows an app through public items only, an app with a Wayland protocol of its own lists the windows of other apps, the windows of an app on Linux load no library of a window system, also in a build for Wayland alone and in one for X11 alone, a static program on Linux refuses the features that load a library, and a build with no font source fails to compile.
 

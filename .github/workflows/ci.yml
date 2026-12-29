@@ -29,6 +29,10 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Lint
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Lint for a single window system
+        run: |
+          cargo clippy --locked --all-targets --no-default-features --features smudge/wayland,smudge/gpu,smudge/a11y,smudge/embed,smudge/bundled-fonts -p smudge-platform -p smudge -- -D warnings
+          cargo clippy --locked --all-targets --no-default-features --features smudge/x11,smudge/gpu,smudge/a11y,smudge/embed,smudge/bundled-fonts -p smudge-platform -p smudge -- -D warnings
       - name: Test
         run: |
           cargo test --locked --no-fail-fast --workspace --all-features --exclude cargo-smudge

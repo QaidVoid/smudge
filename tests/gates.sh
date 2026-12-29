@@ -283,9 +283,18 @@ run_frame() {
     cargo test --release -p smudge-core --test frame
 }
 
+# With every feature on, code that only a build for Wayland alone or for X11
+# alone leaves unused looks used, so Linux lints each of the two as well.
 lint() {
+    local system
     CARGO_TARGET_DIR="$target/gate-lint" CARGO_BUILD_JOBS=4 \
         cargo clippy --workspace --all-targets --all-features -- -D warnings || return 1
+    if [[ "$(uname -s)" == Linux ]]; then
+        for system in wayland x11; do
+            CARGO_TARGET_DIR="$target/gate-lint" CARGO_BUILD_JOBS=4 \
+                cargo clippy --all-targets --no-default-features --features "smudge/$system,smudge/gpu,smudge/a11y,smudge/embed,smudge/bundled-fonts" -p smudge-platform -p smudge -- -D warnings || return 1
+        done
+    fi
     CARGO_TARGET_DIR="$target/gate-lint" CARGO_BUILD_JOBS=4 RUSTDOCFLAGS="-D warnings" \
         cargo doc --workspace --no-deps --all-features
 }
