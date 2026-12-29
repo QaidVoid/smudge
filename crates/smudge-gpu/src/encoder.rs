@@ -140,6 +140,23 @@ impl Encoder {
         self.append(frame, width, height);
     }
 
+    /// Adds a gradient outside of the surface to a scene without any gradient,
+    /// image or text.
+    ///
+    /// Vello drops the texture of its image atlas in a frame that has none of
+    /// them, and still takes the images in it for uploaded afterwards, so they
+    /// would never show again.
+    pub(crate) fn keep_atlas(&mut self) {
+        if !self.scene.encoding().resources.patches.is_empty() {
+            return;
+        }
+        let gradient = peniko::Gradient::new_linear((0.0, 0.0), (1.0, 0.0))
+            .with_stops([PenikoColor::BLACK, PenikoColor::WHITE]);
+        let outside = vello::kurbo::Rect::new(-2.0, -2.0, -1.0, -1.0);
+        self.scene
+            .fill(Fill::NonZero, Affine::IDENTITY, &gradient, None, &outside);
+    }
+
     /// Adds `frame`'s display list to the scene over what it already
     /// holds, for a surface of `width` by `height` physical pixels, as a
     /// list drawn over another one, such as the devtools overlay, needs.

@@ -10,6 +10,7 @@ use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 use smudge_core::paint::{
     DisplayList, ExternalTable, FontBlob, GlyphRun, PaintOp, PositionedGlyph,
 };
+use smudge_core::path::{Path, PathPaint, Stroke};
 use smudge_core::renderer::Renderer;
 use smudge_core::style::Edges;
 use smudge_cpu::CpuRenderer;
@@ -740,4 +741,53 @@ fn an_italic_slant_axis_matches_the_cpu() {
         (cpu_lean - gpu_lean).abs() <= 1.0,
         "CPU {cpu_lean} px, GPU {gpu_lean} px"
     );
+}
+
+#[test]
+fn pictures_show_again_after_a_frame_without_any() {
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let emoji = PaintOp::Glyphs {
+        origin: Point::default(),
+        brush: Color::BLACK.into(),
+        run: Arc::new(GlyphRun {
+            font: FontBlob {
+                id: u64::MAX,
+                data: Arc::new(smudge_test::CBDT_FONT),
+                index: 0,
+            },
+            size: 40.0,
+            glyphs: vec![PositionedGlyph {
+                id: 1,
+                x: 8.0,
+                y: 48.0,
+            }],
+            embolden: 0.0,
+            skew: 0.0,
+            coords: Vec::new(),
+            ink_bounds: Rect::new(0.0, 0.0, 64.0, 64.0),
+        }),
+    };
+    let line = Path::new()
+        .move_to(Point { x: 12.0, y: 12.0 })
+        .line_to(Point { x: 50.0, y: 50.0 });
+    let stroke = Stroke::new(6.0, Color::rgb(200, 30, 30)).with_blur(6.0);
+    let glow = PaintOp::Path(Arc::new(PathPaint::stroked(line, stroke)));
+    let plain = PaintOp::FillRect {
+        rect: Rect::new(4.0, 4.0, 20.0, 20.0),
+        radius: Corners::ZERO,
+        brush: Color::BLACK.into(),
+    };
+    for picture in [emoji, glow] {
+        let picture = [picture];
+        let mut renderer = GpuRenderer::new(device.clone(), queue.clone(), SIZE, SIZE)
+            .expect("the test extent is valid");
+        let first = rendered(&mut renderer, &picture, 1.0);
+        assert!(first.iter().any(|channel| *channel != 255));
+        for _ in 0..12 {
+            rendered(&mut renderer, std::slice::from_ref(&plain), 1.0);
+        }
+        assert!(rendered(&mut renderer, &picture, 1.0) == first);
+    }
 }

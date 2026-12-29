@@ -262,6 +262,7 @@ impl GpuDevice {
         if let Some(over) = over {
             encoder.append(over, width, height);
         }
+        encoder.keep_atlas();
         renderer
             .render_to_texture(device, queue, encoder.scene(), target, &params)
             .map_err(GpuError::Render)

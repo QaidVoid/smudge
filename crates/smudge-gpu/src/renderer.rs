@@ -482,6 +482,7 @@ impl GpuRenderer {
         );
         stage_done();
         encoder.encode(frame, params.width, params.height);
+        encoder.keep_atlas();
         stage_done();
         renderer
             .render_to_texture(device, queue, encoder.scene(), view, &params)
