@@ -476,6 +476,16 @@ On Android neither of them draws to the screen. Smudge hands each frame to the s
 - `RendererChoice::Auto` uses the GPU renderer when the window's adapter is a real GPU. It stays on the CPU renderer when the only adapter is a software rasterizer, when there is no Vulkan, Metal or DX12 adapter, when the window cannot present GPU frames, while `show_damage` is on, or in a build without the `gpu` feature.
 - `RendererChoice::Gpu` always uses the GPU renderer, and fails the run instead of falling back. The one exception is a window that shows what is behind it, on the Wayland backend that [desktop shells](/guide/shells) use. It draws on the CPU where the adapter cannot blend it.
 
+The GPU renderer ignores the damage of a frame. It hands the whole display list to the GPU, copies the finished picture to the window and presents all of it, because the graphics interface it uses has no way to present a part. A trial that drew only the damaged tiles and copied them into the last picture was not worth its cost. Against a full redraw, in headless runs at 1280 by 800 on a GTX 1060 and on the integrated GPU of a Ryzen 7 7700, with the copy to the window's texture included:
+
+| What changes | Time of a frame |
+|---|---|
+| A caret that blinks | 19 to 29 percent less |
+| A letter in a text area of ten lines | 10 to 18 percent less |
+| A spinner beside 600 boxes | 58 to 68 percent less |
+
+A caret and a letter are the usual small changes, and most of their frame is work that does not shrink with the area: the fixed passes on the GPU and the copy. The processor even worked longer on them. [Performance](/internals/performance#where-a-gpu-frame-spends-its-time) lists where the time goes.
+
 Ask for the GPU when most of a large window changes every frame with many shapes, such as an animated chart or canvas. There the CPU renderer's frame grows with the pixels: 600 changing boxes took 3.8 ms at 1280 by 800 and 13.4 ms at 2560 by 1600, against 1.5 and 2.4 ms on the GPU. Most interfaces change a small part of the window per frame, and the CPU renderer draws those faster: a scroll at 2560 by 1600 took 0.5 ms on the CPU renderer and 3.1 ms on the GPU.
 
 ```rust
