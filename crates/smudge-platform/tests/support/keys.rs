@@ -89,6 +89,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         dead_keys_and_compose_make_one_character,
     ),
     (
+        "the_first_keys_make_a_character_with_any_compose_file",
+        the_first_keys_make_a_character_with_any_compose_file,
+    ),
+    (
         "without_a_compose_file_only_the_dead_keys_are_lost",
         without_a_compose_file_only_the_dead_keys_are_lost,
     ),
@@ -330,6 +334,33 @@ fn dead_keys_and_compose_make_one_character() -> Result<(), String> {
     Ok(())
 }
 
+/// The file of a language begins with dead keys and the like, and one of the person's
+/// own with any key.
+fn the_first_keys_make_a_character_with_any_compose_file() -> Result<(), String> {
+    for (is_own, rule, keys) in [
+        (false, "<dead_acute> <e> : \"é\"", [QUOTE, E]),
+        (true, "<a> <e> : \"é\"", [A, E]),
+    ] {
+        let compositor = Scripted::start("composes-first", offer(&[PLAIN]));
+        let file = compositor.write("Compose", rule.as_bytes());
+        let folders = compositor.write("compose.dir", b"Compose: en_US.UTF-8");
+        let folder = folders.parent().expect("a file is in a folder");
+        let mut client = start_typing_with(&compositor, |command| {
+            if is_own {
+                command.env("XCOMPOSEFILE", file);
+            } else {
+                command.env("XLOCALEDIR", folder);
+                command.env("LC_ALL", "en_US.UTF-8");
+            }
+        });
+        focus(&compositor, &client);
+        let lines = ["Other", "'é' \"é\""];
+        assert_types(&compositor, &mut client, &keys, &lines);
+        assert!(client.finish());
+    }
+    Ok(())
+}
+
 /// Returns how many lines of the file `errors` have `what`.
 pub(crate) fn reports(errors: &Path, what: &str) -> usize {
     let errors = std::fs::read_to_string(errors).expect("the client writes it");
@@ -343,8 +374,14 @@ fn without_a_compose_file_only_the_dead_keys_are_lost() -> Result<(), String> {
     let mut client = start_typing_with(&compositor, |command| {
         command.env("XLOCALEDIR", "/nowhere").stderr(file);
     });
-    for _ in 0..2 {
+    for known in 0..2 {
         focus(&compositor, &client);
+        assert_types(&compositor, &mut client, &[E], &["'e' \"e\""]);
+        assert_eq!(
+            reports(&errors, "dead keys"),
+            known,
+            "nobody needs the file"
+        );
         let lines = ["Other", "'e' \"e\""];
         assert_types(&compositor, &mut client, &[QUOTE, E], &lines);
         compositor.with(|desk| desk.type_at(0, leave));
@@ -595,8 +632,9 @@ fn a_broken_keymap_gives_no_keys_and_one_report() -> Result<(), String> {
     ];
     for (at, (bytes, size, format, reason)) in broken.into_iter().enumerate() {
         send_file(&compositor, bytes, size, format);
-        for _ in 0..2 {
+        for known in [at, at + 1] {
             focus(&compositor, &client);
+            assert_eq!(reports(&errors, "keymap is broken"), known, "{reason}");
             assert_types(&compositor, &mut client, &[A, ESCAPE], &[]);
             compositor.with(|desk| desk.type_at(0, leave));
             assert_says(&client, &["PLAIN-1 focused false"]);

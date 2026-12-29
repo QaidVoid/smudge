@@ -5,14 +5,17 @@
 
 use std::fmt;
 use std::fs::File;
+use std::ops::RangeInclusive;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::FileExt;
+use std::path::Path;
 
 use kbvm::lookup::LookupTable;
 use kbvm::xkb::compose::{ComposeTable, FeedResult, State};
 use kbvm::xkb::diagnostic::Diagnostic;
 use kbvm::xkb::{Context, ContextBuilder};
-use kbvm::{Components, GroupIndex, Keycode, Keysym, ModifierMask};
+use kbvm::{Components, GroupIndex, Keycode, Keysym, ModifierMask, syms};
+use smudge_core::diagnostics::warn;
 use smudge_core::input::{Key, Modifiers};
 
 use crate::keysym;
@@ -148,27 +151,79 @@ impl Held {
     }
 }
 
-/// The keys that make one character together, such as a dead key and a letter.
-pub(crate) struct Compose {
-    table: ComposeTable,
-    state: State,
+/// The keys that make one character together, such as a dead key and a letter. The
+/// file that lists them is read for the first key that can be one of them.
+#[derive(Default)]
+pub(crate) enum Compose {
+    /// No such key was pressed yet.
+    #[default]
+    Unread,
+    /// No file can be read.
+    Missing,
+    /// What the file says, and the keys that wait for another one.
+    Read(ComposeTable, State),
 }
 
 impl Compose {
+    /// Takes the press of a key that means `keysym`, and returns what it makes with
+    /// those before it, or nothing where it stands alone.
+    fn feed(&mut self, keysym: Keysym) -> Option<FeedResult<'_>> {
+        if matches!(self, Compose::Unread) && begins(keysym) {
+            *self = Compose::from_environment();
+        }
+        match self {
+            Compose::Read(table, state) => table.feed(state, keysym),
+            Compose::Unread | Compose::Missing => None,
+        }
+    }
+
     /// Finds the file that the person chose, or the one of their language.
-    /// Returns nothing where there is none that can be read.
-    pub(crate) fn from_environment() -> Option<Compose> {
+    fn from_environment() -> Compose {
         let context = context().build();
         let mut ignored = Vec::new();
-        let table = context.compose_table_builder().build(&mut ignored)?;
+        let Some(table) = context.compose_table_builder().build(&mut ignored) else {
+            warn("dead keys type nothing, because no compose file could be read");
+            return Compose::Missing;
+        };
         let state = table.create_state();
-        Some(Compose { table, state })
+        Compose::Read(table, state)
     }
 
     /// Forgets the keys that wait for another one.
     pub(crate) fn reset(&mut self) {
-        self.state = self.table.create_state();
+        if let Compose::Read(table, state) = self {
+            *state = table.create_state();
+        }
     }
+}
+
+/// Returns whether a key that means `keysym` can be the first of several that make
+/// one character. In a file of the person's own that is any key.
+fn begins(keysym: Keysym) -> bool {
+    !keysym.is_modifier() && (begins_in_a_language(keysym) || has_own_file())
+}
+
+/// Returns whether the file of some language begins with `keysym`. Those are the
+/// compose key, the dead keys and the letters of several signs, whose numbers are
+/// beside each other, the backslash, and characters after the Latin ones.
+fn begins_in_a_language(keysym: Keysym) -> bool {
+    const DEAD: RangeInclusive<u32> = 0xfe50..=0xfea5;
+    keysym == syms::Multi_key
+        || DEAD.contains(&keysym.0)
+        || keysym.char().is_some_and(|one| one == '\\' || one > 'ÿ')
+}
+
+/// Returns whether the person may have a file of their own.
+fn has_own_file() -> bool {
+    let at = |variable, file| {
+        let folder = std::env::var_os(variable);
+        folder.is_some_and(|folder| Path::new(&folder).join(file).exists())
+    };
+    let named = std::env::var_os("XCOMPOSEFILE");
+    named.is_some_and(|file| Path::new(&file).exists())
+        || at("XDG_CONFIG_HOME", "XCompose")
+        || at("HOME", ".config/XCompose")
+        || at("HOME", ".XCompose")
 }
 
 /// Returns what builds a reader that looks into no folder for the parts of a
@@ -181,9 +236,8 @@ fn context() -> ContextBuilder {
 
 /// Returns the key and the text of a press that means `keysym`, which goes
 /// through `compose` first.
-pub(crate) fn press(keysym: Keysym, compose: Option<&mut Compose>) -> (Key, Option<String>) {
-    let composed = compose.and_then(|all| all.table.feed(&mut all.state, keysym));
-    let text = match composed {
+pub(crate) fn press(keysym: Keysym, compose: &mut Compose) -> (Key, Option<String>) {
+    let text = match compose.feed(keysym) {
         None => return plain(keysym),
         Some(FeedResult::Pending | FeedResult::Aborted) => None,
         Some(FeedResult::Composed {

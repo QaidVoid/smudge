@@ -1,6 +1,5 @@
 //! The keyboard of each seat.
 
-use std::cell::OnceCell;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
@@ -23,10 +22,10 @@ pub(super) struct Keyboard {
     seat: WlSeat,
     /// The keymap that nobody has needed yet, with its size, or why there is none.
     sent: Option<Result<(OwnedFd, u32), BrokenKeymap>>,
-    /// Missing until a window gets the keyboard, and while the keymap is broken.
+    /// Missing until the first key, and while the keymap is broken.
     keymap: Option<Keymap>,
-    /// The keys that make a character together, once a window got the keyboard.
-    compose: OnceCell<Option<Compose>>,
+    /// The keys that make a character together.
+    compose: Compose,
     held: Held,
     /// The window that has the keyboard.
     pub(super) over: Option<u64>,
@@ -85,7 +84,7 @@ impl Keyboard {
             seat: seat.clone(),
             sent: None,
             keymap: None,
-            compose: OnceCell::new(),
+            compose: Compose::default(),
             held: Held::default(),
             over: None,
             pressed: Vec::new(),
@@ -101,19 +100,10 @@ impl Keyboard {
         };
         match sent.and_then(|(file, size)| Keymap::read(file, size)) {
             Ok(keymap) => self.keymap = Some(keymap),
-            Err(reason) => {
-                return warn(&format!(
-                    "the keyboard types nothing, because its keymap is broken: {reason}"
-                ));
-            }
+            Err(reason) => warn(&format!(
+                "the keyboard types nothing, because its keymap is broken: {reason}"
+            )),
         }
-        self.compose.get_or_init(|| {
-            let compose = Compose::from_environment();
-            if compose.is_none() {
-                warn("dead keys type nothing, because no compose file could be read");
-            }
-            compose
-        });
     }
 
     /// Takes the keymap that the compositor `sent`. A key that is down stays the
@@ -126,9 +116,6 @@ impl Keyboard {
             pressed.outdated = true;
         }
         self.sent = Some(sent);
-        if self.over.is_some() {
-            self.read_keymap();
-        }
     }
 
     /// Returns the event of the key numbered `code`, if it is one, with its press if
@@ -141,6 +128,7 @@ impl Keyboard {
     ) -> Option<(InputEvent, Option<Press>)> {
         let before = self.pressed.iter().position(|one| one.code == code);
         let before = before.map(|at| self.pressed.swap_remove(at));
+        self.read_keymap();
         let keymap = self.keymap.as_ref();
         let new = pressed.then(|| Press::new(&self.seat, serial));
         let known = new.or_else(|| before.as_ref().map(|one| one.press.clone()));
@@ -162,7 +150,7 @@ impl Keyboard {
                 let due = Instant::now() + rate.delay;
                 self.repeats = Some(Repeat { code, due });
             }
-            press(keysym, self.compose.get_mut().and_then(Option::as_mut))
+            press(keysym, &mut self.compose)
         } else {
             self.repeats.take_if(|repeat| repeat.code == code);
             plain(keysym)
@@ -236,7 +224,6 @@ impl Seats {
             return;
         };
         keyboard.over = Some(key);
-        keyboard.read_keymap();
         let modifiers = keyboard.held.modifiers();
         if first {
             self.hear(key, InputEvent::WindowFocus(true));
@@ -258,9 +245,7 @@ impl Seats {
         keyboard.repeats = None;
         keyboard.pressed.clear();
         keyboard.held = Held::default();
-        if let Some(Some(compose)) = keyboard.compose.get_mut() {
-            compose.reset();
-        }
+        keyboard.compose.reset();
         let held = InputEvent::ModifiersChanged(self.modifiers(key));
         self.hear(key, held);
         if !self.has_keyboard(key) {
