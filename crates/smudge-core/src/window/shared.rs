@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::rc::Weak;
 
 use super::*;
+use crate::widget_text::Translate;
 
 /// Opens a window that shows what `build` returns, and returns a handle to
 /// it.
@@ -247,6 +248,15 @@ pub(crate) struct SharedBook {
     pub(crate) locale: Option<RwSignal<Locale>>,
     /// The language that the app shows.
     pub(crate) language: Option<RwSignal<Option<String>>>,
+    /// The languages that the app has texts in.
+    pub(crate) languages: Vec<String>,
+    /// The language that a binding of the app asks for.
+    pub(crate) chosen: Option<String>,
+    /// Whether the app itself set the writing direction, which wins over the
+    /// one of its language.
+    pub(crate) direction_app: bool,
+    /// What translates the texts of the widgets.
+    pub(crate) widget_texts: Option<Translate>,
     /// The commands queued since the windowing layer last took them.
     pub(crate) commands: Vec<(SurfaceId, WindowCommand)>,
     /// The surfaces that wait to be built.
@@ -402,6 +412,19 @@ impl SharedBook {
                 if let Some(window) = window.upgrade() {
                     tree.scheme_override = scheme;
                     refresh_color_scheme(tree, &window);
+                }
+            }));
+        });
+    }
+
+    /// Hands a language a binding returned to every tree.
+    pub(crate) fn bind_language(&mut self, language: Option<String>) {
+        self.chosen = language;
+        self.each_tree(|queue, window| {
+            let window = window.clone();
+            queue.push(Box::new(move |tree| {
+                if let Some(window) = window.upgrade() {
+                    DeferredWakes::run(|writes| refresh_language(tree, &window, writes));
                 }
             }));
         });

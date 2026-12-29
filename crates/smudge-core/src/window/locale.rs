@@ -72,9 +72,11 @@ pub fn language() -> Option<String> {
 /// Returns the language of `app` that suits a person who reads `person`.
 ///
 /// Both name the preferred language first.
-pub(crate) fn choose<'a>(app: &'a [String], person: &[String]) -> Option<&'a String> {
+pub(crate) fn choose<'a, 'b>(
+    app: &'a [String],
+    mut person: impl Iterator<Item = &'b String>,
+) -> Option<&'a String> {
     person
-        .iter()
         .find_map(|person| {
             let wanted = Tag::parse(person);
             app.iter()

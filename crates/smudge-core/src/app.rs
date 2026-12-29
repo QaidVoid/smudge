@@ -32,7 +32,8 @@ use crate::timer::{self, Clock, TimerBook};
 use crate::tree::paint_pass::LateClipRetest;
 use crate::tree::picture::Canvas;
 use crate::tree::{WidgetId, WidgetTree};
-use crate::window::{PopupPlace, SurfaceId, locale};
+use crate::widget_text::WidgetText;
+use crate::window::{PopupPlace, SurfaceId};
 
 mod activation;
 #[cfg(not(target_arch = "wasm32"))]
@@ -277,9 +278,6 @@ pub struct App {
     reduced_motion_system: bool,
     /// The languages that the app has texts in.
     languages: Vec<String>,
-    /// Whether the app itself set the writing direction, which wins over the
-    /// one of its language.
-    direction_app: bool,
     /// The owner of the root surface, whichever surface is lent. The theme
     /// bindings and everything [`App::configure`] creates live under it,
     /// across every remount.
@@ -439,7 +437,6 @@ impl App {
             reduced_motion_app: None,
             reduced_motion_system: false,
             languages: Vec::new(),
-            direction_app: false,
             clipboard: None,
             #[cfg(not(target_arch = "wasm32"))]
             leaving: None,
@@ -1048,7 +1045,7 @@ impl App {
     /// app.set_writing_direction(WritingDirection::RightToLeft);
     /// ```
     pub fn set_writing_direction(&mut self, direction: WritingDirection) {
-        self.direction_app = true;
+        self.shared.borrow_mut().direction_app = true;
         DeferredWakes::run(|writes| self.apply_writing_direction(writes, direction));
     }
 
@@ -1103,7 +1100,85 @@ impl App {
     /// ```
     pub fn set_languages(&mut self, languages: impl IntoIterator<Item = impl Into<String>>) {
         self.languages = languages.into_iter().map(Into::into).collect();
+        self.shared.borrow_mut().languages = self.languages.clone();
         DeferredWakes::run(|writes| self.refresh_language(writes));
+    }
+
+    /// Lets the app choose the language that it shows, from a reactive closure.
+    /// The binding follows the application across remounts.
+    ///
+    /// The tag that `get` returns goes before the languages of the person, so
+    /// it counts if it is among those that [`App::set_languages`] named.
+    /// `None` leaves the choice to the system. The direction follows as it does
+    /// when the person changes the language of the system.
+    ///
+    /// # Panics
+    ///
+    /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use smudge_core::App;
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    ///
+    /// fn setup(app: &mut App, chosen: RwSignal<Option<String>>) {
+    ///     app.set_languages(["en", "de"]);
+    ///     app.bind_language(move || chosen.get());
+    /// }
+    /// ```
+    pub fn bind_language(&mut self, get: impl Fn() -> Option<String> + 'static) {
+        let get = crate::hot::wrap(get);
+        let shared = Rc::downgrade(&self.shared);
+        self.root.with(|| {
+            RenderEffect::new_unwrapped(move || {
+                let language = get();
+                if let Some(shared) = shared.upgrade() {
+                    shared.borrow_mut().bind_language(language);
+                }
+            });
+        });
+    }
+
+    /// Translates the texts that widgets bring themselves, such as the names of
+    /// their buttons for a screen reader.
+    ///
+    /// `translate` gets a text and the values that belong into it, by name. It
+    /// returns `None` for the English one. The signals it reads, such as
+    /// [`window::language`](crate::window::language), bring the texts up to
+    /// date when they change.
+    ///
+    /// # Panics
+    ///
+    /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use smudge_core::App;
+    /// use smudge_core::widget_text::WidgetText;
+    /// use smudge_core::window;
+    ///
+    /// fn setup(app: &mut App) {
+    ///     app.set_languages(["en", "de"]);
+    ///     app.set_widget_texts(|text, _| match text {
+    ///         WidgetText::CLOSE if window::language()? == "de" => Some("Schließen".into()),
+    ///         _ => None,
+    ///     });
+    /// }
+    /// ```
+    pub fn set_widget_texts(
+        &mut self,
+        translate: impl Fn(WidgetText, &[(&'static str, &str)]) -> Option<String> + 'static,
+    ) {
+        let language = {
+            let mut shared = self.shared.borrow_mut();
+            shared.widget_texts = Some(Rc::new(translate));
+            shared.language.clone()
+        };
+        if let Some(language) = language {
+            reactive::Update::update(&language, |_| {});
+        }
     }
 
     /// Returns the languages that [`App::set_languages`] last named.
@@ -1137,22 +1212,9 @@ impl App {
     }
 
     fn refresh_language(&mut self, writes: &mut DeferredWakes) {
-        let (locale, shown) = {
-            let shared = self.shared.borrow();
-            (shared.locale.clone(), shared.language.clone())
-        };
-        let (Some(locale), Some(shown)) = (locale, shown) else {
-            return;
-        };
-        let language =
-            locale.read(|locale| locale::choose(&self.languages, &locale.languages).cloned());
-        let direction = language
-            .as_deref()
-            .map_or(WritingDirection::LeftToRight, locale::direction);
-        writes.set(&shown, language);
-        if !self.direction_app {
-            self.apply_writing_direction(writes, direction);
-        }
+        self.each_surface(|surface| {
+            crate::window::refresh_language(&mut surface.tree, &surface.window, writes);
+        });
     }
 
     /// Makes springs show every new value at once, or move again, and

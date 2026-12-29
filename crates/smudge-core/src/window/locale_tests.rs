@@ -2,7 +2,7 @@ use super::*;
 
 fn chosen(app: &[&str], person: &[&str]) -> Option<String> {
     let owned = |tags: &[&str]| tags.iter().map(|&tag| tag.into()).collect::<Vec<String>>();
-    choose(&owned(app), &owned(person)).cloned()
+    choose(&owned(app), owned(person).iter()).cloned()
 }
 
 #[test]

@@ -75,6 +75,7 @@ pub use crate::tree::overlay::{Layer, Placement};
 use crate::tree::{Dirty, WidgetId, WidgetTree};
 use crate::variants::{PatchBuilder, StylePatch, Variants};
 use crate::widget::{PaintCx, Widget};
+use crate::widget_text::WidgetText;
 
 mod boundary;
 mod focus_target;
@@ -1091,7 +1092,7 @@ impl Binding {
     }
 
     /// A binding that writes the node's accessible label.
-    fn a11y_label(get: Rc<dyn Fn() -> String>) -> Binding {
+    fn a11y_label(get: Rc<dyn Fn() -> String>, is_default: bool) -> Binding {
         Binding {
             key: None,
             install: Box::new(move |id, queue| {
@@ -1100,7 +1101,11 @@ impl Binding {
                     let value = get();
                     let queue = queue.clone();
                     queue.push(Box::new(move |tree| {
-                        tree.set_a11y_label(id, Some(value));
+                        if is_default {
+                            tree.set_default_a11y_label(id, value);
+                        } else {
+                            tree.set_a11y_label(id, Some(value));
+                        }
                     }));
                 })
             }),
@@ -1596,7 +1601,7 @@ pub struct Element<W: Widget> {
     /// The accessible label an element set, when it set one.
     a11y_label: Option<Value<String>>,
     /// The accessible name used only when the control supplies none.
-    default_a11y_label: Option<String>,
+    default_a11y_label: Option<Value<String>>,
     /// The checked state an element set, when it set one.
     a11y_checked: Option<Value<Checked>>,
     /// The accessible description the element sets, when it sets one.
@@ -4347,7 +4352,17 @@ impl<W: Widget> Element<W> {
     /// An explicit [`accessible_label`](Self::accessible_label) always takes
     /// precedence. If called more than once, the first default wins.
     pub fn default_accessible_label(mut self, label: impl Into<String>) -> Self {
-        self.default_a11y_label.get_or_insert_with(|| label.into());
+        self.default_a11y_label
+            .get_or_insert_with(|| Value::Static(label.into()));
+        self
+    }
+
+    /// The same as [`default_accessible_label`](Self::default_accessible_label)
+    /// for a text that a widget brings itself, which follows the language.
+    #[doc(hidden)]
+    pub fn default_accessible_text(mut self, text: WidgetText) -> Self {
+        self.default_a11y_label
+            .get_or_insert_with(|| Value::from(move || text.get()));
         self
     }
 
@@ -5999,7 +6014,7 @@ pub struct AnyElement {
     /// The accessible label an element set, when it set one.
     a11y_label: Option<Value<String>>,
     /// The accessible name used only when the control supplies none.
-    default_a11y_label: Option<String>,
+    default_a11y_label: Option<Value<String>>,
     /// The checked state an element set, when it set one.
     a11y_checked: Option<Value<Checked>>,
     /// The accessible description the element sets, when it sets one.
@@ -6311,12 +6326,14 @@ fn mount_named(
             bindings
         }
         Some(Value::Dynamic(get)) => {
-            bindings.push(Binding::a11y_label(get));
+            bindings.push(Binding::a11y_label(get, false));
             bindings
         }
         None => {
-            if let Some(label) = default_a11y_label {
-                tree.set_default_a11y_label(id, label);
+            match default_a11y_label {
+                Some(Value::Static(label)) => tree.set_default_a11y_label(id, label),
+                Some(Value::Dynamic(get)) => bindings.push(Binding::a11y_label(get, true)),
+                None => {}
             }
             bindings
         }

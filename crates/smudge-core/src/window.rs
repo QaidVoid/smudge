@@ -1297,6 +1297,36 @@ pub(crate) fn refresh_color_scheme(tree: &mut WidgetTree, window: &RefCell<Windo
     });
 }
 
+/// Brings the language that the app shows up to date, and the direction of a
+/// surface with it, unless the app set one itself.
+pub(crate) fn refresh_language(
+    tree: &mut WidgetTree,
+    window: &RefCell<WindowBook>,
+    writes: &mut DeferredWakes,
+) {
+    let direction = {
+        let book = window.borrow();
+        let shared = book.shared.borrow();
+        let (Some(locale), Some(shown)) = (&shared.locale, &shared.language) else {
+            return;
+        };
+        let language = locale.read(|locale| {
+            let person = shared.chosen.iter().chain(&locale.languages);
+            locale::choose(&shared.languages, person).cloned()
+        });
+        let direction = language
+            .as_deref()
+            .map_or(WritingDirection::LeftToRight, locale::direction);
+        writes.set(shown, language);
+        if shared.direction_app {
+            return;
+        }
+        writes.set(&book.direction, direction);
+        direction
+    };
+    tree.set_writing_direction(direction);
+}
+
 /// Creates the book of a new surface with signals that live under its root.
 pub(crate) fn new_book(
     root: &Owner,
