@@ -291,7 +291,7 @@ check_wasm() {
         args+=(-p "$crate")
     done
     CARGO_TARGET_DIR="$target/gate-wasm" CARGO_BUILD_JOBS=4 RUSTFLAGS="-D warnings" \
-        cargo check --target wasm32-unknown-unknown --features smudge/devtools,smudge/image-jpeg,smudge/image-gif,smudge/image-svg,smudge/image-webp,smudge/image-ico "${args[@]}" || return 1
+        cargo check --target wasm32-unknown-unknown --features smudge/devtools,smudge/terminal,smudge/image-jpeg,smudge/image-gif,smudge/image-svg,smudge/image-webp,smudge/image-ico "${args[@]}" || return 1
     CARGO_TARGET_DIR="$target/gate-wasm" CARGO_BUILD_JOBS=4 RUSTFLAGS="-D warnings" \
         cargo check --target wasm32-unknown-unknown -p docs-check --tests
 }
@@ -302,7 +302,7 @@ check_android() {
         args+=(-p "$crate")
     done
     CARGO_TARGET_DIR="$target/gate-android" CARGO_BUILD_JOBS=4 RUSTFLAGS="-D warnings" \
-        cargo check --target aarch64-linux-android --features smudge/devtools,smudge/image-jpeg,smudge/image-gif,smudge/image-svg,smudge/image-webp,smudge/image-ico "${args[@]}"
+        cargo check --target aarch64-linux-android --features smudge/devtools,smudge/terminal,smudge/image-jpeg,smudge/image-gif,smudge/image-svg,smudge/image-webp,smudge/image-ico "${args[@]}"
 }
 
 # Two consumers test the contracts of smudge-platform from outside: one shows an
