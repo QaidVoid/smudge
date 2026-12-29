@@ -124,6 +124,10 @@ name = "files"
 required-features = ["window"]
 
 [[example]]
+name = "host"
+required-features = ["embed"]
+
+[[example]]
 name = "hot"
 required-features = ["window"]
 

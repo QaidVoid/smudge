@@ -11,6 +11,8 @@ smudge = { version = "0.7", default-features = false, features = ["embed", "bund
 
 The `Embedded` type holds the app. It opens no window and no connection to a display, and it never reads the environment. Only a `GpuDevice` that you create for it reads some, to find the pipeline cache of the user. It keeps no thread of its own. Only a frame that repaints 500,000 physical pixels or more is drawn by up to four threads, which end before `render_cpu` returns. It works on every desktop system, and not on the web or on Android.
 
+The example `crates/smudge/examples/host.rs` is a whole host in one file to copy from. It draws two surfaces of one app into its own memory, clicks a button and writes every frame as a picture, all without a window.
+
 ## Drawing into a pixel buffer
 
 This host shows a counter in a surface of 280 by 140 logical pixels and presses its button once. It draws a frame before the press, because the frame lays the button out:
