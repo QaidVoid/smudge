@@ -166,7 +166,7 @@ fn the_text_section_in_the_light_theme() {
     let state = Gallery::new();
     assert_binary_snapshot!(
         ".png",
-        section_png(&state, ColorScheme::Light, 580.0, view::text_section)
+        section_png(&state, ColorScheme::Light, 636.0, view::text_section)
     );
 }
 
@@ -175,7 +175,7 @@ fn the_text_section_in_the_dark_theme() {
     let state = Gallery::new();
     assert_binary_snapshot!(
         ".png",
-        section_png(&state, ColorScheme::Dark, 580.0, view::text_section)
+        section_png(&state, ColorScheme::Dark, 636.0, view::text_section)
     );
 }
 
@@ -412,7 +412,7 @@ fn the_text_section_in_the_right_to_left_light_theme() {
         &state,
         ColorScheme::Light,
         SECTION_WIDTH,
-        580.0,
+        636.0,
         view::text_section,
     );
     harness
@@ -429,7 +429,7 @@ fn the_text_section_in_the_right_to_left_dark_theme() {
         &state,
         ColorScheme::Dark,
         SECTION_WIDTH,
-        580.0,
+        636.0,
         view::text_section,
     );
     harness
@@ -924,7 +924,7 @@ fn the_text_sections_first_tab_stops_at_its_link_then_the_name_field() {
         &state,
         ColorScheme::Light,
         SECTION_WIDTH,
-        580.0,
+        636.0,
         view::text_section,
     );
     let (owner, index) = harness
@@ -986,7 +986,7 @@ fn a_start_aligned_menu_in_the_right_to_left_dark_theme() {
 fn asking_for_the_wanted_size_leaves_every_section_as_it_is() {
     type Section = fn(&Gallery) -> Element<Panel>;
     let sections: [(f32, Section); 10] = [
-        (580.0, view::text_section),
+        (636.0, view::text_section),
         (180.0, view::buttons_section),
         (440.0, view::toggles_section),
         (600.0, view::values_section),

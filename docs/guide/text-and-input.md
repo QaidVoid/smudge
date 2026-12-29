@@ -23,12 +23,15 @@ let hint = label("Changes save automatically").text_color(ColorToken::TEXT_MUTED
 | `line_height(1.4)` | Line height as a multiple of the font size. |
 | `text_align(TextAlign::Center)` | Where the lines sit in [width to spare](#alignment). |
 | `max_lines(Option<u32>)` | The most lines shown, `Some(n)` or `None`. |
+| `truncate(Truncate::Middle)` | Which part of a text that does not fit is left out: its `Start`, its `Middle` or its `End`. |
 
-Each method also accepts a closure. Only `max_lines` is specific to labels.
+Each method also accepts a closure. Only `max_lines` and `truncate` are specific to labels.
 The other seven work on any element and [inherit](./styling#text-style).
 For a color closure, return a color or token converted with `.into()`.
 
 A label wraps at the width its parent gives it, and its height follows the number of lines. A label with `max_lines` keeps its first lines and reports their height. When a label is truncated, its last visible line is cut back to fit an ellipsis at the reading end. The ellipsis goes on the left in a right-to-left paragraph, even if its last visible line contains only Latin text. The marker uses the cut run’s font if it has an ellipsis or a full stop. Otherwise the font fallback chain is searched for an ellipsis and then for a full stop; a full-stop marker uses three dots. The accessible value keeps the full text, so a screen reader reads what was cut. A width below the ellipsis's own advance leaves it standing alone and past the width.
+
+`truncate` keeps the text on one line and says which part goes. `Truncate::Start` keeps the end of a path, and `Truncate::Middle` keeps both ends of an identifier or an address. An accent never loses its letter, and a line break shows as a space. `Truncate::End` cuts as `max_lines(Some(1))` does, or after the lines that `max_lines` allows. A label whose text can be selected is always cut at its end.
 
 In every kind of text, a tab is as wide as four spaces of its font. It does not align to columns, so use a table or a row for those. Other control characters, except line breaks, show nothing and take no room.
 
@@ -37,6 +40,8 @@ use smudge::prelude::*;
 
 let name = label("Long department name").max_lines(Some(2));
 let open = label("Open-ended").max_lines(None);
+let path = label("/home/ada/projects/orbit/notes.md").truncate(Truncate::Start);
+let key = label("7f3c91d2e8a04b5611c0aa7e").truncate(Truncate::Middle);
 ```
 
 ### Alignment

@@ -41,6 +41,7 @@ mod a11y;
 mod chrome;
 mod counts;
 mod document;
+mod elide;
 mod fallback;
 
 /// Whether text can use the fonts of the system, because the `system-fonts`
@@ -95,6 +96,7 @@ mod tooltip;
 
 pub use counts::FrameCounts;
 pub use document::TextDocument;
+pub use elide::Truncate;
 pub use input::{CaretRange, Editor, EditorParagraph};
 #[doc(hidden)]
 pub use label::sign;

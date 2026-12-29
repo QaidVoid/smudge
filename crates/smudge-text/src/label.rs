@@ -29,6 +29,7 @@ use smudge_core::widget::PaintCx;
 use smudge_core::widget::Widget;
 
 use crate::a11y::{Hidden, scope_range, scope_selection, text_runs};
+use crate::elide::{Truncate, elided};
 use crate::layout::{LinePlacement, TextLayout};
 use crate::shared::{LayoutKey, SharedLayout};
 use crate::style::TextStyle;
@@ -52,6 +53,14 @@ pub struct Label {
     style: TextStyle,
     /// The most lines the label shows, or `None` for every line.
     max_lines: Option<u32>,
+    /// Which part is left out of a text that does not fit, or `None` while only
+    /// [`Label::max_lines`] cuts it.
+    truncate: Option<Truncate>,
+    /// What cuts the text at its start or its middle. Only a label that asks for
+    /// it has one, so an app without such a label does not contain that code.
+    elide: Option<Elide>,
+    /// What shows in the place of a text without its start or its middle.
+    elided: Option<Rc<TextLayout>>,
     /// The layout of [`Label::text`], unavailable before the first measure
     /// and after every change that invalidates it.
     ///
@@ -131,11 +140,15 @@ impl LabelLayout {
     }
 }
 
+/// Returns what shows at a width instead of a layout that was cut.
+type Elide = fn(&Label, Option<f32>) -> Option<Rc<TextLayout>>;
+
 /// The lines of a label that a window shows, while the label is measured for
 /// something else.
 struct LabelAside {
     layout: LabelLayout,
     broken_width: Option<Option<f32>>,
+    elided: Option<Rc<TextLayout>>,
     placed: LinePlacement,
     runs: Option<Vec<Arc<GlyphRun>>>,
 }
@@ -203,6 +216,9 @@ impl Label {
             content: None,
             style: TextStyle::default(),
             max_lines: None,
+            truncate: None,
+            elide: None,
+            elided: None,
             layout: LayoutSlot::Own(RefCell::default()),
             direction: WritingDirection::default(),
             align: TextAlign::default(),
@@ -220,11 +236,36 @@ impl Label {
         self.content.as_deref().unwrap_or(&self.text)
     }
 
+    /// Returns the most lines that the label shows. A truncated one shows a
+    /// single line unless it is cut at its end.
+    fn lines_kept(&self) -> Option<u32> {
+        match self.truncate {
+            Some(Truncate::End) => self.max_lines.or(Some(1)),
+            Some(_) => self.max_lines.min(Some(1)).or(Some(1)),
+            None => self.max_lines,
+        }
+    }
+
+    /// Returns what shows instead of a layout that was cut, when a part other
+    /// than the end is to be left out. A label whose text can be selected ends
+    /// early instead, because every position in the text is one on the screen
+    /// there.
+    fn without_part(&self, width: Option<f32>) -> Option<Rc<TextLayout>> {
+        let LayoutSlot::Own(layout) = &self.layout else {
+            return None;
+        };
+        let at = self.truncate.filter(|at| *at != Truncate::End)?;
+        let cut = layout.borrow().as_ref()?.truncation.is_some();
+        (cut && self.max_lines != Some(0))
+            .then(|| Rc::new(elided(self.shown(), &self.style, self.direction, width, at)))
+    }
+
     /// Invalidates the layout and drops the cached glyph runs and size.
     fn invalidate_layout(&mut self) {
         self.layout
             .with_mut(|layout| layout.invalidate(self.shown().len()));
         self.broken_width = None;
+        self.elided = None;
         self.placed.take();
         self.min_content = None;
         *self.runs.borrow_mut() = None;
@@ -286,7 +327,7 @@ impl Widget for Label {
     fn semantics(&self) -> Option<Semantics> {
         let text_runs = self.layout.with(|layout| {
             layout
-                .filter(|_| self.content.is_none())
+                .filter(|_| self.content.is_none() && self.elided.is_none())
                 .map(|layout| {
                     let hidden = layout.truncation.as_ref().map(|truncation| Hidden {
                         kept_lines: truncation.kept_lines,
@@ -347,7 +388,7 @@ impl Widget for Label {
             self.shape();
             if self.min_content.is_none() {
                 let painted = self.broken_width;
-                let (max_lines, style, text) = (self.max_lines, &self.style, self.shown());
+                let (max_lines, style, text) = (self.lines_kept(), &self.style, self.shown());
                 let size = self.layout.with_mut(|layout| {
                     layout
                         .as_mut()
@@ -372,6 +413,9 @@ impl Widget for Label {
         } else {
             crate::counts::count(|counts| counts.text_cache_hits += 1);
         }
+        if let Some(elided) = &self.elided {
+            return Some(elided.size());
+        }
         Some(self.layout.with(|layout| {
             layout
                 .expect("the layout was just built or is cached")
@@ -387,6 +431,7 @@ impl Widget for Label {
         Some(Box::new(LabelAside {
             layout: self.layout.with_mut(LabelLayout::set_aside),
             broken_width: self.broken_width,
+            elided: self.elided.clone(),
             placed: self.placed.get(),
             runs: self.runs.take(),
         }))
@@ -397,6 +442,7 @@ impl Widget for Label {
             let kept = *kept;
             self.layout.with_mut(|layout| *layout = kept.layout);
             self.broken_width = kept.broken_width;
+            self.elided = kept.elided;
             self.placed.set(kept.placed);
             self.runs.replace(kept.runs);
         }
@@ -416,6 +462,11 @@ impl Widget for Label {
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
         let width = cx.content.width().max(0.0);
         let placement = LinePlacement::new(width, self.align, self.direction);
+        if let Some(elided) = &self.elided {
+            let mut origin = cx.content.origin();
+            origin.x += elided.line_shift(0, placement);
+            return self.paint_runs(elided, origin, cx, out);
+        }
         if self.placed.get() != placement {
             self.layout.with_mut(|layout| {
                 if let Some(layout) = layout.as_mut() {
@@ -434,6 +485,15 @@ impl Widget for Label {
 }
 
 impl Label {
+    /// Forgets how the lines are broken and cut, but not the shaped text.
+    fn cut_anew(&mut self) -> Dirty {
+        self.broken_width = None;
+        self.elided = None;
+        self.min_content = None;
+        *self.runs.borrow_mut() = None;
+        Dirty::Layout
+    }
+
     /// Paints `layout`, the label's current layout when it has one, as
     /// [`Widget::paint`] describes, with the selected range under the glyphs.
     fn paint_layout(&self, layout: Option<&TextLayout>, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
@@ -451,8 +511,19 @@ impl Label {
                 out,
             );
         }
+        self.paint_runs(layout, cx.content.origin(), cx, out);
+    }
+
+    /// Paints the glyphs and the underlines of `layout` with its top left
+    /// corner at `origin`.
+    fn paint_runs(
+        &self,
+        layout: &TextLayout,
+        origin: Point,
+        cx: &PaintCx<'_>,
+        out: &mut Vec<PaintOp>,
+    ) {
         let color = cx.text().color;
-        let origin = cx.content.origin();
         let mut runs = self.runs.borrow_mut();
         let runs =
             runs.get_or_insert_with(|| layout.paint_runs().into_iter().map(Arc::new).collect());
@@ -483,11 +554,14 @@ impl Label {
     fn shape_and_show(&mut self, max_width: Option<f32>) {
         self.shape();
         self.broken_width = Some(max_width);
-        let (max_lines, style, text) = (self.max_lines, &self.style, self.shown());
+        let (max_lines, style, text) = (self.lines_kept(), &self.style, self.shown());
         let stays = |layout: &TextLayout| {
             layout.shows(max_width) && !layout.needs_cut(max_lines, max_width)
         };
         if self.layout.with(|layout| layout.is_some_and(stays)) {
+            if self.elided.take().is_some() {
+                *self.runs.borrow_mut() = None;
+            }
             return;
         }
         self.layout.with_mut(|cache| {
@@ -495,6 +569,7 @@ impl Label {
             layout.rebreak(max_width);
             layout.truncate(text, max_lines, max_width, style);
         });
+        self.elided = self.elide.and_then(|elide| elide(self, max_width));
         self.placed.take();
         *self.runs.borrow_mut() = None;
     }
@@ -510,7 +585,7 @@ impl Label {
             text: self.shown(),
             style: &self.style,
             direction: self.direction,
-            max_lines: self.max_lines,
+            max_lines: self.lines_kept(),
         };
         // The web build goes without the code of the shared layouts, because
         // its size counts more there.
@@ -614,6 +689,27 @@ pub trait LabelExt: Sized {
     /// let uncapped = label("Hello").max_lines(None);
     /// ```
     fn max_lines(self, max_lines: impl Into<Value<Option<u32>>>) -> Self;
+
+    /// Keeps the text on one line and leaves out the part that `truncate` names
+    /// when it does not fit.
+    ///
+    /// An ellipsis takes the place of that part. The cut never goes through a
+    /// character with its combining marks, and the text next to it has no
+    /// whitespace there. A line break shows as a space. The start of the text is
+    /// its reading start, which is on the right for text that reads from right
+    /// to left. The accessible value keeps the full text.
+    ///
+    /// With [`Truncate::End`] the text can have more lines up to the
+    /// [`max_lines`](Self::max_lines) of the label. A label whose text can be
+    /// selected is always cut at its end.
+    ///
+    /// ```
+    /// use smudge_text::{LabelExt, Truncate, label};
+    ///
+    /// let path = label("/home/ada/projects/orbit/notes.md").truncate(Truncate::Start);
+    /// let id = label("7f3c91d2e8a04b56").truncate(Truncate::Middle);
+    /// ```
+    fn truncate(self, truncate: impl Into<Value<Truncate>>) -> Self;
 }
 
 /// The key of a label's text binding.
@@ -622,9 +718,16 @@ struct TextKey;
 /// The key of a label's line cap binding.
 struct MaxLinesKey;
 
+/// The key of a label's truncation binding.
+struct TruncateKey;
+
 impl LabelExt for Element<Label> {
     fn max_lines(self, max_lines: impl Into<Value<Option<u32>>>) -> Self {
         self.bind(MaxLinesKey, max_lines, set_max_lines)
+    }
+
+    fn truncate(self, truncate: impl Into<Value<Truncate>>) -> Self {
+        self.bind(TruncateKey, truncate, set_truncate)
     }
 }
 
@@ -646,10 +749,18 @@ fn set_max_lines(label: &mut Label, max_lines: Option<u32>) -> Dirty {
         return Dirty::Clean;
     }
     label.max_lines = max_lines;
-    label.broken_width = None;
-    label.min_content = None;
-    *label.runs.borrow_mut() = None;
-    Dirty::Layout
+    label.cut_anew()
+}
+
+/// Writes which part to leave out into the label and relays it out when it
+/// changed.
+pub(crate) fn set_truncate(label: &mut Label, truncate: Truncate) -> Dirty {
+    if label.truncate == Some(truncate) {
+        return Dirty::Clean;
+    }
+    label.truncate = Some(truncate);
+    label.elide = Some(Label::without_part);
+    label.cut_anew()
 }
 
 /// How far past a definite width a line may run before it wraps.

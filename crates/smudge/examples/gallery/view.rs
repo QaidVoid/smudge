@@ -427,6 +427,16 @@ fn stack_of(groups: impl IntoIterator<Item = impl IntoElement>) -> Element<Panel
         .children(groups)
 }
 
+/// One path without its start, its middle and its end.
+pub(crate) fn truncated_specimen() -> Element<Panel> {
+    let cuts = [Truncate::Start, Truncate::Middle, Truncate::End];
+    spread(cuts.map(|cut| {
+        label("/home/ada/projects/orbit/notes.md")
+            .truncate(cut)
+            .width(px(150.0))
+    }))
+}
+
 /// The labels, rich text and field specimens.
 pub(crate) fn text_section(g: &Gallery) -> Element<Panel> {
     let invalid_input = RwSignal::new(String::from("ada@"));
@@ -442,6 +452,7 @@ pub(crate) fn text_section(g: &Gallery) -> Element<Panel> {
                     label("Plain text"),
                 ]),
             ),
+            group("Truncated labels", truncated_specimen()),
             group("Rich text", rich_text(spans())),
             group(
                 "Inputs",

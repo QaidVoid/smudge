@@ -77,6 +77,8 @@ fn max_lines() {
     
     let name = label("Long department name").max_lines(Some(2));
     let open = label("Open-ended").max_lines(None);
+    let path = label("/home/ada/projects/orbit/notes.md").truncate(Truncate::Start);
+    let key = label("7f3c91d2e8a04b5611c0aa7e").truncate(Truncate::Middle);
 }
 
 #[test]

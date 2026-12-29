@@ -39,7 +39,7 @@ let title = label("Settings").font_size(22.0);
 let status = label(move || format!("{} unread", unread.get()));
 ```
 
-A label shows one string, plain or bound to a closure. It wraps to the width its parent gives it. See [Text and input](./text-and-input) for sizes and fonts, and for `rich_text`, which mixes weights, slants, colors and links in one paragraph.
+A label shows one string, plain or bound to a closure. It wraps to the width its parent gives it, or stays on one line and leaves out its start, its middle or its end with [`truncate`](./text-and-input). See [Text and input](./text-and-input) for sizes and fonts, and for `rich_text`, which mixes weights, slants, colors and links in one paragraph.
 
 ## Text input
 

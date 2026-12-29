@@ -131,8 +131,8 @@ pub use smudge_core::widget::{Panel, panel};
 pub use smudge_core::window::{Cursor, WindowAttributes};
 pub use smudge_text::{
     FontWeight, Label, LabelExt, RichText, RichTextExt, SelectableExt, Span, SpanStyle, TextArea,
-    TextAreaExt, TextInput, TextInputExt, TextLayout, TextStyle, TextSystem, label, rich_text,
-    selection_scope, text_area, text_input,
+    TextAreaExt, TextInput, TextInputExt, TextLayout, TextStyle, TextSystem, Truncate, label,
+    rich_text, selection_scope, text_area, text_input,
 };
 pub use smudge_widgets::{
     ButtonExt, Canvas, CanvasExt, Column, Field, FieldExt, ImageExt, ImageSizeExt, ImageView,
