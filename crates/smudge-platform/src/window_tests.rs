@@ -132,6 +132,9 @@ fn a_first_window_that_the_system_cannot_show_fails_before_any_window_opens() {
         (popup.clear_color(Color::TRANSPARENT), Capability::Popup),
     ] {
         let setup = Setup::new(window.into(), panel, |_| {}).expect("the color is opaque");
+        #[cfg(target_os = "linux")]
+        let refused = super::Prepared::in_session(setup, false, true).err();
+        #[cfg(not(target_os = "linux"))]
         let refused = super::Prepared::new(setup).err();
         let Some(PlatformError::Unsupported(named)) = refused else {
             panic!("the window system showed what it cannot: {refused:?}");

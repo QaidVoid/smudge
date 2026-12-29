@@ -734,7 +734,13 @@ impl Prepared {
     fn new(setup: Setup) -> Result<Prepared, PlatformError> {
         let names = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
         let on_wayland = names("WAYLAND_DISPLAY") || names("WAYLAND_SOCKET");
-        let on_x11 = names("DISPLAY");
+        Prepared::in_session(setup, on_wayland, names("DISPLAY"))
+    }
+
+    /// Like [`Prepared::new`], in a session that names a compositor, an X server,
+    /// both or neither.
+    #[cfg(target_os = "linux")]
+    fn in_session(setup: Setup, on_wayland: bool, on_x11: bool) -> Result<Prepared, PlatformError> {
         let starts_with_layer = matches!(setup.options.window.role, SurfaceRole::Layer(_));
         setup.renderer.wants_gpu(setup.options.show_damage)?;
         if matches!(setup.options.window.role, SurfaceRole::Popup(_)) {
