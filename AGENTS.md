@@ -96,7 +96,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo clippy --all-targets --no-default-features --features smudge/wayland,smudge/gpu,smudge/a11y,smudge/embed,smudge/bundled-fonts -p smudge-platform -p smudge -- -D warnings
 cargo clippy --all-targets --no-default-features --features smudge/x11,smudge/gpu,smudge/a11y,smudge/embed,smudge/bundled-fonts -p smudge-platform -p smudge -- -D warnings
-cargo test --workspace --all-features
+cargo test --workspace --all-features --no-fail-fast
 cargo test --release -p smudge-core --test frame
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 ! grep -q 'source = "git+' Cargo.lock

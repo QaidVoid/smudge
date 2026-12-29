@@ -224,11 +224,11 @@ build_tests() {
 run_tests() {
     if ! $hot; then
         if ((${#selected[@]})); then
-            cargo test "${selected[@]}" --all-features || return 1
+            cargo test "${selected[@]}" --all-features --no-fail-fast || return 1
         fi
         return
     fi
-    local found targets=() target
+    local found targets=() target failed=0
     if $full; then
         found="$(other_targets)" || return 1
     else
@@ -237,10 +237,11 @@ run_tests() {
     while IFS= read -r target; do
         targets+=("$target")
     done <<<"$found"
-    cargo test "${selected[@]}" --all-features "${targets[@]}" || return 1
+    cargo test "${selected[@]}" --all-features --no-fail-fast "${targets[@]}" || failed=1
     if grep -qx -- --lib <<<"$found"; then
-        cargo test "${selected[@]}" --all-features --doc || return 1
+        cargo test "${selected[@]}" --all-features --no-fail-fast --doc || failed=1
     fi
+    return "$failed"
 }
 
 # The suite limits how many of its tests build at once, and its other tests
