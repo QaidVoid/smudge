@@ -96,7 +96,8 @@ impl TextSystem {
     ///
     /// System fonts are discovered only when the `system-fonts` feature is
     /// enabled, and only on Linux, FreeBSD, Windows, Android and Apple
-    /// platforms. Without it this behaves like [`TextSystem::bundled_only`].
+    /// platforms. Without it, and in a static program on Linux, this behaves
+    /// like [`TextSystem::bundled_only`].
     /// Without `bundled-fonts`, text depends entirely on the faces the host
     /// has and the fonts the app registers.
     ///
@@ -206,6 +207,9 @@ impl TextSystem {
 
     /// Creates a system once every font of the host is read.
     fn with_all_system_fonts() -> TextSystem {
+        if !crate::SYSTEM_FONTS {
+            return TextSystem::bundled_only();
+        }
         let mut system = TextSystem::of(parley::FontContext::default());
         system.register_bundled_fonts();
         #[cfg(all(target_os = "android", feature = "system-fonts"))]

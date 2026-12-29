@@ -81,6 +81,24 @@ compile_error!(
     "the `headless-cli` feature of smudge-platform has no effect on the web, where a page has no environment to read"
 );
 
+#[cfg(all(feature = "gpu", target_os = "linux", target_feature = "crt-static"))]
+compile_error!(
+    "the `gpu` feature needs the graphics driver of the machine, which is a library that a static \
+     program on Linux cannot load: leave out `gpu`, and the CPU renderer draws every window, or \
+     build for a target with a dynamic C library, such as x86_64-unknown-linux-gnu"
+);
+
+#[cfg(all(
+    feature = "hot-reload",
+    target_os = "linux",
+    target_feature = "crt-static"
+))]
+compile_error!(
+    "the `hot-reload` feature loads each patch as a library, which a static program on Linux \
+     cannot do: leave out `hot-reload` and `dev`, which are for development, or build for a \
+     target with a dynamic C library, such as x86_64-unknown-linux-gnu"
+);
+
 #[cfg(target_arch = "wasm32")]
 #[expect(unreachable_pub, reason = "no other crate provides a window there")]
 mod backend;
@@ -141,7 +159,7 @@ mod error;
 #[cfg(all(
     feature = "_window",
     not(target_os = "android"),
-    any(test, not(target_os = "linux"))
+    any(all(test, not(target_env = "musl")), not(target_os = "linux"))
 ))]
 mod events;
 pub mod files;

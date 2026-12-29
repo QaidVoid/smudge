@@ -22,10 +22,11 @@
 //! `bundled-fonts` feature, the default, on `smudge`, `smudge-widgets` or
 //! this crate, or the `system-fonts` feature on `smudge` or this crate. The
 //! system fonts count only where they can be found: on Linux, FreeBSD,
-//! Windows, Android and Apple platforms, and not on the web. An app that
-//! registers fonts of its own with [`TextSystem::register_font`] can enable
-//! the `app-fonts` feature on `smudge`, `smudge-widgets` or this crate
-//! instead, which makes those fonts its source.
+//! Windows, Android and Apple platforms, and neither on the web nor in a
+//! static program on Linux. An app that registers fonts of its own with
+//! [`TextSystem::register_font`] can enable the `app-fonts` feature on
+//! `smudge`, `smudge-widgets` or this crate instead, which makes those fonts
+//! its source.
 //!
 //! ```
 //! use smudge_text::{TextLayout, TextSystem, TextStyle};
@@ -46,9 +47,11 @@ mod fallback;
 
 /// Whether text can use the fonts of the system, because the `system-fonts`
 /// feature is on and the target is one where they can be found. Elsewhere,
-/// the web included, text finds none.
+/// the web included, text finds none. A static program on Linux finds none
+/// either, because it cannot load fontconfig, which knows where they are.
 pub const SYSTEM_FONTS: bool = cfg!(all(
     feature = "system-fonts",
+    not(all(target_os = "linux", target_feature = "crt-static")),
     any(
         target_os = "linux",
         target_os = "freebsd",
@@ -74,6 +77,19 @@ const _: () = assert!(
      on Linux, FreeBSD, Windows, Android or an Apple platform, or the \
      `app-fonts` feature on smudge, smudge-widgets or smudge-text when the \
      app registers fonts of its own"
+);
+
+#[cfg(all(
+    feature = "system-fonts",
+    not(any(feature = "bundled-fonts", feature = "app-fonts")),
+    target_os = "linux",
+    target_feature = "crt-static"
+))]
+compile_error!(
+    "a static program on Linux finds no fonts of the system, because it cannot load \
+     fontconfig, which knows where they are: enable the `bundled-fonts` feature on smudge, \
+     smudge-widgets or smudge-text beside `system-fonts` or in its place, or the `app-fonts` \
+     feature when the app registers fonts of its own"
 );
 
 mod fonts;

@@ -286,6 +286,14 @@ macro_rules! android_main {
     ($main:path) => {};
 }
 
+// With a window the platform crate says so first.
+#[cfg(all(feature = "gpu", target_os = "linux", target_feature = "crt-static"))]
+compile_error!(
+    "the `gpu` feature needs the graphics driver of the machine, which is a library that a static \
+     program on Linux cannot load: leave out `gpu`, or build for a target with a dynamic C \
+     library, such as x86_64-unknown-linux-gnu"
+);
+
 /// GPU rendering and drawing into GPU views, available with the `gpu` feature.
 #[cfg(feature = "gpu")]
 pub use smudge_gpu as gpu;

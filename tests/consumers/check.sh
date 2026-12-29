@@ -13,8 +13,8 @@
 # brings Android parts and one with ads, a window from another crate shows an app through public
 # items only, an app uses a Wayland protocol of its own, the windows of an app on
 # Linux load no library of a window system, also in a build for Wayland alone and
-# in one for X11 alone, and a build with no font source fails instead of drawing
-# no text. An app in two
+# in one for X11 alone, a static program refuses the features that load a library,
+# and a build with no font source fails instead of drawing no text. An app in two
 # languages builds on native and wasm, and one without the feature for them
 # does not carry their crate. One builds and matches every
 # pointer event as an application crate does, and one has a text editor of its
@@ -81,13 +81,19 @@ if [ -z "$lack" ]; then
 fi
 
 expect_fail() {
-    name="$1"
-    shift
+    expect_refusal 'smudge-text has no font source' "$@"
+}
+
+# Runs a build that must fail and say the first argument.
+expect_refusal() {
+    reason="$1"
+    name="$2"
+    shift 2
     if "$@" 2>"$log"; then
         echo "$name built, but it must fail" >&2
         exit 1
     fi
-    grep -q 'smudge-text has no font source' "$log" || {
+    grep -q "$reason" "$log" || {
         echo "$name failed for another reason:" >&2
         cat "$log" >&2
         exit 1
@@ -228,6 +234,20 @@ echo 'consumer: the guide configurations build'
 ( cd guide-app && cargo check -q --no-default-features --features a11y,app-fonts )
 ( cd guide-app && cargo check -q --no-default-features --features app-fonts )
 expect_fail 'guide-app without a font' sh -c 'cd guide-app && cargo check -q --no-default-features'
+
+echo 'consumer: a static program on Linux refuses what loads a library'
+if [ "$(uname -sm)" = 'Linux x86_64' ]; then
+    refuses_static() {
+        expect_refusal "$1" "a static guide-app with $2" env RUSTFLAGS='-Ctarget-feature=+crt-static' \
+            sh -c "cd guide-app && cargo check -q --target x86_64-unknown-linux-gnu $2"
+    }
+    refuses_static 'the `hot-reload` feature loads each patch as a library' '--features smudge/hot-reload'
+    # The graphics crates take minutes to check.
+    if [ -n "${CI:-}" ]; then
+        refuses_static 'the `gpu` feature needs the graphics driver' '--features smudge/gpu'
+    fi
+    refuses_static 'a static program on Linux finds no fonts of the system' '--no-default-features --features system-fonts'
+fi
 
 echo 'consumer: the wasm font rule'
 ( cd guide-app && cargo check -q --target wasm32-unknown-unknown )
