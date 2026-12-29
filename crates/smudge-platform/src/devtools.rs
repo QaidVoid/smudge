@@ -623,6 +623,9 @@ impl Devtools {
                 DisplayItem::PopGroup => list.pop_group(),
                 DisplayItem::PushTransform(map) => list.push_transform(*map),
                 DisplayItem::PopTransform => list.pop_transform(),
+                DisplayItem::PushFilter(filter) => list.push_filter(*filter),
+                DisplayItem::PopFilter => list.pop_filter(),
+                DisplayItem::Backdrop(filter) => list.push_backdrop(*filter),
                 _ => {}
             }
         }

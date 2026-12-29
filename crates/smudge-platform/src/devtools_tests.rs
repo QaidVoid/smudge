@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
 use smudge_core::element::Element;
+use smudge_core::filter::Filter;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect, Size};
 use smudge_core::input::{
     Handled, InputEvent, Key, KeyEvent, Modifiers, Pointer, PointerButton, PointerId,
@@ -1471,6 +1472,49 @@ fn a_copied_image_keeps_the_opacity_of_an_ancestor_that_paints_nothing() {
             assert!(pixel[1].abs_diff(128) <= 1 && pixel[1] == pixel[2]);
         }
     }
+}
+
+#[test]
+fn a_copied_image_keeps_the_filters_of_a_node() {
+    let node = || {
+        let square = |color: Color| {
+            Element::new(Panel)
+                .size(Size::new(20.0, 20.0))
+                .background(color)
+        };
+        Element::new(Panel)
+            .width(px(40.0))
+            .height(px(20.0))
+            .row()
+            .filter(Filter::new().grayscale(1.0))
+            .child(square(Color::rgb(255, 0, 0)))
+            .child(square(Color::rgb(0, 0, 255)))
+    };
+    TextSystem::bundled_only().install();
+    let config = AppConfig {
+        viewport: VIEWPORT,
+        scale: 1.0,
+        clear_color: Color::WHITE.into(),
+        repaint: RepaintMode::Damage,
+    };
+    let mut app = App::new(config, || beside_panel(node()));
+    app.frame();
+    let child = app.node_at(Point { x: 670.0, y: 310.0 });
+    let child = child.expect("the child is there");
+    let (_, png) = copied(&mut app, child);
+    let mut gray = smudge_test::Harness::new(20.0, 20.0, 1.0, || {
+        Element::new(Panel)
+            .filter(Filter::new().grayscale(1.0))
+            .child(
+                Element::new(Panel)
+                    .size(Size::new(20.0, 20.0))
+                    .background(Color::rgb(255, 0, 0)),
+            )
+    });
+    gray.frame();
+    let [red, green, blue, _] = gray.pixel(10, 10).expect("the center is inside");
+    assert!(red == green && green == blue && red < 255);
+    assert!(gray.png() == png, "the image has the colors of the window");
 }
 
 #[test]
