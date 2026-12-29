@@ -1994,7 +1994,9 @@ impl ApplicationHandler<PlatformEvent> for Platform {
         } else {
             until
         };
+        // On Windows a loop that was told here to end still waits for one more event.
         event_loop.set_control_flow(match until {
+            _ if event_loop.exiting() => ControlFlow::Poll,
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
         });
