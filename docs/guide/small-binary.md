@@ -349,10 +349,10 @@ Smudge builds a small dialog with a label, a text input and two buttons for ever
 
 | Feature set | Bytes | Gzip bytes |
 |---|---:|---:|
-| Defaults (`a11y`, `bundled-fonts` and `grid` on) | 10,003,000 | 4,607,287 |
-| `system-fonts` alone | 6,442,608 | 2,878,464 |
-| Defaults, with [`--profile minimal`](#the-smallest-build) | 8,057,624 | 3,902,491 |
-| `system-fonts` alone, with `--profile minimal` | 4,848,072 | 2,299,082 |
+| Defaults (`a11y`, `bundled-fonts` and `grid` on) | 9,988,664 | 4,602,608 |
+| `system-fonts` alone | 6,428,288 | 2,874,343 |
+| Defaults, with [`--profile minimal`](#the-smallest-build) | 8,044,056 | 3,900,448 |
+| `system-fonts` alone, with `--profile minimal` | 4,834,424 | 2,295,709 |
 
 This command, run in a checkout of the repository, prints the numbers of the current code, except for the third row, which has no limit:
 
@@ -364,22 +364,22 @@ The dialog with the default features splits into these crates, in bytes of their
 
 | Crate | Bytes |
 |---|---:|
-| `smudge-core` | 532,902 |
-| `core` | 462,037 |
+| `smudge-core` | 532,872 |
+| `core` | 462,079 |
 | `zbus` | 344,208 |
-| `smudge-platform` | 337,861 |
+| `smudge-platform` | 337,754 |
 | `harfrust` | 332,476 |
 | `accesskit_unix` | 292,081 |
-| `wayland-client` | 273,901 |
+| `wayland-client` | 273,530 |
 | `tiny-skia` | 251,637 |
-| `winit` | 225,837 |
-| `std` | 224,487 |
+| `winit` | 226,200 |
+| `std` | 224,508 |
 | `kbvm` | 211,550 |
-| `read-fonts` | 210,685 |
-| `smudge-text` | 184,857 |
+| `read-fonts` | 210,662 |
 | `taffy` | 183,785 |
-| `alloc` | 167,560 |
-| `skrifa` | 159,797 |
+| `alloc` | 169,065 |
+| `smudge-text` | 168,720 |
+| `skrifa` | 159,802 |
 
 To list the crates of your own app, build it with `strip = false` and sum its symbols:
 

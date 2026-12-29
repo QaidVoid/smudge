@@ -26,21 +26,21 @@ growth_percent = 2
 # with the numbers of the current code.
 
 [linux-default]
-bytes = 10003000
+bytes = 9988664
 growth_percent = 2
 compiler = "rustc 1.101.0 (4fe83d837 2026-12-22)"
 needed = "libc.so.6 libgcc_s.so.1 libm.so.6"
 embedded = "libX11-xcb.so libX11-xcb.so.1 libX11.so libX11.so.6 libXcursor.so libXcursor.so.1 libXi.so libXi.so.6 libwayland-client.so libwayland-client.so.0 libxcb.so.1 libxkbcommon-x11.so libxkbcommon-x11.so.0 libxkbcommon.so libxkbcommon.so.0"
 
 [linux-system-fonts]
-bytes = 6442608
+bytes = 6428288
 growth_percent = 2
 compiler = "rustc 1.101.0 (4fe83d837 2026-12-22)"
 needed = "libc.so.6 libgcc_s.so.1 libm.so.6"
 embedded = "libX11-xcb.so libX11-xcb.so.1 libX11.so libX11.so.6 libXcursor.so libXcursor.so.1 libXi.so libXi.so.6 libfontconfig.so.1 libwayland-client.so libwayland-client.so.0 libxcb.so.1 libxkbcommon-x11.so libxkbcommon-x11.so.0 libxkbcommon.so libxkbcommon.so.0"
 
 [linux-minimal]
-bytes = 4848072
+bytes = 4834424
 growth_percent = 2
 compiler = "nightly-2026-11-14"
 needed = "libc.so.6 libm.so.6"
