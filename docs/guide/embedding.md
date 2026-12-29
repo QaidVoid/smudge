@@ -150,7 +150,7 @@ Work can also arrive from another thread, through a channel of the app. `set_wak
 | `close_surface` | The host closes the surface, as the close button of a window does. Its cleanup runs. The app goes on, also without its first surface. |
 | The app closes the surface | The host gets `HostRequest::CloseSurface`. A surface that the host opened with `open_surface` stays, and the host gets `WindowCommand::Close` as a request. |
 
-`HostRequest::Window` carries what the app asks of its window, such as a move that starts with the press the app handles now. `set_window_state` reports what became of it, for example that the surface is maximized. The title, the icon and the cursor have requests of their own. A cursor belongs to its surface: the host remembers the last one of each, and shows that of the surface the pointer is over. The host decides what each one means, and it can ignore them.
+`HostRequest::Window` carries what the app asks of its window, such as a move that starts with the press the app handles now. `set_window_state` reports what became of it, for example that the surface is maximized. The title, the icon and the cursor have requests of their own. A cursor belongs to its surface: `Embedded::cursor` returns it, and the host shows that of the surface the pointer is over. The host decides what each one means, and it can ignore them.
 
 A wish for another size arrives as `WindowCommand::SetSize`, and the host answers with `configure`. A command can also arrive before the host configured the surface. Then it says how the surface should open and counts more than the attributes. `SetVisible`, `SetInputRegion`, `SetFullscreen`, `Minimize` and `ShowMenu` come only to a host that named the capability for them. `SetBackgroundBlur` comes to every host. One that blurs what is behind its surfaces names `BackgroundBlur`, because the app chooses more solid colors without it.
 
@@ -405,7 +405,7 @@ Dropping the app closes its surfaces and runs their cleanup. Other apps on the t
 `handle_event` takes the events of `smudge::core::input`, with positions in the logical pixels of the surface. The host picks the surface of every event:
 
 - The pointer belongs to the surface below it. While a button is down it belongs to the surface the button was pressed on, wherever it goes, and the release goes there too.
-- When the pointer goes elsewhere, the surface it left gets `PointerLeft`. Without it, what was under the pointer stays lit.
+- When the mouse goes from one surface of the app to another, the app tells the first one that it left. When it goes to anything else, the host sends `PointerLeft` to the surface it was on. Without it, what was under the pointer stays lit.
 - When the host takes a press over, as it does to carry out `WindowCommand::Move` or `WindowCommand::Resize`, the surface gets `PointerCancelled`. The release then stays with the host. Until that event the press goes on, so a host that ignores the request hands over the release as always, and the click completes.
 - Keys go to the surface that `set_focus` named. A surface shows its caret only while it has the focus. The release of a key goes where its press went.
 - A held key repeats only if the host repeats it, with `KeyEvent::repeat` set.

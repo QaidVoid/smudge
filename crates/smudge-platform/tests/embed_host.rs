@@ -136,7 +136,8 @@ fn attributes() -> WindowAttributes {
 /// The pixels of a frame in rows of RGBA, or why there is none.
 type Picture = Result<Vec<u8>, ()>;
 
-/// Runs the steps without a host and returns every frame.
+/// Runs the steps without a host and returns every frame. The surface that the
+/// mouse was on hears that it left, as a window system tells it.
 fn alone(steps: &[Step]) -> Vec<Picture> {
     TextSystem::bundled_only().install();
     let count = RwSignal::new(0);
@@ -148,6 +149,7 @@ fn alone(steps: &[Step]) -> Vec<Picture> {
     let mut second: Option<WindowHandle> = None;
     let mut sizes = [(SIZES[0], 1.0); 2];
     let mut focus = None;
+    let mut pointed = None;
     let mut pictures = Vec::new();
     let read = |width: u32, height: u32, pixel: &dyn Fn(u32, u32) -> Option<[u8; 4]>| {
         let rows = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
@@ -164,6 +166,22 @@ fn alone(steps: &[Step]) -> Vec<Picture> {
             Step::Event(is_second, event) if is_open(*is_second) => {
                 let surface = if *is_second { second.as_ref() } else { None };
                 let surface = surface.map_or(root, WindowHandle::id);
+                match *event {
+                    InputEvent::PointerMoved { pointer, .. }
+                    | InputEvent::PointerDown { pointer, .. }
+                        if pointer == Pointer::MOUSE =>
+                    {
+                        let before = pointed.replace((*is_second, surface));
+                        let before = before.filter(|(_, before)| *before != surface);
+                        if let Some((_, before)) = before {
+                            app.surface(before).event(InputEvent::pointer_left());
+                        }
+                    }
+                    InputEvent::PointerLeft { pointer } if pointer == Pointer::MOUSE => {
+                        pointed.take_if(|(_, on)| *on == surface);
+                    }
+                    _ => {}
+                }
                 app.surface(surface).event(event.clone());
                 app.app().run_waiting_work();
             }
@@ -206,6 +224,7 @@ fn alone(steps: &[Step]) -> Vec<Picture> {
                 Some(open) => {
                     app.app().set_surface_state(open.id(), SurfaceState::Closed);
                     focus = focus.filter(|is_second| !is_second);
+                    pointed.take_if(|(is_second, _)| *is_second);
                 }
                 None => {
                     let shared = shared.clone();

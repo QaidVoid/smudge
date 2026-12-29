@@ -74,7 +74,7 @@ use smudge_core::editor::EditorKey;
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Point, Size};
 use smudge_core::image::Image;
-use smudge_core::input::InputEvent;
+use smudge_core::input::{InputEvent, Pointer};
 use smudge_core::timer::VirtualClock;
 use smudge_core::window::{
     Capability, Cursor, PopupPlace, SurfaceError, SurfaceId, SurfaceState, WindowAttributes,
@@ -136,6 +136,7 @@ pub enum HostRequest {
     /// A surface has a new icon, or none.
     Icon(SurfaceId, Option<Image>),
     /// The pointer looks like this while it is over the surface.
+    /// [`Embedded::cursor`] tells the same at any time.
     Cursor(SurfaceId, Cursor),
     /// The content of a surface may want another size than
     /// [`Embedded::wanted_size`] returned last. This comes once, and again
@@ -256,6 +257,8 @@ pub struct Embedded {
     now: Box<dyn Fn() -> Instant>,
     inbox: Arc<Inbox>,
     renderer: PixelRenderer,
+    /// The surface that the mouse is on, as far as the app was told.
+    pointed: Option<SurfaceId>,
     /// The state that the field has if the input method alone changed it since
     /// the host heard of it.
     composed: Option<EditorKey>,
@@ -337,6 +340,7 @@ impl Embedded {
             now: Box::new(now),
             inbox,
             renderer: PixelRenderer::new(),
+            pointed: None,
             composed: None,
             next_stay: 0,
             until: None,
@@ -761,7 +765,9 @@ impl Embedded {
     /// gave the focus with [`set_focus`](Self::set_focus), and
     /// [`InputEvent::WindowFocus`] does the same as that call. For the pointer
     /// it is the one below it, or the one that a button was pressed on until
-    /// that button comes up.
+    /// that button comes up. The surface that the mouse was on before hears that
+    /// it left. The host sends [`InputEvent::PointerLeft`] itself when the mouse
+    /// goes to something else than a surface of the app.
     pub fn handle_event(&mut self, surface: SurfaceId, event: InputEvent) {
         let Some(_watch) = self.enter() else {
             return;
@@ -774,9 +780,42 @@ impl Embedded {
                 }
                 return;
             }
-            event => self.input(surface, event),
+            event => {
+                self.follow_mouse(surface, &event);
+                self.input(surface, event);
+            }
         }
         self.catch_up();
+    }
+
+    /// Lets the surface that the mouse was on hear that `event` finds it on
+    /// `surface`.
+    fn follow_mouse(&mut self, surface: SurfaceId, event: &InputEvent) {
+        match *event {
+            InputEvent::PointerMoved { pointer, .. } | InputEvent::PointerDown { pointer, .. }
+                if pointer.id == Pointer::MOUSE.id =>
+            {
+                let before = self.pointed.replace(surface);
+                if let Some(before) = before.filter(|before| *before != surface) {
+                    self.input(before, InputEvent::pointer_left());
+                }
+            }
+            InputEvent::PointerLeft { pointer } if pointer.id == Pointer::MOUSE.id => {
+                self.pointed.take_if(|pointed| *pointed == surface);
+            }
+            _ => {}
+        }
+    }
+
+    /// Returns what the pointer looks like over a surface, as
+    /// [`HostRequest::Cursor`] said last. A closed surface has the default.
+    pub fn cursor(&self, surface: SurfaceId) -> Cursor {
+        let mut panes = self.driver.panes.iter();
+        let pane = panes.find(|pane| pane.id == surface);
+        match pane.map(|pane| &pane.backend) {
+            Some(Backend::Embedded(window)) => window.cursor(),
+            _ => Cursor::Default,
+        }
     }
 
     fn input(&mut self, surface: SurfaceId, event: InputEvent) {

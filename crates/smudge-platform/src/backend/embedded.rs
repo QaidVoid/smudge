@@ -247,12 +247,19 @@ impl EmbeddedWindow {
             }
             SurfaceRequest::CursorVisible(visible) => {
                 self.cursor_visible = visible;
-                let cursor = if visible { self.cursor } else { Cursor::Hidden };
-                self.host.push(HostRequest::Cursor(surface, cursor));
+                self.host.push(HostRequest::Cursor(surface, self.cursor()));
             }
             _ => return false,
         }
         true
+    }
+
+    /// Returns what the pointer looks like over the surface.
+    pub(crate) fn cursor(&self) -> Cursor {
+        match self.cursor_visible {
+            true => self.cursor,
+            false => Cursor::Hidden,
+        }
     }
 
     /// Returns the state the host reported last.

@@ -2233,3 +2233,50 @@ fn a_frame_fires_the_timers_that_are_due_without_an_advance() {
     show(&mut app, root);
     assert_eq!(fired.get(), 1);
 }
+
+#[test]
+fn the_mouse_leaves_a_surface_when_it_is_on_another_one() {
+    let on = Rc::new(RefCell::new(BTreeSet::new()));
+    let view = |name: &'static str| {
+        let on = Rc::clone(&on);
+        move || {
+            panel().size(SIZE).on_hover(move |hovers| {
+                match hovers {
+                    true => on.borrow_mut().insert(name),
+                    false => on.borrow_mut().remove(name),
+                };
+            })
+        }
+    };
+    let mut app = embed(view("first"));
+    let root = shown(&mut app, 1.0);
+    let other = open(&mut app, view("second")).id();
+    app.configure(other, SIZE, 1.0);
+    show(&mut app, root);
+    show(&mut app, other);
+    let place = Point { x: 5.0, y: 5.0 };
+    for (surface, name) in [(root, "first"), (other, "second"), (root, "first")] {
+        app.handle_event(surface, InputEvent::pointer_moved(place));
+        assert_eq!(*on.borrow(), BTreeSet::from([name]));
+    }
+    app.handle_event(root, InputEvent::pointer_left());
+    assert!(on.borrow().is_empty());
+}
+
+#[test]
+fn the_host_can_ask_for_the_cursor_of_a_surface() {
+    let cursor = RwSignal::new(Cursor::Text);
+    let wanted = cursor.clone();
+    let mut app = embed(move || panel().size(SIZE).cursor(move || Some(wanted.get())));
+    let root = shown(&mut app, 1.0);
+    show(&mut app, root);
+    assert_eq!(app.cursor(root), Cursor::Default);
+    let place = Point { x: 5.0, y: 5.0 };
+    app.handle_event(root, InputEvent::pointer_moved(place));
+    assert_eq!(app.cursor(root), Cursor::Text);
+    cursor.set(Cursor::Hidden);
+    show(&mut app, root);
+    assert_eq!(app.cursor(root), Cursor::Hidden);
+    app.close_surface(root);
+    assert_eq!(app.cursor(root), Cursor::Default);
+}
