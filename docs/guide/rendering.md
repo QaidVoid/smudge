@@ -501,7 +501,7 @@ let options = WindowOptions {
 
 A GPU surface can run out of textures for a moment, for example while the compositor holds them or right after a resize. The window then keeps the frame it owes and tries again on its own, first after a sixtieth of a second and then less often, up to about once a second, so a still window needs no input to show its latest content. While the window is covered or has no pixels, your app keeps running, but the window stops trying. It shows the latest content in full once it is visible again, gains the focus or is resized. A frame counts toward `frame_limit` and reaches `on_frame` only once it is presented. A lost surface or device ends the run with an error when it is that of the first window, and closes any other window as failed.
 
-The GPU costs startup time and memory. On a desktop with a GTX 1060, a log viewer reached its first frame after 10 to 20 ms of CPU and peaked at 28 MB on the CPU renderer. On the GPU renderer it took 720 to 1,010 ms and 192 to 195 MB. Most of that memory is the graphics driver, which loads as soon as a device exists.
+The GPU costs startup time and memory. On a desktop with a GTX 1060, a log viewer reached its first frame after 10 to 20 ms of CPU and peaked at 28 MB on the CPU renderer. On the GPU renderer it took 720 to 1,010 ms and 192 to 195 MB. Most of that memory is the graphics driver, which loads as soon as a device exists. The device takes about 200 MiB more, which the memory of the process does not count. The 165 MiB of work buffers of vello, whose size does not depend on the window, are most of it, and all windows of an app share them. An app whose windows are all hidden gives them back.
 
 The `SMUDGE_RENDERER` environment variable, set to `cpu`, `gpu` or `auto`, overrides the choice when the window opens, so a user can switch renderer without a rebuild:
 
@@ -520,6 +520,7 @@ The window creates its GPU device itself. A program that renders through `smudge
 - `smudge::gpu::instance()` returns the wgpu instance to request the adapter from. It enables the primary backends only (Vulkan, Metal and DX12), and the `WGPU_BACKEND` environment variable still picks the backends when it is set.
 - `smudge::gpu::device_limits(&adapter)` returns the limits to request the device with. They raise the storage binding and buffer size limits to what the adapter offers. A device created with the default limits fails validation on a large scene, which wgpu reports as a panic.
 - `smudge::gpu::device_features(&adapter)` returns the features to request the device with. On a Vulkan adapter they enable the application pipeline cache, and the renderer then loads vello's compiled pipelines from one file per adapter in your cache directory instead of compiling them on every start. An adapter without cache support gets no features, and the renderer compiles its pipelines as before.
+- `memory_hints: wgpu::MemoryHints::MemoryUsage` in the `DeviceDescriptor` lets wgpu reserve little more memory than it uses. With the default it reserves blocks of 64 to 256 MiB.
 
 `GpuRenderer::new` and `GpuSurface::new` return `GpuError::ZeroExtent` if either target dimension is zero, or `GpuError::SurfaceTooLarge` if a dimension exceeds the device limit. `GpuRenderer::read_pixels` also returns a `GpuError` if the readback fails.
 

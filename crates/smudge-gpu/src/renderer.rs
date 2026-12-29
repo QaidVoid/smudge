@@ -138,6 +138,7 @@ const ROW_ALIGNMENT: u32 = 256;
 /// // no cache file. An application asks for `device_features` too.
 /// let device = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
 ///     required_limits: device_limits(&adapter),
+///     memory_hints: wgpu::MemoryHints::MemoryUsage,
 ///     ..Default::default()
 /// }))
 /// .ok();
@@ -240,7 +241,9 @@ impl GpuRenderer {
     /// [`device_features`]: with the default limits a large scene fails
     /// validation, which wgpu reports as a panic, and without
     /// [`wgpu::Features::PIPELINE_CACHE`] vello's pipelines are compiled on
-    /// every start instead of loaded from the user's pipeline cache.
+    /// every start instead of loaded from the user's pipeline cache. With
+    /// [`wgpu::MemoryHints::MemoryUsage`] wgpu reserves little more memory than
+    /// the renderer uses.
     ///
     /// # Errors
     ///
@@ -303,6 +306,7 @@ impl GpuRenderer {
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             required_limits: device_limits(&adapter),
             required_features: device_features(&adapter),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))
         .ok()?;

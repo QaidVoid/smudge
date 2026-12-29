@@ -373,6 +373,22 @@ The same machine with the `gpu` feature. Headless frames drew on a GTX 1060, win
 
 On window frames, the GPU wins when most of the window changes (S1, S3) and loses when little does, because it redraws everything. Creating its device also costs most of an ordinary app's startup and memory, so windows start on the CPU renderer, and an app whose frames repaint most of a large window asks for the GPU with `RendererChoice::Auto`. Headless at scale 2 (2560 by 1600), S1 took 13.4 ms on the CPU renderer and 2.4 ms on the GPU, while a scroll stayed faster on the CPU renderer: 0.48 against 3.1 ms on S5, and 0.25 against 1.5 ms on S6.
 
+## Memory of the GPU renderer
+
+The windows and `GpuRenderer::headless` ask wgpu with `MemoryHints::MemoryUsage` to reserve little more than it uses. With its default it reserves blocks of 64 to 256 MiB. These headless runs drew S1 at 1280 by 800 on a Ryzen 7 7700 and count the memory that the kernel's driver holds for the process, or on the GTX 1060 what the whole card holds.
+
+| | Default | `MemoryUsage` |
+|---|---|---|
+| Integrated Radeon, after the first frame | 456 MiB | 195 MiB |
+| Integrated Radeon, after a minute at 60 frames a second | 456 MiB | 196 MiB |
+| GTX 1060 | 461 MiB | 202 MiB |
+| Integrated Radeon, first frame with cold caches, median of twelve starts | 248 ms | 196 ms |
+| Integrated Radeon, first frame with warm caches, median of twelve starts | 127 ms | 75 ms |
+
+The process itself has 57 MiB beside that, or 102 MiB when the shaders had to be compiled. In S1, S2, S5, S9, S21 and S30 to S33 the median frame took about 1 percent less time than with the default.
+
+Of the 171 MiB in use, 165 are work buffers of vello for lines, segments, tiles and commands. Their sizes are fixed in vello and depend neither on the scene nor on the window. The target of the window takes 4.5 MiB, everything else of vello and wgpu 1.1 MiB. The rest is 17 MiB of blocks that are not full and 7 MiB of the driver.
+
 ## Where a GPU frame spends its time
 
 These headless runs drew every frame in damage mode at scale 1 and waited for the GPU to finish it, so they hold no window, no copy to one and no wait for the display. The machine is a Ryzen 7 7700 with a GTX 1060 (driver 580.196.11) and the processor's integrated Radeon GPU (Mesa 26.2.8), both through Vulkan. The bench reports the stages in the `gpu_` columns of its output. Each entry is the median and the 95th percentile of 300 frames, in microseconds, from the fastest of three runs. Preparing the views of other GPU code took at most 2 µs at the median in these scenes, which have none. The device offers no time of its own here, so the wait is the only measure of its work. The machine was busy with other work, so read the shares rather than the totals. The medians of the steps need not add up to the median of the frame.

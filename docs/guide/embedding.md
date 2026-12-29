@@ -358,7 +358,7 @@ fn draw_into(
 }
 ```
 
-`GpuDevice::new` compiles the shaders, which can take a second, so a host creates one at its start and clones it for every app on the thread. The limits that the device needs come from `smudge::gpu::device_limits`.
+`GpuDevice::new` compiles the shaders, which can take a second, so a host creates one at its start and clones it for every app on the thread. The limits that the device needs come from `smudge::gpu::device_limits`. The device stays as the host made it, so the host also chooses how much memory wgpu reserves. With `memory_hints: wgpu::MemoryHints::MemoryUsage` in the `DeviceDescriptor` it reserves little more than it uses. With the default it reserves blocks of 64 to 256 MiB, which suits a host that has much of its own to draw.
 
 | The texture | What it has to be |
 |---|---|

@@ -198,8 +198,9 @@ impl GpuDevice {
     /// Creates the renderer on `device`.
     ///
     /// Request the device with [`device_limits`](crate::device_limits) and
-    /// [`device_features`](crate::device_features), for the reasons
-    /// [`GpuSurface::new`] gives.
+    /// [`device_features`](crate::device_features), and with
+    /// [`wgpu::MemoryHints::MemoryUsage`], for the reasons [`GpuSurface::new`]
+    /// gives.
     ///
     /// # Errors
     ///
@@ -469,7 +470,8 @@ impl GpuSurface {
     /// large scene fails validation, which wgpu reports as a panic, and
     /// without [`wgpu::Features::PIPELINE_CACHE`] vello's pipelines are
     /// compiled on every start instead of loaded from the user's pipeline
-    /// cache.
+    /// cache. With [`wgpu::MemoryHints::MemoryUsage`] wgpu reserves little more
+    /// memory than the renderer uses.
     ///
     /// # Errors
     ///
