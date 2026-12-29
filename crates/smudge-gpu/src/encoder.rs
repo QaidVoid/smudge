@@ -240,14 +240,19 @@ impl Encoder {
                 Affine::translate((margin - f64::from(input.x), margin - f64::from(input.y)));
             let items = &items[scope.items.clone()];
             let first = scope.items.start;
+            let is_backdrop = scope.is_backdrop;
             self.visibility.reset(scale, (width, height));
             self.visibility.start(corner, scope.shift, scope.map);
             std::mem::swap(&mut self.scene, &mut self.around);
             self.scene.reset();
             self.replay(items, frame.externals, Some((first, input.x, input.y)));
             self.keep_atlas();
+            let base_color = match is_backdrop {
+                true => peniko_color(frame.clear_color),
+                false => PenikoColor::TRANSPARENT,
+            };
             let params = RenderParams {
-                base_color: PenikoColor::TRANSPARENT,
+                base_color,
                 width,
                 height,
                 antialiasing_method: AaConfig::Area,
@@ -323,7 +328,7 @@ impl Encoder {
                     groups -= 1;
                     self.scene.pop_layer();
                 }
-                DisplayItem::PushFilter(_) => {
+                DisplayItem::PushFilter(_) | DisplayItem::Backdrop(_) => {
                     if let Some((first, left, top)) = pictures
                         && let Some(count) = self.draw_filtered(first + index, (left, top))
                         && count > 0

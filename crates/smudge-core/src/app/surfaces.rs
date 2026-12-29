@@ -37,6 +37,8 @@ pub(super) struct Surface {
     pub(super) queue: UpdateQueue,
     /// The damage collected for the frame that is running.
     pub(super) damage: DamageAccumulator,
+    /// The parts of the list that show what lies behind them blurred.
+    pub(super) scopes: crate::filter::Scopes,
     /// The display list of the last frame that built one.
     pub(super) list: DisplayList,
     /// The last list's registrations if a remount replaced its tree.
@@ -158,6 +160,7 @@ impl Surface {
             tree,
             queue,
             damage: DamageAccumulator::new(),
+            scopes: Default::default(),
             list: DisplayList::new(),
             #[cfg(feature = "devtools")]
             remounted_externals: None,

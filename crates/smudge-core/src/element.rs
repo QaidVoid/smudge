@@ -901,6 +901,7 @@ pub(crate) enum Prop {
     Transform,
     TransformOrigin,
     Filter,
+    BackdropFilter,
     ScrollOffset,
     Disabled,
     Invalid,
@@ -958,6 +959,7 @@ impl Prop {
             Self::Transform => StyleField::Transform,
             Self::TransformOrigin => StyleField::TransformOrigin,
             Self::Filter => StyleField::Filter,
+            Self::BackdropFilter => StyleField::BackdropFilter,
             Self::Radius => StyleField::CornerRadius,
             Self::WritingDirection
             | Self::ScrollOffset
@@ -3122,6 +3124,37 @@ impl<W: Widget> Element<W> {
     pub fn filter(self, filter: impl Into<Value<Filter>>) -> Self {
         self.paint_value(Prop::Filter, filter, |paint, filter| {
             paint.set_filter(Some(filter));
+        })
+    }
+
+    /// Blurs what lies behind the node, or changes its colors, as frosted glass
+    /// does.
+    ///
+    /// Behind the node is everything that is drawn before it in the same window,
+    /// also what lies outside of its parent. The filtered picture fills the box
+    /// of the node up to its rounded corners, and the background of the node
+    /// goes over it, so give it a translucent one. It is left out in a node that
+    /// has a [`filter`](Element::filter) around it or itself, and it does not see
+    /// what lies behind the window or behind a popup with a window of its own.
+    ///
+    /// A [`transition`](Element::transition) moves it from one filter to the
+    /// next. When something behind the node changes, that part is filtered
+    /// again, so it costs the most over something that moves all the time.
+    ///
+    /// ```
+    /// use smudge_core::filter::Filter;
+    /// use smudge_core::geometry::Color;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let glass = panel()
+    ///     .corner_radius(12.0)
+    ///     .background(Color::rgba(255, 255, 255, 140))
+    ///     .backdrop_filter(Filter::new().blur(12.0).saturate(1.4));
+    /// # let _ = glass;
+    /// ```
+    pub fn backdrop_filter(self, filter: impl Into<Value<Filter>>) -> Self {
+        self.paint_value(Prop::BackdropFilter, filter, |paint, filter| {
+            paint.set_backdrop_filter(Some(filter));
         })
     }
 

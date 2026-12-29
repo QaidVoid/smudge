@@ -579,6 +579,15 @@ impl PatchBuilder {
         })
     }
 
+    /// Blurs what lies behind the node or changes its colors, as
+    /// [`Element::backdrop_filter`](crate::element::Element::backdrop_filter)
+    /// does.
+    pub fn backdrop_filter(self, filter: Filter) -> Self {
+        self.push(StyleField::BackdropFilter, move |style| {
+            style.paint.set_backdrop_filter(Some(filter))
+        })
+    }
+
     /// Sets whether the node's text draws an underline.
     pub fn underline(self, underline: bool) -> Self {
         self.push(StyleField::Underline, move |style| {

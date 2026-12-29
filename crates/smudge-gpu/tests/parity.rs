@@ -714,6 +714,48 @@ const TOLERANCES: &[Tolerance] = &[
         max: 14,
         over_eight: 0.00005,
     },
+    Tolerance {
+        scene: "backdrops",
+        scale: 1.0,
+        mean: 0.6885,
+        max: 159,
+        over_eight: 0.01586,
+    },
+    Tolerance {
+        scene: "backdrops",
+        scale: 2.0,
+        mean: 0.2583,
+        max: 141,
+        over_eight: 0.00642,
+    },
+    Tolerance {
+        scene: "backdrops over filters",
+        scale: 1.0,
+        mean: 0.2952,
+        max: 36,
+        over_eight: 0.00170,
+    },
+    Tolerance {
+        scene: "backdrops over filters",
+        scale: 2.0,
+        mean: 0.2772,
+        max: 39,
+        over_eight: 0.00054,
+    },
+    Tolerance {
+        scene: "turned backdrops",
+        scale: 1.0,
+        mean: 0.1565,
+        max: 45,
+        over_eight: 0.00305,
+    },
+    Tolerance {
+        scene: "turned backdrops",
+        scale: 2.0,
+        mean: 0.0801,
+        max: 56,
+        over_eight: 0.00094,
+    },
 ];
 
 /// The mean, maximum and over-8 difference of one channel over one image.
@@ -2816,6 +2858,9 @@ fn scenes() -> &'static [Scene] {
         ("large blur", || filtered(Filter::new().blur(9.0))),
         ("nested filters", nested_filters),
         ("turned filters", || turned(nested_filters())),
+        ("backdrops", || backdrops(text_lines())),
+        ("backdrops over filters", || backdrops(nested_filters())),
+        ("turned backdrops", || turned(backdrops(images()))),
         ("filtered text", || {
             let filter = Filter::new().blur(1.5).brightness(1.2);
             panel().child(text_lines().filter(filter))
@@ -2839,6 +2884,36 @@ fn filtered(filter: Filter) -> Element<Panel> {
                 .clip(true)
                 .child(images().filter(filter)),
         )
+}
+
+/// Glass boxes that overlap each other and the sides of the window, one of them
+/// in a translucent group, over `behind`.
+fn backdrops(behind: Element<Panel>) -> Element<Panel> {
+    let glass = |left: f32, top: f32, width: f32, height: f32, filter: Filter| {
+        at(left, top, width, height)
+            .corner_radius(12.0)
+            .background(Color::rgba(255, 255, 255, 90))
+            .backdrop_filter(filter)
+    };
+    panel()
+        .child(at(0.0, 0.0, 90.0, 180.0).background(Color::rgb(70, 130, 210)))
+        .child(at(0.0, 0.0, 200.0, 150.0).child(behind))
+        .child(glass(
+            20.0,
+            10.0,
+            100.0,
+            70.0,
+            Filter::new().blur(4.0).saturate(1.6),
+        ))
+        .child(at(60.0, 40.0, 30.0, 30.0).background(Color::rgb(230, 160, 40)))
+        .child(glass(70.0, 30.0, 160.0, 60.0, Filter::new().blur(9.0)))
+        .child(at(0.0, 0.0, 200.0, 150.0).opacity(0.6).child(glass(
+            10.0,
+            95.0,
+            120.0,
+            40.0,
+            Filter::new().blur(1.5).brightness(0.7),
+        )))
 }
 
 /// A filtered group in a translucent filtered group.

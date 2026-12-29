@@ -523,6 +523,7 @@ pub(crate) enum StyleField {
     Transform,
     TransformOrigin,
     Filter,
+    BackdropFilter,
 }
 
 /// Fields explicitly set by builders or by a patch, independent of value.
@@ -625,6 +626,11 @@ impl PropSet {
         }
         if self.contains(StyleField::Filter) {
             style.paint.set_filter(source.paint.filter());
+        }
+        if self.contains(StyleField::BackdropFilter) {
+            style
+                .paint
+                .set_backdrop_filter(source.paint.backdrop_filter());
         }
         if self.contains(StyleField::TransformOrigin) {
             style
@@ -1149,6 +1155,19 @@ impl PaintProps {
         }
     }
 
+    /// Returns the filter that changes what lies behind the node, or `None` when
+    /// that shows as it is.
+    pub fn backdrop_filter(&self) -> Option<Filter> {
+        self.rare.as_ref()?.backdrop_filter
+    }
+
+    /// Sets what [`PaintProps::backdrop_filter`] returns.
+    pub fn set_backdrop_filter(&mut self, filter: Option<Filter>) {
+        if filter != self.backdrop_filter() {
+            Rc::make_mut(self.rare.get_or_insert_default()).backdrop_filter = filter;
+        }
+    }
+
     /// Returns `own`, the stroke a shape has without a style, with the width,
     /// the cap and the join this style sets. What the style leaves unset stays
     /// as it is in `own`.
@@ -1280,6 +1299,7 @@ pub(crate) struct Rare {
     /// The point that the transform leaves in place, as shares of the box.
     pub(crate) origin: Option<Point>,
     pub(crate) filter: Option<Filter>,
+    pub(crate) backdrop_filter: Option<Filter>,
 }
 
 /// What a gradient of a style paints.

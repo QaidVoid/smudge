@@ -58,6 +58,18 @@ fn malformed_or_unsupported_media_produces_diagnostics() {
 }
 
 #[test]
+fn a_query_for_reduced_transparency_follows_the_setting() {
+    let [reduce, free] = ["reduce", "no-preference"]
+        .map(|value| parse_media(&format!("(prefers-reduced-transparency: {value})")).unwrap());
+    for reduced in [false, true] {
+        let env = MediaEnvironment::new(ColorScheme::Light, false, false, reduced);
+        assert_eq!(env.matches(&reduce), reduced);
+        assert_eq!(env.matches(&free), !reduced);
+    }
+    assert!(parse_media("(prefers-reduced-transparency: yes)").is_err());
+}
+
+#[test]
 fn media_comments_separate_tokens_without_changing_the_condition() {
     let media =
         parse_media("(prefers-color-scheme/**/:dark)and/**/(prefers-contrast:more)").unwrap();

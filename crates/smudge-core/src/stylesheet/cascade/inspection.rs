@@ -451,6 +451,11 @@ impl Priority {
         field!(Transform, Transform, format!("{:?}", paint.transform()));
         field!(Filter, Filter, format!("{:?}", paint.filter()));
         field!(
+            BackdropFilter,
+            BackdropFilter,
+            format!("{:?}", paint.backdrop_filter())
+        );
+        field!(
             TransformOrigin,
             TransformOrigin,
             format!("{:?}", paint.transform_origin())

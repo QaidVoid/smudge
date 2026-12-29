@@ -223,7 +223,7 @@ pub(crate) fn walk<'a>(
                 }
                 current = clips.last().and_then(|(clip, _)| *clip);
             }
-            DisplayItem::PushFilter(_) => {
+            DisplayItem::PushFilter(_) | DisplayItem::Backdrop(_) => {
                 if let Some((scope, area, count)) = from.picture(index) {
                     if let Some(area) = area.zip(current).and_then(|(area, by)| area.intersect(by))
                     {

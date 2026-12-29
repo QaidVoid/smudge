@@ -989,6 +989,26 @@ impl App {
         self.each_surface(|surface| surface.tree.set_system_contrast(more));
     }
 
+    /// Sets whether translucent things shall be nearly opaque, which style sheets
+    /// ask for with `(prefers-reduced-transparency: reduce)`.
+    ///
+    /// The built-in styles do not change. The windowing layer calls it on a
+    /// system that cannot blur what lies behind a node, so that a style sheet
+    /// can keep the text on a
+    /// [`backdrop_filter`](crate::element::Element::backdrop_filter) readable.
+    /// An app can call it for a setting of its own.
+    ///
+    /// ```
+    /// use smudge_core::App;
+    ///
+    /// fn prefer_solid(app: &mut App) {
+    ///     app.set_reduced_transparency(true);
+    /// }
+    /// ```
+    pub fn set_reduced_transparency(&mut self, reduced: bool) {
+        self.each_surface(|surface| surface.tree.set_reduced_transparency(reduced));
+    }
+
     /// Sets the application's scheme override from a reactive closure.
     /// The binding follows the application across remounts.
     ///
@@ -2845,6 +2865,20 @@ impl App {
     fn finish_damage(&mut self) {
         let (width, height) = self.surface_size();
         let damage_start = Instant::now();
+        let surface: &mut Surface = &mut self.surface;
+        let Surface {
+            list,
+            damage,
+            config,
+            scopes,
+            ..
+        } = surface;
+        if list.has_backdrops() {
+            scopes.find(list.items(), config.scale, width, height);
+        } else {
+            scopes.all.clear();
+        }
+        damage.set_readers(scopes.readers(config.scale));
         let (damage, damage_pixels_before_merge) =
             self.surface
                 .damage

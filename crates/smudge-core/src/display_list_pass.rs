@@ -379,6 +379,17 @@ impl WidgetTree {
         if grouped {
             list.push_group(node.opacity);
         }
+        let backdrop = match self.backdrops.is_empty() {
+            true => None,
+            false => self.backdrops.get(id),
+        };
+        if let Some(backdrop) = backdrop {
+            whole = false;
+            pieces = None;
+            list.push_rounded_clip(backdrop.rect, backdrop.radii);
+            list.push_backdrop(backdrop.filter);
+            list.pop_clip();
+        }
         let filter = match self.filters.is_empty() {
             true => None,
             false => self.filters.get(id),

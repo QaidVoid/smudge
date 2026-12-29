@@ -5,6 +5,7 @@
 //! touched tile. Runs of adjacent tiles share one repaint rectangle, and
 //! identical runs in consecutive rows can share it too.
 
+use crate::filter::grown;
 use crate::geometry::{PixelRect, Rect};
 use crate::moves::{self, MOST};
 use crate::sort::sort_by_key;
@@ -64,6 +65,8 @@ pub(crate) struct DamageAccumulator {
     hulls: [PixelRect; MOST],
     /// The damage that no scroll made, found then as well.
     others: Vec<PixelRect>,
+    /// What [`DamageAccumulator::set_readers`] took last.
+    readers: Vec<(PixelRect, u32)>,
 }
 
 impl DamageAccumulator {
@@ -224,10 +227,34 @@ impl DamageAccumulator {
                 gather(&mut self.out, intersection);
             }
         }
-        if inputs > 1 {
+        if (self.read_behind() || inputs > 1) && !self.out.is_empty() {
             self.merge(surface);
         }
         &self.out
+    }
+
+    /// Takes the parts of the surface that show what lies behind them blurred, in
+    /// paint order, each with how far a pixel behind it reaches.
+    pub(crate) fn set_readers(&mut self, readers: impl Iterator<Item = (PixelRect, u32)>) {
+        self.readers.clear();
+        self.readers.extend(readers);
+    }
+
+    /// Adds what the damage changes in the parts that show it blurred, and
+    /// returns whether there are any.
+    fn read_behind(&mut self) -> bool {
+        self.physical.clear();
+        for &(area, reach) in &self.readers {
+            for at in 0..self.out.len() {
+                if let Some(changed) = grown(self.out[at], reach).intersect(area) {
+                    self.physical.push(changed);
+                }
+            }
+            for changed in self.physical.drain(..) {
+                gather(&mut self.out, changed);
+            }
+        }
+        !self.readers.is_empty()
     }
 
     /// Returns what surrounds the content that each scroll moved, and the damage

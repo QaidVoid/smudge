@@ -419,7 +419,9 @@ pub(crate) struct Transition {
     /// The parts of the node's transform, once it had one, with one left over.
     turn: Option<Box<[Motion<4>; 2]>>,
     /// The parts of the node's filter, once it had one, with three left over.
-    filter: Option<Box<[Motion<4>; 4]>>,
+    filter: Option<Filtering>,
+    /// The same for what filters the picture behind the node.
+    behind: Option<Filtering>,
     /// The style the node paints with, its resolved style with the moving
     /// props in place.
     animated: Style,
@@ -481,6 +483,7 @@ impl Transition {
             opacity: None,
             turn: None,
             filter: None,
+            behind: None,
             animated: Style::default(),
         }
     }
@@ -592,7 +595,14 @@ impl Transition {
             spring,
         );
         let moving_turn = self.update_turn(paint.transform(), now, jump, spring);
-        let moving_filter = self.update_filter(paint.filter(), now, jump, spring);
+        let is_new = self.opacity.is_none();
+        let mut moving_filter = false;
+        for (motion, target) in [
+            (&mut self.filter, paint.filter()),
+            (&mut self.behind, paint.backdrop_filter()),
+        ] {
+            moving_filter |= move_filter(motion, target, is_new, now, jump, spring);
+        }
         let opacity_target = [f64::from(crate::style::shown_opacity(paint.opacity))];
         let opacity = self
             .opacity
@@ -651,51 +661,14 @@ impl Transition {
         moves
     }
 
-    /// Moves the parts of the filter as [`Transition::update_turn`] does those
-    /// of the transform.
-    fn update_filter(
-        &mut self,
-        target: Option<Filter>,
-        now: Instant,
-        jump: bool,
-        spring: Spring,
-    ) -> bool {
-        if target.is_none() && self.filter.is_none() {
-            return false;
-        }
-        let split = |of: Filter| -> [[f64; 4]; 4] {
-            std::array::from_fn(|group| {
-                std::array::from_fn(|at| {
-                    f64::from(of.parts.get(group * 4 + at).copied().unwrap_or(0.0))
-                })
-            })
-        };
-        let goal = split(target.unwrap_or_default());
-        let start = match self.opacity {
-            Some(_) => split(Filter::new()),
-            None => goal,
-        };
-        let filter = self
-            .filter
-            .get_or_insert_with(|| Box::new(start.map(|at| Motion::rest(spring, at, now, COLOR))));
-        let mut moves = false;
-        for (part, goal) in filter.iter_mut().zip(goal) {
-            moves |= !part.step(goal, now, jump, spring).2;
-        }
-        moves
-    }
-
     /// Returns the filter that the last update left the node at.
     pub(crate) fn filtered(&self, now: Instant) -> Option<Filter> {
-        let groups = self
-            .filter
-            .as_deref()?
-            .each_ref()
-            .map(|part| part.at(now).0);
-        let mut parts = groups.as_flattened().iter().map(|part| *part as f32);
-        Some(Filter {
-            parts: std::array::from_fn(|_| parts.next().unwrap_or(0.0)),
-        })
+        Some(filter_at(self.filter.as_ref()?, now))
+    }
+
+    /// Returns the same for the filter of what is behind the node.
+    pub(crate) fn filtered_behind(&self, now: Instant) -> Option<Filter> {
+        Some(filter_at(self.behind.as_ref()?, now))
     }
 
     /// Returns the transform that the last update left the node at.
@@ -1097,6 +1070,48 @@ fn straight([r, g, b, a]: [f64; 4], ink: Option<Color>) -> Color {
         channel(b),
         (alpha * 255.0).round() as u8,
     )
+}
+
+/// The moving parts of a filter, with three left over.
+type Filtering = Box<[Motion<4>; 4]>;
+
+/// Moves the parts of a filter to `target` and returns whether they still move.
+/// One that is there from the start, when the node `is_new`, does not move in.
+fn move_filter(
+    motion: &mut Option<Filtering>,
+    target: Option<Filter>,
+    is_new: bool,
+    now: Instant,
+    jump: bool,
+    spring: Spring,
+) -> bool {
+    if target.is_none() && motion.is_none() {
+        return false;
+    }
+    let split = |of: Filter| -> [[f64; 4]; 4] {
+        std::array::from_fn(|group| {
+            std::array::from_fn(|at| {
+                f64::from(of.parts.get(group * 4 + at).copied().unwrap_or(0.0))
+            })
+        })
+    };
+    let goal = split(target.unwrap_or_default());
+    let start = if is_new { goal } else { split(Filter::new()) };
+    let motion = motion
+        .get_or_insert_with(|| Box::new(start.map(|at| Motion::rest(spring, at, now, COLOR))));
+    let mut moves = false;
+    for (part, goal) in motion.iter_mut().zip(goal) {
+        moves |= !part.step(goal, now, jump, spring).2;
+    }
+    moves
+}
+
+fn filter_at(motion: &Filtering, now: Instant) -> Filter {
+    let groups = motion.each_ref().map(|part| part.at(now).0);
+    let mut parts = groups.as_flattened().iter().map(|part| *part as f32);
+    Filter {
+        parts: std::array::from_fn(|_| parts.next().unwrap_or(0.0)),
+    }
 }
 
 #[cfg(test)]

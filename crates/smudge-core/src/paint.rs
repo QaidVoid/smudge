@@ -604,6 +604,13 @@ pub enum DisplayItem {
     /// Filters and draws the picture that the matching
     /// [`DisplayItem::PushFilter`] opened.
     PopFilter,
+    /// Draws everything that the items before this one drew, changed by this
+    /// filter, over the pixels that the open clips leave.
+    ///
+    /// A group that is still open counts as finished here. At the sides of the
+    /// surface the picture goes on with its last pixels. The item draws nothing
+    /// inside of a [`DisplayItem::PushFilter`] scope.
+    Backdrop(Filter),
     /// Says that the next `len` items draw the same as in every other list of
     /// this surface that has them under the same `id` and `version`.
     ///
@@ -751,6 +758,8 @@ pub struct DisplayList {
     scopes: Vec<(WidgetId, usize)>,
     /// Whether an item filters.
     filters: bool,
+    /// Whether one filters what lies behind it.
+    backdrops: bool,
 }
 
 impl PartialEq for DisplayList {
@@ -997,6 +1006,7 @@ impl DisplayList {
     pub fn clear(&mut self) {
         self.scopes.clear();
         self.filters = false;
+        self.backdrops = false;
         self.edit().clear();
     }
 
@@ -1087,9 +1097,38 @@ impl DisplayList {
         self.edit().push(DisplayItem::PopFilter);
     }
 
+    /// Draws what the list holds so far once more, changed by `filter`, inside of
+    /// the open clips.
+    ///
+    /// ```
+    /// use smudge_core::filter::Filter;
+    /// use smudge_core::geometry::{Color, Corners, Rect};
+    /// use smudge_core::paint::{DisplayList, PaintOp};
+    ///
+    /// let mut list = DisplayList::new();
+    /// list.push_op(PaintOp::FillRect {
+    ///     rect: Rect::new(0.0, 0.0, 80.0, 80.0),
+    ///     radius: Corners::ZERO,
+    ///     brush: Color::BLACK.into(),
+    /// });
+    /// list.push_rounded_clip(Rect::new(20.0, 20.0, 60.0, 60.0), Corners::all(6.0));
+    /// list.push_backdrop(Filter::new().blur(4.0));
+    /// list.pop_clip();
+    /// list.finish();
+    /// ```
+    pub fn push_backdrop(&mut self, filter: Filter) {
+        self.filters = true;
+        self.backdrops = true;
+        self.edit().push(DisplayItem::Backdrop(filter));
+    }
+
     /// Returns whether an item of the list filters a picture.
     pub fn has_filters(&self) -> bool {
         self.filters
+    }
+
+    pub(crate) fn has_backdrops(&self) -> bool {
+        self.backdrops
     }
 
     /// Starts an offset scope, which translates every following item by
@@ -1227,6 +1266,7 @@ impl DisplayList {
                     debug_assert!(open_transforms > 0, "PopTransform with no open transform");
                     open_transforms = open_transforms.saturating_sub(1);
                 }
+                DisplayItem::Backdrop(_) => {}
                 DisplayItem::PushFilter(_) => open_filters += 1,
                 DisplayItem::PopFilter => {
                     debug_assert!(open_filters > 0, "PopFilter with no open filter");

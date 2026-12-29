@@ -404,6 +404,9 @@ impl Painter {
                 filters: &filters,
                 margin: 0,
             };
+            if filters.scopes.all[at].is_backdrop {
+                canvas.clear(input, frame.clear_color);
+            }
             replay(&mut canvas, layers, items, &self.plan, input, pictures);
             filters.finish(at, pixels);
         }

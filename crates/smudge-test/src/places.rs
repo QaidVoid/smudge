@@ -50,6 +50,7 @@ pub fn without_places(list: &DisplayList) -> DisplayList {
                 place = places.pop().unwrap_or_default();
             }
             DisplayItem::PushFilter(filter) => flat.push_filter(*filter),
+            DisplayItem::Backdrop(filter) => flat.push_backdrop(*filter),
             DisplayItem::PopFilter => flat.pop_filter(),
             item => panic!("no place is known for {item:?}"),
         }

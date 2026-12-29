@@ -11,6 +11,7 @@ pub(crate) enum MediaFeature {
     ColorScheme(ColorScheme),
     ReducedMotion(bool),
     MoreContrast(bool),
+    ReducedTransparency(bool),
     Size(SizeFeature),
 }
 
@@ -48,11 +49,17 @@ pub(crate) type Media = Vec<Vec<MediaFeature>>;
 pub(crate) struct MediaEnvironment(u8);
 
 impl MediaEnvironment {
-    pub(crate) fn new(scheme: ColorScheme, reduced_motion: bool, more_contrast: bool) -> Self {
+    pub(crate) fn new(
+        scheme: ColorScheme,
+        reduced_motion: bool,
+        more_contrast: bool,
+        reduced_transparency: bool,
+    ) -> Self {
         Self(
             u8::from(scheme == ColorScheme::Dark)
                 | (u8::from(reduced_motion) << 1)
-                | (u8::from(more_contrast) << 2),
+                | (u8::from(more_contrast) << 2)
+                | (u8::from(reduced_transparency) << 3),
         )
     }
 
@@ -74,6 +81,7 @@ impl MediaEnvironment {
                 }
                 MediaFeature::ReducedMotion(reduce) => *reduce == (self.0 & 2 != 0),
                 MediaFeature::MoreContrast(more) => *more == (self.0 & 4 != 0),
+                MediaFeature::ReducedTransparency(reduce) => *reduce == (self.0 & 8 != 0),
                 MediaFeature::Size(bound) => size(bound),
             })
         })
@@ -86,7 +94,7 @@ impl MediaEnvironment {
                     .iter()
                     .all(|query| Self(bits).matches_with(query, &|_| sizes))
             };
-            [0, 1, 4, 5]
+            [0, 1, 4, 5, 8, 9, 12, 13]
                 .into_iter()
                 .any(|bits| includes(bits) != includes(bits | 2))
         })
@@ -200,6 +208,15 @@ fn feature(cursor: &mut Cursor<'_>, container: &Option<Rc<str>>) -> Result<Media
                 &["more", "no-preference"],
             )),
         },
+        "prefers-reduced-transparency" => match value.to_ascii_lowercase().as_str() {
+            "reduce" => Ok(MediaFeature::ReducedTransparency(true)),
+            "no-preference" => Ok(MediaFeature::ReducedTransparency(false)),
+            _ => Err(unknown_name(
+                "transparency preference",
+                &value,
+                &["reduce", "no-preference"],
+            )),
+        },
         _ => Err(unknown_name(
             "media feature",
             &name,
@@ -207,6 +224,7 @@ fn feature(cursor: &mut Cursor<'_>, container: &Option<Rc<str>>) -> Result<Media
                 "prefers-color-scheme",
                 "prefers-reduced-motion",
                 "prefers-contrast",
+                "prefers-reduced-transparency",
                 "min-width",
                 "max-width",
                 "min-height",

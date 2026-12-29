@@ -129,6 +129,7 @@ properties! {
     Transform => ("transform", true, false),
     TransformOrigin => ("transform-origin", true, false),
     Filter => ("filter", true, false),
+    BackdropFilter => ("backdrop-filter", true, false),
     Display => ("display", false, false),
     FlexDirection => ("flex-direction", false, false),
     FlexWrap => ("flex-wrap", false, false),
@@ -957,7 +958,7 @@ fn parse_non_global(prop: &Property, input: &str) -> Result<Values, String> {
         AnimationDuration => duration(input)?,
         Transform => V::Transform(transform(input)?),
         TransformOrigin => V::Origin(origin(input)?),
-        Filter => V::Filter(filter(input)?),
+        Filter | BackdropFilter => V::Filter(filter(input)?),
         Display => {
             if input.eq_ignore_ascii_case("none") {
                 return Err("display: none is unsupported; use Element::hidden".into());

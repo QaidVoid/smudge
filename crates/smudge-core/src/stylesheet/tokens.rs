@@ -60,7 +60,7 @@ pub(crate) fn default_palette(
 
 fn palette(scheme: ColorScheme, accent: Option<Color>, more_contrast: bool) -> Theme {
     DEFAULTS.with(|sheet| {
-        let env = MediaEnvironment::new(scheme, false, more_contrast);
+        let env = MediaEnvironment::new(scheme, false, more_contrast, false);
         let mut winners = Winners::default();
         for rule in &sheet.0.rules {
             if rule.media.iter().all(|media| env.matches(media)) {

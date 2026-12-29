@@ -1124,6 +1124,14 @@ struct MeasuresAside {
 /// Spends a focus request and returns whether it still stands.
 type FocusClaim = Rc<dyn Fn() -> bool>;
 
+/// What a node shows of the picture behind it, in its paint coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Backdrop {
+    filter: crate::filter::Filter,
+    rect: Rect,
+    radii: Corners,
+}
+
 /// The retained tree of widgets.
 ///
 /// A tree has at most one root. Removing the root leaves the tree empty.
@@ -1182,6 +1190,8 @@ pub(crate) struct WidgetTree {
     turning: Vec<(WidgetId, turned::Laid)>,
     /// What changes the picture of each node that has a filter now.
     filters: slotmap::SecondaryMap<WidgetId, crate::filter::Filter>,
+    /// What each node that filters what is behind it shows of that.
+    backdrops: slotmap::SecondaryMap<WidgetId, Backdrop>,
     /// Whether a node ever had a transform or a filter.
     transforms_mounted: bool,
     /// What the pointer is on, or `None` while a press reaches everything.
@@ -1423,6 +1433,8 @@ pub(crate) struct WidgetTree {
     pub(crate) scheme_system: Option<ColorScheme>,
     accent_system: Option<Color>,
     more_contrast: bool,
+    /// Whether style sheets see that translucent things shall be opaque.
+    reduced_transparency: bool,
     /// The nodes whose projected accessibility state may have changed, in the
     /// order the changes arrived. Membership changes also invalidate the
     /// projected parent in the tree the reader receives.
@@ -1509,6 +1521,7 @@ impl WidgetTree {
             scheme_system: self.scheme_system,
             accent_system: self.accent_system,
             more_contrast: self.more_contrast,
+            reduced_transparency: self.reduced_transparency,
             style_window: self.style_window,
             now: self.now,
             started: self.started,
@@ -1554,6 +1567,7 @@ impl WidgetTree {
             planes: turned::Planes::default(),
             turning: Vec::new(),
             filters: slotmap::SecondaryMap::new(),
+            backdrops: slotmap::SecondaryMap::new(),
             transforms_mounted: false,
             pointer_on: Some(picture::Canvas::WINDOW),
             overlay_count: 0,
@@ -1662,6 +1676,7 @@ impl WidgetTree {
             scheme_system: None,
             accent_system: None,
             more_contrast: false,
+            reduced_transparency: false,
             a11y_dirty: Vec::new(),
             a11y_pending: HashMap::new(),
             a11y_reachable: HashMap::new(),
@@ -2133,6 +2148,7 @@ impl WidgetTree {
             self.pending_clip_sources.remove(&current);
             self.inset_clip_outer_radii.remove(&current);
             self.filters.remove(current);
+            self.backdrops.remove(current);
             self.hover_enabled_enters.remove(current);
             self.armed_clip_footprints.get_mut().remove(&current);
             self.projected_eligibility_clips.get_mut().remove(&current);
@@ -3616,6 +3632,13 @@ impl WidgetTree {
         }
     }
 
+    pub(crate) fn set_reduced_transparency(&mut self, reduced: bool) {
+        if self.reduced_transparency != reduced {
+            self.reduced_transparency = reduced;
+            self.set_style_environment();
+        }
+    }
+
     fn refresh_palette(&mut self) {
         self.theme =
             crate::stylesheet::default_palette(self.scheme, self.accent_system, self.more_contrast);
@@ -3626,6 +3649,7 @@ impl WidgetTree {
             self.scheme,
             self.reduced_motion,
             self.more_contrast,
+            self.reduced_transparency,
         );
         if self
             .cascade

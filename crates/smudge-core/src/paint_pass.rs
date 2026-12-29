@@ -33,8 +33,8 @@ use crate::widget::{PaintCx, PaintExternals, Widget};
 use super::picture::Damages;
 use super::turned::Laid;
 use super::{
-    ClipFootprint, ClipRetest, Dirty, HoverRetarget, PaintedBounds, UnacknowledgedClip, WidgetId,
-    WidgetTree, retain_inset_clip_outer,
+    Backdrop, ClipFootprint, ClipRetest, Dirty, HoverRetarget, PaintedBounds, UnacknowledgedClip,
+    WidgetId, WidgetTree, retain_inset_clip_outer,
 };
 
 pub(crate) enum LateClipRetest {
@@ -355,6 +355,7 @@ impl WidgetTree {
                     sources.record(resting, before, ClipSource::HoverResting);
                 }
             }
+            let mut backdrop = None;
             if !node.clip.is_empty() {
                 node.theme.reset_consulted();
                 let sample_external = track_external_motion
@@ -363,6 +364,7 @@ impl WidgetTree {
                 let before_turn = damage.planes.turned(node.plane, id);
                 let mut turn = node.resolved.paint.transform();
                 let mut filter = node.resolved.paint.filter();
+                let mut behind = node.resolved.paint.backdrop_filter();
                 let (style, radius_settled, external_motion) = match node.transition.as_deref_mut()
                 {
                     Some(transition) => {
@@ -390,6 +392,7 @@ impl WidgetTree {
                         if node.resolved.paint.transition.is_some() {
                             turn = transition.turned(self.now);
                             filter = transition.filtered(self.now);
+                            behind = transition.filtered_behind(self.now);
                             (transition.animated(), radius_settled, external)
                         } else {
                             (&node.resolved, true, external)
@@ -423,6 +426,16 @@ impl WidgetTree {
                         self.subtree_changed.push(id);
                     }
                 }
+                backdrop = behind
+                    .filter(|filter| !filter.is_identity())
+                    .map(|filter| Backdrop {
+                        filter,
+                        rect: node.paint_rect,
+                        radii: style
+                            .paint
+                            .corner_radius
+                            .resolve(node.resolved_direction, &node.theme),
+                    });
                 if let Some(before) = before_turn {
                     let rect = node.paint_rect;
                     let share = node.resolved.paint.transform_origin().unwrap_or(CENTER);
@@ -610,7 +623,18 @@ impl WidgetTree {
                 ops.iter()
                     .fold(Rect::default(), |bounds, op| bounds.union(op.bounds()))
             };
-            let bounds = union(&node.ops);
+            let mut bounds = union(&node.ops);
+            let backed = (backdrop.is_some() || !self.backdrops.is_empty())
+                && self.backdrops.get(id) != backdrop.as_ref();
+            if backed {
+                match backdrop {
+                    Some(backdrop) => drop(self.backdrops.insert(id, backdrop)),
+                    None => drop(self.backdrops.remove(id)),
+                }
+            }
+            if let Some(backdrop) = backdrop {
+                bounds = bounds.union(backdrop.rect);
+            }
             let inner = union(&node.inner_ops);
             node.painted = if bounds.is_empty() && inner.is_empty() {
                 None
@@ -630,7 +654,8 @@ impl WidgetTree {
                 inner: Rect::default(),
                 ..of
             };
-            let pairs = old.map(place) == node.painted.map(place)
+            let pairs = !backed
+                && old.map(place) == node.painted.map(place)
                 && old_ops.len() == node.ops.len()
                 && old_inner.len() == node.inner_ops.len();
             if let Some(mut part) = node.painted.filter(|_| pairs) {

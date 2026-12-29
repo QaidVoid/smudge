@@ -108,8 +108,18 @@ impl Filter {
         *self == Filter::new()
     }
 
+    /// Returns the standard deviation of the blur in logical pixels, and how much
+    /// each of red, green and blue gets of red, green, blue and white, for a
+    /// renderer whose system filters.
+    #[doc(hidden)]
+    pub fn to_parts(self) -> (f32, [f32; 12]) {
+        let colors = std::array::from_fn(|at| self.parts[1 + at].clamp(-64.0, 64.0));
+        (self.parts[0].clamp(0.0, MOST_BLUR), colors)
+    }
+
     /// Applies one more change of the colors: each becomes `own` times itself,
     /// `gray` times its brightness and `white` more.
+    #[inline(never)]
     fn then(mut self, own: f32, gray: f32, white: f32) -> Filter {
         let before = self.parts;
         let row = |at: usize, column: usize| before[1 + at * 4 + column];
@@ -128,17 +138,16 @@ impl Filter {
     /// Returns the change of the colors as a renderer applies it, or `None` when
     /// there is none.
     fn tint(&self) -> Option<Tint> {
-        let bounded = |at: usize| (self.parts[at].clamp(-64.0, 64.0) * Tint::ONE as f32).round();
         let rows = std::array::from_fn(|row| {
-            std::array::from_fn(|column| bounded(1 + row * 4 + column) as i32)
+            std::array::from_fn(|column| {
+                let part = self.parts[1 + row * 4 + column].clamp(-64.0, 64.0);
+                (part * Tint::ONE as f32).round() as i32
+            })
         });
-        (rows != Filter::new().rows()).then_some(Tint { rows })
-    }
-
-    fn rows(&self) -> [[i32; 4]; 3] {
-        std::array::from_fn(|row| {
-            std::array::from_fn(|at| (self.parts[1 + row * 4 + at] * Tint::ONE as f32) as i32)
-        })
+        let same = std::array::from_fn(|row| {
+            std::array::from_fn(|column| if row == column { Tint::ONE } else { 0 })
+        });
+        (rows != same).then_some(Tint { rows })
     }
 }
 
@@ -238,12 +247,15 @@ impl Boxes {
         for _ in 0..3 {
             let before = line;
             for (at, sum) in line.iter_mut().enumerate() {
-                let part = |by: usize, count: u32| {
-                    let left = at.checked_sub(by).map_or(0, |at| before[at]);
-                    (left + before.get(at + by).copied().unwrap_or(0)) * u64::from(count)
-                };
-                *sum = before[at] * 64 + part(half + 1, self.edge);
-                *sum += (1..=half).map(|by| part(by, 64)).sum::<u64>();
+                *sum = 0;
+                for (from, count) in before.iter().enumerate() {
+                    *sum += count
+                        * match at.abs_diff(from) {
+                            by if by <= half => 64,
+                            by if by == half + 1 => u64::from(self.edge),
+                            _ => 0,
+                        };
+                }
             }
         }
         let all: u64 = line.iter().sum();
@@ -308,6 +320,9 @@ pub struct Scope {
     pub area: PixelRect,
     /// The pixels that the items draw.
     pub ink: PixelRect,
+    /// Whether the picture is what lies behind a node, so that its items are all
+    /// the ones before it, on the clear color.
+    pub is_backdrop: bool,
 }
 
 impl Scope {
@@ -403,10 +418,16 @@ impl Scopes {
             width: width + 2 * margin,
             height: height + 2 * margin,
         };
+        let surface = PixelRect {
+            x: margin,
+            y: margin,
+            width,
+            height,
+        };
         parts.clear();
         parts.resize(self.all.len(), Part::default());
         for (at, scope) in self.all.iter().enumerate().rev() {
-            let output = match scope.around {
+            let mut output = match scope.around {
                 Some(around) => scope.area.intersect(parts[around].input),
                 None => (damage.iter())
                     .filter_map(|rect| {
@@ -415,11 +436,38 @@ impl Scopes {
                     })
                     .reduce(PixelRect::union),
             };
+            if scope.around.is_none() {
+                for (reader, part) in self.all.iter().zip(&*parts).skip(at + 1) {
+                    if reader.is_backdrop
+                        && let Some(read) = scope.area.intersect(part.input)
+                    {
+                        output = Some(output.map_or(read, |output| output.union(read)));
+                    }
+                }
+            }
             if let Some(output) = output {
+                let whole = if scope.is_backdrop { surface } else { whole };
                 let input = scope.input(output, whole);
                 parts[at] = Part { output, input };
             }
         }
+    }
+
+    /// Returns the pixels of the surface that show what lies behind them, in paint
+    /// order, and how far a pixel behind them reaches.
+    pub(crate) fn readers(&self, scale: f32) -> impl Iterator<Item = (PixelRect, u32)> {
+        let margin = Margin::new(scale).pixels;
+        let readers = self.all.iter().filter(|scope| scope.is_backdrop);
+        readers
+            .filter(|scope| scope.area.area() > 0)
+            .map(move |scope| {
+                let area = PixelRect {
+                    x: scope.area.x - margin,
+                    y: scope.area.y - margin,
+                    ..scope.area
+                };
+                (area, scope.support())
+            })
     }
 
     /// Finds the scopes of `items`, a list for a surface of `width` by `height`
@@ -436,12 +484,13 @@ impl Scopes {
             width: width + 2 * margin.pixels,
             height: height + 2 * margin.pixels,
         };
-        let mut clip = PixelRect {
+        let surface = PixelRect {
             x: margin.pixels,
             y: margin.pixels,
             width,
             height,
         };
+        let mut clip = surface;
         let mut shift = Shift::default();
         let mut map: Option<Affine> = None;
         let mut is_hidden = false;
@@ -468,48 +517,58 @@ impl Scopes {
                     clip = clip.intersect(pixels(*rect)).unwrap_or_default();
                 }
                 DisplayItem::PopClip => clip = self.clips.pop().unwrap_or(clip),
-                DisplayItem::PushOffset(by) => {
+                DisplayItem::PushOffset(_)
+                | DisplayItem::PushPlace(_)
+                | DisplayItem::PushTransform(_) => {
                     self.places.push((shift, map, is_hidden));
-                    shift.push_offset(*by);
-                }
-                DisplayItem::PushPlace(by) => {
-                    self.places.push((shift, map, is_hidden));
-                    shift.push_place(*by);
-                }
-                DisplayItem::PushTransform(by) => {
-                    self.places.push((shift, map, is_hidden));
-                    if let Some(by) = by.moved() {
-                        shift.push_place(by);
-                    } else {
-                        let at = Affine::translation(shift.point(Point::default()));
-                        let around = map.unwrap_or(Affine::scaling(scale));
-                        let to_surface = by.then(at).then(around);
-                        is_hidden |= to_surface.inverse().is_none();
-                        (map, shift) = (Some(to_surface), Shift::default());
+                    match item {
+                        DisplayItem::PushOffset(by) => shift.push_offset(*by),
+                        DisplayItem::PushPlace(by) => shift.push_place(*by),
+                        DisplayItem::PushTransform(by) => {
+                            if let Some(by) = by.moved() {
+                                shift.push_place(by);
+                                continue;
+                            }
+                            let at = Affine::translation(shift.point(Point::default()));
+                            let around = map.unwrap_or(Affine::scaling(scale));
+                            let to_surface = by.then(at).then(around);
+                            is_hidden |= to_surface.inverse().is_none();
+                            (map, shift) = (Some(to_surface), Shift::default());
+                        }
+                        _ => {}
                     }
                 }
                 DisplayItem::PopOffset | DisplayItem::PopPlace | DisplayItem::PopTransform => {
                     (shift, map, is_hidden) = self.places.pop().unwrap_or((shift, map, is_hidden));
                 }
-                DisplayItem::PushFilter(filter) => {
-                    self.open.push(Open {
-                        scope: Scope {
-                            start: index,
-                            items: index + 1..items.len(),
-                            around: None,
-                            boxes: boxes(filter, map, scale),
-                            tint: filter.tint(),
-                            shift,
-                            map,
-                            area: clip,
-                            ink: PixelRect::default(),
-                        },
-                        first: self.all.len(),
-                        clips: self.clips.len(),
-                        places: self.places.len(),
-                        is_hidden,
-                    });
-                    clip = whole;
+                DisplayItem::PushFilter(filter) | DisplayItem::Backdrop(filter) => {
+                    let mut scope = Scope {
+                        start: index,
+                        items: index + 1..items.len(),
+                        around: None,
+                        boxes: boxes(filter, map, scale),
+                        tint: filter.tint(),
+                        shift,
+                        map,
+                        area: clip,
+                        ink: PixelRect::default(),
+                        is_backdrop: matches!(item, DisplayItem::Backdrop(_)),
+                    };
+                    if !scope.is_backdrop {
+                        self.open.push(Open {
+                            scope,
+                            first: self.all.len(),
+                            clips: self.clips.len(),
+                            places: self.places.len(),
+                            is_hidden,
+                        });
+                        clip = whole;
+                    } else if self.open.is_empty() && !is_hidden {
+                        scope.items = 0..index;
+                        (scope.shift, scope.map) = (Shift::default(), None);
+                        scope.ink = surface;
+                        self.all.push(scope);
+                    }
                 }
                 DisplayItem::PopFilter => {
                     let Some(open) = self.open.pop() else {

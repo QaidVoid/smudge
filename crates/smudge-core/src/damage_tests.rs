@@ -360,3 +360,41 @@ fn too_many_areas_become_the_whole_surface() {
     damage.limit(1);
     assert_eq!(damage.finish(1.0, 100, 100), [pixels(0, 0, 100, 100)]);
 }
+
+#[test]
+fn damage_near_a_reader_grows_into_it_and_from_there_into_the_next_one() {
+    let mut damage = accumulate(&[Rect::new(10.0, 10.0, 12.0, 12.0)]);
+    let readers = [
+        (pixels(15, 0, 20, 40), 8),
+        (pixels(30, 0, 40, 40), 16),
+        (pixels(60, 60, 20, 20), 16),
+    ];
+    damage.set_readers(readers.into_iter());
+    let output = damage.finish(1.0, 200, 200).to_vec();
+    let covers = |x, y| {
+        output
+            .iter()
+            .any(|rect| rect.contains_rect(pixels(x, y, 1, 1)))
+    };
+    assert!(covers(10, 10) && covers(19, 19), "{output:?}");
+    assert!(covers(35, 19), "the second reader sees the first one");
+    assert!(!covers(60, 60) && !covers(80, 10), "{output:?}");
+}
+
+#[test]
+fn a_reader_brings_no_damage_back_from_the_last_frame() {
+    let far = Rect::new(150.0, 150.0, 160.0, 160.0);
+    let mut damage = accumulate(&[Rect::new(10.0, 10.0, 12.0, 12.0), far]);
+    damage.finish(1.0, 200, 200);
+    damage.clear();
+    damage.add_clipped(
+        Rect::new(10.0, 10.0, 12.0, 12.0),
+        Rect::new(0.0, 0.0, 50.0, 50.0),
+    );
+    damage.set_readers([(pixels(0, 0, 20, 20), 4)].into_iter());
+    let output = damage.finish(1.0, 60, 60);
+    assert!(
+        output.iter().all(|rect| rect.x + rect.width <= 20),
+        "{output:?}"
+    );
+}
