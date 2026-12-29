@@ -1,13 +1,16 @@
 //! Tests for the image widget.
 
-use smudge_core::geometry::{Color, Corners, PixelRect};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use smudge_core::geometry::{Color, Corners, PixelRect, Size};
 use smudge_core::image::Image;
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::style::{Align, px};
+use smudge_core::style::{Align, Edges, px};
 use smudge_core::theme::ColorScheme;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
-use smudge_widgets::image;
+use smudge_widgets::{ImageSizeExt, image};
 
 /// A `seed`ed four by four gradient with a translucent band, so the painted
 /// pixels exercise sampling and premultiplied blending.
@@ -407,4 +410,57 @@ fn a_reactive_tint_repaints_without_layout_and_keeps_source_pixels() {
     assert_eq!(harness.pixel(4, 4), Some([40, 180, 90, 255]));
     assert_eq!(original.pixels(), &[30, 90, 180, 255]);
     harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_bound_natural_size_measures_without_pixels_and_in_place_of_theirs() {
+    let (source, size) = (RwSignal::new(None), RwSignal::new(None));
+    let (pixels, bound) = (source.clone(), size.clone());
+    let drawn: Rc<RefCell<Vec<(u32, u32)>>> = Rc::default();
+    let report = Rc::clone(&drawn);
+    let mut harness = Harness::new(60.0, 60.0, 1.0, move || {
+        let report = Rc::clone(&report);
+        panel().align_items(Align::Start).child(
+            image(move || pixels.get())
+                .natural_size(move || bound.get())
+                .on_drawn_size(move |width, height| report.borrow_mut().push((width, height)))
+                .background(Color::BLACK),
+        )
+    });
+    harness.frame();
+    assert!(drawn.borrow().is_empty(), "an empty image is not drawn");
+    size.set(Some((20, 10)));
+    harness.frame();
+    assert_eq!(*drawn.borrow(), [(20, 10)]);
+    source.set(Some(gradient(0)));
+    let report = harness.frame();
+    assert_eq!(report.damage[0].width, 20, "the pixels stretch");
+    assert_eq!(drawn.borrow().len(), 1);
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn the_drawn_size_follows_the_content_box_and_the_scale() {
+    let padding = RwSignal::new(0.0);
+    let bound = padding.clone();
+    let drawn: Rc<RefCell<Vec<(u32, u32)>>> = Rc::default();
+    let report = Rc::clone(&drawn);
+    let mut harness = Harness::new(60.0, 60.0, 1.0, move || {
+        let (bound, report) = (bound.clone(), Rc::clone(&report));
+        panel().align_items(Align::Start).child(
+            image(None)
+                .on_drawn_size(move |width, height| report.borrow_mut().push((width, height)))
+                .width(px(30.0))
+                .height(px(20.0))
+                .padding_edges(move || Edges::all(bound.get())),
+        )
+    });
+    harness.frame();
+    padding.set(5.0);
+    harness.frame();
+    harness.frame();
+    assert_eq!(*drawn.borrow(), [(30, 20), (20, 10)]);
+    harness.app().set_viewport(Size::new(60.0, 60.0), 1.25);
+    harness.settle();
+    assert_eq!(drawn.borrow().last(), Some(&(25, 13)), "rounded up");
 }

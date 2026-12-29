@@ -11,6 +11,25 @@ const INFO_HEADER: usize = 40;
 /// most bits per pixel wins. PNG entries go through the PNG decoder and
 /// uncompressed bitmap entries through [`decode_bitmap`].
 pub(super) fn decode(bytes: &[u8], budgets: Budgets) -> Result<Image, ImageError> {
+    let data = largest(bytes)?;
+    if data.starts_with(PNG) {
+        decode_png(data, budgets)
+    } else {
+        let source = natural_size(bytes)?;
+        let target = still_target(source, budgets)?;
+        source.full(budgets)?;
+        let rgba = decode_bitmap(data, source.len())?;
+        source.straight_owned(target, rgba)
+    }
+}
+
+/// Returns the size of the image that [`decode`] chooses.
+pub(super) fn natural_size(bytes: &[u8]) -> Result<Raster, ImageError> {
+    let (width, height) = dimensions(largest(bytes)?)?;
+    Raster::new(width, height)
+}
+
+fn largest(bytes: &[u8]) -> Result<&[u8], ImageError> {
     let count = usize::from(u16_at(bytes, 4)?);
     let mut best: Option<(u64, u16, &[u8])> = None;
     for index in 0..count {
@@ -25,17 +44,7 @@ pub(super) fn decode(bytes: &[u8], budgets: Budgets) -> Result<Image, ImageError
             best = Some((area, bits, data));
         }
     }
-    let (_, _, data) = best.ok_or(ImageError::Corrupt)?;
-    if data.starts_with(PNG) {
-        decode_png(data, budgets)
-    } else {
-        let (width, height) = dimensions(data)?;
-        let source = Raster::new(width, height)?;
-        let target = still_target(source, budgets)?;
-        source.full(budgets)?;
-        let rgba = decode_bitmap(data, source.len())?;
-        source.straight_owned(target, rgba)
-    }
+    best.map(|(_, _, data)| data).ok_or(ImageError::Corrupt)
 }
 
 fn dimensions(data: &[u8]) -> Result<(u32, u32), ImageError> {

@@ -88,6 +88,44 @@ pub use smudge_core as core;
 /// Reactive image loading, available with the `image` feature.
 #[cfg(feature = "image")]
 pub use smudge_image as image;
+/// Creates an image that is decoded at the size it is drawn at.
+///
+/// The element measures as an [`image`](smudge_widgets::image()) of the natural
+/// size, as soon as the header of the source was read. It asks for pixels when
+/// it has a size, and for others when that size, its padding or the scale of
+/// the window changes. Until those are ready it stretches the ones it has. Its
+/// share in the source ends when it is unmounted.
+///
+/// Several elements can draw one source, each at its own size. Available with
+/// the `image` feature.
+///
+/// ```
+/// use smudge::display_image;
+/// use smudge::image::load_image_display;
+/// use smudge::prelude::*;
+///
+/// let build = || {
+///     let photo = load_image_display("photo.jpg");
+///     row()
+///         .child(display_image(photo.clone()).width(px(96.0)))
+///         .child(display_image(photo).width(px(960.0)))
+/// };
+/// # let _ = build;
+/// ```
+#[cfg(feature = "image")]
+#[track_caller]
+pub fn display_image(
+    source: smudge_image::DisplayImage,
+) -> smudge_core::element::Element<smudge_widgets::ImageView> {
+    use smudge_widgets::ImageSizeExt;
+
+    let view = std::rc::Rc::new(source.view());
+    let (size, drawn) = (view.clone(), view.clone());
+    smudge_widgets::image(move || view.image())
+        .natural_size(move || size.natural_size())
+        .on_drawn_size(move |width, height| drawn.set_drawn_size(width, height))
+}
+
 pub use smudge_text as text;
 pub use smudge_widgets as widgets;
 

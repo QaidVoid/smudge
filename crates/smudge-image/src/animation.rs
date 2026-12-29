@@ -125,6 +125,7 @@ fn animation_target(source: Raster, count: usize, budgets: Budgets) -> Result<Ra
             Ok(source)
         }
         Resolution::Preview => source.fit(budgets.retained / count),
+        Resolution::Step(step) => source.step(step).fit(budgets.retained / count),
     }
 }
 

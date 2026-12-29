@@ -19,6 +19,9 @@ const ICO: &[u8] = b"\0\0\x01\0";
 ))]
 pub(super) const MAX_SIDE: u32 = 16_384;
 
+/// The step at which even the longest side has a single pixel.
+const MAX_STEP: u8 = 28;
+
 /// The retained pixel budget one load keeps: a still image, or all retained
 /// frames of an animation together.
 #[cfg(any(
@@ -41,6 +44,48 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded, ImageError> {
 /// natural size.
 pub(super) fn decode_preview(bytes: &[u8]) -> Result<Decoded, ImageError> {
     decode_at(bytes, Resolution::Preview)
+}
+
+/// Decodes bytes `step` steps below the natural size, within the budgets of a
+/// preview.
+pub(super) fn decode_step(bytes: &[u8], step: u8) -> Result<Decoded, ImageError> {
+    decode_at(bytes, Resolution::Step(step))
+}
+
+/// Reads the natural size of an image from the start of its bytes.
+pub(super) fn natural_size(bytes: &[u8]) -> Result<Raster, ImageError> {
+    if bytes.starts_with(PNG) {
+        #[cfg(feature = "png")]
+        return png_decoder(bytes, Budgets::default()).map(|(_, size)| size);
+    }
+    if bytes.starts_with(JPEG) {
+        #[cfg(feature = "jpeg")]
+        return jpeg_decoder(bytes).map(|(_, size)| size);
+    }
+    if bytes.starts_with(GIF) {
+        #[cfg(feature = "gif")]
+        return match *bytes {
+            [_, _, _, _, _, _, w0, w1, h0, h1, ..] => Raster::new(
+                u16::from_le_bytes([w0, w1]).into(),
+                u16::from_le_bytes([h0, h1]).into(),
+            ),
+            _ => Err(ImageError::Corrupt),
+        };
+    }
+    if bytes.starts_with(RIFF) && bytes.get(8..12) == Some(WEBP) {
+        #[cfg(feature = "webp")]
+        return image_webp::WebPDecoder::new(std::io::Cursor::new(bytes))
+            .map_err(webp_error)
+            .and_then(|decoder| {
+                let (width, height) = decoder.dimensions();
+                Raster::new(width, height)
+            });
+    }
+    if bytes.starts_with(ICO) {
+        #[cfg(feature = "ico")]
+        return crate::ico::natural_size(bytes);
+    }
+    Err(ImageError::UnsupportedFormat)
 }
 
 fn decode_at(bytes: &[u8], resolution: Resolution) -> Result<Decoded, ImageError> {
@@ -136,29 +181,18 @@ pub(super) enum Resolution {
     Full,
     /// Scale the image to the largest size that fits the retained budget.
     Preview,
+    /// Scale the image to this step below its natural size, or to the largest
+    /// size that fits the retained budget if that is smaller.
+    Step(u8),
 }
 
 /// A raster of pixels a decode validates, allocates against, and scales to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg(any(
-    feature = "png",
-    feature = "jpeg",
-    feature = "gif",
-    feature = "webp",
-    feature = "svg"
-))]
 pub(super) struct Raster {
     width: u32,
     height: u32,
 }
 
-#[cfg(any(
-    feature = "png",
-    feature = "jpeg",
-    feature = "gif",
-    feature = "webp",
-    feature = "svg"
-))]
 impl Raster {
     /// Checks a raster against the loader's side limits.
     ///
@@ -166,6 +200,13 @@ impl Raster {
     ///
     /// Returns [`ImageError::Corrupt`] for a zero side and
     /// [`ImageError::TooLarge`] for a side over [`MAX_SIDE`].
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "gif",
+        feature = "webp",
+        feature = "svg"
+    ))]
     pub(super) fn new(width: u32, height: u32) -> Result<Raster, ImageError> {
         if width == 0 || height == 0 {
             return Err(ImageError::Corrupt);
@@ -174,6 +215,11 @@ impl Raster {
             return Err(ImageError::TooLarge);
         }
         Ok(Raster { width, height })
+    }
+
+    /// The raster's width and height in pixels.
+    pub(super) fn sides(&self) -> (u32, u32) {
+        (self.width, self.height)
     }
 
     /// The raster's width in pixels.
@@ -189,6 +235,13 @@ impl Raster {
     }
 
     /// The raster's RGBA8 byte length.
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "gif",
+        feature = "webp",
+        feature = "svg"
+    ))]
     pub(super) fn len(&self) -> usize {
         self.width as usize * self.height as usize * 4
     }
@@ -208,6 +261,29 @@ impl Raster {
         Ok(self.len())
     }
 
+    /// The raster that is `step` steps smaller than this one. Two steps halve
+    /// its sides, and no side has less than one pixel.
+    pub(super) fn step(&self, step: u8) -> Raster {
+        let halved = 0.5_f64.powi(i32::from(step / 2));
+        let odd = [1.0, std::f64::consts::FRAC_1_SQRT_2][usize::from(step % 2)];
+        let side = |side: u32| ((f64::from(side) * halved * odd).round() as u32).max(1);
+        Raster {
+            width: side(self.width),
+            height: side(self.height),
+        }
+    }
+
+    /// The last step whose raster still has a pixel for each of the `width`
+    /// by `height` pixels it is drawn over, as far as this one has them.
+    pub(super) fn step_for(&self, width: u32, height: u32) -> u8 {
+        let (width, height) = (width.min(self.width), height.min(self.height));
+        let covers = |step: &u8| {
+            let raster = self.step(*step);
+            raster.width >= width && raster.height >= height
+        };
+        (1..=MAX_STEP).take_while(covers).last().unwrap_or(0)
+    }
+
     /// The largest raster of the same aspect whose pixels fit `allowed`
     /// bytes, never enlarged and at least one pixel on each side.
     ///
@@ -215,6 +291,13 @@ impl Raster {
     ///
     /// Returns [`ImageError::TooLarge`] when `allowed` holds fewer than one
     /// pixel.
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "gif",
+        feature = "webp",
+        feature = "svg"
+    ))]
     pub(super) fn fit(&self, allowed: usize) -> Result<Raster, ImageError> {
         if allowed < 4 {
             return Err(ImageError::TooLarge);
@@ -323,6 +406,7 @@ pub(super) fn still_target(source: Raster, budgets: Budgets) -> Result<Raster, I
             Ok(source)
         }
         Resolution::Preview => source.fit(budgets.retained),
+        Resolution::Step(step) => source.step(step).fit(budgets.retained),
     }
 }
 
@@ -346,6 +430,26 @@ struct Scaler {
     row: u32,
     /// The number of source rows already fed.
     fed: u32,
+}
+
+/// Returns the channels of a straight-alpha pixel times its alpha.
+#[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "webp"))]
+#[inline]
+fn premultiplied(pixel: [u8; 4]) -> [u32; 4] {
+    let [red, green, blue, alpha] = pixel.map(u32::from);
+    if alpha == 255 {
+        return [red, green, blue, alpha];
+    }
+    let times = |channel: u32| (channel * alpha + 127) / 255;
+    [times(red), times(green), times(blue), alpha]
+}
+
+#[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "webp"))]
+#[inline]
+fn add(sum: &mut [u32; 4], pixel: [u32; 4], weight: u32) {
+    for (total, value) in sum.iter_mut().zip(pixel) {
+        *total += weight * value;
+    }
 }
 
 #[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "webp"))]
@@ -384,25 +488,28 @@ impl Scaler {
     fn push(&mut self, row: &[u8]) {
         let unit = u64::from(self.target.width);
         let width = u64::from(self.source.width);
+        let pixels = row.as_chunks::<4>().0;
         for (x, (first, last)) in self.spans.iter().enumerate() {
             let left = x as u64 * width;
             let right = left + width;
-            let mut sum = [0u32; 4];
-            for sx in *first..=*last {
+            let weight = |sx: u32| {
                 let at = u64::from(sx) * unit;
-                let weight = right.min(at + unit).saturating_sub(left.max(at)) as u32;
-                let pixel = &row[sx as usize * 4..sx as usize * 4 + 4];
-                let alpha = u32::from(pixel[3]);
-                let premultiplied = [
-                    (u32::from(pixel[0]) * alpha + 127) / 255,
-                    (u32::from(pixel[1]) * alpha + 127) / 255,
-                    (u32::from(pixel[2]) * alpha + 127) / 255,
-                    alpha,
-                ];
-                for (total, value) in sum.iter_mut().zip(premultiplied) {
-                    *total += weight * value;
+                right.min(at + unit).saturating_sub(left.max(at)) as u32
+            };
+            let pixels = &pixels[*first as usize..=*last as usize];
+            let mut sum = [0u32; 4];
+            if let [_, inner @ .., _] = pixels {
+                for pixel in inner {
+                    add(&mut sum, premultiplied(*pixel), 1);
                 }
+                sum = sum.map(|total| total * unit as u32);
+                add(
+                    &mut sum,
+                    premultiplied(pixels[pixels.len() - 1]),
+                    weight(*last),
+                );
             }
+            add(&mut sum, premultiplied(pixels[0]), weight(*first));
             self.line[x * 4..x * 4 + 4].copy_from_slice(&sum);
         }
         self.cover();
@@ -528,6 +635,19 @@ pub(super) fn png_reader(
     bytes: &[u8],
     budgets: Budgets,
 ) -> Result<png::Reader<std::io::Cursor<&[u8]>>, ImageError> {
+    let (decoder, source) = png_decoder(bytes, budgets)?;
+    if budgets.resolution == Resolution::Full && source.len() > budgets.retained {
+        return Err(ImageError::TooLarge);
+    }
+    decoder.read_info().map_err(png_error)
+}
+
+#[cfg(feature = "png")]
+type PngDecoder<'a> = png::Decoder<std::io::Cursor<&'a [u8]>>;
+
+/// A PNG decoder over `bytes` that has read the header, and the size it tells.
+#[cfg(feature = "png")]
+fn png_decoder(bytes: &[u8], budgets: Budgets) -> Result<(PngDecoder<'_>, Raster), ImageError> {
     use png::{Decoder, Limits, Transformations};
     let mut decoder = Decoder::new_with_limits(
         std::io::Cursor::new(bytes),
@@ -540,10 +660,7 @@ pub(super) fn png_reader(
     decoder.set_ignore_iccp_chunk(true);
     let header = decoder.read_header_info().map_err(png_error)?;
     let source = Raster::new(header.width, header.height)?;
-    if budgets.resolution == Resolution::Full && source.len() > budgets.retained {
-        return Err(ImageError::TooLarge);
-    }
-    decoder.read_info().map_err(png_error)
+    Ok((decoder, source))
 }
 
 /// Decodes a still PNG from a prepared reader into the raster its
@@ -622,8 +739,12 @@ pub(super) fn png_error(err: png::DecodingError) -> ImageError {
 }
 
 #[cfg(feature = "jpeg")]
-fn decode_jpeg(bytes: &[u8], budgets: Budgets) -> Result<Image, ImageError> {
-    use jpeg::JpegDecoder;
+type JpegDecoder<'a> = jpeg::JpegDecoder<jpeg::zune_core::bytestream::ZCursor<&'a [u8]>>;
+
+/// A JPEG decoder over `bytes` that has read the headers, and the size they
+/// tell.
+#[cfg(feature = "jpeg")]
+fn jpeg_decoder(bytes: &[u8]) -> Result<(JpegDecoder<'_>, Raster), ImageError> {
     use jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
     let options = DecoderOptions::default()
         .set_max_width(u16::MAX.into())
@@ -635,7 +756,12 @@ fn decode_jpeg(bytes: &[u8], budgets: Budgets) -> Result<Image, ImageError> {
     decoder.decode_headers().map_err(jpeg_error)?;
     let info = decoder.info().ok_or(ImageError::Corrupt)?;
     let (width, height) = (u32::from(info.width), u32::from(info.height));
-    let source = Raster::new(width, height)?;
+    Ok((decoder, Raster::new(width, height)?))
+}
+
+#[cfg(feature = "jpeg")]
+fn decode_jpeg(bytes: &[u8], budgets: Budgets) -> Result<Image, ImageError> {
+    let (mut decoder, source) = jpeg_decoder(bytes)?;
     let target = still_target(source, budgets)?;
     let len = source.full(budgets)?;
     let size = decoder

@@ -10,9 +10,20 @@ use std::time::SystemTime;
 use crate::FileFormat;
 use crate::{Decoded, LoadResolution, LoadResult, Waiter};
 
+/// What tells one encoded image from another.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Content {
+    /// A hash of the bytes and how many there are.
+    Bytes(u64, usize),
+    #[cfg(not(target_arch = "wasm32"))]
+    File(Revision),
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Key {
     Bytes(u64, usize, LoadResolution),
+    /// The content and the step below its natural size.
+    Display((Content, u8)),
     #[cfg(feature = "svg")]
     SvgBytes(u64, usize, u32, LoadResolution),
     #[cfg(not(target_arch = "wasm32"))]
@@ -109,6 +120,17 @@ impl Cache {
             .entries
             .insert(key.clone(), Entry::Loading(vec![waiter]));
         Request::Decode
+    }
+
+    /// Keeps an image that was decoded without a request, and returns the one
+    /// that is there already if there is one.
+    pub(super) fn keep(&self, key: Key, image: Arc<Decoded>) -> Arc<Decoded> {
+        let mut state = self.state();
+        if let Some(known) = state.get(&key) {
+            return known;
+        }
+        state.insert(key, &image);
+        image
     }
 
     pub(super) fn needed(&self, key: &Key) -> bool {

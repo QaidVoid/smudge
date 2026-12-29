@@ -86,6 +86,19 @@ fn preview_from_encoded_bytes() {
 }
 
 #[test]
+fn image_at_its_drawn_size() {
+    use smudge::display_image;
+    use smudge::image::load_image_display;
+    use smudge::prelude::*;
+
+    fn thumbnail(path: &str) -> impl IntoElement {
+        display_image(load_image_display(path))
+            .width(px(120.0))
+            .accessible_label("Holiday photo")
+    }
+}
+
+#[test]
 fn svg_from_bytes() {
     use smudge::image::load_svg_bytes;
 

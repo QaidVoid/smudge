@@ -119,6 +119,28 @@ fn preview_from_bytes(bytes: Vec<u8>) -> impl IntoElement {
 
 Once the load is ready, `Image::natural_size()` reports the dimensions used for layout, in physical pixels. `Image::width()` and `Image::height()` report the stored dimensions, which are the ones to use when indexing pixels. An app with a pixel inspector or a zoomable viewer can show a preview first and then load the original separately.
 
+### Images at the size they are drawn
+
+A grid of thumbnails does not need the pixels of whole photos. `load_image_display` and `load_image_bytes_display` give an image that is decoded for the size it is drawn at, and `display_image` shows it:
+
+```rust
+use smudge::display_image;
+use smudge::image::load_image_display;
+use smudge::prelude::*;
+
+fn thumbnail(path: &str) -> impl IntoElement {
+    display_image(load_image_display(path))
+        .width(px(120.0))
+        .accessible_label("Holiday photo")
+}
+```
+
+Without a width or a height, the element takes the natural size, which is known from the header before any pixels are. With only one of them, the other follows the proportions of the image. An image is never decoded larger than its natural size.
+
+The decoded sizes come in steps, each about 1.4 times the one below, and the element shows the smallest step that covers it. So a small change of the size often costs nothing. When an element outgrows its step, the image is decoded again on a background thread, and the old pixels stay until the new ones are ready. A zoom that passes through many sizes decodes only the first one and the last one. Every such decode reads the file again, so load a photo that people zoom all the time with `load_image_preview` instead.
+
+Clones of a `DisplayImage` share one source. Each element that shows it has its own size, so a thumbnail and a large view of the same photo can stand side by side. For a widget of your own, call `DisplayImage::view`, tell the view its size with `set_drawn_size` and draw what `image` returns.
+
 ### SVG on desktop and the web
 
 SVG bytes go through `load_svg_bytes` on both desktop and wasm, with

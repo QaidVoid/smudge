@@ -38,6 +38,8 @@ counts, and on the window backend the present's statistics.
 | `s31` | A text area of ten lines, given 60 letters at the end of one line and then 60 backspaces | 1280 by 800 | Typing into longer text. One line changes, and the damage covers the ink of the whole text, because the area is one widget |
 | `s32` | The 600 static boxes of `s2` beside a spinner of 32 by 32 pixels in the corner | 1280 by 800 | Motion in a corner of a busy window |
 | `s33` | One label of 1,000 lines in a scroll view, scrolled by one line per frame | 1280 by 800 | A long text of which 33 lines show |
+| `s34` | 200 photos of 1600 by 1200 pixels, drawn at 60 by 45 and loaded again in every step with `load_image_display` | 1280 by 800 | Decoding at the drawn size. `latency_us` runs from the start of the load until the whole grid shows. Needs the `images` build feature. Run it with `--warmup 1 --frames 12 --repeats 1`, and compare the peak memory of the process |
+| `s34-preview` | The same grid with `load_image_preview` | 1280 by 800 | The baseline of `s34` |
 
 Scene variation comes from an in-crate xorshift generator seeded per scene.
 Repeats replay the same frame sequence. In a window run, `s16` carries the
@@ -58,7 +60,7 @@ still changes the ink and no extra shadow toggle is needed at the boundary.
 ## Flags
 
 ```sh
-smudge-bench --scene s1|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15|s16|s17|s18|s21|s22|s23|s24|s26|s30|s31|s32|s33 [--mode damage|full] [--backend headless|window]
+smudge-bench --scene s1|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15|s16|s17|s18|s21|s22|s23|s24|s26|s30|s31|s32|s33|s34|s34-preview [--mode damage|full] [--backend headless|window]
              [--renderer cpu|gpu]
              [--warmup 30] [--frames 300] [--repeats 3] [--scale 1.0]
              [--label <text>] [--out <path>]

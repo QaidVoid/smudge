@@ -29,6 +29,7 @@
 | S31 | One letter typed into or taken from one line of a text area of ten lines. |
 | S32 | A spinner turns in a corner beside 600 static boxes. |
 | S33 | A text of 1,000 lines scrolls by one line. 33 of them show. |
+| S34 | A grid of 200 photos of 1600 by 1200 pixels, drawn at 60 by 45, loads again from its files. A frame lasts until the whole grid shows. It needs the bench's `images` feature. |
 
 The benchmark offers two modes. **Damage** is the default: repaint only what changed. **Full** repaints the whole surface every frame, which is what a renderer without damage tracking does. Each run is 30 warm-up frames and 300 measured frames, repeated three times, and the tables give the median frame time and, where noted, the 95th percentile (p95). These measurements track performance trends. CI does not use them as pass or fail thresholds.
 
@@ -68,6 +69,15 @@ A release comparison on the same desktop measured the serial renderer against na
 | S13 | 11.820 / 32.720 µs | 11.740 / 32.000 µs | 48.160 to 47.440 µs |
 
 S1 median raster was 3.33 times as fast, and process peak RSS went from 14,068 to 14,264 KiB. S2 and S13 stayed below the 500,000-pixel dispatch threshold during measurement. The frame totals include all timed phases through raster and exclude scene input and presentation.
+
+## A grid of photos, headless
+
+S34 loads its photos twice: with `load_image_display`, and with `load_image_preview` as `s34-preview`. Both ran in turn four times, 12 loads each, on a Ryzen 7 7700 that was busy with other work, so only the difference between the times means something.
+
+| Loader | Pixels held | Peak memory of the process | Time until the grid shows, median of each run |
+|---|---|---|---|
+| `load_image_preview` | 1,465 MiB | 1.5 to 2.0 GB | 1,481 to 2,154 ms |
+| `load_image_display` | 2.9 MiB | 51 to 52 MB | 692 to 1,328 ms |
 
 ## On a desktop, CPU renderer
 

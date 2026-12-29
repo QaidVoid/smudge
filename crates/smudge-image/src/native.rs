@@ -2,8 +2,12 @@ use std::fs::{File, Metadata};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use crate::cache::{Cache, Key, Request, Revision};
-use crate::{FileFormat, ImageError, Waiter, catch_decode};
+use crate::cache::{Cache, Content, Key, Request, Revision};
+use crate::decode::{self, Raster};
+use crate::{FileFormat, ImageError, MAX_INPUT_BYTES, Waiter, catch_decode};
+
+/// How much of a file is read first for the size of its image.
+const HEADER: usize = 64 * 1024;
 
 pub(super) fn load_file(cache: &Cache, path: PathBuf, format: FileFormat, waiter: Waiter) {
     if !waiter.is_live() {
@@ -36,6 +40,83 @@ pub(super) fn load_file(cache: &Cache, path: PathBuf, format: FileFormat, waiter
             cache.finish(key, result, reusable);
         }
     }
+}
+
+/// What [`read_display`] found in a file.
+pub(super) struct Reading {
+    pub(super) content: Content,
+    pub(super) bytes: Vec<u8>,
+    /// The size of the image, if only that was asked for.
+    pub(super) size: Option<Raster>,
+}
+
+/// Reads the image at `path`, or only its start when `size` asks for no more
+/// than its size. Returns `None` when the file changed meanwhile or when the
+/// path leads to another one now.
+///
+/// Where the metadata does not tell every change, the whole file is read, and
+/// its content stands for it.
+pub(super) fn read_display(
+    cache: &Cache,
+    path: PathBuf,
+    size: bool,
+) -> Result<Option<Reading>, ImageError> {
+    let (path, mut file, metadata) = locate(path)?;
+    let before = revision(&metadata);
+    let strong = before.filter(|_| tells_every_change());
+    if metadata.len() > MAX_INPUT_BYTES as u64 {
+        return Err(ImageError::TooLarge);
+    }
+    let mut bytes = Vec::new();
+    let mut read = |bytes: &mut Vec<u8>, most: usize| {
+        let more = (&mut file).take((most - bytes.len()) as u64);
+        let read = { more }.read_to_end(bytes).map_err(file_error);
+        read.map(|_| ())
+    };
+    let mut found = None;
+    if size && strong.is_some() {
+        read(&mut bytes, HEADER)?;
+        found = measure(&bytes).ok();
+    }
+    if found.is_none() {
+        read(&mut bytes, MAX_INPUT_BYTES + 1)?;
+    }
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(ImageError::TooLarge);
+    }
+    let after = file.metadata().ok();
+    #[cfg(all(test, feature = "png"))]
+    crate::display::before_lookup();
+    let named = std::fs::metadata(&path).ok();
+    let is_same = |now: Option<Metadata>| now.as_ref().map(revision) == Some(before);
+    if !is_same(after) || !is_same(named) {
+        return Ok(None);
+    }
+    let content = match strong {
+        Some(revision) => Content::File(revision),
+        None => Content::Bytes(cache.hash(&bytes), bytes.len()),
+    };
+    if size && found.is_none() {
+        found = Some(measure(&bytes)?);
+    }
+    Ok(Some(Reading {
+        content,
+        bytes,
+        size: found,
+    }))
+}
+
+fn measure(bytes: &[u8]) -> Result<Raster, ImageError> {
+    std::panic::catch_unwind(|| decode::natural_size(bytes)).unwrap_or(Err(ImageError::Corrupt))
+}
+
+/// Whether a file that was changed or replaced always has another revision.
+fn tells_every_change() -> bool {
+    #[cfg(all(test, feature = "png"))]
+    if crate::display::is_weak() {
+        return false;
+    }
+    cfg!(unix)
 }
 
 fn locate(path: PathBuf) -> Result<(PathBuf, File, Metadata), ImageError> {
@@ -86,13 +167,22 @@ fn open_checked(path: &Path) -> Result<(File, Metadata), ImageError> {
 fn revision(metadata: &Metadata) -> Option<Revision> {
     use std::os::unix::fs::MetadataExt;
 
-    Some(Revision {
+    let revision = Revision {
         device: metadata.dev(),
         inode: metadata.ino(),
         len: metadata.len(),
         modified: (metadata.mtime(), metadata.mtime_nsec()),
         changed: (metadata.ctime(), metadata.ctime_nsec()),
-    })
+    };
+    #[cfg(all(test, feature = "png"))]
+    if crate::display::is_weak() {
+        return Some(Revision {
+            inode: 0,
+            changed: (0, 0),
+            ..revision
+        });
+    }
+    Some(revision)
 }
 
 #[cfg(not(unix))]

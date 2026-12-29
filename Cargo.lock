@@ -3363,6 +3363,7 @@ dependencies = [
 name = "smudge-bench"
 version = "0.8.0-alpha.1"
 dependencies = [
+ "smudge",
  "smudge-core",
  "smudge-cpu",
  "smudge-gpu",

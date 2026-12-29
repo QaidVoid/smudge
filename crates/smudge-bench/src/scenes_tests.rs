@@ -624,11 +624,13 @@ fn a_large_static_tree_repaints_its_label_and_splices_at_the_front_every_tenth_m
     }
 }
 
+/// Leaves out the photo grids, which decode 200 files for each frame.
 #[cfg(not(target_family = "wasm"))]
 #[test]
 fn banded_raster_matches_serial_pixels_in_every_scene() {
     const WARMUP: u32 = 30;
-    for scene in Scene::all() {
+    let scenes = Scene::all().iter();
+    for scene in scenes.filter(|scene| !scene.key.starts_with("s34")) {
         for scale in [1.0, 2.0] {
             let (build, driver) = scene.mount(WARMUP);
             let mut app = App::new(
@@ -814,4 +816,17 @@ fn the_long_text_moves_by_one_line_per_frame() {
         }));
     }
     assert_eq!(tops, [-24.0, -48.0, -72.0, -96.0]);
+}
+
+#[cfg(feature = "images")]
+#[test]
+fn a_grid_of_display_images_holds_less_than_half_of_the_previews() {
+    let retained = |key| {
+        let (scene, driver, mut app) = mount(key);
+        scene.step(&driver, &mut app, 0);
+        app.frame();
+        super::photos::retained(&driver)
+    };
+    let (display, preview) = (retained("s34"), retained("s34-preview"));
+    assert!(display * 2 <= preview, "{display} of {preview} bytes");
 }

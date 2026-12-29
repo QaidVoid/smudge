@@ -9,12 +9,13 @@
 //! or [`corner_radii`](Element::corner_radii), round both.
 
 use smudge_core::element::{Element, Value};
-use smudge_core::geometry::{Corners, Size};
+use smudge_core::geometry::{Corners, Rect, Size};
 use smudge_core::image::Image;
 use smudge_core::paint::PaintOp;
 use smudge_core::theme::ColorValue;
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{MeasureInput, PaintCx, Panel, Widget};
+use smudge_core::window;
 
 /// Creates an image that stretches its source over the rectangle its style
 /// gives it.
@@ -43,6 +44,8 @@ pub fn image(source: impl Into<Value<Option<Image>>>) -> Element<ImageView> {
     Element::new(ImageView {
         source: None,
         tint: None,
+        natural: None,
+        drawn: None,
     })
     .bind(SourceKey, source.into(), set_source)
 }
@@ -82,6 +85,92 @@ impl ImageExt for Element<ImageView> {
     }
 }
 
+/// The sizes of an [`image`] whose source is decoded at the size it is drawn
+/// at.
+///
+/// ```
+/// use smudge_core::image::Image;
+/// use smudge_core::reactive::{RwSignal, prelude::*};
+/// use smudge_widgets::{ImageSizeExt, image};
+///
+/// let pixels = RwSignal::new(None::<Image>);
+/// let photo = image(move || pixels.get())
+///     .natural_size(|| Some((4000, 3000)))
+///     .on_drawn_size(|width, height| println!("{width} by {height}"));
+/// ```
+pub trait ImageSizeExt: Sized {
+    /// Measures the element as an image of `size` in physical pixels, whatever
+    /// the size of its source is and also without one. While `size` returns
+    /// `None`, the element measures as an empty one.
+    fn natural_size(self, size: impl Fn() -> Option<(u32, u32)> + 'static) -> Self;
+
+    /// Calls `report` with the width and the height that the image is drawn
+    /// over, in physical pixels and rounded up. It hears of the first size, and
+    /// again when the content box or the scale of the window changes. An empty
+    /// content box is not reported. The call runs during layout, so it must
+    /// not change what the element measures by itself.
+    fn on_drawn_size(self, report: impl FnMut(u32, u32) + 'static) -> Self;
+}
+
+struct NaturalSizeKey;
+
+struct DrawnSizeKey;
+
+struct ScaleKey;
+
+impl ImageSizeExt for Element<ImageView> {
+    fn natural_size(self, size: impl Fn() -> Option<(u32, u32)> + 'static) -> Self {
+        self.bind(NaturalSizeKey, size, |view, size| {
+            if view.natural.replace(size) == Some(size) {
+                return Dirty::Clean;
+            }
+            Dirty::Layout
+        })
+    }
+
+    fn on_drawn_size(self, report: impl FnMut(u32, u32) + 'static) -> Self {
+        let report: Box<dyn FnMut(u32, u32)> = Box::new(report);
+        self.bind(DrawnSizeKey, Value::Static(report), |view, report| {
+            view.drawn = Some(Drawn {
+                report,
+                content: Size::default(),
+                scale: 1.0,
+                told: (0, 0),
+            });
+            Dirty::Clean
+        })
+        .bind(ScaleKey, window::scale, |view, scale| {
+            if let Some(drawn) = &mut view.drawn {
+                drawn.scale = scale;
+                drawn.tell();
+            }
+            Dirty::Clean
+        })
+    }
+}
+
+/// Tells how large the image is drawn.
+struct Drawn {
+    report: Box<dyn FnMut(u32, u32)>,
+    content: Size,
+    scale: f32,
+    told: (u32, u32),
+}
+
+impl Drawn {
+    fn tell(&mut self) {
+        let side = |side: f32| (side * self.scale - ROUNDING).ceil().max(0.0) as u32;
+        let size = (side(self.content.width), side(self.content.height));
+        if size.0 != 0 && size.1 != 0 && size != self.told {
+            self.told = size;
+            (self.report)(size.0, size.1);
+        }
+    }
+}
+
+/// How far rounding can push a side of a whole number of pixels past it.
+const ROUNDING: f32 = 0.01;
+
 /// The widget behind [`image`]: it paints a panel's background and border,
 /// then one image stretched over its content box.
 ///
@@ -93,16 +182,20 @@ pub struct ImageView {
     /// The pixels to draw, or `None` while there is nothing to show.
     source: Option<Image>,
     tint: Option<ColorValue>,
+    /// The natural size that [`ImageSizeExt::natural_size`] tells.
+    natural: Option<Option<(u32, u32)>>,
+    drawn: Option<Drawn>,
 }
 
 /// Replaces the image, and relays the node out when the replacement changes
 /// what the widget measures.
 fn set_source(view: &mut ImageView, source: Option<Image>) -> Dirty {
-    let resized = match (&view.source, &source) {
-        (None, None) => false,
-        (Some(old), Some(new)) => old.natural_size() != new.natural_size(),
-        _ => true,
-    };
+    let resized = view.natural.is_none()
+        && match (&view.source, &source) {
+            (None, None) => false,
+            (Some(old), Some(new)) => old.natural_size() != new.natural_size(),
+            _ => true,
+        };
     if view.source == source {
         return Dirty::Clean;
     }
@@ -121,8 +214,10 @@ impl Widget for ImageView {
     /// same on every call with the same input, which the engine's caching
     /// relies on.
     fn measure(&mut self, input: MeasureInput) -> Option<Size> {
-        let image = self.source.as_ref()?;
-        let (width, height) = image.natural_size();
+        let (width, height) = match self.natural {
+            Some(size) => size?,
+            None => self.source.as_ref()?.natural_size(),
+        };
         let (width, height) = (width as f32, height as f32);
         Some(match (input.known_width, input.known_height) {
             (Some(known_width), Some(known_height)) => Size {
@@ -142,6 +237,13 @@ impl Widget for ImageView {
                 height: height / input.scale,
             },
         })
+    }
+
+    fn laid_out(&mut self, _rect: Rect, content: Rect) {
+        if let Some(drawn) = &mut self.drawn {
+            drawn.content = content.size();
+            drawn.tell();
+        }
     }
 
     /// Paints the style's background and border the way a panel does, then

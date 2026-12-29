@@ -10,6 +10,9 @@
 //! event takes. Variation comes from a small xorshift generator seeded per
 //! scene, so no random-number dependency is needed.
 
+#[cfg(feature = "images")]
+mod photos;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
@@ -169,6 +172,9 @@ pub(crate) struct Driver {
     warmup: u64,
     /// The ink and shadow switches of the large static tree.
     display_list: Option<DisplayListScene>,
+    /// The grid of photos, once it mounted.
+    #[cfg(feature = "images")]
+    photos: Option<photos::Photos>,
     /// The samples of the live chart, once it mounted.
     chart: Option<LiveSeries>,
     /// The write ends of the animated colors, in mount order.
@@ -261,6 +267,8 @@ impl Driver {
         Driver {
             warmup: u64::from(warmup),
             display_list: None,
+            #[cfg(feature = "images")]
+            photos: None,
             chart: None,
             colors: Vec::new(),
             texts: Vec::new(),
@@ -331,7 +339,7 @@ pub(crate) struct Scene {
 impl Scene {
     /// The scenes of the suite, in the order the protocol runs them.
     pub(crate) fn all() -> &'static [Scene] {
-        &SCENES
+        SCENES
     }
 
     /// Returns the scene the command line key selects.
@@ -389,10 +397,10 @@ impl Scene {
 /// sample in every frame. The text scroll scene moves one long text by a line
 /// per frame. The long scroll view holds 20,000 mounted rows, and
 /// a marker beside it changes color in every frame while the rows scroll in
-/// every other one. The last four are the small updates of an ordinary
+/// every other one. `s30` to `s33` are the small updates of an ordinary
 /// window: a caret that blinks, typing into one line of a text area, a spinner
 /// in a corner, and a long text that scrolls by one line.
-static SCENES: [Scene; 27] = [
+static SCENES: &[Scene] = &[
     Scene {
         key: "s1",
         viewport: Size {
@@ -609,6 +617,10 @@ static SCENES: [Scene; 27] = [
         mount: mount_long_text,
         step: step_long_text,
     },
+    #[cfg(feature = "images")]
+    photos::DISPLAY,
+    #[cfg(feature = "images")]
+    photos::PREVIEW,
 ];
 
 /// Mounts the animated box grid of the first scene.

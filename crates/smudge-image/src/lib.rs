@@ -24,6 +24,9 @@
 //! Concurrent loads share the decode. The cache retains up to 64 MiB of
 //! decoded pixels by default. Use [`set_cache_capacity`] to change the budget.
 //!
+//! [`load_image_display`] keeps the source and decodes it at the sizes it is
+//! drawn at, for grids of thumbnails and for photos in a window.
+//!
 //! # Examples
 //!
 //! Give the source directly to an image widget. The background shows until
@@ -54,6 +57,7 @@
 mod animation;
 mod cache;
 mod decode;
+mod display;
 #[cfg(feature = "ico")]
 mod ico;
 #[cfg(not(target_arch = "wasm32"))]
@@ -78,10 +82,25 @@ use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 
 use cache::{Cache, Key, Request};
 
+pub use display::{DisplayImage, DisplayView, load_image_bytes_display, load_image_display};
+
 #[cfg(fuzzing)]
 /// Decodes bytes using preview limits, without catching panics.
 pub fn fuzz_decode(bytes: &[u8]) -> Result<Image, ImageError> {
     decode::decode_preview(bytes).map(|decoded| decoded.first)
+}
+
+#[cfg(fuzzing)]
+/// Decodes bytes at a step below their natural size, without catching panics.
+///
+/// # Panics
+///
+/// Panics if the header and the decode disagree on the natural size.
+pub fn fuzz_display(bytes: &[u8]) {
+    let size = decode::natural_size(bytes).map(|size| size.sides());
+    if let Ok(decoded) = decode::decode_step(bytes, (bytes.len() % 29) as u8) {
+        assert_eq!(size, Ok(decoded.first.natural_size()), "one natural size");
+    }
 }
 
 const MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
@@ -651,6 +670,8 @@ enum Job {
     File(Arc<Cache>, PathBuf, FileFormat, Waiter),
     #[cfg(target_arch = "wasm32")]
     UnsupportedPath(Waiter),
+    #[cfg(target_arch = "wasm32")]
+    Display(Box<dyn FnOnce()>, Weak<()>),
     #[cfg(test)]
     Test(
         Box<dyn FnOnce() -> Result<Decoded, ImageError> + Send>,
@@ -671,6 +692,8 @@ impl Job {
             Self::File(.., waiter) => waiter.is_live(),
             #[cfg(target_arch = "wasm32")]
             Self::UnsupportedPath(waiter) => waiter.is_live(),
+            #[cfg(target_arch = "wasm32")]
+            Self::Display(_, needed) => needed.strong_count() != 0,
             #[cfg(test)]
             Self::Test(_, waiter) => waiter.is_live(),
         }
@@ -694,6 +717,8 @@ impl Job {
             }
             #[cfg(target_arch = "wasm32")]
             Self::UnsupportedPath(waiter) => waiter.deliver(Err(ImageError::Unreadable)),
+            #[cfg(target_arch = "wasm32")]
+            Self::Display(work, _) => work(),
             #[cfg(test)]
             Self::Test(run, waiter) => waiter.deliver(catch_decode(run)),
         }
