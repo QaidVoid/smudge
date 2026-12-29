@@ -534,11 +534,12 @@ fn a_clock_that_was_read_too_late_is_set_right_by_the_first_refresh() {
     host.started(1);
     let first = Instant::now();
     host.frame(1, nanoseconds(first));
+    let call = first.elapsed();
     let second = first + Duration::from_millis(8);
     thread::sleep(2 * held);
     host.frame(1, nanoseconds(second));
     let late = times.borrow()[1] - second;
-    assert!(late < held / 2, "the second frame counts {late:?} too late");
+    assert!(late <= call, "the second frame counts {late:?} too late");
 }
 
 #[test]
