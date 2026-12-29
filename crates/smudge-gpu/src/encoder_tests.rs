@@ -1,5 +1,6 @@
 //! Tests for display list encoding and visibility.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -7,10 +8,22 @@ use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, Point, Rect};
 use smudge_core::image::Image;
 use smudge_core::paint::{
-    DisplayList, External, ExternalTable, FontBlob, GlyphRun, PaintOp, PositionedGlyph,
+    DisplayItem, DisplayList, External, ExternalTable, FontBlob, GlyphRun, PaintOp, PositionedGlyph,
 };
 
+use smudge_core::path::{Path, PathPaint, Stroke};
+use smudge_core::renderer::Renderer;
+
 use super::{Encoder, Visibility, downscale, fitted_side, fitted_size};
+
+/// Returns the rectangle an operation is taken to draw in.
+type InkOf = fn(&PaintOp) -> Rect;
+
+thread_local! {
+    /// What the encoder takes for the ink of an operation in place of its
+    /// bounds.
+    pub(super) static INK: Cell<Option<InkOf>> = const { Cell::new(None) };
+}
 
 /// A display list that draws each of `images` once.
 fn list_of(images: &[&Image]) -> DisplayList {
@@ -640,4 +653,283 @@ fn encoders_that_share_a_renderer_name_images_and_fonts_alike() {
     let first = ids();
     assert_eq!(first, ids());
     assert!(first[1] != first[2] && first[1] != first[3]);
+}
+
+/// Leaves nothing out, because an empty rectangle proves nothing.
+fn unknown_ink(_: &PaintOp) -> Rect {
+    Rect::default()
+}
+
+/// The box an operation is laid out in, without what it draws past that.
+fn layout_box(op: &PaintOp) -> Rect {
+    match op {
+        PaintOp::Shadow { rect, .. } => *rect,
+        PaintOp::Path(paint) => paint.path.bounds(),
+        PaintOp::Glyphs(run) => {
+            let across = run.glyphs.iter().map(|glyph| glyph.x);
+            let (left, right) = across.fold((f32::MAX, f32::MIN), |(left, right), x| {
+                (left.min(x), right.max(x + run.size * 0.5))
+            });
+            let baseline = run.glyphs.first().map_or(0.0, |glyph| glyph.y);
+            Rect::new(left, baseline - run.size * 0.7, right, baseline)
+        }
+        _ => op.bounds(),
+    }
+}
+
+/// Runs of upright, slanted, emboldened, accented and color glyphs.
+fn runs() -> Vec<Arc<GlyphRun>> {
+    use smudge_core::app::{App, AppConfig};
+    use smudge_core::style::FontFamily;
+    use smudge_text::{TextSystem, label};
+
+    TextSystem::with(|text| {
+        for font in [
+            smudge_test::VARIABLE_FONT,
+            smudge_test::COLR_FONT,
+            smudge_test::CBDT_FONT,
+        ] {
+            text.register_font(font.to_vec()).expect("a test font");
+        }
+    });
+    let line = |text: &'static str, family: Option<&'static str>, size: f32| {
+        let line = label(text).font_size(size);
+        match family {
+            Some(family) => line.font_family(FontFamily::named(family)),
+            None => line,
+        }
+    };
+    let mut app = App::new(
+        AppConfig {
+            viewport: smudge_core::geometry::Size::new(600.0, 800.0),
+            scale: 1.0,
+            clear_color: Color::WHITE.into(),
+            repaint: smudge_core::app::RepaintMode::Full,
+        },
+        || {
+            smudge_core::widget::panel()
+                .column()
+                .child(line("\u{c5}ngstr\u{f6}m jfgyQ", None, 22.0))
+                .child(line("Wjf slanted", None, 30.0).italic(true))
+                .child(line("Heavy jy", None, 26.0).font_weight(900))
+                .child(line("Variable", Some(smudge_test::VARIABLE_FAMILY), 24.0).font_weight(900))
+                .child(line(
+                    "\u{1F600}\u{2764}",
+                    Some(smudge_test::COLR_FAMILY),
+                    34.0,
+                ))
+                .child(line(
+                    "\u{1F600}\u{2764}",
+                    Some(smudge_test::CBDT_FAMILY),
+                    34.0,
+                ))
+        },
+    );
+    let output = app.frame();
+    let runs = output.list.items().iter().filter_map(|item| match item {
+        DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.clone()),
+        _ => None,
+    });
+    let runs: Vec<_> = runs.collect();
+    assert!(runs.len() >= 6);
+    runs
+}
+
+/// A small deterministic generator.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, end: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 16) % end
+    }
+
+    fn within(&mut self, low: f32, high: f32) -> f32 {
+        low + (high - low) * self.below(10_000) as f32 / 10_000.0
+    }
+
+    fn rect(&mut self) -> Rect {
+        let (x, y) = (self.within(-60.0, 200.0), self.within(-60.0, 160.0));
+        Rect::new(x, y, x + self.within(2.0, 90.0), y + self.within(2.0, 70.0))
+    }
+
+    fn color(&mut self) -> Color {
+        let [r, g, b] = [0; 3].map(|_| self.below(256) as u8);
+        Color {
+            r,
+            g,
+            b,
+            a: [255, 160][self.below(2) as usize],
+        }
+    }
+
+    fn op(&mut self, runs: &[Arc<GlyphRun>], image: &Image) -> PaintOp {
+        let (rect, color) = (self.rect(), self.color());
+        let radius = Corners::all(self.within(0.0, 16.0));
+        match self.below(10) {
+            0 => PaintOp::FillRect {
+                rect,
+                radius,
+                color,
+            },
+            1 => PaintOp::StrokeRect {
+                rect,
+                radius,
+                width: self.within(0.5, 6.0),
+                color,
+            },
+            2 | 3 => PaintOp::Shadow {
+                rect,
+                radius: self.within(0.0, 12.0),
+                blur: self.within(0.0, 40.0),
+                color,
+            },
+            4 => PaintOp::Image {
+                rect,
+                radius,
+                image: image.clone(),
+                tint: None,
+            },
+            5 | 6 => {
+                let corner = |x, y| Point { x, y };
+                let path = Path::new()
+                    .move_to(corner(rect.x0, rect.y0))
+                    .line_to(corner(rect.x1, (rect.y0 + rect.y1) / 2.0))
+                    .line_to(corner(rect.x0, rect.y1));
+                let mut stroke = Stroke::new(self.within(1.0, 14.0), color);
+                if self.below(3) == 0 {
+                    stroke = stroke.with_blur(self.within(1.0, 12.0));
+                }
+                PaintOp::Path(Arc::new(PathPaint::stroked(path, stroke)))
+            }
+            _ => {
+                let mut run = GlyphRun::clone(&runs[self.below(runs.len() as u64) as usize]);
+                run.color = color;
+                PaintOp::Glyphs(Arc::new(run))
+            }
+        }
+    }
+
+    /// Fills `list` with nested clips, offsets, places, fades and operations.
+    fn scene(&mut self, list: &mut DisplayList, runs: &[Arc<GlyphRun>], image: &Image, depth: u32) {
+        for _ in 0..4 {
+            let by = Point {
+                x: self.within(-90.0, 160.0),
+                y: self.within(-90.0, 130.0),
+            };
+            let close: fn(&mut DisplayList) = match self.below(if depth == 0 { 1 } else { 6 }) {
+                0 => {
+                    list.push_offset(by);
+                    list.push_op(self.op(runs, image));
+                    list.pop_offset();
+                    continue;
+                }
+                1 => {
+                    list.push_clip(self.rect());
+                    DisplayList::pop_clip
+                }
+                2 => {
+                    let radii = Corners::all(self.within(1.0, 30.0));
+                    list.push_rounded_clip(self.rect(), radii);
+                    DisplayList::pop_clip
+                }
+                3 => {
+                    list.push_offset(by);
+                    DisplayList::pop_offset
+                }
+                4 => {
+                    list.push_place(by);
+                    DisplayList::pop_place
+                }
+                _ => {
+                    list.push_group(self.within(0.2, 1.0));
+                    DisplayList::pop_group
+                }
+            };
+            self.scene(list, runs, image, depth - 1);
+            close(list);
+        }
+    }
+}
+
+#[test]
+fn leaving_out_hidden_ink_draws_the_same_pixels() {
+    const SCENES: u64 = 400;
+    let Some(mut renderer) = crate::GpuRenderer::headless(200, 150) else {
+        eprintln!("skipping: no headless GPU renderer is available");
+        return;
+    };
+    let (runs, image) = (
+        runs(),
+        Image::from_straight_rgba(4, 4, vec![200; 64]).expect("an image"),
+    );
+    let externals = ExternalTable::default();
+    let mut encoder = Encoder::new(8192);
+    let mut rng = Rng(0x5EED_CA11);
+    let (mut spared, mut worst, mut caught) = (0, 0, 0);
+    for scene in 0..SCENES {
+        let mut list = DisplayList::new();
+        rng.scene(&mut list, &runs, &image, 3);
+        list.finish();
+        let frame = FrameOutput {
+            scale: [1.0, 1.25, 1.5, 2.0][(scene % 4) as usize],
+            ..frame_of(&list, &externals)
+        };
+        let mut draw = |ink: Option<InkOf>| {
+            INK.set(ink);
+            encoder.encode(&frame, 200, 150);
+            renderer.render(&frame);
+            INK.set(None);
+            let size = encoder.scene().encoding().draw_tags.len();
+            (
+                renderer.read_pixels().expect("GPU readback succeeded"),
+                size,
+            )
+        };
+        let (full, all) = draw(Some(unknown_ink));
+        let (culled, some) = draw(None);
+        let (boxed, _) = draw(Some(layout_box));
+        let apart = |pixels: &[u8]| {
+            let pairs = full.iter().zip(pixels);
+            pairs.map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0)
+        };
+        spared += all - some;
+        worst = worst.max(apart(&culled));
+        assert!(
+            apart(&culled) <= 1,
+            "scene {scene} differs by {}",
+            apart(&culled)
+        );
+        caught += u32::from(apart(&boxed) > 1);
+    }
+    eprintln!("{spared} left out, {worst} apart, {caught} scenes catch the layout box");
+    assert!(spared > 0 && caught > 0, "{spared} {caught}");
+}
+
+#[test]
+fn text_outside_the_window_or_its_clip_is_not_encoded() {
+    let mut encoder = Encoder::new(SURFACE);
+    let font = font_copy(1, 0);
+    let run = |y: f32| match text_in(&[&font]).items() {
+        [DisplayItem::Op(PaintOp::Glyphs(run))] => {
+            let mut run = GlyphRun::clone(run);
+            run.glyphs[0].y = y;
+            run.ink_bounds = Rect::new(0.0, y - 20.0, 20.0, y + 4.0);
+            PaintOp::Glyphs(Arc::new(run))
+        }
+        _ => unreachable!("the list holds one run"),
+    };
+    let mut list = DisplayList::new();
+    for y in [20.0, 66.0, 90.0, -3.0, -9.0] {
+        list.push_op(run(y));
+    }
+    list.push_clip(Rect::new(0.0, 0.0, 64.0, 8.0));
+    list.push_op(run(20.0));
+    list.push_op(run(40.0));
+    list.pop_clip();
+    list.finish();
+    encode(&mut encoder, &list);
+    assert_eq!(encoder.scene().encoding().resources.glyph_runs.len(), 4);
 }

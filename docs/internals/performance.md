@@ -349,7 +349,7 @@ These headless runs drew every frame in damage mode at scale 1 and waited for th
 
 - **A small change costs what an empty frame costs.** Hiding a caret takes 0.6 to 0.7 ms, nearly all of it in the fixed sequence of GPU passes and the pixels of the whole surface.
 - **Converting shapes costs time on the processor.** The 1,200 fills and borders of S2 and S32 take about half a millisecond in every frame, although at most one of them changes. Converting text costs little, because the renderer passes glyph numbers on and reuses their outlines.
-- **Text outside the window is not free.** S33 converts and prepares all 1,000 lines in every frame.
+- **What lies outside the window or its clip is left out.** The renderer compares the bounds of everything an operation draws, shadows, strokes and overhanging glyphs included, with the visible area before it converts the operation. One label of 1,000 lines (S33) went from 10.9 to 1.0 ms on the GTX 1060 and from 18.8 to 2.0 ms on the integrated GPU, and one of 2,000 lines that scrolls (S21) from 48.2 to 1.3 ms and from 53.9 to 2.7 ms. The S33 column above is from before that. Where everything is visible, the comparison adds 1.8 percent to the processor's instructions on S2, and no difference in time stands out from the noise.
 
 The last pass on the GPU, which colors the pixels, grows with the surface. It took 260 µs of S30 on the GTX 1060 and 330 µs on the integrated GPU. Copying the finished picture to a second texture, as a window does for its surface, added about 0.1 ms and 0.25 ms at 1280 by 800.
 

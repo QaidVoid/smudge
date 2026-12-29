@@ -119,9 +119,9 @@ impl Encoder {
     /// Replaces the scene's contents with `frame`'s display list, for a
     /// surface of `width` by `height` physical pixels.
     ///
-    /// An image outside the surface or its clips is left out of the scene,
-    /// because vello packs every image of a scene into one atlas, visible or
-    /// not, and skips the images that no longer fit.
+    /// An operation outside the surface or its clips is left out of the scene.
+    /// Vello converts every outline it gets, visible or not, and packs every
+    /// image into one atlas, where it skips the images that no longer fit.
     pub(crate) fn encode(&mut self, frame: &FrameOutput<'_>, width: u32, height: u32) {
         self.scene.reset();
         // Images the last two frames did not use leave the cache at the
@@ -151,7 +151,11 @@ impl Encoder {
         let mut groups = 0usize;
         for item in frame.list.items() {
             match item {
-                DisplayItem::Op(op) => encode_op(self, frame.externals, op),
+                DisplayItem::Op(op) => {
+                    if !self.visibility.hides(ink(op)) {
+                        encode_op(self, frame.externals, op);
+                    }
+                }
                 DisplayItem::PushClip(rect) => {
                     let clip = self.visibility.push_clip(*rect);
                     self.scene
@@ -295,6 +299,37 @@ impl Visibility {
         let shown = drawn.intersect(self.visible);
         (shown.width() > 0.0 && shown.height() > 0.0).then_some(drawn)
     }
+
+    /// Returns whether `ink`, everything an operation can draw in the
+    /// coordinates of the current offset scope, lies outside the visible area.
+    ///
+    /// The ink reaches one physical pixel further for antialiasing. A
+    /// rectangle that is empty or not finite proves nothing, so it is not
+    /// hidden.
+    fn hides(&self, ink: Rect) -> bool {
+        let (width, height) = (ink.width(), ink.height());
+        if !(width > 0.0 && height > 0.0 && width.is_finite() && height.is_finite()) {
+            return false;
+        }
+        let scale = self.scale.as_coeffs()[0];
+        let by = self.offset.translation();
+        let visible = self.visible;
+        (f64::from(ink.x1) + by.x) * scale + 1.0 <= visible.x0
+            || (f64::from(ink.y1) + by.y) * scale + 1.0 <= visible.y0
+            || (f64::from(ink.x0) + by.x) * scale - 1.0 >= visible.x1
+            || (f64::from(ink.y0) + by.y) * scale - 1.0 >= visible.y1
+            || visible.width() <= 0.0
+            || visible.height() <= 0.0
+    }
+}
+
+/// Returns the rectangle that holds everything `op` draws.
+fn ink(op: &PaintOp) -> Rect {
+    #[cfg(test)]
+    if let Some(ink) = tests::INK.get() {
+        return ink(op);
+    }
+    op.bounds()
 }
 
 /// Encodes one paint operation.
