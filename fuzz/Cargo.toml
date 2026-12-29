@@ -17,7 +17,7 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 serde_json = "1"
 smudge-core = { path = "../crates/smudge-core" }
 smudge-image = { path = "../crates/smudge-image", default-features = false, features = ["png", "jpeg", "gif", "svg", "webp", "ico"] }
-smudge-platform = { version = "0.8.0-alpha.1", path = "../crates/smudge-platform", default-features = false, features = ["x11", "headless-cli"] }
+smudge-platform = { path = "../crates/smudge-platform", default-features = false, features = ["x11", "headless-cli"] }
 smudge-widgets = { path = "../crates/smudge-widgets", features = ["serde"] }
 unicase = { version = "2.10.0", default-features = false }
 
