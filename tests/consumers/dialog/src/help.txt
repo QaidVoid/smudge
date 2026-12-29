@@ -1,0 +1,91 @@
+Shows a dialog and prints the answer.
+
+Usage: smudge-dialog KIND [OPTIONS] [TEXT]
+
+Kinds:
+  --info             A message
+  --warning          A warning
+  --error            An error
+  --question         A question, answered with Yes or No
+  --entry            Asks for a line of text
+  --password         Asks for a password
+  --progress         Shows how far a task is, read from the standard input
+  --list             Lets the user choose from a list
+  --calendar         Asks for a date
+  --scale            Asks for a number on a scale
+  --color            Asks for a color
+  --forms            Asks for several values at once
+
+Options of every kind:
+  --title TEXT       The title of the window
+  --text TEXT        The text of the dialog, which can also stand alone
+  --ok-label TEXT    The text of the button that accepts
+  --cancel-label TEXT
+                     The text of the button that cancels
+  --width N          The width of the window, in place of one that fits
+  --height N         The height of the window, in place of one that fits
+  --timeout SECONDS  Closes the dialog after this time
+  --theme NAME       light or dark, in place of the look of the desktop
+  --help             Prints this help
+
+--question
+  --default-cancel   Makes No the default button
+
+--entry
+  --entry-text TEXT  The text to start with
+
+--progress
+  --percentage N     The percentage to start with
+  --pulsate          Shows a task of unknown length
+  --auto-close       Closes the dialog when the task is done
+  --no-cancel        Shows no button to cancel
+
+  A line with a number from 0 to 100 moves the bar, and a line that starts
+  with # replaces the text. Other lines change nothing. The task is done at
+  100 or when the input ends. A task that goes on writing after the dialog
+  was canceled gets the signal PIPE.
+
+--list [ITEM]...
+  --column TITLE     Adds a column. The items fill the rows one after another
+  --multiple         Lets the user choose any number of rows
+  --print-column N   The column to print, 1 unless given
+  --separator TEXT   What stands between the values, a line break unless given
+  --null             Ends each item of the input and each value of the output
+                     with a NUL byte in place of a line break
+
+  Without items on the command line, each line of the standard input is one.
+
+--calendar
+  --date YYYY-MM-DD  The date to start with. Without it, this is today in UTC
+
+--scale
+  --value N          The number to start with, the smallest unless given
+  --min-value N      The smallest number, 0 unless given
+  --max-value N      The largest number, 100 unless given
+  --step N           The distance between two numbers, 1 unless given
+
+--color
+  --start #RRGGBB    The color to start with
+
+--forms
+  --add-entry NAME       Adds a line of text
+  --add-password NAME    Adds a password
+  --add-calendar NAME    Adds a date, which may stay empty
+  --add-checkbox NAME    Adds a box to check, whose value is true or false
+  --add-combo NAME       Adds a choice of the values that follow it in
+  --combo-values A|B|C
+  --separator TEXT       What stands between the values, a line break unless
+                         given
+
+Exit codes:
+  0  The dialog was accepted, and the answer is on the standard output
+  1  The dialog was canceled or its window closed
+  2  The command line or the input is wrong
+  3  The dialog could not be shown or its answer not be printed
+  5  The time of --timeout was over
+
+Examples:
+  smudge-dialog --question "Delete the old backups?" && rm -r old
+  name=$(smudge-dialog --entry --text "Your name" --entry-text "$USER")
+  ls | smudge-dialog --list --multiple --text "Files to pack"
+  smudge-dialog --calendar --date "$(date +%F)"

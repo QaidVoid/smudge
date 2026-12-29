@@ -482,6 +482,57 @@ nm -S -C target/release/my-app | awk 'NF >= 4 && $3 !~ /[bB]/ {
 } END { for (name in size) print size[name], name }' | sort -rn | head -20
 ```
 
+## A complete dialog tool
+
+The repository also has a whole app that is meant to be small: a dialog tool for shell scripts, in `tests/consumers/dialog`. It shows messages and questions, asks for text, passwords, dates, numbers, colors and whole forms, lets the user choose from a list, and shows the progress of a task. The answer goes to the standard output, and the exit code tells whether the dialog was accepted, canceled or out of time. This builds it as one file that loads no library:
+
+```sh
+cd tests/consumers/dialog
+cargo smudge build --static --profile minimal
+cp target/x86_64-unknown-linux-musl/release/smudge-dialog ~/.local/bin/
+smudge-dialog --help
+```
+
+A script then uses it like this:
+
+```sh
+smudge-dialog --question "Delete the old backups?" && rm -r old
+name=$(smudge-dialog --entry --text "Your name")
+ls | smudge-dialog --list --multiple --text "Files to pack"
+```
+
+These are its sizes for `x86_64`, measured on 2026-12-30. The repository checks the first, the second and the fourth for every change, as it does for the small dialog above:
+
+| Build | Bytes | Gzip bytes |
+|---|---:|---:|
+| `cargo build --release`, with the size profile | 10,164,000 | 4,780,570 |
+| `--static`, with the size profile | 10,312,072 | 4,867,418 |
+| The same with `system-fonts` beside the bundled fonts | 10,365,064 | 4,894,483 |
+| `--static --profile minimal` | 8,306,112 | 4,144,367 |
+| The same with `system-fonts` beside the bundled fonts | 8,342,976 | 4,165,398 |
+
+The calendar has its names and its order in English. With the feature `locale` and five languages it follows the language of the user, which adds 14,592 bytes to the smallest build and 16,256 to the static one with the size profile.
+
+On a virtual screen, with a busy processor, the smallest build showed the first frame of a message or a text input 7 to 10 ms after its start on Wayland, and 8 to 17 ms on X11. A list of 10,000 lines from the standard input, the calendar and the color chooser took 11 to 22 ms. A shown dialog uses between 5.5 and 8.5 MB of memory, of which 1.3 to 4.2 MB are its own and the rest is the program file. It has eight threads on Wayland and six on X11, and takes no processor time while nothing changes.
+
+This is what the bytes of the smallest build are. The first rows were measured by building the tool without the part, and the rest by adding up the symbols:
+
+| Part | Bytes |
+|---|---:|
+| The five bundled font faces | 1,930,368 |
+| Screen reader support (`a11y`) | 1,229,536 |
+| Windows on Wayland | 913,184 |
+| Windows on X11 | 471,552 |
+| `smudge-core` | 707,569 |
+| `core`, `alloc`, `std` and `hashbrown` | 771,005 |
+| Shaping and reading fonts: `harfrust`, `read-fonts`, `skrifa`, `parley` and `fontique` | 853,576 |
+| `smudge-text`, `smudge-cpu` and `smudge-widgets` | 420,055 |
+| `tiny-skia` | 268,951 |
+| Relocations | 277,320 |
+| The dialog tool itself | 30,104 |
+
+The rows overlap in places, because the standard library also counts in the first four, so they do not add up to the whole.
+
 ## Where the bytes go
 
 An earlier build of the example with the default features splits into these areas, in bytes of the stripped binary. It was built inside the repository on 2026-11-17 with Rust 1.99.0, so its totals differ from the defaults row above, and it serves to compare the areas with each other. Each symbol counts toward the area of the crate its name belongs to, and generic code compiled for a crate counts toward that crate. The clipboard row also takes Smudge's own Wayland clipboard client and the data-control protocol code it uses. The unwind tables, relocations and unnamed data are read from the binary's sections.

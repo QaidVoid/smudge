@@ -1,0 +1,43 @@
+[package]
+name = "consumer-dialog"
+description = "A complete dialog tool for shell scripts, whose size and speed the checks guard"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[lib]
+name = "dialog"
+
+[[bin]]
+name = "smudge-dialog"
+path = "src/main.rs"
+
+[dependencies]
+smudge = { path = "../../../crates/smudge", default-features = false, features = ["window", "a11y"] }
+
+[features]
+default = ["bundled-fonts"]
+bundled-fonts = ["smudge/bundled-fonts"]
+system-fonts = ["smudge/system-fonts"]
+# The names and the order of the calendar in five languages.
+locale = ["smudge/locale"]
+# Runs without a window, which the tests of the program need.
+headless = ["smudge/headless-cli"]
+
+[[test]]
+name = "program"
+required-features = ["headless"]
+
+# The size profile of the small-binary guide.
+[profile.release]
+opt-level = "z"
+lto = "fat"
+panic = "abort"
+codegen-units = 1
+strip = true
+
+# Standalone, so this build has the features it names and no others.
+[workspace]
+
+[dev-dependencies]
+smudge-test = { path = "../../../crates/smudge-test" }

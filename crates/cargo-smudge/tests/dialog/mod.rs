@@ -1,4 +1,4 @@
-//! Release builds of `tests/consumers/entry-dialog`, which the tests share.
+//! Release builds of two apps of `tests/consumers`, which the tests share.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,27 +11,50 @@ pub(crate) const STATIC: [&str; 1] = ["--static"];
 /// What the build says when a static app has the fonts of the machine alone.
 pub(crate) const NO_STATIC_FONT: &str = "a static program on Linux needs a font";
 
-/// Copies the app to `dir`, so that its build has a lockfile of its own, and
-/// takes the workspace's versions.
-fn copy_app(dir: &Path) {
-    let source = repository().join("tests/consumers/entry-dialog");
-    let read = |file: &str| std::fs::read_to_string(source.join(file)).expect("a file of the app");
-    let library = repository().join("crates/smudge").display().to_string();
-    let manifest = read("Cargo.toml");
-    let there = "\"../../../crates/smudge\"";
-    assert!(manifest.contains(there), "the app finds smudge elsewhere");
-    let manifest = manifest.replace(there, &format!("{library:?}"));
-    std::fs::create_dir_all(dir.join("src")).expect("a directory for the app");
-    for (file, text) in [
-        ("Cargo.toml", manifest),
-        ("src/main.rs", read("src/main.rs")),
-    ] {
-        std::fs::write(dir.join(file), text).expect("a file of the app");
-    }
-    std::fs::copy(repository().join("Cargo.lock"), dir.join("Cargo.lock")).expect("the lockfile");
+/// An app of `tests/consumers`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct App {
+    /// Its directory.
+    directory: &'static str,
+    /// The name of its program.
+    program: &'static str,
 }
 
-/// Builds the app with `options` of `cargo smudge build`, or with cargo where
+/// A small app that asks for a line of text.
+pub(crate) const ENTRY: App = App {
+    directory: "entry-dialog",
+    program: "consumer-entry-dialog",
+};
+
+/// A tool with every kind of dialog, for shell scripts.
+pub(crate) const TOOL: App = App {
+    directory: "dialog",
+    program: "smudge-dialog",
+};
+
+/// Copies the files of `source` to `dir`, with the paths to the workspace put
+/// right in its manifest.
+fn copy(source: &Path, dir: &Path) {
+    std::fs::create_dir_all(dir).expect("a directory for the app");
+    for entry in std::fs::read_dir(source).expect("the app") {
+        let path = entry.expect("a file of the app").path();
+        let name = path.file_name().expect("a file has a name");
+        if path.is_dir() {
+            copy(&path, &dir.join(name));
+        } else if name == "Cargo.toml" {
+            let manifest = std::fs::read_to_string(&path).expect("the manifest");
+            let there = "\"../../../crates/";
+            assert!(manifest.contains(there), "the app finds smudge elsewhere");
+            let crates = repository().join("crates").display().to_string();
+            let manifest = manifest.replace(there, &format!("\"{crates}/"));
+            std::fs::write(dir.join(name), manifest).expect("the manifest");
+        } else {
+            std::fs::copy(&path, dir.join(name)).expect("a file of the app");
+        }
+    }
+}
+
+/// Builds `app` with `options` of `cargo smudge build`, or with cargo where
 /// there are none, and with `arguments`. Answers where the program is and what
 /// the build said.
 ///
@@ -42,10 +65,16 @@ fn copy_app(dir: &Path) {
 /// # Panics
 ///
 /// Panics when the build fails for another reason.
-pub(crate) fn build(options: &[&str], arguments: &[&str]) -> Result<(PathBuf, String), String> {
+pub(crate) fn build(
+    app: App,
+    options: &[&str],
+    arguments: &[&str],
+) -> Result<(PathBuf, String), String> {
     let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("native-size");
-    let app = scratch.join("app");
-    copy_app(&app);
+    let App { directory, program } = app;
+    let app = scratch.join(directory);
+    copy(&repository().join("tests/consumers").join(directory), &app);
+    std::fs::copy(repository().join("Cargo.lock"), app.join("Cargo.lock")).expect("the lockfile");
     let mut build = if options.is_empty() {
         let mut build = Command::new(env!("CARGO"));
         build.args(["build", "--release", "--target", "x86_64-unknown-linux-gnu"]);
@@ -78,6 +107,6 @@ pub(crate) fn build(options: &[&str], arguments: &[&str]) -> Result<(PathBuf, St
     } else {
         "gnu"
     };
-    let program = format!("target/x86_64-unknown-linux-{system}/release/consumer-entry-dialog");
+    let program = format!("target/x86_64-unknown-linux-{system}/release/{program}");
     Ok((scratch.join(program), said))
 }

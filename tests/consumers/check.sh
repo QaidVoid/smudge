@@ -18,7 +18,9 @@
 # languages builds on native and wasm, and one without the feature for them
 # does not carry their crate. One builds and matches every
 # pointer event as an application crate does, and one has a text editor of its
-# own that input methods read and edit. Another is a small Wayland compositor
+# own that input methods read and edit. A tool shows
+# every kind of dialog for shell scripts, and its tests read what it prints.
+# Another is a small Wayland compositor
 # that draws its title bars through the `embed` feature. It needs the pixman
 # and xkbcommon development files and is skipped without them, except in CI.
 # Its window opens on a headless desktop, which needs labwc and bwrap and is
@@ -199,6 +201,9 @@ if (cd guide-app && cargo tree --edges normal --prefix none) | grep -q '^smudge-
     echo 'an app that names no languages depends on smudge-locale' >&2
     exit 1
 fi
+
+echo 'consumer: every dialog of a tool for shell scripts answers without a window'
+( cd dialog && cargo test -q --features headless && cargo test -q --features headless,locale a_calendar )
 
 echo 'consumer: pointer events are built and matched from another crate'
 ( cd pointer-events && cargo test -q )

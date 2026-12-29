@@ -1,5 +1,5 @@
-//! Opens the static build of a small app on headless window systems, and
-//! watches that it loads no library for as long as it runs.
+//! Opens the static builds of two apps on headless window systems, and
+//! watches that they load no library for as long as they run.
 //!
 //! The window systems are those of `smudge-platform`, which skip the tests
 //! where they are not installed, unless `SMUDGE_REQUIRE_SERVERS` is `1`.
@@ -17,11 +17,13 @@ mod dialog;
 #[path = "../../smudge-platform/tests/support/server.rs"]
 mod server;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use bare::Bare;
+use dialog::App;
 use server::screen::Picture;
 use server::{Client, Wayland, required, wait_for};
 use x11rb::protocol::xproto::ConnectionExt as _;
@@ -32,12 +34,16 @@ const A: u32 = 30;
 /// Blue, green and red of the button `OK`.
 const ACCENT: [u8; 3] = [204, 95, 0];
 
-/// The size of the window.
-const SIZE: (u16, u16) = (360, 140);
+/// The apps, what each is started with to ask for a line of text, and the size
+/// of its window then.
+const APPS: [(App, &[&str], (u16, u16)); 2] = [
+    (dialog::ENTRY, &[], (360, 140)),
+    (dialog::TOOL, &["--entry", "--theme=light"], (320, 127)),
+];
 
 /// Runs `program` with `arguments` and writes every file that it opens, maps or
 /// starts to `trace`, for as long as any part of it runs.
-fn traced(program: &Path, arguments: &[&Path], trace: &Path) -> Command {
+fn traced(program: &Path, arguments: &[impl AsRef<OsStr>], trace: &Path) -> Command {
     let mut strace = Command::new("strace");
     strace
         .args(["-f", "-y", "-s", "4096", "-e"])
@@ -78,10 +84,11 @@ fn loaded(trace: &str) -> Vec<String> {
     loaded
 }
 
-/// Returns the static app, unless this machine cannot build or watch it.
-fn app() -> Option<PathBuf> {
+/// Returns the static build of `app`, unless this machine cannot build or watch
+/// it.
+fn built(app: App) -> Option<PathBuf> {
     let watches = Command::new("strace").arg("-V").output().is_ok();
-    let built = dialog::build(&dialog::STATIC, &[]);
+    let built = dialog::build(app, &dialog::STATIC, &[]);
     let built = built.map(|(program, _)| program);
     let ready = built.and_then(|program| {
         let missing = || String::from("strace is not installed");
@@ -134,7 +141,7 @@ fn a_static_app_needs_a_font_beside_those_of_the_machine() {
         "--features",
         "a11y,grid,system-fonts",
     ];
-    let built = dialog::build(&dialog::STATIC, &fonts).map(|_| "it builds");
+    let built = dialog::build(dialog::ENTRY, &dialog::STATIC, &fonts).map(|_| "it builds");
     let refused = |reason: &str| reason.starts_with(dialog::NO_STATIC_FONT);
     if !built.as_ref().is_err_and(|reason| refused(reason)) {
         assert!(or_skip(built).is_none());
@@ -143,46 +150,50 @@ fn a_static_app_needs_a_font_beside_those_of_the_machine() {
 
 #[test]
 fn a_static_app_takes_input_on_wayland_and_loads_no_library() {
-    let Some(app) = app() else { return };
     let needs = [("zwlr_screencopy_manager_v1", 1)];
-    let Some(session) = or_skip(Wayland::start("static", &needs)) else {
-        return;
-    };
-    let trace = session.write("trace", b"");
-    let client = Client::start(session.client(&traced(&app, &[], &trace)));
-    let [input, button] = places(|| session.pictures().into_iter().next());
-    session.click(input.0, input.1);
-    session.key(A, true);
-    session.key(A, false);
-    session.click(button.0, button.1);
-    answers_alone(client, &trace);
+    for (app, arguments, _) in APPS {
+        let Some(app) = built(app) else { return };
+        let Some(session) = or_skip(Wayland::start("static", &needs)) else {
+            return;
+        };
+        let trace = session.write("trace", b"");
+        let client = Client::start(session.client(&traced(&app, arguments, &trace)));
+        let [input, button] = places(|| session.pictures().into_iter().next());
+        session.click(input.0, input.1);
+        session.key(A, true);
+        session.key(A, false);
+        session.click(button.0, button.1);
+        answers_alone(client, &trace);
+    }
 }
 
 #[test]
 fn a_static_app_takes_input_on_x11_and_loads_no_library() {
-    let Some(app) = app() else { return };
-    for (name, arguments) in [
-        ("static-x11", &[][..]),
-        ("static-x11-bytes", &["-extension", "MIT-SHM"]),
-    ] {
-        let Some(bare) = or_skip(Bare::start_with(name, arguments)) else {
-            return;
-        };
-        let shared = bare.connection.query_extension(b"MIT-SHM");
-        let shared = shared.expect("the server listens").reply();
-        let shared = shared.expect("the server answers").present;
-        assert_eq!(shared, arguments.is_empty(), "shared memory");
-        let trace = bare.session.write("trace", b"");
-        let client = Client::start(bare.client(&traced(&app, &[], &trace)));
-        let window = || bare.windows().first().copied();
-        let [input, button] = places(|| bare.picture(window()?, SIZE));
-        bare.focus(window().expect("the window shows"));
-        bare.point(input.0 as i16, input.1 as i16);
-        bare.click(1);
-        bare.key(A);
-        bare.point(button.0 as i16, button.1 as i16);
-        bare.click(1);
-        answers_alone(client, &trace);
+    for (app, arguments, size) in APPS {
+        let Some(app) = built(app) else { return };
+        for (name, options) in [
+            ("static-x11", &[][..]),
+            ("static-x11-bytes", &["-extension", "MIT-SHM"]),
+        ] {
+            let Some(bare) = or_skip(Bare::start_with(name, options)) else {
+                return;
+            };
+            let shared = bare.connection.query_extension(b"MIT-SHM");
+            let shared = shared.expect("the server listens").reply();
+            let shared = shared.expect("the server answers").present;
+            assert_eq!(shared, options.is_empty(), "shared memory");
+            let trace = bare.session.write("trace", b"");
+            let client = Client::start(bare.client(&traced(&app, arguments, &trace)));
+            let window = || bare.windows().first().copied();
+            let [input, button] = places(|| bare.picture(window()?, size));
+            bare.focus(window().expect("the window shows"));
+            bare.point(input.0 as i16, input.1 as i16);
+            bare.click(1);
+            bare.key(A);
+            bare.point(button.0 as i16, button.1 as i16);
+            bare.click(1);
+            answers_alone(client, &trace);
+        }
     }
 }
 

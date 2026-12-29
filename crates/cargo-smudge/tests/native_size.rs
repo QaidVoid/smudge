@@ -1,6 +1,7 @@
-//! Guards the size of a small desktop app, and which libraries it can reach.
+//! Guards the size of two desktop apps, and which libraries they can reach.
 //!
-//! The app is `tests/consumers/entry-dialog`. The sizes of the last
+//! The apps are `tests/consumers/entry-dialog`, which is small, and
+//! `tests/consumers/dialog`, which is complete. The sizes of the last
 //! measurement, how far each may grow and the libraries are in
 //! `tests/consumers/size-budget.toml`. This prints rows with the numbers of
 //! the current code, to put into that file:
@@ -10,7 +11,7 @@
 //! ```
 //!
 //! Without `CI`, it skips the rows that this machine cannot build, and the
-//! smallest static one, whose build takes long and has little of its own.
+//! smallest static ones, whose builds take long and have little of their own.
 
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
@@ -20,20 +21,29 @@ mod dialog;
 use std::process::Command;
 
 use budget::{Row, run};
-use dialog::STATIC;
+use dialog::{App, ENTRY, STATIC, TOOL};
 
 /// The arguments of an app with the machine's fonts and no default feature.
 const SYSTEM_FONTS: [&str; 3] = ["--no-default-features", "--features", "system-fonts"];
 
-/// Each row of the budget file, the options of `cargo smudge build` that build
-/// its app, or none where cargo does, and the other arguments of the build.
-const BUILDS: [(&str, &[&str], &[&str]); 5] = [
-    ("linux-default", &[], &[]),
-    ("linux-system-fonts", &[], &SYSTEM_FONTS),
-    ("linux-minimal", &MINIMAL, &SYSTEM_FONTS),
-    ("linux-static", &STATIC, &[]),
+/// Each row of the budget file, its app, the options of `cargo smudge build` that build
+/// it, or none where cargo does, and the other arguments of the build.
+const BUILDS: [(&str, App, &[&str], &[&str]); 8] = [
+    ("linux-default", ENTRY, &[], &[]),
+    ("linux-system-fonts", ENTRY, &[], &SYSTEM_FONTS),
+    ("linux-minimal", ENTRY, &MINIMAL, &SYSTEM_FONTS),
+    ("linux-static", ENTRY, &STATIC, &[]),
     (
         "linux-static-minimal",
+        ENTRY,
+        &["--static", "--profile", "minimal"],
+        &[],
+    ),
+    ("linux-dialog", TOOL, &[], &[]),
+    ("linux-dialog-static", TOOL, &STATIC, &[]),
+    (
+        "linux-dialog-static-minimal",
+        TOOL,
         &["--static", "--profile", "minimal"],
         &[],
     ),
@@ -110,13 +120,13 @@ fn a_small_app_stays_as_small_as_it_was_and_reaches_no_other_library() {
     let compiler = String::from_utf8_lossy(&compiler).trim().to_owned();
     let mut errors = Vec::new();
     let in_ci = std::env::var_os("CI").is_some();
-    for (row, (_, options, arguments)) in rows.iter().zip(BUILDS) {
+    for (row, (_, app, options, arguments)) in rows.iter().zip(BUILDS) {
         let minimal = options.contains(&"minimal");
         if minimal && options.contains(&"--static") && !in_ci {
             eprintln!("{} skipped, because only CI builds it", row.name);
             continue;
         }
-        let (binary, said) = match dialog::build(options, arguments) {
+        let (binary, said) = match dialog::build(app, options, arguments) {
             Ok(built) => built,
             Err(lack) if !in_ci => {
                 eprintln!("{} skipped, because {lack}", row.name);

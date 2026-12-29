@@ -1,0 +1,121 @@
+.body {
+    padding: 20px 20px 4px;
+    row-gap: 12px;
+}
+
+.buttons {
+    flex-shrink: 0;
+    align-items: center;
+    column-gap: 8px;
+    padding: 16px 20px 20px;
+}
+
+button {
+    min-width: 88px;
+    padding: 6px 16px;
+    justify-content: center;
+    border-width: 1px;
+    border-color: var(--border);
+    border-radius: 6px;
+}
+
+button.primary { border-color: var(--accent); }
+button:focus-visible {
+    border-color: var(--surface);
+    box-shadow: 0 0 0 2px var(--focus-ring);
+}
+button:disabled { opacity: 0.5; }
+
+.dialog { min-width: 320px; }
+
+.note {
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.message {
+    column-gap: 16px;
+    align-items: flex-start;
+}
+
+.message > .text {
+    min-height: 40px;
+    justify-content: center;
+}
+
+.sign {
+    width: 40px;
+    height: 40px;
+    flex-shrink: 0;
+}
+
+.sign.info, .sign.question { color: var(--info); }
+.sign.warning { color: var(--warning); }
+.sign.error { color: var(--error); }
+
+text-input, dropdown {
+    min-height: 34px;
+    padding: 7px 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+}
+
+number-field text-input, .color text-input {
+    min-height: 0;
+}
+
+number-field text-input {
+    padding: 0;
+    border-width: 0;
+}
+
+.color text-input { padding: 4px 10px; }
+
+text-input:focus-visible { border-color: var(--focus-ring); }
+
+.progress { row-gap: 8px; }
+progress { height: 6px; border-radius: 3px; }
+
+.list {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: clip;
+    min-height: 96px;
+}
+
+.list.untitled table-header { height: 0; }
+.list.titled table-header {
+    border-bottom-width: 1px;
+    border-color: var(--border);
+    font-weight: 600;
+}
+
+.cell {
+    width: 100%;
+    height: 100%;
+    align-items: center;
+}
+
+.cell > label { flex-grow: 1; min-width: 0; }
+
+.scale {
+    column-gap: 16px;
+    align-items: center;
+}
+
+.scale number-field { width: 104px; }
+
+.color {
+    column-gap: 16px;
+}
+
+.color > .sample {
+    flex-grow: 1;
+    min-width: 72px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+}
+
+.form { row-gap: 14px; }
+.form > .field { row-gap: 4px; }
