@@ -3,12 +3,13 @@
 use std::rc::Rc;
 
 use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
-use smudge_core::geometry::{Color, Corners, PixelRect, Rect, Size};
+use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect, Size};
 use smudge_core::paint::{DisplayList, External, FrameKey, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::style::px;
+use smudge_core::style::{Overflow, px};
 use smudge_core::widget::panel;
 use smudge_cpu::{CpuRenderer, XrgbRenderer};
+use smudge_test::Harness;
 
 const SIDE: u32 = 60;
 
@@ -263,4 +264,43 @@ fn keys_bring_buffers_of_any_age_up_to_date_and_find_a_skipped_frame() {
         let expected: Vec<_> = (0..count).chain(9..9 + count).collect();
         assert_eq!(whole, expected, "only new buffers and those from before");
     }
+}
+
+#[test]
+fn a_scroll_over_an_opaque_ground_moves_and_repaints_like_a_full_frame() {
+    let offset = RwSignal::new(Point::default());
+    let at = offset.clone();
+    let mut harness = Harness::new(120.0, 160.0, 1.25, move || {
+        let row = |at: u32| {
+            let shade = (at * 37 % 200) as u8;
+            panel()
+                .shrink(0.0)
+                .height(px(17.6))
+                .background(Color::rgb(shade, 90, 200 - shade))
+        };
+        let list = panel()
+            .column()
+            .grow(1.0)
+            .overflow(Overflow::Scroll)
+            .scroll_offset(move || at.get());
+        panel()
+            .column()
+            .padding(px(4.0))
+            .width(px(120.0))
+            .height(px(160.0))
+            .background(Color::rgb(20, 30, 40))
+            .child(list.children((0..60).map(row)))
+    });
+    harness.frame();
+    let mut moved = 0;
+    for step in 1..30 {
+        offset.set(Point {
+            x: 0.0,
+            y: (step * 7 % 40) as f32 * 4.0,
+        });
+        harness.frame();
+        moved += usize::from(harness.list().moves().is_some());
+        harness.assert_matches_full_repaint();
+    }
+    assert!(moved > 10, "only {moved} frames moved pixels");
 }

@@ -80,6 +80,18 @@ S34 loads its photos twice: with `load_image_display`, and with `load_image_prev
 | `load_image_preview` | 1,465 MiB | 1.5 to 2.0 GB | 1,481 to 2,154 ms |
 | `load_image_display` | 2.9 MiB | 51 to 52 MB | 692 to 1,328 ms |
 
+## Less work for each pixel, headless
+
+These comparisons ran on a Ryzen 7 7700 in CPU damage mode at scale 1, with one raster thread pinned to one logical CPU. The builds took turns in short runs on a shared machine, and the tables give the median over the runs of each run's median raster time.
+
+A frame starts from the clear color. When the first operation is an opaque, square fill that covers all of a damaged rectangle, nothing of that color can show, so the rectangle is not cleared. A fill inside a clip, an offset or a group does not count.
+
+| Scene | Always cleared | Cleared only where it shows |
+|---|---:|---:|
+| S3 | 118.5 µs | 69.0 µs |
+
+In the other scenes the clear shows or is a small part of the work. In builds that start every function on a boundary of 64 bytes, none of their raster medians grew by more than 1.3 percent on a quiet machine. Without that boundary, the place that the linker gives a function can change S2, S31 and S32 by 10 to 30 percent on its own. In S2 a branch in the walk over the display list is then predicted worse, although the number of instructions stays the same.
+
 ## On a desktop, CPU renderer
 
 These historical runs used a Ryzen 7 7700 on Linux and one raster thread. Headless frames are 1280 by 800 (S2: 1920 by 1080) and include everything up to finished pixels. Window frames add the copy to the window buffer and were drawn in a tiled window of 1270 by 1388.

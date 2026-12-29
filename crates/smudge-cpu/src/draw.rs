@@ -1647,6 +1647,29 @@ pub(crate) fn warm_glyphs(
         .all(|(key, _, _)| cache.entry(key, &run.font, &run.coords, ink).is_some())
 }
 
+/// Returns whether the first operation of `items` replaces every pixel of
+/// `rect`, so that nothing of what was there shows.
+///
+/// Only an opaque, square fill outside every clip, offset and group counts.
+pub(crate) fn hides(items: &[DisplayItem], scale: f32, rect: PixelRect) -> bool {
+    let Some(DisplayItem::Op(PaintOp::FillRect {
+        rect: fill,
+        radius,
+        color,
+    })) = items.first()
+    else {
+        return false;
+    };
+    color.a == 255
+        && Shape::new(*fill, *radius, scale).is_some_and(|shape| {
+            shape.radius == Corners::ZERO
+                && shape.x0 <= rect.x as f32
+                && shape.y0 <= rect.y as f32
+                && shape.x1 >= (rect.x + rect.width) as f32
+                && shape.y1 >= (rect.y + rect.height) as f32
+        })
+}
+
 /// A rectangle in physical pixels whose corners are quarter ellipses.
 ///
 /// Each corner's ellipse is centered `radius` in and `vertical` down or up

@@ -8,7 +8,7 @@ use smudge_core::paint::{DisplayItem, FrameKey, PaintOp, PixelMove, Shift};
 use smudge_core::renderer::Renderer;
 use tiny_skia::Pixmap;
 
-use crate::draw::{Canvas, GlyphMasks, Layers, RasterPlan, Step, Surface, Walked, walk};
+use crate::draw::{Canvas, GlyphMasks, Layers, RasterPlan, Step, Surface, Walked, hides, walk};
 use crate::glows::Glows;
 use crate::glyph_cache::GlyphCache;
 use crate::paths::PathScratch;
@@ -28,8 +28,8 @@ mod spare;
 /// repaints only the damaged rectangles of each frame.
 ///
 /// Every frame leaves the surface equal to a full repaint of the display list.
-/// Each damaged rectangle is cleared and redrawn in place, and every other
-/// pixel is left untouched. A pixel's value depends only on its position and
+/// Each damaged rectangle is redrawn in place, from the clear color or from an
+/// opaque fill that hides it, and every other pixel is left untouched. A pixel's value depends only on its position and
 /// the operations covering it, so redrawing a rectangle gives the same bytes a
 /// full repaint would.
 ///
@@ -686,7 +686,8 @@ pub(crate) fn inside_surface(rect: PixelRect, width: u32, height: u32) -> bool {
     right <= u64::from(width) && bottom <= u64::from(height)
 }
 
-/// Clears `rect` and repaints every planned operation that reaches into it,
+/// Clears `rect`, unless the first operation hides it all, and repaints every
+/// planned operation that reaches into it,
 /// drawing each group into a layer of `layers` over the part of the group
 /// inside `rect` and blending it at the group's opacity, and each clip with
 /// partly covered pixels through its clip shape's coverage.
@@ -698,7 +699,9 @@ fn paint_rect(
     plan: &RasterPlan,
     rect: PixelRect,
 ) {
-    canvas.clear(rect, clear);
+    if !hides(items, canvas.scale, rect) {
+        canvas.clear(rect, clear);
+    }
     for step in plan.steps() {
         match *step {
             Step::Op(planned) => {
@@ -723,7 +726,8 @@ fn paint_rect(
     }
 }
 
-/// Clears `rect` and repaints every operation that reaches into it, walking
+/// Clears `rect`, unless the first operation hides it all, and repaints every
+/// operation that reaches into it, walking
 /// the display list once with `rect` as the clip it repaints.
 ///
 /// A clip whose pixels need coverage opens a layer of `layers` for the
@@ -739,10 +743,12 @@ fn paint_single(
     rect: PixelRect,
     height: u32,
 ) {
-    canvas.clear(rect, frame.clear_color);
     let width = canvas.surface.0;
     let scale = frame.scale;
     let items = frame.list.items();
+    if !hides(items, scale, rect) {
+        canvas.clear(rect, frame.clear_color);
+    }
     let mut depth = 0usize;
     walk(
         |item| match item {

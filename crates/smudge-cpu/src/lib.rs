@@ -3,7 +3,7 @@
 //!
 //! The rasterizer replays a display list into a premultiplied RGBA surface that
 //! survives between frames, so untouched pixels cost nothing. Each damaged
-//! rectangle is cleared and redrawn in place, with drawing clipped to it.
+//! rectangle is redrawn in place, with drawing clipped to it.
 //! Glyphs are drawn from a cache of alpha masks that rasterizes each glyph
 //! once per size and subpixel phase. Offset scopes in the display list move
 //! the operations and clips they wrap.
