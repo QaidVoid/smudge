@@ -98,9 +98,9 @@ cargo test --workspace --all-features
 cargo test --release -p smudge-core --test frame
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 ! grep -q 'source = "git+' Cargo.lock
-RUSTFLAGS="-D warnings" cargo check --target wasm32-unknown-unknown --features smudge/devtools,smudge/terminal,smudge/image-jpeg,smudge/image-gif,smudge/image-svg,smudge/image-webp,smudge/image-ico -p smudge-core -p smudge-cpu -p smudge-image -p smudge-platform -p smudge-text -p smudge-widgets -p smudge-markdown -p smudge-devtools -p smudge
+RUSTFLAGS="-D warnings" cargo check --target wasm32-unknown-unknown --features smudge/devtools,smudge/terminal,smudge/locale,smudge/image-jpeg,smudge/image-gif,smudge/image-svg,smudge/image-webp,smudge/image-ico -p smudge-core -p smudge-cpu -p smudge-image -p smudge-platform -p smudge-text -p smudge-widgets -p smudge-markdown -p smudge-devtools -p smudge -p smudge-locale
 RUSTFLAGS="-D warnings" cargo check --target wasm32-unknown-unknown -p docs-check --tests
-RUSTFLAGS="-D warnings" cargo check --target aarch64-linux-android --features smudge/devtools,smudge/terminal,smudge/image-jpeg,smudge/image-gif,smudge/image-svg,smudge/image-webp,smudge/image-ico -p smudge-core -p smudge-cpu -p smudge-image -p smudge-platform -p smudge-text -p smudge-widgets -p smudge-markdown -p smudge-devtools -p smudge -p smudge-a11y -p smudge-android
+RUSTFLAGS="-D warnings" cargo check --target aarch64-linux-android --features smudge/devtools,smudge/terminal,smudge/locale,smudge/image-jpeg,smudge/image-gif,smudge/image-svg,smudge/image-webp,smudge/image-ico -p smudge-core -p smudge-cpu -p smudge-image -p smudge-platform -p smudge-text -p smudge-widgets -p smudge-markdown -p smudge-devtools -p smudge -p smudge-locale -p smudge-a11y -p smudge-android
 tests/consumers/check.sh
 ```
 
