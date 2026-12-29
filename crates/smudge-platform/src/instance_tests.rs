@@ -565,11 +565,11 @@ mod on_unix {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_lock_that_fails_is_not_the_one_of_another_process() {
-        const PATH_ALONE: i32 = 0o10_000_000;
+        use rustix::fs::{Mode, OFlags};
         let directory = Directory::new();
-        let mut options = OpenOptions::new();
-        std::os::unix::fs::OpenOptionsExt::custom_flags(options.read(true), PATH_ALONE);
-        let unlockable = options.open(&directory.0).expect("it is there");
+        let flags = OFlags::PATH | OFlags::CLOEXEC;
+        let unlockable = rustix::fs::open(&directory.0, flags, Mode::empty());
+        let unlockable = File::from(unlockable.expect("it is there"));
         assert!(takes(&unlockable).is_err());
     }
 
