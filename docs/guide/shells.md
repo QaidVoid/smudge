@@ -18,7 +18,7 @@ let options = WindowOptions {
 
 The first window of a shell stays hidden, because it lives as long as the app while monitors and the strips on them come and go. A hidden window has no surface, reserves no space and appears in no list of the compositor. Its build closure still runs, and what that creates lives until the run ends.
 
-The role of the first window chooses what the app can show. After `layer`, the app opens layer surfaces, [popups](#menus-and-other-popups) and [ordinary windows](#ordinary-windows).
+From there the app opens layer surfaces, [popups](#menus-and-other-popups) and [ordinary windows](#ordinary-windows). An app that starts with an ordinary window opens layer surfaces too.
 
 On a compositor without the protocol the run ends at once with `PlatformError::Unsupported(Capability::LayerShell)`, also when the first window is hidden.
 
@@ -287,7 +287,7 @@ fn editor_button() -> impl IntoElement {
 | Error | When | What to do |
 |---|---|---|
 | `TokenError::NoPress` | Nobody clicked, tapped or typed, as in a timer. | Start the program without a token. |
-| `TokenError::Unsupported` | The compositor has no `xdg_activation_v1`, or the app has no layer surface as its first window. | Start the program without a token. |
+| `TokenError::Unsupported` | The compositor has no `xdg_activation_v1`, or the app runs on X11. | Start the program without a token. |
 | `TokenError::Unanswered` | The compositor did not answer within a second, or the run ended before. | Start the program without a token. |
 
 - **Call `pass_token` for every program that the app starts,** also with `None`. The shell itself may have been started with a token, which stays in its environment, and a program that inherits it could take the focus with it. `pass_token` removes it from the command.
@@ -337,7 +337,7 @@ fn settings_button() -> impl IntoElement {
 
 ### Hiding a window
 
-An app that starts with a layer surface can take its windows and layer surfaces off the screen and show them again. For an app of ordinary windows see [Hiding a window](/guide/rendering#hiding-a-window). This button shows and hides a window with notes:
+A shell can take its windows and layer surfaces off the screen and show them again, as [any app can](/guide/rendering#hiding-a-window). This button shows and hides a window with notes:
 
 ```rust
 fn notes_button() -> impl IntoElement {
@@ -388,7 +388,7 @@ fn bar_with_a_gap() -> impl IntoElement {
 - The parts are in the logical pixels of the window. They stay until the next call, so follow the size and the content in an effect, as here.
 - An empty list lets every click through, and `None` takes clicks in the whole window again.
 - What the surface draws stays the same. The shadow of a popup takes no clicks in any case.
-- It works for layer surfaces, popups and ordinary windows of an app that starts with a layer surface. Everywhere else `commands::supports(Capability::InputRegion)` is `false`, and the command does nothing but warn once.
+- It works for layer surfaces, popups and ordinary windows, on Wayland and on X11. Everywhere else `commands::supports(Capability::InputRegion)` is `false`, and the command does nothing but warn once.
 
 ### Blurring what is behind
 
@@ -737,7 +737,7 @@ fn taskbar() -> Element<Panel> {
 - When its scope ends, the taskbar stops the list and destroys the handles. Otherwise the compositor goes on to send events for them.
 - Not every compositor has this protocol, and there `follow_windows` returns `None`.
 - Some know only `ext-foreign-toplevel-list-v1`, from `wayland-protocols` in version 0.32 with the features `client` and `staging`. It tells which windows there are, and cannot activate them.
-- `connection()` is `None` in an app of ordinary windows, and outside of the run. The module exists on Linux only.
+- `connection()` is `None` in a session on X11, and outside of the run. The module exists on Linux only.
 - The types come from `wayland-client` 0.31, which the module exports. Take crates with protocols in a version that uses the same one. A move of Smudge to an incompatible version of `wayland-client` is a breaking change.
 - `run` ends with the owner of the code that calls `on_events`.
 - `registry_queue_init` and `roundtrip` wait for the compositor. Use them to start and to end with, and not in `run`.
@@ -747,7 +747,6 @@ fn taskbar() -> Element<Panel> {
 
 ## What does not work yet
 
-- **An app that starts with an ordinary window shows no layer surfaces.** They fail with `SurfaceError::Unsupported(Capability::LayerShell)`. Start with a layer surface, which can be hidden.
 - **The buttons, rings and strips beside a tablet do nothing.** The wheel on the side of some pens does nothing either.
 - **The cursor needs `cursor-shape-v1` or a cursor theme.** Without the protocol, Smudge reads the theme that `XCURSOR_THEME` and `XCURSOR_SIZE` name, or the one called `default`, and shows the first picture of an animated cursor. Without either, the compositor decides what the cursor looks like, and `Cursor::Hidden` does not hide it.
 - **A layer surface keeps the size it was opened with.** Only the compositor changes it.

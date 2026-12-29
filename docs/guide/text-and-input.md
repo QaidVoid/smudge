@@ -386,7 +386,7 @@ use smudge::core::input::ImePurpose;
 let age = text_input(RwSignal::new(String::new())).purpose(ImePurpose::Number);
 ```
 
-It checks nothing. The field still takes any text, so check the value where you use it. The keyboard decides which keys it shows. [Android](/guide/android#text-input-and-the-keyboard) learns each purpose, and so does an input method on Wayland when the first window of the app has the role `SurfaceRole::Layer`. Everywhere else these four change no keyboard.
+It checks nothing. The field still takes any text, so check the value where you use it. The keyboard decides which keys it shows. [Android](/guide/android#text-input-and-the-keyboard) learns each purpose, and so does an input method on Wayland. Everywhere else these four change no keyboard.
 
 The input also has [`on_key_first`](#area-keys) to handle keys before its editor, but returning `Handled::No` leaves it single-line.
 
@@ -409,7 +409,7 @@ While an input method composes, for example typing pinyin for Chinese or romaji 
 
 ### Clipboard
 
-Copy, cut and paste use the system clipboard on the desktop. Wayland uses the compositor's data-control protocol when available. Otherwise, a Wayland window uses its core data device, including on GNOME. Copy on that route needs keyboard focus and a recent input event on the current seat. If neither route is available, Smudge tries the regular desktop clipboard (including Xwayland), then falls back to an in-memory clipboard inside the application. In a browser, copy, cut and paste use the browser’s plain-text clipboard events while the canvas has focus. Custom widgets can handle the same actions with `Element::on_clipboard`. Outside a clipboard event, a copy such as one from a button press asks the browser to write the text during the press, and reading the clipboard is unavailable. On Android the app can read the clipboard only while the person pastes, as [On Android](/guide/android#platform-services) describes.
+Copy, cut and paste use the system clipboard on the desktop. Wayland uses the compositor's data-control protocol when available. Otherwise, a Wayland window uses its core data device, including on GNOME. Copy on that route needs keyboard focus and a recent input event on the current seat. If neither route is available, Smudge falls back to an in-memory clipboard inside the application. In a browser, copy, cut and paste use the browser’s plain-text clipboard events while the canvas has focus. Custom widgets can handle the same actions with `Element::on_clipboard`. Outside a clipboard event, a copy such as one from a button press asks the browser to write the text during the press, and reading the clipboard is unavailable. On Android the app can read the clipboard only while the person pastes, as [On Android](/guide/android#platform-services) describes.
 
 A single-line input flattens line breaks into spaces, so multi-line clipboard content, an input method commit or a write to the signal stays one line, and the input writes that line back to the signal. A paste into a text area keeps the breaks.
 
@@ -932,15 +932,14 @@ What reaches the app depends on the system:
 
 | System | Fingers | Pinch on a touchpad | Pan on a touchpad | Pen |
 |---|---|---|---|---|
-| Linux on Wayland | Touch | Not reported | Wheel | Not reported |
-| Linux beside a [desktop shell](shells.md) | Touch | `InputEvent::Pinch` | Wheel with two fingers, `InputEvent::Pan` with more | As a pen, with pressure and tilt |
-| Linux on X11 | Touch | Not reported | Wheel | As the mouse |
+| Linux on Wayland | Touch | `InputEvent::Pinch` | Wheel with two fingers, `InputEvent::Pan` with more | As a pen, with pressure and tilt |
+| Linux on X11 | Touch | Not reported | Wheel | As a pen, with pressure and tilt |
 | Windows | Touch, with pressure if the device has it | Not reported | Wheel | As a finger, with pressure |
 | macOS | No touch screens | `InputEvent::Pinch` | Wheel | As the mouse |
 | Web | Touch, with pressure if the browser has it | Not reported | Wheel | As the mouse |
 | Android | Touch, with pressure | As two fingers on a touch screen | As two fingers on a touch screen | As a pen, with pressure and tilt |
 
-`InputEvent::Pan` is for systems that report a pan apart from the wheel, as an app with layer surfaces hears of a swipe with three fingers. Many compositors keep such a swipe for themselves. Only Android and an app whose first window is a [layer surface](shells.md) on Wayland report a pen as a pen. Elsewhere `PointerKind::Pen` reaches an app only from events that it or its [host program](./embedding#input-and-focus) builds.
+`InputEvent::Pan` is for systems that report a pan apart from the wheel, as an app on Wayland hears of a swipe with three fingers. Many compositors keep such a swipe for themselves. Only Android and Linux report a pen as a pen. Elsewhere `PointerKind::Pen` reaches an app only from events that it or its [host program](./embedding#input-and-focus) builds.
 
 **Moving from an earlier version.** Every pointer variant of `InputEvent` has a `pointer` field, and `PointerLeft` has fields where it had none. Code that builds events of the mouse calls `InputEvent::pointer_moved`, `pointer_down`, `pointer_up` and `pointer_left`. Code that matches them adds `..`:
 

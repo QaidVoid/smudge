@@ -146,7 +146,7 @@ Every window belongs to the same app, on the same thread. Signals, timers, style
 | `state()` | `Opening`, `Open`, `Closed`, or `Failed` with the reason. A binding or an effect that reads it reruns when it changes. |
 | `close()` | Closes the window. |
 | `set_visible(visible)` | Takes the window off the screen, or [shows it again](#hiding-a-window). |
-| `focus()` | Asks the window system to bring the window to the front. It can decline, so call it in the handler of the click or the key that asks for the window. On Wayland, only the ordinary windows of [a desktop shell](shells.md#ordinary-windows) can ask. |
+| `focus()` | Asks the window system to bring the window to the front. It can decline, so call it in the handler of the click or the key that asks for the window. On Wayland, only ordinary windows can ask, and the compositor needs `xdg_activation_v1`. |
 
 A window belongs to the code that opened it. It closes when the owner of that code is cleaned up, for example because the widget whose handler opened it went away, and a window that itself opened others closes them with it. Dropping the handle closes nothing.
 
@@ -268,7 +268,7 @@ fn notes() -> impl IntoElement {
 - **A later process waits four seconds at the most.** `InstanceError::NoPrimary` says that another process has the lock but does not listen. `InstanceError::Unacknowledged` says that the app did not answer within a second, for example because it is busy. It may still take the arguments later, so do not send them again.
 - **The arguments come from another process** of the same person. Check them as you check those of `main`. All of them together have room for one mebibyte.
 - **Relative paths belong to `start.cwd`,** not to the directory of the app that runs.
-- **Coming to the front is up to the system.** On Wayland an app that starts with a layer surface has [`wayland::focus_with`](/guide/shells#ordinary-windows) for the token of the start.
+- **Coming to the front is up to the system.** On Wayland an app has [`wayland::focus_with`](/guide/shells#ordinary-windows) for the token of the start.
 
 This is tested on Linux. The processes meet in `$XDG_RUNTIME_DIR` there, which has to belong to the person alone, in the temporary directory of the person on macOS and in the local application data on Windows. The web, Android and iOS have no such function, because the system runs an app once by itself.
 
@@ -307,7 +307,7 @@ A window without decorations needs a way to be moved, resized and closed. [`wind
 
 `maximized()` reads whether the window is maximized, and a binding that reads it reruns when that changes, so a header can swap its maximize icon or hide its resize handles. `fullscreen()`, `resizable()`, `title()` and `tiled()` work the same way. `tiled()` names the edges that touch another window or the edge of the screen. It stays empty except in the [windows of a desktop shell](./shells#ordinary-windows), because Smudge does not hear of that elsewhere. On the web every command does nothing and `maximized()` stays `false`, as [the web guide](/guide/web) explains.
 
-Every desktop maximizes and minimizes windows, and the menu exists on Wayland and Windows. `commands::supports` tells with `Capability::Maximize`, `Capability::Minimize`, `Capability::Fullscreen` and `Capability::WindowMenu`. Where one is missing, `minimize`, `set_fullscreen` and `show_menu` do nothing, and a warning says so once. The same holds for `set_position`, `set_level` and `set_taskbar` with `Capability::Position`, `Capability::Level` and `Capability::TaskbarExclusion`, which an ordinary Wayland window never has.
+Every desktop maximizes and minimizes windows, and the menu exists on Wayland, on Windows and with some window managers on X11. `commands::supports` tells with `Capability::Maximize`, `Capability::Minimize`, `Capability::Fullscreen` and `Capability::WindowMenu`. Where one is missing, `minimize`, `set_fullscreen` and `show_menu` do nothing, and a warning says so once. The same holds for `set_position`, `set_level` and `set_taskbar` with `Capability::Position`, `Capability::Level` and `Capability::TaskbarExclusion`, which an ordinary Wayland window never has.
 
 A command asks, and the window system decides. Read the answer with `size()`, `fullscreen()` or `maximized()`, and do not keep a state of your own beside it:
 

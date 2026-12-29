@@ -16,15 +16,15 @@ Apps see only `run` and its options. The parts that [another crate's window](#a-
 | The queue of window commands | Carrying out commands, cursors and input method requests |
 | The devtools overlay | Input translation, the clipboard and drag and drop |
 
-`Backend` is an enum with one variant for each backend in the build. Desktop and web windows share the winit backend. One variant holds a window that another crate provides. Test builds add a window system in memory, which runs on a virtual clock.
+`Backend` is an enum with one variant for each backend in the build. Linux has a backend for [Wayland](#the-clipboard-and-drops-on-wayland) and one for [X11](#windows-on-x11), which `smudge-platform` brings itself. Windows, macOS, the BSDs and the web share the winit backend. One variant holds a window that another crate provides. Test builds add a window system in memory, which runs on a virtual clock.
 
-On Linux, the first window chooses the backend of the run. A layer surface starts the Wayland backend of `smudge-platform` itself, in `wayland.rs`, and an ordinary window starts winit. With `SMUDGE_BACKEND=native` in the environment, an ordinary first window of a debug build starts the Wayland backend too, and the app can then open layer surfaces beside it. A release build does not read the variable, so that the linker can leave the Wayland backend out of every app that never makes a `LayerAttributes`. That is about a tenth of a small app. A build without the `wayland` and the `x11` feature does not read it either. An unset or empty variable changes nothing, and any other value ends the run with an error, as an unknown value of `SMUDGE_RENDERER` does. Only the chosen backend connects to the window system. Without a Wayland session, `native` starts the [X11 backend](#windows-on-x11) of `smudge-platform` where `DISPLAY` names a server and the build has the `x11` feature. It does not fall back to winit.
+On Linux, the session chooses the backend of the run, in `Prepared::new` of `window.rs`. Wayland comes first, where `WAYLAND_DISPLAY` or `WAYLAND_SOCKET` is set and not empty, and X11 where only `DISPLAY` is. When the compositor cannot be reached and `DISPLAY` names a server, the app opens its windows there and a warning says so. An app that starts with a layer surface does not fall back, because X11 has none. A build for one window system uses that one alone, and its error names the feature that the session needs. Only the chosen backend connects.
 
-The variable is for work on these backends.
+Neither backend loads a library of the window system. Both speak its protocol over a socket, in plain Rust. Only the GPU renderer brings libraries along, because a graphics driver wants the pointer of a connection that the C library made. A build with `gpu` therefore uses `libwayland-client` for the connection on Wayland, and `libxcb` on X11 once a window draws on the GPU.
 
 Everything in the left column that belongs to one window lives in a `Pane`, in `driver/pane.rs`: the presenter, the pacing, the accessibility tree and the devtools overlay. The driver keeps the panes of the open windows in a list, and [several windows](#several-windows) says how it runs them.
 
-On Wayland, the backend behind layer surfaces decides which of its windows a screen reader gets. A window has an adapter from its first surface until it hides, and while the session is locked only the surfaces of the lock have one. An adapter that ends first replaces its tree by an empty window, because it leaves the message bus on a thread of its own and could be read until then. A request names the adapter that it came through, so one that was meant for an earlier adapter reaches no window. While the app waits for a lock, the loop reads what the compositor sent before it serves a request, or the request could overtake the answer.
+On Wayland, the backend decides which of its windows a screen reader gets. A window has an adapter from its first surface until it hides, and while the session is locked only the surfaces of the lock have one. An adapter that ends first replaces its tree by an empty window, because it leaves the message bus on a thread of its own and could be read until then. A request names the adapter that it came through, so one that was meant for an earlier adapter reaches no window. While the app waits for a lock, the loop reads what the compositor sent before it serves a request, or the request could overtake the answer.
 
 ## What crosses the seam
 
@@ -180,17 +180,19 @@ When two seats write in one window, the composed text belongs to the one that co
 
 ## The clipboard and drops on Wayland
 
-`wayland_data_device.rs` holds the clipboard and the file drags of a connection, for both backends on Wayland. It has an event queue of its own, and a second object for each seat, which tells it the serials that a copy needs.
+`wayland_data_device.rs` holds the clipboard and the file drags of a connection, for the backend on Wayland and for the windowing library on the BSDs. It has an event queue of its own. A copy and a drag need the serial of a press, and the text counts only while the app has the keyboard. On Linux the backend tells it what its keyboards, pointers and touch screens hear, so each device is bound once. On the BSDs it binds them a second time, because the windowing library keeps the serials to itself.
+
+A copy waits for the compositor inside the app's code, where the events of the windows wait too. So the app can have lost the keyboard without knowing it yet, and the compositor can have the text although the app heard no answer. Such a copy counts as failed, but its source stays until the loop has heard everything that was read before the answer.
 
 A drag that leaves the app starts there too, with the serial of the press that is still held. Without such a press the drag stays in the app. The compositor reports the drag over the app's own windows like any other one, with an offer that has a random type of this drag. The offer with that type goes to the app as its own drag, and nothing is read from it. A drag ends for the app with `dnd_finished` or `cancelled` of its source.
 
-A window of the windowing library does not tell when the shared socket has news for that queue. A thread reads the socket there. The backend for layer surfaces reads its socket itself, in the one place where its loop sleeps, and the thread follows only the pipes of drags. It sleeps while there are none. An event that something else reads, such as a roundtrip of the app, rings the bell of the loop.
+The windowing library does not tell when the shared socket has news for that queue, so a thread reads the socket on the BSDs. The backend on Linux reads its socket itself, in the one place where its loop sleeps, and the thread follows only the pipes of drags. It sleeps while there are none. An event that something else reads, such as a roundtrip of the app, rings the bell of the loop.
 
 A paste into a field reads the pipe in a thread of its own, and the text comes back as a message. The thread ends after a second without a byte, and after ten seconds in any case. The field keeps its pastes in a queue, so a slow program cannot change their order.
 
 A copy waits until the compositor offers the app its own text back, and `Clipboard::get` until the other program closed its end of the pipe. Each takes a second at most, and the loop reads no socket in that time, so the wait reads it. The events for the windows stay in their queue until the wait is over, and keep their order. The wait reads only what is there already, because a thread of the app may be about to read the socket as well, and the library lets both read only together.
 
-Each seat has a clipboard of its own on this route. While the app handles a press, the backend for layer surfaces names the seat of that press, so a key pastes what the same person copied. At any other time, and in windows of the windowing library, the seat that typed last counts.
+Each seat has a clipboard of its own on this route. While the app handles a press, the backend on Linux names the seat of that press, so a key pastes what the same person copied. At any other time, and on the BSDs, the seat that typed last counts.
 
 The text that was selected last goes the same ways, through the data control protocol or through `zwp_primary_selection_v1` in `wayland_data_device/primary.rs`. The app sets it without waiting for the compositor. Whether it still has that text shows in the offer, which carries a mark of its own for each selection.
 
@@ -198,7 +200,7 @@ What the other program sends is not trusted. A paste ends at 64 MiB and a list o
 
 ## Fingers on Wayland
 
-The fingers on layer surfaces and their popups come from `wl_touch`, in `wayland/touch.rs`. The compositor numbers the fingers of each seat from zero and uses a number again, so the app gets a new number for every finger. A finger stays with the window it went down on until it is up, also when it moves over a menu that opened meanwhile. When the compositor cancels the fingers, or their screen or their seat goes, what they held ends without a tap.
+The fingers come from `wl_touch`, in `wayland/touch.rs`. The compositor numbers the fingers of each seat from zero and uses a number again, so the app gets a new number for every finger. A finger stays with the window it went down on until it is up, also when it moves over a menu that opened meanwhile. When the compositor cancels the fingers, or their screen or their seat goes, what they held ends without a tap.
 
 The press of a finger belongs to its motions and its release, as that of a button does. A long press comes from a timer, which has no press of its own. What the app does between the events therefore belongs to the finger that went down last, as long as it is down. What it does on an event without a press, such as a motion of the mouse, has none.
 
@@ -220,7 +222,7 @@ The objects of the buttons beside a tablet are destroyed. A pad waits until the 
 
 ## Windows on X11
 
-The backend for X11 is in `x11.rs` and the files in `x11/`. An app gets it only with `SMUDGE_BACKEND=native` in a debug build. One connection in plain Rust carries all windows, and one thread sleeps until that connection or a service has news. An event only changes what a window's `Shown` holds. The loop looks at that afterwards, so no code of the app runs while an event is read.
+The backend for X11 is in `x11.rs` and the files in `x11/`. One connection in plain Rust carries all windows, and one thread sleeps until that connection or a service has news. An event only changes what a window's `Shown` holds. The loop looks at that afterwards, so no code of the app runs while an event is read.
 
 **Presenting.** The window keeps its last frame and sends the damage of the next one. The pixels go through shared memory where the server is on the same machine and has MIT-SHM 1.2, and in the requests themselves otherwise, in strips that fit the longest request. While the server still reads the memory, the next frame waits. What another window covered and uncovered is sent again without a frame. Present tells when the next frame is due, and a clock does where the server has no Present. A visual with other masks, another byte order or 16 bits gets converted pixels.
 
@@ -400,7 +402,7 @@ export SMUDGE_MUTTER=$(crates/smudge-platform/tests/support/mutter.sh target/mut
 
 It has no protocol for a program that plays an input device, so the checks move its pointer and press its keys over its message bus.
 
-Each check of an ordinary window runs twice, once on winit and once with `SMUDGE_BACKEND=native`, where its name begins with `native`. The checks of `servers.rs` itself and of `support/hiding.rs` do so without being asked. A check with an ordinary window in another file belongs in `WITH_WINDOWS`. A check that says nothing about the native backend is listed in `NOT_NATIVE` with the reason, which the run prints, and one with `x11` in its name never runs there. The checks in `ON_NATIVE_X11` run a third time without winit on the X server beside the compositor, and their names begin with `native-x11`. What needs no window manager, or plays it, runs on a second X server inside the compositor, in `support/x11.rs` and `support/x11_windows.rs`.
+The checks in `AGAIN_ON_X11` run a second time on the X server beside the compositor, and their names begin with `x11`. `WITHOUT_WINDOWS` lists those that open no window. What needs no window manager, or plays it, runs on a second X server inside the compositor, in `support/x11.rs` and `support/x11_windows.rs`. What the keys and the mouse say in a window is compared with recorded lines, in the text files beside the checks.
 
 A build for one window system runs the checks of that system alone, and the ones of the other are left out:
 
