@@ -9,6 +9,7 @@ use std::time::Duration;
 use proptest::prelude::*;
 use smudge_core::animation::Spring;
 use smudge_core::element::{Element, Placement};
+use smudge_core::filter::Filter;
 use smudge_core::geometry::{Color, PixelRect, Point, Rect};
 use smudge_core::input::Key;
 use smudge_core::reactive::{RwSignal, prelude::*};
@@ -188,6 +189,38 @@ fn a_scale_of_zero_draws_nothing_and_takes_no_press() {
         assert_eq!(presses.get(), 0);
         assert!((0..100).all(|at| is_empty(&harness, at, 50) && is_empty(&harness, 50, at)));
     }
+}
+
+/// Requires the pixels of `view` from a list that leaves out what no clip shows
+/// to equal those from a list with everything.
+fn assert_nothing_is_missing(view: impl Fn() -> Element<Panel> + Clone + 'static) {
+    for scale in [1.0, 1.25, 2.0] {
+        let mut part = Harness::new(120.0, 120.0, scale, view.clone());
+        part.frame();
+        let mut whole = Harness::new(120.0, 120.0, scale, view.clone());
+        whole.app().mark_pieces();
+        whole.frame();
+        part.assert_matches(&whole);
+    }
+}
+
+#[test]
+fn what_shares_a_pixel_with_the_edge_of_a_narrowed_clip_is_drawn() {
+    assert_nothing_is_missing(|| {
+        let beside = inked(110.0, 0.0, 40.0, 100.0);
+        let clip = inked(10.3, 10.0, 100.0, 100.0).clip(true).child(beside);
+        panel().child(clip.transform(Transform::new().scale_xy(0.02, 1.0)))
+    });
+}
+
+#[test]
+fn a_blur_in_a_narrowed_clip_reaches_as_far_as_on_the_screen() {
+    assert_nothing_is_missing(|| {
+        let beside = inked(150.0, 20.0, 60.0, 40.0).filter(Filter::new().blur(8.0));
+        let clip = inked(10.0, 10.0, 100.0, 100.0).background(Color::WHITE);
+        let clip = clip.clip(true).child(beside);
+        panel().child(clip.transform(Transform::new().scale_xy(0.1, 1.0)))
+    });
 }
 
 #[test]

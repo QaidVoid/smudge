@@ -73,6 +73,7 @@ impl WidgetTree {
         for (_, node) in self.nodes.iter_mut() {
             node.measures.clear();
             node.forgot_measure = false;
+            node.extent.set(super::display_list_pass::UNKNOWN);
             self.taffy
                 .mark_dirty(node.taffy)
                 .expect("every widget node has a live layout node");

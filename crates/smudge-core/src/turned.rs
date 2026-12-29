@@ -43,6 +43,19 @@ impl Laid {
     };
 }
 
+/// Returns whether there is more than `room` between two rectangles, across or
+/// down, and more than the rounding of far coordinates takes away.
+fn are_apart(one: Rect, other: Rect, (across, down): (f32, f32)) -> bool {
+    let apart = |from: f32, to: f32, room: f32| {
+        let far = from.abs().max(to.abs()).min(1.0e6);
+        from - to > room + far * 4.0e-6
+    };
+    apart(one.x0, other.x1, across)
+        || apart(other.x0, one.x1, across)
+        || apart(one.y0, other.y1, down)
+        || apart(other.y0, one.y1, down)
+}
+
 /// Returns whether a node with `style` needs a plane of its own. One with a
 /// blur does, because what lies outside of the clips around it shows inside
 /// them.
@@ -267,15 +280,53 @@ impl WidgetTree {
         if plane.laid.blur <= 0.0 {
             return rect;
         }
-        let around = self.planes.to_window(plane.around).stretch() * f64::from(self.scale);
-        let stretch = plane.laid.by.stretch();
-        let room = filter::reach(plane.laid.blur, stretch * around) / around as f32;
+        let around = self.planes.to_window(plane.around);
+        let stretch = plane.laid.by.stretch() * around.stretch() * f64::from(self.scale);
+        let reach = filter::reach(plane.laid.blur, stretch) / self.scale;
+        // The blur reaches as far on both axes of the window, which can be a
+        // different length on each axis of the plane.
+        let Some(back) = around.inverse() else {
+            return rect;
+        };
+        let across = reach * (back.xx.abs() + back.yx.abs());
+        let down = reach * (back.xy.abs() + back.yy.abs());
         Rect::new(
-            rect.x0 - room,
-            rect.y0 - room,
-            rect.x1 + room,
-            rect.y1 + room,
+            rect.x0 - across,
+            rect.y0 - down,
+            rect.x1 + across,
+            rect.y1 + down,
         )
+    }
+
+    /// Returns whether no pixel shows both something of `child` or its subtree
+    /// and something of `clip`. Both lie on the plane of `id`, the parent.
+    ///
+    /// The edges are soft over a pixel of the window, which can be any length on
+    /// the plane, so what lies apart there can still share a pixel.
+    #[inline(never)]
+    pub(super) fn misses_turned(&self, id: WidgetId, child: WidgetId, clip: Rect) -> bool {
+        let map = self.window_map(id);
+        let shift = self.nodes[child].paint_shift;
+        let extent = shift.rect(self.shown_extent(child));
+        let room = 2.0 / self.scale;
+        if are_apart(map.rect(extent), map.rect(clip), (room, room)) {
+            return true;
+        }
+        // Along the axes of the plane, a pixel is as long as the way back makes
+        // it. That says nothing of what lies on a further plane, whose corners
+        // can reach out much farther.
+        map.inverse().is_some_and(|back| {
+            let across = room * (back.xx.abs() + back.yx.abs());
+            let down = room * (back.xy.abs() + back.yy.abs());
+            are_apart(extent, clip, (across, down)) && self.is_flat(child, self.plane(id))
+        })
+    }
+
+    /// Returns whether `id` and everything in it lie on `plane`.
+    fn is_flat(&self, id: WidgetId, plane: u16) -> bool {
+        let node = &self.nodes[id];
+        let mut children = node.children.iter();
+        node.plane == plane && children.all(|&child| self.is_flat(child, plane))
     }
 
     /// Returns what the parent of `id` clips it to, on the plane of the parent.
@@ -488,6 +539,8 @@ impl WidgetTree {
         let mut walk = vec![id];
         while let Some(id) = walk.pop() {
             self.mark_a11y(id, false);
+            // A blur in it reaches another length on the planes around it.
+            self.forget_extent(id);
             walk.extend_from_slice(&self.nodes[id].children);
         }
         if let Some(focus) = self.focused.filter(|focus| self.is_within(focus.id, id)) {

@@ -232,7 +232,7 @@ impl WidgetTree {
     }
 
     /// Returns the extent of `id` as it is drawn, in the same coordinates.
-    fn shown_extent(&self, id: WidgetId) -> Rect {
+    pub(super) fn shown_extent(&self, id: WidgetId) -> Rect {
         self.laid_extent(id, self.extent(id))
     }
 
@@ -245,6 +245,16 @@ impl WidgetTree {
         {
             next = node.parent.and_then(|id| self.nodes.get(id));
             next = next.filter(|parent| !parent.resolved.layout.overflow.clips());
+        }
+    }
+
+    /// Returns whether the clip that `id` has for `child` leaves nothing of it and
+    /// its subtree.
+    fn is_clipped_away(&self, id: WidgetId, child: WidgetId, sight: &mut Sight) -> bool {
+        let clip = self.clip_around(child);
+        match self.is_turned(id) {
+            false => self.misses(child, clip, sight),
+            true => self.misses_turned(id, child, clip),
         }
     }
 
@@ -451,7 +461,7 @@ impl WidgetTree {
                 continue;
             };
             if child_style.layout.hidden
-                || (skips_children && self.misses(child, self.clip_around(child), &mut sight))
+                || (skips_children && self.is_clipped_away(id, child, &mut sight))
             {
                 continue;
             }
