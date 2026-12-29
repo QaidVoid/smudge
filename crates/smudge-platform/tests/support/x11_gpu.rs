@@ -5,7 +5,7 @@ use std::path::Path;
 
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{
-    ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, ImageFormat, Window, WindowClass,
+    ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, Window, WindowClass,
 };
 
 use crate::gpu::{NEAR, draws, software};
@@ -42,20 +42,6 @@ fn start(bare: &Bare, choice: &str, driver: &Path) -> Client {
     Client::start(command)
 }
 
-/// Returns blue, green and red of each pixel of `window`, which has this `size`.
-fn pixels(bare: &Bare, window: Window, size: (u16, u16)) -> Option<Vec<[u8; 3]>> {
-    let kind = ImageFormat::Z_PIXMAP;
-    let connection = &bare.connection;
-    let image = connection.get_image(kind, window, 0, 0, size.0, size.1, !0);
-    let image = image.ok()?.reply().ok()?;
-    let pixels = image.data.as_chunks::<4>().0.iter();
-    Some(
-        pixels
-            .map(|[blue, green, red, _]| [*blue, *green, *red])
-            .collect(),
-    )
-}
-
 /// Waits until the only window on `bare` has this `size` and `color` everywhere, and
 /// returns it.
 #[track_caller]
@@ -67,7 +53,7 @@ fn shows(bare: &Bare, size: (u16, u16), color: [u8; 3]) -> Window {
     let mut other = None;
     let shown = wait_for(|| {
         let window = *bare.windows().first()?;
-        let pixels = pixels(bare, window, size)?;
+        let pixels = bare.picture(window, size)?.pixels;
         other = Some(pixels.iter().filter(|pixel| !near(pixel)).count());
         (other == Some(0)).then_some(window)
     });

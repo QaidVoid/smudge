@@ -14,6 +14,9 @@
 #[cfg(target_os = "linux")]
 #[path = "support/activation.rs"]
 mod activation;
+#[cfg(all(target_os = "linux", feature = "x11"))]
+#[path = "support/bare.rs"]
+mod bare;
 #[cfg(target_os = "linux")]
 #[path = "support/blur.rs"]
 mod blur;

@@ -115,7 +115,6 @@ wayland-protocols = { version = "0.32.13", default-features = false, features = 
 wayland-protocols-misc = { version = "0.3.12", default-features = false, features = ["client"] }
 wayland-protocols-wlr = { version = "0.3.12", default-features = false, features = ["client", "server"] }
 wayland-server = { version = "0.31.14", default-features = false }
-winit = { version = "0.30", default-features = false, features = ["x11"] }
 x11rb = { version = "0.14", default-features = false, features = ["request-parsing", "xtest"] }
 xim-parser = { version = "0.3", default-features = false }
 zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
@@ -145,6 +144,11 @@ arboard = { version = "3.7.0", default-features = false, optional = true }
 
 [target.'cfg(all(unix, not(any(target_os = "linux", target_os = "redox", target_family = "wasm", target_os = "android", target_os = "ios", target_os = "macos"))))'.dependencies]
 wayland-client = { version = "0.31.15", default-features = false, features = ["system"], optional = true }
+
+# Tests alone use the windowing library on Linux. It loads libraries, which
+# static tests cannot do.
+[target.'cfg(all(target_os = "linux", not(target_env = "musl")))'.dev-dependencies]
+winit = { version = "0.30", default-features = false, features = ["x11"] }
 
 # The checks start this program again as the client, whose event loop needs
 # the main thread.

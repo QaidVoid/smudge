@@ -367,7 +367,7 @@ impl Wayland {
     }
 
     /// Returns the socket of the message bus.
-    #[cfg(feature = "a11y")]
+    #[allow(dead_code, reason = "without accessibility nobody asks")]
     pub(crate) fn bus(&self) -> PathBuf {
         self.dir.join("bus")
     }
@@ -399,7 +399,7 @@ impl Wayland {
 
     /// Starts `program`, another server, in the sandbox of the compositor and as a
     /// client of it.
-    #[cfg(feature = "x11")]
+    #[allow(dead_code, reason = "a build for Wayland alone needs no other server")]
     pub(crate) fn serve(&self, program: &Command, errors: &str) -> Result<Server, String> {
         let variables = [("WAYLAND_DISPLAY", &*self.socket)];
         Server::start(program, &variables, &self.dir, errors)
