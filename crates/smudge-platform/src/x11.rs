@@ -39,6 +39,7 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::protocol::{ErrorKind, Event};
 use x11rb::rust_connection::RustConnection;
+use x11rb::x11_utils::X11Error;
 
 use self::atoms::Atoms;
 use self::control::Press;
@@ -510,7 +511,7 @@ impl Shell {
             }
             Event::Error(error)
                 if Some(error.major_opcode) == self.shm
-                    && error.minor_opcode == shm::ATTACH_FD_REQUEST.into()
+                    && ends_sharing(error)
                     && self.shares.replace(false) =>
             {
                 let windows = self.windows.borrow();
@@ -521,6 +522,15 @@ impl Shell {
             _ => {}
         }
     }
+}
+
+/// Returns whether `error` says that the server cannot read the memory of the app, or
+/// not show what is in it. A window that has just gone says nothing about that.
+fn ends_sharing(error: &X11Error) -> bool {
+    let request = u8::try_from(error.minor_opcode);
+    let shows = request == Ok(shm::PUT_IMAGE_REQUEST);
+    let is_gone = matches!(error.error_kind, ErrorKind::Drawable | ErrorKind::Window);
+    request == Ok(shm::ATTACH_FD_REQUEST) || shows && !is_gone
 }
 
 /// Returns whether the server is on this machine, so that it takes descriptors.
@@ -1126,7 +1136,9 @@ impl Run {
     fn draw(&mut self, driver: &mut Driver) {
         self.each(driver, |driver, surface, window| {
             window.repair_exposed();
-            if window.take_redraw(Instant::now()) {
+            let now = Instant::now();
+            window.wait_no_longer(now);
+            if window.take_redraw(now) {
                 driver.event(surface, BackendEvent::Redraw(None));
             }
         });

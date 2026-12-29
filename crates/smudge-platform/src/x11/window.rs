@@ -704,14 +704,9 @@ impl Shown {
     }
 
     /// Returns whether no other frame can be drawn at `now`, because the last one shows
-    /// too short a time or nobody sees the window.
+    /// too short a time, the server still reads it or nobody sees the window.
     fn is_blocked(&self, now: Instant) -> bool {
-        self.pace.is_early(now) || self.is_held()
-    }
-
-    /// Returns whether no frame can be drawn before the server says something.
-    fn is_held(&self) -> bool {
-        self.is_unseen() || self.is_read()
+        self.pace.is_early(now) || self.is_unseen() || self.is_read()
     }
 
     /// Returns whether a frame is asked for and can be drawn at `now`.
@@ -730,8 +725,16 @@ impl Shown {
 
     /// Returns when to draw the frame that is asked for, if only time holds it back.
     pub(super) fn next_frame(&self) -> Option<Instant> {
-        let waits = self.redraw.get() && !self.is_held();
-        self.pace.due().filter(|_| waits)
+        let waits = self.redraw.get() && !self.is_unseen();
+        self.read_until().or(self.pace.due()).filter(|_| waits)
+    }
+
+    /// Goes on without shared memory if a frame is asked for at `now` and the server
+    /// has not read the last one for too long. It can have dropped the request.
+    pub(super) fn wait_no_longer(&self, now: Instant) {
+        if self.redraw.get() && self.read_until().is_some_and(|until| now >= until) {
+            self.stop_sharing();
+        }
     }
 
     /// Returns whether the run loop has something to do for the window at once.

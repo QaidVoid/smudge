@@ -53,6 +53,21 @@ pub(super) enum Tells {
     Never,
 }
 
+/// What a server does not do with the memory of an app.
+#[derive(Clone, Copy)]
+pub(super) enum Refuses {
+    /// Read it at all.
+    Memory,
+    /// The same, but the app hears of it only after its first frame.
+    MemoryAfterAFrame,
+    /// Show a picture from it.
+    Pictures,
+}
+
+/// The errors for memory that the server cannot read, and for a picture in it.
+const NO_ACCESS: [u8; 11] = [0, 10, 0, 0, 0, 0, 0, 0, 6, 0, 130];
+const NO_MATCH: [u8; 11] = [0, 8, 0, 0, 0, 0, 0, 0, 3, 0, 130];
+
 /// The number of the refresh that a server starts with.
 const FIRST_REFRESH: u64 = 1000;
 
@@ -66,7 +81,7 @@ pub(super) struct Kind {
     /// The version of the shared memory, if the server has any.
     pub(super) shm: Option<(u16, u16)>,
     /// Whether it cannot read the memory that it is given.
-    pub(super) refuses_memory: bool,
+    pub(super) refuses: Option<Refuses>,
     /// Whether it says that it read shared memory only when the test lets it.
     pub(super) holds_answers: bool,
     /// Whether it tells when the next frame is due.
@@ -92,7 +107,7 @@ impl Default for Kind {
     fn default() -> Kind {
         Kind {
             shm: Some((1, 2)),
-            refuses_memory: false,
+            refuses: None,
             holds_answers: false,
             paces: true,
             tells: Tells::AtOnce,
@@ -136,6 +151,9 @@ pub(super) struct Kept {
     /// How many of them came before the end of the last frame. The app asks for the
     /// next refresh after all parts of a frame.
     pub(super) drawn: usize,
+    pub(super) frames: usize,
+    /// Whether the app has yet to hear that the server cannot read its memory.
+    refused: bool,
     /// The memory that it reads, with a copy of what each answer waits for.
     memory: HashMap<u32, File>,
     waiting: Vec<(shm::CompletionEvent, Vec<u8>)>,
@@ -478,10 +496,13 @@ impl Server {
                 self.answer(kept, &reply.serialize());
             }
             Request::ShmAttachFd(request) => {
-                if kind.refuses_memory {
-                    let error = [0, 10, 0, 0, 0, 0, 0, 0, 6, 0, 130];
-                    self.answer(kept, &error);
-                    return;
+                match kind.refuses {
+                    Some(Refuses::Memory) => return self.answer(kept, &NO_ACCESS),
+                    Some(Refuses::MemoryAfterAFrame) => {
+                        kept.refused = true;
+                        return;
+                    }
+                    Some(Refuses::Pictures) | None => {}
                 }
                 let file: OwnedFd = request.shm_fd;
                 kept.memory.insert(request.shmseg, File::from(file));
@@ -502,6 +523,10 @@ impl Server {
             }
             Request::PresentNotifyMSC(request) => {
                 kept.drawn = kept.puts.len();
+                kept.frames += 1;
+                if std::mem::take(&mut kept.refused) {
+                    self.answer(kept, &NO_ACCESS);
+                }
                 self.tell_refresh(kept, &request);
             }
             Request::RandrQueryVersion(_) => {
@@ -626,6 +651,9 @@ impl Server {
         let Some(memory) = kept.memory.get(&request.shmseg) else {
             return;
         };
+        if matches!(self.kind.refuses, Some(Refuses::Pictures)) {
+            return self.answer(kept, &NO_MATCH);
+        }
         let total = usize::from(request.total_width) * usize::from(request.total_height) * 4;
         let mut copy = vec![0; total];
         memory

@@ -15,6 +15,7 @@ use x11rb::protocol::xproto::{ConnectionExt as _, Drawable, Gcontext, ImageForma
 
 use super::Shell;
 use super::look::Look;
+use super::pace::PATIENCE;
 use super::window::Shown;
 use crate::error::{BackendError, PlatformError};
 use crate::present::{Attempt, CpuFrames, PresentStats, PresentedFrame};
@@ -40,6 +41,8 @@ struct Segment {
     memory: OutgoingBuffer,
     /// How many times the server was asked to read it and has not said that it did.
     reads: u32,
+    /// When it was asked while it read nothing.
+    since: Instant,
 }
 
 impl Picture {
@@ -99,6 +102,9 @@ impl Picture {
             0,
         );
         if sent.is_ok() {
+            if segment.reads == 0 {
+                segment.since = Instant::now();
+            }
             segment.reads += 1;
             segment.memory.hold();
         }
@@ -124,6 +130,7 @@ impl Segment {
             id,
             memory,
             reads: 0,
+            since: Instant::now(),
         })
     }
 
@@ -204,6 +211,14 @@ impl Shown {
     /// Returns whether the server still reads the memory of the last frame.
     pub(super) fn is_read(&self) -> bool {
         self.picture.borrow().as_ref().is_some_and(Picture::is_held)
+    }
+
+    /// Returns when the server must have read the memory of the last frame, if it
+    /// still does.
+    pub(super) fn read_until(&self) -> Option<Instant> {
+        let picture = self.picture.borrow();
+        let picture = picture.as_ref().filter(|picture| picture.is_held())?;
+        Some(picture.segment.as_ref()?.since + PATIENCE)
     }
 
     /// Sends the pixels themselves from now on, starting with all of the last frame.

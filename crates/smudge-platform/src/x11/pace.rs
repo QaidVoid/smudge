@@ -10,7 +10,7 @@ use crate::rhythm::Rhythm;
 
 /// How long a window waits for the server. One that shows nowhere can get its answers a
 /// second apart.
-const PATIENCE: Duration = Duration::from_millis(1500);
+pub(super) const PATIENCE: Duration = Duration::from_millis(1500);
 
 /// The question that the server has not answered yet.
 #[derive(Clone, Copy)]

@@ -11,7 +11,7 @@ use smudge_core::widget::panel;
 use smudge_core::window::{self, WindowAttributes};
 use x11rb::protocol::xproto::{ImageOrder, VisualClass};
 
-use super::server::{Kind, Put, Screenful, Server, Tells};
+use super::server::{Kind, Put, Refuses, Screenful, Server, Tells};
 use super::*;
 use crate::renderer::RendererChoice;
 use crate::sealed::sealed;
@@ -101,7 +101,13 @@ fn last(kind: Kind, repaint: RepaintMode) -> (Screenful, Vec<Put>) {
     let started = Server::start(kind);
     let server = started.0.clone();
     run(started, repaint, |step, server| {
-        when_drawn(&server.clone(), 0, move || {
+        // A server that refuses the memory shows the first frame after its end.
+        let own = server.clone();
+        let shows = move || {
+            let kept = own.kept();
+            kept.frames > 0 && !kept.puts.is_empty()
+        };
+        when(shows, move || {
             play(step.clone(), server.clone(), move || {
                 let count = server.kept().puts.len();
                 server.resize(47, 61);
@@ -279,19 +285,43 @@ fn damage_in_requests_repaints_like_a_whole_frame() {
     );
 }
 
+/// Checks that an app on a server of this `kind` shows all its frames, although the
+/// server does not show those in shared memory.
+fn sends_the_pixels(kind: Kind) {
+    let (damaged, puts) = last(kind.clone(), RepaintMode::Damage);
+    let (full, _) = last(kind, RepaintMode::Full);
+    assert!(damaged == full, "the damage left something out");
+    assert!(!puts.last().expect("a picture").shared);
+}
+
 #[test]
 fn a_server_that_cannot_read_the_memory_gets_the_pixels_in_requests() {
     sealed(
         &name("a_server_that_cannot_read_the_memory_gets_the_pixels_in_requests"),
         || {
-            let kind = Kind {
-                refuses_memory: true,
+            for refuses in [
+                Refuses::Memory,
+                Refuses::MemoryAfterAFrame,
+                Refuses::Pictures,
+            ] {
+                sends_the_pixels(Kind {
+                    refuses: Some(refuses),
+                    ..Kind::default()
+                });
+            }
+        },
+    );
+}
+
+#[test]
+fn a_server_that_never_ends_reading_gets_the_pixels_in_requests() {
+    sealed(
+        &name("a_server_that_never_ends_reading_gets_the_pixels_in_requests"),
+        || {
+            sends_the_pixels(Kind {
+                holds_answers: true,
                 ..Kind::default()
-            };
-            let (damaged, puts) = last(kind.clone(), RepaintMode::Damage);
-            let (full, _) = last(kind, RepaintMode::Full);
-            assert!(damaged == full, "the damage left something out");
-            assert!(!puts.last().expect("a picture").shared);
+            });
         },
     );
 }
