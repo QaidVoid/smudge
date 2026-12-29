@@ -1802,19 +1802,21 @@ fn the_window_shows_the_output_and_hands_the_input_over() {
     client.surface.commit();
 
     let is_green = |pixel: &[u8; 4]| pixel[..3] == GREEN[..3];
-    let (x, y) = host::server::wait_for(|| {
-        client.answer();
-        let picture = host.picture();
-        let count = picture
-            .pixels
-            .iter()
-            .filter(|pixel| is_green(pixel))
-            .count();
-        let first = picture.pixels.iter().position(is_green)? as i32;
-        let whole = count == (WINDOW.0 * WINDOW.1) as usize;
-        whole.then_some((first % picture.width, first / picture.width))
-    })
-    .expect("the window shows what the client drew");
+    let find = |host: &mut host::Host, client: &mut Client| {
+        host::server::wait_for(|| {
+            client.answer();
+            let picture = host.picture();
+            let count = picture
+                .pixels
+                .iter()
+                .filter(|pixel| is_green(pixel))
+                .count();
+            let first = picture.pixels.iter().position(is_green)? as i32;
+            let whole = count == (WINDOW.0 * WINDOW.1) as usize;
+            whole.then_some((first % picture.width, first / picture.width))
+        })
+    };
+    let (x, y) = find(&mut host, &mut client).expect("the window shows what the client drew");
 
     let wait = |client: &mut Client, done: fn(&Told) -> bool| {
         host::server::wait_for(|| {
@@ -1841,6 +1843,11 @@ fn the_window_shows_the_output_and_hands_the_input_over() {
     host.key(LETTER - 8, false);
     host.button(false);
     drop(other);
+    assert_eq!(
+        find(&mut host, &mut client),
+        Some((x, y)),
+        "nothing covers it"
+    );
     host.point((x + 180, y - 16));
     host.click();
     assert!(wait(&mut client, |told| told.closes == 1));

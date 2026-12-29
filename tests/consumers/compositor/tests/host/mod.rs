@@ -100,10 +100,12 @@ impl Host {
         }
         let (format, width, height, stride) = self.seen.shape.expect("the picture has a shape");
         let size = (stride * height) as usize;
-        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("picture");
+        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("picture-{}", std::process::id()));
         let mut options = File::options();
         let options = options.read(true).write(true).create(true).truncate(true);
         let file = options.open(&path).expect("the file opens");
+        std::fs::remove_file(&path).expect("the file loses its name");
         file.set_len(size as u64).expect("the file grows");
         let pool = self.shm.create_pool(file.as_fd(), size as i32, &handle, ());
         let [width, height, stride] = [width, height, stride].map(|side| side as i32);
