@@ -157,6 +157,20 @@ From a press handler on the window thread, call `smudge::window::handle::with_wi
 
 Return the picked path from the closure, never the dialog. A dialog that took the handles as its parent may live only as long as the closure, because the dialog library copies the raw pointers and would use freed memory once the window is gone. The same holds for the future of an asynchronous dialog.
 
+On Linux the handles depend on the window system. An X11 window lends its number in every build. A Wayland window lends its surface only in a build with the feature `gpu`. Without it the closure runs all the same, but the handles tell the library that they are not supported, so a library such as rfd opens the dialog without a parent, and a warning in the log says so.
+
+A program that asks the desktop portal itself needs no handles. `portal_parent` returns the text that the portal takes as `parent_window`, on X11 and on Wayland and in every build:
+
+```rust
+use smudge::window::handle::portal_parent;
+
+fn parent_window() -> String {
+    portal_parent().unwrap_or_default()
+}
+```
+
+An empty text means that the dialog has no parent, which the portal allows. That is the answer in a hidden window, on a compositor without the protocol `xdg-foreign`, and on other systems. Ask for the text anew before each dialog. rfd takes only handles and has no place for this text.
+
 ```sh
 cargo run -p smudge --example files
 ```

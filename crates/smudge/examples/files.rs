@@ -92,6 +92,8 @@ fn main() -> Result<(), PlatformError> {
 /// Opens the file picker with the window supplied as its parent and returns
 /// the chosen path. On Linux, rfd passes a parent to the portal only if it can
 /// obtain a window identifier. The Zenity fallback does not use the parent.
+/// A Wayland window has a handle only in a build with the feature `gpu`, and
+/// without one the picker opens without a parent.
 ///
 /// The call blocks until the dialog closes, so the press handler that calls it
 /// holds the window's thread for the dialog's lifetime. The dialog remembers the

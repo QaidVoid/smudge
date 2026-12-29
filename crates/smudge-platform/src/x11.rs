@@ -98,6 +98,9 @@ const ROUND: usize = 4096;
 pub(crate) struct Shell {
     connection: RustConnection,
     atoms: Atoms,
+    /// The number of the screen, which dialog libraries ask for.
+    #[cfg(not(feature = "gpu"))]
+    screen: usize,
     root: Window,
     /// The visual of the root window.
     visual: Visualid,
@@ -199,6 +202,8 @@ impl Shell {
             format!("_XSETTINGS_S{screen}"),
             format!("_NET_WM_CM_S{screen}"),
         ];
+        #[cfg(not(feature = "gpu"))]
+        let number = screen;
         let screen = connection.setup().roots.get(screen);
         let screen = screen.ok_or_else(|| {
             BackendError::new("the window system could not be reached", "it has no screen")
@@ -275,6 +280,8 @@ impl Shell {
         let resources = resources.reply().map_err(unanswered)?;
         let machine = std::fs::read("/proc/sys/kernel/hostname").ok();
         let shell = Shell {
+            #[cfg(not(feature = "gpu"))]
+            screen: number,
             atoms,
             root,
             visual,

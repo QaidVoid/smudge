@@ -625,10 +625,7 @@ impl Backend {
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(ref window) => window.lend_handles(surface),
             #[cfg(all(feature = "x11", target_os = "linux"))]
-            Backend::X11(ref _window) => {
-                #[cfg(feature = "gpu")]
-                _window.lend_handles(surface);
-            }
+            Backend::X11(ref window) => window.lend_handles(surface),
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.lend_handles(surface),
         }

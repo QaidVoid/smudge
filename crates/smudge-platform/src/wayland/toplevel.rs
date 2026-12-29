@@ -15,6 +15,7 @@ use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::{
     self, Mode, ZxdgToplevelDecorationV1,
 };
+use wayland_protocols::xdg::foreign::zv2::client::zxdg_exported_v2::{self, ZxdgExportedV2};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{
     self, ResizeEdge as Edge, WmCapabilities, XdgToplevel,
 };
@@ -54,6 +55,8 @@ pub(super) struct Toplevel {
     now: Cell<Told>,
     /// The commands that the window has, once the compositor said so.
     offered: Cell<Option<Offered>>,
+    /// The name of the window for other programs, once the compositor told it.
+    pub(super) name: RefCell<Option<String>>,
 }
 
 /// How the compositor wants a window to be.
@@ -140,6 +143,7 @@ impl Toplevel {
             told: Cell::default(),
             now: Cell::default(),
             offered: Cell::default(),
+            name: RefCell::default(),
         }
     }
 
@@ -187,11 +191,15 @@ impl Toplevel {
             });
             decoration
         });
+        self.name.take();
+        let exported = shell.exporter.as_ref();
+        let exported = exported.map(|all| all.export_toplevel(surface, queue, key));
         shell.use_start_token(surface);
         Some(Role::Toplevel {
             object,
             toplevel,
             decoration,
+            exported,
         })
     }
 
@@ -622,6 +630,24 @@ impl Dispatch<ZxdgToplevelDecorationV1, u64> for State {
         {
             let is_ours = mode == WEnum::Value(Mode::ClientSide);
             toplevel.bare.set(is_ours);
+        }
+    }
+}
+
+impl Dispatch<ZxdgExportedV2, u64> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZxdgExportedV2,
+        event: zxdg_exported_v2::Event,
+        key: &u64,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_exported_v2::Event::Handle { handle } = event
+            && let Some(window) = state.0.window(*key)
+            && let Some(toplevel) = &window.toplevel
+        {
+            toplevel.name.replace(Some(handle));
         }
     }
 }

@@ -204,6 +204,7 @@ pub(crate) fn offer(screens: &[Screen]) -> Offer {
         layers: true,
         popups: 6,
         decorations: true,
+        names: true,
         icons: None,
         blurs: None,
         fractions: true,

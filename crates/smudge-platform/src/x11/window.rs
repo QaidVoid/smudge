@@ -2,17 +2,15 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-#[cfg(feature = "gpu")]
 use std::sync::Arc;
 
 use dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use smudge_core::clipboard::Clipboard;
 use smudge_core::geometry::{PixelRect, Rect, Size};
 use smudge_core::image::Image;
-#[cfg(feature = "gpu")]
-use smudge_core::window::SurfaceId;
 use smudge_core::window::{
-    Capability, Cursor, OutputId, SurfaceRole, ToplevelKind, WindowAttributes, WindowLevel,
+    Capability, Cursor, OutputId, SurfaceId, SurfaceRole, ToplevelKind, WindowAttributes,
+    WindowLevel,
 };
 use web_time::Instant;
 use x11rb::connection::Connection as _;
@@ -47,7 +45,10 @@ use crate::driver::usable;
 use crate::error::PlatformError;
 #[cfg(feature = "gpu")]
 use crate::gpu::{GpuPath, Target};
+use crate::handle::PortalWindow;
 use crate::present::Presenter;
+#[cfg(not(feature = "gpu"))]
+use crate::raw_handle::NumberedWindow;
 use crate::renderer::RendererChoice;
 
 /// The longest side of a window. The protocol counts places with 16 bits.
@@ -66,6 +67,18 @@ pub(super) struct Objects {
     /// The window for the graphics driver and for dialog libraries.
     #[cfg(feature = "gpu")]
     lent: Arc<LentWindow>,
+    /// The window for dialog libraries.
+    #[cfg(not(feature = "gpu"))]
+    lent: Option<Arc<NumberedWindow>>,
+}
+
+impl PortalWindow for Shown {
+    fn portal_name(&self) -> Option<String> {
+        if self.popup.is_some() {
+            return self.parent.upgrade()?.portal_name();
+        }
+        Some(format!("x11:{:x}", self.id()?))
+    }
 }
 
 /// A window as the run loop, its presenter and the server's events share it.
@@ -306,6 +319,8 @@ impl Shown {
             counter,
             #[cfg(feature = "gpu")]
             lent: Arc::new(LentWindow::new(window, &shell.driver)),
+            #[cfg(not(feature = "gpu"))]
+            lent: NumberedWindow::new(window, shell.screen).map(Arc::new),
         }));
         self.name(&attributes.title);
         drop(attributes);
@@ -355,6 +370,7 @@ impl Shown {
     pub(super) fn hide(&self) {
         self.drop_picture();
         if let Some(objects) = self.objects.take() {
+            drop(objects.lent);
             self.shell.forget(objects.window);
             if self.popup.is_some() {
                 self.shell.follow_menus();
@@ -406,6 +422,13 @@ impl Shown {
     pub(crate) fn handles(&self) -> Option<Arc<LentWindow>> {
         let objects = self.objects.borrow();
         objects.as_ref().map(|objects| Arc::clone(&objects.lent))
+    }
+
+    /// Returns what lends the handles of the window, while it is there.
+    #[cfg(not(feature = "gpu"))]
+    fn handles(&self) -> Option<Arc<NumberedWindow>> {
+        let objects = self.objects.borrow();
+        objects.as_ref()?.lent.clone()
     }
 
     /// Returns the window for the graphics driver, once the server knows it.
@@ -907,8 +930,9 @@ impl X11Window {
     }
 
     /// Lends the handles of the window to the code of `surface` while it is there.
-    #[cfg(feature = "gpu")]
     pub(crate) fn lend_handles(&self, surface: SurfaceId) {
+        let named: Rc<dyn PortalWindow> = Rc::<Shown>::clone(&self.0);
+        crate::handle::names(surface, Rc::downgrade(&named));
         if let Some(handles) = self.0.handles() {
             let handles = Arc::downgrade(&handles);
             crate::handle::opened(surface, handles);

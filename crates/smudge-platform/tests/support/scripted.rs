@@ -62,6 +62,10 @@ use wayland_protocols::xdg::decoration::zv1::server::{
     zxdg_decoration_manager_v1::{self, ZxdgDecorationManagerV1},
     zxdg_toplevel_decoration_v1::{self, Mode, ZxdgToplevelDecorationV1},
 };
+use wayland_protocols::xdg::foreign::zv2::server::{
+    zxdg_exported_v2::{self, ZxdgExportedV2},
+    zxdg_exporter_v2::{self, ZxdgExporterV2},
+};
 use wayland_protocols::xdg::shell::server::{
     xdg_popup::{self, XdgPopup},
     xdg_positioner::{self, XdgPositioner},
@@ -143,6 +147,8 @@ pub(crate) struct Offer {
     pub(crate) popups: u32,
     /// Whether it draws the frames of ordinary windows.
     pub(crate) decorations: bool,
+    /// Whether it names windows for other programs.
+    pub(crate) names: bool,
     /// The sizes of the icons it prefers, if it shows icons of windows.
     pub(crate) icons: Option<Vec<i32>>,
     /// Whether it blurs what is behind windows from the start, if it ever does.
@@ -675,6 +681,8 @@ pub(crate) struct Toplevel {
     pub(crate) icon: Icon,
     chosen: Option<Icon>,
     decoration: Option<ZxdgToplevelDecorationV1>,
+    /// What names it for other programs.
+    pub(crate) exported: Option<ZxdgExportedV2>,
     /// Whether the client asked the compositor for the frame, if it said so.
     pub(crate) decorated: Option<bool>,
     /// The sizes it was told and has not answered, each with its serial.
@@ -748,6 +756,9 @@ impl Desk {
         }
         if offer.decorations {
             display.create_global::<Desk, ZxdgDecorationManagerV1, ()>(1, ());
+        }
+        if offer.names {
+            display.create_global::<Desk, ZxdgExporterV2, ()>(1, ());
         }
         if offer.fractions {
             display.create_global::<Desk, WpViewporter, ()>(1, ());
@@ -1547,6 +1558,7 @@ offer!(
     ZwpRelativePointerManagerV1,
     XdgActivationV1,
     ZxdgDecorationManagerV1,
+    ZxdgExporterV2,
     ExtSessionLockManagerV1,
 );
 
@@ -2368,6 +2380,7 @@ requests!(
                     icon: Icon::new(),
                     chosen: None,
                     decoration: None,
+                    exported: None,
                     decorated: None,
                     told: Vec::new(),
                     answered: None,
@@ -2721,6 +2734,31 @@ requests!(
             toplevel.decoration = Some(decoration);
         }
     }
+);
+
+requests!(
+    ZxdgExporterV2,
+    (),
+    zxdg_exporter_v2,
+    |desk, _, request, _, init| {
+        if let zxdg_exporter_v2::Request::ExportToplevel { id, surface } = request {
+            let exported = init.init(id, ());
+            let name = exported.id().protocol_id();
+            exported.handle(format!("window-{name}"));
+            let known = desk.surfaces.iter_mut();
+            let known = known.filter_map(|one| Some((&one.object, one.toplevel.as_mut()?)));
+            let mut named = known.filter(|(object, _)| **object == surface);
+            let (_, toplevel) = named.next().expect("an ordinary window");
+            toplevel.exported = Some(exported);
+        }
+    }
+);
+
+requests!(
+    ZxdgExportedV2,
+    (),
+    zxdg_exported_v2,
+    |_, _, _request, _, _| {}
 );
 
 requests!(

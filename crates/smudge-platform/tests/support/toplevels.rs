@@ -21,6 +21,8 @@ use smudge_core::window::{
     self, Capability, Cursor, KeyboardInteractivity, PopupPlace, ResizeEdge, SurfaceRole,
     ToplevelKind, WindowAttributes, WindowHandle,
 };
+use smudge_platform::handle::raw_window_handle::HasWindowHandle;
+use smudge_platform::handle::{portal_parent, with_window_handles};
 use smudge_platform::{ClientFrame, RunUntil, WindowOptions, run_with};
 use smudge_widgets::window_frame;
 use wayland_protocols::xdg::shell::server::xdg_toplevel::{State, WmCapabilities};
@@ -48,6 +50,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_window_takes_the_size_that_the_compositor_gives",
         a_window_takes_the_size_that_the_compositor_gives,
+    ),
+    (
+        "the_portal_gets_a_name_for_each_window",
+        the_portal_gets_a_name_for_each_window,
     ),
     (
         "a_window_answers_a_new_size_with_its_own_picture",
@@ -1093,6 +1099,76 @@ fn a_window_shows_the_title_that_the_app_sets() -> Result<(), String> {
         toplevel.title.starts_with("longlong").then_some(())
     });
     settle(&compositor, &mut client);
+    assert!(client.finish());
+    Ok(())
+}
+
+/// Returns the name that the compositor gave the window of the surface numbered `at`,
+/// while it has it.
+fn name_of(desk: &Desk, at: usize) -> Option<String> {
+    let toplevel = desk.surfaces[at].toplevel.as_ref()?;
+    let exported = toplevel.exported.as_ref()?;
+    let name = format!("wayland:window-{}", exported.id().protocol_id());
+    exported.is_alive().then_some(name)
+}
+
+/// Returns what the window `name` tells the portal to be.
+fn portal_name(client: &mut Client, name: &str) -> String {
+    client.say(&format!("portal {name}"));
+    let told = format!("{name} portal ");
+    let (lines, last) = client.until(|line| line.starts_with(&told));
+    let last = last.unwrap_or_else(|| panic!("{lines:#?}"));
+    last[told.len()..].to_owned()
+}
+
+fn the_portal_gets_a_name_for_each_window() -> Result<(), String> {
+    let compositor = Scripted::start("portal", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    client.say("open bare");
+    shown(&compositor, 2);
+    settle(&compositor, &mut client);
+    let given = |at: usize| compositor.with(move |desk| name_of(desk, at));
+    let names = [1, 2].map(|at| given(at).expect("the window has a name"));
+    assert_ne!(names[0], names[1]);
+    assert_eq!(portal_name(&mut client, "plain"), names[0]);
+    assert_eq!(portal_name(&mut client, "bare"), names[1]);
+    assert_eq!(portal_name(&mut client, "strip"), "");
+    client.say("lent plain");
+    let (lines, last) = client.until(|line| line.starts_with("plain lent"));
+    let lent = if cfg!(feature = "gpu") {
+        "plain lent Ok(Ok(()))"
+    } else {
+        "plain lent Ok(Err(NotSupported))"
+    };
+    assert_eq!(last.as_deref(), Some(lent), "{lines:#?}");
+
+    client.say("open popup plain");
+    shown(&compositor, 3);
+    assert_eq!(portal_name(&mut client, "popup"), names[0]);
+
+    client.say("hide bare");
+    compositor.wait("the name stays", |desk| {
+        name_of(desk, 2).is_none().then_some(())
+    });
+    assert_eq!(portal_name(&mut client, "bare"), "");
+    client.say("show bare");
+    shown(&compositor, 4);
+    settle(&compositor, &mut client);
+    assert_eq!(Some(portal_name(&mut client, "bare")), given(4));
+    assert!(client.finish());
+
+    let none = Offer {
+        names: false,
+        ..offer(&[PLAIN])
+    };
+    let compositor = Scripted::start("no-portal", none);
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    settle(&compositor, &mut client);
+    assert_eq!(portal_name(&mut client, "plain"), "");
     assert!(client.finish());
     Ok(())
 }
@@ -2342,6 +2418,13 @@ fn follow(line: &str) -> bool {
     match line.split(' ').collect::<Vec<_>>()[..] {
         ["open", name] => open(name, ROOT.get()),
         ["open", name, from] => open(name, from),
+        ["lent", name] => within(name, || {
+            let lent = with_window_handles(|handles| handles.window_handle().map(|_| ()));
+            println!("{name} lent {lent:?}");
+        }),
+        ["portal", name] => within(name, || {
+            println!("{name} portal {}", portal_parent().unwrap_or_default());
+        }),
         ["title", name, title] => within(name, || window::set_title(title)),
         ["take", name, output] => within(name, || window::set_output(monitor(output))),
         ["close", name] => within(name, window::close),

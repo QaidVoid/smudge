@@ -26,6 +26,7 @@ use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1:
 };
 use wayland_protocols::wp::viewporter::client::wp_viewport::{self, WpViewport};
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1;
+use wayland_protocols::xdg::foreign::zv2::client::zxdg_exported_v2::ZxdgExportedV2;
 use wayland_protocols::xdg::shell::client::xdg_popup::XdgPopup;
 use wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface;
 use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
@@ -49,6 +50,7 @@ use crate::driver::usable;
 use crate::error::PlatformError;
 #[cfg(feature = "gpu")]
 use crate::gpu::{GpuPath, Target};
+use crate::handle::PortalWindow;
 use crate::present::Presenter;
 use crate::raw_handle::OwnedSurface;
 #[cfg(feature = "a11y")]
@@ -85,9 +87,22 @@ pub(super) enum Role {
         toplevel: XdgToplevel,
         /// What says who draws the frame, where the compositor can.
         decoration: Option<ZxdgToplevelDecorationV1>,
+        /// What gives the window a name for other programs, where the compositor can.
+        exported: Option<ZxdgExportedV2>,
     },
     /// What covers a monitor while the session is locked.
     Lock(ExtSessionLockSurfaceV1),
+}
+
+impl PortalWindow for Shown {
+    fn portal_name(&self) -> Option<String> {
+        if let Some(popup) = &self.popup {
+            return popup.parent()?.portal_name();
+        }
+        self.objects.borrow().as_ref()?;
+        let name = self.toplevel.as_ref()?.name.borrow().clone()?;
+        Some(format!("wayland:{name}"))
+    }
 }
 
 impl Role {
@@ -146,7 +161,11 @@ impl Drop for Objects {
                 object,
                 toplevel,
                 decoration,
+                exported,
             } => {
+                if let Some(exported) = exported {
+                    exported.destroy();
+                }
                 if let Some(decoration) = decoration {
                     decoration.destroy();
                 }
@@ -1169,6 +1188,8 @@ impl LayerWindow {
     /// Lends the handles of the window to the code of `surface`, until the window
     /// hides or opens again.
     pub(crate) fn lend_handles(&self, surface: SurfaceId) {
+        let named: Rc<dyn PortalWindow> = Rc::<Shown>::clone(&self.0);
+        crate::handle::names(surface, Rc::downgrade(&named));
         if let Some(handles) = self.0.handles() {
             crate::handle::opened(surface, handles);
         }

@@ -120,9 +120,13 @@ The windows that draw on the GPU share one device and one renderer, which hold t
 
 On a window of the Wayland backend, the graphics driver attaches the picture and commits the surface. Everything else that belongs to the frame therefore goes out before the present: the answer to the new size, the request for the next frame callback, the viewport and the opaque region. The GPU surface keeps the `wl_surface` alive through an `Arc`, and the window drops its presenter before the objects of its role, so the driver always lets go first. A surface that shows what is behind it needs an adapter that presents colors multiplied by their alpha. The renderer does not multiply them, so the copy onto the surface does.
 
+### The name for the desktop portal
+
+`portal_parent` gives an app the text by which the desktop portal knows a window, so it needs no pointer. On X11 that is the number of the window. On Wayland the backend asks the compositor for a name with the protocol `xdg-foreign` each time an ordinary window shows, so that the name is there before anybody wants a dialog. The name ends with the protocol objects of the window. A popup answers with the name of the window below it.
+
 ### The surface behind a native handle
 
-`with_window_handles` lends raw pointers, and a dialog library or a renderer uses them without a check. On Wayland the pointer names the `wl_surface` of the window. The backend in `wayland.rs` owns each surface in an `OwnedSurface`, in `raw_handle.rs`, which stands between that pointer and freed memory:
+`with_window_handles` lends raw pointers, and a dialog library or a renderer uses them without a check. On Wayland the pointer names the `wl_surface` of the window, and only the feature `gpu` brings the C library that the pointer belongs to. The backend in `wayland.rs` owns each surface in an `OwnedSurface`, in `raw_handle.rs`, which stands between that pointer and freed memory:
 
 - **One owner destroys the surface.** `OwnedSurface` sends `destroy` when the last holder of its `Arc` lets go. A lint forbids that call and `Backend::destroy_object` everywhere else in the workspace. No lint sees a `destroy` that goes through `Backend::send_request`, so nothing may send one that way.
 - **The owner keeps the connection.** A connection that closes frees every surface on it.
@@ -236,7 +240,7 @@ The backend for X11 is in `x11.rs` and the files in `x11/`. An app gets it only 
 
 **Input methods.** The backend talks to the input method that `XMODIFIERS` names, over the protocol XIM. `xim.rs` reads and writes the messages, and `ime.rs` decides what to say. The search starts with the first text field that has the keyboard, and again when the root window tells of a new input method. Keys go to the input method first, which hands back those it has no use for. Nothing waits for it: keys type by themselves until it has introduced itself, and up to 64 of them wait while it makes a context for a field. A field that gets the focus gets a new context, so late text for the field before it is dropped. A window that only loses the keyboard keeps its context, because many input methods remember there which language was chosen. A password field has none. The input method never learns the text around the cursor, since hardly any asks for it here.
 
-**What is missing.** Only a build with the feature `gpu` lends window handles.
+**Handles for dialogs.** In a build without the feature `gpu` no other library can use the connection of the backend. `NumberedWindow`, in `raw_handle.rs`, then lends the number of the window and that of its screen, which is all that a dialog library needs to name a parent. With the feature, the handles come from `lent.rs` and have the connection of the C library too.
 
 Properties and messages can come from any program. Every read has a limit, numbers are cut to what the protocol can hold, and what makes no sense is ignored.
 

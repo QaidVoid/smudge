@@ -126,3 +126,14 @@ fn reorderable_playlist() {
 
     let _: fn() -> Result<(), PlatformError> = main;
 }
+
+#[test]
+fn the_parent_for_the_portal() {
+    use smudge::window::handle::portal_parent;
+
+    fn parent_window() -> String {
+        portal_parent().unwrap_or_default()
+    }
+
+    assert_eq!(parent_window(), "");
+}

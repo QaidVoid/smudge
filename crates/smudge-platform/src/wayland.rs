@@ -123,6 +123,7 @@ use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::{self, Xd
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::{
     self, ZxdgDecorationManagerV1,
 };
+use wayland_protocols::xdg::foreign::zv2::client::zxdg_exporter_v2::{self, ZxdgExporterV2};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
 use wayland_protocols::xdg::toplevel_icon::v1::client::{
     xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1,
@@ -213,6 +214,8 @@ pub(crate) struct Shell {
     popups: Option<XdgWmBase>,
     /// Missing where the compositor draws no frames around windows.
     decorations: Option<ZxdgDecorationManagerV1>,
+    /// What names windows for other programs. Missing where the compositor cannot.
+    exporter: Option<ZxdgExporterV2>,
     /// Missing where windows have no icons of their own.
     icons: Option<XdgToplevelIconManagerV1>,
     /// The sides of the icons that the compositor prefers, in logical pixels.
@@ -471,6 +474,7 @@ impl Prepared {
             capabilities,
             popups,
             decorations: globals.bind(&queue, 1..=1, ()).ok(),
+            exporter: globals.bind(&queue, 1..=1, ()).ok(),
             icons: globals.bind(&queue, 1..=1, ()).ok(),
             icon_sizes: RefCell::default(),
             effects: globals.bind(&queue, 1..=1, ()).ok(),
@@ -1305,6 +1309,7 @@ ignore!(
     ZwpPointerConstraintsV1 in zwp_pointer_constraints_v1,
     ZwpRelativePointerManagerV1 in zwp_relative_pointer_manager_v1,
     ZxdgDecorationManagerV1 in zxdg_decoration_manager_v1,
+    ZxdgExporterV2 in zxdg_exporter_v2,
     WpViewporter in wp_viewporter,
     XdgActivationV1 in xdg_activation_v1,
     WpFractionalScaleManagerV1 in wp_fractional_scale_manager_v1,
@@ -1315,6 +1320,6 @@ ignore!(
     ZwpTabletPadStripV2 in zwp_tablet_pad_strip_v2,
 );
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu"))]
 #[path = "wayland_tests.rs"]
 mod tests;

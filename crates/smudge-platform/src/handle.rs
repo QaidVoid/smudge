@@ -26,6 +26,12 @@
 //! On the web there is no native window to parent a dialog to, so
 //! [`with_window_handles`] answers [`HandleError::NotSupported`] there.
 //!
+//! On Wayland a build without the feature `gpu` has no pointer that another library
+//! could use. The closure runs there all the same, but each of the handles answers
+//! [`HandleError::NotSupported`], so a dialog library that goes on without a parent
+//! still shows its dialog. The desktop portal needs no pointer: it knows the parent of
+//! its dialogs by the text that [`portal_parent`] returns.
+//!
 //! # Examples
 //!
 //! ```no_run
@@ -65,6 +71,31 @@ thread_local! {
     /// the run loop drops it.
     static OPEN: RefCell<Vec<(SurfaceId, Weak<dyn NativeWindow>)>> =
         const { RefCell::new(Vec::new()) };
+}
+
+/// A window that the desktop portal can know.
+#[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
+pub(crate) trait PortalWindow {
+    /// Returns the text by which the portal knows it, if it does.
+    fn portal_name(&self) -> Option<String>;
+}
+
+#[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
+type Named = (SurfaceId, std::rc::Weak<dyn PortalWindow>);
+
+#[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
+thread_local! {
+    /// The windows of this thread that the portal may know.
+    static NAMED: RefCell<Vec<Named>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Records `window` as the one that [`portal_parent`] names for `surface`.
+#[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
+pub(crate) fn names(surface: SurfaceId, window: std::rc::Weak<dyn PortalWindow>) {
+    NAMED.with_borrow_mut(|named| {
+        named.retain(|(other, window)| *other != surface && window.strong_count() > 0);
+        named.push((surface, window));
+    });
 }
 
 /// Records `window` as the one that shows `surface`.
@@ -122,6 +153,44 @@ pub fn with_window_handles<R>(lend: impl FnOnce(&WindowHandles) -> R) -> Result<
         })
         .ok_or(HandleError::Unavailable)?;
     Ok(lend(&WindowHandles { window }))
+}
+
+/// Returns what the desktop portal of Linux calls the window the calling code runs
+/// in, for the `parent_window` of its requests.
+///
+/// The portal shows file dialogs, among others, for programs that ask it over the
+/// session bus. With this text it puts the dialog over the window. The text is of the
+/// form `wayland:<name>` or `x11:<number>`, and code in a popup gets that of the window
+/// below. It holds until the window hides or closes, so ask for it anew before each
+/// dialog. An empty string tells the portal that there is no parent, so
+/// `portal_parent().unwrap_or_default()` serves in every case.
+///
+/// Returns `None` where the calling code belongs to no open window, in a hidden window
+/// and in a layer or lock surface. On Wayland it also does so until the compositor
+/// answered, shortly after the window opens, and where the compositor lacks the
+/// protocol `xdg-foreign`. Other systems have no such portal and always return `None`.
+///
+/// # Examples
+///
+/// ```no_run
+/// use smudge_platform::handle::portal_parent;
+///
+/// fn parent_window() -> String {
+///     portal_parent().unwrap_or_default()
+/// }
+/// ```
+pub fn portal_parent() -> Option<String> {
+    #[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
+    {
+        let surface = window::current()?;
+        let window = NAMED.with_borrow(|named| {
+            let (_, window) = named.iter().find(|(other, _)| *other == surface)?;
+            window.upgrade()
+        });
+        window?.portal_name()
+    }
+    #[cfg(not(all(target_os = "linux", any(feature = "wayland", feature = "x11"))))]
+    None
 }
 
 #[cfg(test)]

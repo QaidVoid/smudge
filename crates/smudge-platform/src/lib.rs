@@ -25,15 +25,16 @@
 //! builder sends, the one system call that reads the reduced-motion
 //! setting on Windows, and the one foreign-display call of the Wayland
 //! drag-and-drop client, which adopts the display the windowing library
-//! owns because a file drop reaches no other connection, and the one line
-//! that lends a window's Wayland surface to a dialog library, because its
-//! handle type can be made from a pointer only with unsafe code. Every other
+//! owns because a file drop reaches no other connection, and the lines that
+//! lend a window's Wayland surface or the number of an X11 window to a dialog
+//! library, because its handle types can be made only with unsafe code. Every other
 //! build forbids unsafe code.
 
 #![cfg_attr(
     not(any(
         all(feature = "hot-reload", feature = "_window", target_os = "linux"),
         all(feature = "_window", target_os = "windows"),
+        all(feature = "x11", not(feature = "gpu"), target_os = "linux"),
         all(
             feature = "wayland",
             unix,
@@ -52,6 +53,7 @@
     any(
         all(feature = "hot-reload", feature = "_window", target_os = "linux"),
         all(feature = "_window", target_os = "windows"),
+        all(feature = "x11", not(feature = "gpu"), target_os = "linux"),
         all(
             feature = "wayland",
             unix,
@@ -201,10 +203,13 @@ pub mod permissions;
     )
 )]
 mod present;
-#[cfg(all(feature = "wayland", target_os = "linux"))]
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "wayland", all(feature = "x11", not(feature = "gpu")))
+))]
 #[allow(
     unsafe_code,
-    reason = "a window handle can be made from the pointer of a surface only with unsafe code"
+    reason = "a handle can be made from a pointer or a number only with unsafe code"
 )]
 mod raw_handle;
 // Windows answers the reduced-motion setting only through a system call.
@@ -239,7 +244,11 @@ mod reader;
 #[cfg_attr(target_os = "windows", allow(unsafe_code))]
 mod reduced_motion;
 mod renderer;
-#[cfg(all(test, feature = "_window", target_os = "linux"))]
+#[cfg(all(
+    test,
+    target_os = "linux",
+    any(feature = "x11", all(feature = "wayland", feature = "gpu"))
+))]
 mod sealed;
 #[cfg(any(
     all(feature = "wayland", target_os = "linux"),

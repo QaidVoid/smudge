@@ -2,17 +2,23 @@
 //!
 //! The checks play the window manager themselves where they read what an app asks of it.
 
+use std::cell::RefCell;
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::image::Image;
-use smudge_core::reactive::RenderEffect;
-use smudge_core::style::pct;
+use smudge_core::reactive::{Owner, RenderEffect};
+use smudge_core::style::{pct, px};
 use smudge_core::widget::panel;
 use smudge_core::window::{
-    self, Capability, ResizeEdge, SurfaceRole, ToplevelKind, WindowAttributes, WindowLevel,
+    self, Capability, PopupPlace, ResizeEdge, SurfaceRole, ToplevelKind, WindowAttributes,
+    WindowLevel,
 };
+use smudge_platform::handle::raw_window_handle::{
+    HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
+};
+use smudge_platform::handle::{portal_parent, with_window_handles};
 use smudge_platform::run_with;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;
@@ -39,6 +45,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_window_manager_knows_an_x11_window_before_it_shows",
         a_window_manager_knows_an_x11_window_before_it_shows,
+    ),
+    (
+        "a_dialog_library_gets_the_number_of_an_x11_window",
+        a_dialog_library_gets_the_number_of_an_x11_window,
     ),
     (
         "an_x11_window_obeys_the_app_without_a_window_manager",
@@ -291,6 +301,42 @@ fn a_window_manager_hears_what_an_x11_window_asks_for() -> Result<(), String> {
         .check()
         .expect("the root window is there");
     skip_to(&client, "can nothing");
+    assert!(client.finish(), "the client ended with an error");
+    Ok(())
+}
+
+fn a_dialog_library_gets_the_number_of_an_x11_window() -> Result<(), String> {
+    let bare = Bare::start("lent-x11")?;
+    let mut client = Client::start(bare.command("obeys", true));
+    let window = window_on(&bare);
+    let known = format!("x11:{window:x} and {window} on screen 0");
+    client.say("parent");
+    skip_to(&client, &format!("window has {known}"));
+    client.say("popup");
+    let shows = wait_for(|| (bare.windows().len() == 2).then_some(()));
+    assert!(shows.is_some(), "the popup never shows");
+    client.say("popup parent");
+    let (lines, last) = client.until(|line| line.starts_with("popup has"));
+    let last = last.unwrap_or_else(|| panic!("{lines:#?}"));
+    let start = format!("popup has x11:{window:x} and ");
+    assert!(last.starts_with(&start), "{last}");
+
+    client.say("hide");
+    let hidden = wait_for(|| bare.windows().is_empty().then_some(()));
+    assert!(hidden.is_some(), "the window stays");
+    client.say("parent");
+    skip_to(
+        &client,
+        "window has  and the underlying handle is not available",
+    );
+    client.say("show");
+    let again = wait_for(|| bare.windows().into_iter().find(|one| *one != window));
+    let again = again.expect("the window comes back");
+    client.say("parent");
+    skip_to(
+        &client,
+        &format!("window has x11:{again:x} and {again} on screen 0"),
+    );
     assert!(client.finish(), "the client ended with an error");
     Ok(())
 }
@@ -588,6 +634,11 @@ fn obeys() -> ExitCode {
     exit(run_with(attributes, build, |_| listen_for(obey)))
 }
 
+thread_local! {
+    /// The scope of the popup.
+    static POPUP: RefCell<Option<Owner>> = const { RefCell::new(None) };
+}
+
 /// Does what `line` asks for.
 fn obey(line: &str) -> bool {
     let words: Vec<&str> = line.split(' ').collect();
@@ -632,9 +683,39 @@ fn obey(line: &str) -> bool {
                 panel()
             });
         }
+        ["parent"] => tell_parent("window"),
+        ["popup", "parent"] => {
+            let popup = POPUP.take().expect("the popup is there");
+            popup.with(|| tell_parent("popup"));
+        }
+        ["popup"] => {
+            let place = PopupPlace::new(Rect::new(10.0, 10.0, 30.0, 30.0));
+            let popup = WindowAttributes::new().role(SurfaceRole::Popup(place));
+            let _ = window::open(popup, || {
+                POPUP.set(Owner::current());
+                panel().width(px(20.0)).height(px(20.0))
+            });
+        }
         _ => return false,
     }
     true
+}
+
+/// Tells by what the portal and dialog libraries know the window `name`.
+fn tell_parent(name: &str) {
+    let lent = with_window_handles(|handles| {
+        let window = handles.window_handle().map(|handle| handle.as_raw());
+        let display = handles.display_handle().map(|handle| handle.as_raw());
+        match (window, display) {
+            (Ok(RawWindowHandle::Xcb(window)), Ok(RawDisplayHandle::Xcb(display))) => {
+                format!("{} on screen {}", window.window, display.screen)
+            }
+            other => format!("{other:?}"),
+        }
+    });
+    let lent = lent.unwrap_or_else(|error| error.to_string());
+    let portal = portal_parent().unwrap_or_default();
+    println!("{name} has {portal} and {lent}");
 }
 
 /// Runs the client `name`, if it is one of these.
