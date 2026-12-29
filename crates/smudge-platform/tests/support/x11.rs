@@ -43,6 +43,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         "an_x11_window_without_winit_leaves_a_pointer_that_another_app_holds",
         an_x11_window_without_winit_leaves_a_pointer_that_another_app_holds,
     ),
+    (
+        "an_x11_window_types_what_a_program_put_on_a_spare_key",
+        an_x11_window_types_what_a_program_put_on_a_spare_key,
+    ),
 ];
 
 /// The number of the X server without a window manager.
@@ -336,6 +340,47 @@ fn an_x11_window_without_winit_leaves_a_pointer_that_another_app_holds() -> Resu
     client.say("free");
     assert!(client.finish(), "the client ended with an error");
     assert_eq!(said(), 1);
+    Ok(())
+}
+
+/// A program that types for the person puts characters of other layouts on a key that
+/// the keyboard does not have.
+fn an_x11_window_types_what_a_program_put_on_a_spare_key() -> Result<(), String> {
+    const SPARE: u32 = 0;
+    const SHIFT: u8 = 42 + 8;
+    let bare = Bare::start("spare-x11")?;
+    for native in [false, true] {
+        let client = Client::start(bare.command("hears", native));
+        skip_to(&client, "ready");
+        let window = wait_for(|| bare.windows().first().copied());
+        bare.focus(window.expect("the window shows"));
+        skip_to(&client, "focused true");
+        let types = |character: char| {
+            let wanted = format!("down '{character}' Some(\"{character}\")");
+            let (before, last) = client.until(|line| line.starts_with(&wanted));
+            assert!(
+                last.is_some(),
+                "no {wanted} in {before:#?}, native {native}"
+            );
+        };
+        for [small, large] in [['ж', 'Ж'], ['é', 'É']] {
+            let keysyms = [small, large].map(|one| 0x0100_0000 | u32::from(one));
+            bare.connection
+                .change_keyboard_mapping(1, SPARE as u8 + 8, 2, &keysyms)
+                .expect("the server listens")
+                .check()
+                .expect("the server has the key");
+            bare.key(SPARE);
+            types(small);
+            bare.fake(KEY_PRESS_EVENT, SHIFT, (0, 0));
+            bare.key(SPARE);
+            bare.fake(KEY_RELEASE_EVENT, SHIFT, (0, 0));
+            types(large);
+        }
+        assert!(client.finish(), "the client ended with an error");
+        let gone = wait_for(|| bare.windows().is_empty().then_some(()));
+        assert!(gone.is_some(), "the window stays");
+    }
     Ok(())
 }
 

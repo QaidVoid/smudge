@@ -1,5 +1,6 @@
 //! The keyboard.
 
+use kbvm::Keysym;
 use kbvm::xkb::x11::{KbvmX11Ext as _, X11Error};
 use smudge_core::diagnostics::warn;
 use smudge_core::input::{InputEvent, KeyEvent, Modifiers};
@@ -9,7 +10,7 @@ use x11rb::protocol::xinput::{
 use x11rb::protocol::xkb::{
     self, ConnectionExt as _, EventType, MapPart, SelectEventsAux, StateNotifyEvent,
 };
-use x11rb::protocol::xproto::{Timestamp, Window};
+use x11rb::protocol::xproto::{ConnectionExt as _, Timestamp, Window};
 
 use super::Shell;
 use crate::keymap::{Compose, Held, Keymap, plain, press};
@@ -206,7 +207,10 @@ impl Shell {
             return;
         };
         let held = stroke.held();
-        let keysym = keymap.keysym(code, &held);
+        let mut keysym = keymap.keysym(code, &held);
+        if keysym == Keysym::default() {
+            keysym = self.spare_keysym(stroke);
+        }
         let &Stroke {
             pressed, repeat, ..
         } = stroke;
@@ -223,6 +227,25 @@ impl Shell {
             text,
         });
         self.tell(stroke.window, input);
+    }
+
+    /// Returns what the server itself says that the key `stroke` means. The keymap leaves
+    /// out a key without a name, and a program that types for the person puts characters
+    /// of other layouts on such a key.
+    fn spare_keysym(&self, stroke: &Stroke) -> Keysym {
+        let sent = self.connection.get_keyboard_mapping(stroke.key, 1);
+        let told = sent.ok().and_then(|sent| sent.reply().ok());
+        let keysyms = told.map(|told| told.keysyms).unwrap_or_default();
+        let layout = stroke.mods[3] as usize;
+        let own = keysyms
+            .chunks(2)
+            .nth(layout)
+            .filter(|levels| levels[0] != 0);
+        let levels = own.or(keysyms.chunks(2).next()).unwrap_or_default();
+        let small = levels.first().copied().unwrap_or_default();
+        let large = levels.get(1).copied().filter(|keysym| *keysym != 0);
+        let shifted = large.filter(|_| stroke.held().modifiers().shift);
+        Keysym(shifted.unwrap_or(small))
     }
 
     /// Takes that a window got the keyboard or lost it.
