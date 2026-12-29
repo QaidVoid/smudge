@@ -20,6 +20,12 @@
 //!    [`Embedded::set_waker`] is called, or until the display of a surface that
 //!    needs a frame refreshes.
 //!
+//! A panic in the app's code passes through the call of the host that ran it.
+//! The app is over then, and [`Embedded::has_panicked`] says so. A host that
+//! catches the panic can go on calling: nothing of the app runs any more, and
+//! nothing is drawn. It drops the [`Embedded`] and can start another one on the
+//! same thread.
+//!
 //! ```
 //! use std::time::Instant;
 //!
@@ -60,7 +66,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use smudge_core::app::App;
+use smudge_core::app::{App, FrameOutput};
 use smudge_core::clipboard::Clipboard;
 use smudge_core::editor::EditorKey;
 use smudge_core::element::IntoElement;
@@ -88,6 +94,7 @@ pub(crate) mod text_input;
 #[cfg(feature = "a11y")]
 pub use accesskit;
 pub use keysym::key_from_keysym;
+use target::Frames;
 pub use target::{BadTarget, FrameToken, PixelFormat, PixelTarget, Presentation, Rendered};
 use text_input::News;
 pub use text_input::{HostTextInput, InputMethodEdit, TextInputKey};
@@ -149,6 +156,8 @@ pub enum EmbedError {
     NotConfigured,
     /// The target cannot take the frame, and nothing was drawn into it.
     BadTarget(BadTarget),
+    /// The code of the app panicked earlier, so it draws no more.
+    Panicked,
 }
 
 impl std::fmt::Display for EmbedError {
@@ -156,6 +165,7 @@ impl std::fmt::Display for EmbedError {
         match self {
             EmbedError::NotConfigured => f.write_str("the surface has no size to draw at"),
             EmbedError::BadTarget(reason) => reason.fmt(f),
+            EmbedError::Panicked => f.write_str("the app panicked"),
         }
     }
 }
@@ -183,6 +193,21 @@ impl Inbox {
             .clone();
         if let Some(wake) = wake {
             wake();
+        }
+    }
+}
+
+/// Notes in `panicked` when the code that runs while it lives panics.
+struct Watch {
+    panicked: Rc<Cell<bool>>,
+    /// Whether the host itself was unwinding already.
+    unwinds: bool,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        if !self.unwinds && std::thread::panicking() {
+            self.panicked.set(true);
         }
     }
 }
@@ -216,6 +241,8 @@ pub struct Embedded {
     next_stay: u64,
     /// When the driver has work again, as it said last.
     until: Option<Instant>,
+    /// Whether code of the app panicked.
+    panicked: Rc<Cell<bool>>,
 }
 
 impl Embedded {
@@ -288,6 +315,7 @@ impl Embedded {
             composed: None,
             next_stay: 0,
             until: None,
+            panicked: Rc::default(),
         };
         embedded.catch_up();
         embedded
@@ -316,8 +344,12 @@ impl Embedded {
 
     /// Runs `act` with the app and inside its first surface, where it can set a
     /// stylesheet, create timers and take a sender for another thread.
+    ///
+    /// After a panic of the app only `act` runs, and nothing follows from it.
     pub fn with_app<R>(&mut self, act: impl FnOnce(&mut App) -> R) -> R {
-        self.tell_time();
+        let Some(_watch) = self.enter() else {
+            return act(&mut self.driver.app);
+        };
         let mut result = None;
         let had_tick = self.driver.app.has_tick();
         self.driver.app.configure(|app| result = Some(act(app)));
@@ -368,12 +400,16 @@ impl Embedded {
     ///
     /// Returns [`SurfaceError::Unsupported`] and never runs `build` when the
     /// host was created without [`Capability::SeveralWindows`], or without
-    /// the one that the role needs, such as [`Capability::Popup`].
+    /// the one that the role needs, such as [`Capability::Popup`]. After a panic
+    /// of the app it returns [`SurfaceError::Lost`].
     pub fn open_surface<S: 'static, E: IntoElement>(
         &mut self,
         attributes: WindowAttributes,
         build: impl FnOnce() -> (S, E) + 'static,
     ) -> Result<(WindowHandle, S), SurfaceError> {
+        if self.panicked.get() {
+            return Err(SurfaceError::Lost);
+        }
         let kept = Rc::new(Cell::new(None));
         let keep = Rc::clone(&kept);
         let host = Rc::clone(&self.host);
@@ -419,7 +455,9 @@ impl Embedded {
     /// without pixels until the next call. Until then it hears no input, and
     /// a press that is held on it ends.
     pub fn configure(&mut self, surface: SurfaceId, size: Size, scale: f32) {
-        self.tell_time();
+        let Some(_watch) = self.enter() else {
+            return;
+        };
         self.host.answered(surface);
         let (size, scale) = physical(size, scale);
         let had_pixels = self.pixel_size(surface).is_some();
@@ -499,7 +537,7 @@ impl Embedded {
     /// # Ok::<(), smudge_core::window::SurfaceError>(())
     /// ```
     pub fn wanted_size(&mut self, surface: SurfaceId, room: Size) -> Option<Size> {
-        self.tell_time();
+        let _watch = self.enter()?;
         self.ask_wanted(surface, |app| app.wanted_size(room))
     }
 
@@ -526,7 +564,7 @@ impl Embedded {
     /// }
     /// ```
     pub fn wanted_popup(&mut self, surface: SurfaceId, room: Size) -> Option<(PopupPlace, Size)> {
-        self.tell_time();
+        let _watch = self.enter()?;
         self.ask_wanted(surface, |app| app.wanted_popup(room))?
     }
 
@@ -540,7 +578,9 @@ impl Embedded {
     /// app then takes the place that a menu gets where there is room on every
     /// side, so only such a drag misses when the menu had to go elsewhere.
     pub fn set_popup_position(&mut self, surface: SurfaceId, position: Point) {
-        self.tell_time();
+        let Some(_watch) = self.enter() else {
+            return;
+        };
         if let Some(mut app) = self.driver.app.surface_mut(surface) {
             app.set_popup_position(position);
         }
@@ -571,7 +611,9 @@ impl Embedded {
     /// carried it out and reports the new state. Which window is the active
     /// one is told with [`set_focus`](Self::set_focus).
     pub fn set_window_state(&mut self, surface: SurfaceId, state: WindowState) {
-        self.tell_time();
+        let Some(_watch) = self.enter() else {
+            return;
+        };
         if !self.surfaces().any(|open| open == surface) {
             return;
         }
@@ -592,7 +634,9 @@ impl Embedded {
     ///
     /// It does not come back as a [`HostRequest::Title`].
     pub fn set_title(&mut self, surface: SurfaceId, title: impl Into<String>) {
-        self.tell_time();
+        let Some(_watch) = self.enter() else {
+            return;
+        };
         let title = title.into();
         if let Some(mut app) = self.driver.app.surface_mut(surface) {
             app.set_window_title(title.clone());
@@ -625,7 +669,9 @@ impl Embedded {
         if panes.any(|pane| pane.id == surface && pane.is_shown()) {
             return;
         }
-        self.tell_time();
+        let Some(_watch) = self.enter() else {
+            return;
+        };
         self.host.ending.set(Some(surface));
         self.driver.refused(surface, reason, &reason);
         self.host.ending.set(None);
@@ -636,7 +682,9 @@ impl Embedded {
     /// closed, and its cleanup runs. The app goes on without its first surface
     /// as well, and that one does not come back.
     pub fn close_surface(&mut self, surface: SurfaceId) {
-        self.tell_time();
+        let Some(_watch) = self.enter() else {
+            return;
+        };
         self.host.ending.set(Some(surface));
         self.driver.event(surface, BackendEvent::Closed);
         self.host.ending.set(None);
@@ -667,7 +715,9 @@ impl Embedded {
         if before == surface {
             return;
         }
-        self.tell_time();
+        let Some(_watch) = self.enter() else {
+            return;
+        };
         if let Some(before) = before {
             self.input(before, InputEvent::WindowFocus(false));
         }
@@ -686,7 +736,9 @@ impl Embedded {
     /// it is the one below it, or the one that a button was pressed on until
     /// that button comes up.
     pub fn handle_event(&mut self, surface: SurfaceId, event: InputEvent) {
-        self.tell_time();
+        let Some(_watch) = self.enter() else {
+            return;
+        };
         match event {
             InputEvent::WindowFocus(true) => return self.set_focus(Some(surface)),
             InputEvent::WindowFocus(false) => {
@@ -772,7 +824,7 @@ impl Embedded {
     /// }
     /// ```
     pub fn compose(&mut self, key: TextInputKey, edit: InputMethodEdit) -> Option<TextInputKey> {
-        self.tell_time();
+        let _watch = self.enter()?;
         let surface = key.editor.surface;
         let current = self.field_of(key)?;
         let purpose = self.driver.app.surface_mut(surface)?.ime_purpose();
@@ -834,7 +886,9 @@ impl Embedded {
     /// other threads sent, polls the tasks that are ready, and runs what a
     /// signal the host wrote set off.
     pub fn advance(&mut self) {
-        self.tell_time();
+        let Some(_watch) = self.enter() else {
+            return;
+        };
         if self.inbox.waiting.swap(false, Ordering::AcqRel) {
             self.driver.app.deliver_messages();
         }
@@ -849,10 +903,30 @@ impl Embedded {
         self.tell_wanted();
     }
 
-    /// Moves the app's time to that of the host's clock.
-    fn tell_time(&self) {
+    /// Returns whether the code of the app panicked.
+    ///
+    /// The app is over then. Nothing of it runs or is drawn any more, and what
+    /// the host still hands it has no effect. A frame during which it panicked
+    /// may have left anything in its target. The host closes the surfaces on its
+    /// side and drops the app, which runs the cleanup of what is left.
+    pub fn has_panicked(&self) -> bool {
+        self.panicked.get()
+    }
+
+    /// Moves the app's time to that of the host's clock, and watches for a panic
+    /// of the code that runs from here on. Returns `None` when one happened
+    /// before.
+    fn enter(&self) -> Option<Watch> {
+        if self.panicked.get() {
+            return None;
+        }
+        let watch = Watch {
+            panicked: Rc::clone(&self.panicked),
+            unwinds: std::thread::panicking(),
+        };
         let passed = (self.now)().saturating_duration_since(self.clock.now());
         self.clock.advance(passed);
+        Some(watch)
     }
 
     /// Follows what a call set off, apart from the timers, which wait for
@@ -893,6 +967,9 @@ impl Embedded {
     /// of the display it is on, however many timers are due before that.
     pub fn wants_advance(&self) -> Option<Instant> {
         let requests = !self.host.requests.borrow().is_empty();
+        if self.panicked.get() {
+            return requests.then(|| self.clock.now());
+        }
         if requests || self.inbox.waiting.load(Ordering::Acquire) || self.driver.waits() {
             return Some(self.clock.now());
         }
@@ -905,6 +982,9 @@ impl Embedded {
     /// An animation wants its next frame as soon as one is drawn, so the
     /// display sets the pace.
     pub fn needs_render(&self, surface: SurfaceId) -> bool {
+        if self.panicked.get() {
+            return false;
+        }
         let mut panes = self.driver.panes.iter();
         panes.any(|pane| match &pane.backend {
             Backend::Embedded(window) => {
@@ -928,26 +1008,41 @@ impl Embedded {
     /// # Errors
     ///
     /// Returns [`EmbedError::NotConfigured`] for a surface without a size,
-    /// also when the frame itself closed it, and [`EmbedError::BadTarget`] for
-    /// a target that does not fit the surface. A target that does not fit is
-    /// left alone, and no frame runs.
+    /// also when the frame itself closed it, [`EmbedError::BadTarget`] for
+    /// a target that does not fit the surface, and [`EmbedError::Panicked`]
+    /// after a panic of the app. A target that does not fit is left alone, and
+    /// no frame runs.
     pub fn render_cpu(
         &mut self,
         surface: SurfaceId,
         target: &mut PixelTarget<'_>,
     ) -> Result<Rendered<'_>, EmbedError> {
-        self.tell_time();
+        let watch = self.enter().ok_or(EmbedError::Panicked)?;
         let size = self.pixel_size(surface).ok_or(EmbedError::NotConfigured)?;
         target.check(size).map_err(EmbedError::BadTarget)?;
+        self.draw(surface, watch, |frames, frame, renderer| {
+            frames.draw(frame, target, renderer);
+            Ok(())
+        })
+    }
+
+    /// Runs a frame of a surface, which `draw` draws, and describes it.
+    fn draw(
+        &mut self,
+        surface: SurfaceId,
+        _watch: Watch,
+        draw: impl FnOnce(&mut Frames, &FrameOutput<'_>, &mut PixelRenderer) -> Result<(), EmbedError>,
+    ) -> Result<Rendered<'_>, EmbedError> {
         if let Some(window) = self.driver.embedded(surface) {
             window.wanted.set(false);
         }
         let renderer = &mut self.renderer;
+        let mut drawn = Ok(());
         self.driver.render(surface, |presenter, frame| {
             let Presenter::Embedded(frames) = presenter else {
                 return Attempt::Skipped;
             };
-            frames.draw(frame, target, renderer);
+            drawn = draw(frames, frame, renderer);
             Attempt::Presented((
                 PresentedFrame {
                     stats: PresentStats::default(),
@@ -957,11 +1052,14 @@ impl Embedded {
             ))
         });
         self.catch_up();
-        self.driver
-            .pane(surface)
-            .and_then(|pane| pane.frames())
-            .map(|frames| frames.rendered(surface))
-            .ok_or(EmbedError::NotConfigured)
+        let pane = self.driver.pane(surface);
+        let pane = pane.ok_or(EmbedError::NotConfigured)?;
+        if drawn.is_err() {
+            pane.request_redraw();
+        }
+        drawn?;
+        let frames = pane.frames().ok_or(EmbedError::NotConfigured)?;
+        Ok(frames.rendered(surface))
     }
 
     /// Takes what became of the frame that `token` names.
@@ -1003,6 +1101,7 @@ impl Embedded {
     /// The tree follows the frames, so the host asks after each one.
     #[cfg(feature = "a11y")]
     pub fn accessibility(&mut self, surface: SurfaceId) -> Option<accesskit::TreeUpdate> {
+        let _watch = self.enter()?;
         self.driver.take_a11y_update(surface, false)
     }
 
@@ -1013,7 +1112,9 @@ impl Embedded {
     /// it speaks of.
     #[cfg(feature = "a11y")]
     pub fn accessibility_action(&mut self, surface: SurfaceId, request: accesskit::ActionRequest) {
-        self.tell_time();
+        let Some(_watch) = self.enter() else {
+            return;
+        };
         self.driver.a11y_action(surface, request);
         self.catch_up();
     }

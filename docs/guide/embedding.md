@@ -325,6 +325,35 @@ Without an answer the next frame repaints everything, so a host that never repor
 
 The age is a promise. When something scrolls, `render_cpu` moves the pixels that are in the buffer already and draws only the rest. It does so only after it knows from the answers that every frame since then was shown. A buffer with other pixels than its age says keeps them.
 
+## What each side may assume
+
+| The host may assume | The app may assume |
+|---|---|
+| No call waits for the display or another program. A frame takes as long as the app's own code and the drawing. | All calls come from the thread that created the app. |
+| Bad sizes and strides are errors, and nothing is drawn. Input for a surface that is gone or has no size does nothing. | The clock never goes back. An earlier time counts as no time passed. |
+| `render_cpu` writes only into the slice and never between its rows. | A buffer holds what its age says. The host calls `target_changed` or gives the age 0 when it does not. |
+| A frame that was refused, discarded or never answered costs a larger repaint later, and never a wrong pixel. | Each frame gets its answer before the next one of the same surface. |
+| A surface can close at any time, also in the middle of a press. | A press ends with its release or with `PointerCancelled`. |
+
+### When the app panics
+
+A panic in the code of the app goes through the call of the host that ran it, as any panic does. The host catches it with `std::panic::catch_unwind` if it wants to go on. The app is over then: `has_panicked` returns `true`, drawing returns `EmbedError::Panicked`, and every other call does nothing. A frame during which it happened may have left anything in its target.
+
+```rust
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use smudge::embed::Embedded;
+
+fn advance_or_end(slot: &mut Option<Embedded>) {
+    let Some(app) = slot else { return };
+    if catch_unwind(AssertUnwindSafe(|| app.advance())).is_err() {
+        *slot = None;
+    }
+}
+```
+
+Dropping the app closes its surfaces and runs their cleanup. Other apps on the thread go on, and a new one can take its place. A program built with `panic = "abort"` ends at the panic instead.
+
 ## Input and focus
 
 `handle_event` takes the events of `smudge::core::input`, with positions in the logical pixels of the surface. The host picks the surface of every event:

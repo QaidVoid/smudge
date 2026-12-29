@@ -323,3 +323,37 @@ mod input_methods {
         assert_eq!(name.get(), "日本");
     }
 }
+
+mod panics {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use smudge::embed::Embedded;
+
+    fn advance_or_end(slot: &mut Option<Embedded>) {
+        let Some(app) = slot else { return };
+        if catch_unwind(AssertUnwindSafe(|| app.advance())).is_err() {
+            *slot = None;
+        }
+    }
+
+    #[test]
+    fn an_app_that_panics_is_gone_and_the_host_goes_on() {
+        use smudge::prelude::*;
+
+        let bad = RwSignal::new(false);
+        let read = bad.clone();
+        let build = move || {
+            label(move || {
+                assert!(!read.get(), "the app");
+                String::new()
+            })
+        };
+        let now = std::time::Instant::now;
+        let mut slot = Some(Embedded::new(now, [], WindowAttributes::new(), build));
+        advance_or_end(&mut slot);
+        assert!(slot.is_some());
+        bad.set(true);
+        advance_or_end(&mut slot);
+        assert!(slot.is_none());
+    }
+}

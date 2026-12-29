@@ -160,6 +160,8 @@ Each pane keeps the damage of its last three shown frames. A buffer of the age N
 
 Each of these frames also keeps its key and its moves. A buffer that is one or two frames old gets the pixels of a scroll moved, when the keys prove that it holds the frame before and that every frame since was shown. A discarded or unanswered frame is missing in that chain, and the damage is drawn instead.
 
+Every entry point holds a guard that notes a panic while the call unwinds. The state of the driver may be half changed then, so no later call reads it, and only the drop runs.
+
 ## Input methods on Wayland
 
 Layer surfaces and their popups talk to the input method through `zwp_text_input_v3`, in `wayland/text_input.rs`. Each seat has one text input, which the compositor puts on a surface. What the compositor says to it waits in the same order as the keys, so a word and the key after it cannot change places.
