@@ -49,6 +49,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         "a_drag_of_an_x11_app_reaches_its_windows_and_another_program",
         a_drag_of_an_x11_app_reaches_its_windows_and_another_program,
     ),
+    (
+        "every_kind_of_content_goes_from_an_x11_app_to_another_program",
+        every_kind_of_content_goes_from_an_x11_app_to_another_program,
+    ),
 ];
 
 /// How long a text is that goes in several parts.
@@ -690,6 +694,84 @@ fn a_drag_of_an_x11_app_reaches_its_windows_and_another_program() -> Result<(), 
     assert!(client.finish(), "the source ended with an error");
     takes.say("");
     assert!(takes.finish(), "the taker ended with an error");
+    Ok(())
+}
+
+fn every_kind_of_content_goes_from_an_x11_app_to_another_program() -> Result<(), String> {
+    let bare = Bare::start("contents-x11")?;
+    let other = Other::new(&bare);
+    let aware = other.atom("XdndAware");
+    other.put_atoms(other.window, aware, AtomEnum::ATOM.into(), &[5]);
+    bare.connection
+        .map_window(other.window)
+        .expect("the server listens");
+    bare.connection.flush().expect("the server lives");
+    let cases: [(&str, &str, &[u8], &str); 4] = [
+        ("text", "UTF8_STRING", b"seven \xc2\xa77", "Copy"),
+        (
+            "links",
+            "text/uri-list",
+            b"https://example.org/\r\n",
+            "Copy",
+        ),
+        ("bytes", "application/x-smudge-check", &[0, 255, 1], "Move"),
+        ("link", "UTF8_STRING", b"seven \xc2\xa77", "Link"),
+    ];
+    for (content, kind, wanted, action) in cases {
+        let mut command = bare.command("drags-alone");
+        command.env(CONTENT, content);
+        let client = Client::start(command);
+        let window = wait_for(|| {
+            let mut windows = bare.windows().into_iter();
+            windows.find(|one| *one != other.window)
+        });
+        let window = window.expect("the source shows");
+        let place = bare
+            .connection
+            .translate_coordinates(window, bare.root, 0, 0);
+        let place = place.expect("the server listens").reply();
+        let place = place.expect("the window is there");
+        let action = (action, other.atom(&format!("XdndAction{action}")));
+        for takes in [false, true] {
+            pull(&bare, (place.dst_x + 20, place.dst_y + 20), (550, 350));
+            skip_to(&client, "begins");
+            let source = other.hear("XdndEnter")[0];
+            let accepted = u32::from(takes);
+            loop {
+                let asked = other.hear("XdndPosition");
+                assert!(action.0 != "Link" || asked[4] == action.1);
+                if asked[2] == 550 << 16 | 350 {
+                    break;
+                }
+                other.say(
+                    source,
+                    "XdndStatus",
+                    [other.window, accepted, 0, 0, action.1],
+                );
+            }
+            other.say(
+                source,
+                "XdndStatus",
+                [other.window, accepted, 0, 0, action.1],
+            );
+            bare.fake(BUTTON_RELEASE_EVENT, 1, (0, 0));
+            if !takes {
+                other.hear("XdndLeave");
+                let (before, last) = client.until(|line| line == "end false");
+                assert!(last.is_some(), "{content}: {before:?}");
+                assert!(!before.iter().any(|line| line.starts_with("did")));
+                continue;
+            }
+            other.hear("XdndDrop");
+            let target = other.atom(kind);
+            let came = other.ask("XdndSelection", target);
+            assert_eq!(came.as_deref(), Some(wanted), "{content}");
+            other.say(source, "XdndFinished", [other.window, 1, action.1, 0, 0]);
+            skip_to(&client, &format!("did {}", action.0));
+            skip_to(&client, "end true");
+        }
+        assert!(client.finish(), "{content}: the source ended with an error");
+    }
     Ok(())
 }
 

@@ -629,7 +629,8 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
         attributes(),
         move || {
             assert!(window::supports(Capability::DragOut));
-            assert!(!window::supports(Capability::DragLink));
+            let is_x11 = std::env::var_os("WAYLAND_DISPLAY").is_none();
+            assert_eq!(window::supports(Capability::DragLink), is_x11);
             if !is_alone {
                 window::open(attributes(), || target("second"));
             }

@@ -386,10 +386,6 @@ impl Shell {
     }
 
     fn try_drag(&self, window: Window, out: &DragOut) -> Result<(), &'static str> {
-        let can = [DragAction::Copy, DragAction::Move];
-        if !can.iter().any(|action| out.actions.contains(*action)) {
-            return Err("the window system has no links");
-        }
         let press = self.press.get();
         let press = press.filter(|press| press.window == window && press.button == PRIMARY);
         let press = press.ok_or("no press of a button holds it")?;
@@ -616,8 +612,10 @@ impl Shell {
         );
         let action = if moves && (drag.turns || !copies) {
             self.atoms.XdndActionMove
-        } else {
+        } else if copies {
             self.atoms.XdndActionCopy
+        } else {
+            self.atoms.XdndActionLink
         };
         let data = [own, 0, place[0] << 16 | place[1], drag.time, action];
         self.say(target.to, target.window, self.atoms.XdndPosition, data);
@@ -643,6 +641,8 @@ impl Shell {
     fn allowed(&self, drag: &Outgoing, action: Atom) -> Option<DragAction> {
         let action = if action == self.atoms.XdndActionMove {
             DragAction::Move
+        } else if action == self.atoms.XdndActionLink {
+            DragAction::Link
         } else {
             DragAction::Copy
         };

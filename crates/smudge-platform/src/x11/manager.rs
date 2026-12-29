@@ -114,6 +114,7 @@ impl Shell {
             (Capability::Hide, true),
             (Capability::InputRegion, self.shapes),
             (Capability::DragOut, true),
+            (Capability::DragLink, true),
             (Capability::Popup, true),
             (Capability::InputMethod, self.has_input_method()),
             (

@@ -22,6 +22,7 @@ x11rb::atom_manager! {
         WM_PROTOCOLS,
         XIM_SERVERS,
         XdndActionCopy,
+        XdndActionLink,
         XdndActionMove,
         XdndAware,
         XdndDrop,
