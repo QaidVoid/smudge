@@ -247,9 +247,13 @@ impl X11Presenter {
         shown.drop_picture();
         let picture = Picture::new(&shown.shell, &shown.look, size)?;
         shown.picture.replace(Some(picture));
+        let frames = match shown.look.depth {
+            32 => CpuFrames::with_alpha,
+            _ => CpuFrames::new,
+        };
         Ok(X11Presenter {
             shown: Rc::clone(shown),
-            frames: CpuFrames::new(size.0, size.1, show_damage),
+            frames: frames(size.0, size.1, show_damage),
             size,
             behind: false,
         })

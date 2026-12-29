@@ -330,12 +330,21 @@ fn an_x11_popup_lets_the_desktop_through_where_a_program_mixes_the_windows() -> 
     skip_to(&client, "clear true");
     let shown = popup(&mut client);
     assert_eq!(depth(shown), 32);
-    let first = |window: Window| {
+    let pixel = |window: Window, (x, y): (i16, i16)| {
         let kind = ImageFormat::Z_PIXMAP;
-        let image = connection.get_image(kind, window, 0, 0, 1, 1, !0);
+        let image = connection.get_image(kind, window, x, y, 1, 1, !0);
         let data = image.ok()?.reply().ok()?.data;
         data.first_chunk::<4>().copied()
     };
+    let first = |window: Window| pixel(window, (0, 0));
+    let [_, _, width, height] = place(&bare, shown).expect("the popup is there");
+    let middle = (width as i16 / 2, height as i16 / 2);
+    let covers = || (pixel(shown, middle) == Some([255, 0, 0, 255])).then_some(());
+    assert!(
+        wait_for(covers).is_some(),
+        "the blue popup is {:?} and lets something through",
+        pixel(shown, middle)
+    );
     assert_eq!(depth(window), 24);
     assert_eq!(first(window).map(|pixel| pixel[0]), Some(255));
     let later = Client::start(bare.command("window-menus", true));
