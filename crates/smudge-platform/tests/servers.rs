@@ -92,6 +92,9 @@ mod x11_exchange;
 #[path = "support/x11_gpu.rs"]
 mod x11_gpu;
 #[cfg(all(target_os = "linux", feature = "x11"))]
+#[path = "support/x11_ime.rs"]
+mod x11_ime;
+#[cfg(all(target_os = "linux", feature = "x11"))]
 #[path = "support/x11_popups.rs"]
 mod x11_popups;
 #[cfg(all(target_os = "linux", feature = "x11"))]
@@ -149,6 +152,8 @@ mod linux {
     #[cfg(feature = "x11")]
     use crate::x11_gpu::CHECKS as X11_GPU;
     #[cfg(feature = "x11")]
+    use crate::x11_ime::CHECKS as X11_IME;
+    #[cfg(feature = "x11")]
     use crate::x11_popups::CHECKS as X11_POPUPS;
     #[cfg(feature = "x11")]
     use crate::x11_windows::CHECKS as X11_WINDOWS;
@@ -198,6 +203,8 @@ mod linux {
     /// Without X11 it has no server.
     #[cfg(not(feature = "x11"))]
     const X11: &[(&str, Check)] = &[];
+    #[cfg(not(feature = "x11"))]
+    const X11_IME: &[(&str, Check)] = &[];
     #[cfg(not(feature = "x11"))]
     const X11_WINDOWS: &[(&str, Check)] = &[];
     #[cfg(not(feature = "x11"))]
@@ -413,6 +420,7 @@ mod linux {
             .chain(X11_WINDOWS)
             .chain(X11_EXCHANGE)
             .chain(X11_GPU)
+            .chain(X11_IME)
             .chain(X11_POPUPS)
             .filter(|(name, _)| is_built(name));
         let mut count = 0;

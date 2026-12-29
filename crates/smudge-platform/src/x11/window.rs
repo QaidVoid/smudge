@@ -38,7 +38,7 @@ use super::present::{Picture, X11Presenter};
 #[cfg(feature = "a11y")]
 use super::reader::Read;
 use super::selection::X11Clipboard;
-use super::{Shell, input};
+use super::{Shell, ime, input};
 use crate::backend::monitors::Place;
 use crate::backend::winit::opening_size;
 use crate::backend::{BackendEvent, SurfaceInfo, SurfaceRequest};
@@ -135,6 +135,8 @@ pub(crate) struct Shown {
     cursor: Cell<Cursor>,
     cursor_visible: Cell<bool>,
     cursor_known: Cell<bool>,
+    /// Where the caret of the text field is that takes composed text.
+    field: Cell<Option<Rect>>,
     /// What the window manager wants to hear once the window has its next size, and
     /// then once it has shown a frame of that size.
     resize: Cell<Resize>,
@@ -456,6 +458,13 @@ impl Shown {
         }
     }
 
+    /// Returns the point under the caret of the field that takes composed text, in
+    /// physical pixels.
+    pub(super) fn field_spot(&self) -> Option<(i16, i16)> {
+        let field = self.field.get()?;
+        Some(ime::spot(field, self.scale.get()))
+    }
+
     /// Shows the cursor that the app wants, once the pointer has been over the window.
     pub(super) fn change_cursor(&self) {
         let Some(window) = self.id().filter(|_| self.cursor_known.get()) else {
@@ -774,6 +783,7 @@ impl X11Window {
             cursor: Cell::default(),
             cursor_visible: Cell::new(true),
             cursor_known: Cell::default(),
+            field: Cell::default(),
             resize: Cell::default(),
             #[cfg(feature = "a11y")]
             read: RefCell::default(),
@@ -812,6 +822,14 @@ impl X11Window {
                 };
                 shown.shell.lock_pointer(window, locked);
             }
+            SurfaceRequest::ImeArea(area) => shown.field.set(Some(area)),
+            SurfaceRequest::ImeAllowed(false) => {
+                shown.field.set(None);
+                if let Some(window) = shown.id() {
+                    shown.shell.end_composition(window);
+                }
+            }
+            SurfaceRequest::ImeAllowed(true) | SurfaceRequest::ImePurpose(_) => {}
             _ => return false,
         }
         true

@@ -234,7 +234,9 @@ The backend for X11 is in `x11.rs` and the files in `x11/`. An app gets it only 
 
 **Assistive technology.** `reader.rs` holds the connection of a window to the message bus for this backend and the one for Wayland. On X11 it also tells where the window is on the desktop.
 
-**What is missing.** Dead keys and compose sequences work, but the backend talks to no input method. Only a build with the feature `gpu` lends window handles.
+**Input methods.** The backend talks to the input method that `XMODIFIERS` names, over the protocol XIM. `xim.rs` reads and writes the messages, and `ime.rs` decides what to say. The search starts with the first text field that has the keyboard, and again when the root window tells of a new input method. Keys go to the input method first, which hands back those it has no use for. Nothing waits for it: keys type by themselves until it has introduced itself, and up to 64 of them wait while it makes a context for a field. A field that gets the focus gets a new context, so late text for the field before it is dropped. A window that only loses the keyboard keeps its context, because many input methods remember there which language was chosen. A password field has none. The input method never learns the text around the cursor, since hardly any asks for it here.
+
+**What is missing.** Only a build with the feature `gpu` lends window handles.
 
 Properties and messages can come from any program. Every read has a limit, numbers are cut to what the protocol can hold, and what makes no sense is ignored.
 

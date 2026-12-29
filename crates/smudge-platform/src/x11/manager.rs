@@ -115,6 +115,7 @@ impl Shell {
             (Capability::InputRegion, self.shapes),
             (Capability::DragOut, true),
             (Capability::Popup, true),
+            (Capability::InputMethod, self.has_input_method()),
             (
                 Capability::Transparency,
                 self.composited.get() && self.translucent.is_some(),

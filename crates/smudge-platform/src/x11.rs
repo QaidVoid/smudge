@@ -44,6 +44,7 @@ use self::atoms::Atoms;
 use self::control::Press;
 use self::cursor::Cursors;
 use self::drag::{Incoming, Outgoing, Told};
+use self::ime::Typing;
 use self::input::{Heard, Pointers};
 use self::keyboard::Keyboard;
 use self::look::Look;
@@ -66,6 +67,7 @@ mod control;
 mod cursor;
 mod debug_build;
 mod drag;
+mod ime;
 mod input;
 mod keyboard;
 #[cfg(feature = "gpu")]
@@ -83,6 +85,7 @@ mod selection;
 mod server;
 mod settings;
 mod window;
+mod xim;
 
 pub(crate) use debug_build::DebugBuild;
 pub(crate) use present::X11Presenter;
@@ -154,6 +157,7 @@ pub(crate) struct Shell {
     windows: RefCell<Vec<Weak<Shown>>>,
     pointers: RefCell<Pointers>,
     keyboard: RefCell<Keyboard>,
+    typing: RefCell<Typing>,
     lock: RefCell<PointerLock>,
     cursors: RefCell<Cursors>,
     /// The cursor theme and the size in it that the resources of the server name.
@@ -307,6 +311,7 @@ impl Shell {
             windows: RefCell::default(),
             pointers: RefCell::default(),
             keyboard: RefCell::default(),
+            typing: RefCell::default(),
             lock: RefCell::default(),
             cursors: RefCell::default(),
             cursor_theme: output::resource(&resources.value, "Xcursor.theme").map(Into::into),
@@ -359,6 +364,9 @@ impl Shell {
                 self.atoms._NET_SUPPORTED,
             ]
             .contains(&event.atom);
+            if event.atom == self.atoms.XIM_SERVERS {
+                self.seek_method();
+            }
         } else if let Some(window) = self.window(event.window) {
             window.property_changed(event.atom);
         }
@@ -429,6 +437,7 @@ impl Shell {
                     window.close();
                 }
                 self.forget_drags(event.window);
+                self.forget_method(event.window);
                 if event.window == self.compositor.get() {
                     self.note_manager();
                 }
@@ -445,7 +454,7 @@ impl Shell {
             }
             Event::SelectionRequest(event) => self.hear_selection_request(event),
             Event::SelectionNotify(event) => self.hear_selection(event),
-            Event::ClientMessage(event) if self.hear_drag(event) => {}
+            Event::ClientMessage(event) if self.hear_drag(event) || self.hear_method(event) => {}
             Event::ClientMessage(event) if event.window == self.root => {
                 let is_new = event.format == 32 && event.type_ == self.atoms.MANAGER;
                 if is_new && event.data.as_data32()[1] == self.compositing {
@@ -511,6 +520,14 @@ fn presses(input: &InputEvent) -> bool {
     matches!(
         input,
         InputEvent::PointerDown { .. } | InputEvent::PointerUp { .. } | InputEvent::Key(_)
+    )
+}
+
+/// Returns whether `input` comes from an input method.
+fn is_composed(input: &InputEvent) -> bool {
+    matches!(
+        input,
+        InputEvent::ImePreedit { .. } | InputEvent::ImeCommit { .. }
     )
 }
 
@@ -723,6 +740,7 @@ impl Run {
             self.open_windows(driver);
             self.follow_popups(driver);
             self.move_keyboard(driver);
+            self.follow_field(driver);
             if driver.closing() {
                 return Ok(());
             }
@@ -845,7 +863,8 @@ impl Run {
     /// Hands to `driver` what the user did, in order.
     ///
     /// The windows that the app asks for open before it hears of the next press, so
-    /// presses go one by one and what is between them goes together.
+    /// presses go one by one and what is between them goes together. What an input method
+    /// types goes alone as well, because a field can have dropped its composition.
     fn hand_over(&mut self, driver: &mut Driver) {
         let mut inputs = self.shell.inputs.take();
         let mut each = inputs.drain(..).peekable();
@@ -863,13 +882,17 @@ impl Run {
             let Some(pane) = pane_of(driver, window).filter(|pane| pane.is_shown()) else {
                 continue;
             };
+            if is_composed(&first.input) && pane.drops_composition() {
+                continue;
+            }
             let surface = pane.id;
             let mut together = mem::take(&mut pane.spare_inputs);
-            let is_press = presses(&first.input);
+            let alone = |input: &InputEvent| presses(input) || is_composed(input);
+            let is_alone = alone(&first.input);
             together.push(first.input);
-            while !is_press
+            while !is_alone
                 && let Some(next) =
-                    each.next_if(|next| next.window == first.window && !presses(&next.input))
+                    each.next_if(|next| next.window == first.window && !alone(&next.input))
             {
                 together.push(next.input);
             }
@@ -968,6 +991,16 @@ impl Run {
             ]);
             driver.event(surface, BackendEvent::Input(inputs));
         }
+    }
+
+    /// Lets the input method follow the field that hears of the keys.
+    fn follow_field(&mut self, driver: &mut Driver) {
+        let window = self.focus.map(|(_, hears)| hears);
+        let pane = window.and_then(|window| pane_of(driver, window));
+        let surface = pane.map(|pane| pane.id);
+        let key = surface.and_then(|surface| driver.app.editor_key(surface));
+        let stay = key.map(|key| (key.node, key.focus));
+        self.shell.follow_field(window, stay);
     }
 
     /// Makes each popup as large as its content wants to be now, and puts it beside its

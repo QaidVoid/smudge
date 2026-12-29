@@ -20,6 +20,7 @@ x11rb::atom_manager! {
         WM_CHANGE_STATE,
         WM_DELETE_WINDOW,
         WM_PROTOCOLS,
+        XIM_SERVERS,
         XdndActionCopy,
         XdndActionMove,
         XdndAware,
@@ -68,6 +69,8 @@ x11rb::atom_manager! {
         _NET_WM_WINDOW_TYPE_POPUP_MENU,
         _NET_WM_WINDOW_TYPE_TOOLTIP,
         _NET_WM_WINDOW_TYPE_UTILITY,
+        _XIM_PROTOCOL,
+        _XIM_XCONNECT,
         _XSETTINGS_SETTINGS,
         uri_list: b"text/uri-list",
     }

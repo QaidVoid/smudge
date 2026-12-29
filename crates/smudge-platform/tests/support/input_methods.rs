@@ -16,7 +16,7 @@ use smudge_core::input::ImePurpose;
 use smudge_core::reactive::{RenderEffect, RwSignal, prelude::*};
 use smudge_core::style::{Direction, pct, px};
 use smudge_core::widget::panel;
-use smudge_core::window::{self, Capability};
+use smudge_core::window::{self, Capability, WindowAttributes};
 use smudge_platform::run_with;
 use smudge_text::{CaretRange, TextAreaExt, TextInputExt, text_area, text_input};
 use wayland_client::protocol::wl_seat::WlSeat as OwnSeat;
@@ -1362,9 +1362,12 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
     if name == "composes-in-a-menu" {
         return Some(field_in_a_menu());
     }
-    if name != "composes" {
-        return None;
-    }
+    let window = match name {
+        "composes" => overlay(),
+        "composes-in-a-window" => WindowAttributes::new(),
+        _ => return None,
+    };
+    let window = window.size(Size::new(300.0, 200.0));
     let focused = RwSignal::new("a");
     let masked = RwSignal::new(true);
     let fields: Rc<RefCell<Vec<Field>>> = Rc::default();
@@ -1440,7 +1443,6 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
         }
         true
     };
-    let window = overlay().size(Size::new(300.0, 200.0));
     let ended = run_with(window, build, move |_| listen_for(hears));
     Some(exit(ended))
 }

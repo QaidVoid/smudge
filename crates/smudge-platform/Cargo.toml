@@ -41,7 +41,7 @@ window = ["wayland", "x11"]
 wayland = ["_window", "dep:bytemuck", "dep:kbvm", "dep:wayland-backend", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-wlr", "dep:xcursor", "softbuffer?/wayland", "softbuffer?/wayland-dlopen", "winit?/wayland", "winit?/wayland-dlopen"]
 # The same windows, on Linux and the BSDs for X11 alone, so that no Wayland
 # library is loaded. Elsewhere it is the same as `window`.
-x11 = ["_window", "dep:bytemuck", "dep:kbvm", "dep:x11rb", "dep:xcursor", "kbvm?/x11", "softbuffer?/x11", "softbuffer?/x11-dlopen", "winit?/x11"]
+x11 = ["_window", "dep:bytemuck", "dep:kbvm", "dep:x11rb", "dep:xcursor", "dep:xim-ctext", "kbvm?/x11", "softbuffer?/x11", "softbuffer?/x11-dlopen", "winit?/x11"]
 # What `wayland` and `x11` share. No build names it, because the windowing
 # library does not compile on Linux without one of the two.
 _window = ["dep:arboard", "dep:objc2-app-kit", "dep:raw-window-handle", "dep:rustix", "dep:softbuffer", "dep:windows-sys", "dep:winit"]
@@ -103,6 +103,7 @@ kbvm = { version = "0.2.0", default-features = false, features = ["compose"], op
 subsecond = { version = "=0.7.10", default-features = false, optional = true }
 wayland-backend = { version = "0.3.17", default-features = false, features = ["client_system", "rwh_06"], optional = true }
 x11rb = { version = "0.14", default-features = false, features = ["shm", "present", "randr", "render", "shape", "sync", "xinput", "xkb", "dri3"], optional = true }
+xim-ctext = { version = "0.5", default-features = false, optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { version = "1.1.5", default-features = false, features = ["net", "std"] }
@@ -112,6 +113,7 @@ wayland-protocols-misc = { version = "0.3.12", default-features = false, feature
 wayland-protocols-wlr = { version = "0.3.12", default-features = false, features = ["client", "server"] }
 wayland-server = { version = "0.31.14", default-features = false }
 x11rb = { version = "0.14", default-features = false, features = ["request-parsing", "xtest"] }
+xim-parser = { version = "0.3", default-features = false }
 zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

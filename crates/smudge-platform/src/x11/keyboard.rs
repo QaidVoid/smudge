@@ -9,13 +9,54 @@ use x11rb::protocol::xinput::{
 use x11rb::protocol::xkb::{
     self, ConnectionExt as _, EventType, MapPart, SelectEventsAux, StateNotifyEvent,
 };
-use x11rb::protocol::xproto::Window;
+use x11rb::protocol::xproto::{Timestamp, Window};
 
 use super::Shell;
 use crate::keymap::{Compose, Held, Keymap, plain, press};
 
 /// The number of the first key at the server, which Linux numbers 0.
 const FIRST: u32 = 8;
+
+/// A key that went down or up.
+pub(super) struct Stroke {
+    /// The window that has the keyboard.
+    pub(super) window: Window,
+    /// The number of the key at the server.
+    pub(super) key: u8,
+    /// The bits of the modifiers that are pressed, latched and locked, and the number of
+    /// the layout.
+    mods: [u32; 4],
+    pub(super) pressed: bool,
+    repeat: bool,
+    pub(super) time: Timestamp,
+}
+
+impl Stroke {
+    /// Returns the `key` that another program made up, with the modifiers and the layout
+    /// in `state`.
+    pub(super) fn made_up(window: Window, key: u8, state: u16, pressed: bool) -> Stroke {
+        let layout = state >> 13 & 3;
+        Stroke {
+            window,
+            key,
+            mods: [u32::from(state & 0xff), 0, 0, layout.into()],
+            pressed,
+            repeat: false,
+            time: x11rb::CURRENT_TIME,
+        }
+    }
+
+    /// Returns the modifiers and the layout as one number.
+    pub(super) fn state(&self) -> u16 {
+        let [base, latched, locked, layout] = self.mods;
+        ((base | latched | locked) & 0xff | (layout & 3) << 13) as u16
+    }
+
+    fn held(&self) -> Held {
+        let [base, latched, locked, layout] = self.mods;
+        Held::new(base, latched, locked, layout)
+    }
+}
 
 /// The keyboard of the app.
 #[derive(Default)]
@@ -128,22 +169,47 @@ impl Shell {
         if self.window(event.event).is_none() {
             return;
         }
-        let Some(code) = event.detail.checked_sub(FIRST) else {
+        let Ok(key) = u8::try_from(event.detail) else {
+            return;
+        };
+        let mods = &event.mods;
+        let pressed = event.event_type == xinput::KEY_PRESS_EVENT;
+        let stroke = Stroke {
+            window: event.event,
+            key,
+            mods: [
+                mods.base,
+                mods.latched,
+                mods.locked,
+                event.group.effective.into(),
+            ],
+            pressed,
+            repeat: pressed && event.flags.contains(KeyEventFlags::KEY_REPEAT),
+            time: event.time,
+        };
+        self.time.set(event.time);
+        self.hold(stroke.held());
+        if let Some(stroke) = self.offer_key(stroke) {
+            self.type_stroke(&stroke);
+        }
+    }
+
+    /// Tells the app of the key `stroke`, which no input method wants.
+    pub(super) fn type_stroke(&self, stroke: &Stroke) {
+        let Some(code) = u32::from(stroke.key).checked_sub(FIRST) else {
             return;
         };
         self.read_keymap();
-        let mods = &event.mods;
-        let layout = event.group.effective.into();
-        self.time.set(event.time);
-        self.hold(Held::new(mods.base, mods.latched, mods.locked, layout));
         let mut keyboard = self.keyboard.borrow_mut();
         let keyboard = &mut *keyboard;
         let Some(keymap) = &keyboard.keymap else {
             return;
         };
-        let keysym = keymap.keysym(code, &keyboard.held);
-        let pressed = event.event_type == xinput::KEY_PRESS_EVENT;
-        let repeat = pressed && event.flags.contains(KeyEventFlags::KEY_REPEAT);
+        let held = stroke.held();
+        let keysym = keymap.keysym(code, &held);
+        let &Stroke {
+            pressed, repeat, ..
+        } = stroke;
         let (key, text) = if pressed && !repeat {
             press(keysym, &mut keyboard.compose)
         } else {
@@ -153,10 +219,10 @@ impl Shell {
             key,
             pressed,
             repeat,
-            modifiers: keyboard.modifiers(),
+            modifiers: held.modifiers(),
             text,
         });
-        self.tell(event.event, input);
+        self.tell(stroke.window, input);
     }
 
     /// Takes that a window got the keyboard or lost it.
