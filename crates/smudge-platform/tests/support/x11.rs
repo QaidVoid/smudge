@@ -19,10 +19,14 @@ use x11rb::protocol::xproto::{
 pub(crate) use crate::bare::Bare;
 use crate::keys::{A, skip_to};
 use crate::layers::{exit, listen_for};
-use crate::linux::{Check, this};
+use crate::linux::{Check, keeps_to_its_monitor, this};
 use crate::server::{Client, wait_for};
 
 pub(crate) const CHECKS: &[(&str, Check)] = &[
+    (
+        "an_animated_x11_window_keeps_to_its_monitor",
+        an_animated_x11_window_keeps_to_its_monitor,
+    ),
     (
         "an_x11_window_hears_the_mouse_and_the_keys",
         an_x11_window_hears_the_mouse_and_the_keys,
@@ -112,6 +116,12 @@ fn hear_all(bare: &Bare, client: Client) -> Vec<String> {
     lines.dedup();
     assert!(client.finish(), "the client ended with an error");
     lines
+}
+
+fn an_animated_x11_window_keeps_to_its_monitor() -> Result<(), String> {
+    let bare = Bare::start("animated-x11")?;
+    keeps_to_its_monitor(bare.command("animates-window"));
+    Ok(())
 }
 
 fn an_x11_window_hears_the_mouse_and_the_keys() -> Result<(), String> {

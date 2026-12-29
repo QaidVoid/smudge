@@ -1,7 +1,7 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
-use smudge_core::app::RepaintMode;
+use smudge_core::app::{App, RepaintMode};
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, Size};
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
@@ -11,7 +11,7 @@ use smudge_core::widget::panel;
 use smudge_core::window::{self, WindowAttributes};
 use x11rb::protocol::xproto::{ImageOrder, VisualClass};
 
-use super::server::{Kind, Put, Screenful, Server};
+use super::server::{Kind, Put, Screenful, Server, Tells};
 use super::*;
 use crate::renderer::RendererChoice;
 use crate::sealed::sealed;
@@ -79,6 +79,12 @@ fn when_put(server: &Server, count: usize, act: impl FnOnce() + 'static) {
     when(move || server.kept().puts.len() > count, act);
 }
 
+/// Runs `act` once the server got a whole frame with more than `count` pictures.
+fn when_drawn(server: &Server, count: usize, act: impl FnOnce() + 'static) {
+    let server = server.clone();
+    when(move || server.kept().drawn > count, act);
+}
+
 /// Shows one picture after the other, and then runs `then`.
 fn play(step: RwSignal<u32>, server: Server, then: impl FnOnce() + 'static) {
     let count = server.kept().puts.len();
@@ -86,7 +92,7 @@ fn play(step: RwSignal<u32>, server: Server, then: impl FnOnce() + 'static) {
         return then();
     }
     step.update(|step| *step += 1);
-    when_put(&server.clone(), count, move || play(step, server, then));
+    when_drawn(&server.clone(), count, move || play(step, server, then));
 }
 
 /// Returns what the window showed last on a server of this `kind`, after all pictures
@@ -95,18 +101,18 @@ fn last(kind: Kind, repaint: RepaintMode) -> (Screenful, Vec<Put>) {
     let started = Server::start(kind);
     let server = started.0.clone();
     run(started, repaint, |step, server| {
-        when_put(&server.clone(), 0, move || {
+        when_drawn(&server.clone(), 0, move || {
             play(step.clone(), server.clone(), move || {
-                server.resize(47, 61);
                 let count = server.kept().puts.len();
-                when_put(&server.clone(), count, move || {
+                server.resize(47, 61);
+                when_drawn(&server.clone(), count, move || {
+                    let count = server.kept().puts.len();
                     server.cover_and_uncover(PixelRect {
                         x: 1,
                         y: 2,
                         width: 30,
                         height: 25,
                     });
-                    let count = server.kept().puts.len();
                     when_put(&server.clone(), count, move || {
                         step.set(0);
                         play(step, server, window::close);
@@ -134,6 +140,113 @@ fn repaints_alike(kind: Kind, shared: bool) -> Vec<Put> {
 
 fn name(test: &str) -> String {
     format!("x11::tests::{test}")
+}
+
+/// Runs an app that draws frame after frame on a server of this `kind`, from `from` on
+/// until it reached most of the `wanted` frames per second or had many attempts at it,
+/// because a busy machine leaves some out. Fails when it draws more.
+fn moves(kind: Kind, from: Duration, wanted: f64) {
+    const ATTEMPT: Duration = Duration::from_millis(500);
+    const MOST: f64 = 0.7;
+    let (server, connection) = Server::start(kind);
+    let options = WindowOptions {
+        window: WindowAttributes::new().size(Size::new(SIZE.0 as f32, SIZE.1 as f32)),
+        renderer: RendererChoice::Cpu,
+        ..WindowOptions::default()
+    };
+    let step = RwSignal::new(0_u32);
+    let shown = step.clone();
+    let rates = Rc::new(RefCell::new(Vec::new()));
+    let measured = Rc::clone(&rates);
+    let script = move |app: &mut App| {
+        let frames = Rc::new(Cell::new(0_u32));
+        let counts = Rc::clone(&frames);
+        app.set_tick(move |_| {
+            counts.set(counts.get() + 1);
+            step.update(|step| *step = (*step + 1) % STEPS);
+        });
+        let (begun, start) = (Instant::now(), Cell::new(Instant::now()));
+        timer::every(ATTEMPT, move || {
+            let took = start.replace(Instant::now()).elapsed();
+            let rate = f64::from(frames.take()) / took.as_secs_f64();
+            if begun.elapsed() < from + took {
+                return;
+            }
+            measured.borrow_mut().push(rate);
+            if rate > wanted * MOST || measured.borrow().len() == 40 {
+                window::close();
+            }
+        })
+        .detach();
+    };
+    let setup = Setup::new(options, move || content(&shown), script).expect("a setup");
+    let ended = Prepared::on(connection, 0, setup).and_then(Prepared::run);
+    server.finish();
+    ended.expect("the app runs to its end");
+    let rates = rates.borrow();
+    let most = wanted * 1.06;
+    assert!(rates.iter().all(|rate| *rate < most), "{rates:?}");
+    let reached = rates.last().is_some_and(|rate| *rate > wanted * MOST);
+    assert!(reached, "{rates:?}");
+}
+
+/// A server whose monitor has `rate` refreshes per second.
+fn telling(tells: Tells, rate: u32) -> Kind {
+    Kind {
+        tells,
+        rate: Some(rate),
+        ..Kind::default()
+    }
+}
+
+#[test]
+fn a_server_that_answers_at_once_gets_a_frame_per_refresh() {
+    let test = "a_server_that_answers_at_once_gets_a_frame_per_refresh";
+    sealed(&name(test), || {
+        moves(telling(Tells::AtOnce, 60), Duration::ZERO, 60.0);
+        moves(telling(Tells::AtOnce, 144), Duration::ZERO, 144.0);
+        moves(Kind::default(), Duration::ZERO, 60.0);
+    });
+}
+
+#[test]
+fn a_server_that_tells_of_the_refreshes_gets_a_frame_for_each() {
+    let test = "a_server_that_tells_of_the_refreshes_gets_a_frame_for_each";
+    sealed(&name(test), || {
+        let late = Duration::from_millis(4);
+        for tells in [
+            Tells::After(Duration::ZERO),
+            Tells::After(late),
+            Tells::Ahead,
+        ] {
+            moves(telling(tells, 60), Duration::ZERO, 60.0);
+            moves(telling(tells, 144), Duration::ZERO, 144.0);
+        }
+    });
+}
+
+#[test]
+fn a_server_that_never_answers_gets_frames_after_a_while() {
+    let test = "a_server_that_never_answers_gets_frames_after_a_while";
+    sealed(&name(test), || {
+        let kind = telling(Tells::Never, 144);
+        moves(kind, Duration::from_secs(2), 144.0);
+    });
+}
+
+#[test]
+fn a_server_without_the_extension_gets_a_frame_per_refresh() {
+    let test = "a_server_without_the_extension_gets_a_frame_per_refresh";
+    sealed(&name(test), || {
+        for (rate, wanted) in [(Some(144), 144.0), (None, 60.0)] {
+            let kind = Kind {
+                paces: false,
+                rate,
+                ..Kind::default()
+            };
+            moves(kind, Duration::ZERO, wanted);
+        }
+    });
 }
 
 #[test]
@@ -248,17 +361,17 @@ fn memory_stays_as_it_is_until_the_server_has_read_it() {
                     if changes.get() % 9 == 0 {
                         server.finish_reading();
                     }
-                    if changes.get() == 100 {
+                    if server.kept().puts.len() > 12 {
                         window::close();
                     }
                 })
                 .detach();
             })
             .expect("the app runs to its end");
-            let kept = server.kept();
-            assert!(!kept.torn, "memory changed while the server read it");
-            let count = kept.puts.len();
-            assert!(count > 6, "no frame came after an answer: {count}");
+            assert!(
+                !server.kept().torn,
+                "memory changed while the server read it"
+            );
         },
     );
 }

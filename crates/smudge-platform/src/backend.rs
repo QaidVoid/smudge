@@ -848,7 +848,7 @@ impl Backend {
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(_) => None,
             #[cfg(all(feature = "x11", target_os = "linux"))]
-            Backend::X11(ref window) => window.frame_period(),
+            Backend::X11(_) => None,
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => Some(crate::driver::DEFAULT_PERIOD),
         }

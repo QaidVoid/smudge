@@ -30,6 +30,7 @@ use super::control::{Asked, Doubts, Standing};
 #[cfg(feature = "gpu")]
 use super::lent::LentWindow;
 use super::look::Look;
+use super::pace::Pace;
 use super::popup::{Popup, Put};
 use super::present::{Picture, X11Presenter};
 #[cfg(feature = "a11y")]
@@ -137,8 +138,8 @@ pub(crate) struct Shown {
     closed: Cell<bool>,
     /// Whether a frame is asked for.
     redraw: Cell<bool>,
-    /// Whether the server will tell when to draw the next frame.
-    waits: Cell<bool>,
+    /// When the next frame can start.
+    pace: Pace,
     /// Whether the window manager took the window off the screen, as it does with one
     /// that is minimized.
     unmapped: Cell<bool>,
@@ -412,7 +413,6 @@ impl Shown {
             &self.urgent,
             &self.closed,
             &self.redraw,
-            &self.waits,
             &self.unmapped,
             &self.covered,
             &self.seen,
@@ -422,6 +422,7 @@ impl Shown {
         ] {
             flag.set(false);
         }
+        self.pace.reset();
         self.cursor.set(Cursor::Default);
         self.cursor_visible.set(true);
         self.exposed.take();
@@ -674,15 +675,27 @@ impl Shown {
 
     /// Asks the server to tell when to draw again.
     pub(super) fn await_next_frame(&self) {
-        if let Some(window) = self.id().filter(|_| self.shell.paces) {
-            let asked = self.shell.connection.present_notify_msc(window, 0, 0, 1, 0);
-            self.waits.set(asked.is_ok());
+        let now = Instant::now();
+        self.pace.rhythm.follow(self.refresh_rate(), now);
+        if let Some(window) = self.id().filter(|_| self.shell.paces)
+            && let Some(refresh) = self.pace.ask(now)
+        {
+            let connection = &self.shell.connection;
+            let _ = connection.present_notify_msc(window, 0, refresh, 1, 0);
         }
     }
 
-    /// Notes that the time for the next frame has come.
-    pub(super) fn ticked(&self) {
-        self.waits.set(false);
+    /// Returns how often the monitor of the window shows a new picture, in thousandths
+    /// of a hertz.
+    fn refresh_rate(&self) -> Option<u32> {
+        let monitors = self.shell.monitors.borrow();
+        let (_, monitor) = monitors.find(self.on.get()?)?;
+        monitor.refresh_rate
+    }
+
+    /// Notes that the server says that the monitor is at `refresh`.
+    pub(super) fn ticked(&self, refresh: u64) {
+        self.pace.hear(refresh, Instant::now());
     }
 
     /// Returns whether nobody can see the window.
@@ -690,27 +703,46 @@ impl Shown {
         self.unmapped.get() || self.covered.get() || self.standing.get().hidden
     }
 
-    /// Returns whether the server wants no other frame now, because it has not shown
-    /// the last one yet or nobody sees the window.
-    fn is_blocked(&self) -> bool {
-        self.waits.get() || self.is_unseen() || self.is_read()
+    /// Returns whether no other frame can be drawn at `now`, because the last one shows
+    /// too short a time or nobody sees the window.
+    fn is_blocked(&self, now: Instant) -> bool {
+        self.pace.is_early(now) || self.is_held()
     }
 
-    /// Returns whether a frame is asked for and can be drawn now.
-    fn draws(&self) -> bool {
-        self.redraw.get() && !self.is_blocked()
+    /// Returns whether no frame can be drawn before the server says something.
+    fn is_held(&self) -> bool {
+        self.is_unseen() || self.is_read()
     }
 
-    /// Returns whether to draw a frame now, which answers the wish for one.
-    pub(super) fn take_redraw(&self) -> bool {
-        self.draws() && self.redraw.take()
+    /// Returns whether a frame is asked for and can be drawn at `now`.
+    fn draws(&self, now: Instant) -> bool {
+        self.redraw.get() && !self.is_blocked(now)
+    }
+
+    /// Returns whether to draw a frame at `now`, which answers the wish for one.
+    pub(super) fn take_redraw(&self, now: Instant) -> bool {
+        let draws = self.draws(now) && self.redraw.take();
+        if draws {
+            self.pace.rhythm.begin(now);
+        }
+        draws
+    }
+
+    /// Returns when to draw the frame that is asked for, if only time holds it back.
+    pub(super) fn next_frame(&self) -> Option<Instant> {
+        let waits = self.redraw.get() && !self.is_held();
+        self.pace.due().filter(|_| waits)
     }
 
     /// Returns whether the run loop has something to do for the window at once.
     pub(super) fn is_busy(&self) -> bool {
         let shows = self.objects.borrow().is_some();
         let turns = shows != self.visible.get() || shows && self.reopens.get();
-        self.draws() || turns || self.closed.get() || self.outdated.get() || self.moved.get()
+        self.draws(Instant::now())
+            || turns
+            || self.closed.get()
+            || self.outdated.get()
+            || self.moved.get()
     }
 
     /// Tells the window manager what the settings of a person can find the window by.
@@ -851,7 +883,7 @@ impl X11Window {
             told_scale: Cell::new(1.0),
             closed: Cell::default(),
             redraw: Cell::default(),
-            waits: Cell::default(),
+            pace: Pace::default(),
             unmapped: Cell::default(),
             covered: Cell::default(),
             exposed: RefCell::default(),
@@ -935,7 +967,7 @@ impl X11Window {
 
     /// Returns whether the next frame waits for the server.
     pub(crate) fn is_blocked(&self) -> bool {
-        self.0.is_blocked()
+        self.0.is_blocked(Instant::now())
     }
 
     /// Asks for a frame.
@@ -951,12 +983,6 @@ impl X11Window {
                 shown.redraw.set(true);
             }
         })
-    }
-
-    /// Returns how far apart to start the frames where the server does not tell when
-    /// the next one is due.
-    pub(crate) fn frame_period(&self) -> Option<std::time::Duration> {
-        (!self.0.shell.paces).then_some(crate::driver::DEFAULT_PERIOD)
     }
 
     /// Creates what presents frames of `size` physical pixels with the renderer of

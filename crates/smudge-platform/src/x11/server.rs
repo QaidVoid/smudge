@@ -10,6 +10,7 @@ use std::os::unix::fs::FileExt as _;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use rustix::io::IoSliceMut;
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
@@ -20,7 +21,7 @@ use x11rb::protocol::xproto::{
     GetSelectionOwnerReply, ImageOrder, InternAtomReply, QueryExtensionReply, Screen, Setup,
     VisualClass, Visualtype, Window,
 };
-use x11rb::protocol::{Request, bigreq, present, shm, sync};
+use x11rb::protocol::{Request, bigreq, present, randr, shm, sync};
 use x11rb::rust_connection::{DefaultStream, RustConnection};
 use x11rb::x11_utils::{
     BigRequests, ExtInfoProvider, ExtensionInformation, Serialize, parse_request_header,
@@ -31,13 +32,33 @@ pub(super) const ROOT: Window = 0x100;
 
 /// The extensions of the server, with the numbers of their first request, event and
 /// error.
-const EXTENSIONS: [(&str, u8, u8, u8); 5] = [
+const EXTENSIONS: [(&str, u8, u8, u8); 6] = [
     (shm::X11_EXTENSION_NAME, 130, 65, 128),
     (present::X11_EXTENSION_NAME, 131, 0, 0),
     (sync::X11_EXTENSION_NAME, 132, 83, 134),
     (bigreq::X11_EXTENSION_NAME, 133, 0, 0),
     (xinput::X11_EXTENSION_NAME, 135, 66, 136),
+    (randr::X11_EXTENSION_NAME, 140, 89, 147),
 ];
+
+/// When a server tells that the refresh is there which it was asked for.
+#[derive(Clone, Copy)]
+pub(super) enum Tells {
+    /// At once, whichever refresh that is.
+    AtOnce,
+    /// So long after the refresh came.
+    After(Duration),
+    /// When the one before starts, as Xwayland does.
+    Ahead,
+    Never,
+}
+
+/// The number of the refresh that a server starts with.
+const FIRST_REFRESH: u64 = 1000;
+
+/// The part of the graphics card that drives the monitor, and the mode of it.
+const DRIVES: u32 = 0x40;
+const MODE: u32 = 0x41;
 
 /// What a server is like.
 #[derive(Clone)]
@@ -50,6 +71,10 @@ pub(super) struct Kind {
     pub(super) holds_answers: bool,
     /// Whether it tells when the next frame is due.
     pub(super) paces: bool,
+    pub(super) tells: Tells,
+    /// How often the monitor shows a new picture in a second. Without it the server
+    /// tells of no monitor.
+    pub(super) rate: Option<u32>,
     /// The most units of four bytes in a request.
     pub(super) longest: u16,
     /// The bits of a pixel in an image, the depth of the root window, the class of its
@@ -70,6 +95,8 @@ impl Default for Kind {
             refuses_memory: false,
             holds_answers: false,
             paces: true,
+            tells: Tells::AtOnce,
+            rate: None,
             longest: u16::MAX,
             bits: 32,
             depth: 24,
@@ -106,6 +133,9 @@ pub(super) struct Kept {
     /// The last picture of each window that went.
     pub(super) gone: Vec<Screenful>,
     pub(super) puts: Vec<Put>,
+    /// How many of them came before the end of the last frame. The app asks for the
+    /// next refresh after all parts of a frame.
+    pub(super) drawn: usize,
     /// The memory that it reads, with a copy of what each answer waits for.
     memory: HashMap<u32, File>,
     waiting: Vec<(shm::CompletionEvent, Vec<u8>)>,
@@ -123,6 +153,7 @@ pub(super) struct Server {
     kind: Kind,
     kept: Arc<Mutex<Kept>>,
     stream: Arc<UnixStream>,
+    started: Instant,
     serves: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
@@ -209,6 +240,7 @@ impl Kind {
             .find(|one| one.0.as_bytes() == extension)?;
         let missing = found.0 == shm::X11_EXTENSION_NAME && self.shm.is_none()
             || found.0 == present::X11_EXTENSION_NAME && !self.paces
+            || found.0 == randr::X11_EXTENSION_NAME && self.rate.is_none()
             || found.0 == bigreq::X11_EXTENSION_NAME && self.longest < u16::MAX;
         (!missing).then_some(found)
     }
@@ -240,6 +272,7 @@ impl Server {
             kind,
             kept: Arc::default(),
             stream: Arc::new(own),
+            started: Instant::now(),
             serves: Arc::default(),
         };
         let own = server.clone();
@@ -468,17 +501,61 @@ impl Server {
                 });
             }
             Request::PresentNotifyMSC(request) => {
-                let event = present::CompleteNotifyEvent {
-                    response_type: xproto::GE_GENERIC_EVENT,
-                    extension: 131,
-                    event_type: present::COMPLETE_NOTIFY_EVENT,
-                    kind: present::CompleteKind::NOTIFY_MSC,
-                    length: 2,
-                    window: request.window,
-                    serial: request.serial,
+                kept.drawn = kept.puts.len();
+                self.tell_refresh(kept, &request);
+            }
+            Request::RandrQueryVersion(_) => {
+                let reply = randr::QueryVersionReply {
+                    major_version: 1,
+                    minor_version: 5,
                     ..Default::default()
                 };
-                self.say(kept, &event.serialize());
+                self.answer(kept, &reply.serialize());
+            }
+            Request::RandrGetMonitors(_) => {
+                let monitor = randr::MonitorInfo {
+                    name: 1,
+                    width: 1280,
+                    height: 720,
+                    outputs: vec![DRIVES],
+                    ..Default::default()
+                };
+                let reply = randr::GetMonitorsReply {
+                    n_outputs: 1,
+                    monitors: vec![monitor],
+                    ..Default::default()
+                };
+                self.answer(kept, &whole(reply.serialize()));
+            }
+            Request::RandrGetScreenResourcesCurrent(_) => {
+                let mode = randr::ModeInfo {
+                    id: MODE,
+                    dot_clock: kind.rate.unwrap_or_default() * 1_000_000,
+                    htotal: 1000,
+                    vtotal: 1000,
+                    ..Default::default()
+                };
+                let reply = randr::GetScreenResourcesCurrentReply {
+                    crtcs: vec![DRIVES],
+                    modes: vec![mode],
+                    ..Default::default()
+                };
+                self.answer(kept, &whole(reply.serialize()));
+            }
+            Request::RandrGetCrtcInfo(_) => {
+                let reply = randr::GetCrtcInfoReply {
+                    mode: MODE,
+                    outputs: vec![DRIVES],
+                    ..Default::default()
+                };
+                self.answer(kept, &whole(reply.serialize()));
+            }
+            Request::GetAtomName(_) => {
+                let reply = xproto::GetAtomNameReply {
+                    name: b"TEST".to_vec(),
+                    ..Default::default()
+                };
+                self.answer(kept, &whole(reply.serialize()));
             }
             Request::SyncSetCounter(request) => {
                 let value = i64::from(request.value.hi) << 32 | i64::from(request.value.lo);
@@ -507,6 +584,42 @@ impl Server {
             }
             _ => {}
         }
+    }
+
+    /// Tells of the refresh that `request` asks for when it is time.
+    fn tell_refresh(&self, kept: &mut Kept, request: &present::NotifyMSCRequest) {
+        let every = Duration::from_secs(1) / self.kind.rate.unwrap_or(60);
+        let passed = self.started.elapsed();
+        let now = passed.div_duration_f64(every) as u64 + FIRST_REFRESH;
+        let next = request.target_msc.max(now + 1);
+        let start = |refresh: u64| every * (refresh - FIRST_REFRESH) as u32;
+        let (msc, at) = match self.kind.tells {
+            Tells::AtOnce => (now, passed),
+            Tells::After(late) => (next, start(next) + late),
+            Tells::Ahead => (next - 1, start(next - 1)),
+            Tells::Never => return,
+        };
+        let event = present::CompleteNotifyEvent {
+            response_type: xproto::GE_GENERIC_EVENT,
+            extension: 131,
+            event_type: present::COMPLETE_NOTIFY_EVENT,
+            kind: present::CompleteKind::NOTIFY_MSC,
+            length: 2,
+            window: request.window,
+            serial: request.serial,
+            msc,
+            ..Default::default()
+        };
+        let event = event.serialize();
+        let left = at.saturating_sub(passed);
+        if left.is_zero() {
+            return self.say(kept, &event);
+        }
+        let server = self.clone();
+        thread::spawn(move || {
+            thread::sleep(left);
+            server.say(&mut server.kept(), &event);
+        });
     }
 
     fn put_shared(&self, kept: &mut Kept, request: &shm::PutImageRequest) {
@@ -576,6 +689,15 @@ impl Server {
             }
         }
     }
+}
+
+/// Returns `reply` with its length in it, as one that is longer than 32 bytes has it.
+fn whole(reply: impl AsRef<[u8]>) -> Vec<u8> {
+    let mut reply = reply.as_ref().to_vec();
+    reply.resize(reply.len().next_multiple_of(4).max(32), 0);
+    let more = (reply.len() - 32) as u32 / 4;
+    reply[4..8].copy_from_slice(&more.to_ne_bytes());
+    reply
 }
 
 /// Returns the bytes of the request that `bytes` starts with.

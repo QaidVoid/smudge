@@ -60,7 +60,7 @@ use crate::bell::Bell;
 use crate::color_scheme::Watch;
 use crate::cursor_theme;
 use crate::driver::pane::Pane;
-use crate::driver::{Driver, FIRST_FRAME_HOLD, Setup, Wanted};
+use crate::driver::{Driver, FIRST_FRAME_HOLD, Setup, Wanted, earliest};
 use crate::error::{BackendError, PlatformError};
 
 mod atoms;
@@ -76,6 +76,7 @@ mod lent;
 mod look;
 mod manager;
 mod output;
+mod pace;
 mod pointer_lock;
 mod popup;
 mod present;
@@ -486,7 +487,7 @@ impl Shell {
             }
             Event::PresentCompleteNotify(event) if event.kind == CompleteKind::NOTIFY_MSC => {
                 if let Some(window) = self.window(event.window) {
-                    window.ticked();
+                    window.ticked(event.msc);
                 }
             }
             Event::XinputMotion(event)
@@ -1125,7 +1126,7 @@ impl Run {
     fn draw(&mut self, driver: &mut Driver) {
         self.each(driver, |driver, surface, window| {
             window.repair_exposed();
-            if window.take_redraw() {
+            if window.take_redraw(Instant::now()) {
                 driver.event(surface, BackendEvent::Redraw(None));
             }
         });
@@ -1133,9 +1134,10 @@ impl Run {
 
     /// Sleeps until `until` or the next news, whichever comes first.
     fn sleep(&mut self, driver: &mut Driver, until: Option<Instant>) -> Result<(), PlatformError> {
-        let busy = Cell::new(false);
+        let (busy, due) = (Cell::new(false), Cell::new(None));
         self.each(driver, |_, _, window| {
             busy.set(busy.get() || window.is_busy());
+            due.set(earliest(due.get(), window.next_frame()));
         });
         self.shell.connection.flush().map_err(broken)?;
         // An answer or a full socket can bring events along, which nothing would tell of
@@ -1146,7 +1148,7 @@ impl Run {
         }
         let stall = self.shell.next_stall().into_iter();
         let until = until.into_iter().chain(stall).chain(self.shell.next_drop());
-        let until = until.chain(self.shell.next_keys());
+        let until = until.chain(self.shell.next_keys()).chain(due.get());
         let until = until.min();
         let left = until.map(|until| until.saturating_duration_since(Instant::now()));
         watch(&self.shell.connection, Some(&self.bell), left)

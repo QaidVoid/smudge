@@ -297,6 +297,10 @@ mod linux {
             "timers_go_on_while_an_animated_wayland_window_is_covered",
             timers_go_on_while_an_animated_wayland_window_is_covered,
         ),
+        (
+            "an_animated_window_keeps_to_its_monitor",
+            an_animated_window_keeps_to_its_monitor,
+        ),
     ];
 
     /// The checks that open no window, and so need no window system.
@@ -308,6 +312,7 @@ mod linux {
     /// The checks with ordinary windows that run once more on the X server beside the
     /// compositor.
     const AGAIN_ON_X11: &[&str] = &[
+        "an_animated_window_keeps_to_its_monitor",
         "a_wayland_window_opens_presents_and_closes",
         "a_window_drops_the_zero_bytes_of_its_names",
         "a_second_wayland_window_outlives_the_first",
@@ -925,6 +930,33 @@ mod linux {
         assert!(cover.finish(), "the client ended with an error");
         until(&mut frames, |frames| frames > 1);
         Ok(())
+    }
+
+    fn an_animated_window_keeps_to_its_monitor() -> Result<(), String> {
+        let session = Wayland::start("animated", UNION)?;
+        keeps_to_its_monitor(session.client(&this("animates-window")));
+        Ok(())
+    }
+
+    /// Starts the client `animated`, and checks that it draws no more frames than
+    /// a monitor with 60 refreshes per second shows, and most of them in one of a few
+    /// attempts, because a busy machine leaves some out.
+    pub(crate) fn keeps_to_its_monitor(animated: Command) {
+        let client = Client::start(animated);
+        let frames = |lines: u32| -> u32 {
+            let line = || client.line().expect("the timer runs");
+            let count = |line: String| line.split_once(' ')?.1.parse::<u32>().ok();
+            (0..lines).map(|_| count(line()).expect("a number")).sum()
+        };
+        assert!((0..100).any(|_| frames(1) > 1), "nothing moves");
+        let reached = (0..10).any(|_| {
+            let start = Instant::now();
+            let drawn = f64::from(frames(15));
+            let rate = drawn / start.elapsed().as_secs_f64();
+            assert!(rate < 66.0, "{rate} frames per second");
+            rate > 42.0
+        });
+        assert!(reached, "frames are left out");
     }
 
     /// Returns the processor time of `process` in ticks, of which Linux
