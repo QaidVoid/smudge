@@ -711,7 +711,7 @@ enum Prepared {
     Layer(Box<crate::wayland::Prepared>),
     /// The loop for ordinary windows on X11 where [`wants_native`] says so.
     #[cfg(all(feature = "x11", target_os = "linux"))]
-    X11(Box<crate::x11::Prepared>),
+    X11(Box<crate::x11::Prepared>, crate::x11::DebugBuild),
 }
 
 #[cfg(all(feature = "_window", not(target_os = "android")))]
@@ -739,13 +739,15 @@ impl Prepared {
         {
             let has = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
             if has("DISPLAY") && !has("WAYLAND_DISPLAY") && !has("WAYLAND_SOCKET") {
-                return crate::x11::prepare(setup).map(|x11| Prepared::X11(Box::new(x11)));
+                return crate::x11::prepare(setup)
+                    .map(|x11| Prepared::X11(Box::new(x11), crate::x11::DebugBuild::proof()));
             }
         }
         #[cfg(feature = "wayland")]
         return crate::wayland::prepare(setup).map(|layer| Prepared::Layer(Box::new(layer)));
         #[cfg(not(feature = "wayland"))]
-        return crate::x11::prepare(setup).map(|x11| Prepared::X11(Box::new(x11)));
+        return crate::x11::prepare(setup)
+            .map(|x11| Prepared::X11(Box::new(x11), crate::x11::DebugBuild::proof()));
     }
 
     /// Returns what posts to the event loop.
@@ -756,7 +758,7 @@ impl Prepared {
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Prepared::Layer(prepared) => prepared.waker(),
             #[cfg(all(feature = "x11", target_os = "linux"))]
-            Prepared::X11(prepared) => prepared.waker(),
+            Prepared::X11(prepared, _) => prepared.waker(),
         }
     }
 
@@ -767,7 +769,7 @@ impl Prepared {
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Prepared::Layer(prepared) => prepared.run(),
             #[cfg(all(feature = "x11", target_os = "linux"))]
-            Prepared::X11(prepared) => prepared.run(),
+            Prepared::X11(prepared, _) => prepared.run(),
         }
     }
 }

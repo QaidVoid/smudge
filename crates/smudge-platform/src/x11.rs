@@ -64,6 +64,7 @@ use crate::error::{BackendError, PlatformError};
 mod atoms;
 mod control;
 mod cursor;
+mod debug_build;
 mod drag;
 mod input;
 mod keyboard;
@@ -81,6 +82,7 @@ mod server;
 mod settings;
 mod window;
 
+pub(crate) use debug_build::DebugBuild;
 pub(crate) use present::X11Presenter;
 pub(crate) use window::X11Window;
 

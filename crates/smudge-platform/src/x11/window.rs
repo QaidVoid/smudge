@@ -25,6 +25,7 @@ use x11rb::protocol::xproto::{
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::control::{Asked, Doubts, Standing};
+use super::debug_build::DebugBuild;
 use super::look::Look;
 use super::popup::Popup;
 use super::present::{Picture, X11Presenter};
@@ -652,7 +653,7 @@ pub(super) fn limits(attributes: &WindowAttributes, scale: f32, size: (u32, u32)
 }
 
 /// The backend's side of a window.
-pub(crate) struct X11Window(pub(super) Rc<Shown>);
+pub(crate) struct X11Window(pub(super) Rc<Shown>, DebugBuild);
 
 impl Drop for X11Window {
     fn drop(&mut self) {
@@ -720,7 +721,7 @@ impl X11Window {
         let mut windows = shell.windows.borrow_mut();
         windows.retain(|window| window.strong_count() > 0);
         windows.push(Rc::downgrade(&shown));
-        X11Window(shown)
+        X11Window(shown, DebugBuild::proof())
     }
 
     /// Carries out `request`, and returns whether the window took it.
@@ -816,7 +817,7 @@ impl X11Window {
             return Err(PlatformError::Renderer(reason.into()));
         }
         let presenter = X11Presenter::new(&self.0, size, show_damage)?;
-        Ok(Presenter::X11(Box::new(presenter)))
+        Ok(Presenter::X11(Box::new(presenter), DebugBuild::proof()))
     }
 
     /// Lets `watch` run for as long as the app does.
