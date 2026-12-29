@@ -140,6 +140,11 @@ name = "pointer"
 required-features = ["window"]
 
 [[example]]
+name = "sketch"
+required-features = ["window"]
+test = true
+
+[[example]]
 name = "scrolling"
 required-features = ["window"]
 
