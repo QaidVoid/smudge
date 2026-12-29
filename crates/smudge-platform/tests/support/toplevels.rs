@@ -58,6 +58,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         a_window_comes_back_from_maximized_to_its_size,
     ),
     (
+        "a_tiled_window_comes_back_to_its_size",
+        a_tiled_window_comes_back_to_its_size,
+    ),
+    (
         "a_window_that_starts_maximized_comes_back_to_its_size",
         a_window_that_starts_maximized_comes_back_to_its_size,
     ),
@@ -402,6 +406,25 @@ fn a_window_comes_back_from_maximized_to_its_size() -> Result<(), String> {
         let lines = said(&compositor, &mut client);
         assert_eq!(lines.last().map(String::as_str), Some("plain is itself"));
     }
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_tiled_window_comes_back_to_its_size() -> Result<(), String> {
+    let compositor = Scripted::start("tiled-size", offer(&[PLAIN]));
+    let mut client = start(&compositor);
+    client.say("open plain");
+    shown(&compositor, 1);
+    compositor.with(|desk| desk.tell(1, (320, 240), &[]));
+    wait_for_size(&compositor, 1, (320, 240));
+    let left = [State::TiledLeft, State::TiledTop, State::TiledBottom];
+    compositor.with(move |desk| desk.tell(1, (400, 600), &left));
+    wait_for_size(&compositor, 1, (400, 600));
+    compositor.with(move |desk| desk.tell(1, (0, 0), &left));
+    settle(&compositor, &mut client);
+    wait_for_size(&compositor, 1, (400, 600));
+    compositor.with(|desk| desk.tell(1, (0, 0), &[]));
+    wait_for_size(&compositor, 1, (320, 240));
     assert!(client.finish());
     Ok(())
 }

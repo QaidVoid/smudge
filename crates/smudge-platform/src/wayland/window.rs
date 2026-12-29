@@ -620,7 +620,7 @@ impl Shown {
             let own = |length: f32| (length.round() as u32).max(1);
             let own = match (&self.popup, &self.toplevel) {
                 (Some(popup), _) => popup.wanted(),
-                (None, Some(toplevel)) => toplevel.settle(),
+                (None, Some(toplevel)) => toplevel.settle(self.logical.get()),
                 (None, None) => (own(self.size.width), own(self.size.height)),
             };
             let decides = self.guard.is_none();

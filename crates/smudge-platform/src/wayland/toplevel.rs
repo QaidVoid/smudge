@@ -383,18 +383,24 @@ impl Toplevel {
     }
 
     /// Takes what the compositor said, and returns the size in logical pixels that
-    /// follows from it. The size that a window has by itself counts again after it
-    /// was maximized or covered its screen.
-    pub(super) fn settle(&self) -> (u32, u32) {
+    /// follows from it for a window that has the size `shown`, or none yet. The size
+    /// that a window has by itself counts again after it was maximized, covered its
+    /// screen or touched another window.
+    pub(super) fn settle(&self, shown: (u32, u32)) -> (u32, u32) {
         let told = self.told.get();
         self.now.set(told);
         self.opens.set(false);
         self.maximized.set(told.maximized);
         self.fullscreen.set(told.fullscreen);
-        let own = self.own.get();
+        let is_tiled = told.tiled != TiledEdges::default();
+        let own = if is_tiled && shown.0 > 0 {
+            shown
+        } else {
+            self.own.get()
+        };
         let or = |given: u32, own: u32| if given == 0 { own } else { given };
         let size = (or(told.size.0, own.0), or(told.size.1, own.1));
-        if !told.maximized && !told.fullscreen {
+        if !told.maximized && !told.fullscreen && !is_tiled {
             self.own.set(size);
         }
         size
