@@ -118,7 +118,15 @@ When a window closes, its pane goes first, with the presenter, and then the surf
 
 The windows that draw on the GPU share one device and one renderer, which hold the compiled pipelines. The last of these windows drops them. A window that this device cannot present to draws on the CPU, or fails when the options ask for the GPU, so a run never has two devices. On Wayland one data device serves all windows, and a file drag goes to the window whose surface it entered. Files that arrive after that window closed go nowhere.
 
-On a window of the Wayland backend, the graphics driver attaches the picture and commits the surface. Everything else that belongs to the frame therefore goes out before the present: the answer to the new size, the request for the next frame callback, the viewport and the opaque region. The GPU surface keeps the `wl_surface` alive through an `Arc`, and the window drops its presenter before the objects of its role, so the driver always lets go first. A surface that shows what is behind it needs an adapter that presents colors multiplied by their alpha. The renderer does not multiply them, so the copy onto the surface does.
+On a window of the Wayland backend, the graphics driver attaches the picture and commits the surface. Everything else that belongs to the frame therefore goes out before the present: the answer to the new size, the request for the next frame callback, the viewport, the shadow of a frame that the app draws, and the opaque region. The GPU surface keeps the `wl_surface` alive through an `Arc`, and the window drops its presenter before the objects of its role, so the driver always lets go first. A surface that shows what is behind it needs an adapter that presents colors multiplied by their alpha. The renderer does not multiply them, so the copy onto the surface does.
+
+### The shadow around a window
+
+A window whose frame the app draws has its shadow on subsurfaces below its own surface. So the surface of the window holds the window and nothing else: its size, its damage, the places of the pointer and the anchors of popups need no offset, and `set_window_geometry` names the whole surface, because the subsurfaces would count otherwise.
+
+The core draws the content inside of the round corners and hands out their radius and the layers of the shadow, but draws no shadow. The backend draws the shadow once, around the smallest window that has all of its corners, and cuts that picture into up to eight parts. The compositor stretches the ones between the corners. A new size therefore only moves and stretches the parts, and content that changes does not touch them. The parts are synchronized, so they change with the same commit as the window. A picture for another scale, another shadow or other corners is drawn anew, and the one before it stays until the next change, because the compositor may still read it.
+
+The input regions of the parts reach as far as the edges of the frame do. An event on a part becomes one of the window, at a place beside it.
 
 ### The name for the desktop portal
 

@@ -374,6 +374,25 @@ fn restyle_the_frame() {
 }
 
 #[test]
+fn restyle_the_shadow_of_the_frame() {
+    use smudge::core::stylesheet::Stylesheet;
+
+    let sheet = Stylesheet::parse(
+        "shadow.css",
+        "window-frame {
+             --frame-radius: 8px;
+             --frame-shadow: 0 2px 12px 1px rgb(0 0 0 / 30%);
+         }",
+    );
+    let plain = Stylesheet::parse(
+        "plain.css",
+        "window-frame { --frame-radius: 0; --frame-shadow: none; }",
+    );
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    assert!(plain.diagnostics().is_empty(), "{:?}", plain.diagnostics());
+}
+
+#[test]
 fn follow_the_size_of_a_container() {
     use smudge::core::app::App;
     use smudge::core::element::ContainerAxis;

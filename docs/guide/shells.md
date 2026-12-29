@@ -438,12 +438,13 @@ let options = WindowOptions {
     window: WindowAttributes::new().layer(LayerAttributes::new()).visible(false),
     client_frame: Some(Rc::new(|content| {
         let bar = title_area().child(label(commands::title));
-        window_frame(content).title_bar(bar).into_any()
+        window_frame(content).title_bar(bar).floating().into_any()
     })),
     ..WindowOptions::default()
 };
 ```
 
+- **`floating()` gives the window round corners and a shadow,** which [Round corners and the shadow](./styling#round-corners-and-the-shadow) describes. Without it the window is square.
 - **The frame takes its room from the `size`,** also when it comes later. A window of 800 by 600 stays that large, and its content gets what the frame leaves.
 - **The content looks as it does without a frame.** It fills what the frame leaves, over the `clear_color` of the window or, in a [transparent window](./rendering#transparent-windows), over what is behind it.
 - **The window is measured with its frame.** `commands::size` counts the frame in, and the parts for [clicks](#letting-clicks-through) and [blur](#blurring-what-is-behind) start at its corner.

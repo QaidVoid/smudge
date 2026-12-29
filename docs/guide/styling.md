@@ -729,7 +729,7 @@ let sheet = Stylesheet::parse(
 |---|---|
 | `--frame-border-width` | The width of the border, 1 pixel by default. |
 | `--frame-border-color` | The color of the border. |
-| `--frame-padding` | The room between the border and what is inside, 4 pixels by default. |
+| `--frame-padding` | The room between the border and what is inside, 4 pixels by default and none in a `floating()` frame. |
 | `--frame-background` | The color behind the padding and the title bar. |
 
 One rule is enough for every state, because a maximized window and a tiled
@@ -739,17 +739,60 @@ wide as the border and the padding together, and at least 5 pixels, so with
 a thin border they lie a little over the content.
 
 The title and the buttons fade while the window is not the active one, also
-with colors of your own. For more, the frame and the bar have classes for the
+with colors of your own. `commands::active` reads that. It can stay `true` while
+`commands::focused` is `false`, because some systems take the focus away while a
+person moves the window or has one of its menus open. For more, the frame and the bar have classes for the
 state of the window, such as `.active`, `.maximized` and `.tiled-left`, which
 [Style names](/reference/style-names#window-frames) lists.
+
+### Round corners and the shadow
+
+Some compositors on Wayland, such as the one of GNOME, leave the frame of a
+window to the app. There an ordinary window gets a `window_frame` without code
+of your own. That one is `floating()`: it has round corners and a shadow, and a
+press in the shadow, up to 10 pixels beside the window, resizes it. Two more
+custom properties set its look:
+
+```rust
+use smudge::core::stylesheet::Stylesheet;
+
+let sheet = Stylesheet::parse(
+    "shadow.css",
+    "window-frame {
+         --frame-radius: 8px;
+         --frame-shadow: 0 2px 12px 1px rgb(0 0 0 / 30%);
+     }",
+);
+let plain = Stylesheet::parse(
+    "plain.css",
+    "window-frame { --frame-radius: 0; --frame-shadow: none; }",
+);
+```
+
+| Property | What it sets |
+|---|---|
+| `--frame-radius` | The radius of the corners, 15 pixels by default. |
+| `--frame-shadow` | The layers of the shadow, as for `box-shadow`. By default they are weaker while the window is not the active one. |
+
+- **All that the window shows ends at the round corners,** also a picture up to
+  its edge, a menu inside of it and the backdrop of a dialog.
+- **The shadow is not a part of the window.** The size of the window, the places
+  in it and its popups count from its corner, and content that changes never
+  draws the shadow again.
+- **A maximized or fullscreen window has neither.** A side that touches another
+  window or the edge of the screen has no shadow and no round corners.
+- **`WindowOptions::client_frame` decides** which frame such a window gets. Call
+  `floating()` on your own one to keep the corners and the shadow, as
+  [A frame that the app draws](./shells#a-frame-that-the-app-draws) shows.
 
 ### Limits of the frame
 
 - The frame is a part of the window's content. The backdrop of a `modal`
   covers it, and while a modal window of the app is open it hears no presses,
   so the user cannot move or close the window behind.
-- It has no shadow and no round corners, because a window is opaque up to its
-  edges.
+- A frame that you put around the content yourself has no shadow and no round
+  corners. Those need room outside of the window, which only
+  [the frame of Smudge](#round-corners-and-the-shadow) has.
 - A compositor that embeds Smudge tells its title bars about windows beside
   each other, as
   [Title bars for other programs](./embedding#title-bars-for-other-programs)

@@ -92,7 +92,7 @@ as other sliders. Scope their rules under `color-popup`.
 
 | Name | Role | Classes and conditions |
 | --- | --- | --- |
-| `window-frame` | The whole window | `.active` while the window has the focus, `.maximized`, `.fullscreen`, `.fixed-size` when it cannot be resized, and `.tiled-top`, `.tiled-right`, `.tiled-bottom` or `.tiled-left` |
+| `window-frame` | The whole window | `.active` while the window is the active one, `.floating` with round corners and a shadow, `.maximized`, `.fullscreen`, `.fixed-size` when it cannot be resized, and `.tiled-top`, `.tiled-right`, `.tiled-bottom` or `.tiled-left` |
 | `window-body` | The border with everything inside | |
 | `window-bar`, `window-content` | The areas of the title bar and of the content, which hold the padding of the frame | |
 | `title-bar` | Title bar, with a direct `label` for the title | `.active` and `.maximized` |
@@ -101,7 +101,9 @@ as other sliders. Scope their rules under `color-popup`.
 
 `--frame-border-width`, `--frame-border-color`, `--frame-padding` and
 `--frame-background` on `window-frame` set the look, as
-[Window frames](/guide/styling#the-look-of-the-frame) shows.
+[Window frames](/guide/styling#the-look-of-the-frame) shows. With `.floating`,
+`--frame-radius` and `--frame-shadow` set
+[the corners and the shadow](/guide/styling#round-corners-and-the-shadow).
 
 ## Scrolling, data and docking
 

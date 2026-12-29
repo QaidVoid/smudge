@@ -313,7 +313,7 @@ fn draw_frames() {
         window: WindowAttributes::new().layer(LayerAttributes::new()).visible(false),
         client_frame: Some(Rc::new(|content| {
             let bar = title_area().child(label(commands::title));
-            window_frame(content).title_bar(bar).into_any()
+            window_frame(content).title_bar(bar).floating().into_any()
         })),
         ..WindowOptions::default()
     };

@@ -110,7 +110,7 @@ fn open_player() -> WindowHandle {
 }
 ```
 
-- **`commands::supports(Capability::Transparency)` tells whether it works.** Today it does for the ordinary windows of an app that starts with a [layer surface](/guide/shells#ordinary-windows), on Wayland. Elsewhere the window opens with its `clear_color`, so choose one that suits the content. Here the corners are square then.
+- **`commands::supports(Capability::Transparency)` tells whether it works.** Today it does on Wayland, and on X11 while a program there mixes the windows, as most desktops have one. Elsewhere the window opens with its `clear_color`, so choose one that suits the content. Here the corners are square then.
 - **The `clear_color` stays opaque.** It is only for where nothing shows through.
 - **Layer surfaces and popups ignore `transparent`.** They show what is behind them with a translucent literal as their `clear_color`, such as `Color::TRANSPARENT`.
 
@@ -327,9 +327,11 @@ let header = panel()
     .on_pointer_down(|_| start_move());
 ```
 
-`set_title` and `set_icon` take effect from any handler, effect or timer, and the latest one wins. `WindowAttributes::icon` sets the icon the window opens with. On Wayland the desktop takes the icon from the desktop file that `WindowAttributes::app_id` names. Only an app of [layer surfaces](/guide/shells) can give its ordinary windows icons of their own there, and only where the compositor shows them. On macOS and the web a window has no icon of its own, so the icon changes nothing there.
+`set_title` and `set_icon` take effect from any handler, effect or timer, and the latest one wins. `WindowAttributes::icon` sets the icon the window opens with. On Wayland the desktop takes the icon from the desktop file that `WindowAttributes::app_id` names. An icon of its own shows there only where the compositor takes one. On macOS and the web a window has no icon of its own, so the icon changes nothing there.
 
 `focused()` reads whether the window holds the input focus, and a binding or an effect that reads it reruns when the window comes to the front or goes to the background. The keyboard focus inside the window stays where it is either way. An app with no window to report it, such as a headless test, counts as focused.
+
+`active()` reads whether the window looks like the one that a person uses. That is so while it holds the input focus, and also where the system takes the focus away for a moment, as some do while a person moves the window or has one of its menus open. A frame that your app draws fades by it, so that it does not flicker then.
 
 To open a native dialog, such as a file picker, over the window, `smudge::window::handle::with_window_handles(|handles| ...)` lends the window's native handles to a closure, where a dialog library takes them as the dialog's parent. They implement the `raw-window-handle` traits in the version `smudge::window::handle::raw_window_handle` re-exports, so match the dialog library to it. Borrow them in the configure step of `run_with` or `run_view_with`, in an event handler or in a timer, all of which run on the window's thread once the window is open. The handles are lent, never kept, so they cannot hold the window open past the run. A dialog that took them may live only as long as the closure, so wait for its answer there and return the answer, as [Opening a file picker](/guide/drag-and-drop#opening-a-file-picker) shows. With no window open, while the window hides on Wayland, and on the web, `with_window_handles` returns an error. A Wayland window has handles only in a build with the feature `gpu`, and `portal_parent` names the window for the desktop portal of Linux in every build. A synchronous dialog opened this way pauses the app's windows until it closes. [Limits](/reference/limits) states the cost and the trade of a dialog on a thread of its own.
 
