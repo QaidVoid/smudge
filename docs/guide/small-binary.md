@@ -368,10 +368,10 @@ Smudge builds a small dialog with a label, a text input and two buttons for ever
 
 | Feature set | Bytes | Gzip bytes |
 |---|---:|---:|
-| Defaults (`a11y`, `bundled-fonts` and `grid` on) | 9,173,488 | 4,250,723 |
-| `system-fonts` alone | 5,615,096 | 2,523,901 |
-| Defaults, with [`--profile minimal`](#the-smallest-build) | 7,366,864 | 3,589,783 |
-| `system-fonts` alone, with `--profile minimal` | 4,159,576 | 1,988,663 |
+| Defaults (`a11y`, `bundled-fonts` and `grid` on) | 9,302,520 | 4,317,373 |
+| `system-fonts` alone | 5,743,968 | 2,588,338 |
+| Defaults, with [`--profile minimal`](#the-smallest-build) | 7,472,984 | 3,648,608 |
+| `system-fonts` alone, with `--profile minimal` | 4,265,928 | 2,047,719 |
 
 This command, run in a checkout of the repository, prints the numbers of the current code, except for the third row, which has no limit:
 
@@ -383,22 +383,22 @@ The dialog with the default features splits into these crates, in bytes of their
 
 | Crate | Bytes |
 |---|---:|
-| `smudge-core` | 510,423 |
-| `core` | 409,171 |
+| `smudge-core` | 573,765 |
+| `core` | 409,873 |
 | `zbus` | 344,208 |
 | `harfrust` | 332,476 |
 | `accesskit_unix` | 292,081 |
 | `tiny-skia` | 251,637 |
-| `smudge-platform` | 234,385 |
-| `winit` | 230,440 |
-| `std` | 223,155 |
-| `wayland-client` | 214,666 |
+| `smudge-platform` | 237,938 |
+| `winit` | 230,345 |
+| `std` | 223,469 |
+| `wayland-client` | 214,445 |
 | `read-fonts` | 210,662 |
-| `taffy` | 182,707 |
-| `smudge-text` | 168,774 |
-| `skrifa` | 159,802 |
-| `alloc` | 152,020 |
-| `hashbrown` | 105,509 |
+| `taffy` | 182,770 |
+| `smudge-text` | 171,163 |
+| `skrifa` | 159,796 |
+| `alloc` | 159,609 |
+| `smudge-cpu` | 107,398 |
 
 On Linux, Smudge has a Wayland backend of its own for [desktop shells](./shells). An application that never makes a `LayerAttributes` does not carry it, with fat LTO as in the size profile. It takes about 800,000 bytes.
 

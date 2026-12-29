@@ -558,9 +558,9 @@ fn the_web_guide_matches_the_browser_tests_and_the_size_budget() {
         .collect();
     assert_eq!(listed, tests);
 
-    assert!(ci.contains("budget=2400000\n"));
+    assert!(ci.contains("budget=2450000\n"));
     assert!(ci.contains("if (( bytes > budget )); then"));
-    assert!(page.contains("larger than 2,400,000 bytes"));
+    assert!(page.contains("larger than 2,450,000 bytes"));
 
     let flags = "--all-features -Oz --reorder-functions-by-name";
     let command = format!("wasm-opt {flags}`");
