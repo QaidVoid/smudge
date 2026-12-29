@@ -1,0 +1,556 @@
+//! Windows on an X11 server, without the windowing library.
+//!
+//! One connection carries all windows of an app. The events of the server only change
+//! what [`Shown`] holds, and the run loop looks at that afterwards, so no code of the
+//! app runs while an event is read. What other programs say reaches the app through
+//! the server and can hold anything, so nothing here trusts it.
+
+use std::cell::{Cell, RefCell};
+use std::io;
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
+use std::rc::{Rc, Weak};
+use std::sync::mpsc::Receiver;
+
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::Errno;
+use smudge_core::geometry::PixelRect;
+use smudge_core::window::{Capability, SurfaceError, SurfaceId, SurfaceRole};
+use web_time::Instant;
+use x11rb::connection::{Connection as _, RequestConnection as _};
+use x11rb::errors::{ConnectionError, ReplyError, ReplyOrIdError};
+use x11rb::protocol::present::{
+    CompleteKind, ConnectionExt as _, X11_EXTENSION_NAME as PRESENT_NAME,
+};
+use x11rb::protocol::shm::{self, ConnectionExt as _};
+use x11rb::protocol::sync::{self, ConnectionExt as _};
+use x11rb::protocol::xproto::{
+    AtomEnum, ConnectionExt as _, ExposeEvent, Visibility, Visualid, Window,
+};
+use x11rb::protocol::{ErrorKind, Event};
+use x11rb::rust_connection::RustConnection;
+
+use self::atoms::Atoms;
+use self::look::Look;
+use self::window::{News, Shown};
+use crate::backend::{Backend, BackendEvent, PlatformEvent, Waker};
+use crate::bell::Bell;
+use crate::color_scheme::Watch;
+use crate::driver::{Driver, FIRST_FRAME_HOLD, Setup};
+use crate::error::{BackendError, PlatformError};
+
+mod atoms;
+mod look;
+mod output;
+mod present;
+#[cfg(test)]
+mod server;
+mod window;
+
+pub(crate) use present::X11Presenter;
+pub(crate) use window::X11Window;
+
+/// How many events the loop reads before it lets the app go on.
+const ROUND: usize = 4096;
+
+/// The connection and what all windows share.
+pub(crate) struct Shell {
+    connection: RustConnection,
+    atoms: Atoms,
+    root: Window,
+    /// The visual of the root window.
+    visual: Visualid,
+    /// What an opaque window is made of.
+    look: Look,
+    /// The name of this machine, without which a process has no number.
+    machine: Option<Vec<u8>>,
+    /// Whether the server reads the pixels from shared memory.
+    shares: Cell<bool>,
+    /// The first byte of the requests about shared memory.
+    shm: Option<u8>,
+    /// Whether the server tells when the next frame is due.
+    paces: bool,
+    /// Whether the server has counters for the window manager to wait on.
+    counts: bool,
+    /// The number of physical pixels per logical pixel.
+    scale: Cell<f32>,
+    windows: RefCell<Vec<Weak<Shown>>>,
+    /// What tells the app about the desktop, which ends with the run.
+    watches: RefCell<Vec<Watch>>,
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        for watch in self.watches.take() {
+            watch.end();
+        }
+    }
+}
+
+impl Shell {
+    /// Asks the server on `connection` what it can do, and all of it at once.
+    fn new(connection: RustConnection, screen: usize) -> Result<Shell, PlatformError> {
+        let screen = connection.setup().roots.get(screen);
+        let screen = screen.ok_or_else(|| {
+            BackendError::new("the window system could not be reached", "it has no screen")
+        })?;
+        let look = Look::opaque(connection.setup(), screen);
+        let look = look.ok_or(PlatformError::Unsupported(Capability::Toplevel))?;
+        let (root, visual) = (screen.root, screen.root_visual);
+        let extensions = [
+            shm::X11_EXTENSION_NAME,
+            PRESENT_NAME,
+            sync::X11_EXTENSION_NAME,
+        ];
+        for name in extensions {
+            connection
+                .prefetch_extension_information(name)
+                .map_err(broken)?;
+        }
+        let atoms = Atoms::new(&connection).map_err(broken)?;
+        let resources = connection
+            .get_property(
+                false,
+                root,
+                AtomEnum::RESOURCE_MANAGER,
+                AtomEnum::STRING,
+                0,
+                output::RESOURCES / 4,
+            )
+            .map_err(broken)?;
+        let atoms = atoms.reply().map_err(unanswered)?;
+        let [shm, paces, counts] = extensions.map(|name| connection.extension_information(name));
+        let shm = shm.map_err(broken)?.map(|own| own.major_opcode);
+        let paces = paces.map_err(broken)?.is_some();
+        let counts = counts.map_err(broken)?.is_some();
+        let version = shm.map(|_| connection.shm_query_version());
+        let paces = paces && connection.present_query_version(1, 0).is_ok();
+        let counts = counts && connection.sync_initialize(3, 1).is_ok();
+        let version = version.transpose().map_err(broken)?;
+        let version = version.and_then(|version| version.reply().ok());
+        let takes_files =
+            version.is_some_and(|own| (own.major_version, own.minor_version) >= (1, 2));
+        let shares = takes_files && is_local(&connection);
+        let resources = resources.reply().map_err(unanswered)?;
+        let machine = std::fs::read("/proc/sys/kernel/hostname").ok();
+        Ok(Shell {
+            atoms,
+            root,
+            visual,
+            look,
+            machine: machine.map(|name| name.trim_ascii().to_vec()),
+            shares: Cell::new(shares),
+            shm,
+            paces,
+            counts,
+            scale: Cell::new(output::text_scale(&resources.value).unwrap_or(1.0)),
+            windows: RefCell::default(),
+            watches: RefCell::default(),
+            connection,
+        })
+    }
+
+    /// Returns the window that the server calls `id`, while it is there.
+    fn window(&self, id: Window) -> Option<Rc<Shown>> {
+        let windows = self.windows.borrow();
+        let mut open = windows.iter().filter_map(Weak::upgrade);
+        open.find(|window| window.is(id))
+    }
+
+    /// Changes what the windows are by `event`.
+    fn hear(&self, event: &Event) {
+        match event {
+            Event::Expose(event) => {
+                if let Some(window) = self.window(event.window) {
+                    window.expose(exposed(event));
+                }
+            }
+            Event::ConfigureNotify(event) => {
+                if let Some(window) = self.window(event.window) {
+                    window.configured(event);
+                }
+            }
+            Event::MapNotify(event) => {
+                if let Some(window) = self.window(event.window) {
+                    window.set_mapped(true);
+                }
+            }
+            Event::UnmapNotify(event) => {
+                if let Some(window) = self.window(event.window) {
+                    window.set_mapped(false);
+                }
+            }
+            Event::VisibilityNotify(event) => {
+                if let Some(window) = self.window(event.window) {
+                    window.set_covered(event.state == Visibility::FULLY_OBSCURED);
+                }
+            }
+            Event::DestroyNotify(event) => {
+                if let Some(window) = self.window(event.window) {
+                    window.close();
+                }
+            }
+            Event::ClientMessage(event) => {
+                if let Some(window) = self.window(event.window) {
+                    window.hear(event);
+                }
+            }
+            Event::ShmCompletion(event) => {
+                if let Some(window) = self.window(event.drawable) {
+                    window.read_from(event.shmseg);
+                }
+            }
+            Event::PresentCompleteNotify(event) if event.kind == CompleteKind::NOTIFY_MSC => {
+                if let Some(window) = self.window(event.window) {
+                    window.ticked();
+                }
+            }
+            Event::Error(error)
+                if Some(error.major_opcode) == self.shm
+                    && error.minor_opcode == shm::ATTACH_FD_REQUEST.into()
+                    && self.shares.replace(false) =>
+            {
+                let windows = self.windows.borrow();
+                for window in windows.iter().filter_map(Weak::upgrade) {
+                    window.stop_sharing();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Returns whether the server is on this machine, so that it takes descriptors.
+fn is_local(connection: &RustConnection) -> bool {
+    let own = connection.stream().as_fd().try_clone_to_owned();
+    own.is_ok_and(|own| UnixStream::from(own).peer_addr().is_ok())
+}
+
+/// Returns the part of the window that `event` is about.
+fn exposed(event: &ExposeEvent) -> PixelRect {
+    PixelRect {
+        x: event.x.into(),
+        y: event.y.into(),
+        width: event.width.into(),
+        height: event.height.into(),
+    }
+}
+
+/// A connection that is ready to run an app.
+pub(crate) struct Prepared {
+    setup: Setup,
+    shell: Rc<Shell>,
+    waker: Waker,
+    posted: Receiver<PlatformEvent>,
+    /// Counts the posted events, so that they end the sleep.
+    bell: Bell,
+}
+
+/// Connects to the X11 server of the session, to run `setup` there.
+///
+/// Returns [`PlatformError::Unsupported`] where it cannot show the first window, and
+/// [`PlatformError::Renderer`] when `setup` asks for the GPU in a build or with options
+/// that rule it out.
+pub(crate) fn prepare(setup: Setup) -> Result<Prepared, PlatformError> {
+    setup.renderer.wants_gpu(setup.options.show_damage)?;
+    let (connection, screen) = RustConnection::connect(None)
+        .map_err(|error| BackendError::new("the window system could not be reached", error))?;
+    Prepared::on(connection, screen, setup)
+}
+
+impl Prepared {
+    /// Finds on `connection` what the windows of `setup` need.
+    fn on(
+        connection: RustConnection,
+        screen: usize,
+        setup: Setup,
+    ) -> Result<Prepared, PlatformError> {
+        if let Some(missing) = missing(&setup.options.window.role) {
+            return Err(PlatformError::Unsupported(missing));
+        }
+        let shell = Rc::new(Shell::new(connection, screen)?);
+        let bell = Bell::new()
+            .map_err(|error| BackendError::new("the event loop could not be created", error))?;
+        let (waker, posted) = bell.waker();
+        Ok(Prepared {
+            setup,
+            shell,
+            waker,
+            posted,
+            bell,
+        })
+    }
+
+    /// Returns what posts to the event loop.
+    #[cfg(feature = "hot-reload")]
+    pub(crate) fn waker(&self) -> Waker {
+        self.waker.clone()
+    }
+
+    /// Runs the app until it ends.
+    pub(crate) fn run(self) -> Result<(), PlatformError> {
+        let shell = self.shell;
+        let hold = Instant::now() + FIRST_FRAME_HOLD;
+        let first = &self.setup.options.window;
+        let window = X11Window::new(&shell, first);
+        let surface = if first.visible {
+            window.0.open().map_err(refused)?;
+            Some(window.0.info(Some(hold)))
+        } else {
+            None
+        };
+        let mut driver = Driver::open(
+            self.setup,
+            Backend::X11(window),
+            self.waker,
+            Vec::new(),
+            surface,
+        )?;
+        let mut run = Run {
+            shell: Rc::clone(&shell),
+            posted: self.posted,
+            bell: self.bell,
+            hold: Some(hold),
+            round: Vec::new(),
+            next: None,
+        };
+        if let Err(error) = run.drive(&mut driver) {
+            let root = driver.root();
+            driver.event(root, BackendEvent::ConnectionLost(error));
+        }
+        let ended = driver.finish();
+        drop(run);
+        // The server takes the windows away once it hears that they went.
+        let _ = shell.connection.flush();
+        ended
+    }
+}
+
+/// Returns what a window with this `role` needs and this backend does not have.
+fn missing(role: &SurfaceRole) -> Option<Capability> {
+    match role {
+        SurfaceRole::Toplevel(_) => None,
+        SurfaceRole::Popup(_) => Some(Capability::Popup),
+        _ => Some(Capability::LayerShell),
+    }
+}
+
+/// An app while it runs.
+///
+/// One thread sleeps until the server or a service of this crate has news, hands them
+/// to the [`Driver`], and draws the windows whose turn it is.
+struct Run {
+    shell: Rc<Shell>,
+    posted: Receiver<PlatformEvent>,
+    bell: Bell,
+    /// Until when the first frame of a window waits for the desktop's first
+    /// appearance report.
+    hold: Option<Instant>,
+    /// The windows to look at in this round, whose memory is used again.
+    round: Vec<(SurfaceId, Rc<Shown>)>,
+    /// An event that came just before the sleep.
+    next: Option<Event>,
+}
+
+impl Run {
+    /// Runs `driver` until the run is over.
+    fn drive(&mut self, driver: &mut Driver) -> Result<(), PlatformError> {
+        loop {
+            self.read()?;
+            self.tell_news(driver);
+            while !driver.closing()
+                && let Ok(event) = self.posted.try_recv()
+            {
+                if matches!(event, PlatformEvent::AppearanceChanged(_)) {
+                    self.hold = None;
+                }
+                driver.service(event);
+            }
+            self.open_windows(driver);
+            self.draw(driver);
+            if driver.closing() {
+                return Ok(());
+            }
+            let until = driver.turn();
+            self.open_windows(driver);
+            if driver.closing() {
+                return Ok(());
+            }
+            self.each(driver, |_, _, window| window.answer_without_frame());
+            self.sleep(driver, until)?;
+        }
+    }
+
+    /// Reads what the server said, up to as much as one round takes.
+    fn read(&mut self) -> Result<(), PlatformError> {
+        if let Some(event) = self.next.take() {
+            self.shell.hear(&event);
+        }
+        for _ in 0..ROUND {
+            let Some(event) = self.poll()? else {
+                return Ok(());
+            };
+            self.shell.hear(&event);
+        }
+        Ok(())
+    }
+
+    /// Returns the next event, if one is there. One that says nothing sensible counts as
+    /// an unknown one.
+    fn poll(&self) -> Result<Option<Event>, PlatformError> {
+        let connection = &self.shell.connection;
+        let raw = connection.poll_for_raw_event().map_err(broken)?;
+        Ok(raw.map(|raw| {
+            let event = connection.parse_event(&raw);
+            event.unwrap_or(Event::Unknown(Vec::new()))
+        }))
+    }
+
+    /// Runs `each` with every window that has a pane.
+    fn each(&mut self, driver: &mut Driver, each: impl Fn(&mut Driver, SurfaceId, &Rc<Shown>)) {
+        let mut round = std::mem::take(&mut self.round);
+        round.extend(driver.panes.iter().filter_map(|pane| match &pane.backend {
+            Backend::X11(window) => Some((pane.id, Rc::clone(&window.0))),
+            _ => None,
+        }));
+        for (surface, window) in round.drain(..) {
+            if driver.closing() {
+                break;
+            }
+            each(driver, surface, &window);
+        }
+        self.round = round;
+    }
+
+    /// Hands to `driver` what became of the windows.
+    fn tell_news(&mut self, driver: &mut Driver) {
+        let hold = self.hold;
+        self.each(driver, |driver, surface, window| match window.news() {
+            Some(News::Closed) => driver.event(surface, BackendEvent::Closed),
+            Some(News::Hides) => {
+                driver.event(surface, BackendEvent::SurfaceLost);
+                window.hide();
+            }
+            Some(News::Shows) => match window.open() {
+                Ok(()) => {
+                    if hold.is_none() {
+                        window.show();
+                    }
+                    driver.event(surface, BackendEvent::SurfaceCreated(window.info(hold)));
+                }
+                Err(error) => {
+                    driver.event(surface, BackendEvent::ConnectionLost(refused(error)));
+                }
+            },
+            Some(News::Configured(size, scale)) => {
+                let event = BackendEvent::Configured {
+                    size,
+                    scale,
+                    maximized: false,
+                };
+                driver.event(surface, event);
+            }
+            None => {}
+        });
+    }
+
+    /// Opens the windows the app asked for.
+    fn open_windows(&mut self, driver: &mut Driver) {
+        while let Some(wanted) = driver.take_wanted() {
+            let attributes = &wanted.attributes;
+            if let Some(missing) = missing(&attributes.role) {
+                let why = SurfaceError::Unsupported(missing);
+                driver.refused(wanted.surface, why, &PlatformError::Unsupported(missing));
+                continue;
+            }
+            let window = X11Window::new(&self.shell, attributes);
+            let mut info = None;
+            if attributes.visible {
+                if let Err(error) = window.0.open() {
+                    driver.refused(wanted.surface, SurfaceError::Refused, &error);
+                    continue;
+                }
+                if self.hold.is_none() {
+                    window.0.show();
+                }
+                info = Some(window.0.info(self.hold));
+            }
+            driver.opened(wanted, Backend::X11(window), info);
+        }
+    }
+
+    /// Shows what the server lost, and draws the windows whose turn it is.
+    fn draw(&mut self, driver: &mut Driver) {
+        self.each(driver, |driver, surface, window| {
+            window.repair_exposed();
+            if window.take_redraw() {
+                driver.event(surface, BackendEvent::Redraw(None));
+            }
+        });
+    }
+
+    /// Sleeps until `until` or the next news, whichever comes first.
+    fn sleep(&mut self, driver: &mut Driver, until: Option<Instant>) -> Result<(), PlatformError> {
+        let busy = Cell::new(false);
+        self.each(driver, |_, _, window| {
+            busy.set(busy.get() || window.is_busy());
+        });
+        self.shell.connection.flush().map_err(broken)?;
+        // An answer or a full socket can bring events along, which nothing would tell of
+        // during the sleep.
+        self.next = self.poll()?;
+        if busy.get() || self.next.is_some() {
+            return Ok(());
+        }
+        let left = until.map(|until| until.saturating_duration_since(Instant::now()));
+        let left = left.and_then(|left| Timespec::try_from(left).ok());
+        let socket = self.shell.connection.stream().as_fd();
+        let mut watched = [
+            PollFd::from_borrowed_fd(socket, PollFlags::IN),
+            PollFd::from_borrowed_fd(self.bell.as_fd(), PollFlags::IN),
+        ];
+        match poll(&mut watched, left.as_ref()) {
+            Ok(_) | Err(Errno::INTR) => {}
+            Err(error) => {
+                return Err(BackendError::new("the event loop could not sleep", error).into());
+            }
+        }
+        self.bell.silence();
+        Ok(())
+    }
+}
+
+/// Says why the connection to the server ended with `error`.
+fn broken(error: ConnectionError) -> PlatformError {
+    match error {
+        ConnectionError::IoError(_) => PlatformError::Disconnected,
+        error => BackendError::new("the connection to the window system ended", error).into(),
+    }
+}
+
+/// Says why the server did not answer a question, because of `error`.
+fn unanswered(error: ReplyError) -> PlatformError {
+    match error {
+        ReplyError::ConnectionError(error) => broken(error),
+        ReplyError::X11Error(error) => {
+            let kind = match error.error_kind {
+                ErrorKind::Alloc => io::ErrorKind::OutOfMemory,
+                _ => io::ErrorKind::Other,
+            };
+            let error = io::Error::new(kind, format!("{error:?}"));
+            BackendError::new("the window system did not answer", error).into()
+        }
+    }
+}
+
+/// Says why a window did not open, because of `error`.
+fn refused(error: ReplyOrIdError) -> PlatformError {
+    match error {
+        ReplyOrIdError::ConnectionError(error) => broken(error),
+        error => BackendError::new("the window could not be created", error).into(),
+    }
+}
+
+#[cfg(test)]
+#[path = "x11_tests.rs"]
+mod tests;

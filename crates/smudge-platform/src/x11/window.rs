@@ -1,0 +1,585 @@
+//! One window and what the server says about it.
+
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+
+use smudge_core::clipboard::{Clipboard, MemoryClipboard};
+use smudge_core::geometry::{PixelRect, Size};
+use smudge_core::window::{Capability, SurfaceRole, ToplevelKind, WindowAttributes, WindowCommand};
+use web_time::Instant;
+use x11rb::connection::Connection as _;
+use x11rb::errors::ReplyOrIdError;
+use x11rb::properties::{WmHints, WmSizeHints, WmSizeHintsSpecification};
+use x11rb::protocol::present::{self, ConnectionExt as _};
+use x11rb::protocol::sync::{self, ConnectionExt as _, Counter};
+use x11rb::protocol::xproto::{
+    AtomEnum, ClientMessageEvent, Colormap, ColormapAlloc, ConfigureNotifyEvent,
+    ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, Gcontext, Gravity, PropMode,
+    Window, WindowClass,
+};
+use x11rb::wrapper::ConnectionExt as _;
+
+use super::Shell;
+use super::look::Look;
+use super::present::{Picture, X11Presenter};
+use crate::backend::winit::opening_size;
+use crate::backend::{SurfaceInfo, SurfaceRequest};
+use crate::color_scheme::Watch;
+use crate::driver::usable;
+use crate::error::PlatformError;
+use crate::present::Presenter;
+use crate::renderer::RendererChoice;
+
+/// The longest side of a window. The protocol counts places with 16 bits.
+const LONGEST: f32 = 32767.0;
+
+/// How many lost parts of a window are shown again one by one.
+const PARTS: usize = 32;
+
+/// What the server has for a window that is there.
+pub(super) struct Objects {
+    pub(super) window: Window,
+    pub(super) gc: Gcontext,
+    colormap: Option<Colormap>,
+    /// Counts the sizes that the window has shown a frame of.
+    counter: Option<Counter>,
+}
+
+/// A window as the run loop, its presenter and the server's events share it.
+pub(crate) struct Shown {
+    pub(super) shell: Rc<Shell>,
+    pub(super) look: Look,
+    /// Missing while the window is hidden.
+    pub(super) objects: RefCell<Option<Objects>>,
+    /// The last frame.
+    pub(super) picture: RefCell<Option<Picture>>,
+    /// What the window opens with the next time.
+    attributes: RefCell<WindowAttributes>,
+    /// Whether the app wants it to show.
+    visible: Cell<bool>,
+    /// The size in physical pixels.
+    size: Cell<(u32, u32)>,
+    /// The number of physical pixels per logical pixel.
+    scale: Cell<f32>,
+    /// Whether the size or the scale is another one than the app knows.
+    outdated: Cell<bool>,
+    /// Whether the user or the server took the window away.
+    closed: Cell<bool>,
+    /// Whether a frame is asked for.
+    redraw: Cell<bool>,
+    /// Whether the server will tell when to draw the next frame.
+    waits: Cell<bool>,
+    /// Whether the window manager took the window off the screen, as it does with one
+    /// that is minimized.
+    unmapped: Cell<bool>,
+    /// Whether other windows cover this one whole.
+    covered: Cell<bool>,
+    /// The parts whose pixels the server lost.
+    exposed: RefCell<Vec<PixelRect>>,
+    /// What the window manager wants to hear once the window has its next size, and
+    /// then once it has shown a frame of that size.
+    resize: Cell<Resize>,
+}
+
+/// How far a window is with the size that the window manager waits for.
+#[derive(Clone, Copy, Default)]
+enum Resize {
+    /// Nobody waits.
+    #[default]
+    Idle,
+    /// The size comes next.
+    Announced(i64),
+    /// A frame of the size comes next.
+    Due(i64),
+}
+
+/// What happened to a window since the run loop last looked.
+pub(super) enum News {
+    /// The user or the server closed it.
+    Closed,
+    /// The app hid it.
+    Hides,
+    /// The app shows it again.
+    Shows,
+    /// It has this extent in physical pixels and this scale.
+    Configured((u32, u32), f32),
+}
+
+impl Shown {
+    /// Creates the window at the server, where nobody sees it before
+    /// [`show`](Self::show).
+    pub(super) fn open(&self) -> Result<(), ReplyOrIdError> {
+        let shell = &self.shell;
+        let connection = &shell.connection;
+        let atoms = &shell.atoms;
+        let attributes = self.attributes.borrow();
+        let scale = shell.scale.get();
+        let size = pixels(opening_size(&attributes), scale);
+        let window = connection.generate_id()?;
+        let mut look = CreateWindowAux::new()
+            .bit_gravity(Gravity::NORTH_WEST)
+            .border_pixel(0)
+            .event_mask(
+                EventMask::EXPOSURE
+                    | EventMask::STRUCTURE_NOTIFY
+                    | EventMask::VISIBILITY_CHANGE
+                    | EventMask::PROPERTY_CHANGE,
+            );
+        let own_colors = self.look.visual != shell.visual;
+        let colormap = own_colors.then(|| connection.generate_id()).transpose()?;
+        if let Some(colormap) = colormap {
+            let visual = self.look.visual;
+            connection.create_colormap(ColormapAlloc::NONE, colormap, shell.root, visual)?;
+            look = look.colormap(colormap);
+        }
+        connection.create_window(
+            self.look.depth,
+            window,
+            shell.root,
+            0,
+            0,
+            size.0 as u16,
+            size.1 as u16,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            self.look.visual,
+            &look,
+        )?;
+        let gc = connection.generate_id()?;
+        let quiet = CreateGCAux::new().graphics_exposures(0);
+        connection.create_gc(gc, window, &quiet)?;
+        let mut protocols = vec![atoms.WM_DELETE_WINDOW, atoms._NET_WM_PING];
+        let mut counter = None;
+        if shell.counts {
+            let own = connection.generate_id()?;
+            connection.sync_create_counter(own, sync::Int64::default())?;
+            let property = atoms._NET_WM_SYNC_REQUEST_COUNTER;
+            let kind = AtomEnum::CARDINAL;
+            connection.change_property32(PropMode::REPLACE, window, property, kind, &[own])?;
+            protocols.push(atoms._NET_WM_SYNC_REQUEST);
+            counter = Some(own);
+        }
+        let set = |property: u32, kind: u32, values: &[u32]| {
+            connection.change_property32(PropMode::REPLACE, window, property, kind, values)
+        };
+        set(atoms.WM_PROTOCOLS, AtomEnum::ATOM.into(), &protocols)?;
+        let kind = match attributes.role {
+            SurfaceRole::Toplevel(ToplevelKind::Dialog { .. }) => atoms._NET_WM_WINDOW_TYPE_DIALOG,
+            SurfaceRole::Toplevel(ToplevelKind::Utility) => atoms._NET_WM_WINDOW_TYPE_UTILITY,
+            _ => atoms._NET_WM_WINDOW_TYPE_NORMAL,
+        };
+        set(atoms._NET_WM_WINDOW_TYPE, AtomEnum::ATOM.into(), &[kind])?;
+        if let Some(machine) = &shell.machine {
+            let text = AtomEnum::STRING;
+            let name = AtomEnum::WM_CLIENT_MACHINE;
+            connection.change_property8(PropMode::REPLACE, window, name, text, machine)?;
+            let own = [std::process::id()];
+            set(atoms._NET_WM_PID, AtomEnum::CARDINAL.into(), &own)?;
+        }
+        if let Some(name) = &attributes.app_id {
+            let name = name.replace('\0', "");
+            let class = format!("{name}\0{name}\0");
+            let (property, text) = (AtomEnum::WM_CLASS, AtomEnum::STRING);
+            let class = class.as_bytes();
+            connection.change_property8(PropMode::REPLACE, window, property, text, class)?;
+        }
+        let hints = WmHints {
+            input: Some(true),
+            ..WmHints::new()
+        };
+        hints.set(connection, window)?;
+        limits(&attributes, scale, size).set_normal_hints(connection, window)?;
+        if shell.paces {
+            let id = connection.generate_id()?;
+            let mask = present::EventMask::COMPLETE_NOTIFY;
+            connection.present_select_input(id, window, mask)?;
+        }
+        self.objects.replace(Some(Objects {
+            window,
+            gc,
+            colormap,
+            counter,
+        }));
+        self.name(&attributes.title);
+        self.scale.set(scale);
+        self.size.set(size);
+        Ok(())
+    }
+
+    /// Asks for the window on the screen.
+    pub(super) fn show(&self) {
+        if let Some(window) = self.id() {
+            let _ = self.shell.connection.map_window(window);
+        }
+    }
+
+    /// Takes the window away, with all that the server has for it.
+    pub(super) fn hide(&self) {
+        self.drop_picture();
+        if let Some(objects) = self.objects.take() {
+            let connection = &self.shell.connection;
+            let _ = connection.free_gc(objects.gc);
+            let _ = connection.destroy_window(objects.window);
+            if let Some(colormap) = objects.colormap {
+                let _ = connection.free_colormap(colormap);
+            }
+            if let Some(counter) = objects.counter {
+                let _ = connection.sync_destroy_counter(counter);
+            }
+        }
+        for flag in [
+            &self.outdated,
+            &self.closed,
+            &self.redraw,
+            &self.waits,
+            &self.unmapped,
+            &self.covered,
+        ] {
+            flag.set(false);
+        }
+        self.exposed.take();
+        self.resize.take();
+    }
+
+    /// Returns what the server calls the window, while it is there.
+    pub(super) fn id(&self) -> Option<Window> {
+        self.objects.borrow().as_ref().map(|objects| objects.window)
+    }
+
+    /// Returns whether the server calls the window `id`.
+    pub(super) fn is(&self, id: Window) -> bool {
+        self.id() == Some(id)
+    }
+
+    /// Describes the window as it is now. Its first frame waits until `hold`.
+    pub(super) fn info(&self, hold: Option<Instant>) -> SurfaceInfo {
+        let (size, scale) = usable(self.size.get(), self.scale.get());
+        SurfaceInfo {
+            ime_off_for_passwords: true,
+            first_frame_hold: hold,
+            ..SurfaceInfo::new(size, scale)
+        }
+    }
+
+    /// Returns what the app has not heard of, one thing at a time.
+    pub(super) fn news(&self) -> Option<News> {
+        if self.closed.take() {
+            return Some(News::Closed);
+        }
+        let shows = self.objects.borrow().is_some();
+        if shows != self.visible.get() {
+            return Some(if shows { News::Hides } else { News::Shows });
+        }
+        self.outdated.take().then(|| {
+            let (size, scale) = usable(self.size.get(), self.scale.get());
+            News::Configured(size, scale)
+        })
+    }
+
+    /// Notes that the user or the server closed the window.
+    pub(super) fn close(&self) {
+        self.closed.set(true);
+    }
+
+    /// Takes the place and the size that the server says.
+    pub(super) fn configured(&self, event: &ConfigureNotifyEvent) {
+        let size = (event.width.into(), event.height.into());
+        if self.size.replace(size) != size {
+            self.outdated.set(true);
+        }
+        if let Resize::Announced(value) = self.resize.get() {
+            self.resize.set(Resize::Due(value));
+        }
+    }
+
+    /// Notes whether the window is on the screen.
+    pub(super) fn set_mapped(&self, mapped: bool) {
+        self.unmapped.set(!mapped);
+    }
+
+    /// Notes whether other windows cover this one whole.
+    pub(super) fn set_covered(&self, covered: bool) {
+        self.covered.set(covered);
+    }
+
+    /// Notes that the server lost the part `rect`.
+    pub(super) fn expose(&self, rect: PixelRect) {
+        let mut exposed = self.exposed.borrow_mut();
+        if let Some(last) = exposed.last_mut()
+            && exposed_enough(last, rect)
+        {
+            *last = last.union(rect);
+        } else if exposed.len() < PARTS {
+            exposed.push(rect);
+        } else {
+            let all = exposed.drain(..).fold(rect, PixelRect::union);
+            exposed.push(all);
+        }
+    }
+
+    /// Shows again what the server lost.
+    pub(super) fn repair_exposed(&self) {
+        let mut exposed = std::mem::take(&mut *self.exposed.borrow_mut());
+        for rect in exposed.drain(..) {
+            self.repair(rect);
+        }
+        self.exposed.replace(exposed);
+    }
+
+    /// Answers what the window manager asks of the window through `event`.
+    pub(super) fn hear(&self, event: &ClientMessageEvent) {
+        let atoms = &self.shell.atoms;
+        let data = event.data.as_data32();
+        if event.type_ != atoms.WM_PROTOCOLS || event.format != 32 {
+            return;
+        }
+        if data[0] == atoms.WM_DELETE_WINDOW {
+            self.close();
+        } else if data[0] == atoms._NET_WM_SYNC_REQUEST {
+            let value = u64::from(data[3]) << 32 | u64::from(data[2]);
+            self.resize.set(Resize::Announced(value as i64));
+        } else if data[0] == atoms._NET_WM_PING {
+            let root = self.shell.root;
+            let answer = ClientMessageEvent {
+                window: root,
+                ..*event
+            };
+            let mask = EventMask::SUBSTRUCTURE_NOTIFY | EventMask::SUBSTRUCTURE_REDIRECT;
+            let _ = self.shell.connection.send_event(false, root, mask, answer);
+        }
+    }
+
+    /// Tells the window manager that the window shows a frame of its new size.
+    pub(super) fn answer_resize(&self) {
+        let Resize::Due(value) = self.resize.get() else {
+            return;
+        };
+        self.resize.set(Resize::Idle);
+        let objects = self.objects.borrow();
+        if let Some(counter) = objects.as_ref().and_then(|objects| objects.counter) {
+            let value = sync::Int64 {
+                hi: (value >> 32) as i32,
+                lo: value as u32,
+            };
+            let _ = self.shell.connection.sync_set_counter(counter, value);
+        }
+    }
+
+    /// Answers the window manager for a window that draws no frame now, so that it
+    /// waits for none.
+    pub(super) fn answer_without_frame(&self) {
+        if !self.redraw.get() || self.is_unseen() {
+            self.answer_resize();
+        }
+    }
+
+    /// Asks the server to tell when to draw again.
+    pub(super) fn await_next_frame(&self) {
+        if let Some(window) = self.id().filter(|_| self.shell.paces) {
+            let asked = self.shell.connection.present_notify_msc(window, 0, 0, 1, 0);
+            self.waits.set(asked.is_ok());
+        }
+    }
+
+    /// Notes that the time for the next frame has come.
+    pub(super) fn ticked(&self) {
+        self.waits.set(false);
+    }
+
+    /// Returns whether nobody can see the window.
+    fn is_unseen(&self) -> bool {
+        self.unmapped.get() || self.covered.get()
+    }
+
+    /// Returns whether the server wants no other frame now, because it has not shown
+    /// the last one yet or nobody sees the window.
+    fn is_blocked(&self) -> bool {
+        self.waits.get() || self.is_unseen() || self.is_read()
+    }
+
+    /// Returns whether a frame is asked for and can be drawn now.
+    fn draws(&self) -> bool {
+        self.redraw.get() && !self.is_blocked()
+    }
+
+    /// Returns whether to draw a frame now, which answers the wish for one.
+    pub(super) fn take_redraw(&self) -> bool {
+        self.draws() && self.redraw.take()
+    }
+
+    /// Returns whether the run loop has something to do for the window at once.
+    pub(super) fn is_busy(&self) -> bool {
+        let turns = self.objects.borrow().is_some() != self.visible.get();
+        self.draws() || turns || self.closed.get() || self.outdated.get()
+    }
+
+    /// Shows `title` in the frame and in the lists of windows.
+    fn name(&self, title: &str) {
+        let Some(window) = self.id() else {
+            return;
+        };
+        let title = title.replace('\0', "");
+        let shell = &self.shell;
+        let text = shell.atoms.UTF8_STRING;
+        for name in [shell.atoms._NET_WM_NAME, AtomEnum::WM_NAME.into()] {
+            let title = title.as_bytes();
+            let mode = PropMode::REPLACE;
+            let _ = shell
+                .connection
+                .change_property8(mode, window, name, text, title);
+        }
+    }
+}
+
+/// Returns whether `last` and `rect` together are no more pixels than the two.
+fn exposed_enough(last: &PixelRect, rect: PixelRect) -> bool {
+    last.union(rect).area() <= last.area() + rect.area()
+}
+
+/// Returns `size` in whole physical pixels, as the protocol takes it.
+fn pixels(size: Size, scale: f32) -> (u32, u32) {
+    let along = |length: f32| (length * scale).round().clamp(1.0, LONGEST) as u32;
+    (along(size.width), along(size.height))
+}
+
+/// Returns what the window manager hears of the sizes that a window can have, which
+/// has `size` physical pixels now.
+fn limits(attributes: &WindowAttributes, scale: f32, size: (u32, u32)) -> WmSizeHints {
+    let whole = |(width, height): (u32, u32)| (width as i32, height as i32);
+    let (least, most) = if attributes.resizable {
+        let limit = |size: Option<Size>| size.map(|size| pixels(size, scale));
+        (limit(attributes.min_size), limit(attributes.max_size))
+    } else {
+        (Some(size), Some(size))
+    };
+    let (width, height) = whole(size);
+    WmSizeHints {
+        size: Some((WmSizeHintsSpecification::ProgramSpecified, width, height)),
+        min_size: least.map(whole),
+        max_size: most.map(|most| {
+            let least = least.unwrap_or_default();
+            whole((most.0.max(least.0), most.1.max(least.1)))
+        }),
+        ..WmSizeHints::new()
+    }
+}
+
+/// The backend's side of a window.
+pub(crate) struct X11Window(pub(super) Rc<Shown>);
+
+impl Drop for X11Window {
+    fn drop(&mut self) {
+        self.0.hide();
+    }
+}
+
+impl X11Window {
+    /// Creates a window with `attributes`, which nobody sees until it opens.
+    pub(super) fn new(shell: &Rc<Shell>, attributes: &WindowAttributes) -> X11Window {
+        let shown = Rc::new(Shown {
+            shell: Rc::clone(shell),
+            look: shell.look,
+            objects: RefCell::default(),
+            picture: RefCell::default(),
+            attributes: RefCell::new(attributes.clone()),
+            visible: Cell::new(attributes.visible),
+            size: Cell::default(),
+            scale: Cell::new(1.0),
+            outdated: Cell::default(),
+            closed: Cell::default(),
+            redraw: Cell::default(),
+            waits: Cell::default(),
+            unmapped: Cell::default(),
+            covered: Cell::default(),
+            exposed: RefCell::default(),
+            resize: Cell::default(),
+        });
+        let mut windows = shell.windows.borrow_mut();
+        windows.retain(|window| window.strong_count() > 0);
+        windows.push(Rc::downgrade(&shown));
+        X11Window(shown)
+    }
+
+    /// Carries out `request`, and returns whether the window took it.
+    pub(crate) fn request(&mut self, request: SurfaceRequest<'_>) -> bool {
+        let shown = &*self.0;
+        match request {
+            SurfaceRequest::Show => shown.show(),
+            SurfaceRequest::Title(title) => {
+                shown.name(title);
+                title.clone_into(&mut shown.attributes.borrow_mut().title);
+            }
+            SurfaceRequest::Command(WindowCommand::SetVisible(visible)) => {
+                shown.visible.set(visible);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Returns what the windows of this backend can do.
+    pub(crate) fn capabilities(&self) -> Vec<Capability> {
+        vec![
+            Capability::SeveralWindows,
+            Capability::Toplevel,
+            Capability::Hide,
+        ]
+    }
+
+    /// Returns whether the window has the input focus.
+    pub(crate) fn focused(&self) -> bool {
+        false
+    }
+
+    /// Returns whether the next frame waits for the server.
+    pub(crate) fn is_blocked(&self) -> bool {
+        self.0.is_blocked()
+    }
+
+    /// Asks for a frame.
+    pub(crate) fn request_redraw(&self) {
+        self.0.redraw.set(true);
+    }
+
+    /// Returns what asks for a frame while the window is there.
+    pub(crate) fn redraw_handle(&self) -> Rc<dyn Fn()> {
+        let shown: Weak<Shown> = Rc::downgrade(&self.0);
+        Rc::new(move || {
+            if let Some(shown) = shown.upgrade() {
+                shown.redraw.set(true);
+            }
+        })
+    }
+
+    /// Returns how far apart to start the frames where the server does not tell when
+    /// the next one is due.
+    pub(crate) fn frame_period(&self) -> Option<std::time::Duration> {
+        (!self.0.shell.paces).then_some(crate::driver::DEFAULT_PERIOD)
+    }
+
+    /// Creates what presents frames of `size` physical pixels with the renderer of
+    /// `choice`.
+    pub(crate) fn presenter(
+        &self,
+        choice: RendererChoice,
+        size: (u32, u32),
+        show_damage: bool,
+    ) -> Result<Presenter, PlatformError> {
+        if choice.wants_gpu(show_damage)? == Some(true) {
+            let reason = "the native X11 backend draws with the CPU renderer";
+            return Err(PlatformError::Renderer(reason.into()));
+        }
+        let presenter = X11Presenter::new(&self.0, size, show_damage)?;
+        Ok(Presenter::X11(Box::new(presenter)))
+    }
+
+    /// Lets `watch` run for as long as the app does.
+    pub(crate) fn keep(&self, watch: Watch) {
+        self.0.shell.watches.borrow_mut().push(watch);
+    }
+
+    /// Opens a clipboard in memory.
+    pub(crate) fn clipboard(&self) -> Box<dyn Clipboard> {
+        Box::new(MemoryClipboard::default())
+    }
+}

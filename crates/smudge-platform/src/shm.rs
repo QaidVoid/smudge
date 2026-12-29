@@ -14,6 +14,8 @@ use std::os::unix::fs::FileExt;
 use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
 use smudge_core::geometry::PixelRect;
 
+use crate::error::{BackendError, PlatformError};
+
 /// The memory of one window buffer, with one `0x00RRGGBB` entry in native
 /// byte order per pixel and no gap between the rows.
 ///
@@ -24,6 +26,7 @@ pub(crate) struct OutgoingBuffer {
     /// The memory, which has no name in the file system.
     file: File,
     /// The size in bytes.
+    #[cfg(any(feature = "wayland", test))]
     size: i32,
     /// The pixels in a row.
     width: u32,
@@ -54,6 +57,7 @@ impl OutgoingBuffer {
         fcntl_add_seals(&file, SealFlags::SHRINK | SealFlags::GROW | SealFlags::SEAL)?;
         Ok(OutgoingBuffer {
             file,
+            #[cfg(any(feature = "wayland", test))]
             size,
             width,
             held: false,
@@ -61,6 +65,7 @@ impl OutgoingBuffer {
     }
 
     /// Returns the size in bytes.
+    #[cfg(any(feature = "wayland", test))]
     pub(crate) fn size(&self) -> i32 {
         self.size
     }
@@ -116,6 +121,18 @@ impl AsFd for OutgoingBuffer {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.file.as_fd()
     }
+}
+
+/// Returns memory for a frame of `size` physical pixels, which has to fit into a
+/// buffer.
+pub(crate) fn blank((width, height): (u32, u32)) -> Result<Vec<u32>, PlatformError> {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > i32::MAX as u64 / 4 {
+        return Err(
+            BackendError::new("the window is too large", format!("{width} x {height}")).into(),
+        );
+    }
+    Ok(vec![0; pixels as usize])
 }
 
 #[cfg(test)]

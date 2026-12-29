@@ -123,7 +123,9 @@ mod linux {
 
     #[cfg(feature = "a11y")]
     use crate::readers::{CHECKS as READERS, client as reader};
-    use crate::server::{Client, NATIVE, Wayland, private, private_dir, required, wait_for};
+    use crate::server::{
+        BACKEND, Client, NATIVE, ON_X11, Wayland, private, private_dir, required, wait_for,
+    };
 
     /// The argument that makes this program a client.
     const CLIENT: &str = "--client";
@@ -218,6 +220,10 @@ mod linux {
             an_x11_app_ends_without_an_error_while_a_second_window_is_open,
         ),
         (
+            "an_x11_window_without_winit_loads_no_library_of_the_window_system",
+            an_x11_window_without_winit_loads_no_library_of_the_window_system,
+        ),
+        (
             "timers_go_on_while_an_animated_wayland_window_is_covered",
             timers_go_on_while_an_animated_wayland_window_is_covered,
         ),
@@ -268,6 +274,16 @@ mod linux {
         ),
     ];
 
+    /// The checks with ordinary windows that run once more on the X server beside the
+    /// compositor, without the windowing library.
+    const ON_NATIVE_X11: &[&str] = &[
+        "a_wayland_window_opens_presents_and_closes",
+        "a_window_drops_the_zero_bytes_of_its_names",
+        "a_second_wayland_window_outlives_the_first",
+        "an_idle_wayland_window_sleeps",
+        "an_x11_app_ends_without_an_error_while_a_second_window_is_open",
+    ];
+
     /// Returns why the check `name` does not run without the windowing library, if
     /// it does not.
     fn not_native(name: &str) -> Option<&'static str> {
@@ -293,7 +309,8 @@ mod linux {
 
     /// Runs every check, one after the other, and fails when one of them does. Names
     /// as the arguments pick the checks that contain one of them. Those with an ordinary
-    /// window run once more with `native` before their name.
+    /// window run once more with `native` before their name, and those that X11 can
+    /// pass with `native-x11`.
     /// With [`CLIENT`] and a name as the arguments, the program is that client
     /// instead, which fails when its run does.
     pub(super) fn main() -> ExitCode {
@@ -337,7 +354,7 @@ mod linux {
         }
         NATIVE.store(true, Ordering::Relaxed);
         let mut applies = true;
-        for (name, check) in checks {
+        for (name, check) in checks.clone() {
             let mut always = CHECKS.iter().chain(crate::hiding::CHECKS);
             let has_window = always.any(|(own, _)| own == name)
                 || WITH_WINDOWS.contains(name)
@@ -350,6 +367,14 @@ mod linux {
                 println!("test {native} ... does not apply: {reason}");
                 applies = false;
             } else {
+                count += 1;
+                failed += u32::from(!passes(&native, check));
+            }
+        }
+        ON_X11.store(true, Ordering::Relaxed);
+        for (name, check) in checks {
+            let native = format!("native-x11 {name}");
+            if cfg!(feature = "x11") && ON_NATIVE_X11.contains(name) && is_picked(&native) {
                 count += 1;
                 failed += u32::from(!passes(&native, check));
             }
@@ -569,8 +594,17 @@ mod linux {
         ExitCode::from(u8::from(ended.is_err()))
     }
 
-    /// Shows a window whose names have zero bytes, and which gets another title
-    /// after a second.
+    /// Hands every line of the input to `heard`, on the thread of the app.
+    fn hear(heard: impl FnMut(String) + 'static) {
+        let heard = channel(heard);
+        thread::spawn(move || {
+            let mut lines = std::io::stdin().lines().map_while(Result::ok);
+            lines.all(|line| heard.send(line).is_ok())
+        });
+    }
+
+    /// Shows a window whose names have zero bytes. It gets another title on the line
+    /// `rename`, and closes on an empty one.
     fn names(options: WindowOptions) -> ExitCode {
         let title = |title: &str| format!("\0{title}\0");
         let options = WindowOptions {
@@ -581,36 +615,39 @@ mod linux {
             ..options
         };
         let ended = run_with(options, counter, move |_| {
-            timer::after(Duration::from_secs(1), move || {
-                window::set_title(title(SECOND));
-            });
-            let close = channel(|()| window::close());
-            thread::spawn(move || {
-                let _ = std::io::stdin().read(&mut [0]);
-                let _ = close.send(());
+            hear(move |line| match &*line {
+                "rename" => window::set_title(title(SECOND)),
+                _ => window::close(),
             });
         });
         println!("{ended:?}");
         ExitCode::from(u8::from(ended.is_err()))
     }
 
-    /// Opens a second window and closes the first one after a second, then
-    /// runs until the test closes the input.
+    /// Opens a second window on the line `open`, closes the first one on `close`, and
+    /// both on an empty line.
     fn two_windows(options: WindowOptions) -> ExitCode {
         let options = WindowOptions {
             run_until: RunUntil::LastWindowCloses,
             ..options
         };
         let ended = run_with(options, counter, |_| {
-            let attributes = WindowAttributes::new()
-                .title(SECOND)
-                .size(Size::new(200.0, 100.0));
-            let second = window::open(attributes, counter);
-            timer::after(Duration::from_secs(1), window::close);
-            let close = channel(move |()| second.close());
-            thread::spawn(move || {
-                let _ = std::io::stdin().read(&mut [0]);
-                let _ = close.send(());
+            let mut second = None;
+            let mut is_open = true;
+            hear(move |line| {
+                if line == "open" {
+                    let attributes = WindowAttributes::new()
+                        .title(SECOND)
+                        .size(Size::new(200.0, 100.0));
+                    second = Some(window::open(attributes, counter));
+                    return;
+                }
+                if std::mem::take(&mut is_open) {
+                    window::close();
+                }
+                if let Some(second) = second.take_if(|_| line.is_empty()) {
+                    second.close();
+                }
             });
         });
         println!("{ended:?}");
@@ -658,10 +695,11 @@ mod linux {
 
     fn a_window_drops_the_zero_bytes_of_its_names() -> Result<(), String> {
         let session = Wayland::start("names", UNION)?;
-        let client = Client::start(session.client(&this("names")));
+        let mut client = Client::start(session.client(&this("names")));
         for title in [TITLE, SECOND] {
             let shown = || (session.titles() == [title]).then_some(());
             assert!(wait_for(shown).is_some(), "no window called {title}");
+            client.say("rename");
         }
         assert!(client.finish(), "the client ended with an error");
         Ok(())
@@ -669,7 +707,7 @@ mod linux {
 
     fn a_second_wayland_window_outlives_the_first() -> Result<(), String> {
         let session = Wayland::start("windows", UNION)?;
-        let client = Client::start(session.client(&this("windows")));
+        let mut client = Client::start(session.client(&this("windows")));
         let shows = |expected: &[&str]| {
             let mut last = Vec::new();
             let shown = wait_for(|| {
@@ -679,7 +717,10 @@ mod linux {
             });
             assert!(shown.is_some(), "{last:?} instead of {expected:?}");
         };
+        shows(&[TITLE]);
+        client.say("open");
         shows(&[SECOND, TITLE]);
+        client.say("close");
         shows(&[SECOND]);
         assert!(client.finish(), "the client ended with an error");
         shows(&[]);
@@ -695,9 +736,14 @@ mod linux {
             .env("XDG_ACTIVATION_TOKEN", "a start")
             .env("WAYLAND_DEBUG", "1")
             .stderr(file);
-        let client = Client::start(command);
-        let both = wait_for(|| (session.titles().len() == 2).then_some(()));
-        assert!(both.is_some(), "a window is missing");
+        let mut client = Client::start(command);
+        for count in [1, 2] {
+            let shown = wait_for(|| (session.titles().len() == count).then_some(()));
+            assert!(shown.is_some(), "a window is missing");
+            if count == 1 {
+                client.say("open");
+            }
+        }
         assert!(client.finish(), "the client ended with an error");
         let requests = fs::read_to_string(&requests).expect("the client writes it");
         let used = requests.lines().filter(|line| line.contains(".activate("));
@@ -822,6 +868,24 @@ mod linux {
             assert_eq!(first.as_deref(), Some(wanted));
             before = wanted;
         }
+        assert!(client.finish(), "the client ended with an error");
+        Ok(())
+    }
+
+    fn an_x11_window_without_winit_loads_no_library_of_the_window_system() -> Result<(), String> {
+        let session = Wayland::start("libraries", UNION)?;
+        let mut command = session.x11_client(&this("window"))?;
+        command.env(BACKEND, "native");
+        let client = Client::start(command);
+        assert_eq!(client.line().as_deref(), Some("presented"));
+        let maps = fs::read_to_string(format!("/proc/{}/maps", client.id()));
+        let maps = maps.expect("the client runs");
+        let loaded = ["libX", "libxcb", "libxkbcommon", "libwayland"];
+        let loaded: Vec<_> = maps
+            .lines()
+            .filter(|line| loaded.iter().any(|library| line.contains(library)))
+            .collect();
+        assert!(loaded.is_empty(), "{loaded:#?}");
         assert!(client.finish(), "the client ended with an error");
         Ok(())
     }

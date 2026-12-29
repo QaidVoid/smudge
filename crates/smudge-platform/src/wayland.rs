@@ -66,15 +66,15 @@
 
 use std::cell::{Cell, RefCell};
 use std::io::ErrorKind;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::AsFd;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::mpsc::{Receiver, channel};
-use std::sync::{self, Arc};
+use std::sync::mpsc::Receiver;
 use std::task::{self, Poll};
 use std::time::Duration;
 
-use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use smudge_core::geometry::{Point, Size};
 use smudge_core::input::{InputEvent, PointerButton, PointerKind};
@@ -145,6 +145,7 @@ use self::popup::{POPUPS, Popup};
 use self::toplevel::{Offered, Toplevel};
 use self::window::News;
 use crate::backend::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker};
+use crate::bell::Bell;
 use crate::color_scheme::Watch;
 use crate::driver::{Driver, FIRST_FRAME_HOLD, Setup, Wanted};
 use crate::error::{BackendError, PlatformError};
@@ -387,7 +388,7 @@ pub(crate) struct Prepared {
     waker: Waker,
     posted: Receiver<PlatformEvent>,
     /// Counts the posted events, so that they end the sleep.
-    bell: Arc<OwnedFd>,
+    bell: Bell,
 }
 
 /// Connects to the compositor of the session, to run `setup` there.
@@ -454,17 +455,10 @@ impl Prepared {
             (Capability::SessionLock, locks.is_some()),
         ];
         capabilities.extend(offered.iter().filter(|(_, is)| *is).map(|(one, _)| *one));
-        let bell = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)
+        let bell = Bell::new()
             .map_err(|error| BackendError::new("the event loop could not be created", error))?;
-        let bell = Arc::new(bell);
-        let ringer = Arc::new(Ringer(Arc::downgrade(&bell)));
-        let bell_ringer = Arc::clone(&ringer);
-        let (post, posted) = channel();
-        let waker = Waker::new(move |event| {
-            if post.send(event).is_ok() {
-                bell_ringer.ring();
-            }
-        });
+        let ringer = bell.ringer();
+        let (waker, posted) = bell.waker();
         let shell = Rc::new(Shell {
             connection: connection.clone(),
             #[cfg(feature = "a11y")]
@@ -578,7 +572,7 @@ impl Prepared {
             events,
             state,
             posted: self.posted,
-            ringer: Arc::new(Ringer(Arc::downgrade(&self.bell))).into(),
+            ringer: self.bell.ringer().into(),
             bell: self.bell,
             hold: Some(hold),
             opening: Vec::new(),
@@ -625,24 +619,6 @@ fn show_first(
     }
 }
 
-/// Wakes the event loop from any thread, as long as there is one.
-struct Ringer(sync::Weak<OwnedFd>);
-
-impl Ringer {
-    fn ring(&self) {
-        if let Some(bell) = self.0.upgrade() {
-            // It fails only once so many rings wait that the loop wakes.
-            let _ = rustix::io::write(&bell, &1_u64.to_ne_bytes());
-        }
-    }
-}
-
-impl task::Wake for Ringer {
-    fn wake(self: Arc<Self>) {
-        self.ring();
-    }
-}
-
 /// An app while it runs.
 ///
 /// One thread sleeps until the compositor or a service of this crate has news,
@@ -654,7 +630,7 @@ struct Run {
     events: EventQueue<State>,
     state: State,
     posted: Receiver<PlatformEvent>,
-    bell: Arc<OwnedFd>,
+    bell: Bell,
     /// Rings the bell for an event that anything but the loop reads, such as a
     /// roundtrip in the app's code.
     ringer: task::Waker,
@@ -1194,7 +1170,7 @@ impl Run {
         if let Some(own) = own.filter(|_| own_has_news) {
             shell.own.read(own);
         }
-        let _ = rustix::io::read(&self.bell, &mut [0; 8]);
+        self.bell.silence();
         Ok(())
     }
 

@@ -446,6 +446,9 @@ pub(crate) enum Backend {
     /// windowing library.
     #[cfg(all(feature = "wayland", target_os = "linux"))]
     Layer(crate::wayland::LayerWindow),
+    /// A window on X11, without the windowing library.
+    #[cfg(all(feature = "x11", target_os = "linux"))]
+    X11(crate::x11::X11Window),
     /// A window in memory.
     #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
     Fake(fake::FakeWindow),
@@ -493,6 +496,8 @@ impl Backend {
             Backend::Embedded(ref mut window) => window.request(&request),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(ref mut window) => window.request(request),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(ref mut window) => window.request(request),
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(ref mut window) => window.request(request),
         }
@@ -513,6 +518,8 @@ impl Backend {
             Backend::Embedded(_) => {}
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(_) => {}
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(_) => {}
             #[cfg(all(test, feature = "_window"))]
             Backend::Fake(_) => {}
         }
@@ -532,6 +539,8 @@ impl Backend {
             Backend::Embedded(_) => {}
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(_) => {}
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(_) => {}
             #[cfg(all(test, feature = "_window"))]
             Backend::Fake(_) => {}
         }
@@ -557,6 +566,8 @@ impl Backend {
             Backend::Embedded(_) => {}
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(ref window) => window.lend_handles(surface),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(_) => {}
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.lend_handles(surface),
         }
@@ -579,6 +590,8 @@ impl Backend {
             Backend::Embedded(ref window) => window.host.capabilities.clone(),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(ref window) => window.capabilities(),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(ref window) => window.capabilities(),
             #[cfg(all(test, feature = "_window"))]
             Backend::Fake(ref window) => window.capabilities().to_vec(),
         }
@@ -598,6 +611,8 @@ impl Backend {
             Backend::Embedded(ref window) => window.state().maximized,
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(ref window) => window.maximized(),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(_) => false,
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => false,
         }
@@ -617,6 +632,8 @@ impl Backend {
             Backend::Embedded(ref window) => window.state().fullscreen,
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(ref window) => window.fullscreen(),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(_) => false,
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => false,
         }
@@ -653,6 +670,8 @@ impl Backend {
             Backend::Embedded(_) => false,
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(_) => false,
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(_) => false,
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.stops_without_surface(),
         }
@@ -683,6 +702,8 @@ impl Backend {
             Backend::Embedded(ref window) => window.focused(),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(ref window) => window.focused(),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(ref window) => window.focused(),
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.focused(),
         }
@@ -703,6 +724,8 @@ impl Backend {
             Backend::Embedded(_) => None,
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(_) => None,
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(ref window) => window.frame_period(),
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => Some(crate::driver::DEFAULT_PERIOD),
         }
@@ -723,6 +746,8 @@ impl Backend {
             Backend::Embedded(_) => None,
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(_) => None,
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(_) => None,
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => None,
         }
@@ -743,6 +768,8 @@ impl Backend {
             Backend::Embedded(ref window) => window.wanted.set(true),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(ref window) => window.request_redraw(),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(ref window) => window.request_redraw(),
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.request_redraw(),
         }
@@ -766,6 +793,8 @@ impl Backend {
             Backend::Embedded(ref window) => window.redraw_handle(),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(ref window) => window.redraw_handle(),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(ref window) => window.redraw_handle(),
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.redraw_handle(),
         }
@@ -795,6 +824,8 @@ impl Backend {
             Backend::Embedded(_) => Ok(Presenter::Embedded(Box::new(Frames::new(size)))),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(ref window) => window.presenter(choice, size, show_damage),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(ref window) => window.presenter(choice, size, show_damage),
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.presenter(size, show_damage),
         }
@@ -814,6 +845,8 @@ impl Backend {
             Backend::Embedded(_) => Box::new(smudge_core::clipboard::MemoryClipboard::default()),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(ref window) => window.clipboard(),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(ref window) => window.clipboard(),
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => Box::new(smudge_core::clipboard::MemoryClipboard::default()),
         }
@@ -830,6 +863,8 @@ impl Backend {
             Backend::Winit(_) => true,
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(_) => true,
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(_) => true,
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(window) => window.capabilities().contains(&Capability::Hide),
             _ => false,
@@ -838,10 +873,13 @@ impl Backend {
 
     /// Returns whether the window system is known to hold the next frame back.
     pub(crate) fn is_blocked(&self) -> bool {
-        #[cfg(all(feature = "wayland", target_os = "linux"))]
-        return matches!(self, Backend::Layer(window) if window.is_blocked());
-        #[cfg(not(all(feature = "wayland", target_os = "linux")))]
-        false
+        match self {
+            #[cfg(all(feature = "wayland", target_os = "linux"))]
+            Backend::Layer(window) => window.is_blocked(),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(window) => window.is_blocked(),
+            _ => false,
+        }
     }
 
     /// Hands the system's colors and contrast to `app`, and starts posting
@@ -859,6 +897,8 @@ impl Backend {
             Backend::Embedded(_) => {}
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(ref window) => window.keep(follow_desktop(waker)),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(ref window) => window.keep(follow_desktop(waker)),
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => {}
         }
@@ -879,6 +919,8 @@ impl Backend {
             Backend::Embedded(_) => {}
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(ref window) => window.keep(winit::follow_motion(waker)),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(ref window) => window.keep(winit::follow_motion(waker)),
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => {}
         }
@@ -900,6 +942,8 @@ impl Backend {
             Backend::Embedded(_) => Arc::default(),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(_) => Arc::default(),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(_) => Arc::default(),
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => Arc::default(),
         }
@@ -920,6 +964,8 @@ impl Backend {
             Backend::Embedded(_) => drop(update),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(ref window) => window.tell_readers(update),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(_) => drop(update),
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => drop(update),
         }

@@ -372,8 +372,13 @@ impl Wayland {
         self.dir.join("bus")
     }
 
-    /// Prepares `program` as a client of this session.
+    /// Prepares `program` as a client of this session, or of its X server while
+    /// [`ON_X11`] is set.
     pub(crate) fn client(&self, program: &Command) -> Command {
+        if ON_X11.load(Ordering::Relaxed) {
+            let client = self.x11_client(program);
+            return client.unwrap_or_else(|missing| panic!("{missing}"));
+        }
         let mut command = private(program, &self.dir);
         command.env("WAYLAND_DISPLAY", &self.socket);
         command
@@ -546,6 +551,9 @@ pub(crate) const BACKEND: &str = "SMUDGE_BACKEND";
 
 /// Whether [`private`] sets [`BACKEND`] for every program.
 pub(crate) static NATIVE: AtomicBool = AtomicBool::new(false);
+
+/// Whether [`Wayland::client`] prepares a client of the X server beside the compositor.
+pub(crate) static ON_X11: AtomicBool = AtomicBool::new(false);
 
 /// Returns `program` with its arguments as a command that gets
 /// nothing of the caller's environment and descriptors, and its own place for

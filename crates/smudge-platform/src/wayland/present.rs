@@ -21,7 +21,7 @@ use crate::error::{BackendError, PlatformError};
 use crate::present::{
     Attempt, CpuFrames, DamageHistory, PresentStats, PresentedFrame, missing_region,
 };
-use crate::shm::OutgoingBuffer;
+use crate::shm::{OutgoingBuffer, blank};
 
 /// The most buffers a window keeps: one that shows, one that waits to show and
 /// one to write.
@@ -231,18 +231,6 @@ impl ShmPresenter {
         });
         Ok(Some(self.slots.len() - 1))
     }
-}
-
-/// Returns memory for a frame of `size` physical pixels, which has to fit into a
-/// buffer.
-fn blank((width, height): (u32, u32)) -> Result<Vec<u32>, PlatformError> {
-    let pixels = u64::from(width) * u64::from(height);
-    if pixels > i32::MAX as u64 / 4 {
-        return Err(
-            BackendError::new("the window is too large", format!("{width} x {height}")).into(),
-        );
-    }
-    Ok(vec![0; pixels as usize])
 }
 
 /// Says that a frame did not reach the compositor because of `error`.

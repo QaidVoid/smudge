@@ -81,6 +81,8 @@ compile_error!(
 mod backend;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod backend;
+#[cfg(all(feature = "_window", target_os = "linux"))]
+mod bell;
 #[cfg(all(
     feature = "_window",
     not(any(target_arch = "wasm32", target_os = "android"))
@@ -209,6 +211,8 @@ mod a11y_delivery;
 #[cfg_attr(target_os = "windows", allow(unsafe_code))]
 mod reduced_motion;
 mod renderer;
+#[cfg(all(test, feature = "_window", target_os = "linux"))]
+mod sealed;
 #[cfg(any(
     all(feature = "wayland", target_os = "linux"),
     all(
@@ -217,7 +221,7 @@ mod renderer;
     )
 ))]
 mod secret;
-#[cfg(all(feature = "wayland", target_os = "linux"))]
+#[cfg(all(feature = "_window", target_os = "linux"))]
 mod shm;
 #[cfg(all(feature = "wayland", target_os = "linux"))]
 pub mod wayland;
@@ -228,6 +232,8 @@ mod web_clipboard;
 #[cfg(target_arch = "wasm32")]
 mod web_drop;
 mod window;
+#[cfg(all(feature = "x11", target_os = "linux"))]
+mod x11;
 
 pub use error::{BackendError, PlatformError};
 #[cfg(all(

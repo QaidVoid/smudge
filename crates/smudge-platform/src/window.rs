@@ -24,7 +24,7 @@ use crate::backend::{PlatformEvent, Waker};
 use crate::desktop_theme::Locations;
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 use crate::driver::{FrameScript, Setup};
-#[cfg(all(feature = "wayland", target_os = "linux"))]
+#[cfg(all(feature = "_window", target_os = "linux"))]
 use crate::error::BackendError;
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 use crate::error::PlatformError;
@@ -709,19 +709,43 @@ enum Prepared {
     /// where [`wants_native`] says so.
     #[cfg(all(feature = "wayland", target_os = "linux"))]
     Layer(Box<crate::wayland::Prepared>),
+    /// The loop for ordinary windows on X11 where [`wants_native`] says so.
+    #[cfg(all(feature = "x11", target_os = "linux"))]
+    X11(Box<crate::x11::Prepared>),
 }
 
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 impl Prepared {
     /// Creates the event loop that runs `setup`.
     fn new(setup: Setup) -> Result<Prepared, PlatformError> {
+        #[cfg(target_os = "linux")]
+        let native = wants_native()?;
         #[cfg(all(feature = "wayland", target_os = "linux"))]
-        if wants_native()?
-            || (layer_made() && matches!(setup.options.window.role, SurfaceRole::Layer(_)))
-        {
+        if layer_made() && matches!(setup.options.window.role, SurfaceRole::Layer(_)) {
             return crate::wayland::prepare(setup).map(|layer| Prepared::Layer(Box::new(layer)));
         }
+        #[cfg(target_os = "linux")]
+        if native {
+            return Prepared::native(setup);
+        }
         winit::prepare(setup).map(|prepared| Prepared::Winit(Box::new(prepared)))
+    }
+
+    /// Creates the event loop of this crate that runs `setup`: that of Wayland where
+    /// the session has a compositor, and that of X11 elsewhere.
+    #[cfg(target_os = "linux")]
+    fn native(setup: Setup) -> Result<Prepared, PlatformError> {
+        #[cfg(all(feature = "wayland", feature = "x11"))]
+        {
+            let has = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+            if has("DISPLAY") && !has("WAYLAND_DISPLAY") && !has("WAYLAND_SOCKET") {
+                return crate::x11::prepare(setup).map(|x11| Prepared::X11(Box::new(x11)));
+            }
+        }
+        #[cfg(feature = "wayland")]
+        return crate::wayland::prepare(setup).map(|layer| Prepared::Layer(Box::new(layer)));
+        #[cfg(not(feature = "wayland"))]
+        return crate::x11::prepare(setup).map(|x11| Prepared::X11(Box::new(x11)));
     }
 
     /// Returns what posts to the event loop.
@@ -731,6 +755,8 @@ impl Prepared {
             Prepared::Winit(prepared) => prepared.waker(),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Prepared::Layer(prepared) => prepared.waker(),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Prepared::X11(prepared) => prepared.waker(),
         }
     }
 
@@ -740,6 +766,8 @@ impl Prepared {
             Prepared::Winit(prepared) => prepared.run(),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Prepared::Layer(prepared) => prepared.run(),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Prepared::X11(prepared) => prepared.run(),
         }
     }
 }
@@ -757,10 +785,10 @@ pub fn draws_frames() -> bool {
 
 /// The environment variable that lets a debug build with an ordinary first
 /// window run without the windowing library.
-#[cfg(all(feature = "wayland", target_os = "linux"))]
+#[cfg(all(feature = "_window", target_os = "linux"))]
 const BACKEND_ENVIRONMENT: &str = "SMUDGE_BACKEND";
 
-/// Returns whether ordinary windows open on a Wayland connection of this crate.
+/// Returns whether ordinary windows open on a connection of this crate.
 /// An unset or empty [`BACKEND_ENVIRONMENT`] leaves them to the windowing library,
 /// and so does a release build, which would otherwise carry both backends for
 /// every app.
@@ -768,7 +796,7 @@ const BACKEND_ENVIRONMENT: &str = "SMUDGE_BACKEND";
 /// # Errors
 ///
 /// Returns [`PlatformError::Backend`] when the variable holds an unknown value.
-#[cfg(all(feature = "wayland", target_os = "linux"))]
+#[cfg(all(feature = "_window", target_os = "linux"))]
 fn wants_native() -> Result<bool, PlatformError> {
     if !cfg!(debug_assertions) {
         return Ok(false);
