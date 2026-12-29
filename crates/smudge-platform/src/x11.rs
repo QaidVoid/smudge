@@ -17,30 +17,36 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use smudge_core::geometry::PixelRect;
 use smudge_core::input::InputEvent;
-use smudge_core::window::{Capability, SurfaceError, SurfaceId, SurfaceRole};
+use smudge_core::window::{Capability, OutputId, SurfaceError, SurfaceId, SurfaceRole};
 use web_time::Instant;
 use x11rb::connection::{Connection as _, RequestConnection as _};
 use x11rb::errors::{ConnectionError, ReplyError, ReplyOrIdError};
 use x11rb::protocol::present::{
     CompleteKind, ConnectionExt as _, X11_EXTENSION_NAME as PRESENT_NAME,
 };
+use x11rb::protocol::randr::{self, ConnectionExt as _};
+use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::shm::{self, ConnectionExt as _};
 use x11rb::protocol::sync::{self, ConnectionExt as _};
 use x11rb::protocol::xinput::{self, ChangeReason, ConnectionExt as _};
 use x11rb::protocol::xkb::NKNDetail;
 use x11rb::protocol::xproto::{
-    AtomEnum, ConnectionExt as _, ExposeEvent, Timestamp, Visibility, Visualid, Window,
+    AtomEnum, ConnectionExt as _, ExposeEvent, PropertyNotifyEvent, Timestamp, Visibility,
+    Visualid, Window,
 };
 use x11rb::protocol::{ErrorKind, Event};
 use x11rb::rust_connection::RustConnection;
 
 use self::atoms::Atoms;
+use self::control::Press;
 use self::cursor::Cursors;
 use self::input::{Heard, Pointers};
 use self::keyboard::Keyboard;
 use self::look::Look;
+use self::manager::Manager;
 use self::pointer_lock::PointerLock;
 use self::window::{News, Shown};
+use crate::backend::monitors::Monitors;
 use crate::backend::{Backend, BackendEvent, PlatformEvent, Waker};
 use crate::bell::Bell;
 use crate::color_scheme::Watch;
@@ -49,15 +55,18 @@ use crate::driver::{Driver, FIRST_FRAME_HOLD, Setup};
 use crate::error::{BackendError, PlatformError};
 
 mod atoms;
+mod control;
 mod cursor;
 mod input;
 mod keyboard;
 mod look;
+mod manager;
 mod output;
 mod pointer_lock;
 mod present;
 #[cfg(test)]
 mod server;
+mod settings;
 mod window;
 
 pub(crate) use present::X11Presenter;
@@ -85,8 +94,22 @@ pub(crate) struct Shell {
     paces: bool,
     /// Whether the server has counters for the window manager to wait on.
     counts: bool,
-    /// The number of physical pixels per logical pixel.
-    scale: Cell<f32>,
+    /// Whether the server can let clicks through a window.
+    shapes: bool,
+    /// Whether the server tells which monitors there are.
+    has_monitors: bool,
+    monitors: RefCell<Monitors<u32>>,
+    manager: RefCell<Manager>,
+    /// The scale that the resolution for text stands for, and the one that the desktop
+    /// asks for, which counts more.
+    text_scale: Cell<Option<f32>>,
+    desktop_scale: Cell<Option<f32>>,
+    /// The window that has the settings of the desktop.
+    settings: Option<Window>,
+    /// What of the desktop changed since the run loop last looked.
+    news: Cell<DesktopNews>,
+    /// What is pressed.
+    press: Cell<Option<Press>>,
     windows: RefCell<Vec<Weak<Shown>>>,
     pointers: RefCell<Pointers>,
     keyboard: RefCell<Keyboard>,
@@ -103,6 +126,15 @@ pub(crate) struct Shell {
     watches: RefCell<Vec<Watch>>,
 }
 
+/// What changed about the desktop.
+#[derive(Clone, Copy, Default)]
+struct DesktopNews {
+    monitors: bool,
+    resources: bool,
+    settings: bool,
+    manager: bool,
+}
+
 impl Drop for Shell {
     fn drop(&mut self) {
         for watch in self.watches.take() {
@@ -114,6 +146,7 @@ impl Drop for Shell {
 impl Shell {
     /// Asks the server on `connection` what it can do, and all of it at once.
     fn new(connection: RustConnection, screen: usize) -> Result<Shell, PlatformError> {
+        let selection = format!("_XSETTINGS_S{screen}");
         let screen = connection.setup().roots.get(screen);
         let screen = screen.ok_or_else(|| {
             BackendError::new("the window system could not be reached", "it has no screen")
@@ -126,6 +159,8 @@ impl Shell {
             PRESENT_NAME,
             sync::X11_EXTENSION_NAME,
             xinput::X11_EXTENSION_NAME,
+            randr::X11_EXTENSION_NAME,
+            shape::X11_EXTENSION_NAME,
         ];
         for name in extensions {
             connection
@@ -133,6 +168,9 @@ impl Shell {
                 .map_err(broken)?;
         }
         let atoms = Atoms::new(&connection).map_err(broken)?;
+        let selection = connection
+            .intern_atom(false, selection.as_bytes())
+            .map_err(broken)?;
         let resources = connection
             .get_property(
                 false,
@@ -140,11 +178,11 @@ impl Shell {
                 AtomEnum::RESOURCE_MANAGER,
                 AtomEnum::STRING,
                 0,
-                output::RESOURCES / 4,
+                output::LONGEST / 4,
             )
             .map_err(broken)?;
         let atoms = atoms.reply().map_err(unanswered)?;
-        let [shm, paces, counts, hears] =
+        let [shm, paces, counts, hears, screens, shapes] =
             extensions.map(|name| connection.extension_information(name));
         let shm = shm.map_err(broken)?.map(|own| own.major_opcode);
         let paces = paces.map_err(broken)?.is_some();
@@ -153,6 +191,14 @@ impl Shell {
             .map_err(broken)?
             .map(|_| connection.xinput_xi_query_version(2, 2));
         let version = shm.map(|_| connection.shm_query_version());
+        let screens = screens
+            .map_err(broken)?
+            .map(|_| connection.randr_query_version(1, 5));
+        let shapes = shapes
+            .map_err(broken)?
+            .map(|_| connection.shape_query_version());
+        let selection = selection.reply().map_err(unanswered)?.atom;
+        let settings = connection.get_selection_owner(selection).map_err(broken)?;
         let paces = paces && connection.present_query_version(1, 0).is_ok();
         let counts = counts && connection.sync_initialize(3, 1).is_ok();
         let hears = hears.transpose().map_err(broken)?;
@@ -165,9 +211,16 @@ impl Shell {
         let takes_files =
             version.is_some_and(|own| (own.major_version, own.minor_version) >= (1, 2));
         let shares = takes_files && is_local(&connection);
+        let screens = screens.transpose().map_err(broken)?;
+        let screens = screens.and_then(|version| version.reply().ok());
+        let has_monitors =
+            screens.is_some_and(|own| (own.major_version, own.minor_version) >= (1, 5));
+        let shapes = shapes.transpose().map_err(broken)?;
+        let shapes = shapes.and_then(|version| version.reply().ok());
+        let settings = settings.reply().map_err(unanswered)?.owner;
         let resources = resources.reply().map_err(unanswered)?;
         let machine = std::fs::read("/proc/sys/kernel/hostname").ok();
-        Ok(Shell {
+        let shell = Shell {
             atoms,
             root,
             visual,
@@ -177,7 +230,15 @@ impl Shell {
             shm,
             paces,
             counts,
-            scale: Cell::new(output::text_scale(&resources.value).unwrap_or(1.0)),
+            shapes: shapes.is_some_and(|version| manager::shapes_input(&version)),
+            has_monitors,
+            monitors: RefCell::default(),
+            manager: RefCell::default(),
+            text_scale: Cell::new(output::text_scale(&resources.value)),
+            desktop_scale: Cell::default(),
+            settings: (settings != x11rb::NONE).then_some(settings),
+            news: Cell::default(),
+            press: Cell::default(),
             windows: RefCell::default(),
             pointers: RefCell::default(),
             keyboard: RefCell::default(),
@@ -190,7 +251,46 @@ impl Shell {
             time: Cell::new(x11rb::CURRENT_TIME),
             watches: RefCell::default(),
             connection,
-        })
+        };
+        shell.follow_desktop();
+        shell.read_settings();
+        shell.ask_for_monitors();
+        shell.ask_for_manager();
+        Ok(shell)
+    }
+
+    /// Returns the dialogs that belong to `parent`.
+    fn dialogs_of(&self, parent: &Shown) -> Vec<Rc<Shown>> {
+        let windows = self.windows.borrow();
+        let each = windows.iter().filter_map(Weak::upgrade);
+        each.filter(|window| std::ptr::eq(window.parent.as_ptr(), parent))
+            .collect()
+    }
+
+    /// Notes that somebody changed the property `event` is about.
+    fn hear_property(&self, event: &PropertyNotifyEvent) {
+        let mut news = self.news.get();
+        if Some(event.window) == self.settings {
+            news.settings = true;
+        } else if event.window == self.root {
+            news.resources |= event.atom == AtomEnum::RESOURCE_MANAGER.into();
+            news.manager |= [
+                self.atoms._NET_SUPPORTING_WM_CHECK,
+                self.atoms._NET_SUPPORTED,
+            ]
+            .contains(&event.atom);
+        } else if let Some(window) = self.window(event.window) {
+            window.property_changed(event.atom);
+        }
+        self.news.set(news);
+    }
+
+    fn note_monitors(&self) {
+        let news = self.news.get();
+        self.news.set(DesktopNews {
+            monitors: true,
+            ..news
+        });
     }
 
     /// Returns the window that the server calls `id`, while it is there.
@@ -240,6 +340,13 @@ impl Shell {
                     window.close();
                 }
             }
+            Event::ReparentNotify(event) => {
+                if let Some(window) = self.window(event.window) {
+                    window.framed.set(event.parent != self.root);
+                }
+            }
+            Event::PropertyNotify(event) => self.hear_property(event),
+            Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) => self.note_monitors(),
             Event::ClientMessage(event) => {
                 if let Some(window) = self.window(event.window) {
                     window.hear(event);
@@ -368,7 +475,7 @@ impl Prepared {
         let shell = self.shell;
         let hold = Instant::now() + FIRST_FRAME_HOLD;
         let first = &self.setup.options.window;
-        let window = X11Window::new(&shell, first);
+        let window = X11Window::new(&shell, first, None);
         let surface = if first.visible {
             window.0.open().map_err(refused)?;
             Some(window.0.info(Some(hold)))
@@ -379,7 +486,7 @@ impl Prepared {
             self.setup,
             Backend::X11(window),
             self.waker,
-            Vec::new(),
+            shell.monitors.borrow().outputs(),
             surface,
         )?;
         let mut run = Run {
@@ -387,6 +494,7 @@ impl Prepared {
             posted: self.posted,
             bell: self.bell,
             hold: Some(hold),
+            on: Vec::new(),
             round: Vec::new(),
             next: None,
         };
@@ -422,6 +530,8 @@ struct Run {
     /// Until when the first frame of a window waits for the desktop's first
     /// appearance report.
     hold: Option<Instant>,
+    /// The monitor of each window, as the app knows it.
+    on: Vec<(SurfaceId, Option<OutputId>)>,
     /// The windows to look at in this round, whose memory is used again.
     round: Vec<(SurfaceId, Rc<Shown>)>,
     /// An event that came just before the sleep.
@@ -499,13 +609,53 @@ impl Run {
         self.round = round;
     }
 
+    /// Hands to `driver` what became of the desktop.
+    fn tell_desktop(&mut self, driver: &mut Driver) {
+        let shell = Rc::clone(&self.shell);
+        let news = shell.news.take();
+        if news.manager {
+            shell.ask_for_manager();
+            driver.app.set_capabilities(shell.capabilities());
+        }
+        if news.settings {
+            shell.read_settings();
+        }
+        if news.resources {
+            shell.read_resources();
+        }
+        let changes = news.monitors || news.settings || news.resources;
+        if changes {
+            shell.ask_for_monitors();
+            self.each(driver, |_, _, window| {
+                if let Some(id) = window.id() {
+                    window.follow_monitor(id);
+                }
+            });
+        }
+        let before = mem::take(&mut self.on);
+        let on = driver.panes.iter().filter_map(|pane| match &pane.backend {
+            Backend::X11(window) => Some((pane.id, window.0.output())),
+            _ => None,
+        });
+        self.on.extend(on);
+        if changes || self.on != before {
+            let outputs = shell.monitors.borrow().outputs();
+            driver.follow_outputs(outputs, |pane| match &pane.backend {
+                Backend::X11(window) => window.0.output(),
+                _ => None,
+            });
+        }
+    }
+
     /// Hands to `driver` what became of the windows.
     fn tell_news(&mut self, driver: &mut Driver) {
+        self.tell_desktop(driver);
         let hold = self.hold;
         self.each(driver, |driver, surface, window| match window.news() {
             Some(News::Closed) => driver.event(surface, BackendEvent::Closed),
             Some(News::Hides) => {
                 driver.event(surface, BackendEvent::SurfaceLost);
+                window.remember();
                 window.hide();
             }
             Some(News::Shows) => match window.open() {
@@ -519,14 +669,7 @@ impl Run {
                     driver.event(surface, BackendEvent::ConnectionLost(refused(error)));
                 }
             },
-            Some(News::Configured(size, scale)) => {
-                let event = BackendEvent::Configured {
-                    size,
-                    scale,
-                    maximized: false,
-                };
-                driver.event(surface, event);
-            }
+            Some(News::Changed(event)) => driver.event(surface, event),
             None => {}
         });
     }
@@ -575,19 +718,26 @@ impl Run {
                 driver.refused(wanted.surface, why, &PlatformError::Unsupported(missing));
                 continue;
             }
-            let window = X11Window::new(&self.shell, attributes);
+            let opener = driver.panes.iter().find(|pane| pane.id == wanted.parent);
+            let opener = opener.and_then(|pane| match &pane.backend {
+                Backend::X11(window) => Some(&window.0),
+                _ => None,
+            });
+            let window = X11Window::new(&self.shell, attributes, opener);
             let mut info = None;
             if attributes.visible {
                 if let Err(error) = window.0.open() {
                     driver.refused(wanted.surface, SurfaceError::Refused, &error);
                     continue;
                 }
-                if self.hold.is_none() {
-                    window.0.show();
-                }
                 info = Some(window.0.info(self.hold));
             }
+            let shown = Rc::clone(&window.0);
+            let shows = info.is_some() && self.hold.is_none();
             driver.opened(wanted, Backend::X11(window), info);
+            if shows {
+                shown.show();
+            }
         }
     }
 

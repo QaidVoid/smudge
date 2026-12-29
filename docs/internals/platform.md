@@ -18,9 +18,9 @@ Apps see only `run` and its options. The parts that [another crate's window](#a-
 
 `Backend` is an enum with one variant for each backend in the build. Desktop and web windows share the winit backend. One variant holds a window that another crate provides. Test builds add a window system in memory, which runs on a virtual clock.
 
-On Linux, the first window chooses the backend of the run. A layer surface starts the Wayland backend of `smudge-platform` itself, in `wayland.rs`, and an ordinary window starts winit. With `SMUDGE_BACKEND=native` in the environment, an ordinary first window of a debug build starts the Wayland backend too, and the app can then open layer surfaces beside it. A release build does not read the variable, so that the linker can leave the Wayland backend out of every app that never makes a `LayerAttributes`. That is about a tenth of a small app. A build without the `wayland` feature has winit only and does not read it either. An unset or empty variable changes nothing, and any other value ends the run with an error, as an unknown value of `SMUDGE_RENDERER` does. Only the chosen backend connects to the window system. Without a Wayland session, `native` fails and does not fall back.
+On Linux, the first window chooses the backend of the run. A layer surface starts the Wayland backend of `smudge-platform` itself, in `wayland.rs`, and an ordinary window starts winit. With `SMUDGE_BACKEND=native` in the environment, an ordinary first window of a debug build starts the Wayland backend too, and the app can then open layer surfaces beside it. A release build does not read the variable, so that the linker can leave the Wayland backend out of every app that never makes a `LayerAttributes`. That is about a tenth of a small app. A build without the `wayland` and the `x11` feature does not read it either. An unset or empty variable changes nothing, and any other value ends the run with an error, as an unknown value of `SMUDGE_RENDERER` does. Only the chosen backend connects to the window system. Without a Wayland session, `native` starts the [X11 backend](#windows-on-x11) of `smudge-platform` where `DISPLAY` names a server and the build has the `x11` feature. It does not fall back to winit.
 
-The variable is for work on this backend.
+The variable is for work on these backends.
 
 Everything in the left column that belongs to one window lives in a `Pane`, in `driver/pane.rs`: the presenter, the pacing, the accessibility tree and the devtools overlay. The driver keeps the panes of the open windows in a list, and [several windows](#several-windows) says how it runs them.
 
@@ -214,6 +214,20 @@ The press of a pen has a serial like that of a button. The protocol for dragging
 
 The objects of the buttons beside a tablet are destroyed. A pad waits until the compositor has named all its parts, because an object that is gone could not take the names of the others.
 
+## Windows on X11
+
+The backend for X11 is in `x11.rs` and the files in `x11/`. An app gets it only with `SMUDGE_BACKEND=native` in a debug build. One connection in plain Rust carries all windows, and one thread sleeps until that connection or a service has news. An event only changes what a window's `Shown` holds. The loop looks at that afterwards, so no code of the app runs while an event is read.
+
+**Presenting.** The window keeps its last frame and sends the damage of the next one. The pixels go through shared memory where the server is on the same machine and has MIT-SHM 1.2, and in the requests themselves otherwise, in strips that fit the longest request. While the server still reads the memory, the next frame waits. What another window covered and uncovered is sent again without a frame. Present tells when the next frame is due, and a clock does where the server has no Present. A visual with other masks, another byte order or 16 bits gets converted pixels.
+
+**Input.** Everything comes from XInput 2.2, which the backend needs. The devices are asked for when the first pointer enters a window, and the keymap when the first key goes down, so an app that nobody touches reads neither. X11 has no lock for the pointer. The backend grabs it, confines it to the window, puts it back into the middle and takes the motion of the mouse itself.
+
+**The window manager.** Before a window shows, properties say what it is and how it starts, and requests to the root window change that later. What the app asks for counts only once the property of the window says so. `_NET_SUPPORTED` decides what `commands::supports` tells, and the app hears when another window manager takes over. Some window managers empty the states of a window as they take it, so the backend asks for them once more after the window shows. The app hides a window by giving it up, and it opens a new one when it shows the window again, at the same place.
+
+**Scales.** The settings of the desktop count first, then the resolution for text in the resources of the server, and otherwise the size of each monitor. A window that moves to a monitor of another scale keeps its logical size. It grows towards its far corner, which can bring most of it back to the monitor that it left, so only a move changes the scale and a new size does not.
+
+Properties and messages can come from any program. Every read has a limit, numbers are cut to what the protocol can hold, and what makes no sense is ignored.
+
 ## The Android window
 
 `smudge-android` provides the window on Android through that contract. The Java side has these parts. `SmudgeActivity` loads the app's library and forwards the lifecycle. `SmudgeView` covers the whole window, draws and keeps the time. `Replay` turns a picture into calls on a `Canvas`, `Motion` hands the events of touch, pens and mice over, `Services` reaches the clipboard and other apps, `Handlers` runs the Java code that the app calls, and `Native` declares the native methods.
@@ -362,7 +376,7 @@ export SMUDGE_LABWC=$(crates/smudge-platform/tests/support/labwc.sh target/labwc
 SMUDGE_REQUIRE_SERVERS=1 cargo test -p smudge-platform --all-features --test servers
 ```
 
-Each check of an ordinary window runs twice, once on winit and once with `SMUDGE_BACKEND=native`, where its name begins with `native`. The checks of `servers.rs` itself and of `support/hiding.rs` do so without being asked. A check with an ordinary window in another file belongs in `WITH_WINDOWS`. A check that says nothing about the native backend is listed in `NOT_NATIVE` with the reason, which the run prints, and one with `x11` in its name never runs there.
+Each check of an ordinary window runs twice, once on winit and once with `SMUDGE_BACKEND=native`, where its name begins with `native`. The checks of `servers.rs` itself and of `support/hiding.rs` do so without being asked. A check with an ordinary window in another file belongs in `WITH_WINDOWS`. A check that says nothing about the native backend is listed in `NOT_NATIVE` with the reason, which the run prints, and one with `x11` in its name never runs there. The checks in `ON_NATIVE_X11` run a third time without winit on the X server beside the compositor, and their names begin with `native-x11`. What needs no window manager, or plays it, runs on a second X server inside the compositor, in `support/x11.rs` and `support/x11_windows.rs`.
 
 A build for one window system runs the checks of that system alone, and the ones of the other are left out:
 

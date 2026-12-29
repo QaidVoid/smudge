@@ -91,7 +91,7 @@ pub(crate) mod fake;
     feature = "_window",
     not(any(target_arch = "wasm32", target_os = "android"))
 ))]
-mod monitors;
+pub(crate) mod monitors;
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 pub(crate) mod winit;
 
@@ -612,7 +612,7 @@ impl Backend {
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(ref window) => window.maximized(),
             #[cfg(all(feature = "x11", target_os = "linux"))]
-            Backend::X11(_) => false,
+            Backend::X11(ref window) => window.maximized(),
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => false,
         }
@@ -633,7 +633,7 @@ impl Backend {
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(ref window) => window.fullscreen(),
             #[cfg(all(feature = "x11", target_os = "linux"))]
-            Backend::X11(_) => false,
+            Backend::X11(ref window) => window.fullscreen(),
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => false,
         }

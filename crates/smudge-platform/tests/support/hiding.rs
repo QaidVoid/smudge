@@ -181,6 +181,7 @@ fn part(pictures: &[Picture], color: [u8; 3]) -> Option<[u32; 4]> {
 /// It takes no picture before the compositor lists a window. A busy compositor can
 /// hear of the first picture of an X11 window before it knows whose it is, and
 /// some versions then never show the window.
+#[track_caller]
 fn sees(session: &Wayland, color: [u8; 3], extent: (u32, u32)) -> [u32; 4] {
     let listed = wait_for(|| (!session.titles().is_empty()).then_some(()));
     assert!(listed.is_some(), "the compositor lists no window");
@@ -189,7 +190,8 @@ fn sees(session: &Wayland, color: [u8; 3], extent: (u32, u32)) -> [u32; 4] {
         last = part(&session.pictures(), color);
         last.filter(|[left, top, right, bottom]| (right - left, bottom - top) == extent)
     });
-    seen.unwrap_or_else(|| panic!("{last:?} has no extent of {extent:?}"))
+    assert!(seen.is_some(), "{last:?} has no extent of {extent:?}");
+    seen.unwrap_or_default()
 }
 
 /// Waits until a maximized window fills the monitor on the left but for its title bar.

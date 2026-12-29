@@ -55,7 +55,7 @@ impl Monitor {
     /// Returns where a window whose frame has the logical size `size` starts
     /// in the middle. A larger one starts at the corner, so that its title bar
     /// shows.
-    pub(super) fn middle(&self, size: LogicalSize<f64>) -> Place {
+    pub(crate) fn middle(&self, size: LogicalSize<f64>) -> Place {
         let corner: LogicalPosition<f64> = self.corner.to_logical(self.scale);
         let room: LogicalSize<f64> = self.size.to_logical(self.scale);
         Place {
@@ -180,6 +180,12 @@ impl<H: PartialEq> Monitors<H> {
     pub(crate) fn find(&self, id: OutputId) -> Option<(&H, &Monitor)> {
         let found = self.0.iter().find(|(known, ..)| *known == id);
         found.map(|(_, handle, monitor)| (handle, monitor))
+    }
+
+    /// Returns the first monitor.
+    #[cfg(all(feature = "x11", target_os = "linux"))]
+    pub(crate) fn first(&self) -> Option<(&H, &Monitor)> {
+        self.0.first().map(|(_, handle, monitor)| (handle, monitor))
     }
 
     /// Returns where a window opens that asks for `position` and for the

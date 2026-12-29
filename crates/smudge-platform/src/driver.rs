@@ -726,7 +726,7 @@ pub(crate) struct Wanted {
     #[cfg_attr(
         not(any(
             all(feature = "_window", target_os = "windows"),
-            all(feature = "wayland", target_os = "linux")
+            all(any(feature = "wayland", feature = "x11"), target_os = "linux")
         )),
         expect(dead_code, reason = "elsewhere a window cannot be told its parent")
     )]

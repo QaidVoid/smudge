@@ -1,6 +1,7 @@
 //! Windows on an X server: the one beside the compositor, and one without a window
 //! manager, whose mouse and keyboard a check moves itself.
 
+use std::fs::File;
 use std::os::unix::net::UnixStream;
 use std::process::{Command, ExitCode};
 
@@ -14,8 +15,8 @@ use smudge_platform::run_with;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xfixes::ConnectionExt as _;
 use x11rb::protocol::xproto::{
-    AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, InputFocus,
-    KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT, Window,
+    AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, EventMask, GrabMode,
+    GrabStatus, InputFocus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT, Window,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::{DefaultStream, RustConnection};
@@ -37,6 +38,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "an_x11_window_without_winit_keeps_the_pointer",
         an_x11_window_without_winit_keeps_the_pointer,
+    ),
+    (
+        "an_x11_window_without_winit_leaves_a_pointer_that_another_app_holds",
+        an_x11_window_without_winit_leaves_a_pointer_that_another_app_holds,
     ),
 ];
 
@@ -276,6 +281,48 @@ fn an_x11_window_without_winit_keeps_the_pointer() -> Result<(), String> {
     assert_eq!(bare.pointer(), (300, 300));
     skip_to(&client, "over false");
     assert!(client.finish(), "the client ended with an error");
+    Ok(())
+}
+
+fn an_x11_window_without_winit_leaves_a_pointer_that_another_app_holds() -> Result<(), String> {
+    let bare = Bare::start("refused-lock-x11")?;
+    let errors = bare.session.temporary().join("errors");
+    let mut command = bare.command("hears", true);
+    command.stderr(File::create(&errors).map_err(|error| error.to_string())?);
+    let mut client = Client::start(command);
+    skip_to(&client, "ready");
+    bare.point(BOX.0, BOX.1);
+    skip_to(&client, "over true");
+    bare.focus(bare.windows()[0]);
+    skip_to(&client, "focused true");
+    let mode = GrabMode::ASYNC;
+    let (nothing, now) = (x11rb::NONE, x11rb::CURRENT_TIME);
+    let grab = bare.connection.grab_pointer(
+        false,
+        bare.root,
+        EventMask::NO_EVENT,
+        mode,
+        mode,
+        nothing,
+        nothing,
+        now,
+    );
+    let grab = grab.expect("the server listens").reply();
+    let status = grab.expect("the server has a pointer").status;
+    assert_eq!(status, GrabStatus::SUCCESS);
+    client.say("lock");
+    let said = || {
+        let text = std::fs::read_to_string(&errors).unwrap_or_default();
+        text.matches("does not lock the pointer").count()
+    };
+    let refused = wait_for(|| (said() > 0).then_some(()));
+    assert!(refused.is_some(), "nothing tells why");
+    assert!(bare.cursor().0 > 0, "the cursor hides");
+    bare.point(300, 300);
+    assert_eq!(bare.pointer(), (300, 300));
+    client.say("free");
+    assert!(client.finish(), "the client ended with an error");
+    assert_eq!(said(), 1);
     Ok(())
 }
 

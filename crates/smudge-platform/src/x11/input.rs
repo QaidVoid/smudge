@@ -9,6 +9,7 @@ use x11rb::protocol::xinput::{
 use x11rb::protocol::xproto::{Atom, Window};
 
 use super::Shell;
+use super::control::Press;
 
 /// How many logical pixels a notch of a wheel scrolls.
 const NOTCH: f64 = 40.0;
@@ -363,6 +364,8 @@ impl Shell {
             return;
         }
         let at = (pixels(event.event_x), pixels(event.event_y));
+        let root = (pixels(event.root_x) as i32, pixels(event.root_y) as i32);
+        self.move_press(event.deviceid, root);
         if let Some(window) = self.keeps_pointer() {
             if let Some(shown) = self.window(window).filter(|shown| shown.is(id)) {
                 self.hold_pointer(id, shown.size(), at);
@@ -385,6 +388,12 @@ impl Shell {
         }
         let (position, button) = (logical(at, scale), button(event.detail));
         self.time.set(event.time);
+        self.press.set(presses.then_some(Press {
+            window: id,
+            device: event.deviceid,
+            button: event.detail,
+            at: root,
+        }));
         if presses {
             let down = InputEvent::PointerDown {
                 position,
@@ -430,6 +439,13 @@ impl Shell {
             let finger = self.pointers.borrow_mut().finger(event, window.scale());
             if let Some(input) = finger {
                 self.time.set(event.time);
+                let lifts = event.event_type == xinput::TOUCH_END_EVENT;
+                self.press.set((!lifts).then_some(Press {
+                    window: event.event,
+                    device: event.deviceid,
+                    button: 0,
+                    at: (pixels(event.root_x) as i32, pixels(event.root_y) as i32),
+                }));
                 self.tell(event.event, input);
             }
         }
@@ -460,6 +476,10 @@ impl Shell {
         let mut pointers = self.pointers.borrow_mut();
         pointers.last.take_if(|(window, ..)| *window == id);
         pointers.fingers.clear();
+        drop(pointers);
+        if self.press.get().is_some_and(|press| press.window == id) {
+            self.press.set(None);
+        }
     }
 }
 

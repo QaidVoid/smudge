@@ -13,6 +13,7 @@ use wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_manager
 };
 
 use super::{Shell, State};
+use crate::icon::square;
 use crate::shm::OutgoingBuffer;
 
 impl Shell {
@@ -63,43 +64,6 @@ fn sides(image: &Image, preferred: &[u32], scale: u32) -> Vec<(u32, u32)> {
         each.filter(|(pixels, _)| (1..side).contains(pixels))
     });
     std::iter::once((side, 1)).chain(smaller).collect()
-}
-
-/// Returns the pixels of `image` in the middle of a transparent square whose sides are
-/// `side` pixels long. Each of them is the mean of what it covers. The square is at
-/// most as large as the image.
-fn square(image: &Image, side: u32) -> Vec<u32> {
-    let (width, height) = (u64::from(image.width()), u64::from(image.height()));
-    let (whole, side) = (width.max(height), u64::from(side));
-    let (left, top) = ((whole - width) / 2, (whole - height) / 2);
-    let (pixels, _) = image.pixels().as_chunks::<4>();
-    // Both squares are `whole * side` units wide, so every share is a whole number.
-    let shares = |at: u64, before: u64, length: u64| {
-        let (start, end) = (at * whole, (at + 1) * whole);
-        (start / side..end.div_ceil(side)).filter_map(move |one| {
-            let inside = one.checked_sub(before).filter(|one| *one < length)?;
-            let share = end.min((one + 1) * side) - start.max(one * side);
-            Some((inside, share))
-        })
-    };
-    let mut square = Vec::with_capacity((side * side) as usize);
-    for row in 0..side {
-        for column in 0..side {
-            let mut sums = [0; 4];
-            for (y, high) in shares(row, top, height) {
-                for (x, wide) in shares(column, left, width) {
-                    let pixel = pixels[(y * width + x) as usize];
-                    for (sum, channel) in sums.iter_mut().zip(pixel) {
-                        *sum += u64::from(channel) * high * wide;
-                    }
-                }
-            }
-            let area = whole * whole;
-            let [red, green, blue, alpha] = sums.map(|sum| ((sum + area / 2) / area) as u32);
-            square.push(alpha << 24 | red << 16 | green << 8 | blue);
-        }
-    }
-    square
 }
 
 impl Dispatch<XdgToplevelIconManagerV1, ()> for State {

@@ -175,6 +175,9 @@ impl Shell {
             self.tell(before, InputEvent::WindowFocus(false));
         }
         self.tell(window, InputEvent::WindowFocus(true));
+        if let Some(shown) = self.window(window) {
+            shown.heeded();
+        }
         let mut keyboard = self.keyboard.borrow_mut();
         keyboard.over = Some(window);
         keyboard.held = Held::default();

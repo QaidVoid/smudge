@@ -2352,7 +2352,7 @@ fn color_scheme(theme: winit::window::Theme) -> smudge_core::theme::ColorScheme 
 
 /// Converts a physical desktop position to logical pixels. Canvas positions
 /// are relative to the browser viewport and do not enter desktop geometry.
-fn desktop_position(physical: PhysicalPosition<i32>, scale: f32) -> Option<Point> {
+pub(crate) fn desktop_position(physical: PhysicalPosition<i32>, scale: f32) -> Option<Point> {
     if cfg!(target_arch = "wasm32") || !scale.is_finite() || scale <= 0.0 {
         return None;
     }

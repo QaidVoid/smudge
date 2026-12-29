@@ -17,8 +17,8 @@ use smudge_core::geometry::PixelRect;
 use x11rb::protocol::xinput;
 use x11rb::protocol::xproto::{
     self, ConfigureNotifyEvent, Depth, ExposeEvent, Format, GetInputFocusReply, GetPropertyReply,
-    ImageOrder, InternAtomReply, QueryExtensionReply, Screen, Setup, VisualClass, Visualtype,
-    Window,
+    GetSelectionOwnerReply, ImageOrder, InternAtomReply, QueryExtensionReply, Screen, Setup,
+    VisualClass, Visualtype, Window,
 };
 use x11rb::protocol::{Request, bigreq, present, shm, sync};
 use x11rb::rust_connection::{DefaultStream, RustConnection};
@@ -404,6 +404,9 @@ impl Server {
             }
             Request::GetInputFocus(_) => {
                 self.answer(kept, &GetInputFocusReply::default().serialize());
+            }
+            Request::GetSelectionOwner(_) => {
+                self.answer(kept, &GetSelectionOwnerReply::default().serialize());
             }
             Request::GetProperty(request) => {
                 let is_resources =

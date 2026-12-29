@@ -4,11 +4,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
-use smudge_core::geometry::{PixelRect, Size};
+use smudge_core::geometry::{PixelRect, Rect, Size};
+use smudge_core::image::Image;
 use smudge_core::window::{
-    Capability, Cursor, SurfaceRole, ToplevelKind, WindowAttributes, WindowCommand,
+    Capability, Cursor, OutputId, SurfaceRole, ToplevelKind, WindowAttributes, WindowLevel,
 };
 use web_time::Instant;
+use winit::dpi::{LogicalSize, PhysicalSize};
 use x11rb::connection::Connection as _;
 use x11rb::errors::ReplyOrIdError;
 use x11rb::properties::{WmHints, WmSizeHints, WmSizeHintsSpecification};
@@ -22,11 +24,13 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::wrapper::ConnectionExt as _;
 
+use super::control::{Asked, Doubts, Standing};
 use super::look::Look;
 use super::present::{Picture, X11Presenter};
 use super::{Shell, input};
+use crate::backend::monitors::Place;
 use crate::backend::winit::opening_size;
-use crate::backend::{SurfaceInfo, SurfaceRequest};
+use crate::backend::{BackendEvent, SurfaceInfo, SurfaceRequest};
 use crate::color_scheme::Watch;
 use crate::driver::usable;
 use crate::error::PlatformError;
@@ -57,15 +61,42 @@ pub(crate) struct Shown {
     /// The last frame.
     pub(super) picture: RefCell<Option<Picture>>,
     /// What the window opens with the next time.
-    attributes: RefCell<WindowAttributes>,
+    pub(super) attributes: RefCell<WindowAttributes>,
+    /// What of it no attribute names.
+    pub(super) level: Cell<WindowLevel>,
+    pub(super) listed: Cell<bool>,
+    pub(super) region: RefCell<Option<Vec<Rect>>>,
+    icon: RefCell<Option<Image>>,
+    /// The window that it belongs to, if it is a dialog.
+    pub(super) parent: Weak<Shown>,
+    /// Whether the window manager was asked to show it.
+    pub(super) shows: Cell<bool>,
     /// Whether the app wants it to show.
-    visible: Cell<bool>,
+    pub(super) visible: Cell<bool>,
     /// The size in physical pixels.
     size: Cell<(u32, u32)>,
     /// The number of physical pixels per logical pixel.
-    scale: Cell<f32>,
-    /// Whether the size or the scale is another one than the app knows.
-    outdated: Cell<bool>,
+    pub(super) scale: Cell<f32>,
+    /// Where the content starts on the desktop, in physical pixels.
+    pub(super) corner: Cell<(i32, i32)>,
+    /// How far the frame of the window manager reaches past the content, at the left,
+    /// the right, the top and the bottom.
+    pub(super) frame: Cell<[u32; 4]>,
+    /// Whether the window manager put the window into one of its own.
+    pub(super) framed: Cell<bool>,
+    /// The monitor that it was on last.
+    pub(super) on: Cell<Option<OutputId>>,
+    pub(super) standing: Cell<Standing>,
+    pub(super) asked: Cell<Asked>,
+    pub(super) doubts: Cell<Doubts>,
+    /// Whether it carries the mark of a window that wants attention.
+    pub(super) urgent: Cell<bool>,
+    /// Whether the size, the scale or the standing is another one than the app knows.
+    pub(super) outdated: Cell<bool>,
+    /// The same for the position.
+    pub(super) moved: Cell<bool>,
+    /// The scale that the app knows.
+    told_scale: Cell<f32>,
     /// Whether the user or the server took the window away.
     closed: Cell<bool>,
     /// Whether a frame is asked for.
@@ -108,8 +139,8 @@ pub(super) enum News {
     Hides,
     /// The app shows it again.
     Shows,
-    /// It has this extent in physical pixels and this scale.
-    Configured((u32, u32), f32),
+    /// Something about it is another way now.
+    Changed(BackendEvent),
 }
 
 impl Shown {
@@ -120,8 +151,20 @@ impl Shown {
         let connection = &shell.connection;
         let atoms = &shell.atoms;
         let attributes = self.attributes.borrow();
-        let scale = shell.scale.get();
-        let size = pixels(opening_size(&attributes), scale);
+        let logical = opening_size(&attributes);
+        let monitors = shell.monitors.borrow();
+        let place = monitors.place(
+            attributes.position,
+            attributes.output,
+            LogicalSize::new(logical.width.into(), logical.height.into()),
+        );
+        let place = place.map(Place::physical);
+        let there = place.and_then(|place| monitors.under(place, PhysicalSize::new(1, 1)));
+        drop(monitors);
+        let scale = shell.scale_on(there);
+        let size = pixels(logical, scale);
+        let corner = place.map_or((0, 0), |place| (place.x, place.y));
+        let within = |at: i32| at.clamp(i16::MIN.into(), i16::MAX.into()) as i16;
         let window = connection.generate_id()?;
         let mut look = CreateWindowAux::new()
             .bit_gravity(Gravity::NORTH_WEST)
@@ -143,8 +186,8 @@ impl Shown {
             self.look.depth,
             window,
             shell.root,
-            0,
-            0,
+            within(corner.0),
+            within(corner.1),
             size.0 as u16,
             size.1 as u16,
             0,
@@ -195,7 +238,19 @@ impl Shown {
             ..WmHints::new()
         };
         hints.set(connection, window)?;
-        limits(&attributes, scale, size).set_normal_hints(connection, window)?;
+        let mut sizes = limits(&attributes, scale, size);
+        sizes.position =
+            place.map(|place| (WmSizeHintsSpecification::UserSpecified, place.x, place.y));
+        sizes.set_normal_hints(connection, window)?;
+        if !attributes.decorations {
+            const DECORATIONS: u32 = 1 << 1;
+            let name = atoms._MOTIF_WM_HINTS;
+            set(name, name, &[DECORATIONS, 0, 0, 0, 0])?;
+        }
+        if shell.time.get() != x11rb::CURRENT_TIME {
+            let time = [shell.time.get()];
+            set(atoms._NET_WM_USER_TIME, AtomEnum::CARDINAL.into(), &time)?;
+        }
         connection.xinput_xi_select_events(window, &[input::wanted()])?;
         if shell.paces {
             let id = connection.generate_id()?;
@@ -209,15 +264,35 @@ impl Shown {
             counter,
         }));
         self.name(&attributes.title);
+        drop(attributes);
         self.scale.set(scale);
+        self.told_scale.set(scale);
         self.size.set(size);
+        self.corner.set(corner);
+        self.on.set(there);
+        self.tell_states(window);
+        self.tell_parent(window);
+        if self.region.borrow().is_some() {
+            self.tell_region(window);
+        }
+        if let Some(icon) = &*self.icon.borrow() {
+            self.set_icon(Some(icon));
+        }
+        for dialog in shell.dialogs_of(self) {
+            if let Some(window) = dialog.id() {
+                dialog.tell_parent(window);
+            }
+        }
         Ok(())
     }
 
     /// Asks for the window on the screen.
     pub(super) fn show(&self) {
         if let Some(window) = self.id() {
+            self.shows.set(true);
+            self.shell.end_start(window);
             let _ = self.shell.connection.map_window(window);
+            self.repeat_states(window);
         }
     }
 
@@ -238,6 +313,10 @@ impl Shown {
         }
         for flag in [
             &self.outdated,
+            &self.moved,
+            &self.framed,
+            &self.shows,
+            &self.urgent,
             &self.closed,
             &self.redraw,
             &self.waits,
@@ -251,6 +330,10 @@ impl Shown {
         self.cursor_visible.set(true);
         self.exposed.take();
         self.resize.take();
+        self.asked.take();
+        self.doubts.take();
+        self.frame.take();
+        self.standing.take();
     }
 
     /// Returns what the server calls the window, while it is there.
@@ -296,11 +379,15 @@ impl Shown {
     /// Describes the window as it is now. Its first frame waits until `hold`.
     pub(super) fn info(&self, hold: Option<Instant>) -> SurfaceInfo {
         let (size, scale) = usable(self.size.get(), self.scale.get());
-        SurfaceInfo {
-            ime_off_for_passwords: true,
-            first_frame_hold: hold,
-            ..SurfaceInfo::new(size, scale)
-        }
+        let mut info = SurfaceInfo::new(size, scale);
+        info.ime_off_for_passwords = true;
+        info.first_frame_hold = hold;
+        info.output = self.output();
+        info.geometry.position = self.position();
+        info.geometry.maximized = self.standing.get().maximized;
+        info.geometry.fullscreen = self.standing.get().fullscreen;
+        info.geometry.resizable = self.attributes.borrow().resizable;
+        info
     }
 
     /// Returns what the app has not heard of, one thing at a time.
@@ -308,14 +395,32 @@ impl Shown {
         if self.closed.take() {
             return Some(News::Closed);
         }
+        self.look_again();
         let shows = self.objects.borrow().is_some();
         if shows != self.visible.get() {
             return Some(if shows { News::Hides } else { News::Shows });
         }
-        self.outdated.take().then(|| {
-            let (size, scale) = usable(self.size.get(), self.scale.get());
-            News::Configured(size, scale)
-        })
+        if !self.outdated.take() {
+            let moved = self.moved.take();
+            return moved.then(|| News::Changed(BackendEvent::Moved(self.position())));
+        }
+        let (size, scale) = usable(self.size.get(), self.scale.get());
+        let maximized = self.standing.get().maximized;
+        Some(News::Changed(if self.told_scale.replace(scale) == scale {
+            BackendEvent::Configured {
+                size,
+                scale,
+                maximized,
+            }
+        } else {
+            self.moved.set(false);
+            BackendEvent::Rescaled {
+                size,
+                scale,
+                maximized,
+                position: self.position(),
+            }
+        }))
     }
 
     /// Notes that the user or the server closed the window.
@@ -329,6 +434,7 @@ impl Shown {
         if self.size.replace(size) != size {
             self.outdated.set(true);
         }
+        self.place_from(event);
         if let Resize::Announced(value) = self.resize.get() {
             self.resize.set(Resize::Due(value));
         }
@@ -430,7 +536,7 @@ impl Shown {
 
     /// Returns whether nobody can see the window.
     fn is_unseen(&self) -> bool {
-        self.unmapped.get() || self.covered.get()
+        self.unmapped.get() || self.covered.get() || self.standing.get().hidden
     }
 
     /// Returns whether the server wants no other frame now, because it has not shown
@@ -452,7 +558,7 @@ impl Shown {
     /// Returns whether the run loop has something to do for the window at once.
     pub(super) fn is_busy(&self) -> bool {
         let turns = self.objects.borrow().is_some() != self.visible.get();
-        self.draws() || turns || self.closed.get() || self.outdated.get()
+        self.draws() || turns || self.closed.get() || self.outdated.get() || self.moved.get()
     }
 
     /// Shows `title` in the frame and in the lists of windows.
@@ -479,14 +585,14 @@ fn exposed_enough(last: &PixelRect, rect: PixelRect) -> bool {
 }
 
 /// Returns `size` in whole physical pixels, as the protocol takes it.
-fn pixels(size: Size, scale: f32) -> (u32, u32) {
+pub(super) fn pixels(size: Size, scale: f32) -> (u32, u32) {
     let along = |length: f32| (length * scale).round().clamp(1.0, LONGEST) as u32;
     (along(size.width), along(size.height))
 }
 
 /// Returns what the window manager hears of the sizes that a window can have, which
 /// has `size` physical pixels now.
-fn limits(attributes: &WindowAttributes, scale: f32, size: (u32, u32)) -> WmSizeHints {
+pub(super) fn limits(attributes: &WindowAttributes, scale: f32, size: (u32, u32)) -> WmSizeHints {
     let whole = |(width, height): (u32, u32)| (width as i32, height as i32);
     let (least, most) = if attributes.resizable {
         let limit = |size: Option<Size>| size.map(|size| pixels(size, scale));
@@ -516,18 +622,44 @@ impl Drop for X11Window {
 }
 
 impl X11Window {
-    /// Creates a window with `attributes`, which nobody sees until it opens.
-    pub(super) fn new(shell: &Rc<Shell>, attributes: &WindowAttributes) -> X11Window {
+    /// Creates a window with `attributes`, which nobody sees until it opens. A dialog
+    /// belongs to `parent`.
+    pub(super) fn new(
+        shell: &Rc<Shell>,
+        attributes: &WindowAttributes,
+        parent: Option<&Rc<Shown>>,
+    ) -> X11Window {
+        let dialog = matches!(
+            attributes.role,
+            SurfaceRole::Toplevel(ToplevelKind::Dialog { .. })
+        );
+        let parent = parent.filter(|_| dialog);
         let shown = Rc::new(Shown {
             shell: Rc::clone(shell),
             look: shell.look,
             objects: RefCell::default(),
             picture: RefCell::default(),
             attributes: RefCell::new(attributes.clone()),
+            level: Cell::default(),
+            listed: Cell::new(true),
+            region: RefCell::default(),
+            icon: RefCell::new(attributes.icon.clone()),
+            parent: parent.map(Rc::downgrade).unwrap_or_default(),
+            shows: Cell::default(),
             visible: Cell::new(attributes.visible),
             size: Cell::default(),
             scale: Cell::new(1.0),
+            corner: Cell::default(),
+            frame: Cell::default(),
+            framed: Cell::default(),
+            on: Cell::default(),
+            standing: Cell::default(),
+            asked: Cell::default(),
+            doubts: Cell::default(),
+            urgent: Cell::default(),
             outdated: Cell::default(),
+            moved: Cell::default(),
+            told_scale: Cell::new(1.0),
             closed: Cell::default(),
             redraw: Cell::default(),
             waits: Cell::default(),
@@ -554,9 +686,11 @@ impl X11Window {
                 shown.name(title);
                 title.clone_into(&mut shown.attributes.borrow_mut().title);
             }
-            SurfaceRequest::Command(WindowCommand::SetVisible(visible)) => {
-                shown.visible.set(visible);
+            SurfaceRequest::Icon(icon) => {
+                shown.set_icon(icon);
+                shown.icon.replace(icon.cloned());
             }
+            SurfaceRequest::Command(command) => return shown.command(&command),
             SurfaceRequest::Cursor(cursor) => {
                 shown.cursor.set(cursor);
                 shown.change_cursor();
@@ -578,11 +712,17 @@ impl X11Window {
 
     /// Returns what the windows of this backend can do.
     pub(crate) fn capabilities(&self) -> Vec<Capability> {
-        vec![
-            Capability::SeveralWindows,
-            Capability::Toplevel,
-            Capability::Hide,
-        ]
+        self.0.shell.capabilities()
+    }
+
+    /// Returns whether the window is maximized.
+    pub(crate) fn maximized(&self) -> bool {
+        self.0.standing.get().maximized
+    }
+
+    /// Returns whether the window covers a whole monitor.
+    pub(crate) fn fullscreen(&self) -> bool {
+        self.0.standing.get().fullscreen
     }
 
     /// Returns whether the window has the input focus.

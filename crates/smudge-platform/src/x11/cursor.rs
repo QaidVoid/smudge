@@ -64,7 +64,7 @@ impl Shell {
     fn themed_cursor(&self, cursor: Cursor) -> Result<xproto::Cursor, ReplyOrIdError> {
         if let Some(format) = self.cursor_format() {
             let size = cursor_theme::chosen_size().or(self.cursor_size);
-            let own = f64::from(cursor_theme::SIZE) * f64::from(self.scale.get());
+            let own = f64::from(cursor_theme::SIZE) * f64::from(self.scale_on(None));
             let size = size.unwrap_or(own.round() as u32);
             let image = cursor_theme::read(cursor, self.cursor_theme.as_deref(), size);
             if let Some(image) = image.filter(is_sensible) {

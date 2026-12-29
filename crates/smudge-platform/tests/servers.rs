@@ -85,6 +85,9 @@ mod widgets;
 #[cfg(all(target_os = "linux", feature = "x11"))]
 #[path = "support/x11.rs"]
 mod x11;
+#[cfg(all(target_os = "linux", feature = "x11"))]
+#[path = "support/x11_windows.rs"]
+mod x11_windows;
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 use smudge_platform::wayland;
 
@@ -131,7 +134,15 @@ mod linux {
     };
 
     #[cfg(feature = "x11")]
-    use crate::x11::{CHECKS as X11, client as on_x11};
+    use crate::x11::CHECKS as X11;
+    #[cfg(feature = "x11")]
+    use crate::x11_windows::CHECKS as X11_WINDOWS;
+
+    /// Runs the client `name`, if it is one for X11.
+    #[cfg(feature = "x11")]
+    fn on_x11(name: &str) -> Option<ExitCode> {
+        crate::x11::client(name).or_else(|| crate::x11_windows::client(name))
+    }
 
     /// The argument that makes this program a client.
     const CLIENT: &str = "--client";
@@ -170,6 +181,8 @@ mod linux {
     /// Without X11 it has no server.
     #[cfg(not(feature = "x11"))]
     const X11: &[(&str, Check)] = &[];
+    #[cfg(not(feature = "x11"))]
+    const X11_WINDOWS: &[(&str, Check)] = &[];
 
     #[cfg(not(feature = "x11"))]
     fn on_x11(_: &str) -> Option<ExitCode> {
@@ -298,6 +311,17 @@ mod linux {
         "an_idle_wayland_window_sleeps",
         "a_held_key_repeats_in_an_idle_wayland_window",
         "an_x11_app_ends_without_an_error_while_a_second_window_is_open",
+        "an_x11_window_hides_and_comes_back_as_the_app_left_it",
+        "an_x11_window_comes_back_maximized_and_over_the_screen",
+        "an_x11_window_is_restored_before_the_window_manager_maximized_it",
+        "a_first_x11_window_stays_hidden_until_it_is_shown",
+        "a_hidden_x11_window_draws_nothing_and_its_timers_go_on",
+        "a_hidden_x11_window_keeps_its_dialog_and_closes",
+        "an_app_with_a_hidden_window_hears_of_a_new_monitor",
+        "a_window_that_is_toggled_twice_is_maximized_no_more",
+        "a_later_window_opens_maximized_and_hidden_when_its_build_asks",
+        "an_x11_window_opens_on_a_monitor_and_moves_to_another_one",
+        "the_first_x11_window_uses_the_token_of_the_start",
     ];
 
     /// Returns why the check `name` does not run without the windowing library, if
@@ -363,6 +387,7 @@ mod linux {
             .chain(crate::pointer_locks::CHECKS)
             .chain(READERS)
             .chain(X11)
+            .chain(X11_WINDOWS)
             .filter(|(name, _)| is_built(name));
         let mut count = 0;
         for (name, check) in checks.clone().filter(|(name, _)| is_picked(name)) {

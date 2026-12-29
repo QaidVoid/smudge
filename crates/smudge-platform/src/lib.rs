@@ -209,6 +209,8 @@ mod raw_handle;
 mod a11y_actions;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 mod a11y_delivery;
+#[cfg(all(feature = "_window", target_os = "linux"))]
+mod icon;
 #[cfg(all(feature = "_window", any(target_os = "windows", target_os = "macos")))]
 #[cfg_attr(target_os = "windows", allow(unsafe_code))]
 mod reduced_motion;
