@@ -87,6 +87,9 @@ pub(crate) enum Target {
     /// A window on the Wayland connection of this crate.
     #[cfg(all(feature = "wayland", target_os = "linux"))]
     Wayland(Rc<Shown>),
+    /// A window on the X11 connection of this crate.
+    #[cfg(all(feature = "x11", target_os = "linux"))]
+    X11(Rc<crate::x11::Shown>, crate::x11::DebugBuild),
 }
 
 #[cfg(all(feature = "_window", not(target_os = "android")))]
@@ -97,6 +100,8 @@ impl Target {
             Target::Winit(_) => false,
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Target::Wayland(shown) => shown.is_see_through(),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Target::X11(shown, _) => shown.is_see_through(),
         }
     }
 }
@@ -114,6 +119,10 @@ fn create_surface(
         Target::Wayland(shown) => {
             let surface = shown.handles().and_then(|surface| surface.upgrade());
             instance.create_surface(surface.ok_or("the window has no surface")?)
+        }
+        #[cfg(all(feature = "x11", target_os = "linux"))]
+        Target::X11(shown, _) => {
+            instance.create_surface(shown.for_driver().ok_or("the window is gone")?)
         }
     };
     surface.map_err(|error| format!("the window surface could not be created: {error}"))
@@ -146,7 +155,7 @@ pub(crate) struct GpuPath {
     #[cfg(all(feature = "_window", not(target_os = "android")))]
     window: Target,
     /// Whether the window does not show the last frame.
-    #[cfg(all(feature = "wayland", target_os = "linux"))]
+    #[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "linux"))]
     behind: bool,
     /// The adapter the surface presents through, read once at creation.
     summary: AdapterSummary,
@@ -261,7 +270,7 @@ impl GpuPath {
         Ok(Some(GpuPath {
             surface,
             window,
-            #[cfg(all(feature = "wayland", target_os = "linux"))]
+            #[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "linux"))]
             behind: true,
             summary: shared.device.summary(),
             _shared: shared,
@@ -309,9 +318,15 @@ impl GpuPath {
         over: Option<&FrameOutput<'_>>,
         driven: bool,
     ) -> Result<Attempt<(PresentStats, Duration)>, PlatformError> {
-        #[cfg(all(feature = "wayland", target_os = "linux"))]
+        #[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "linux"))]
         let driven = match &self.window {
+            #[cfg(all(feature = "wayland", target_os = "linux"))]
             Target::Wayland(shown) => !shown.is_unanswered() && (driven || !self.behind),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Target::X11(shown, _) => {
+                self.behind |= shown.take_lost();
+                !self.behind
+            }
             Target::Winit(_) => driven,
         };
         if present_skipped(frame.damage, driven, false)
@@ -322,6 +337,10 @@ impl GpuPath {
                 shown.await_next_frame();
                 shown.commit();
             }
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            if let Target::X11(shown, _) = &self.window {
+                shown.presented();
+            }
             return Ok(Attempt::Skipped);
         }
         let acquire_start = Instant::now();
@@ -329,7 +348,7 @@ impl GpuPath {
             Ok(Some(texture)) => texture,
             Ok(None) if self.surface.is_covered() => return Ok(Attempt::Covered),
             Ok(None) => {
-                #[cfg(all(feature = "wayland", target_os = "linux"))]
+                #[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "linux"))]
                 {
                     self.behind = true;
                 }
@@ -347,6 +366,8 @@ impl GpuPath {
             Target::Winit(window) => window.pre_present_notify(),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Target::Wayland(shown) => shown.prepare_present(frame.clear_color.is_opaque()),
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Target::X11(..) => {}
         }
         let start = Instant::now();
         let drawn = match over {
@@ -359,6 +380,13 @@ impl GpuPath {
         #[cfg(all(feature = "wayland", target_os = "linux"))]
         if let Target::Wayland(shown) = &self.window {
             shown.presented();
+        }
+        #[cfg(all(feature = "x11", target_os = "linux"))]
+        if let Target::X11(shown, _) = &self.window {
+            shown.presented();
+        }
+        #[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "linux"))]
+        {
             self.behind = false;
         }
         let raster = start.elapsed();
@@ -386,7 +414,7 @@ impl GpuPath {
     /// device's texture limit. The run fails, because the renderer choice is
     /// fixed when the window opens.
     pub(crate) fn resize(&mut self, width: u32, height: u32) -> Result<(), PlatformError> {
-        #[cfg(all(feature = "wayland", target_os = "linux"))]
+        #[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "linux"))]
         {
             self.behind = true;
         }

@@ -51,7 +51,7 @@ use self::manager::Manager;
 use self::pointer_lock::PointerLock;
 use self::popup::Popup;
 use self::selection::Selections;
-use self::window::{News, Shown};
+use self::window::News;
 use crate::backend::monitors::Monitors;
 use crate::backend::{Backend, BackendEvent, PlatformEvent, Waker};
 use crate::bell::Bell;
@@ -68,6 +68,8 @@ mod debug_build;
 mod drag;
 mod input;
 mod keyboard;
+#[cfg(feature = "gpu")]
+mod lent;
 mod look;
 mod manager;
 mod output;
@@ -84,7 +86,7 @@ mod window;
 
 pub(crate) use debug_build::DebugBuild;
 pub(crate) use present::X11Presenter;
-pub(crate) use window::X11Window;
+pub(crate) use window::{Shown, X11Window};
 
 /// How many events the loop reads before it lets the app go on.
 const ROUND: usize = 4096;
@@ -132,6 +134,9 @@ pub(crate) struct Shell {
     /// What is pressed.
     press: Cell<Option<Press>>,
     selections: RefCell<Selections>,
+    /// What the graphics driver talks to the server through.
+    #[cfg(feature = "gpu")]
+    driver: lent::DriverConnection,
     /// What wakes the run for assistive technology.
     #[cfg(feature = "a11y")]
     waker: Waker,
@@ -289,6 +294,8 @@ impl Shell {
             news: Cell::default(),
             press: Cell::default(),
             selections: RefCell::default(),
+            #[cfg(feature = "gpu")]
+            driver: lent::DriverConnection::default(),
             #[cfg(feature = "a11y")]
             waker,
             menus: RefCell::default(),

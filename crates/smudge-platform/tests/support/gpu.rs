@@ -46,14 +46,14 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
 ];
 
 /// How far a color of the two renderers may be apart.
-const NEAR: u8 = 2;
+pub(crate) const NEAR: u8 = 2;
 
 /// The variable that names the drivers which the Vulkan loader looks at.
 const DRIVERS: &str = "VK_DRIVER_FILES";
 
 /// Returns the description of a Vulkan driver that draws on the processor, or
 /// `None` after the reason to skip a check was printed.
-fn software() -> Option<PathBuf> {
+pub(crate) fn software() -> Option<PathBuf> {
     let installed = fs::read_dir("/usr/share/vulkan/icd.d")
         .into_iter()
         .flatten();
@@ -73,7 +73,7 @@ fn software() -> Option<PathBuf> {
 
 /// Makes `command` a client whose windows the `choice` of a renderer draws, with
 /// no Vulkan driver but `driver`.
-fn draws(command: &mut Command, choice: &str, driver: &Path) {
+pub(crate) fn draws(command: &mut Command, choice: &str, driver: &Path) {
     command
         .env(BACKEND, "native")
         .env("SMUDGE_RENDERER", choice)

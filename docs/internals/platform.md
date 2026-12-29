@@ -230,9 +230,11 @@ The backend for X11 is in `x11.rs` and the files in `x11/`. An app gets it only 
 
 **Popups.** No window manager handles a popup. The backend puts it beside its parent with the rules of `PopupPlace::place` and moves it along with the parent. While a menu is open, the backend grabs the pointer, so a press on another program closes the menu and reaches nothing else of the app. The keyboard stays with the window that has it, and the run loop hands its keys to the menu that opened last. A popup and a transparent window let the desktop through only while a program puts the windows together, which the owner of `_NET_WM_CM_S0` tells for the first screen. Without one a popup has no shadow, and its rounded corners are filled.
 
+**The GPU renderer.** A graphics driver wants a connection of the C library `libxcb`, which the backend does without. The first window that the GPU draws therefore opens one that all windows share, in `lent.rs`, and each such window one more, because the type that knows its handle wants to own a connection. Nothing reads events there. Without the library the app draws on the CPU, or fails when it asked for the GPU. The driver keeps no pixels that the backend can send again, so what the server lost needs a new frame.
+
 **Assistive technology.** `reader.rs` holds the connection of a window to the message bus for this backend and the one for Wayland. On X11 it also tells where the window is on the desktop.
 
-**What is missing.** Dead keys and compose sequences work, but the backend talks to no input method. It draws with the CPU renderer alone, and an app that asks for the GPU does not start. It lends no window handles.
+**What is missing.** Dead keys and compose sequences work, but the backend talks to no input method. Only a build with the feature `gpu` lends window handles.
 
 Properties and messages can come from any program. Every read has a limit, numbers are cut to what the protocol can hold, and what makes no sense is ignored.
 
@@ -397,7 +399,7 @@ Checks of a screen reader need `a11y` beside it, and the ones of the GPU rendere
 
 The checks without a window manager start an Xwayland of their own. `SMUDGE_X_SERVER` names another server with its arguments, such as `Xvfb -screen 0 800x600x16`. A CI job runs them on Xvfb, with shared memory, without it, and with 16 bits per pixel.
 
-The GPU checks of the Wayland backend compare its pictures with those of the CPU renderer. They draw with a Vulkan driver that runs on the processor and presents through shared memory, lavapipe or the SwiftShader that Chromium installs, because the compositor of the checks reads the pixels back. Without such a driver they say so and pass.
+The GPU checks of the Wayland backend compare its pictures with those of the CPU renderer. They draw with a Vulkan driver that runs on the processor and presents through shared memory, lavapipe or the SwiftShader that Chromium installs, because the compositor of the checks reads the pixels back. Without such a driver they say so and pass. The ones for X11 in `support/x11_gpu.rs` use the same driver.
 
 One compositor has to offer everything the checks name. The two that were compared, each with two outputs in memory, advertise:
 

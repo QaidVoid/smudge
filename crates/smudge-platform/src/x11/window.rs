@@ -2,10 +2,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+#[cfg(feature = "gpu")]
+use std::sync::Arc;
 
 use smudge_core::clipboard::Clipboard;
 use smudge_core::geometry::{PixelRect, Rect, Size};
 use smudge_core::image::Image;
+#[cfg(feature = "gpu")]
+use smudge_core::window::SurfaceId;
 use smudge_core::window::{
     Capability, Cursor, OutputId, SurfaceRole, ToplevelKind, WindowAttributes, WindowLevel,
 };
@@ -26,6 +30,8 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use super::control::{Asked, Doubts, Standing};
 use super::debug_build::DebugBuild;
+#[cfg(feature = "gpu")]
+use super::lent::LentWindow;
 use super::look::Look;
 use super::popup::Popup;
 use super::present::{Picture, X11Presenter};
@@ -39,6 +45,8 @@ use crate::backend::{BackendEvent, SurfaceInfo, SurfaceRequest};
 use crate::color_scheme::Watch;
 use crate::driver::usable;
 use crate::error::PlatformError;
+#[cfg(feature = "gpu")]
+use crate::gpu::{GpuPath, Target};
 use crate::present::Presenter;
 use crate::renderer::RendererChoice;
 
@@ -55,6 +63,9 @@ pub(super) struct Objects {
     colormap: Option<Colormap>,
     /// Counts the sizes that the window has shown a frame of.
     counter: Option<Counter>,
+    /// The window for the graphics driver and for dialog libraries.
+    #[cfg(feature = "gpu")]
+    lent: Arc<LentWindow>,
 }
 
 /// A window as the run loop, its presenter and the server's events share it.
@@ -117,6 +128,9 @@ pub(crate) struct Shown {
     covered: Cell<bool>,
     /// The parts whose pixels the server lost.
     exposed: RefCell<Vec<PixelRect>>,
+    /// Whether that needs a new frame, because the graphics card has the last one.
+    #[cfg(feature = "gpu")]
+    lost: Cell<bool>,
     /// The cursor over the window, whether it shows, and whether the server knows.
     cursor: Cell<Cursor>,
     cursor_visible: Cell<bool>,
@@ -288,6 +302,8 @@ impl Shown {
             gc,
             colormap,
             counter,
+            #[cfg(feature = "gpu")]
+            lent: Arc::new(LentWindow::new(window, &shell.driver)),
         }));
         self.name(&attributes.title);
         drop(attributes);
@@ -362,6 +378,8 @@ impl Shown {
             &self.waits,
             &self.unmapped,
             &self.covered,
+            #[cfg(feature = "gpu")]
+            &self.lost,
             &self.cursor_known,
         ] {
             flag.set(false);
@@ -379,6 +397,41 @@ impl Shown {
     /// Returns what the server calls the window, while it is there.
     pub(super) fn id(&self) -> Option<Window> {
         self.objects.borrow().as_ref().map(|objects| objects.window)
+    }
+
+    /// Returns what lends the handles of the window, while it is there.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn handles(&self) -> Option<Arc<LentWindow>> {
+        let objects = self.objects.borrow();
+        objects.as_ref().map(|objects| Arc::clone(&objects.lent))
+    }
+
+    /// Returns the window for the graphics driver, once the server knows it.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn for_driver(&self) -> Option<Arc<LentWindow>> {
+        self.shell.connection.sync().ok()?;
+        self.handles()
+    }
+
+    /// Returns whether what is behind the window shows through it.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn is_see_through(&self) -> bool {
+        Some(&self.look) == self.shell.translucent.as_ref()
+    }
+
+    /// Returns whether the server lost pixels since the last time that only a new frame
+    /// brings back.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn take_lost(&self) -> bool {
+        self.lost.take()
+    }
+
+    /// Notes that a frame is on its way to the server, which tells when to draw the next
+    /// one.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn presented(&self) {
+        self.await_next_frame();
+        self.answer_resize();
     }
 
     /// Returns whether the server calls the window `id`.
@@ -508,6 +561,11 @@ impl Shown {
     /// Shows again what the server lost.
     pub(super) fn repair_exposed(&self) {
         let mut exposed = std::mem::take(&mut *self.exposed.borrow_mut());
+        #[cfg(feature = "gpu")]
+        if !exposed.is_empty() && self.picture.borrow().is_none() {
+            self.lost.set(true);
+            self.redraw.set(true);
+        }
         for rect in exposed.drain(..) {
             self.repair(rect);
         }
@@ -711,6 +769,8 @@ impl X11Window {
             unmapped: Cell::default(),
             covered: Cell::default(),
             exposed: RefCell::default(),
+            #[cfg(feature = "gpu")]
+            lost: Cell::default(),
             cursor: Cell::default(),
             cursor_visible: Cell::new(true),
             cursor_known: Cell::default(),
@@ -812,12 +872,29 @@ impl X11Window {
         size: (u32, u32),
         show_damage: bool,
     ) -> Result<Presenter, PlatformError> {
-        if choice.wants_gpu(show_damage)? == Some(true) {
-            let reason = "the native X11 backend draws with the CPU renderer";
-            return Err(PlatformError::Renderer(reason.into()));
+        let gpu = choice.wants_gpu(show_damage)?;
+        #[cfg(feature = "gpu")]
+        if let Some(explicit) = gpu {
+            let target = Target::X11(Rc::clone(&self.0), DebugBuild::proof());
+            let size = (size.0.max(1), size.1.max(1));
+            if let Some(gpu) = GpuPath::new(target, size, explicit)? {
+                self.0.drop_picture();
+                return Ok(Presenter::Gpu(Box::new(gpu)));
+            }
         }
+        #[cfg(not(feature = "gpu"))]
+        let _ = gpu;
         let presenter = X11Presenter::new(&self.0, size, show_damage)?;
         Ok(Presenter::X11(Box::new(presenter), DebugBuild::proof()))
+    }
+
+    /// Lends the handles of the window to the code of `surface` while it is there.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn lend_handles(&self, surface: SurfaceId) {
+        if let Some(handles) = self.0.handles() {
+            let handles = Arc::downgrade(&handles);
+            crate::handle::opened(surface, handles);
+        }
     }
 
     /// Lets `watch` run for as long as the app does.
