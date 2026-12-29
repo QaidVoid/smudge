@@ -6,7 +6,7 @@
 //! texture of the surface's size and copies it onto the surface texture with
 //! a blit pipeline.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::error::Error;
 use std::fmt;
 use std::rc::Rc;
@@ -28,7 +28,7 @@ use crate::renderer::AdapterSummary;
 
 /// The surface formats the blit pattern supports: the intermediate texture is
 /// always RGBA8 and the blit converts while it samples.
-fn is_vello_format(format: &TextureFormat) -> bool {
+pub(crate) fn is_vello_format(format: &TextureFormat) -> bool {
     matches!(
         format,
         TextureFormat::Rgba8Unorm | TextureFormat::Bgra8Unorm
@@ -49,6 +49,11 @@ pub enum GpuError {
     UnsupportedFormat,
     /// The surface cannot let what is behind it show through.
     UnsupportedTransparency,
+    /// The texture has a shape, a usage or a format that no frame can be drawn
+    /// into.
+    UnsupportedTexture,
+    /// The device refused the commands of a frame.
+    Device(wgpu::Error),
     /// The target has a zero width or height.
     ZeroExtent {
         /// The target width in physical pixels.
@@ -97,6 +102,10 @@ impl fmt::Display for GpuError {
             GpuError::UnsupportedTransparency => {
                 write!(formatter, "the window surface lets nothing show through")
             }
+            GpuError::UnsupportedTexture => {
+                write!(formatter, "the texture cannot take a frame")
+            }
+            GpuError::Device(error) => write!(formatter, "the GPU refused a frame: {error}"),
             GpuError::ZeroExtent { width, height } => {
                 write!(formatter, "a {width}x{height} GPU target has a zero extent")
             }
@@ -148,13 +157,14 @@ impl Error for GpuError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             GpuError::Render(error) => Some(error),
-            GpuError::ReadbackDevice(error) => Some(error),
+            GpuError::Device(error) | GpuError::ReadbackDevice(error) => Some(error),
             GpuError::ReadbackPoll(error) => Some(error),
             GpuError::ReadbackReceive(error) => Some(error),
             GpuError::ReadbackMap(error) => Some(error),
             GpuError::ReadbackRange(error) => Some(error),
             GpuError::UnsupportedFormat
             | GpuError::UnsupportedTransparency
+            | GpuError::UnsupportedTexture
             | GpuError::ZeroExtent { .. }
             | GpuError::SurfaceTooLarge { .. }
             | GpuError::SurfaceLost
@@ -175,11 +185,13 @@ pub struct GpuDevice {
     /// The adapter the device came from.
     adapter: Adapter,
     /// The device the textures and the pipelines live on.
-    device: Device,
+    pub(crate) device: Device,
     /// The queue draws are submitted to.
-    queue: Queue,
+    pub(crate) queue: Queue,
     /// The vello renderer, which holds the compiled pipelines.
     renderer: Rc<RefCell<vello::Renderer>>,
+    /// What copies a frame to a texture of the caller, for RGBA and for BGRA.
+    blitters: Rc<[OnceCell<TextureBlitter>; 2]>,
 }
 
 impl GpuDevice {
@@ -206,7 +218,59 @@ impl GpuDevice {
             device,
             queue,
             renderer: Rc::new(RefCell::new(renderer)),
+            blitters: Rc::default(),
         })
+    }
+
+    /// Returns what copies a frame to a texture of the caller and multiplies its
+    /// colors by their alpha.
+    pub(crate) fn blitter(&self, is_bgra: bool) -> &TextureBlitter {
+        let format = if is_bgra {
+            TextureFormat::Bgra8Unorm
+        } else {
+            TextureFormat::Rgba8Unorm
+        };
+        self.blitters[usize::from(is_bgra)].get_or_init(|| blitter(&self.device, format, true))
+    }
+
+    /// Draws `frame`, and `over` on top of it when there is one, into `target`,
+    /// which [`create_target`] made with this size.
+    pub(crate) fn render(
+        &self,
+        encoder: &mut Encoder,
+        frame: &FrameOutput<'_>,
+        over: Option<&FrameOutput<'_>>,
+        target: &TextureView,
+        (width, height): (u32, u32),
+    ) -> Result<(), GpuError> {
+        let GpuDevice { device, queue, .. } = self;
+        let renderer = &mut *self.renderer.borrow_mut();
+        let params = RenderParams {
+            base_color: peniko_color(frame.clear_color),
+            width,
+            height,
+            antialiasing_method: vello::AaConfig::Area,
+        };
+        match over {
+            Some(over) => {
+                encoder.prepare_views(device, queue, renderer, &[frame, over], width, height);
+            }
+            None => encoder.prepare_views(device, queue, renderer, &[frame], width, height),
+        }
+        encoder.encode(frame, width, height);
+        if let Some(over) = over {
+            encoder.append(over, width, height);
+        }
+        renderer
+            .render_to_texture(device, queue, encoder.scene(), target, &params)
+            .map_err(GpuError::Render)
+    }
+
+    /// Gives back what `encoder`, which goes now, holds of the renderer.
+    pub(crate) fn release(&self, encoder: &mut Encoder) {
+        if let Ok(mut renderer) = self.renderer.try_borrow_mut() {
+            encoder.release_views(&mut renderer);
+        }
     }
 
     /// Returns what the adapter calls itself.
@@ -345,7 +409,7 @@ fn blitter(device: &Device, format: TextureFormat, transparent: bool) -> Texture
 
 /// Checks that `device` can present a target of `width` by `height`, and
 /// returns the largest side it supports.
-fn check_extent(device: &Device, width: u32, height: u32) -> Result<u32, GpuError> {
+pub(crate) fn check_extent(device: &Device, width: u32, height: u32) -> Result<u32, GpuError> {
     if width == 0 || height == 0 {
         return Err(GpuError::ZeroExtent { width, height });
     }
@@ -558,50 +622,16 @@ impl GpuSurface {
         over: Option<&FrameOutput<'_>>,
         texture: SurfaceTexture,
     ) -> Result<(), GpuError> {
-        let params = RenderParams {
-            base_color: peniko_color(frame.clear_color),
-            width: self.config.width,
-            height: self.config.height,
-            antialiasing_method: vello::AaConfig::Area,
-        };
-        let GpuDevice {
-            device,
-            queue,
-            renderer,
-            ..
-        } = &self.shared;
-        let renderer = &mut *renderer.borrow_mut();
+        let size = (self.config.width, self.config.height);
         let GpuSurface {
+            shared,
             encoder,
             blitter,
             target,
             ..
         } = self;
-        match over {
-            Some(over) => encoder.prepare_views(
-                device,
-                queue,
-                renderer,
-                &[frame, over],
-                params.width,
-                params.height,
-            ),
-            None => encoder.prepare_views(
-                device,
-                queue,
-                renderer,
-                &[frame],
-                params.width,
-                params.height,
-            ),
-        }
-        encoder.encode(frame, params.width, params.height);
-        if let Some(over) = over {
-            encoder.append(over, params.width, params.height);
-        }
-        renderer
-            .render_to_texture(device, queue, encoder.scene(), &target.1, &params)
-            .map_err(GpuError::Render)?;
+        shared.render(encoder, frame, over, &target.1, size)?;
+        let GpuDevice { device, queue, .. } = &*shared;
         let surface_view = texture
             .texture
             .create_view(&TextureViewDescriptor::default());
@@ -617,9 +647,7 @@ impl GpuSurface {
 
 impl Drop for GpuSurface {
     fn drop(&mut self) {
-        if let Ok(mut renderer) = self.shared.renderer.try_borrow_mut() {
-            self.encoder.release_views(&mut renderer);
-        }
+        self.shared.release(&mut self.encoder);
     }
 }
 
@@ -664,7 +692,7 @@ fn acquire_with<T>(
 ///
 /// The caller keeps the extent above zero, because a surface without pixels
 /// has nothing to present and wgpu rejects empty textures.
-fn create_target(device: &Device, width: u32, height: u32) -> (Texture, TextureView) {
+pub(crate) fn create_target(device: &Device, width: u32, height: u32) -> (Texture, TextureView) {
     let texture = device.create_texture(&TextureDescriptor {
         label: Some("smudge gpu surface"),
         size: Extent3d {

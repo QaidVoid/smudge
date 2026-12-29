@@ -11,12 +11,14 @@ mod encoder;
 mod pipeline_cache;
 mod renderer;
 mod surface;
+mod texture;
 mod view;
 
 pub use renderer::{
     AdapterSummary, FrameStages, GpuRenderer, device_features, device_limits, instance,
 };
 pub use surface::{GpuDevice, GpuError, GpuSurface};
+pub use texture::TextureRenderer;
 pub use view::{GpuFrame, GpuView, GpuViewExt, VIEW_FORMAT, gpu_view};
 
 /// The wgpu that vello renders through, re-exported so a caller can build its
