@@ -1847,6 +1847,7 @@ version = "0.8.0-alpha.1"
 dependencies = [
  "smudge-android",
  "smudge-core",
+ "smudge-locale",
  "smudge-platform",
  "smudge-text",
  "smudge-widgets",
@@ -1886,6 +1887,14 @@ dependencies = [
  "skrifa",
  "smudge-core",
  "tiny-skia",
+]
+
+[[package]]
+name = "smudge-locale"
+version = "0.8.0-alpha.1"
+dependencies = [
+ "smudge-core",
+ "smudge-widgets",
 ]
 
 [[package]]

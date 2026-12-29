@@ -1,0 +1,12 @@
+[package]
+name = "consumer-languages"
+description = "An app with texts in two languages, a date and a calendar"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+smudge = { path = "../../../crates/smudge", default-features = false, features = ["bundled-fonts", "locale"] }
+
+# Standalone, so this build has the features it names and no others.
+[workspace]

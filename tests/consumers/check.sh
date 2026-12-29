@@ -13,7 +13,9 @@
 # brings Android parts and one with ads, a window from another crate shows an app through public
 # items only, an app uses a Wayland protocol of its own, an app for Wayland
 # alone loads no X11 library, one for X11 alone loads no Wayland library, and a
-# build with no font source fails instead of drawing no text. One builds and matches every
+# build with no font source fails instead of drawing no text. An app in two
+# languages builds on native and wasm, and one without the feature for them
+# does not carry their crate. One builds and matches every
 # pointer event as an application crate does, and one has a text editor of its
 # own that input methods read and edit. Another is a small Wayland compositor
 # that draws its title bars through the `embed` feature. It needs the pixman
@@ -183,6 +185,13 @@ fi
 
 echo 'consumer: dock serialization is opt-in on native and wasm'
 ( cd headless && cargo test -q --features serde && cargo check -q --tests --features serde --target wasm32-unknown-unknown )
+
+echo 'consumer: an app in two languages builds on native and wasm'
+( cd languages && cargo test -q && cargo check -q --target wasm32-unknown-unknown )
+if (cd guide-app && cargo tree --edges normal --prefix none) | grep -q '^smudge-locale v'; then
+    echo 'an app that names no languages depends on smudge-locale' >&2
+    exit 1
+fi
 
 echo 'consumer: pointer events are built and matched from another crate'
 ( cd pointer-events && cargo test -q )

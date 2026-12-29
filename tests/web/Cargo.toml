@@ -14,7 +14,7 @@ publish = false
 
 [target.wasm32-unknown-unknown.dev-dependencies]
 js-sys = "=0.3.106"
-smudge = { path = "../../crates/smudge", default-features = false, features = ["window", "bundled-fonts"] }
+smudge = { path = "../../crates/smudge", default-features = false, features = ["window", "bundled-fonts", "locale"] }
 wasm-bindgen = "=0.2.129"
 wasm-bindgen-futures = "=0.4.79"
 wasm-bindgen-test = "=0.3.79"
