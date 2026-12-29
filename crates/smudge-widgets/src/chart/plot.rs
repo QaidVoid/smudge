@@ -735,8 +735,10 @@ pub fn chart(series: impl Fn() -> Vec<Series> + 'static) -> Element<Chart> {
     let data = {
         let (kind, x, y) = (kind.clone(), x.clone(), y.clone());
         Memo::new(move || {
-            let data = Data::new(kind.get(), series(), x.get(), y.get());
-            Shown(Rc::new(data))
+            let (x, y) = (x.get(), y.get());
+            x.follow();
+            y.follow();
+            Shown(Rc::new(Data::new(kind.get(), series(), x, y)))
         })
     };
     let shared = Rc::new(Shared {

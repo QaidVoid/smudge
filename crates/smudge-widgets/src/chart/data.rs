@@ -206,10 +206,19 @@ impl Axis {
 
     /// Writes the values with `format`, at the axis, in the tooltip and for
     /// assistive technology. Use it for units, dates and the number format of a
-    /// language.
+    /// language. The chart follows the signals that `format` reads.
     pub fn format(mut self, format: impl Fn(f64) -> String + 'static) -> Axis {
         self.format = Some(Rc::new(format));
         self
+    }
+
+    /// Reads what the format reads, so that whoever calls this follows it. The
+    /// numbers at the axis are written while the chart paints, which follows
+    /// no signal by itself.
+    pub(super) fn follow(&self) {
+        if let Some(format) = &self.format {
+            format(0.0);
+        }
     }
 
     /// Returns the text of a value in the data.

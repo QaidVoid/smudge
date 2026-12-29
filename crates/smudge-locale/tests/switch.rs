@@ -11,7 +11,7 @@ use smudge_core::window::Locale;
 use smudge_locale::{DateStyle, messages};
 use smudge_test::Harness;
 use smudge_text::{TextSystem, label};
-use smudge_widgets::chart::{LiveSeries, live_line};
+use smudge_widgets::chart::{Axis, ChartExt, LiveSeries, Series, chart, live_line};
 use smudge_widgets::{
     CalendarExt, Date, Time, column, command_palette, date_field, row, split, time_field,
 };
@@ -349,4 +349,19 @@ fn a_widget_takes_no_text_of_an_unrelated_language() {
     chosen.set(Some("ar".into()));
     harness.settle();
     assert!(named(&mut harness, "Resize").is_some());
+}
+
+#[test]
+fn the_numbers_at_the_axis_of_a_chart_follow_the_language() {
+    let view = || {
+        chart(|| vec![Series::new("Sales", [1200.0, 4800.0])])
+            .y_axis(Axis::new().format(|value| texts::formats().number(value)))
+    };
+    let (mut harness, chosen) = app(&["en"], view);
+    let english = harness.png();
+    chosen.set(Some("de".into()));
+    harness.settle();
+    let (german, _) = app(&["de"], view);
+    assert!(harness.png() == german.png());
+    assert!(harness.png() != english);
 }
