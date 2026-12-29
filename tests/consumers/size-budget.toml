@@ -24,6 +24,8 @@ growth_percent = 2
 # libraries it may load at its start and the names of others it may have. The
 # check is crates/cargo-smudge/tests/native_size.rs, which prints these rows
 # with the numbers of the current code.
+# The static rows have the default features, and `cargo smudge build --static`
+# builds them, the second one with the minimal profile as well.
 # The code that talks to Wayland and to X11 is all in these rows, in place of
 # libraries of the machine.
 
@@ -47,3 +49,17 @@ growth_percent = 2
 compiler = "nightly-2026-11-14"
 needed = "libc.so.6 libm.so.6"
 embedded = "libfontconfig.so.1"
+
+[linux-static]
+bytes = 9864648
+growth_percent = 2
+compiler = "rustc 1.101.0 (4fe83d837 2026-12-22)"
+needed = ""
+embedded = ""
+
+[linux-static-minimal]
+bytes = 7983616
+growth_percent = 2
+compiler = "nightly-2026-11-14"
+needed = ""
+embedded = ""

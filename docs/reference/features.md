@@ -16,7 +16,7 @@
 | `grid` | yes | [Grid layout](/guide/layout#grid-layout): the `grid` container, `Display::Grid`, and `display: grid` in stylesheets. Forwarded to the same feature of `smudge-widgets` and `smudge-core`. In 0.6 and before it was always on, so a build that lists features after `default-features = false` must now name `grid` to use it. |
 | `gpu` | no | The GPU renderer and its window path, with the Vulkan, Metal and DX12 backends. Without a window it adds the renderer alone, as `smudge::gpu`. Since 0.8 it does not imply `window`, so a build with `default-features = false` names `window`, `wayland` or `x11` beside it. Windows still start on the CPU renderer unless `WindowOptions::renderer` or `SMUDGE_RENDERER` asks for `Auto` or `Gpu`. New in 0.3: before, `Auto` was the default with this feature. |
 | `complex-scripts` | no | Word and line break dictionaries for Chinese, Japanese, Thai, Lao, Khmer and Burmese. About 3 MB per binary and about 5 percent slower layout of other text. |
-| `system-fonts` | no | Also finds the fonts installed on the machine, on Linux, FreeBSD, Windows, Android and Apple platforms. The same feature of `smudge-text`, forwarded, so applications can turn it on without adding `smudge-text` themselves. |
+| `system-fonts` | no | Also finds the fonts installed on the machine, on Linux, FreeBSD, Windows, Android and Apple platforms. A [static program](/guide/small-binary#one-file-for-any-linux) on Linux finds none. The same feature of `smudge-text`, forwarded, so applications can turn it on without adding `smudge-text` themselves. |
 | `serde` | no | Serialization of dock layouts, forwarded to `smudge-widgets`. The app chooses the format and storage. See [Saving a dock layout](/guide/rendering#saving-a-dock-layout). |
 | `terminal` | no | The view of a terminal in `smudge::widgets::terminal`, forwarded to `smudge-widgets`. The app runs the program that prints into it. See [Terminals](/guide/widgets#terminals). New in 0.8. |
 | `markdown` | no | Markdown rendered from a source that grows while it shows, through `smudge::markdown`. See [Markdown](/guide/markdown). |
@@ -61,7 +61,7 @@ smudge = { version = "0.7", features = ["gpu"] }
 | Feature | Default | What it adds |
 |---|---|---|
 | `bundled-fonts` | yes | Embeds Noto Sans in regular, bold, italic and bold italic, and Noto Sans Mono, so text never depends on the machine. |
-| `system-fonts` | no | Also finds the fonts installed on the machine, on Linux, FreeBSD, Windows, Android and Apple platforms. On Linux, fontconfig is loaded at run time, so building needs no fontconfig development files. Elsewhere, the web included, it finds nothing, so it does not count as a font source there. |
+| `system-fonts` | no | Also finds the fonts installed on the machine, on Linux, FreeBSD, Windows, Android and Apple platforms. A [static program](/guide/small-binary#one-file-for-any-linux) on Linux finds none. On Linux, fontconfig is loaded at run time, so building needs no fontconfig development files. Elsewhere, the web included, it finds nothing, so it does not count as a font source there. |
 | `app-fonts` | no | Counts the fonts the application registers with `TextSystem::register_font` as its font source. The first family registered becomes the font of the sans serif, system UI and monospace families wherever nothing else serves them. Text draws nothing until a font is registered. |
 | `complex-scripts` | no | The break dictionaries, as above. |
 

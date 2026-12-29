@@ -101,6 +101,52 @@ The flags are unstable, so the command always uses the same toolchain, `nightly-
 
 It takes about a fifth from the dialog of [Size budgets](#size-budgets) with the default features, and a quarter with system fonts alone.
 
+## One file for any Linux
+
+A program for Linux normally needs the C library of the machine it runs on, in the version it was built with or a later one. This command builds one file that needs no library at all, so it runs on every distribution for its processor, old or new:
+
+```sh
+cargo smudge build --static
+```
+
+The program is in `target/x86_64-unknown-linux-musl/release`. It carries the C library [musl](https://musl.libc.org) and opens its windows on Wayland and on X11, as every other build does. The command takes the other options of `cargo build` and builds in release. Once the program is built, the command checks that it needs no library and no loader, and fails otherwise. It also names the libraries that a dependency would ask for while the program runs, because it would never get them.
+
+Rust needs its files for this target. The command downloads nothing itself. When they are missing, it stops and names the command that adds them:
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+```
+
+Together with `--profile minimal`, it builds [the smallest program](#the-smallest-build), and the nightly toolchain needs the target as well. For computers with an ARM processor, name the other target:
+
+```sh
+cargo smudge build --static --target aarch64-unknown-linux-musl
+```
+
+The linker comes with the Rust toolchain, so a build for another processor needs no more than its target. Smudge has no C code. The machine you build on still needs its own linker, `cc`, as for every Rust program, because cargo runs build scripts and macros there. When a dependency of your app compiles C code for the program, it needs a C compiler for musl and says so. The command takes no compiler flags from the configuration files of cargo, which are often for another linker. Flags in `RUSTFLAGS` count, and `RUSTFLAGS="-Clinker=my-linker"` chooses another linker.
+
+What a static program cannot do follows from one rule: it cannot load a library while it runs.
+
+| What | In a static program |
+|---|---|
+| [`gpu`](/reference/features) | Does not compile, because the graphics driver is a library of the machine. The CPU renderer draws every window. |
+| `hot-reload` and `dev` | Do not compile, because each patch is a library. Use them in the development build. |
+| [`system-fonts`](#system-fonts) | Finds no font, because fontconfig is a library. Alone, it does not compile. Beside `bundled-fonts` or `app-fonts` it changes nothing. |
+| Users from a directory service | musl reads `/etc/passwd` and asks no other service. Smudge itself takes the folders of the user from `HOME` and the `XDG` variables. |
+
+The bundled fonts have no Chinese, Japanese, Korean or Arabic characters and no emoji. An app that shows them [registers a font](./text-and-input#your-own-fonts) that has them. The clipboard, input methods, screen readers, and the colors and settings of the desktop work as in every other build.
+
+These are the sizes of the dialog of [Size budgets](#size-budgets) with the default features, measured on 2026-12-29:
+
+| Build | `x86_64` bytes | `aarch64` bytes |
+|---|---:|---:|
+| `--static`, with the size profile | 9,864,648 | 8,131,504 |
+| `--static --profile minimal` | 7,983,616 | 6,473,800 |
+
+The first window shows as fast as in the dynamic build, and the app takes about as much memory. Frames that change a lot of text take longer, because the memory allocator of musl is slower. In six scenes of the repository's benchmark, the median frame took between the same time and 1.5 times as long. A label grid whose texts all change went from 2.9 to 3.2 ms, and a growing transcript in Markdown from 0.12 to 0.18 ms. An app can choose another allocator with `#[global_allocator]`. One that is written in C needs a C compiler for musl.
+
+Smudge opens the `x86_64` build on Wayland and on X11 for every change, and checks that it loads no library from its start to its end. The `aarch64` build passed the same steps in an emulator on 2026-12-29, and no change is checked on it. It runs at a fixed address, because Rust makes no other static program for that target.
+
 ## Fast debug builds
 
 A debug build of Smudge draws slowly, because nothing in it is optimized. These lines in the `Cargo.toml` at the root of the workspace optimize the crates that run for every frame, and leave your own code as it is:
@@ -215,7 +261,7 @@ The five embedded font faces, Noto Sans in regular, bold, italic and bold italic
 
 Replacing the embedded faces with system font discovery saves 1,826,576 bytes on the default release profile and 1,847,696 on the size profile. What is lost: determinism. Layout wraps and breaks lines for whichever faces the host has, so text settles differently on machines with different fonts, and a machine without a face that covers the application's text draws missing glyphs.
 
-System fonts are found on Linux, FreeBSD, Windows, Android and Apple platforms. Elsewhere, the web included, `system-fonts` finds nothing, so an application there keeps `bundled-fonts` or `app-fonts` on, and a build that relies on system fonts alone fails.
+System fonts are found on Linux, FreeBSD, Windows, Android and Apple platforms. Elsewhere, the web included, `system-fonts` finds nothing, and neither does a [static program](#one-file-for-any-linux) on Linux, so an application there keeps `bundled-fonts` or `app-fonts` on, and a build that relies on system fonts alone fails.
 
 ### `system-fonts`
 
@@ -364,7 +410,7 @@ load alignment: 0x1000 (every PT_LOAD)
 
 ## Size budgets
 
-Smudge builds a small dialog with a label, a text input and two buttons for every change, with the size profile above. The repository keeps its source in `tests/consumers/entry-dialog`. It refuses a change that makes the dialog more than 2 percent larger, or that makes it reach another library, unless the new numbers are recorded with a reason in `tests/consumers/size-budget.toml`. These are the sizes for `x86_64-unknown-linux-gnu`, measured on 2026-12-29 with its own linker and Rust 1.101.0, or `nightly-2026-11-14` for the minimal profile:
+Smudge builds a small dialog with a label, a text input and two buttons for every change, with the size profile above. The repository keeps its source in `tests/consumers/entry-dialog`. It refuses a change that makes the dialog more than 2 percent larger, or that makes it reach another library, unless the new numbers are recorded with a reason in `tests/consumers/size-budget.toml`. These are the sizes for `x86_64-unknown-linux-gnu`, and for `x86_64-unknown-linux-musl` in the static rows, measured on 2026-12-29 with its own linker and Rust 1.101.0, or `nightly-2026-11-14` for the minimal profile:
 
 | Feature set | Bytes | Gzip bytes |
 |---|---:|---:|
@@ -372,11 +418,13 @@ Smudge builds a small dialog with a label, a text input and two buttons for ever
 | `system-fonts` alone | 6,158,432 | 2,863,641 |
 | Defaults, with [`--profile minimal`](#the-smallest-build) | 7,897,408 | 3,953,757 |
 | `system-fonts` alone, with `--profile minimal` | 4,682,080 | 2,330,319 |
+| Defaults, with [`--static`](#one-file-for-any-linux) | 9,864,648 | 4,674,659 |
+| Defaults, with `--static --profile minimal` | 7,983,616 | 3,992,352 |
 
 This command, run in a checkout of the repository, prints the numbers of the current code, except for the third row, which has no limit:
 
 ```sh
-cargo test -p cargo-smudge --test native_size -- --nocapture
+CI=1 cargo test -p cargo-smudge --test native_size -- --nocapture
 ```
 
 The dialog with the default features splits into these crates, in bytes of their symbols. Each symbol counts toward the crate its name starts with, so generic code that a crate uses counts toward the crate that defines it. The bundled font faces, the unwind tables and the relocations have no symbols and are not in the table.

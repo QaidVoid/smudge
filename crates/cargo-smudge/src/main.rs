@@ -1,6 +1,6 @@
 //! The `cargo smudge` subcommand: `new` and `init` make a Smudge app from
 //! the template, `dev` builds, runs and hot-patches it, `build` makes a small
-//! release of it, `inspect` says what a binary needs to run, and the
+//! or a static release of it, `inspect` says what a binary needs to run, and the
 //! `android` commands make, pack and run one for Android.
 //!
 //! Behind `dev`, one executable plays three roles, chosen by how it is
@@ -179,12 +179,14 @@ fn usage() -> ExitCode {
          cargo smudge init [PATH] [--name NAME] [--vcs VCS] [--edition YEAR]\n       \
          cargo smudge dev [--bin NAME | --example NAME] [-p NAME] \
          [--features FEATURES] [--profile NAME]\n       \
-         cargo smudge build --profile minimal [OPTIONS OF CARGO BUILD]\n       \
+         cargo smudge build [--profile minimal] [--static] [OPTIONS OF CARGO BUILD]\n       \
          cargo smudge inspect FILE\n       \
          cargo smudge android new PATH [--name NAME] [--vcs VCS] [--edition YEAR]\n       \
          cargo smudge android build [-p NAME] [--release] [--target ABI]...\n       \
          cargo smudge android run [-p NAME] [--release] [--device NAME]\n       \
          cargo smudge android release [-p NAME] [--apk] [--target ABI]...\n\
+         build takes one of its two options or both. --profile minimal makes the program as small \
+         as it gets. --static makes one file for Linux that loads no library.\n\
          While dev runs, type `r` to restart the app and `q` to quit."
     );
     ExitCode::FAILURE

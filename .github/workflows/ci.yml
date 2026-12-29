@@ -116,6 +116,38 @@ jobs:
       - name: Test hot reload in a window
         run: cargo fetch --locked --target x86_64-unknown-linux-gnu && cargo test --locked -p cargo-smudge --test dev patches_the_view_of_an_app_made_for_android
 
+  static:
+    name: Static app on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SMUDGE_REQUIRE_SERVERS: '1'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl && rustup default stable
+      # Xwayland loads libegl1 at its start and crashes without it, but its
+      # package does not ask for it.
+      - name: Install the message bus, the sandbox and strace
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap dbus-daemon strace xwayland libegl1
+      # Ubuntu lets only programs with a profile of their own create the
+      # namespace that the sandbox needs.
+      - name: Let the sandbox start
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Unpack the compositors
+        run: |
+          echo "SMUDGE_LABWC=$(crates/smudge-platform/tests/support/labwc.sh "$RUNNER_TEMP/labwc")" >> "$GITHUB_ENV"
+          echo "SMUDGE_MUTTER=$(crates/smudge-platform/tests/support/mutter.sh "$RUNNER_TEMP/mutter")" >> "$GITHUB_ENV"
+      - name: Test that a static app loads no library
+        run: cargo test --locked -p cargo-smudge --test static_app
+      # The path of a socket has a limit of 107 bytes, which the usual target
+      # directory with the name of the target in it comes close to.
+      - name: Test the windows of static programs
+        run: CARGO_TARGET_DIR="$HOME/static" cargo test --locked --target x86_64-unknown-linux-musl -p smudge-platform --no-default-features --features window,a11y,embed,headless-cli --test servers --test desktop_theme --test instance
+
   x11:
     name: Windows on X11 (${{ matrix.name }})
     runs-on: ubuntu-latest
@@ -182,10 +214,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust toolchain
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl && rustup default stable
       # The minimal profile of cargo smudge names this toolchain.
       - name: Install the toolchain of the smallest build
-        run: rustup toolchain install nightly-2026-11-14 --profile minimal --component rust-src
+        run: rustup toolchain install nightly-2026-11-14 --profile minimal --component rust-src --target x86_64-unknown-linux-musl
       - name: Test
         run: cargo test --locked -p cargo-smudge --test native_size -- --nocapture
 

@@ -6,28 +6,41 @@
 //! the current code, to put into that file:
 //!
 //! ```sh
-//! cargo test -p cargo-smudge --test native_size -- --nocapture
+//! CI=1 cargo test -p cargo-smudge --test native_size -- --nocapture
 //! ```
+//!
+//! Without `CI`, it skips the rows that this machine cannot build, and the
+//! smallest static one, whose build takes long and has little of its own.
 
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
 mod budget;
+mod dialog;
 
-use std::path::Path;
 use std::process::Command;
 
-use budget::{Row, repository, run};
+use budget::{Row, run};
+use dialog::STATIC;
 
 /// The arguments of an app with the machine's fonts and no default feature.
 const SYSTEM_FONTS: [&str; 3] = ["--no-default-features", "--features", "system-fonts"];
 
-/// Each row of the budget file, whether `cargo smudge build` builds its app
-/// with the minimal profile, and the arguments of the build.
-const BUILDS: [(&str, bool, &[&str]); 3] = [
-    ("linux-default", false, &[]),
-    ("linux-system-fonts", false, &SYSTEM_FONTS),
-    ("linux-minimal", true, &SYSTEM_FONTS),
+/// Each row of the budget file, the options of `cargo smudge build` that build
+/// its app, or none where cargo does, and the other arguments of the build.
+const BUILDS: [(&str, &[&str], &[&str]); 5] = [
+    ("linux-default", &[], &[]),
+    ("linux-system-fonts", &[], &SYSTEM_FONTS),
+    ("linux-minimal", &MINIMAL, &SYSTEM_FONTS),
+    ("linux-static", &STATIC, &[]),
+    (
+        "linux-static-minimal",
+        &["--static", "--profile", "minimal"],
+        &[],
+    ),
 ];
+
+/// The option of the smallest build.
+const MINIMAL: [&str; 2] = ["--profile", "minimal"];
 
 /// Compares the report of `cargo smudge inspect` with `row`, and answers what
 /// the report has that the row does not allow.
@@ -61,26 +74,6 @@ fn field(report: &str, label: &str) -> Vec<String> {
     names.map(String::from).collect()
 }
 
-/// Copies the app to `dir`, so that its build has a lockfile of its own, and
-/// takes the workspace's versions.
-fn copy_app(dir: &Path) {
-    let source = repository().join("tests/consumers/entry-dialog");
-    let read = |file: &str| std::fs::read_to_string(source.join(file)).expect("a file of the app");
-    let library = repository().join("crates/smudge").display().to_string();
-    let manifest = read("Cargo.toml");
-    let there = "\"../../../crates/smudge\"";
-    assert!(manifest.contains(there), "the app finds smudge elsewhere");
-    let manifest = manifest.replace(there, &format!("{library:?}"));
-    std::fs::create_dir_all(dir.join("src")).expect("a directory for the app");
-    for (file, text) in [
-        ("Cargo.toml", manifest),
-        ("src/main.rs", read("src/main.rs")),
-    ] {
-        std::fs::write(dir.join(file), text).expect("a file of the app");
-    }
-    std::fs::copy(repository().join("Cargo.lock"), dir.join("Cargo.lock")).expect("the lockfile");
-}
-
 #[test]
 fn a_report_that_reaches_more_than_its_row_fails_with_the_names() {
     let row = &Row::read_all(
@@ -112,47 +105,29 @@ fn a_small_app_stays_as_small_as_it_was_and_reaches_no_other_library() {
     let names: Vec<_> = rows.iter().map(|row| &*row.name).collect();
     assert_eq!(names, BUILDS.map(|(name, ..)| name));
 
-    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("native-size");
-    let app = scratch.join("app");
-    copy_app(&app);
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let compiler = run(Command::new(rustc).arg("--version"));
     let compiler = String::from_utf8_lossy(&compiler).trim().to_owned();
     let mut errors = Vec::new();
-    for (row, (_, minimal, arguments)) in rows.iter().zip(BUILDS) {
-        let mut build = if minimal {
-            let mut build = Command::new(env!("CARGO_BIN_EXE_cargo-smudge"));
-            build.args(["smudge", "build", "--profile", "minimal"]);
-            build
-        } else {
-            let mut build = Command::new(env!("CARGO"));
-            build.args(["build", "--release", "--target", "x86_64-unknown-linux-gnu"]);
-            build
-        };
-        let output = build
-            .current_dir(&app)
-            .args(arguments)
-            .env("CARGO_TARGET_DIR", scratch.join("target"))
-            .env("CARGO_ENCODED_RUSTFLAGS", "")
-            .env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", "cc")
-            .output()
-            .expect("a build could not start");
-        let said = String::from_utf8_lossy(&output.stderr);
-        let lack = said.find("the minimal profile needs");
-        if let Some(lack) = lack.filter(|_| std::env::var_os("CI").is_none()) {
-            eprintln!("{} skipped, because {}", row.name, said[lack..].trim());
+    let in_ci = std::env::var_os("CI").is_some();
+    for (row, (_, options, arguments)) in rows.iter().zip(BUILDS) {
+        let minimal = options.contains(&"minimal");
+        if minimal && options.contains(&"--static") && !in_ci {
+            eprintln!("{} skipped, because only CI builds it", row.name);
             continue;
         }
-        assert!(
-            output.status.success(),
-            "{} does not build:\n{said}",
-            row.name
-        );
+        let (binary, said) = match dialog::build(options, arguments) {
+            Ok(built) => built,
+            Err(lack) if !in_ci => {
+                eprintln!("{} skipped, because {lack}", row.name);
+                continue;
+            }
+            Err(lack) => panic!("{} does not build: {lack}", row.name),
+        };
         let compiler = said
             .split_whitespace()
             .find(|word| minimal && word.starts_with("nightly-"))
             .unwrap_or(&compiler);
-        let binary = scratch.join("target/x86_64-unknown-linux-gnu/release/consumer-entry-dialog");
         let bytes = std::fs::metadata(&binary).expect("the app").len();
         let packed = run(Command::new("gzip").args(["-9", "-n", "-c"]).arg(&binary)).len();
         let report = run(Command::new(env!("CARGO_BIN_EXE_cargo-smudge"))
