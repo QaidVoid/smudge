@@ -2215,3 +2215,21 @@ fn the_host_advances_a_task_when_it_is_due() {
     app.advance();
     assert_eq!((done.get(), app.wants_advance()), (2, None));
 }
+
+#[test]
+fn a_frame_fires_the_timers_that_are_due_without_an_advance() {
+    let fired = Rc::new(Cell::new(0));
+    let count = Rc::clone(&fired);
+    let (mut app, time) = clocked(move || {
+        timer::after(Duration::from_millis(30), move || {
+            count.set(count.get() + 1);
+        });
+        panel()
+    });
+    let root = shown(&mut app, 1.0);
+    show(&mut app, root);
+    time.set(time.get() + Duration::from_millis(30));
+    assert_eq!(fired.get(), 0);
+    show(&mut app, root);
+    assert_eq!(fired.get(), 1);
+}

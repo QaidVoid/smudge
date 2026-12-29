@@ -936,6 +936,7 @@ impl Embedded {
         surface: SurfaceId,
         target: &mut PixelTarget<'_>,
     ) -> Result<Rendered<'_>, EmbedError> {
+        self.tell_time();
         let size = self.pixel_size(surface).ok_or(EmbedError::NotConfigured)?;
         target.check(size).map_err(EmbedError::BadTarget)?;
         if let Some(window) = self.driver.embedded(surface) {
