@@ -25,6 +25,8 @@
 - **Android draws images with at most 4096 pixels on a side.** A larger image is made smaller before it is drawn, so it is softer than on the desktop when it is shown larger than that.
 - **A map or a video in a list can trail its row on Android 10.** A `SurfaceView` that the app hosts shows its content on a surface of its own, which Android moves by itself. During a fast fling on an emulator with Android 10, about one surface in four was behind its row, some by the whole height of a row of 80 logical pixels. On Android 12L, 13 and 16 none was more than a pixel behind. Android 11 and the first Android 12 were not measured. Other hosted views move with their row on every version.
 - **A hosted view of Android hides inside a turned node.** A map, a video or a field of the system cannot be drawn rotated, scaled or skewed, so it is left out while a transform around it does more than to move it.
+- **A hosted view of Android hides inside a node with a filter, and is missing behind glass.** The blurred picture behind a node with a `backdrop_filter` shows what the app itself drew there.
+- **Android 10 and 11 do not blur.** Filters change only the colors there, and a `backdrop_filter` does nothing. [Blur and filters](/guide/styling#blur-and-filters) shows how to keep text readable.
 - **Android draws the letters of a turned node from pictures.** They are made at the size that the node is scaled to, rounded up to 2, 4 or 8 times, so they are a little softer there than on the desktop.
 - **Android pastes only text that the clipboard holds itself.** A copied file, picture or document is an address that another app has to resolve, and a paste of it does nothing for now.
 

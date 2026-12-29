@@ -223,6 +223,8 @@ Default, desktop and app sheets can set these properties.
 | `opacity` | Number clamped to 0 through 1 for the subtree | No |
 | `transform` | `none`, or `translate(x, y)`, `rotate(angle)`, `skew(x, y)` and `scale(x, y)`, each at most once and in this order. [Turns an element](#transform) | No |
 | `transform-origin` | `left`, `center`, `right`, `top`, `bottom` or percentages from the top left corner, one or two of them. Without it, the center | No |
+| `filter` | `none`, or `blur(length)`, `brightness()`, `contrast()`, `saturate()` and `grayscale()` with a number or a percentage. [Changes the finished picture](#filters) of an element | No |
+| `backdrop-filter` | The same for what lies behind an element | No |
 | `color` | Color, or a [gradient](#gradients), of which children inherit one color | Yes |
 | `text-decoration`, `text-decoration-line` | `underline`, `none` | No |
 | `padding` | One to four lengths or percentages | No |
@@ -299,7 +301,7 @@ menu-arrow { content: "\bb"; }
 
 Both properties return to the built-in look with `initial`.
 
-The spring animates background, border and text colors, radii, opacity and transforms,
+The spring animates background, border and text colors, radii, opacity, transforms and filters,
 and the way of a `switch-thumb` along its track.
 Strokes, marks, signs, layout, text metrics and alignment change immediately. Reduced motion skips the
 transition.
@@ -321,6 +323,22 @@ when it is left out. One number in `scale` counts for both axes, and a negative
 one mirrors. A `:hover` rule that moves an element away from the pointer ends
 with the next move of the pointer. The element is not mirrored for a language
 that reads from right to left.
+
+#### Filters
+
+`filter` blurs an element with its content or changes its colors, and
+`backdrop-filter` does the same to what was drawn behind its box:
+
+```css
+.photo { filter: grayscale(100%) brightness(1.1); }
+.glass { background: #ffffff99; backdrop-filter: blur(12px) saturate(140%); }
+```
+
+The length of `blur` is its standard deviation, from `0` to `64px`. The other
+functions take a number or a percentage from zero up, where `1` and `100%`
+leave the colors as they are, except in `grayscale`, where they take all color
+out. The color functions apply in their order, after the blur. [Blur and
+filters](/guide/styling#blur-and-filters) names the limits and the cost.
 
 #### Repeated motion
 
@@ -400,6 +418,7 @@ such as `1fr`, `auto`, `min-content` or `max-content`. The minimum of a
 | `prefers-color-scheme` | `light`, `dark` |
 | `prefers-reduced-motion` | `reduce`, `no-preference` |
 | `prefers-contrast` | `more`, `no-preference` |
+| `prefers-reduced-transparency` | `reduce`, `no-preference` |
 | `min-width`, `max-width` | a length in `px`, or `0` |
 | `min-height`, `max-height` | a length in `px`, or `0` |
 

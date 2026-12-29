@@ -913,6 +913,8 @@ An app follows Android's settings while it runs, through the same signals and me
 | The colors of the wallpaper | `ColorToken::ACCENT` | Android 12 |
 | Contrast | `prefers-contrast` | Android 14 |
 
+On Android 10 and 11, which cannot blur, `prefers-reduced-transparency` holds. [Blur and filters](/guide/styling#blur-and-filters) shows how to keep text on glass readable there.
+
 What the app chooses itself, for example with `app.set_color_scheme`, counts more than the setting. [Styling](/guide/styling#switching-the-color-scheme) shows how.
 
 Each of them changes the app at once, and Android does not replace the activity for it.

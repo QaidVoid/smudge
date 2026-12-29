@@ -334,9 +334,64 @@ Layout does not know about transforms. The node keeps the room it has without on
 
 A changed transform repaints the pixels the node covered and those it covers now, without a layout pass. Turned text costs more to draw than upright text, because its letters are not kept from one frame to the next. When a node moves under a pointer that rests, the hover follows with the next move of the pointer. A scroll by the wheel inside a turned node goes along the axes of the node.
 
+## Blur and filters
+
+`filter` changes the finished picture of a node with everything in it. It blurs the picture or changes its colors:
+
+```rust
+let locked = panel()
+    .padding(px(12.0))
+    .filter(Filter::new().blur(4.0).grayscale(1.0))
+    .child(label("Members only"));
+```
+
+The number of a blur is its standard deviation in logical pixels, as in `blur(4px)` on the web, and goes up to 64. `brightness`, `contrast` and `saturate` leave a picture as it is at `1.0`, and `grayscale` takes all color out at `1.0`. The color changes apply in the order that you call them in, after the blur. Between two of them nothing is cut off, so a bright picture that is darkened again keeps its light parts.
+
+Layout and the pointer do not know about filters. A blur reaches past the node, and a parent that clips cuts it off there. The opacity of the node applies to the filtered picture, and a transform turns the node with its filter.
+
+`backdrop_filter` changes what lies behind a node instead, like frosted glass. Give the node a translucent background, or it hides its own effect:
+
+```rust
+let glass = panel()
+    .padding(px(16.0))
+    .corner_radius(12.0)
+    .background(Color::rgba(255, 255, 255, 150))
+    .backdrop_filter(Filter::new().blur(12.0).saturate(1.4))
+    .child(label("Now playing"));
+```
+
+Behind a node is everything drawn before it in the same window, also outside of its parent. The filter fills the box of the node up to its rounded corners. It has these limits:
+
+- It is left out in a node that has a `filter`, or lies in one. The background of the node still shows.
+- It does not see the desktop behind a translucent window, or the window behind a popup that has a surface of its own. In a translucent window, the sharp picture still shines through the blurred one where both are translucent.
+- On Android, native views behind the node are missing in the blurred picture.
+- A blur under a transform that stretches one side more than the other is equally wide on both.
+
+In a stylesheet, both take the functions of the web, with a number or a percentage:
+
+```css
+.photo { filter: grayscale(100%) brightness(1.1); }
+.photo:hover { filter: none; }
+.glass {
+    background: rgba(255, 255, 255, 0.6);
+    backdrop-filter: blur(12px) saturate(140%);
+}
+@media (prefers-reduced-transparency: reduce) {
+    .glass { background: #ffffff; }
+}
+```
+
+**Text on glass.** Android 10 and 11 cannot blur, so there the background of the node covers a sharp picture, and text on it can be hard to read. `prefers-reduced-transparency` holds on these versions, and the rule above makes the glass solid. An app can turn it on for a setting of its own with `app.set_reduced_transparency(true)`. Filters that only change colors work on every version, except in a backdrop.
+
+**What it costs.** A node without a filter costs nothing more. A filter alone costs little while nothing in it or behind it changes, because the CPU renderer then draws no part of it.
+
+- With the CPU renderer, only the damaged part is filtered again. A blinking caret behind glass is cheap, and a video or a scrolling list behind a large panel costs several times what it costs without the glass. A blur of one or two pixels costs the most for its size, because wider ones work on a smaller copy of the picture, but a wide one reads more around the damage.
+- With the GPU renderer, every frame draws the whole window, and what lies behind each glass panel once more for it. The size and the number of the panels count, and the radius hardly does. A few panels are fine at the refresh rate of a display, and a list with glass in every row is not. Put one glass panel behind the list instead.
+- A high pixel density costs more on both, because there are more pixels to draw before they are blurred.
+
 ## Transitions
 
-`transition` moves a node's background, border color, text color, corner radius, opacity and transform under a spring whenever their values change, instead of switching them at once. The change can come from a state patch, a bound closure or a theme switch.
+`transition` moves a node's background, border color, text color, corner radius, opacity, transform and filters under a spring whenever their values change, instead of switching them at once. The change can come from a state patch, a bound closure or a theme switch.
 
 ```rust
 let row_item = panel()
@@ -359,7 +414,7 @@ let arrow = label("\u{203a}")
     .transition(Spring::SNAPPY);
 ```
 
-Color, opacity and transform changes repaint the affected nodes without a layout pass. Font sizes and other text metrics do not animate. The window keeps drawing frames while anything moves and goes idle once everything has arrived. When the system asks for reduced motion, every new value shows at once. The window reads that setting from the desktop's settings portal on Linux and the `prefers-reduced-motion` media query on the web, following their changes, and from the system's accessibility settings on Windows and macOS, when it starts and whenever it regains the focus. On Android it follows the setting that turns animations off. `App::set_reduced_motion` overrides it for your app. Layout properties never move.
+Color, opacity, transform and filter changes repaint the affected nodes without a layout pass. Font sizes and other text metrics do not animate. The window keeps drawing frames while anything moves and goes idle once everything has arrived. When the system asks for reduced motion, every new value shows at once. The window reads that setting from the desktop's settings portal on Linux and the `prefers-reduced-motion` media query on the web, following their changes, and from the system's accessibility settings on Windows and macOS, when it starts and whenever it regains the focus. On Android it follows the setting that turns animations off. `App::set_reduced_motion` overrides it for your app. Layout properties never move.
 
 ## Styling children
 

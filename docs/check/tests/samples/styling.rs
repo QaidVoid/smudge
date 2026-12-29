@@ -191,6 +191,37 @@ fn transforms() {
 }
 
 #[test]
+fn filters() {
+    let locked = panel()
+        .padding(px(12.0))
+        .filter(Filter::new().blur(4.0).grayscale(1.0))
+        .child(label("Members only"));
+}
+
+#[test]
+fn a_glass_panel() {
+    let glass = panel()
+        .padding(px(16.0))
+        .corner_radius(12.0)
+        .background(Color::rgba(255, 255, 255, 150))
+        .backdrop_filter(Filter::new().blur(12.0).saturate(1.4))
+        .child(label("Now playing"));
+}
+
+#[test]
+fn the_stylesheet_with_filters_has_no_mistake() {
+    use smudge::core::stylesheet::Stylesheet;
+    let guide = include_str!("../../../guide/styling.md");
+    let sheet = guide
+        .split("```css\n")
+        .find(|block| block.starts_with(".photo"))
+        .and_then(|block| block.split("```").next())
+        .expect("the guide shows the stylesheet");
+    let sheet = Stylesheet::parse("filters.css", sheet);
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+}
+
+#[test]
 fn a_transform_that_moves() {
     let open = RwSignal::new(false);
     let turned = open.clone();
