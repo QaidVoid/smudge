@@ -23,6 +23,7 @@ engine=$(command -v docker || command -v podman)
 cat > "$root/labwc" <<RUN
 #!/bin/sh
 export XKB_CONFIG_ROOT="$root/usr/share/X11/xkb"
+export GBM_BACKENDS_PATH="$root/usr/lib/gbm" LIBGL_DRIVERS_PATH="$root/usr/lib/dri"
 exec "$root"/lib/ld-musl-*.so.1 --library-path "$root/lib:$root/usr/lib" "$root/usr/bin/labwc" "\$@"
 RUN
 chmod +x "$root/labwc"
