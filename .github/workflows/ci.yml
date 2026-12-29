@@ -99,6 +99,10 @@ jobs:
       # It offers every global the checks name, which Sway 1.12 does not.
       - name: Unpack the compositor
         run: echo "SMUDGE_LABWC=$(crates/smudge-platform/tests/support/labwc.sh "$RUNNER_TEMP/labwc")" >> "$GITHUB_ENV"
+      # It is of another family than labwc and leaves the frame of a window to
+      # the app.
+      - name: Unpack the second compositor
+        run: echo "SMUDGE_MUTTER=$(crates/smudge-platform/tests/support/mutter.sh "$RUNNER_TEMP/mutter")" >> "$GITHUB_ENV"
       - name: Test
         run: cargo test --locked -p smudge-platform --all-features --test servers
       - name: Test an app with a protocol of its own

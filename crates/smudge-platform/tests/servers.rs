@@ -6,7 +6,8 @@
 //! skipped with the reason, and fails when `SMUDGE_REQUIRE_SERVERS` is `1`.
 //! A build for one window system leaves out the checks of the other one.
 //! `tests/support/labwc.sh` unpacks the compositor, whose path goes into
-//! `SMUDGE_LABWC`.
+//! `SMUDGE_LABWC`, and `tests/support/mutter.sh` a second one of another
+//! family, whose path goes into `SMUDGE_MUTTER`.
 
 #![allow(clippy::print_stdout, reason = "the results are the output")]
 
@@ -415,6 +416,7 @@ mod linux {
             .chain(crate::pens::CHECKS)
             .chain(crate::own::CHECKS)
             .chain(crate::pointer_locks::CHECKS)
+            .chain(crate::server::mutter::CHECKS)
             .chain(READERS)
             .chain(X11)
             .chain(X11_WINDOWS)

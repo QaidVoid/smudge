@@ -43,6 +43,8 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 
+#[path = "mutter.rs"]
+pub(crate) mod mutter;
 #[path = "screen.rs"]
 pub(crate) mod screen;
 

@@ -388,6 +388,14 @@ export SMUDGE_LABWC=$(crates/smudge-platform/tests/support/labwc.sh target/labwc
 SMUDGE_REQUIRE_SERVERS=1 cargo test -p smudge-platform --all-features --test servers
 ```
 
+A second compositor, mutter 51.2, runs the checks in `support/mutter.rs`. It shares no code with labwc, leaves the frame of a window to the app, and gives the seat a keyboard only after the first key. Those checks open windows with their usual frame, and move, maximize and close them by it. Another script unpacks it:
+
+```sh
+export SMUDGE_MUTTER=$(crates/smudge-platform/tests/support/mutter.sh target/mutter)
+```
+
+It has no protocol for a program that plays an input device, so the checks move its pointer and press its keys over its message bus.
+
 Each check of an ordinary window runs twice, once on winit and once with `SMUDGE_BACKEND=native`, where its name begins with `native`. The checks of `servers.rs` itself and of `support/hiding.rs` do so without being asked. A check with an ordinary window in another file belongs in `WITH_WINDOWS`. A check that says nothing about the native backend is listed in `NOT_NATIVE` with the reason, which the run prints, and one with `x11` in its name never runs there. The checks in `ON_NATIVE_X11` run a third time without winit on the X server beside the compositor, and their names begin with `native-x11`. What needs no window manager, or plays it, runs on a second X server inside the compositor, in `support/x11.rs` and `support/x11_windows.rs`.
 
 A build for one window system runs the checks of that system alone, and the ones of the other are left out:
@@ -425,4 +433,4 @@ One compositor has to offer everything the checks name. The two that were compar
 
 labwc is the one, because Sway stops at version 5 of `xdg_wm_base`.
 
-Without `SMUDGE_LABWC` the checks look for `labwc` on the `PATH`. A check whose compositor or `bwrap` is missing, or whose compositor offers too little, is skipped with the reason. With `SMUDGE_REQUIRE_SERVERS` set to `1`, as in CI, it fails instead, and so does another version of the compositor.
+Without `SMUDGE_LABWC` the checks look for `labwc` on the `PATH`, and without `SMUDGE_MUTTER` for `mutter`. A check whose compositor or `bwrap` is missing, or whose compositor offers too little, is skipped with the reason. With `SMUDGE_REQUIRE_SERVERS` set to `1`, as in CI, it fails instead, and so does another version of the compositor.

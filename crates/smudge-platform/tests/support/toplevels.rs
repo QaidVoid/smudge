@@ -2410,6 +2410,12 @@ fn follow(line: &str) -> bool {
             window::toggle_maximize();
         }),
         ["cover", name, covers] => within(name, || window::set_fullscreen(covers == "true")),
+        ["scale", name] => {
+            let name = name.to_owned();
+            within(&name.clone(), || {
+                RenderEffect::new(move || println!("{name} at {}", window::scale()));
+            });
+        }
         ["fixed", name, fixed] => within(name, || window::set_resizable(fixed != "true")),
         ["size", name, width, height] => {
             within(name, || window::set_size(size(width, height)));
@@ -2463,6 +2469,7 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
         "opens" | "opens-framed" | "opens-last" | "opens-usual" => "strip",
         "first"
         | "first-framed"
+        | "first-usual"
         | "first-hidden"
         | "first-hidden-framed"
         | "first-hidden-last"
@@ -2476,7 +2483,7 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
         _ => return None,
     });
     let client_frame: Option<ClientFrame> = match name {
-        "opens-usual" => Some(Rc::new(|content| window_frame(content).into_any())),
+        "opens-usual" | "first-usual" => Some(Rc::new(|content| window_frame(content).into_any())),
         _ if name.ends_with("-framed") => Some(Rc::new(frame)),
         _ => None,
     };
