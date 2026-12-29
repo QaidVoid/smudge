@@ -121,9 +121,9 @@ pub use smudge_core::style::TextAlign;
 pub use style::TextStyle;
 pub use system::{FontError, TextSystem};
 pub use text_area::{TextArea, TextAreaExt, text_area, text_area_document};
-#[doc(hidden)]
-pub use text_input::select_all_by_touch;
 pub use text_input::{PressHold, TextInput, TextInputExt, text_input};
+#[doc(hidden)]
+pub use text_input::{rewrite_by_digits, select_all_by_touch};
 pub use tooltip::TooltipExt;
 
 /// Returns the default stylesheet that text widgets register on mount.

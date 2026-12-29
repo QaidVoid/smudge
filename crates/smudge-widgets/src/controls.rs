@@ -11,7 +11,7 @@ use std::time::Duration;
 use smudge_core::animation::{Spring, SpringState};
 use smudge_core::element::{AnyElement, Element, IntoElement, Value};
 use smudge_core::geometry::{Color, Point, Rect, Size};
-use smudge_core::input::{ButtonEvent, Drag, Handled, Key, PointerButton};
+use smudge_core::input::{ButtonEvent, Drag, Handled, ImePurpose, Key, PointerButton};
 use smudge_core::paint::PaintOp;
 use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
 use smudge_core::reactive::{RwSignal, prelude::*};
@@ -23,11 +23,15 @@ use smudge_core::timer::{self, TimerHandle};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{MeasureInput, PaintCx, Panel, Widget, panel};
 use smudge_core::window::{self, Cursor};
-use smudge_text::{PressHold, TextInputExt, label, select_all_by_touch, text_input};
+
+use smudge_text::{
+    PressHold, TextInput, TextInputExt, label, rewrite_by_digits, select_all_by_touch, text_input,
+};
 use web_time::Instant;
 
 use crate::containers::{column, row};
 use crate::marks::{Shape, mark};
+use crate::number_locale::{Locales, NumberExt, NumberLocale, Numbers, locales};
 
 /// The focus ring the color picker's swatch and square reserve, in logical pixels.
 pub(crate) const RING: f32 = 2.0;
@@ -1078,10 +1082,28 @@ fn decimals(number: f64) -> usize {
         .map_or(0, |(_, fraction)| fraction.len())
 }
 
+/// A number whose text differs between any two languages with other marks,
+/// digits or groups.
+const PROBE: &str = "-1234567.5";
+
+/// The language that a number field writes and reads.
+#[derive(Clone)]
+struct InLocale {
+    /// Returns the numbers of the language that shows.
+    locales: Locales,
+    /// The numbers that the text is written in, once the field follows them.
+    now: Rc<RefCell<Option<Rc<dyn Numbers>>>>,
+    /// Whether the field has the focus. The groups have no marks meanwhile, so
+    /// that every mark in the text is one that the person typed.
+    focused: Rc<Cell<bool>>,
+}
+
 /// The text of a number field and the number it was last written from,
 /// which tells an edit from a number the field shows.
 #[derive(Clone)]
 struct NumberText {
+    /// The language of the text, or `None` for plain numbers.
+    locale: Option<InLocale>,
     /// The text the input shows and edits.
     text: RwSignal<String>,
     /// The number the field last showed.
@@ -1095,7 +1117,57 @@ struct NumberText {
 impl NumberText {
     /// Writes `number` with the field's decimals.
     fn format(&self, number: f64) -> String {
-        format!("{number:.*}", self.decimals)
+        let plain = format!("{number:.*}", self.decimals);
+        match self.numbers() {
+            Some((numbers, grouped)) => numbers.localized(&plain, grouped),
+            None => plain,
+        }
+    }
+
+    /// Returns the numbers that the text is written in and whether it has marks
+    /// between the groups.
+    fn numbers(&self) -> Option<(Rc<dyn Numbers>, bool)> {
+        let locale = self.locale.as_ref()?;
+        let now = locale.now.borrow().clone()?;
+        Some((now, !locale.focused.get()))
+    }
+
+    /// Writes the text for a field that got the focus or lost it. What the
+    /// person typed stays.
+    fn focus(&self, inside: bool) {
+        if let Some(locale) = &self.locale {
+            let edited = self.edited();
+            locale.focused.set(inside);
+            if !edited {
+                self.show(self.shown.get());
+            }
+        }
+    }
+
+    /// Follows the language and writes the text in it, also one that the person
+    /// is still typing. Returns whether the text is up to date with `number`.
+    fn follow(&self, number: f64) -> bool {
+        let Some(locale) = &self.locale else {
+            return false;
+        };
+        let next = (locale.locales)();
+        let before = locale.now.replace(Some(Rc::clone(&next)));
+        let Some(before) = before else {
+            self.show(number);
+            return true;
+        };
+        let grouped = !locale.focused.get();
+        let shown = self.shown.get();
+        if before.localized(PROBE, true) != next.localized(PROBE, true) {
+            let plain = format!("{shown:.*}", self.decimals);
+            let text = self.text.read(Clone::clone);
+            if text == before.localized(&plain, grouped) {
+                self.show(shown);
+            } else if let Some(typed) = before.typed(&text) {
+                self.text.set(next.localized(&typed.to_string(), grouped));
+            }
+        }
+        shown == number
     }
 
     /// Shows `number` in the text.
@@ -1112,7 +1184,10 @@ impl NumberText {
 
     /// Returns the number the text reads as.
     fn read(&self) -> Option<f64> {
-        self.text.read(|text| text.trim().parse().ok())
+        self.text.read(|text| match self.numbers() {
+            Some((numbers, _)) => numbers.typed(text),
+            None => text.trim().parse().ok(),
+        })
     }
 }
 
@@ -1248,6 +1323,10 @@ impl FieldDrag {
     }
 }
 
+/// Fits the input of a number field to one with a language. The field has it
+/// with the language, so one without it carries no code for that.
+type Prepare = fn(Element<TextInput>) -> Element<TextInput>;
+
 /// The builder of a number field, which [`number_field`] creates and
 /// [`NumberField::drag_speed`] fills.
 pub struct NumberField {
@@ -1262,6 +1341,17 @@ pub struct NumberField {
     /// The number change of one logical pixel of horizontal drag, or
     /// `None` for a field that does not drag.
     drag_speed: Option<f32>,
+    /// The language of the numbers.
+    locale: Option<(Locales, Prepare)>,
+}
+
+impl NumberExt for NumberField {
+    fn locale(mut self, locale: impl Fn() -> NumberLocale + 'static) -> Self {
+        self.locale = Some((locales(locale), |input| {
+            rewrite_by_digits(input).purpose(ImePurpose::Number)
+        }));
+        self
+    }
 }
 
 impl NumberField {
@@ -1292,11 +1382,17 @@ impl IntoElement for NumberField {
             range,
             step,
             drag_speed,
+            locale,
         } = self;
         let step = step.abs();
         let start = *range.start();
         let start = short_decimal(start, step).unwrap_or(start);
         let text = NumberText {
+            locale: locale.as_ref().map(|(locales, _)| InLocale {
+                locales: Rc::clone(locales),
+                now: Rc::default(),
+                focused: Rc::default(),
+            }),
             text: crate::signal(String::new()),
             shown: Rc::new(Cell::new(0.0)),
             decimals: decimals(start).max(decimals(step)),
@@ -1337,6 +1433,7 @@ impl IntoElement for NumberField {
             })
         };
         let (announced, reported) = (value.clone(), range.clone());
+        let focus_text = text.clone();
         let mut input = select_all_by_touch(text_input(text.text))
             .role(Role::SpinButton)
             .accessible_label(name)
@@ -1346,6 +1443,9 @@ impl IntoElement for NumberField {
                 max: *reported.end(),
             })
             .grow(1.0);
+        if let Some((_, prepare)) = locale {
+            input = prepare(input);
+        }
         let drag =
             drag_speed.map(|speed| Rc::new(FieldDrag::new(speed, value.clone(), range, step)));
         if let Some(drag) = &drag {
@@ -1406,6 +1506,9 @@ impl IntoElement for NumberField {
                 Follow,
                 move || {
                     let number = written.get();
+                    if shown_text.follow(number) {
+                        return;
+                    }
                     // Untracked, so typing, which writes the text, never wakes
                     // this and puts the number back.
                     if shown_text.read() == Some(number) {
@@ -1419,6 +1522,7 @@ impl IntoElement for NumberField {
             .on_focus_within(move |inside| {
                 track_focus.set(inside);
                 if inside {
+                    focus_text.focus(true);
                     return;
                 }
                 if blur_held() {
@@ -1426,6 +1530,7 @@ impl IntoElement for NumberField {
                 } else {
                     blur();
                 }
+                focus_text.focus(false);
             })
             .on_key(move |event| {
                 if !event.pressed {
@@ -1498,6 +1603,11 @@ impl IntoElement for NumberField {
 /// The field does not drag until [`NumberField::drag_speed`] says how
 /// fast.
 ///
+/// It writes `1234.5` until [`NumberExt::locale`] gives it a language. Then the
+/// text has the marks and the digits of that, and is read as
+/// [`NumberLocale::read`] says. The marks between groups go while the field has
+/// the focus, so what is typed next to them cannot be misread.
+///
 /// The `number-field` contains a `number-editor` with a `text-input`,
 /// a `number-divider` and a `number-steppers` column. Each of
 /// `number-stepper.up` and `number-stepper.down` contains a `mark`.
@@ -1522,6 +1632,7 @@ pub fn number_field(
         range,
         step,
         drag_speed: None,
+        locale: None,
     }
 }
 

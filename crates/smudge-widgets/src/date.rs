@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use crate::number_locale::{native_digits, plain_digits};
+
 /// The days from the first of March of the year 0 to the first of January of
 /// 1970.
 const DAYS_TO_1970: i32 = 719_468;
@@ -370,27 +372,12 @@ impl CalendarLocale {
 
     /// Writes the digits in `text` in the script of the language.
     fn digits(&self, text: String) -> String {
-        if self.zero == '0' {
-            return text;
-        }
-        let native = |digit: u32| char::from_u32(self.zero as u32 + digit);
-        let written = text.chars().map(|character| {
-            let digit = character.to_digit(10).and_then(native);
-            digit.unwrap_or(character)
-        });
-        written.collect()
+        native_digits(self.zero, text)
     }
 
     /// Returns `text` with the digits of the language as the ones from 0 to 9.
     fn plain(&self, text: &str) -> String {
-        let zero = self.zero as u32;
-        let plain = text.chars().map(|character| {
-            let digit = (character as u32).checked_sub(zero);
-            digit
-                .and_then(|digit| char::from_digit(digit, 10))
-                .unwrap_or(character)
-        });
-        plain.collect()
+        plain_digits(self.zero, text)
     }
 
     /// Reads a date that a person typed: three numbers in the order of the

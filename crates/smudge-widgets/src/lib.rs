@@ -50,6 +50,7 @@ mod image;
 mod marks;
 mod menu;
 mod modal;
+mod number_locale;
 mod scroll;
 mod separator;
 mod split;
@@ -89,6 +90,7 @@ pub use menu::{
     submenu,
 };
 pub use modal::{Modal, modal};
+pub use number_locale::{NumberExt, NumberLocale};
 pub use scroll::{SCROLLBAR_WIDTH, ScrollAxis, ScrollExt, ScrollView, scroll};
 pub use separator::separator;
 pub use split::{Split, SplitExt, split};

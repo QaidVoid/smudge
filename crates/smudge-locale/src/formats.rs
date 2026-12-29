@@ -3,7 +3,7 @@
 use std::fmt;
 
 use smudge_core::window::Locale;
-use smudge_widgets::{CalendarLocale, Date, HourCycle, Time, Weekday};
+use smudge_widgets::{CalendarLocale, Date, HourCycle, NumberLocale, Time, Weekday};
 
 use crate::language::{Field, Language, first_day, region};
 use crate::languages::{CURRENCIES, CURRENCY_DIGITS};
@@ -413,6 +413,41 @@ impl Formats {
         let pattern = at.and_then(|at| forms.split('|').nth(at));
         let pattern = pattern.unwrap_or(forms);
         pattern.replace("{0}", &self.decimal(&number))
+    }
+
+    /// Returns how a [`number_field`](smudge_widgets::number_field) and the
+    /// [charts](smudge_widgets::chart) write numbers, and how the field reads
+    /// them.
+    ///
+    /// ```
+    /// use smudge_core::reactive::RwSignal;
+    /// use smudge_locale::{Formats, languages, messages};
+    /// use smudge_widgets::{NumberExt, number_field};
+    ///
+    /// messages! {
+    ///     mod texts {
+    ///         languages: EN, DE;
+    ///     }
+    /// }
+    ///
+    /// let price = number_field("Price", RwSignal::new(9.5), 0.0..=1e6, 0.01)
+    ///     .locale(|| texts::formats().numbers());
+    ///
+    /// let german = Formats::from(&languages::DE).numbers();
+    /// assert_eq!(german.read("1.234,5"), Some(1234.5));
+    /// ```
+    pub fn numbers(&self) -> NumberLocale {
+        let of = |field| self.language.get(field).to_owned();
+        let digits = |at: usize| usize::from(of(Field::Groups).as_bytes()[at] - b'0');
+        let mut numbers = NumberLocale::default();
+        numbers.decimal = of(Field::Decimal);
+        numbers.group = of(Field::Group);
+        numbers.group_size = digits(Kind::Plain as usize);
+        numbers.group_from = digits(3) + 3;
+        numbers.minus = of(Field::Minus);
+        numbers.percent = of(Field::Percent).replace('0', "{number}");
+        numbers.zero = self.zero();
+        numbers
     }
 
     /// Returns what a [`calendar`](smudge_widgets::calendar), a

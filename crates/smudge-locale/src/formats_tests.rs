@@ -259,3 +259,23 @@ proptest! {
         prop_assert!(told.iter().all(|text| !text.contains(['{', '|'])), "{told:?}");
     }
 }
+
+proptest! {
+    #[test]
+    fn a_number_that_was_written_is_read_as_the_same_one(
+        language in any_language(),
+        float in prop::num::f64::ANY.prop_filter("a number", |float| float.is_finite()),
+        thousandths in -99_999_999_999_i64..99_999_999_999,
+        integer in -9_999_999_i32..9_999_999,
+    ) {
+        let formats = formats(language);
+        let numbers = formats.numbers();
+        for number in [float, thousandths as f64 / 1000.0, f64::from(integer)] {
+            let written = numbers.write(number);
+            prop_assert_eq!(numbers.read(&written), Some(number), "{:?} {}", language, written);
+        }
+        prop_assert_eq!(numbers.write(f64::from(integer)), formats.number(integer));
+        let float = thousandths as f64 / 1000.0;
+        prop_assert_eq!(numbers.write(float), formats.number(float));
+    }
+}

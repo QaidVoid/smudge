@@ -8,6 +8,8 @@ use std::rc::Rc;
 use smudge_core::theme::ColorValue;
 use smudge_core::widget_text::WidgetText;
 
+use crate::number_locale::Numbers;
+
 /// Values beyond this leave a gap, so that sums and differences stay finite.
 const LARGEST: f64 = 1e300;
 
@@ -165,6 +167,9 @@ pub struct Axis {
     pub(super) scale: Scale,
     pub(super) labels: Rc<[Rc<str>]>,
     format: Option<Rc<dyn Fn(f64) -> String>>,
+    /// The language of the numbers without a format, and whether groups of
+    /// digits have marks between them.
+    pub(super) numbers: Option<(Rc<dyn Numbers>, bool)>,
 }
 
 impl fmt::Debug for Axis {
@@ -229,7 +234,7 @@ impl Axis {
         }
         match &self.format {
             Some(format) => format(value),
-            None => plain(value),
+            None => self.localized(plain(value)),
         }
     }
 
@@ -239,7 +244,15 @@ impl Axis {
             return self.text(value);
         }
         let digits = (-step.log10().floor()).max(0.0) as usize;
-        format!("{:.digits$}", value + 0.0)
+        self.localized(format!("{:.digits$}", value + 0.0))
+    }
+
+    /// Writes a plain number in the language of the axis.
+    fn localized(&self, plain: String) -> String {
+        match &self.numbers {
+            Some((numbers, grouped)) => numbers.localized(&plain, *grouped),
+            None => plain,
+        }
     }
 }
 
@@ -354,7 +367,10 @@ impl Data {
 
     pub(super) fn share(&self, series: usize) -> String {
         let percent = self.slice(series) / self.sum * 100.0;
-        format!("{percent:.0}%")
+        match &self.y.numbers {
+            Some((numbers, _)) => numbers.share(&format!("{percent:.0}")),
+            None => format!("{percent:.0}%"),
+        }
     }
 
     pub(super) fn reading(&self, stop: Stop) -> Reading {

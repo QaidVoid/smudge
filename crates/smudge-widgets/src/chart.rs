@@ -44,6 +44,8 @@ use smudge_core::widget_text::WidgetText;
 use smudge_core::window;
 use web_time::Instant;
 
+use crate::number_locale::{NumberExt, NumberLocale, Numbers, locales};
+
 mod data;
 mod plot;
 mod scene;
@@ -356,6 +358,8 @@ pub struct LiveLine {
     range: Option<(f64, f64)>,
     /// The range that was chosen last from the samples.
     chosen: Cell<Option<(f64, f64)>>,
+    /// The language of the value that assistive technology hears.
+    numbers: Option<Rc<dyn Numbers>>,
 }
 
 impl LiveLine {
@@ -394,7 +398,13 @@ impl Widget for LiveLine {
     fn semantics(&self) -> Option<Semantics> {
         let latest = self.series.0.ring.borrow().latest();
         Some(Semantics {
-            value: latest.map(|value| value.to_string()),
+            value: latest.map(|value| {
+                let plain = value.to_string();
+                match &self.numbers {
+                    Some(numbers) => numbers.localized(&plain, true),
+                    None => plain,
+                }
+            }),
             ..Semantics::new(Role::Image)
         })
     }
@@ -549,7 +559,8 @@ impl LiveLineExt for Element<LiveLine> {
 ///
 /// Assistive technology hears an image with the newest sample as its value. It
 /// hears of a new one at most once a second, and none is announced. Name the
-/// chart with [`accessible_label`](Element::accessible_label).
+/// chart with [`accessible_label`](Element::accessible_label), and give it the
+/// language of the number with [`NumberExt::locale`].
 ///
 /// ```
 /// use smudge_core::style::px;
@@ -572,6 +583,7 @@ pub fn live_line(series: &LiveSeries) -> Element<LiveLine> {
         series: series.clone(),
         range: None,
         chosen: Cell::new(None),
+        numbers: None,
     })
     .style_name("live-line")
     .class("own-ink")
@@ -583,6 +595,21 @@ pub fn live_line(series: &LiveSeries) -> Element<LiveLine> {
         told.changed();
     })
     .describe_with(move || again.with(|_| ()))
+}
+
+impl NumberExt for Element<LiveLine> {
+    fn locale(self, locale: impl Fn() -> NumberLocale + 'static) -> Self {
+        struct LocaleKey;
+        let locales = locales(locale);
+        self.bind(
+            LocaleKey,
+            Value::Dynamic(Rc::new(move || locales())),
+            |chart, numbers| {
+                chart.numbers = Some(numbers);
+                Dirty::Clean
+            },
+        )
+    }
 }
 
 /// Tells assistive technology of a chart's value, but not too often.

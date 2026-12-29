@@ -20,6 +20,8 @@ use smudge_core::widget_text::WidgetText;
 use smudge_core::window;
 use smudge_text::{TextStyle, label};
 
+use crate::number_locale::{NumberExt, NumberLocale, Numbers, locales};
+
 use super::data::{Axis, ChartKind, Data, Reading, Series, Stop};
 use super::scene::{MARK, Scene, mark};
 use super::{LINE_WIDTH, stylesheet};
@@ -50,6 +52,7 @@ struct Shared {
     kind: RwSignal<ChartKind>,
     x: RwSignal<Axis>,
     y: RwSignal<Axis>,
+    numbers: RwSignal<Option<Rc<dyn Numbers>>>,
     direction: RwSignal<WritingDirection>,
     data: Memo<Shown>,
     /// The number of the stop that the crosshair is at.
@@ -684,6 +687,21 @@ impl ChartExt for Element<Chart> {
     }
 }
 
+impl NumberExt for Element<Chart> {
+    fn locale(self, locale: impl Fn() -> NumberLocale + 'static) -> Self {
+        struct LocaleKey;
+        let locales = locales(locale);
+        self.bind(
+            LocaleKey,
+            Value::Dynamic(Rc::new(move || locales())),
+            |chart, numbers| {
+                chart.0.numbers.set(Some(numbers));
+                Dirty::Clean
+            },
+        )
+    }
+}
+
 /// Creates a chart of the series that `series` returns. It runs again when a
 /// signal it reads changes.
 ///
@@ -699,6 +717,10 @@ impl ChartExt for Element<Chart> {
 /// them. Only the pixels of the crosshair and the tooltip repaint then.
 ///
 /// In a window that reads from right to left, the chart starts at the right.
+///
+/// The numbers are plain until [`NumberExt::locale`] gives the chart a
+/// language. Along the horizontal axis they have no marks between groups, as
+/// years have none. An [`Axis::format`] goes before the language.
 ///
 /// Assistive technology hears a group with the data as a table in it, fifty rows
 /// at a time, and each value that a key moves to. Name the chart with
@@ -732,12 +754,16 @@ pub fn chart(series: impl Fn() -> Vec<Series> + 'static) -> Element<Chart> {
         crate::signal(Axis::new()),
         crate::signal(Axis::new()),
     );
+    let numbers = crate::signal(None);
     let data = {
-        let (kind, x, y) = (kind.clone(), x.clone(), y.clone());
+        let (kind, x, y, numbers) = (kind.clone(), x.clone(), y.clone(), numbers.clone());
         Memo::new(move || {
-            let (x, y) = (x.get(), y.get());
+            let (mut x, mut y) = (x.get(), y.get());
             x.follow();
             y.follow();
+            let numbers: Option<Rc<dyn Numbers>> = numbers.get();
+            x.numbers = numbers.clone().map(|numbers| (numbers, false));
+            y.numbers = numbers.map(|numbers| (numbers, true));
             Shown(Rc::new(Data::new(kind.get(), series(), x, y)))
         })
     };
@@ -745,6 +771,7 @@ pub fn chart(series: impl Fn() -> Vec<Series> + 'static) -> Element<Chart> {
         kind,
         x,
         y,
+        numbers,
         direction: crate::signal(WritingDirection::LeftToRight),
         data: data.clone(),
         cursor: crate::signal(None),

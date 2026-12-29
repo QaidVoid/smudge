@@ -43,6 +43,7 @@ use crate::chrome::{
     outside_write, paint_paragraphs, paint_selection, types_text,
 };
 use crate::handles::{by_touch, handle_cancel, handle_lift};
+use crate::input::{CaretRange, Editor};
 use crate::style::TextStyle;
 use crate::system::TextSystem;
 
@@ -70,6 +71,8 @@ pub struct TextInput {
     is_password: bool,
     /// Whether a touch selects the whole text, whatever its purpose.
     whole: bool,
+    /// Shows an outside write with the caret where it was, if it can.
+    rewrite: Option<fn(&Editor, &str) -> bool>,
 }
 
 impl TextInput {
@@ -91,6 +94,7 @@ impl TextInput {
             purpose: ImePurpose::Normal,
             is_password: false,
             whole: false,
+            rewrite: None,
         }
     }
 
@@ -736,6 +740,54 @@ pub fn select_all_by_touch(input: Element<TextInput>) -> Element<TextInput> {
     })
 }
 
+/// Keeps the caret and the selection of `input` at the same digits when an
+/// outside write has as many of them, as one does that only parts a number in
+/// another way.
+#[doc(hidden)]
+// Inline, so that only a program that calls it has code for it.
+#[inline]
+pub fn rewrite_by_digits(input: Element<TextInput>) -> Element<TextInput> {
+    input.bind(RewriteKey, Value::Static(()), |input, ()| {
+        input.rewrite = Some(rewrite_digits);
+        Dirty::Clean
+    })
+}
+
+/// The key of [`rewrite_by_digits`].
+struct RewriteKey;
+
+/// Shows `new` for [`rewrite_by_digits`] with the caret at the same digit, or
+/// returns `false` and does nothing if the number of digits changes.
+#[inline]
+fn rewrite_digits(editor: &Editor, new: &str) -> bool {
+    let (old, range) = (editor.raw_text(), editor.caret_range());
+    let count = |text: &str| text.chars().filter(|letter| letter.is_numeric()).count();
+    if count(&old) != count(new) {
+        return false;
+    }
+    editor.set_text(new);
+    let place = |offset: usize| {
+        let before = &old[..offset];
+        let at = match count(before) {
+            _ if offset == old.len() => return new.len(),
+            0 => 0,
+            digits => {
+                let mut places = new.char_indices().filter(|(_, letter)| letter.is_numeric());
+                places
+                    .nth(digits - 1)
+                    .map_or(0, |(at, letter)| at + letter.len_utf8())
+            }
+        };
+        let mark = |letter: &char| !letter.is_numeric();
+        let after_mark = before.chars().next_back().filter(mark);
+        let next = after_mark.and(new[at..].chars().next().filter(mark));
+        at + next.map_or(0, char::len_utf8)
+    };
+    let (anchor, caret) = (place(range.anchor), place(range.caret));
+    editor.set_caret_range(CaretRange::new(anchor, caret));
+    true
+}
+
 /// The key of [`select_all_by_touch`].
 struct WholeKey;
 
@@ -876,7 +928,13 @@ fn set_masked(input: &mut TextInput, masked: bool) -> Dirty {
 /// when the write was the editor's own.
 fn apply_value(input: &mut TextInput, value: Option<String>) -> Dirty {
     match value {
-        Some(value) => apply_outside_write(&input.chrome, &value),
+        Some(value) => match input.rewrite {
+            Some(rewrite) if rewrite(&input.chrome.editor, &value) => {
+                input.chrome.follow_caret.set(true);
+                Dirty::Paint
+            }
+            _ => apply_outside_write(&input.chrome, &value),
+        },
         None => Dirty::Clean,
     }
 }
