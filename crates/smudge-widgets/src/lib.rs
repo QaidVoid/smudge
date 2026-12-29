@@ -68,7 +68,7 @@ pub use button::{ButtonExt, button};
 pub use calendar::{Calendar, CalendarExt, calendar};
 pub use canvas::{Canvas, CanvasExt, Painter, canvas};
 pub use collapsible::collapsible;
-pub use color_picker::color_picker;
+pub use color_picker::{color_panel, color_picker};
 pub use combobox::{ComboboxExt, autocomplete, combobox};
 pub use command_palette::{Command, CommandPalette, CommandPaletteExt, command, command_palette};
 #[cfg(feature = "grid")]

@@ -578,8 +578,9 @@ color-swatch {
     border-radius: var(--radius-small);
 }
 
+color-popup, color-panel { row-gap: 10px; }
+
 color-popup {
-    row-gap: 10px;
     padding: var(--space-large);
     margin: 2px;
     background: var(--surface);
@@ -596,11 +597,13 @@ color-gradient { border-radius: var(--radius-small); }
 color-marker { background: transparent; }
 
 color-popup slider.hue slider-track,
-color-popup slider.alpha slider-track {
+color-popup slider.alpha slider-track,
+color-panel slider.hue slider-track,
+color-panel slider.alpha slider-track {
     background: transparent;
 }
 
-color-popup text-input.hex {
+color-popup text-input.hex, color-panel text-input.hex {
     height: 2em;
     min-height: 28px;
     padding: var(--space-small) var(--space-medium);
@@ -610,7 +613,7 @@ color-popup text-input.hex {
 }
 
 color-picker:focus-visible, color-square:focus-visible,
-color-popup text-input.hex:focus-visible {
+color-popup text-input.hex:focus-visible, color-panel text-input.hex:focus-visible {
     border-color: var(--focus-ring);
 }
 

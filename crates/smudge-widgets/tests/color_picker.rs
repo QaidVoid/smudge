@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use smudge_core::geometry::{Color, PixelRect, Point, Rect};
-use smudge_core::input::{Key, Modifiers};
+use smudge_core::input::{Handled, Key, Modifiers};
 use smudge_core::reactive::{RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, WritingDirection, px};
@@ -20,7 +20,7 @@ use smudge_core::theme::{ColorToken, Theme};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::TextSystem;
-use smudge_widgets::{ScrollExt, color_picker, scroll};
+use smudge_widgets::{ScrollExt, color_panel, color_picker, scroll};
 
 /// The color every window starts from: an orange that lets nothing
 /// through, a twelfth of the way around the wheel from red, with its marker
@@ -1304,4 +1304,46 @@ fn the_hex_field_grows_with_the_text_the_person_wants() {
         let field = named(&mut harness, "Hex color").bounds;
         assert_eq!(field.height(), height, "{times}");
     }
+}
+
+#[test]
+fn a_panel_shows_the_controls_in_place_and_leaves_enter_to_what_is_around() {
+    TextSystem::bundled_only().install();
+    let color = RwSignal::new(ORANGE);
+    let entered = RwSignal::new(0);
+    let (bound, enter) = (color.clone(), entered.clone());
+    let mut harness = Harness::new(260.0, 400.0, 1.0, move || {
+        panel()
+            .align_items(Align::Start)
+            .autofocus_first()
+            .on_unhandled_key(move |event| {
+                if event.key == Key::Enter {
+                    enter.update(|count| *count += 1);
+                    return Handled::Yes;
+                }
+                Handled::No
+            })
+            .child(color_panel(bound).accessible_label("Accent"))
+    });
+    harness.settle();
+    assert_eq!(named(&mut harness, "Accent").role, Role::Group);
+
+    harness.press_key(Key::PageDown);
+    harness.settle();
+    let darker = color.get();
+    assert!(darker.r < ORANGE.r, "the square has the focus: {darker:?}");
+
+    for _ in 0..3 {
+        harness.press_key(Key::Tab);
+    }
+    retype(&mut harness, "#0a141e");
+    assert_eq!(color.get(), Color::rgb(10, 20, 30));
+    harness.press_key(Key::Enter);
+    assert_eq!(entered.get(), 1);
+
+    color.set(Color::rgb(0, 0, 255));
+    harness.settle();
+    let hue = named(&mut harness, "Hue").range.expect("a slider");
+    assert_eq!(hue.value, 240.0, "a write from outside moves it");
+    harness.assert_matches_full_repaint();
 }

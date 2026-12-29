@@ -688,6 +688,17 @@ fn color_picker_sample() {
 }
 
 #[test]
+fn color_panel_sample() {
+    use smudge::widgets::color_panel;
+
+    let accent = RwSignal::new(Color::rgb(230, 150, 60));
+    let chooser = column()
+        .gap(12.0)
+        .child(label("Choose the accent color"))
+        .child(color_panel(accent).accessible_label("Accent color"));
+}
+
+#[test]
 fn controls_sample() {
     use smudge::widgets::{checkbox, number_field, slider, switch};
 

@@ -1096,6 +1096,18 @@ The square takes the focus when the picker opens. Left and Right move its marker
 
 The swatch and the alpha slider lay the color over a checkerboard, so a color that lets something through reads as such on any background.
 
+`color_panel(color)` shows the same controls in place, without the swatch, for a page or a dialog that is about the color. It has no surface and no border of its own, and keys that it does not use, such as Enter, go on to the handlers around it:
+
+```rust
+use smudge::widgets::color_panel;
+
+let accent = RwSignal::new(Color::rgb(230, 150, 60));
+let chooser = column()
+    .gap(12.0)
+    .child(label("Choose the accent color"))
+    .child(color_panel(accent).accessible_label("Accent color"));
+```
+
 ## Form controls
 
 `checkbox`, `switch`, `slider` and `number_field` bind to signals, draw in the theme's colors, and work from the keyboard:

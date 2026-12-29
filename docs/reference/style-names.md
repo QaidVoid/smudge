@@ -70,12 +70,12 @@ the app root. Use `.indeterminate` for an unknown progress value.
 | `option-group`, `option-empty` | Heading over a section, and the text for a list without a match | |
 | `command-palette`, `command-search` | Palette, and its top with a `mark`, a `text-input` and a `spinner` | |
 | `color-picker`, `color-swatch` | Color control and swatch | `:expanded` on the open control |
-| `color-popup` | Editor with a color square, sliders and a text input | `slider.hue`, `slider.alpha` and `text-input.hex` |
+| `color-popup`, `color-panel` | Editor with a color square, sliders and a text input, in the popup of the picker or in place | `slider.hue`, `slider.alpha` and `text-input.hex` |
 | `color-square`, `color-gradient`, `color-marker` | Picking area, gradient and marker | |
 
 The checkerboard and the marker's black and white rings use fixed colors
 so the picked value stays legible. The sliders use the same track name
-as other sliders. Scope their rules under `color-popup`.
+as other sliders. Scope their rules under `color-popup` or `color-panel`.
 
 ## Panels, menus and tabs
 

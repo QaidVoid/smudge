@@ -274,6 +274,26 @@ struct Parts {
     invalid: RwSignal<bool>,
 }
 
+impl Parts {
+    fn new(color: &RwSignal<Color>) -> Parts {
+        let Hsv {
+            hue,
+            saturation,
+            value,
+            alpha,
+        } = Hsv::from_color(color.get());
+        Parts {
+            color: color.clone(),
+            hue: crate::signal(hue),
+            saturation: crate::signal(saturation),
+            value: crate::signal(value),
+            alpha: crate::signal(alpha),
+            text: crate::signal(hex(color.get())),
+            invalid: crate::signal(false),
+        }
+    }
+}
+
 /// Creates a swatch bound to `color` that opens a picker under it.
 ///
 /// A press opens the picker below the swatch and closes it again, and so do
@@ -332,35 +352,20 @@ struct Parts {
 #[track_caller]
 pub fn color_picker(color: RwSignal<Color>) -> Element<Panel> {
     let open = crate::signal(false);
-    let Hsv {
-        hue,
-        saturation,
-        value,
-        alpha,
-    } = Hsv::from_color(color.get());
-    let parts = Parts {
-        color: color.clone(),
-        hue: crate::signal(hue),
-        saturation: crate::signal(saturation),
-        value: crate::signal(value),
-        alpha: crate::signal(alpha),
-        text: crate::signal(hex(color.get())),
-        invalid: crate::signal(false),
-    };
-    // The last color the picker wrote, which tells a write of its own from
-    // one from outside.
-    let written = Rc::new(Cell::new(color.get()));
+    let parts = Parts::new(&color);
     let named = color.clone();
     let swatch = Memo::new(move || swatch_image(color.get()));
     let picker = {
         let parts = parts.clone();
-        move || popup(parts.clone())
+        move || {
+            controls(parts.clone())
+                .style_name("color-popup")
+                .trap_focus()
+                .autofocus_first()
+        }
     };
     let (toggle, key, expanded) = (open.clone(), open.clone(), open.clone());
-    let (writing, following, showing, typing) =
-        (parts.clone(), parts.clone(), parts.clone(), parts);
-    let followed = Rc::clone(&written);
-    panel()
+    let swatch_box = panel()
         .style_name("color-picker")
         .default_stylesheet(crate::default_stylesheet())
         .role(Role::ColorWell)
@@ -378,7 +383,58 @@ pub fn color_picker(color: RwSignal<Color>) -> Element<Panel> {
                 return Handled::Yes;
             }
             Handled::No
-        })
+        });
+    bound(swatch_box, parts)
+        .child(image(move || Some(swatch.get())).style_name("color-swatch"))
+        .overlay(open, Placement::Below, picker)
+}
+
+/// Creates the controls of a [`color_picker`] in place, for a page or a dialog
+/// that always shows them.
+///
+/// It has the square, the two sliders and the hex field, which work and are
+/// bound to `color` as those of the picker are. The square comes first in the
+/// Tab order. No key and no press closes anything, so Enter in it goes on to
+/// the handlers around. A screen reader hears a group. Give it a name with
+/// [`accessible_label`](Element::accessible_label).
+///
+/// Style the `color-panel` as the `color-popup` of the picker. It has no
+/// background, border and padding of its own.
+///
+/// # Panics
+///
+/// Panics if the thread's default stylesheet is being destroyed at shutdown.
+///
+/// # Examples
+///
+/// ```
+/// use smudge_core::geometry::Color;
+/// use smudge_core::reactive::RwSignal;
+/// use smudge_widgets::color_panel;
+///
+/// let accent = RwSignal::new(Color::rgb(230, 150, 60));
+/// let controls = color_panel(accent).accessible_label("Accent color");
+/// ```
+#[track_caller]
+pub fn color_panel(color: RwSignal<Color>) -> Element<Panel> {
+    let parts = Parts::new(&color);
+    let controls = controls(parts.clone())
+        .style_name("color-panel")
+        .default_stylesheet(crate::default_stylesheet())
+        .role(Role::Group);
+    bound(controls, parts)
+}
+
+/// Keeps `parts` and the color they are bound to in step for as long as
+/// `element` is mounted.
+fn bound(element: Element<Panel>, parts: Parts) -> Element<Panel> {
+    // The last color the parts wrote, which tells a write of their own from
+    // one from outside.
+    let written = Rc::new(Cell::new(parts.color.get()));
+    let (writing, following, showing, typing) =
+        (parts.clone(), parts.clone(), parts.clone(), parts);
+    let followed = Rc::clone(&written);
+    element
         .bind(
             Follow,
             move || {
@@ -444,20 +500,19 @@ pub fn color_picker(color: RwSignal<Color>) -> Element<Panel> {
             },
             |_, ()| Dirty::Clean,
         )
-        .child(image(move || Some(swatch.get())).style_name("color-swatch"))
-        .overlay(open, Placement::Below, picker)
 }
 
 /// Writes `value` to `signal` unless it already holds it, so a part that
 /// lands where it was wakes nothing.
 fn set_if_changed<T: Clone + PartialEq + 'static>(signal: &RwSignal<T>, value: T) {
-    if signal.get() != value {
+    if signal.read(|now| *now != value) {
         signal.set(value);
     }
 }
 
-/// The open picker, with every part bound to the signals in `parts`.
-fn popup(parts: Parts) -> Element<Panel> {
+/// The square, the sliders and the hex field, each bound to its signal in
+/// `parts`.
+fn controls(parts: Parts) -> Element<Panel> {
     let Parts {
         color: _,
         hue,
@@ -580,8 +635,6 @@ fn popup(parts: Parts) -> Element<Panel> {
                 .border_color(Color::WHITE),
         );
     column()
-        .style_name("color-popup")
-        .trap_focus()
         .child(
             panel()
                 .style_name("color-square")
@@ -592,7 +645,6 @@ fn popup(parts: Parts) -> Element<Panel> {
                 .accessible_label(|| WidgetText::COLOR_SQUARE.get())
                 .accessible_value(shares)
                 .focusable()
-                .autofocus()
                 .on_pointer_down(move |at| press(at))
                 .on_drag(move |step| match step {
                     Drag::Moved(at) => {
