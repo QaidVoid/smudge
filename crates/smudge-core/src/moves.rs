@@ -231,8 +231,9 @@ impl Finder {
         *self.clips.last().expect("the outermost clip stays")
     }
 
-    /// Returns what the scroll moves, or `None` when its content is in a group, a
-    /// transform or a rounded clip, or does not move by whole pixels.
+    /// Returns what the scroll moves, or `None` when its content is in a group or a
+    /// transform, or does not move by whole pixels. The rows with the corners of a
+    /// rounded clip around it do not move.
     fn start(
         &mut self,
         items: &[DisplayItem],
@@ -243,7 +244,7 @@ impl Finder {
     ) -> Option<Moving> {
         self.restart(surface);
         let first = scopes.iter().find(|(id, _)| *id == scroll.id)?.1;
-        let (mut groups, mut rounded, mut turns) = (0, 0, 0);
+        let (mut groups, mut turns) = (0, 0);
         for (index, item) in items.iter().enumerate().take(first + 1) {
             match item {
                 DisplayItem::PushGroup(_) => groups += 1,
@@ -251,27 +252,18 @@ impl Finder {
                 DisplayItem::PushTransform(_) => turns += 1,
                 DisplayItem::PopTransform => turns -= 1,
                 DisplayItem::PushClip(rect) => {
-                    let edges = physical(self.place().now, *rect, surface.scale);
-                    let mut clip = self.clip();
-                    clip.inner = inside(edges).intersect(clip.inner).unwrap_or_default();
-                    self.clips.push(clip);
-                    rounded *= 2;
+                    self.cut(*rect, 0.0, surface.scale);
                 }
-                DisplayItem::PushRoundedClip { .. } => {
-                    self.clips.push(self.clip());
-                    rounded = rounded * 2 + 1;
+                DisplayItem::PushRoundedClip { rect, radii } => {
+                    self.cut(*rect, largest(*radii), surface.scale);
                 }
                 DisplayItem::PopClip => {
                     self.clips.pop();
-                    rounded /= 2;
                 }
                 _ => self.follow(item, index, scopes, scroll),
             }
-            if self.clips.len() > 30 {
-                return None;
-            }
         }
-        if groups != 0 || rounded != 0 || turns != 0 {
+        if groups != 0 || turns != 0 {
             return None;
         }
         let region = hull.intersect(self.clip().inner)?;
@@ -284,6 +276,20 @@ impl Finder {
         };
         let target = shifted(region, by, &whole)?;
         Some(Moving { target, ..whole })
+    }
+
+    /// Starts a clip to `rect` without the rows of its corners, which are `round`.
+    fn cut(&mut self, rect: Rect, round: f32, scale: f32) {
+        let edges = physical(self.place().now, rect, scale);
+        let edges = Rect::new(
+            edges.x0,
+            edges.y0 + round * scale,
+            edges.x1,
+            edges.y1 - round * scale,
+        );
+        let mut clip = self.clip();
+        clip.inner = inside(edges).intersect(clip.inner).unwrap_or_default();
+        self.clips.push(clip);
     }
 
     /// Adds to the areas what the copy of `moving` gets wrong, or returns
@@ -553,16 +559,25 @@ fn inside(edges: Rect) -> PixelRect {
     }
 }
 
+/// Returns the largest radius of a corner.
+fn largest(radii: Corners) -> f32 {
+    let Corners {
+        top_left,
+        top_right,
+        bottom_right,
+        bottom_left,
+    } = radii;
+    top_left
+        .max(top_right)
+        .max(bottom_right)
+        .max(bottom_left)
+        .max(0.0)
+}
+
 /// Returns whether `region` lies inside the shape with these edges, away from
 /// its corners.
 fn is_inside(edges: Rect, radii: Corners, region: PixelRect, scale: f32) -> bool {
-    let radius = radii
-        .top_left
-        .max(radii.top_right)
-        .max(radii.bottom_right)
-        .max(radii.bottom_left)
-        .max(0.0)
-        * scale;
+    let radius = largest(radii) * scale;
     let holds = |across: f32, down: f32| {
         let edges = Rect::new(
             edges.x0 + across,
@@ -586,7 +601,13 @@ fn is_even(op: &PaintOp, shift: Shift, region: PixelRect, scale: f32) -> bool {
             edges.x1 - wide(widths.right),
             edges.y1 - wide(widths.bottom),
         );
-        is_inside(edges, radius, region, scale)
+        let least = widths
+            .left
+            .min(widths.right)
+            .min(widths.top)
+            .min(widths.bottom);
+        let round = Corners::all((largest(radius) - least.max(0.0)).max(0.0));
+        is_inside(edges, round, region, scale)
     };
     match op {
         PaintOp::FillRect { brush, .. }

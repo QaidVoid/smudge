@@ -13,7 +13,7 @@ use smudge_core::element::{AnyElement, Element, IntoElement, show};
 use smudge_core::geometry::{Color, PixelRect, Point, Size};
 use smudge_core::paint::FrameMoves;
 use smudge_core::reactive::{self, RwSignal, prelude::*};
-use smudge_core::style::{Edge, Edges, Length, Shadow, px};
+use smudge_core::style::{Edge, Edges, Length, Shadow, pct, px};
 use smudge_core::theme::{ColorScheme, ColorToken};
 use smudge_core::transform::Transform;
 use smudge_core::widget::{Panel, panel};
@@ -42,6 +42,8 @@ struct Look {
     /// The background and the corner radius of what holds the view, which clips
     /// the view when the last part is set.
     page: (Option<Color>, f32, bool),
+    /// The width of the border of what holds the view.
+    edge: f32,
     /// The opacity of what holds the view.
     opacity: f32,
     /// The degrees that what holds the view is turned by.
@@ -275,6 +277,11 @@ fn app(look: &Look, scale: f32) -> (App, Controls) {
         if let Some(color) = look.page.0 {
             page = page.background(color);
         }
+        if look.edge > 0.0 {
+            page = page
+                .border(look.edge)
+                .border_color(Color::rgba(90, 0, 60, 120));
+        }
         if look.turn != 0.0 {
             page = page.transform(Transform::new().rotate(look.turn));
         }
@@ -309,6 +316,8 @@ struct Targets {
     /// Whether a frame was left out since the last one that drew something. A
     /// frame without damage draws nothing, so it does not make up for that.
     behind: bool,
+    /// Whether the window shows what is behind it.
+    clear: bool,
 }
 
 impl Targets {
@@ -323,7 +332,16 @@ impl Targets {
             presents: 0,
             copied: 0,
             behind: false,
+            clear: false,
         }
+    }
+
+    /// Makes the window one that shows what is behind it.
+    fn see_through(mut self) -> Targets {
+        let (width, height) = (self.kept.width(), self.kept.height());
+        self.frames = CpuFrames::with_alpha(width, height, false);
+        self.clear = true;
+        self
     }
 
     /// Draws a frame everywhere and compares it with a full repaint. Returns how
@@ -361,8 +379,8 @@ impl Targets {
         let words: Vec<u8> = self.buffers[turn]
             .iter()
             .flat_map(|word| {
-                let [_, red, green, blue] = word.to_be_bytes();
-                [red, green, blue, 255]
+                let [alpha, red, green, blue] = word.to_be_bytes();
+                [red, green, blue, if self.clear { alpha } else { 255 }]
             })
             .collect();
         let what = format!("buffer {turn} of {}", self.buffers.len());
@@ -503,6 +521,7 @@ fn plain() -> Look {
         view: None,
         radius: 0.0,
         page: (None, 0.0, false),
+        edge: 0.0,
         opacity: 1.0,
         turn: 0.0,
         rows: 0,
@@ -540,6 +559,7 @@ fn any_look() -> impl Strategy<Value = Look> {
         proptest::option::of(any_color()),
         prop_oneof![5 => Just(0.0f32), 1 => Just(14.0)],
         any::<bool>(),
+        prop_oneof![3 => Just(0.0f32), 1 => Just(1.0), 1 => Just(2.5)],
     );
     (
         (place.clone(), place),
@@ -556,17 +576,21 @@ fn any_look() -> impl Strategy<Value = Look> {
         over,
     )
         .prop_map(
-            |(at, row, view, radius, page, (opacity, turn), rows, second, over)| Look {
-                at,
-                row,
-                view,
-                radius,
-                page,
-                opacity,
-                turn,
-                rows,
-                second,
-                over,
+            |(at, row, view, radius, page, (opacity, turn), rows, second, over)| {
+                let (color, round, clips, edge) = page;
+                Look {
+                    at,
+                    row,
+                    view,
+                    radius,
+                    page: (color, round, clips),
+                    edge,
+                    opacity,
+                    turn,
+                    rows,
+                    second,
+                    over,
+                }
             },
         )
 }
@@ -687,17 +711,72 @@ fn content_over_and_around_a_view_keeps_its_pixels() {
 }
 
 #[test]
-fn a_view_in_a_faded_rounded_or_turned_container_draws_its_damage() {
+fn a_view_in_a_rounded_container_moves_but_for_the_rows_of_the_corners() {
+    let rounded = Look {
+        page: (Some(Color::WHITE), 14.0, true),
+        ..plain()
+    };
+    let script = scrolls(&[10.0, 7.0, -5.0, 30.0, -12.0]);
+    for scale in [1.0, 2.0] {
+        assert_eq!(run(&rounded, scale, 1, &script), 5);
+    }
+    let (moves, damage) = one_scroll(&rounded);
+    let moves = moves.expect("nothing hinders the move");
+    let raster: u64 = moves.raster.iter().map(|rect| rect.area()).sum();
+    assert!(raster * 3 < damage, "{raster} of {damage} in {moves:?}");
+}
+
+#[test]
+fn a_page_in_a_round_window_with_a_frame_scrolls_as_cheap_as_in_a_square_one() {
+    let raster = |round: bool| {
+        TextSystem::bundled_only().install();
+        let offset = RwSignal::new(20.0);
+        let held = offset.clone();
+        let config = AppConfig {
+            viewport: Size::new(600.0, 500.0),
+            scale: 1.0,
+            clear_color: ColorToken::WINDOW.into(),
+            repaint: RepaintMode::Damage,
+        };
+        let mut app = App::new(config, move || {
+            let mut list = column();
+            for index in 0..60 {
+                list = list.child(label(format!("Row {index}")).height(px(20.0)));
+            }
+            scroll(list)
+                .offset(held)
+                .width(pct(100.0))
+                .height(pct(100.0))
+        });
+        app.set_window_frame(Some(Rc::new(move |content| {
+            let frame = smudge_widgets::window_frame(content);
+            let frame = if round { frame.floating() } else { frame };
+            frame.into_any()
+        })));
+        let mut targets = Targets::new(&app, 1);
+        if round {
+            targets = targets.see_through();
+        }
+        for _ in 0..3 {
+            targets.draw(&app.frame());
+        }
+        assert_eq!(app.frame_shape().borrow().is_some(), round);
+        offset.set(28.0);
+        let moves = targets.draw(&app.frame());
+        let moves = moves.expect("nothing hinders the move");
+        moves.raster.iter().map(|rect| rect.area()).sum::<u64>()
+    };
+    let (round, square) = (raster(true), raster(false));
+    assert!(round < square + 600 * 32, "{round} beside {square}");
+}
+
+#[test]
+fn a_view_in_a_faded_or_turned_container_draws_its_damage() {
     let faded = Look {
         opacity: 0.5,
         ..plain()
     };
     assert_eq!(one_scroll(&faded).0, None);
-    let rounded = Look {
-        page: (Some(Color::WHITE), 14.0, true),
-        ..plain()
-    };
-    assert_eq!(one_scroll(&rounded).0, None);
     let turned = Look {
         turn: 90.0,
         ..plain()
