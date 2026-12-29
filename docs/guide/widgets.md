@@ -752,6 +752,8 @@ Under them is `navigate_with_arrows(direction)`, which any container can use, so
 
 `tooltip_text(text)` shows a short text below any element once the pointer has rested on it for a moment, and hides it when the pointer leaves, on a press, and on Escape. The pointer passes through a tooltip to whatever lies under it, and a screen reader hears the text as the element's description. `tooltip(build)`, on any element, shows an element of your own the same way.
 
+`tooltip_on_focus()` shows the tooltip also while the element has the keyboard focus. It shows at once then, and a focus that a press brought shows none.
+
 The pointer rests for 600 milliseconds. `App::set_tooltip_delay` sets another time for the whole app, and `tooltip_delay` one for a single element, which goes before that of the app:
 
 ```rust
@@ -1055,7 +1057,7 @@ let form = column()
 `hyperlink(text, on_press)` is a label in the link color that runs the closure when a press releases over it, or when Enter or Space is pressed while it holds the focus. It underlines while the pointer hovers it or the keyboard focuses it, shows the pointing cursor, and is a Tab stop a screen reader hears as a link named by its text:
 
 ```rust
-use smudge::widgets::hyperlink;
+use smudge::widgets::{HyperlinkExt, hyperlink};
 
 const GUIDE: &str = "https://smudge.example/guide";
 
@@ -1065,10 +1067,13 @@ let link = hyperlink("Read the guide", || {
     // system's opener itself:
     #[cfg(target_os = "linux")]
     let _ = std::process::Command::new("xdg-open").arg(GUIDE).spawn();
-});
+})
+.destination(GUIDE);
 ```
 
 `spawn` hands back the opener process, which the app keeps or reaps when it exits; the sample drops it for brevity.
+
+`destination(address)` shows where the link leads in a tooltip, while the pointer rests on it and as soon as the keyboard focuses it. An address too long for the tooltip loses its middle, and a screen reader hears all of it as the description of the link.
 
 The link opens nothing on its own, so the same builder works wherever the app can follow a link, and the handler decides what following it means.
 

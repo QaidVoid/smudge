@@ -135,12 +135,12 @@ pub use smudge_text::{
     rich_text, selection_scope, text_area, text_input,
 };
 pub use smudge_widgets::{
-    ButtonExt, Canvas, CanvasExt, Column, Field, FieldExt, ImageExt, ImageSizeExt, ImageView,
-    Modal, Painter, Progress, RadioGroup, RangeSlider, ScrollAxis, ScrollExt, ScrollView, Spinner,
-    Split, SplitExt, TableView, ToastKind, Toasts, TreeView, button, canvas, collapsible,
-    color_picker, column, field, hyperlink, image, modal, progress, radio_group, range_slider, row,
-    scroll, separator, spacer, spinner, split, stack, table, toast_host, tree_view, virtual_list,
-    virtual_list_keyed, virtual_list_keyed_revealing,
+    ButtonExt, Canvas, CanvasExt, Column, Field, FieldExt, HyperlinkExt, ImageExt, ImageSizeExt,
+    ImageView, Modal, Painter, Progress, RadioGroup, RangeSlider, ScrollAxis, ScrollExt,
+    ScrollView, Spinner, Split, SplitExt, TableView, ToastKind, Toasts, TreeView, button, canvas,
+    collapsible, color_picker, column, field, hyperlink, image, modal, progress, radio_group,
+    range_slider, row, scroll, separator, spacer, spinner, split, stack, table, toast_host,
+    tree_view, virtual_list, virtual_list_keyed, virtual_list_keyed_revealing,
 };
 
 #[cfg(feature = "grid")]

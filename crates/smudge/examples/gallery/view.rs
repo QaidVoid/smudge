@@ -529,7 +529,8 @@ pub(crate) fn buttons_section(g: &Gallery) -> Element<Panel> {
             group(
                 "Links",
                 spread([
-                    hyperlink("Read the guide", || {}),
+                    hyperlink("Read the guide", || {})
+                        .destination("https://smudge.example/guide/widgets/links.html"),
                     hyperlink("Unreachable", || {})
                         .disabled(when(g.locked.clone()))
                         .disabled_style(|patch| patch.opacity(0.5))

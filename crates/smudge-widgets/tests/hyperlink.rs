@@ -10,14 +10,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use smudge_core::geometry::{Point, Rect, Size};
-use smudge_core::input::Key;
-use smudge_core::semantics::Role;
+use smudge_core::input::{Key, Modifiers};
+use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::Align;
 use smudge_core::theme::ColorToken;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{TextSystem, label};
-use smudge_widgets::{column, hyperlink};
+use smudge_widgets::{HyperlinkExt, column, hyperlink};
 
 /// The center of `rect`.
 fn center(rect: Rect) -> Point {
@@ -194,4 +194,125 @@ fn the_states_of_a_hyperlink_in_the_light_theme() {
 #[test]
 fn the_states_of_a_hyperlink_in_the_dark_theme() {
     insta::assert_binary_snapshot!(".png", states_window(ColorScheme::Dark).png());
+}
+
+const GUIDE: &str = "https://smudge.example/guide/widgets/links-and-separators.html";
+
+/// Two links in a column, the first with a destination, and a counter of its
+/// presses.
+fn window_with_destination() -> (Harness, Rc<Cell<u32>>) {
+    TextSystem::bundled_only().install();
+    let (opens, open) = counter();
+    let mut harness = Harness::new(400.0, 120.0, 1.0, move || {
+        column()
+            .align_items(Align::Start)
+            .child(hyperlink("Read the guide", open).destination(GUIDE))
+            .child(hyperlink("Contact", || {}))
+    });
+    harness.frame();
+    (harness, opens)
+}
+
+fn first_link(harness: &mut Harness) -> SemanticsNode {
+    let nodes = harness.app().semantics_nodes();
+    let link = nodes.into_iter().find(|node| node.role == Role::Link);
+    link.expect("a link")
+}
+
+/// The box and the text of the tooltip, when one shows.
+fn tooltip(harness: &mut Harness) -> Option<(Rect, Option<String>)> {
+    harness.settle();
+    let nodes = harness.app().semantics_nodes();
+    let at = nodes.iter().position(|node| node.role == Role::Tooltip)?;
+    let text = nodes[at..].iter().find_map(|node| node.value.clone());
+    Some((nodes[at].bounds, text))
+}
+
+#[test]
+fn the_destination_shows_while_the_pointer_rests_on_the_link() {
+    let (mut harness, _) = window_with_destination();
+    let link = first_link(&mut harness).bounds;
+    harness.move_to(center(link));
+    assert_eq!(tooltip(&mut harness), None);
+    harness.advance(std::time::Duration::from_millis(600));
+    let (bounds, text) = tooltip(&mut harness).expect("the destination shows");
+    assert_eq!(text.as_deref(), Some(GUIDE));
+    assert!(
+        bounds.width() <= 320.0 && bounds.height() < 40.0,
+        "{bounds:?}"
+    );
+    harness.move_to(Point { x: 390.0, y: 110.0 });
+    assert_eq!(tooltip(&mut harness), None);
+}
+
+#[test]
+fn the_destination_shows_while_the_keyboard_focuses_the_link() {
+    let (mut harness, _) = window_with_destination();
+    harness.press_key(Key::Tab);
+    let (_, text) = tooltip(&mut harness).expect("the destination shows at once");
+    assert_eq!(text.as_deref(), Some(GUIDE));
+    harness.press_key(Key::Tab);
+    assert_eq!(tooltip(&mut harness), None);
+    harness.press_key_with(
+        Key::Tab,
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    assert!(tooltip(&mut harness).is_some());
+    harness.press_key(Key::Escape);
+    assert_eq!(tooltip(&mut harness), None);
+}
+
+#[test]
+fn a_focused_link_keeps_its_destination_when_the_pointer_leaves() {
+    let (mut harness, _) = window_with_destination();
+    let link = first_link(&mut harness).bounds;
+    harness.press_key(Key::Tab);
+    harness.move_to(center(link));
+    harness.move_to(Point { x: 390.0, y: 110.0 });
+    assert!(tooltip(&mut harness).is_some());
+    harness.press_key(Key::Tab);
+    assert_eq!(tooltip(&mut harness), None);
+}
+
+#[test]
+fn a_press_opens_the_link_and_hides_its_destination() {
+    let (mut harness, opens) = window_with_destination();
+    let link = first_link(&mut harness).bounds;
+    harness.move_to(center(link));
+    harness.advance(std::time::Duration::from_millis(600));
+    assert!(tooltip(&mut harness).is_some());
+    harness.click(center(link));
+    assert_eq!(opens.get(), 1);
+    assert_eq!(tooltip(&mut harness), None);
+}
+
+#[test]
+fn a_screen_reader_hears_the_whole_destination() {
+    let (mut harness, _) = window_with_destination();
+    let link = first_link(&mut harness);
+    assert_eq!(link.description.as_deref(), Some(GUIDE));
+}
+
+#[test]
+fn the_destination_has_the_color_of_plain_text_and_not_of_the_link() {
+    TextSystem::bundled_only().install();
+    let mut harness = Harness::new(400.0, 120.0, 1.0, || {
+        column()
+            .child(hyperlink("Read the guide", || {}).destination(GUIDE))
+            .child(label("Plain").text_color(ColorToken::TEXT))
+    });
+    harness.press_key(Key::Tab);
+    harness.settle();
+    let colors: Vec<_> = smudge_test::drawn::drawn_runs(harness.list())
+        .iter()
+        .map(|run| run.color)
+        .collect();
+    let [link, plain, destination] = colors[..] else {
+        panic!("one run for each text: {colors:?}");
+    };
+    assert_ne!(link, plain);
+    assert_eq!(destination, plain);
 }

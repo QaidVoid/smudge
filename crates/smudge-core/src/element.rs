@@ -5128,8 +5128,27 @@ impl<W: Widget> Element<W> {
     /// ```
     pub fn tooltip_delay(mut self, delay: std::time::Duration) -> Self {
         let watchers = self.handlers.watchers.get_or_insert_default();
-        let own = watchers.tooltip_delay.get_or_insert_default();
-        own.set(Some(delay));
+        let own = watchers.tooltips.get_or_insert_default();
+        own.delay.set(Some(delay));
+        self
+    }
+
+    /// Shows the [`tooltip`](Self::tooltip) of this node also while it has the
+    /// keyboard focus, for a text that helps to decide whether to press it.
+    ///
+    /// It shows at once when the keyboard moves the focus here and goes when
+    /// the focus does, unless the pointer still rests on the node. A focus that
+    /// a press brought shows nothing. This can come before or after the tooltip.
+    ///
+    /// ```
+    /// use smudge_core::widget::panel;
+    ///
+    /// let save = panel().focusable().tooltip(panel).tooltip_on_focus();
+    /// ```
+    pub fn tooltip_on_focus(mut self) -> Self {
+        let watchers = self.handlers.watchers.get_or_insert_default();
+        let own = watchers.tooltips.get_or_insert_default();
+        own.on_focus.set(true);
         self
     }
 
@@ -5147,18 +5166,29 @@ impl<W: Widget> Element<W> {
         let wait = Rc::new(std::cell::Cell::new(0u64));
         let (shows, hover_wait) = (open.clone(), Rc::clone(&wait));
         let watchers = self.handlers.watchers.get_or_insert_default();
-        let delay = Rc::clone(watchers.tooltip_delay.get_or_insert_default());
+        let rules = Rc::clone(watchers.tooltips.get_or_insert_default());
+        let [hovered, focused] = std::array::from_fn(|_| Rc::new(std::cell::Cell::new(false)));
+        let (rests, holds) = (Rc::clone(&hovered), Rc::clone(&focused));
+        let (keeps, focus_rules) = (open.clone(), Rc::clone(&rules));
+        watchers.keyboard_focus.push(Box::new(move |on| {
+            let on = on && focus_rules.on_focus.get();
+            if holds.replace(on) != on && (on || !rests.get()) && keeps.get() != on {
+                keeps.set(on);
+            }
+        }));
         watchers.hover.push(Box::new(move |inside| {
             hover_wait.set(hover_wait.get() + 1);
+            hovered.set(inside);
             if !inside {
-                if shows.get() {
+                if shows.get() && !focused.get() {
                     shows.set(false);
                 }
                 return;
             }
             let (expected, current, opens) =
                 (hover_wait.get(), Rc::clone(&hover_wait), shows.clone());
-            let delay = delay.get().unwrap_or_else(crate::timer::tooltip_delay);
+            let delay = rules.delay.get();
+            let delay = delay.unwrap_or_else(crate::timer::tooltip_delay);
             crate::timer::after(delay, move || {
                 if current.get() == expected {
                     opens.set(true);

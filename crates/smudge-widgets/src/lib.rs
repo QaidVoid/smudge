@@ -80,7 +80,7 @@ pub use date_field::{date_field, time_field};
 pub use dock::{Dock, DockExt, DockPanel, dock};
 pub use dropdown::{TooltipExt, dropdown};
 pub use field::{Field, FieldExt, field};
-pub use hyperlink::hyperlink;
+pub use hyperlink::{HyperlinkExt, hyperlink};
 pub use image::{ImageExt, ImageSizeExt, ImageView, image};
 pub use menu::{
     ContextMenuExt, MenuBar, MenuItem, menu, menu_bar, menu_check_item, menu_item, menu_separator,

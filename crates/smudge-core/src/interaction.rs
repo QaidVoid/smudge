@@ -387,6 +387,24 @@ pub(crate) struct ExactSize {
     pub(crate) handler: Box<dyn FnMut(Size)>,
 }
 
+/// Tells each of `watchers` whether the node has what they watch, inside the
+/// owner of the node.
+#[cfg_attr(target_family = "wasm", inline(never))]
+fn run_watchers(owner: &crate::reactive::Owner, watchers: &mut [Box<dyn FnMut(bool)>], on: bool) {
+    for watcher in watchers {
+        owner.call(|| watcher(on));
+    }
+}
+
+/// When the tooltips of a node show.
+#[derive(Default)]
+pub(crate) struct TooltipRules {
+    /// How long the pointer rests first, or `None` for the time of the app.
+    pub(crate) delay: Cell<Option<std::time::Duration>>,
+    /// Whether the keyboard focus shows them too.
+    pub(crate) on_focus: Cell<bool>,
+}
+
 /// Input and layout observers and fallback handlers that leave ordinary
 /// handlers in place.
 #[derive(Default)]
@@ -404,9 +422,9 @@ pub(crate) struct Watchers {
     pub(crate) height_follows_text: bool,
     /// Keeps the node at an edge of the scroll view around it.
     pub(crate) sticky: Option<super::sticky::Sticky>,
-    /// How long the pointer rests before the tooltips of the node show, which
-    /// they read when it enters.
-    pub(crate) tooltip_delay: Option<Rc<Cell<Option<std::time::Duration>>>>,
+    /// When the tooltips of the node show, which they read when the pointer
+    /// enters and when the focus comes.
+    pub(crate) tooltips: Option<Rc<TooltipRules>>,
     /// Clears state armed by a cancelled primary press.
     pub(crate) pointer_cancel: Option<Box<dyn FnMut()>>,
     /// Scrolls the node under a finger, or leaves a drag to the ancestors.
@@ -433,6 +451,8 @@ pub(crate) struct Watchers {
     /// Run with the node's handler when it enters or leaves the hovered
     /// chain.
     pub(crate) hover: Vec<Box<dyn FnMut(bool)>>,
+    /// Run when the node gains or loses the look of keyboard focus.
+    pub(crate) keyboard_focus: Vec<Box<dyn FnMut(bool)>>,
     /// Run when a press of any button begins on the node or a descendant.
     pub(crate) press: Vec<Box<dyn FnMut()>>,
     /// Runs with the node's rectangle in paint coordinates after a layout
@@ -2903,6 +2923,11 @@ impl WidgetTree {
         if !node.interaction.set(bit, on) {
             return;
         }
+        if bit == Interaction::KEYBOARD_FOCUS
+            && let Some(watchers) = node.handlers.watchers.as_deref_mut()
+        {
+            run_watchers(&node.owner, &mut watchers.keyboard_focus, on);
+        }
         let recheck_clip = bit == Interaction::DISABLED
             || (bit == Interaction::HOVERED && !on && node.interaction.has(Interaction::DISABLED));
         self.interaction_style_changed(id, bit, recheck_clip);
@@ -2956,9 +2981,7 @@ impl WidgetTree {
                     on_hover(hovered);
                 }
                 if let Some(watchers) = handlers.watchers.as_deref_mut() {
-                    for watcher in &mut watchers.hover {
-                        owner.call(|| watcher(hovered));
-                    }
+                    run_watchers(&owner, &mut watchers.hover, hovered);
                 }
             });
         });

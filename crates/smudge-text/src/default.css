@@ -15,6 +15,7 @@ tooltip {
     padding: var(--space-small) var(--space-medium);
     margin: 4px;
     background-color: var(--surface);
+    color: var(--text);
     border-width: 1px;
     border-color: var(--border);
     border-radius: var(--radius-small);

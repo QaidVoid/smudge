@@ -661,7 +661,7 @@ fn sticky_header_sample() {
 
 #[test]
 fn hyperlink_sample() {
-    use smudge::widgets::hyperlink;
+    use smudge::widgets::{HyperlinkExt, hyperlink};
 
     const GUIDE: &str = "https://smudge.example/guide";
 
@@ -671,7 +671,8 @@ fn hyperlink_sample() {
         // system's opener itself:
         #[cfg(target_os = "linux")]
         let _ = std::process::Command::new("xdg-open").arg(GUIDE).spawn();
-    });
+    })
+    .destination(GUIDE);
 }
 
 #[test]
