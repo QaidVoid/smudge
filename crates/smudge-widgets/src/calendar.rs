@@ -175,7 +175,9 @@ calendar_ext!(Calendar, TextInput);
 ///
 /// The arrow keys walk the days, Home and End go to the ends of the week, and
 /// Page Up and Page Down by a month, or by a year with Shift. Enter, Space or a
-/// press picks a day. The buttons beside the name of the month go to the months
+/// press picks a day. Enter on the day that is picked already goes on to the
+/// handlers around the calendar, such as the default button of a dialog. The
+/// buttons beside the name of the month go to the months
 /// around it. A press on the name shows the months of the year to choose from,
 /// and the buttons then go by a year.
 ///
@@ -326,7 +328,7 @@ pub(crate) fn build(
         .child(step(Shape::Back, -1))
         .child(title)
         .child(step(Shape::Forward, 1));
-    let mut grid = grid(&state, picked);
+    let mut grid = grid(&state, picked, !autofocus);
     if autofocus {
         grid = grid.autofocus();
     }
@@ -352,7 +354,8 @@ pub(crate) fn build(
 }
 
 /// Builds the days of a month and the months of a year, of which one shows.
-fn grid(state: &State, picked: Rc<dyn Fn()>) -> Element<Panel> {
+/// With `passes_enter`, Enter on the picked day goes on to the handlers around.
+fn grid(state: &State, picked: Rc<dyn Fn()>, passes_enter: bool) -> Element<Panel> {
     let pick: Rc<dyn Fn(Date)> = {
         let state = state.clone();
         Rc::new(move |date| {
@@ -417,6 +420,9 @@ fn grid(state: &State, picked: Rc<dyn Fn()>) -> Element<Panel> {
                 Key::Enter | Key::Space if months => {
                     keys.months.set(false);
                     return Handled::Yes;
+                }
+                Key::Enter if passes_enter && keys.date.get() == Some(cursor) => {
+                    return Handled::No;
                 }
                 Key::Enter | Key::Space => {
                     pick(cursor);

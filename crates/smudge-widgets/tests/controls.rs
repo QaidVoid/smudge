@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use smudge_core::geometry::Point;
-use smudge_core::input::{InputEvent, Key, Modifiers};
+use smudge_core::input::{Handled, InputEvent, Key, Modifiers};
 use smudge_core::reactive::{RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Checked, Role, SemanticsNode};
 use smudge_core::style::{Align, px};
@@ -181,6 +181,30 @@ fn a_number_field_reads_typed_text_on_enter_and_when_the_focus_leaves() {
         Some("100"),
         "text that is no number goes back to the number"
     );
+}
+
+#[test]
+fn enter_in_a_number_field_goes_on_to_the_form_with_the_number_read() {
+    let value = RwSignal::new(12.0);
+    let submitted = RwSignal::new(None);
+    let seen = submitted.clone();
+    let mut harness = window(move || {
+        let (bound, value, submit) = (value.clone(), value.clone(), seen.clone());
+        panel()
+            .on_unhandled_key(move |event| {
+                if event.key != Key::Enter {
+                    return Handled::No;
+                }
+                submit.set(Some(value.get()));
+                Handled::Yes
+            })
+            .child(number_field("Width", bound, 1.0..=100.0, 1.0))
+    });
+    let field = with_role(&mut harness, Role::SpinButton);
+    harness.click(middle(&field));
+    retype(&mut harness, "40");
+    harness.press_key(Key::Enter);
+    assert_eq!(submitted.get(), Some(40.0));
 }
 
 #[test]

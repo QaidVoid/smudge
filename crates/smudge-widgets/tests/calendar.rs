@@ -2,7 +2,7 @@
 //! touch and screen reader.
 
 use smudge_core::geometry::{Point, Size};
-use smudge_core::input::{Key, Modifiers};
+use smudge_core::input::{Handled, Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, WritingDirection};
@@ -162,6 +162,33 @@ fn the_keys_walk_the_days_and_enter_picks_one() {
     value.set(date(2030, 1, 1));
     harness.settle();
     assert_eq!(active(&mut harness), "Tuesday 1 January 2030");
+}
+
+#[test]
+fn enter_on_the_picked_day_goes_on_to_what_is_around_the_calendar() {
+    TextSystem::bundled_only().install();
+    let value = RwSignal::new(date(2026, 3, 9));
+    let accepted = RwSignal::new(0);
+    let (days, accept) = (value.clone(), accepted.clone());
+    let mut harness = Harness::new(320.0, 320.0, 1.0, move || {
+        panel()
+            .on_unhandled_key(move |event| {
+                if event.key != Key::Enter {
+                    return Handled::No;
+                }
+                accept.update(|count| *count += 1);
+                Handled::Yes
+            })
+            .child(calendar(days))
+    });
+    harness.settle();
+    click(&mut harness, "Tuesday 10 March 2026");
+    press(&mut harness, Key::ArrowRight);
+    press(&mut harness, Key::Enter);
+    assert_eq!(value.get(), date(2026, 3, 11));
+    assert_eq!(accepted.get(), 0, "this Enter picks the day");
+    press(&mut harness, Key::Enter);
+    assert_eq!(accepted.get(), 1);
 }
 
 #[test]

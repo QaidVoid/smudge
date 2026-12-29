@@ -1548,7 +1548,7 @@ impl IntoElement for NumberField {
                     Key::PageDown => -10.0,
                     Key::Enter => {
                         enter();
-                        return Handled::Yes;
+                        return Handled::No;
                     }
                     _ => return Handled::No,
                 };
@@ -1589,7 +1589,8 @@ impl IntoElement for NumberField {
 /// Creates a field named `name` that holds a number of `range`, in steps
 /// of `step`, bound to `value`.
 ///
-/// The text can be typed. It is read when Enter is pressed and when the
+/// The text can be typed. It is read when Enter is pressed, which then goes on
+/// to the handlers around the field, and when the
 /// focus leaves the field after an edit: a number is moved onto a step of
 /// the range, as a [`slider`] does, and text that is no number puts the
 /// field back to `value`. Without an edit neither writes `value`, so a
