@@ -8,6 +8,7 @@
 //! size and its subpixel phase.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use smudge_core::brush::Brush;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
@@ -17,6 +18,7 @@ use smudge_core::style::Edges;
 
 use crate::glyph_cache::{GlyphCache, MAX_GLYPH_SIZE, MaskKey, Pixels};
 use crate::gradients::Shade;
+use crate::paths::{PathKey, PathScratch, Source};
 use crate::renderer::ShownGlow;
 
 /// The largest glyph position, in physical pixels from the surface origin,
@@ -886,54 +888,6 @@ fn composite(
     }
 }
 
-/// How many paints pass between two looks at how much path scratch is used.
-const PATH_WINDOW: u32 = 32;
-
-/// The pixels a path is rasterized into, reused between paints.
-///
-/// The buffer covers a whole path, so one window-sized path would otherwise
-/// hold a surface's worth of pixels on every thread that painted it. Every
-/// [`PATH_WINDOW`] paints it shrinks to the largest path of those paints, so
-/// a path drawn at least that often never allocates again, and an unused
-/// buffer is gone within twice as many paints.
-#[derive(Default)]
-pub(crate) struct PathScratch {
-    /// Premultiplied RGBA8 pixels of the last path, row-major.
-    pixels: Vec<u8>,
-    /// The most bytes a path needed since the buffer last shrank.
-    largest: usize,
-    /// The paints since the buffer last shrank.
-    paints: u32,
-}
-
-impl PathScratch {
-    /// Returns `length` transparent bytes for the next path.
-    fn take(&mut self, length: usize) -> &mut [u8] {
-        self.largest = self.largest.max(length);
-        self.pixels.clear();
-        self.pixels.resize(length, 0);
-        &mut self.pixels
-    }
-
-    /// Ends a paint, whether or not it drew a path, and shrinks the buffer
-    /// when the paint is the last of its window.
-    pub(crate) fn settle(&mut self) {
-        self.paints += 1;
-        if self.paints == PATH_WINDOW {
-            self.pixels.clear();
-            self.pixels.shrink_to(self.largest);
-            self.largest = 0;
-            self.paints = 0;
-        }
-    }
-
-    /// Returns how many bytes the buffer holds.
-    #[cfg(test)]
-    pub(crate) fn capacity(&self) -> usize {
-        self.pixels.capacity()
-    }
-}
-
 /// Where a path goes.
 #[derive(Copy, Clone)]
 struct PathPlace {
@@ -1151,7 +1105,7 @@ impl Canvas<'_> {
     /// gives the same bytes as a full one: rasterizing just the area would
     /// move the path by the area's corner, which rounds its coordinates
     /// differently.
-    fn draw_path(&mut self, paint: &PathPaint, area: PixelRect, offset: Shift) {
+    fn draw_path(&mut self, paint: &Arc<PathPaint>, area: PixelRect, offset: Shift) {
         if !paint.path.is_drawable() {
             return;
         }
@@ -1166,9 +1120,6 @@ impl Canvas<'_> {
         if x0 >= x1 || y0 >= y1 {
             return;
         }
-        let Some(path) = skia_path(&paint.path) else {
-            return;
-        };
         let place = PathPlace {
             bounds: PixelRect {
                 x: x0,
@@ -1184,20 +1135,18 @@ impl Canvas<'_> {
         let stroke = paint.stroke.as_ref().filter(sharp);
         let shaded = |brush: Option<&Brush>| brush.and_then(Brush::gradient).is_some();
         if shaded(fill) || shaded(stroke.map(|stroke| &stroke.brush)) {
-            self.draw_parts(paint, &path, (fill, None), place);
-            self.draw_parts(paint, &path, (None, stroke), place);
+            self.draw_parts(paint, (fill, None), place);
+            self.draw_parts(paint, (None, stroke), place);
         } else {
-            self.draw_parts(paint, &path, (fill, stroke), place);
+            self.draw_parts(paint, (fill, stroke), place);
         }
     }
 
-    /// Draws the fill, the stroke or both of `path`, the outline of `paint`.
-    /// Both only when neither is a gradient, which colors all that the buffer
-    /// holds.
+    /// Draws the fill, the stroke or both of `paint`. Both only when neither is a
+    /// gradient, which colors all that the buffer holds.
     fn draw_parts(
         &mut self,
-        paint: &PathPaint,
-        path: &tiny_skia::Path,
+        paint: &Arc<PathPaint>,
         (fill, stroke): (Option<&Brush>, Option<&Stroke>),
         place: PathPlace,
     ) {
@@ -1210,11 +1159,76 @@ impl Canvas<'_> {
             origin,
             area,
         } = place;
+        let Some(area) = area.intersect(bounds) else {
+            return;
+        };
+        let scale = self.scale;
+        let key = PathKey {
+            paint: Arc::clone(paint),
+            parts: (fill.is_some(), stroke.is_some()),
+            bounds,
+            origin,
+            scale,
+        };
+        let kept = match self.paths.source(&key, area) {
+            Source::Kept(at) => Some(at),
+            Source::New(keeps) => {
+                if !self.rasterize(paint, (fill, stroke), place) {
+                    return;
+                }
+                let (width, height) = self.surface;
+                let most = u64::from(width) * u64::from(height);
+                keeps.filter(|at| self.paths.keep(*at, most))
+            }
+        };
+        let ink = |target: &mut [u8; 4], x: u32, y: u32, pixel: [u8; 4]| match &shade {
+            Some(shade) => {
+                let color = shade.at(Point {
+                    x: (x as f32 + 0.5) / scale - origin.x,
+                    y: (y as f32 + 0.5) / scale - origin.y,
+                });
+                blend_image(target, color, u32::from(pixel[3]));
+            }
+            None => blend_image(target, pixel, 255),
+        };
+        let from = area.x - bounds.x;
+        for y in area.y..area.y + area.height {
+            let start = self.index(area.x, y);
+            let row = &mut self.pixels[start..start + area.width as usize * 4];
+            let row = row.as_chunks_mut::<4>().0;
+            if let Some(at) = kept {
+                for &(x, pixel) in self.paths.row(at, y - bounds.y, from, from + area.width) {
+                    ink(&mut row[(x - from) as usize], bounds.x + x, y, pixel);
+                }
+                continue;
+            }
+            let source = ((y - bounds.y) * bounds.width + from) as usize;
+            let source = &self.paths.pixels()[source..source + area.width as usize];
+            for (x, (target, pixel)) in (area.x..).zip(row.iter_mut().zip(source)) {
+                if pixel[3] != 0 {
+                    ink(target, x, y, *pixel);
+                }
+            }
+        }
+    }
+
+    /// Rasterizes the fill, the stroke or both of `paint` into the path buffer
+    /// and returns whether there is something in it.
+    fn rasterize(
+        &mut self,
+        paint: &PathPaint,
+        (fill, stroke): (Option<&Brush>, Option<&Stroke>),
+        place: PathPlace,
+    ) -> bool {
+        let Some(path) = skia_path(&paint.path) else {
+            return false;
+        };
+        let PathPlace { bounds, origin, .. } = place;
         let scale = self.scale;
         let pixels = self.paths.take(bounds.area() as usize * 4);
         let pixmap = tiny_skia::PixmapMut::from_bytes(pixels, bounds.width, bounds.height);
         let Some(mut pixmap) = pixmap else {
-            return;
+            return false;
         };
         let transform = tiny_skia::Transform::from_row(
             scale,
@@ -1230,43 +1244,18 @@ impl Canvas<'_> {
                 FillRule::EvenOdd => tiny_skia::FillRule::EvenOdd,
                 _ => tiny_skia::FillRule::Winding,
             };
-            pixmap.fill_path(path, &solid(brush), rule, transform, None);
+            pixmap.fill_path(&path, &solid(brush), rule, transform, None);
         }
         if let Some(stroke) = stroke {
             pixmap.stroke_path(
-                path,
+                &path,
                 &solid(&stroke.brush),
                 &skia_stroke(stroke, &paint.path),
                 transform,
                 None,
             );
         }
-        let Some(area) = area.intersect(bounds) else {
-            return;
-        };
-        let source = self.paths.pixels.as_chunks::<4>().0;
-        for y in area.y..area.y + area.height {
-            let from = ((y - bounds.y) * bounds.width + (area.x - bounds.x)) as usize;
-            let start = self.index(area.x, y);
-            let row = &mut self.pixels[start..start + area.width as usize * 4];
-            let row = row.as_chunks_mut::<4>().0.iter_mut();
-            let source = &source[from..from + area.width as usize];
-            for (x, (target, pixel)) in (area.x..).zip(row.zip(source)) {
-                if pixel[3] == 0 {
-                    continue;
-                }
-                match &shade {
-                    Some(shade) => {
-                        let color = shade.at(Point {
-                            x: (x as f32 + 0.5) / scale - origin.x,
-                            y: (y as f32 + 0.5) / scale - origin.y,
-                        });
-                        blend_image(target, color, u32::from(pixel[3]));
-                    }
-                    None => blend_image(target, *pixel, 255),
-                }
-            }
-        }
+        true
     }
 
     /// Draws `image` stretched over a rounded rectangle, into `area`.

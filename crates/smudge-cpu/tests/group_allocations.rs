@@ -1,7 +1,8 @@
 //! A frame must not allocate to draw groups, once their layers exist, nor to
 //! draw a list without any, nor to draw a clip whose edge falls inside a
 //! pixel once its boundary buffer exists, nor to draw a glow that did not
-//! change. Path frames must keep reusing the buffer they rasterize into.
+//! change. Path frames must keep reusing the buffer they rasterize into, and a
+//! part of a path that stays the same must draw without any allocation.
 //!
 //! This file is its own test binary so that its counting allocator sees no
 //! other test's allocations while it measures.
@@ -178,4 +179,34 @@ fn frames_with_and_without_groups_allocate_nothing_once_warm() {
         counts.iter().all(|count| *count == counts[0]),
         "a repeated path never replaces its buffer, {counts:?}"
     );
+
+    let line = Path::polyline((0..60).map(|at| Point {
+        x: at as f32 * 2.0,
+        y: 30.0 + (at * 17 % 80) as f32,
+    }));
+    let mut plot = DisplayList::new();
+    let stroke = Stroke::new(2.0, Color::BLACK);
+    plot.push_op(PaintOp::Path(Arc::new(PathPaint::stroked(line, stroke))));
+    plot.finish();
+    let mut renderer = CpuRenderer::new(128, 128);
+    let mut draw = |x| {
+        renderer.render(&FrameOutput {
+            externals: &ExternalTable::default(),
+            list: &plot,
+            damage: &[PixelRect {
+                x,
+                y: 0,
+                width: 3,
+                height: 128,
+            }],
+            full: false,
+            clear_color: Color::WHITE,
+            scale: 1.0,
+        });
+    };
+    (0..2).for_each(&mut draw);
+    let before = ALLOCATIONS.load(Ordering::Relaxed);
+    (2..120).for_each(&mut draw);
+    let after = ALLOCATIONS.load(Ordering::Relaxed);
+    assert_eq!(after - before, 0, "parts of a line that stays the same");
 }
