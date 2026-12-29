@@ -35,7 +35,7 @@ use crate::layers::{
     PLAIN, WIDE, answers_a_new_size_with_its_own_picture, exit, listen_for, monitor, offer, said,
     settle, shown, start_with, strip,
 };
-use crate::linux::{Check, this};
+use crate::linux::{Check, keeps_to_its_monitor, this};
 use crate::popups::button;
 use crate::scripted::{Desk, Offer, Screen, Scripted, Token, Toplevel};
 use crate::server::screen::Picture;
@@ -43,6 +43,10 @@ use crate::server::{Client, Wayland, wait_for};
 use crate::wayland;
 
 pub(crate) const CHECKS: &[(&str, Check)] = &[
+    (
+        "a_compositor_that_asks_for_frames_at_once_gets_those_of_a_monitor",
+        a_compositor_that_asks_for_frames_at_once_gets_those_of_a_monitor,
+    ),
     (
         "a_window_opens_in_the_order_the_protocol_asks_for",
         a_window_opens_in_the_order_the_protocol_asks_for,
@@ -333,6 +337,12 @@ pub(crate) fn wait_for_size(compositor: &Scripted, at: usize, size: (i32, i32)) 
         let picture = desk.surfaces.get(at)?.picture.as_ref()?;
         (picture.size == size).then_some(())
     });
+}
+
+fn a_compositor_that_asks_for_frames_at_once_gets_those_of_a_monitor() -> Result<(), String> {
+    let compositor = Scripted::start("at-once", offer(&[PLAIN]));
+    keeps_to_its_monitor(compositor.client(&this("animates-window")));
+    Ok(())
 }
 
 fn a_window_opens_in_the_order_the_protocol_asks_for() -> Result<(), String> {

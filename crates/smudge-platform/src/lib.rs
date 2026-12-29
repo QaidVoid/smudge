@@ -276,7 +276,7 @@ mod reader;
 #[cfg_attr(target_os = "windows", allow(unsafe_code))]
 mod reduced_motion;
 mod renderer;
-#[cfg(all(feature = "x11", target_os = "linux"))]
+#[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "linux"))]
 mod rhythm;
 #[cfg(all(
     test,

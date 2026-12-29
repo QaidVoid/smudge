@@ -147,7 +147,7 @@ use self::window::News;
 use crate::backend::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker};
 use crate::bell::Bell;
 use crate::color_scheme::Watch;
-use crate::driver::{Driver, FIRST_FRAME_HOLD, Setup, Wanted};
+use crate::driver::{Driver, FIRST_FRAME_HOLD, Setup, Wanted, earliest};
 use crate::error::{BackendError, PlatformError};
 use crate::shm::OutgoingBuffer;
 use crate::wayland_data_device::WaylandDataDevice;
@@ -1106,7 +1106,7 @@ impl Run {
         let (drew, ends) = (Cell::new(false), Cell::new(false));
         let kept = self.state.0.kept.borrow().as_ref().map(|(key, _)| *key);
         self.each(driver, |driver, surface, window| {
-            if window.take_redraw() {
+            if window.take_redraw(Instant::now()) {
                 driver.event(surface, BackendEvent::Redraw(None));
                 drew.set(true);
                 ends.set(ends.get() || kept.is_some_and(|key| window.is(key)));
@@ -1121,9 +1121,10 @@ impl Run {
 
     /// Sleeps until `until` or the next news, whichever comes first.
     fn sleep(&mut self, driver: &mut Driver, until: Option<Instant>) -> Result<(), PlatformError> {
-        let busy = Cell::new(false);
+        let (busy, due) = (Cell::new(false), Cell::new(None));
         self.each(driver, |_, _, window| {
-            busy.set(busy.get() || window.is_busy())
+            busy.set(busy.get() || window.is_busy());
+            due.set(earliest(due.get(), window.next_frame()));
         });
         let writes = match self.connection.flush() {
             Err(WaylandError::Io(error)) if error.kind() == ErrorKind::WouldBlock => PollFlags::OUT,
@@ -1143,6 +1144,7 @@ impl Run {
         let token = self.state.0.next_token();
         let lock = self.state.0.lock.as_ref().and_then(SessionLock::next);
         let until = until.into_iter().chain(repeat).chain(token).chain(lock);
+        let until = until.chain(due.get());
         let until = until.min();
         let left = until.map(|until| until.saturating_duration_since(Instant::now()));
         let left = if busy.get() {

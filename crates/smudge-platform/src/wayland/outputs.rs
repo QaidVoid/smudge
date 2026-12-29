@@ -149,6 +149,14 @@ impl Outputs {
             .map(|monitor| monitor.id)
     }
 
+    /// Returns how often the monitor behind `handle` shows a new picture, in thousandths
+    /// of a hertz, if it says so.
+    pub(super) fn refresh_rate(&self, handle: &WlOutput) -> Option<u32> {
+        let mut each = self.monitors.iter();
+        let monitor = each.find(|monitor| monitor.handle == *handle)?;
+        u32::try_from(monitor.draft.refresh).ok()
+    }
+
     /// Returns the scale of the monitor `id`, or that of the only one, in steps
     /// of 1/[`SCALE_STEPS`].
     pub(super) fn likely_scale(&self, id: Option<OutputId>) -> Option<u32> {

@@ -34,6 +34,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
     self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1,
 };
+use web_time::Instant;
 
 use super::blur::Blurred;
 use super::lock::Guard;
@@ -57,6 +58,7 @@ use crate::raw_handle::OwnedSurface;
 #[cfg(feature = "a11y")]
 use crate::reader::Reader;
 use crate::renderer::RendererChoice;
+use crate::rhythm::Rhythm;
 use crate::wayland_data_device::WaylandDataDevice;
 use smudge_core::app::DragOut;
 
@@ -293,6 +295,9 @@ pub(crate) struct Shown {
     redraw: Cell<bool>,
     /// Whether the compositor will tell when to draw the next frame.
     waits: Cell<bool>,
+    /// When the next frame can start by the clock of this machine, because some
+    /// compositors ask for it at once.
+    rhythm: Rhythm,
 }
 
 /// What happened to a window since the run loop last looked.
@@ -432,6 +437,7 @@ impl Shown {
         for flag in [&self.outdated, &self.closed, &self.redraw, &self.waits] {
             flag.set(false);
         }
+        self.rhythm.reset();
         self.cursor.set(Cursor::Default);
         self.cursor_visible.set(true);
     }
@@ -960,9 +966,13 @@ impl Shown {
         self.redraw.get()
     }
 
-    /// Returns whether to draw a frame now, which answers the wish for one.
-    pub(super) fn take_redraw(&self) -> bool {
-        self.draws() && self.redraw.take()
+    /// Returns whether to draw a frame at `now`, which answers the wish for one.
+    pub(super) fn take_redraw(&self, now: Instant) -> bool {
+        let draws = self.draws(now) && self.redraw.take();
+        if draws {
+            self.rhythm.begin(now);
+        }
+        draws
     }
 
     /// Returns `heard`, unless it comes too early for the window, because its first
@@ -1007,17 +1017,41 @@ impl Shown {
         objects.map_or_else(Vec::new, |objects| seats.greet(objects.key, Vec::new()))
     }
 
-    /// Returns whether a frame is asked for and can be drawn now.
-    fn draws(&self) -> bool {
-        self.redraw.get() && !self.is_blocked()
+    /// Returns whether a frame is asked for and can be drawn at `now`.
+    fn draws(&self, now: Instant) -> bool {
+        self.redraw.get() && !self.is_blocked(now)
+    }
+
+    /// Returns when to draw the frame that is asked for, if only time holds it back.
+    pub(super) fn next_frame(&self) -> Option<Instant> {
+        let waits = self.redraw.get() && !self.is_held();
+        self.rhythm.due().filter(|_| waits)
+    }
+
+    /// Returns whether no other frame can be drawn at `now`, because the last one shows
+    /// too short a time or nobody sees the window. The compositor waits for one of
+    /// another size.
+    fn is_blocked(&self, now: Instant) -> bool {
+        self.is_held() || self.rhythm.is_early(now) && !self.is_unanswered()
     }
 
     /// Returns whether the window shows a frame and the compositor wants no other
     /// one now, because it has not drawn that one yet or nobody sees the window.
-    fn is_blocked(&self) -> bool {
+    fn is_held(&self) -> bool {
         let toplevel = self.toplevel.as_ref();
         let suspended = toplevel.is_some_and(Toplevel::is_suspended);
         self.waits.get() || suspended && self.with_role(|_| ()).is_some()
+    }
+
+    /// Returns how often the fastest monitor that shows the window has a new picture,
+    /// in thousandths of a hertz.
+    fn refresh_rate(&self) -> Option<u32> {
+        let outputs = self.shell.outputs.borrow();
+        let entered = self.entered.borrow();
+        let rates = entered
+            .iter()
+            .filter_map(|handle| outputs.refresh_rate(handle));
+        rates.max()
     }
 
     /// Asks the compositor to tell with the next commit when to draw again.
@@ -1026,13 +1060,18 @@ impl Shown {
             && !self.waits.replace(true)
         {
             objects.surface.frame(&self.shell.queue, objects.key);
+            self.rhythm.follow(self.refresh_rate(), Instant::now());
         }
     }
 
     /// Returns whether the run loop has something to do for the window at once.
     pub(super) fn is_busy(&self) -> bool {
         let is_outdated = self.outdated.get() && self.logical.get().0 > 0;
-        self.draws() || self.turns() || self.reopens() || self.closed.get() || is_outdated
+        self.draws(Instant::now())
+            || self.turns()
+            || self.reopens()
+            || self.closed.get()
+            || is_outdated
     }
 
     /// Hands what was asked of the surface to the compositor as one change.
@@ -1268,6 +1307,7 @@ impl LayerWindow {
             locks_pointer: Cell::new(false),
             redraw: Cell::default(),
             waits: Cell::default(),
+            rhythm: Rhythm::default(),
         }))
     }
 
@@ -1413,7 +1453,7 @@ impl LayerWindow {
     /// Returns whether the compositor has yet to tell when to draw the next
     /// frame, which it may not do while the window is covered.
     pub(crate) fn is_blocked(&self) -> bool {
-        self.0.is_blocked()
+        self.0.is_blocked(Instant::now())
     }
 
     /// Asks for a frame.
