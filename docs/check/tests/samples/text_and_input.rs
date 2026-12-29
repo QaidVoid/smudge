@@ -633,6 +633,29 @@ fn pinch_to_zoom() {
 }
 
 #[test]
+fn a_pen_that_draws() {
+    use smudge::core::input::{ButtonEvent, Handled, PointerButton, PointerKind};
+
+    let width = |event: &ButtonEvent| match event.pointer.pressure {
+        Some(pressure) => 1.0 + 11.0 * pressure,
+        None => 3.0,
+    };
+    let paper = panel()
+        .on_button_down(|event| {
+            if event.button != PointerButton::Primary {
+                return Handled::No;
+            }
+            let erases = event.pointer.kind == PointerKind::Eraser;
+            println!("begins, erases: {erases}");
+            Handled::Yes
+        })
+        .on_button_move(move |event| {
+            println!("{:?} with {}", event.position, width(&event));
+        })
+        .on_pointer_cancel(|| println!("the pen went away"));
+}
+
+#[test]
 fn pointer_events() {
     use smudge::core::input::{InputEvent, Pointer, PointerButton, PointerId};
 

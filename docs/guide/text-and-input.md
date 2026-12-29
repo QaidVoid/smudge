@@ -891,21 +891,56 @@ let photo = panel()
     });
 ```
 
-`ButtonEvent::pointer` says which pointer pressed. Its `kind` is a mouse, a finger, a pen or the eraser of a pen, and `pressure` and `tilt` are set when the device reports them. A pen hovers and presses like a mouse, and does not scroll.
+`ButtonEvent::pointer` says which pointer pressed. Its `kind` is a mouse, a finger, a pen or the eraser of a pen, and `pressure` and `tilt` are set when the device reports them. A pen hovers and presses like a mouse, and does not scroll. It moves a view by its scrollbar.
+
+A drawing asks for the pressure with each move, and falls back to one width for a mouse:
+
+```rust
+use smudge::core::input::{ButtonEvent, Handled, PointerButton, PointerKind};
+
+let width = |event: &ButtonEvent| match event.pointer.pressure {
+    Some(pressure) => 1.0 + 11.0 * pressure,
+    None => 3.0,
+};
+let paper = panel()
+    .on_button_down(|event| {
+        if event.button != PointerButton::Primary {
+            return Handled::No;
+        }
+        let erases = event.pointer.kind == PointerKind::Eraser;
+        println!("begins, erases: {erases}");
+        Handled::Yes
+    })
+    .on_button_move(move |event| {
+        println!("{:?} with {}", event.position, width(&event));
+    })
+    .on_pointer_cancel(|| println!("the pen went away"));
+```
+
+- The tip is `PointerButton::Primary`. The buttons on the side of the pen are `PointerButton::Secondary`, which opens a context menu, and `PointerButton::Middle`.
+- The two ends of a pen are two pointers, each with an ID of its own. A pen that comes back after it was out of reach has a new ID.
+- `pressure` goes from 0 to 1. `tilt` is in degrees, first to the right and then towards the person.
+- `on_pointer_cancel` ends a stroke when the pen or its tablet is gone before the tip went up.
+
+The `sketch` example is a small sketch pad that does this, with an eraser and undo:
+
+```sh
+cargo run --example sketch -p smudge
+```
 
 What reaches the app depends on the system:
 
 | System | Fingers | Pinch on a touchpad | Pan on a touchpad | Pen |
 |---|---|---|---|---|
 | Linux on Wayland | Touch | Not reported | Wheel | Not reported |
-| Linux beside a [desktop shell](shells.md) | Touch | `InputEvent::Pinch` | Wheel with two fingers, `InputEvent::Pan` with more | Not reported |
+| Linux beside a [desktop shell](shells.md) | Touch | `InputEvent::Pinch` | Wheel with two fingers, `InputEvent::Pan` with more | As a pen, with pressure and tilt |
 | Linux on X11 | Touch | Not reported | Wheel | As the mouse |
 | Windows | Touch, with pressure if the device has it | Not reported | Wheel | As a finger, with pressure |
 | macOS | No touch screens | `InputEvent::Pinch` | Wheel | As the mouse |
 | Web | Touch, with pressure if the browser has it | Not reported | Wheel | As the mouse |
 | Android | Touch, with pressure | As two fingers on a touch screen | As two fingers on a touch screen | As a pen, with pressure and tilt |
 
-`InputEvent::Pan` is for systems that report a pan apart from the wheel, as an app with layer surfaces hears of a swipe with three fingers. Many compositors keep such a swipe for themselves. Only Android reports a pen as a pen. Elsewhere `PointerKind::Pen` reaches an app only from events that it or its [host program](./embedding#input-and-focus) builds.
+`InputEvent::Pan` is for systems that report a pan apart from the wheel, as an app with layer surfaces hears of a swipe with three fingers. Many compositors keep such a swipe for themselves. Only Android and an app whose first window is a [layer surface](shells.md) on Wayland report a pen as a pen. Elsewhere `PointerKind::Pen` reaches an app only from events that it or its [host program](./embedding#input-and-focus) builds.
 
 **Moving from an earlier version.** Every pointer variant of `InputEvent` has a `pointer` field, and `PointerLeft` has fields where it had none. Code that builds events of the mouse calls `InputEvent::pointer_moved`, `pointer_down`, `pointer_up` and `pointer_left`. Code that matches them adds `..`:
 
