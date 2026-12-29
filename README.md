@@ -34,7 +34,7 @@ Smudge builds your interface once as a tree of widgets and keeps it. State lives
 - **Desktop and web.** One window API for the desktop, and the CPU renderer in a browser canvas.
 - **Several windows.** An app opens tool windows and dialogs on the desktop. They share its signals, timers and styles.
 - **Android.** `cargo smudge android` makes an app, packs it into an APK or an app bundle, and runs it on a phone. The phone's keyboard, permissions, notifications, files and views of Android work in it.
-- **Desktop shells.** On Wayland, an app shows bars, launchers, wallpapers and a lock screen, with menus, popups and ordinary windows beside them.
+- **Desktop shells.** On Linux, an app shows bars, launchers and wallpapers, and on Wayland a lock screen, with menus, popups and ordinary windows beside them.
 - **Embedding.** A compositor, a game or a plugin runs an app inside itself, brings the input and gets the pixels.
 - **Ads as an add-on.** The separate crate `smudge-ads` shows ads from AdMob on Android, after it asked for consent.
 - **Testable headless.** An `App` runs without a window, frame by frame, and reports what each frame did.

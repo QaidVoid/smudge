@@ -741,16 +741,13 @@ impl Prepared {
     /// both or neither.
     #[cfg(target_os = "linux")]
     fn in_session(setup: Setup, on_wayland: bool, on_x11: bool) -> Result<Prepared, PlatformError> {
-        let starts_with_layer = matches!(setup.options.window.role, SurfaceRole::Layer(_));
         setup.renderer.wants_gpu(setup.options.show_damage)?;
         if matches!(setup.options.window.role, SurfaceRole::Popup(_)) {
             return Err(PlatformError::Unsupported(Capability::Popup));
         }
-        if starts_with_layer && !(on_wayland && cfg!(feature = "wayland")) {
-            return Err(PlatformError::Unsupported(Capability::LayerShell));
-        }
         #[cfg(feature = "wayland")]
         if on_wayland {
+            let starts_with_layer = matches!(setup.options.window.role, SurfaceRole::Layer(_));
             match crate::wayland::connect() {
                 Err(error) if cfg!(feature = "x11") && on_x11 && !starts_with_layer => {
                     warn(&format!("{error}, so the app opens its windows on X11"));

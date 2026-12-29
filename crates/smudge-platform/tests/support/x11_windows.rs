@@ -83,13 +83,13 @@ const ABILITIES: &[&str] = &[
 ];
 
 /// A connection that knows the names of things.
-struct Eyes<'a> {
+pub(crate) struct Eyes<'a> {
     connection: &'a RustConnection,
     root: Window,
 }
 
 impl Eyes<'_> {
-    fn atom(&self, name: &str) -> Atom {
+    pub(crate) fn atom(&self, name: &str) -> Atom {
         let atom = self.connection.intern_atom(false, name.as_bytes());
         let atom = atom.expect("the server listens").reply();
         atom.expect("the server has names").atom
@@ -105,7 +105,7 @@ impl Eyes<'_> {
     }
 
     /// Returns the numbers in the property `name` of `window`.
-    fn numbers(&self, window: Window, name: &str) -> Vec<u32> {
+    pub(crate) fn numbers(&self, window: Window, name: &str) -> Vec<u32> {
         let name = self.atom(name);
         let any = AtomEnum::ANY;
         let value = self
@@ -117,7 +117,7 @@ impl Eyes<'_> {
     }
 
     /// Returns the states of `window`, sorted.
-    fn states(&self, window: Window) -> Vec<String> {
+    pub(crate) fn states(&self, window: Window) -> Vec<String> {
         let states = self.numbers(window, "_NET_WM_STATE").into_iter();
         let mut states: Vec<_> = states.map(|state| self.name(state)).collect();
         states.sort();
@@ -180,7 +180,7 @@ impl Eyes<'_> {
     }
 }
 
-fn eyes(bare: &Bare) -> Eyes<'_> {
+pub(crate) fn eyes(bare: &Bare) -> Eyes<'_> {
     Eyes {
         connection: &bare.connection,
         root: bare.root,
@@ -325,15 +325,13 @@ fn an_x11_window_opens_where_no_compositor_can_be_reached() -> Result<(), String
         assert!(gone.is_some(), "the window stays");
     }
     if cfg!(feature = "wayland") {
-        for (name, why) in [
-            ("", "missing LayerShell"),
-            ("wayland-of-nobody", "the compositor could not be reached"),
-        ] {
-            let mut command = bare.command("strips");
-            command.env("WAYLAND_DISPLAY", name);
-            let said = Client::start(command).line().unwrap_or_default();
-            assert!(said.contains(why), "{said}");
-        }
+        let mut command = bare.command("strips");
+        command.env("WAYLAND_DISPLAY", "wayland-of-nobody");
+        let said = Client::start(command).line().unwrap_or_default();
+        assert!(
+            said.contains("the compositor could not be reached"),
+            "{said}"
+        );
         assert!(bare.windows().is_empty());
     }
     Ok(())

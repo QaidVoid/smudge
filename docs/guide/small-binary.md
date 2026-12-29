@@ -266,7 +266,7 @@ The windows of `window`, on Linux and the BSDs for Wayland alone, new in 0.8. Th
 
 ### `x11`
 
-The windows of `window`, on Linux and the BSDs for X11 alone, new in 0.8. The application then compiles no Wayland crate, which takes about 1,170,000 bytes from the same dialog. In a Wayland session it runs on the X server that the compositor brings, as programs without Wayland support do. Where there is no X server, `run` returns an error that says so. What is lost is what only Wayland has: [desktop shells](/guide/shells) and the module `smudge::window::wayland`. On Windows, macOS, Android and the web, `x11` is the same as `window`.
+The windows of `window`, on Linux and the BSDs for X11 alone, new in 0.8. The application then compiles no Wayland crate, which takes about 1,170,000 bytes from the same dialog. In a Wayland session it runs on the X server that the compositor brings, as programs without Wayland support do. Where there is no X server, `run` returns an error that says so. What is lost is what only Wayland has: locking the session, blurring what is behind a window, and the module `smudge::window::wayland`. On Windows, macOS, Android and the web, `x11` is the same as `window`.
 
 `a11y`, `gpu`, `devtools` and `hot-reload` work beside `x11` as well. With `gpu`, a window that asks for the GPU renderer starts the Vulkan drivers of the machine, and these load the libraries of X11 and Wayland on their own, whichever of the two the application was built for. A window on the CPU renderer, which is the default, starts no driver. The dependency needs `default-features = false` here too, and a library that asks for `window` or `wayland` brings Wayland back. To see whether something does, look for `wayland-client` in the output of `cargo tree`.
 

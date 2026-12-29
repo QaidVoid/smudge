@@ -255,6 +255,13 @@ impl Shell {
             return;
         }
         if event.event_type == xinput::FOCUS_OUT_EVENT {
+            // The keys still come to a surface that took the keyboard.
+            if event.mode == NotifyMode::WHILE_GRABBED
+                && self.last_menu().is_none()
+                && self.keeps_keys(window)
+            {
+                return;
+            }
             // Another program can take the keyboard for a moment, as for a shortcut.
             if [NotifyMode::NORMAL, NotifyMode::WHILE_GRABBED].contains(&event.mode) {
                 self.leave_menus();

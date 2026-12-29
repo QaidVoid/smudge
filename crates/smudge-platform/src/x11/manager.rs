@@ -116,6 +116,7 @@ impl Shell {
             (Capability::DragOut, true),
             (Capability::DragLink, true),
             (Capability::Popup, true),
+            (Capability::LayerShell, true),
             (Capability::InputMethod, self.has_input_method()),
             (
                 Capability::Transparency,

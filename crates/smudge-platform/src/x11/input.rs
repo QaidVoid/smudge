@@ -79,11 +79,10 @@ pub(super) fn wanted() -> xinput::EventMask {
         deviceid: Device::ALL_MASTER.into(),
         mask: vec![
             pointing()
+                | typing()
                 | XIEventMask::DEVICE_CHANGED
                 | XIEventMask::FOCUS_IN
-                | XIEventMask::FOCUS_OUT
-                | XIEventMask::KEY_PRESS
-                | XIEventMask::KEY_RELEASE,
+                | XIEventMask::FOCUS_OUT,
         ],
     }
 }
@@ -98,6 +97,11 @@ pub(super) fn pointing() -> XIEventMask {
         | XIEventMask::TOUCH_BEGIN
         | XIEventMask::TOUCH_UPDATE
         | XIEventMask::TOUCH_END
+}
+
+/// Returns what of it is about keys.
+pub(super) fn typing() -> XIEventMask {
+    XIEventMask::KEY_PRESS | XIEventMask::KEY_RELEASE
 }
 
 /// Returns `number` with its fraction.
@@ -404,6 +408,7 @@ impl Shell {
             at: root,
         }));
         if presses {
+            window.pressed();
             let down = InputEvent::PointerDown {
                 position,
                 button,
@@ -453,6 +458,9 @@ impl Shell {
             if let Some(input) = finger {
                 self.time.set(event.time);
                 let lifts = event.event_type == xinput::TOUCH_END_EVENT;
+                if event.event_type == xinput::TOUCH_BEGIN_EVENT {
+                    window.pressed();
+                }
                 self.press.set((!lifts).then_some(Press {
                     window: event.event,
                     device: event.deviceid,

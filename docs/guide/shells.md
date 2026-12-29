@@ -1,8 +1,8 @@
 # Desktop shells
 
-<p class="lead">A bar, a wallpaper or a notification sits at a fixed place on a monitor instead of in a window that people move. On a Wayland compositor that offers the layer shell protocol, a Smudge app can show such surfaces.</p>
+<p class="lead">A bar, a wallpaper or a notification sits at a fixed place on a monitor instead of in a window that people move. A Smudge app can show such surfaces on a Wayland compositor that offers the layer shell protocol, and on X11.</p>
 
-The protocol is `zwlr_layer_shell_v1` in version 4 or newer. X11, macOS, Windows, the web and Android have no such surfaces here. The app needs the feature `window` or `wayland` of `smudge`. With [`x11`](/guide/small-binary#x11) alone, the run ends with `PlatformError::Unsupported(Capability::LayerShell)`, and the module `smudge::window::wayland` does not exist.
+The protocol is `zwlr_layer_shell_v1` in version 4 or newer. X11 has no such protocol, and the window manager there goes by what a window says of itself, so [a few things differ](#on-x11). The BSDs, macOS, Windows, the web and Android have no such surfaces here. The app needs the feature `window`, `wayland` or `x11` of `smudge`. With [`x11`](/guide/small-binary#x11) alone, the module `smudge::window::wayland` does not exist.
 
 A surface that covers the whole monitor does not lock the session. When the program ends, everything behind it is open again. A lock screen [asks for the lock](#locking-the-session) instead.
 
@@ -20,7 +20,7 @@ The first window of a shell stays hidden, because it lives as long as the app wh
 
 From there the app opens layer surfaces, [popups](#menus-and-other-popups) and [ordinary windows](#ordinary-windows). An app that starts with an ordinary window opens layer surfaces too.
 
-On a compositor without the protocol the run ends at once with `PlatformError::Unsupported(Capability::LayerShell)`, also when the first window is hidden.
+On a Wayland compositor without the protocol the run ends at once with `PlatformError::Unsupported(Capability::LayerShell)`, also when the first window is hidden.
 
 ## A strip on every monitor
 
@@ -162,6 +162,21 @@ fn slides(hidden: RwSignal<bool>) -> Element<Panel> {
 To rearrange a strip from the hidden first window, write a signal that an effect in the strip follows, as `hidden` is here.
 
 A new namespace takes the surface off the screen and opens it again, because the protocol fixes the name while it is open, and so does `commands::set_output` with another monitor. The widgets and their state stay.
+
+### On X11
+
+The same code runs in a session on X11. The app places its surfaces itself there and moves them when a monitor or its scale changes:
+
+- **The window manager keeps the layers in order.** It gets a dock for `Bottom` and `Top` and a desktop for `Background`, and one that knows neither treats them like windows. No window manager handles a surface on the layer `Overlay`.
+- **A dock reserves its space with a strut,** which window managers read as `_NET_WM_STRUT_PARTIAL`. X11 counts it from the edge of the whole desktop. At an edge where another monitor lies beyond, such as the top of the lower one of two monitors, the surface shows and reserves nothing. Neither does one on the layer `Overlay`. A line on the standard error output says so once.
+- **`ExclusiveZone::None` keeps to the space that the window manager leaves to windows.** Two docks at the same edge do not make room for each other, so give the inner one a margin.
+- **`KeyboardInteractivity::Exclusive` takes the keyboard on the layers `Top` and `Overlay`,** so the shortcuts of the window manager wait as well. If another program keeps the keyboard for longer than a second, the surface only gets the focus. On the two lower layers it is like `OnDemand`.
+- **The monitor is the one with the pointer** unless `output` names one.
+- **A translucent `clear_color` needs a program that mixes the windows,** which `commands::supports(Capability::Transparency)` tells. Without one the surface is opaque, so choose a color that suits that.
+- **Settings of a window manager find a surface by its class,** which has the `namespace` as its first part and the `app_id`, or else the `namespace`, as its second.
+- Another `layer` opens the surface again, and another `namespace` does not. The widgets and their state stay.
+
+Locking the session, blurring, the tokens for the front and the protocols of your own below are for Wayland alone.
 
 ## Taking the keyboard
 

@@ -9,8 +9,8 @@ use smudge_core::clipboard::Clipboard;
 use smudge_core::geometry::{PixelRect, Rect, Size};
 use smudge_core::image::Image;
 use smudge_core::window::{
-    Capability, Cursor, OutputId, SurfaceId, SurfaceRole, ToplevelKind, WindowAttributes,
-    WindowLevel,
+    Capability, Cursor, OutputId, ShellLayer, SurfaceId, SurfaceRole, ToplevelKind,
+    WindowAttributes, WindowLevel,
 };
 use web_time::Instant;
 use x11rb::connection::Connection as _;
@@ -30,7 +30,7 @@ use super::control::{Asked, Doubts, Standing};
 #[cfg(feature = "gpu")]
 use super::lent::LentWindow;
 use super::look::Look;
-use super::popup::Popup;
+use super::popup::{Popup, Put};
 use super::present::{Picture, X11Presenter};
 #[cfg(feature = "a11y")]
 use super::reader::Read;
@@ -99,6 +99,12 @@ pub(crate) struct Shown {
     pub(super) parent: Weak<Shown>,
     /// What it is beside its parent, if it is a popup.
     pub(super) popup: Option<Popup>,
+    /// Where it was put last, if it is a surface of a desktop shell.
+    pub(super) seated: Cell<Option<Put>>,
+    /// Whether such a surface goes and comes back, because it has another layer.
+    pub(super) reopens: Cell<bool>,
+    /// Whether the window has been on the screen.
+    pub(super) seen: Cell<bool>,
     /// Whether the window manager was asked to show it.
     pub(super) shows: Cell<bool>,
     /// Whether the app wants it to show.
@@ -191,7 +197,15 @@ impl Shown {
         let logical = opening_size(&attributes);
         let parent = self.parent.upgrade();
         let popup = self.popup.as_ref().zip(parent);
+        let layer = self.layer();
+        if layer.is_some() {
+            self.on.set(self.first_monitor());
+        }
+        let seated = layer.as_ref().map(|layer| self.seat(layer));
+        self.seated.set(seated);
+        let is_popup = popup.is_some();
         let put = popup.map(|(popup, parent)| popup.put(&parent));
+        let put = put.or(seated);
         let monitors = shell.monitors.borrow();
         let place = monitors.place(
             attributes.position,
@@ -203,6 +217,11 @@ impl Shown {
             None => place.map(Place::physical),
         };
         let there = place.and_then(|place| monitors.under(place, PhysicalSize::new(1, 1)));
+        let there = if seated.is_some() {
+            self.on.get()
+        } else {
+            there
+        };
         drop(monitors);
         let (scale, size) = match put {
             Some(put) => (put.scale, put.size),
@@ -223,8 +242,14 @@ impl Shown {
                     | EventMask::VISIBILITY_CHANGE
                     | EventMask::PROPERTY_CHANGE,
             );
-        if put.is_some() {
-            look = look.override_redirect(1).save_under(1);
+        if is_popup {
+            look = look.save_under(1);
+        }
+        let is_overlay = layer
+            .as_ref()
+            .is_some_and(|layer| layer.layer == ShellLayer::Overlay);
+        if is_popup || is_overlay {
+            look = look.override_redirect(1);
         }
         let own_colors = self.look.visual != shell.visual;
         let colormap = own_colors.then(|| connection.generate_id()).transpose()?;
@@ -264,7 +289,8 @@ impl Shown {
             connection.change_property32(PropMode::REPLACE, window, property, kind, values)
         };
         set(atoms.WM_PROTOCOLS, AtomEnum::ATOM.into(), &protocols)?;
-        let kind = match attributes.role {
+        let kind = match &attributes.role {
+            SurfaceRole::Layer(layer) => self.layer_type(layer),
             SurfaceRole::Toplevel(ToplevelKind::Dialog { .. }) => atoms._NET_WM_WINDOW_TYPE_DIALOG,
             SurfaceRole::Toplevel(ToplevelKind::Utility) => atoms._NET_WM_WINDOW_TYPE_UTILITY,
             SurfaceRole::Popup(place) if place.grab => atoms._NET_WM_WINDOW_TYPE_POPUP_MENU,
@@ -279,23 +305,13 @@ impl Shown {
             let own = [std::process::id()];
             set(atoms._NET_WM_PID, AtomEnum::CARDINAL.into(), &own)?;
         }
-        if let Some(name) = &attributes.app_id {
-            let name = name.replace('\0', "");
-            let class = format!("{name}\0{name}\0");
-            let (property, text) = (AtomEnum::WM_CLASS, AtomEnum::STRING);
-            let class = class.as_bytes();
-            connection.change_property8(PropMode::REPLACE, window, property, text, class)?;
-        }
-        let hints = WmHints {
-            input: Some(true),
-            ..WmHints::new()
-        };
-        hints.set(connection, window)?;
+        self.tell_class(window);
+        self.tell_keyboard(window);
         let mut sizes = limits(&attributes, scale, size);
         sizes.position =
             place.map(|place| (WmSizeHintsSpecification::UserSpecified, place.x, place.y));
         sizes.set_normal_hints(connection, window)?;
-        if !attributes.decorations {
+        if !attributes.decorations || layer.is_some() {
             const DECORATIONS: u32 = 1 << 1;
             let name = atoms._MOTIF_WM_HINTS;
             set(name, name, &[DECORATIONS, 0, 0, 0, 0])?;
@@ -332,6 +348,10 @@ impl Shown {
         self.tell_parent(window);
         if let Some(put) = put {
             self.tell_shape(window, put);
+        }
+        if let (Some(layer), Some(put)) = (&layer, seated) {
+            self.tell_strut(window, layer, put);
+            self.tell_everywhere(window);
         }
         if self.region.borrow().is_some() {
             self.tell_region(window);
@@ -395,6 +415,7 @@ impl Shown {
             &self.waits,
             &self.unmapped,
             &self.covered,
+            &self.seen,
             #[cfg(feature = "gpu")]
             &self.lost,
             &self.cursor_known,
@@ -521,7 +542,7 @@ impl Shown {
         }
         self.look_again();
         let shows = self.objects.borrow().is_some();
-        if shows != self.visible.get() {
+        if shows != self.visible.get() || shows && self.reopens.get() {
             return Some(if shows { News::Hides } else { News::Shows });
         }
         if !self.outdated.take() {
@@ -571,6 +592,7 @@ impl Shown {
 
     /// Notes whether other windows cover this one whole.
     pub(super) fn set_covered(&self, covered: bool) {
+        self.seen.set(true);
         self.covered.set(covered);
     }
 
@@ -686,8 +708,36 @@ impl Shown {
 
     /// Returns whether the run loop has something to do for the window at once.
     pub(super) fn is_busy(&self) -> bool {
-        let turns = self.objects.borrow().is_some() != self.visible.get();
+        let shows = self.objects.borrow().is_some();
+        let turns = shows != self.visible.get() || shows && self.reopens.get();
         self.draws() || turns || self.closed.get() || self.outdated.get() || self.moved.get()
+    }
+
+    /// Tells the window manager what the settings of a person can find the window by.
+    pub(super) fn tell_class(&self, window: Window) {
+        let attributes = self.attributes.borrow();
+        let namespace = match &attributes.role {
+            SurfaceRole::Layer(layer) if !layer.namespace.is_empty() => Some(&layer.namespace),
+            _ => None,
+        };
+        let class = attributes.app_id.as_ref().or(namespace);
+        if let (Some(name), Some(class)) = (namespace.or(class), class) {
+            let [name, class] = [name, class].map(|name| name.replace('\0', ""));
+            let class = format!("{name}\0{class}\0");
+            let (property, text) = (AtomEnum::WM_CLASS, AtomEnum::STRING);
+            let (mode, class) = (PropMode::REPLACE, class.as_bytes());
+            let connection = &self.shell.connection;
+            let _ = connection.change_property8(mode, window, property, text, class);
+        }
+    }
+
+    /// Tells the window manager whether to give the keyboard to the window.
+    pub(super) fn tell_keyboard(&self, window: Window) {
+        let hints = WmHints {
+            input: Some(self.accepts_keys()),
+            ..WmHints::new()
+        };
+        let _ = hints.set(&self.shell.connection, window);
     }
 
     /// Shows `title` in the frame and in the lists of windows.
@@ -723,7 +773,8 @@ pub(super) fn pixels(size: Size, scale: f32) -> (u32, u32) {
 /// has `size` physical pixels now.
 pub(super) fn limits(attributes: &WindowAttributes, scale: f32, size: (u32, u32)) -> WmSizeHints {
     let whole = |(width, height): (u32, u32)| (width as i32, height as i32);
-    let (least, most) = if attributes.resizable {
+    let is_layer = matches!(attributes.role, SurfaceRole::Layer(_));
+    let (least, most) = if attributes.resizable && !is_layer {
         let limit = |size: Option<Size>| size.map(|size| pixels(size, scale));
         (limit(attributes.min_size), limit(attributes.max_size))
     } else {
@@ -764,9 +815,10 @@ impl X11Window {
             SurfaceRole::Toplevel(ToplevelKind::Dialog { .. })
         );
         let parent = parent.filter(|_| dialog || popup.is_some());
+        let is_part = popup.is_some() || matches!(attributes.role, SurfaceRole::Layer(_));
         let clear = shell
             .translucent
-            .filter(|_| shell.composited.get() && (attributes.transparent || popup.is_some()));
+            .filter(|_| shell.composited.get() && (attributes.transparent || is_part));
         let shown = Rc::new(Shown {
             shell: Rc::clone(shell),
             look: clear.unwrap_or(shell.look),
@@ -779,6 +831,9 @@ impl X11Window {
             icon: RefCell::new(attributes.icon.clone()),
             parent: parent.map(Rc::downgrade).unwrap_or_default(),
             popup,
+            seated: Cell::default(),
+            reopens: Cell::default(),
+            seen: Cell::default(),
             shows: Cell::default(),
             visible: Cell::new(attributes.visible),
             size: Cell::default(),

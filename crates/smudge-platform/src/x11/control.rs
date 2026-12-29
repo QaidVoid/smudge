@@ -4,7 +4,7 @@ use dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::image::Image;
 use smudge_core::window::{
-    OutputId, ResizeEdge, SurfaceRole, ToplevelKind, WindowCommand, WindowLevel,
+    OutputId, ResizeEdge, ShellLayer, SurfaceRole, ToplevelKind, WindowCommand, WindowLevel,
 };
 use x11rb::NONE;
 use x11rb::properties::WmHints;
@@ -108,6 +108,10 @@ impl Shown {
             }
             _ => {}
         }
+        let before = self.layer();
+        if before.is_some() && !fits_layer(command) {
+            return false;
+        }
         let is_known = opens_so(&mut self.attributes.borrow_mut(), command);
         match command {
             WindowCommand::SetVisible(visible) => self.visible.set(*visible),
@@ -130,6 +134,16 @@ impl Shown {
         let shell = &*self.shell;
         let atoms = &shell.atoms;
         match command {
+            WindowCommand::SetLayer(_) => {
+                if let Some(before) = &before {
+                    self.sit(window, before);
+                }
+            }
+            WindowCommand::MoveTo(output) if before.is_some() => {
+                self.on.set(Some(*output));
+                self.outdated.set(true);
+                self.arrange(window);
+            }
             WindowCommand::Move => return self.drag(window, None),
             WindowCommand::Resize(edge) => return self.drag(window, Some(*edge)),
             WindowCommand::ShowMenu(at) => return self.show_menu(window, *at),
@@ -237,6 +251,15 @@ impl Shown {
         let attributes = self.attributes.borrow();
         let modal = SurfaceRole::Toplevel(ToplevelKind::Dialog { modal: true });
         let (level, unlisted) = (self.level.get(), !self.listed.get());
+        if let SurfaceRole::Layer(layer) = &attributes.role {
+            let mut states = vec![
+                atoms._NET_WM_STATE_STICKY,
+                atoms._NET_WM_STATE_SKIP_TASKBAR,
+                atoms._NET_WM_STATE_SKIP_PAGER,
+            ];
+            states.extend((layer.layer == ShellLayer::Bottom).then_some(atoms._NET_WM_STATE_BELOW));
+            return states;
+        }
         let states = [
             (attributes.maximized, atoms._NET_WM_STATE_MAXIMIZED_VERT),
             (attributes.maximized, atoms._NET_WM_STATE_MAXIMIZED_HORZ),
@@ -428,7 +451,7 @@ impl Shown {
     fn set_urgent(&self, window: Window, urgent: bool) {
         self.urgent.set(urgent);
         let hints = WmHints {
-            input: Some(true),
+            input: Some(self.accepts_keys()),
             urgent,
             ..WmHints::new()
         };
@@ -585,7 +608,8 @@ impl Shown {
         let corner = PhysicalPosition::new(corner.0, corner.1);
         let size = PhysicalSize::new(size.0, size.1);
         let monitors = self.shell.monitors.borrow();
-        let under = monitors.under(corner, size);
+        // A surface that slides behind the edge of its monitor stays on that one.
+        let under = monitors.under(corner, size).filter(|_| !self.is_layer());
         // One that no monitor shows stays on the last one while that is there.
         let last = self.on.get().filter(|on| monitors.find(*on).is_some());
         self.on.set(under.or(last));
@@ -599,6 +623,9 @@ impl Shown {
     pub(super) fn follow_monitor(&self, window: Window) {
         if self.popup.is_some() {
             return;
+        }
+        if self.is_layer() {
+            return self.arrange(window);
         }
         let output = self.output();
         let (before, scale) = (self.scale(), self.shell.scale_on(output));
@@ -625,7 +652,7 @@ impl Shown {
     /// Notes how the window is, so that it comes back so after it was hidden.
     pub(super) fn remember(&self) {
         let standing = self.standing.get();
-        if self.id().is_none() || standing.maximized || standing.fullscreen {
+        if self.id().is_none() || self.is_layer() || standing.maximized || standing.fullscreen {
             return;
         }
         let (width, height) = self.size();
@@ -635,6 +662,19 @@ impl Shown {
         attributes.position = self.position();
         attributes.output = None;
     }
+}
+
+/// Returns whether `command` does something to a surface of a desktop shell, which sits
+/// where its layer says.
+fn fits_layer(command: &WindowCommand) -> bool {
+    matches!(
+        command,
+        WindowCommand::SetVisible(_)
+            | WindowCommand::SetLayer(_)
+            | WindowCommand::MoveTo(_)
+            | WindowCommand::SetInputRegion(_)
+            | WindowCommand::Focus
+    )
 }
 
 /// Returns the pixels of the server that `part` of a window covers at `scale`, if there

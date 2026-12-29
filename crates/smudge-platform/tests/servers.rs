@@ -105,6 +105,9 @@ mod x11_gpu;
 #[path = "support/x11_ime.rs"]
 mod x11_ime;
 #[cfg(all(target_os = "linux", feature = "x11"))]
+#[path = "support/x11_layers.rs"]
+mod x11_layers;
+#[cfg(all(target_os = "linux", feature = "x11"))]
 #[path = "support/x11_popups.rs"]
 mod x11_popups;
 #[cfg(all(target_os = "linux", feature = "x11"))]
@@ -162,6 +165,8 @@ mod linux {
     #[cfg(feature = "x11")]
     use crate::x11_ime::CHECKS as X11_IME;
     #[cfg(feature = "x11")]
+    use crate::x11_layers::CHECKS as X11_LAYERS;
+    #[cfg(feature = "x11")]
     use crate::x11_popups::CHECKS as X11_POPUPS;
     #[cfg(feature = "x11")]
     use crate::x11_windows::CHECKS as X11_WINDOWS;
@@ -172,6 +177,7 @@ mod linux {
         crate::x11::client(name)
             .or_else(|| crate::x11_windows::client(name))
             .or_else(|| crate::x11_exchange::client(name))
+            .or_else(|| crate::x11_layers::client(name))
     }
 
     /// The argument that makes this program a client.
@@ -221,6 +227,8 @@ mod linux {
     const X11_GPU: &[(&str, Check)] = &[];
     #[cfg(not(feature = "x11"))]
     const X11_POPUPS: &[(&str, Check)] = &[];
+    #[cfg(not(feature = "x11"))]
+    const X11_LAYERS: &[(&str, Check)] = &[];
 
     #[cfg(not(feature = "x11"))]
     fn on_x11(_: &str) -> Option<ExitCode> {
@@ -378,6 +386,7 @@ mod linux {
             .chain(X11_GPU)
             .chain(X11_IME)
             .chain(X11_POPUPS)
+            .chain(X11_LAYERS)
             .filter(|(name, _)| is_built(name));
         let mut count = 0;
         for (name, check) in checks.clone().filter(|(name, _)| is_picked(name)) {

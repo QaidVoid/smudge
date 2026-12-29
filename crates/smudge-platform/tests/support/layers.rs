@@ -1241,7 +1241,7 @@ fn a_shell_says_why_it_cannot_run() -> Result<(), String> {
     let mut wrong = compositor.client(&this("strips"));
     wrong.env("WAYLAND_DISPLAY", "wayland-of-nobody");
     for (command, reason) in [
-        (nowhere, "missing LayerShell"),
+        (nowhere, "neither WAYLAND_DISPLAY nor DISPLAY names one"),
         (wrong, "the compositor could not be reached: "),
     ] {
         let said = Client::start(command).line().unwrap_or_default();

@@ -47,6 +47,7 @@ use self::drag::{Incoming, Outgoing, Told};
 use self::ime::Typing;
 use self::input::{Heard, Pointers};
 use self::keyboard::Keyboard;
+use self::layer::Keys;
 use self::look::Look;
 use self::manager::Manager;
 use self::pointer_lock::PointerLock;
@@ -69,6 +70,7 @@ mod drag;
 mod ime;
 mod input;
 mod keyboard;
+mod layer;
 #[cfg(feature = "gpu")]
 mod lent;
 mod look;
@@ -158,6 +160,7 @@ pub(crate) struct Shell {
     windows: RefCell<Vec<Weak<Shown>>>,
     pointers: RefCell<Pointers>,
     keyboard: RefCell<Keyboard>,
+    keys: RefCell<Keys>,
     typing: RefCell<Typing>,
     lock: RefCell<PointerLock>,
     cursors: RefCell<Cursors>,
@@ -179,6 +182,7 @@ struct DesktopNews {
     resources: bool,
     settings: bool,
     manager: bool,
+    room: bool,
 }
 
 impl Drop for Shell {
@@ -316,6 +320,7 @@ impl Shell {
             windows: RefCell::default(),
             pointers: RefCell::default(),
             keyboard: RefCell::default(),
+            keys: RefCell::default(),
             typing: RefCell::default(),
             lock: RefCell::default(),
             cursors: RefCell::default(),
@@ -344,6 +349,7 @@ impl Shell {
             || news.resources
             || news.settings
             || news.manager
+            || news.room
     }
 
     /// Returns the dialogs that belong to `parent`.
@@ -369,6 +375,8 @@ impl Shell {
                 self.atoms._NET_SUPPORTED,
             ]
             .contains(&event.atom);
+            news.room |=
+                [self.atoms._NET_WORKAREA, self.atoms._NET_CURRENT_DESKTOP].contains(&event.atom);
             if event.atom == self.atoms.XIM_SERVERS {
                 self.seek_method();
             }
@@ -572,8 +580,8 @@ impl Prepared {
         screen: usize,
         setup: Setup,
     ) -> Result<Prepared, PlatformError> {
-        if let Some(missing) = missing(&setup.options.window.role) {
-            return Err(PlatformError::Unsupported(missing));
+        if matches!(setup.options.window.role, SurfaceRole::Popup(_)) {
+            return Err(PlatformError::Unsupported(Capability::Popup));
         }
         let bell = Bell::new()
             .map_err(|error| BackendError::new("the event loop could not be created", error))?;
@@ -639,15 +647,6 @@ impl Prepared {
         // The server takes the windows away once it hears that they went.
         let _ = shell.connection.flush();
         ended
-    }
-}
-
-/// Returns what a first window with this `role` needs and this backend does not have.
-fn missing(role: &SurfaceRole) -> Option<Capability> {
-    match role {
-        SurfaceRole::Toplevel(_) => None,
-        SurfaceRole::Popup(_) => Some(Capability::Popup),
-        _ => Some(Capability::LayerShell),
     }
 }
 
@@ -741,6 +740,7 @@ impl Run {
             let until = driver.turn();
             self.open_windows(driver);
             self.follow_popups(driver);
+            self.shell.follow_keys();
             self.move_keyboard(driver);
             self.follow_field(driver);
             if driver.closing() {
@@ -814,6 +814,14 @@ impl Run {
         let changes = news.monitors || news.settings || news.resources;
         if changes {
             shell.ask_for_monitors();
+        } else if news.room {
+            self.each(driver, |_, _, window| {
+                if let Some(id) = window.id() {
+                    window.arrange(id);
+                }
+            });
+        }
+        if changes {
             self.each(driver, |_, _, window| {
                 if let Some(id) = window.id() {
                     window.follow_monitor(id);
@@ -1096,13 +1104,8 @@ impl Run {
         attributes: &WindowAttributes,
         parent: Option<&Rc<Shown>>,
     ) -> Result<Option<Popup>, (SurfaceError, &'static str)> {
-        let place = match attributes.role {
-            SurfaceRole::Toplevel(_) => return Ok(None),
-            SurfaceRole::Popup(place) => place,
-            _ => {
-                let missing = SurfaceError::Unsupported(Capability::LayerShell);
-                return Err((missing, "X11 has no surfaces of a desktop shell"));
-            }
+        let SurfaceRole::Popup(place) = attributes.role else {
+            return Ok(None);
         };
         let parent = parent.filter(|parent| parent.id().is_some());
         let refused = (SurfaceError::Refused, "a popup needs a window that shows");
@@ -1143,6 +1146,7 @@ impl Run {
         }
         let stall = self.shell.next_stall().into_iter();
         let until = until.into_iter().chain(stall).chain(self.shell.next_drop());
+        let until = until.chain(self.shell.next_keys());
         let until = until.min();
         let left = until.map(|until| until.saturating_duration_since(Instant::now()));
         watch(&self.shell.connection, Some(&self.bell), left)

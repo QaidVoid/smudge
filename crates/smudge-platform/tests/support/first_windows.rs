@@ -377,7 +377,7 @@ fn an_app_says_why_its_first_window_cannot_open() -> Result<(), String> {
     let unreachable = "the compositor could not be reached: ";
     says("first", [Some("wayland-of-nobody"), None], unreachable);
     says("first", [None, Some("none")], unreachable);
-    says("strips", [None, None], "missing LayerShell");
+    says("strips", [None, None], nowhere);
     assert_eq!(compositor.with(|desk| desk.surfaces.len()), 0);
 
     let none = Offer {

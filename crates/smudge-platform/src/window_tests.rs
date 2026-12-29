@@ -10,7 +10,7 @@ use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, Rect, Size};
 use smudge_core::widget::panel;
 use smudge_core::window::{
-    Capability, LayerAttributes, PopupPlace, SurfaceRole, WindowAttributes, WindowState as Geometry,
+    Capability, PopupPlace, SurfaceRole, WindowAttributes, WindowState as Geometry,
 };
 
 use super::{WindowOptions, run_view, run_with};
@@ -122,11 +122,14 @@ fn run_view_rejects_a_translucent_clear_color_before_any_window_opens() {
 #[test]
 fn a_first_window_that_the_system_cannot_show_fails_before_any_window_opens() {
     let attributes = || options(Color::WHITE).window;
-    let panel_of_a_shell = attributes().layer(LayerAttributes::new());
+    #[cfg(not(target_os = "linux"))]
+    let panel_of_a_shell = attributes().layer(smudge_core::window::LayerAttributes::new());
     let place = PopupPlace::new(Rect::new(0.0, 0.0, 10.0, 10.0));
     let popup = attributes().role(SurfaceRole::Popup(place));
     for (window, missing) in [
+        #[cfg(not(target_os = "linux"))]
         (panel_of_a_shell.clone(), Capability::LayerShell),
+        #[cfg(not(target_os = "linux"))]
         (panel_of_a_shell.visible(false), Capability::LayerShell),
         (popup.clone(), Capability::Popup),
         (popup.clear_color(Color::TRANSPARENT), Capability::Popup),

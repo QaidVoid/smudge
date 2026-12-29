@@ -350,8 +350,9 @@ pub enum Capability {
     TaskbarExclusion,
     /// Showing a popup that extends past its window.
     Popup,
-    /// Showing surfaces of a desktop shell. An app has it on a Wayland
-    /// compositor that offers them.
+    /// Showing surfaces of a desktop shell. A Wayland compositor can offer them, and
+    /// Linux has them on X11, where the window manager decides how much of
+    /// [`LayerAttributes`](super::LayerAttributes) counts.
     LayerShell,
     /// Taking a window off the screen and showing it again.
     ///
@@ -360,7 +361,7 @@ pub enum Capability {
     /// Letting clicks through parts of a window.
     InputRegion,
     /// Letting what is behind an ordinary window through. The surfaces of a desktop
-    /// shell and popups can do so everywhere.
+    /// shell and popups can do so everywhere on Wayland, and on X11 with this.
     Transparency,
     /// Blurring what is behind a window. A compositor can take it back and offer it
     /// again while the app runs, for example to save power.
