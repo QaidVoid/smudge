@@ -102,6 +102,7 @@ mod layer;
 pub(crate) mod locale;
 mod outputs;
 mod popup;
+mod shape;
 mod shared;
 
 pub use attributes::{
@@ -114,6 +115,8 @@ pub(crate) use outputs::output_size;
 pub use outputs::{Output, OutputId, output, outputs, set_output};
 pub(crate) use outputs::{refresh_rate, report_output, report_outputs};
 pub use popup::{PopupAlign, PopupPlace, PopupSide};
+#[doc(hidden)]
+pub use shape::WindowShape;
 pub(crate) use shared::SharedBook;
 pub use shared::{WindowChange, WindowHandle, open};
 
@@ -279,6 +282,9 @@ pub struct WindowState {
     pub tiled: TiledEdges,
     /// Whether the user can resize the window, which is the default.
     pub resizable: bool,
+    /// Whether the window system shows the window as the active one, which it can do
+    /// while the window has no input focus.
+    pub active: bool,
 }
 
 impl Default for WindowState {
@@ -290,6 +296,7 @@ impl Default for WindowState {
             fullscreen: false,
             tiled: TiledEdges::default(),
             resizable: true,
+            active: false,
         }
     }
 }
@@ -339,6 +346,12 @@ impl WindowState {
     /// Returns this state with its tiled edges set to `tiled`.
     pub fn with_tiled(mut self, tiled: TiledEdges) -> WindowState {
         self.tiled = tiled;
+        self
+    }
+
+    /// Returns this state with the window shown as the active one or not.
+    pub fn with_active(mut self, active: bool) -> WindowState {
+        self.active = active;
         self
     }
 
@@ -944,6 +957,23 @@ pub fn focused() -> bool {
     book.borrow().focused.get()
 }
 
+/// Returns whether the window looks like the active one.
+///
+/// It does while it has the input focus, which [`focused`] reads, and for as long as
+/// the window system says so beyond that. Some take the focus away while a person
+/// moves or resizes the window, or while one of its popups has it. A title bar follows
+/// this, so that it does not fade then. This is a reactive read, like [`focused`].
+pub fn active() -> bool {
+    running_book().is_none_or(|book| {
+        let book = book.borrow();
+        #[cfg(not(target_arch = "wasm32"))]
+        let is_shown = *book.active.read(&book.root);
+        #[cfg(target_arch = "wasm32")]
+        let is_shown = false;
+        book.focused.get() || is_shown
+    })
+}
+
 /// Returns where the app stands in front of the person.
 ///
 /// Reading this inside a reactive closure tracks it. An effect that reads it
@@ -1298,6 +1328,8 @@ pub(crate) fn set_state(book: &RefCell<WindowBook>, state: WindowState) {
         held.fullscreen.replace(state.fullscreen),
         held.tiled.replace(state.tiled),
         held.resizable.replace(state.resizable),
+        #[cfg(not(target_arch = "wasm32"))]
+        held.active.replace(state.active),
     ];
     drop(held);
     crate::reactive::DeferredWakes::run(|writes| {
@@ -1419,6 +1451,8 @@ pub(crate) fn new_book(
             fullscreen: Shown::new(false),
             tiled: Shown::new(TiledEdges::default()),
             resizable: Shown::new(true),
+            #[cfg(not(target_arch = "wasm32"))]
+            active: Shown::new(false),
             output: Shown::new(None),
             focused: RwSignal::new(true),
             safe_area: RwSignal::new(Edges::all(0.0)),
@@ -1524,6 +1558,8 @@ pub(crate) struct WindowBook {
     tiled: Shown<TiledEdges>,
     /// Whether the user can resize the window, as last reported.
     resizable: Shown<bool>,
+    #[cfg(not(target_arch = "wasm32"))]
+    active: Shown<bool>,
     /// The monitor the window is on, as last reported.
     output: Shown<Option<Output>>,
     /// Whether the window held the input focus when the windowing layer

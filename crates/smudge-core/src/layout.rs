@@ -1056,6 +1056,8 @@ impl WidgetTree {
         self.layout_runs += 1;
 
         let clip = Rect::new(0.0, 0.0, viewport.width, viewport.height);
+        #[cfg(not(target_arch = "wasm32"))]
+        let clip = self.reach_of_frame(clip);
         let rects_changed =
             self.update_subtree(root, Point::default(), clip, false, Shift::default());
         let rects_changed = self.place_overlays(true) || rects_changed;

@@ -553,7 +553,23 @@ impl WidgetTree {
                         .and_then(|point| point.stop),
                     externals: PaintExternals::Widget(&register),
                 };
-                if let Some(layers) = &style.paint.shadows {
+                #[cfg(not(target_arch = "wasm32"))]
+                let shapes_window = self.framed.is_some() && self.root == Some(id);
+                #[cfg(target_arch = "wasm32")]
+                let shapes_window = false;
+                #[cfg(not(target_arch = "wasm32"))]
+                if shapes_window {
+                    super::framing::reshape(
+                        &mut self.shape.borrow_mut(),
+                        style
+                            .paint
+                            .corner_radius
+                            .resolve(node.resolved_direction, &node.theme),
+                        style.paint.shadows.as_deref().unwrap_or_default(),
+                        &node.theme,
+                    );
+                }
+                if let Some(layers) = style.paint.shadows.as_ref().filter(|_| !shapes_window) {
                     let corners = style
                         .paint
                         .corner_radius

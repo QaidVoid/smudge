@@ -1225,6 +1225,12 @@ pub(crate) struct WidgetTree {
     /// Where the app's own view starts while a frame is around it.
     #[cfg(not(target_arch = "wasm32"))]
     framed: Option<WidgetId>,
+    /// The round corners and the shadow of the window that the frame has.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) shape: Rc<RefCell<Option<Rc<crate::window::WindowShape>>>>,
+    /// What is behind the content of a window with round corners.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) backing: crate::geometry::Color,
     /// The painted bounds the next frame must repaint: the nodes removed
     /// since the last frame, and the subtrees a child reorder restacked.
     pending_damage: Vec<(PaintedBounds, u8)>,
@@ -1582,6 +1588,10 @@ impl WidgetTree {
             root_size: (Length::Auto, Length::Auto),
             #[cfg(not(target_arch = "wasm32"))]
             framed: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            shape: Rc::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            backing: crate::geometry::Color::TRANSPARENT,
             pending_damage: Vec::new(),
             scrolls: Vec::new(),
             scrolling: 0,

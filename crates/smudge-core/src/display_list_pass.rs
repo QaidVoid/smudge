@@ -156,6 +156,8 @@ impl WidgetTree {
         list.clear();
         let mut pieces = self.pieces.take();
         let skips = pieces.is_none();
+        #[cfg(not(target_arch = "wasm32"))]
+        let is_cut = self.cut_window(list);
         if let Some(root) = self.root {
             self.emit(root, list, pieces.as_mut(), skips);
         }
@@ -168,6 +170,10 @@ impl WidgetTree {
             if is_here && self.overlay_shown(overlay) {
                 self.emit(overlay.root, list, pieces.as_mut(), skips);
             }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if is_cut {
+            list.pop_clip();
         }
         list.finish();
         if let Some(pieces) = &mut pieces {

@@ -13,10 +13,11 @@ use smudge_core::element::{
     AnyElement, Element, IntoElement, KeepAlive, Placement, for_each, show,
 };
 use smudge_core::geometry::{Color, Point, Size};
-use smudge_core::input::{Drag, Handled, Key, KeyEvent};
+use smudge_core::input::{Drag, Handled, InputEvent, Key, KeyEvent};
+use smudge_core::paint::{DisplayItem, PaintOp};
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
-use smudge_core::style::{WritingDirection, pct, px};
+use smudge_core::style::{Edges, Length, WritingDirection, pct, px};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::ColorToken;
 use smudge_core::widget::{Panel, panel};
@@ -37,6 +38,7 @@ const RULES: &str = "
     tile:hover { background: #e0a020; }
     app tile { opacity: 0.8; }
     chrome tile { background: #208040; }
+    chrome.round { border-radius: 14px 9px 20px 5px; box-shadow: 0 2px 6px 1px rgb(0 0 0 / 40%); }
     app:root row { background: #d0d0f0; }
     row { background: #a0b0c0; }
 ";
@@ -52,9 +54,22 @@ fn mirrored() -> Frame {
 }
 
 fn framed(direction: WritingDirection) -> Frame {
+    shaped(direction, |frame| frame)
+}
+
+/// A frame whose window has round corners while `round`.
+fn rounded(round: impl Fn() -> bool + Clone + 'static) -> Frame {
+    shaped(WritingDirection::RightToLeft, move |frame| {
+        frame.class_if("round", round.clone())
+    })
+}
+
+fn shaped(
+    direction: WritingDirection,
+    shape: impl Fn(Element<Panel>) -> Element<Panel> + 'static,
+) -> Frame {
     Rc::new(move |content| {
-        panel()
-            .style_name("chrome")
+        shape(panel().style_name("chrome"))
             .column()
             .writing_direction(direction)
             .background(Color::rgb(20, 24, 30))
@@ -257,18 +272,20 @@ proptest! {
     fn a_frame_that_comes_later_looks_as_if_it_was_always_there(
         steps in steps(),
         starts_framed in any::<bool>(),
+        round in any::<bool>(),
         focused in any::<bool>(),
     ) {
+        let mirrored_or_round = || if round { rounded(|| true) } else { mirrored() };
         let mut state = State::new();
         let knobs = state.knobs();
         let mut framed = starts_framed;
-        let mut harness = start(&knobs, framed.then(mirrored), focused);
+        let mut harness = start(&knobs, framed.then(mirrored_or_round), focused);
         let (mut size, mut pointer) = (VIEW, None);
         for (step, frames) in steps {
             match step {
                 Step::Frame => {
                     framed = !framed;
-                    harness.app().set_window_frame(framed.then(mirrored));
+                    harness.app().set_window_frame(framed.then(mirrored_or_round));
                 }
                 Step::Rows(rows) => {
                     state.rows.clone_from(&rows);
@@ -312,7 +329,7 @@ proptest! {
             harness.assert_matches_full_repaint();
 
             let fresh = state.knobs();
-            let mut fresh = start(&fresh, framed.then(mirrored), focused);
+            let mut fresh = start(&fresh, framed.then(mirrored_or_round), focused);
             fresh.app().set_viewport(size, 1.0);
             fresh.frame();
             if let Some(at) = pointer {
@@ -815,4 +832,157 @@ fn each_window_has_a_frame_of_its_own() {
     harness.frame();
     harness.assert_matches(&start(&state.knobs(), None, false));
     assert!(png == framed.png(), "the other window looks different");
+}
+
+const PAPER: Color = Color::rgb(250, 240, 200);
+
+/// A window with this paper behind its content, in a frame that is round while the
+/// signal says so. A press on its tile opens a panel over the whole window.
+fn round_window(paper: Color) -> (Harness, RwSignal<bool>, RwSignal<bool>) {
+    let (round, covers) = (RwSignal::new(true), RwSignal::new(false));
+    let shows = covers.clone();
+    let mut harness = Harness::with_clear_color(160.0, 140.0, 1.0, paper, move || {
+        panel()
+            .width(pct(100.0))
+            .height(pct(100.0))
+            .child(tile("Field", 40.0))
+            .overlay(
+                shows.clone(),
+                Placement::At(Point { x: 0.0, y: 0.0 }),
+                || panel().size(VIEW).background(Color::rgb(200, 0, 0)),
+            )
+    });
+    harness
+        .app()
+        .add_stylesheet(Stylesheet::parse("frame", RULES));
+    let is_round = round.clone();
+    let frame = rounded(move || is_round.get());
+    harness.app().set_window_frame(Some(frame));
+    harness.settle();
+    (harness, round, covers)
+}
+
+const CORNERS: [(u32, u32); 4] = [(0, 0), (159, 0), (159, 139), (0, 139)];
+
+fn alphas(harness: &Harness) -> [u8; 4] {
+    CORNERS.map(|(x, y)| harness.pixel(x, y).expect("it is in the window")[3])
+}
+
+#[test]
+fn nothing_shows_in_the_round_corners_of_a_framed_window() {
+    let (mut harness, _, covers) = round_window(PAPER);
+    assert_eq!(alphas(&harness), [0; 4]);
+    assert_eq!(harness.pixel(80, 2).expect("inside")[3], 255);
+    harness.assert_matches_full_repaint();
+    covers.set(true);
+    harness.settle();
+    harness.assert_matches_full_repaint();
+    assert_eq!(harness.pixel(80, 70), Some([200, 0, 0, 255]));
+    assert_eq!(
+        alphas(&harness),
+        [0; 4],
+        "what covers the window ends there too"
+    );
+}
+
+#[test]
+fn a_framed_window_tells_its_corners_and_its_shadow_instead_of_drawing_it() {
+    let (mut harness, round, _) = round_window(PAPER);
+    let told = harness.app().frame_shape();
+    let shape = told.borrow().clone().expect("the frame has a shape");
+    assert!(shape.opaque);
+    let corners = shape.corners;
+    assert_eq!((corners.top_left, corners.bottom_right), (14.0, 20.0));
+    let [shadow] = &shape.shadows[..] else {
+        panic!("one shadow: {shape:?}");
+    };
+    assert_eq!(
+        (shadow.offset.y, shadow.blur, shadow.spread),
+        (2.0, 6.0, 1.0)
+    );
+    let draws = |harness: &Harness| {
+        let mut items = harness.list().items().iter();
+        items.any(|item| matches!(item, DisplayItem::Op(PaintOp::Shadow { .. })))
+    };
+    assert!(!draws(&harness));
+
+    round.set(false);
+    harness.settle();
+    assert!(told.borrow().is_none());
+    assert_eq!(alphas(&harness), [255; 4]);
+    harness.assert_matches_full_repaint();
+    round.set(true);
+    harness.settle();
+    assert_eq!(alphas(&harness), [0; 4]);
+
+    harness.app().set_window_frame(None);
+    harness.settle();
+    assert!(told.borrow().is_none(), "the shape goes with the frame");
+    assert_eq!(alphas(&harness), [255; 4]);
+}
+
+#[test]
+fn the_shape_stays_the_same_one_while_only_the_content_changes() {
+    let (mut harness, _, _) = round_window(PAPER);
+    let told = harness.app().frame_shape();
+    let before = told.borrow().clone().expect("the frame has a shape");
+    let tile = named(&mut harness, "Field").bounds;
+    let middle = Point {
+        x: (tile.x0 + tile.x1) / 2.0,
+        y: (tile.y0 + tile.y1) / 2.0,
+    };
+    harness.event(InputEvent::pointer_moved(middle));
+    let report = harness.frame();
+    let after = told.borrow().clone().expect("the frame has a shape");
+    assert!(Rc::ptr_eq(&before, &after));
+    let area: u64 = report.damage.iter().map(|rect| rect.area()).sum();
+    assert!(
+        (1..160 * 140 / 4).contains(&area),
+        "{area} pixels are drawn again"
+    );
+    harness.app().set_viewport(Size::new(210.0, 170.0), 1.0);
+    harness.frame();
+    let after = told.borrow().clone().expect("the frame has a shape");
+    assert!(
+        Rc::ptr_eq(&before, &after),
+        "another size is the same shape"
+    );
+}
+
+#[test]
+fn a_round_window_with_see_through_paper_says_so() {
+    let (mut harness, _, _) = round_window(Color::rgba(0, 0, 0, 90));
+    let told = harness.app().frame_shape();
+    assert!(!told.borrow().as_ref().expect("a shape").opaque);
+}
+
+#[test]
+fn a_frame_hears_the_pointer_beside_its_window_and_the_content_does_not() {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let mut harness = Harness::new(100.0, 80.0, 1.0, || panel());
+    let log = heard.clone();
+    harness.app().set_window_frame(Some(Rc::new(move |content| {
+        let log = log.clone();
+        panel()
+            .child(content)
+            .child(
+                panel()
+                    .absolute()
+                    .inset(Edges {
+                        left: px(-10.0),
+                        top: px(0.0),
+                        right: Length::Auto,
+                        bottom: Length::Auto,
+                    })
+                    .width(px(12.0))
+                    .height(px(80.0))
+                    .on_pointer_down(move |at| log.borrow_mut().push(at.x)),
+            )
+            .into_any()
+    })));
+    harness.settle();
+    for x in [-9.0, -11.0, 1.0] {
+        harness.click(Point { x, y: 40.0 });
+    }
+    assert_eq!(heard.borrow().len(), 2);
 }

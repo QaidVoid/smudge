@@ -1,5 +1,6 @@
 //! Opening and closing the surfaces of an app.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::surfaces::{Slot, Surface, SurfaceOwner};
@@ -10,7 +11,7 @@ use crate::input::GesturePhase;
 use crate::reactive::{DeferredWakes, Owner, prelude::*};
 use crate::window::{
     Capability, SurfaceError, SurfaceId, SurfaceRole, SurfaceState, ToplevelKind, WindowAttributes,
-    WindowChange, WindowHandle, WindowState,
+    WindowChange, WindowHandle, WindowShape, WindowState,
 };
 
 impl App {
@@ -65,6 +66,17 @@ impl App {
             self.surface.show_frame();
         }
         changes
+    }
+
+    /// Returns where the round corners and the shadow of the frame around the content
+    /// are after each frame, or `None` without either. The same shape is the same
+    /// allocation.
+    ///
+    /// Nothing is drawn outside of the corners, whatever the
+    /// [clear color](App::clear_color) is. The windowing layer draws the shadow.
+    #[doc(hidden)]
+    pub fn frame_shape(&self) -> Rc<RefCell<Option<Rc<WindowShape>>>> {
+        Rc::clone(&self.surface.tree.shape)
     }
 
     /// Adds the surface `id`, which shares the services and the look of the

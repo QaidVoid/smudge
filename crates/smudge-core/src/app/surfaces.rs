@@ -15,6 +15,8 @@ use crate::damage::DamageAccumulator;
 use crate::element::{AnyElement, placeholder};
 use crate::element::{IntoElement, UpdateQueue, mount_app_root};
 use crate::geometry::Color;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::geometry::Corners;
 use crate::input::{InputEvent, Modifiers};
 #[cfg(feature = "devtools")]
 use crate::paint::ExternalTable;
@@ -77,6 +79,9 @@ pub(super) struct Surface {
     /// What the frame that shows created.
     #[cfg(not(target_arch = "wasm32"))]
     frame_owner: Option<Owner>,
+    /// The round corners of the window in the last frame, if it had some.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) corners: Option<Corners>,
     /// The overlay of another surface that this one shows instead of a tree of
     /// its own.
     #[cfg(not(target_arch = "wasm32"))]
@@ -185,6 +190,8 @@ impl Surface {
             frame: None,
             #[cfg(not(target_arch = "wasm32"))]
             frame_owner: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            corners: None,
             #[cfg(not(target_arch = "wasm32"))]
             picture: None,
             #[cfg(not(target_arch = "wasm32"))]

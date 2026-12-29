@@ -2785,6 +2785,13 @@ impl App {
             || self.surface.config.repaint == RepaintMode::Full;
         self.surface.resolved_clear = clear;
         self.surface.force_full = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        let full = {
+            let surface = &mut *self.surface;
+            surface.tree.set_backing(clear);
+            let corners = surface.tree.window_corners();
+            std::mem::replace(&mut surface.corners, corners) != corners || full
+        };
 
         let list_start = Instant::now();
         let painted = std::mem::take(&mut self.surface.painted);
@@ -2823,6 +2830,11 @@ impl App {
 
         let surface: &mut Surface = &mut self.surface;
         let (clear_color, scale) = (surface.resolved_clear, surface.config.scale);
+        #[cfg(not(target_arch = "wasm32"))]
+        let clear_color = match surface.corners {
+            Some(_) => Color::TRANSPARENT,
+            None => clear_color,
+        };
         #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
         let on = {
             surface.finder.take(&mut surface.tree.scrolls);
