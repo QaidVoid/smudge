@@ -342,6 +342,13 @@ pub enum Capability {
     /// and its layer surfaces choose their monitor. An ordinary window there
     /// still chooses only when it covers the screen.
     OutputPlacement,
+    /// Moving a window to a place on the desktop. X11, Windows and macOS have it.
+    Position,
+    /// Keeping a window above or below the others. Windows and macOS have it, and so
+    /// do most window managers on X11.
+    Level,
+    /// Leaving a window out of the taskbar and the pager.
+    TaskbarExclusion,
     /// Showing a popup that extends past its window.
     Popup,
     /// Showing surfaces of a desktop shell. An app has it on a Wayland
@@ -397,6 +404,9 @@ impl std::fmt::Display for Capability {
             Capability::Fullscreen => "covering a screen from code",
             Capability::WindowMenu => "showing the menu of a window",
             Capability::OutputPlacement => "placing a window on a monitor",
+            Capability::Position => "placing a window from code",
+            Capability::Level => "keeping a window above or below the others",
+            Capability::TaskbarExclusion => "leaving a window out of the taskbar",
             Capability::Popup => "showing a popup outside of its window",
             Capability::LayerShell => "showing surfaces of a desktop shell",
             Capability::Hide => "hiding a window",

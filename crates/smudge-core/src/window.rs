@@ -217,6 +217,13 @@ pub enum WindowCommand {
     SetFullscreen(bool),
     /// Let the user resize the window, or not.
     SetResizable(bool),
+    /// Move the top left corner of the window to this point of the desktop, in
+    /// logical pixels.
+    SetPosition(Point),
+    /// Keep the window above or below the others, or neither.
+    SetLevel(WindowLevel),
+    /// List the window in the taskbar and the pager, or not.
+    SetTaskbar(bool),
     /// Point the user to the window while they use another one.
     RequestAttention,
     /// Show the menu of the window system for the window, with its top left
@@ -234,6 +241,18 @@ pub enum WindowCommand {
     SetLayer(LayerAttributes),
     /// End the run, whichever windows are open.
     Quit,
+}
+
+/// Where a window is in the stack of windows, whichever of them the user works in.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum WindowLevel {
+    /// Among the others.
+    #[default]
+    Normal,
+    /// Above them, as a small player stays that is watched during other work.
+    AlwaysOnTop,
+    /// Below them.
+    AlwaysOnBottom,
 }
 
 /// The window state the windowing layer reports to the application.
@@ -656,6 +675,53 @@ impl FrameBlur {
 /// does nothing.
 pub fn set_resizable(resizable: bool) {
     queue(WindowCommand::SetResizable(resizable));
+}
+
+/// Moves the top left corner of the window to `position` on the desktop, in the
+/// logical pixels of the monitor there, as [`position`] tells it.
+///
+/// The window system may choose another place. Where [`supports`] denies
+/// [`Capability::Position`], the call does nothing but warn, once in a run. With no
+/// application above the running code it does nothing.
+pub fn set_position(position: Point) {
+    queue_supported(Capability::Position, WindowCommand::SetPosition(position));
+}
+
+/// Keeps the window above or below the others, or among them again.
+///
+/// Where [`supports`] denies [`Capability::Level`], the call does nothing but warn,
+/// once in a run. With no application above the running code it does nothing.
+///
+/// ```
+/// use smudge_core::reactive::{RenderEffect, RwSignal, prelude::*};
+/// use smudge_core::window::{self, WindowLevel};
+///
+/// fn pin(pinned: RwSignal<bool>) {
+///     RenderEffect::new(move || {
+///         window::set_level(if pinned.get() {
+///             WindowLevel::AlwaysOnTop
+///         } else {
+///             WindowLevel::Normal
+///         });
+///     });
+/// }
+/// ```
+pub fn set_level(level: WindowLevel) {
+    queue_supported(Capability::Level, WindowCommand::SetLevel(level));
+}
+
+/// Lists the window in the taskbar and the pager, as every window is at first, or
+/// leaves it out.
+///
+/// Give the user another way to a window that no list has, such as a button of
+/// another window. Where [`supports`] denies [`Capability::TaskbarExclusion`], the
+/// call does nothing but warn, once in a run. With no application above the running
+/// code it does nothing.
+pub fn set_taskbar(listed: bool) {
+    queue_supported(
+        Capability::TaskbarExclusion,
+        WindowCommand::SetTaskbar(listed),
+    );
 }
 
 /// Points the user to the window while they use another one, for example with

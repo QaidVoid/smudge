@@ -1063,6 +1063,9 @@ impl Pane {
                 | WindowCommand::SetMinSize(_)
                 | WindowCommand::SetMaxSize(_)
                 | WindowCommand::SetFullscreen(_)
+                | WindowCommand::SetPosition(_)
+                | WindowCommand::SetLevel(_)
+                | WindowCommand::SetTaskbar(_)
                 | WindowCommand::ToggleMaximize
                 | WindowCommand::SetResizable(_)
         );
@@ -1101,6 +1104,9 @@ impl Pane {
             | WindowCommand::SetMinSize(_)
             | WindowCommand::SetMaxSize(_)
             | WindowCommand::SetFullscreen(_)
+            | WindowCommand::SetPosition(_)
+            | WindowCommand::SetLevel(_)
+            | WindowCommand::SetTaskbar(_)
             | WindowCommand::RequestAttention
             | WindowCommand::MoveTo(_)
             | WindowCommand::SetLayer(_)

@@ -22,7 +22,7 @@ use smudge_core::clipboard::MemoryClipboard;
 use smudge_core::geometry::{Point, Size};
 use smudge_core::input::{ImePurpose, InputEvent};
 #[cfg(not(target_arch = "wasm32"))]
-use smudge_core::window::{Capability, OutputId, SurfaceError, SurfaceId};
+use smudge_core::window::{Capability, OutputId, SurfaceError, SurfaceId, WindowLevel};
 use smudge_core::window::{Cursor, WindowAttributes, WindowCommand, WindowState as Geometry};
 use softbuffer::{Context, SoftBufferError, Surface};
 use web_time::Instant;
@@ -1389,6 +1389,9 @@ impl WinitWindow {
                 Capability::Fullscreen,
                 Capability::WindowMenu,
                 Capability::OutputPlacement,
+                Capability::Position,
+                Capability::Level,
+                Capability::TaskbarExclusion,
                 Capability::InputMethod,
                 Capability::Hide,
             ]
@@ -1411,6 +1414,8 @@ impl WinitWindow {
                 Capability::Minimize,
                 Capability::Fullscreen,
                 Capability::OutputPlacement,
+                Capability::Position,
+                Capability::Level,
                 Capability::InputMethod,
                 Capability::Hide,
             ]
@@ -1555,6 +1560,23 @@ impl WinitWindow {
             #[cfg(not(target_arch = "wasm32"))]
             SurfaceRequest::Command(WindowCommand::SetResizable(resizable)) => {
                 window.set_resizable(resizable);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            SurfaceRequest::Command(WindowCommand::SetPosition(at)) if self.opens.is_none() => {
+                window.set_outer_position(winit::dpi::LogicalPosition::new(at.x, at.y));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            SurfaceRequest::Command(WindowCommand::SetLevel(level)) if self.opens.is_none() => {
+                window.set_window_level(match level {
+                    WindowLevel::Normal => winit::window::WindowLevel::Normal,
+                    WindowLevel::AlwaysOnTop => winit::window::WindowLevel::AlwaysOnTop,
+                    WindowLevel::AlwaysOnBottom => winit::window::WindowLevel::AlwaysOnBottom,
+                });
+            }
+            #[cfg(target_os = "windows")]
+            SurfaceRequest::Command(WindowCommand::SetTaskbar(listed)) => {
+                use winit::platform::windows::WindowExtWindows as _;
+                window.set_skip_taskbar(!listed);
             }
             #[cfg(not(target_arch = "wasm32"))]
             SurfaceRequest::Command(WindowCommand::RequestAttention) => {

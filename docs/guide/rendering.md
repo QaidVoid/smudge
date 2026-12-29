@@ -288,6 +288,9 @@ A window without decorations needs a way to be moved, resized and closed. [`wind
 | `set_size(size)` | Ask for another size of the content, in logical pixels. |
 | `set_min_size(size)`, `set_max_size(size)` | Change how far the user can resize the window, or lift the limit with `None`. |
 | `set_fullscreen(fullscreen)` | Let the window cover its screen, or give it back its place. |
+| `set_position(point)` | Move the window to a place on the desktop, on X11, Windows and macOS. |
+| `set_level(level)` | Keep the window above or below the others with `WindowLevel::AlwaysOnTop` or `WindowLevel::AlwaysOnBottom`, on X11, Windows and macOS. |
+| `set_taskbar(listed)` | Leave the window out of the taskbar and the pager, or list it again. Only Windows does so far. |
 | `set_resizable(resizable)` | Let the user resize the window, or not. |
 | `request_attention()` | Point the user to the window while they use another one. The desktop chooses how. |
 | `show_menu()` | Show the window menu of the desktop at the pointer. |
@@ -304,7 +307,7 @@ A window without decorations needs a way to be moved, resized and closed. [`wind
 
 `maximized()` reads whether the window is maximized, and a binding that reads it reruns when that changes, so a header can swap its maximize icon or hide its resize handles. `fullscreen()`, `resizable()`, `title()` and `tiled()` work the same way. `tiled()` names the edges that touch another window or the edge of the screen. It stays empty except in the [windows of a desktop shell](./shells#ordinary-windows), because Smudge does not hear of that elsewhere. On the web every command does nothing and `maximized()` stays `false`, as [the web guide](/guide/web) explains.
 
-Every desktop maximizes and minimizes windows, and the menu exists on Wayland and Windows. `commands::supports` tells with `Capability::Maximize`, `Capability::Minimize`, `Capability::Fullscreen` and `Capability::WindowMenu`. Where one is missing, `minimize`, `set_fullscreen` and `show_menu` do nothing, and a warning says so once.
+Every desktop maximizes and minimizes windows, and the menu exists on Wayland and Windows. `commands::supports` tells with `Capability::Maximize`, `Capability::Minimize`, `Capability::Fullscreen` and `Capability::WindowMenu`. Where one is missing, `minimize`, `set_fullscreen` and `show_menu` do nothing, and a warning says so once. The same holds for `set_position`, `set_level` and `set_taskbar` with `Capability::Position`, `Capability::Level` and `Capability::TaskbarExclusion`, which an ordinary Wayland window never has.
 
 A command asks, and the window system decides. Read the answer with `size()`, `fullscreen()` or `maximized()`, and do not keep a state of your own beside it:
 

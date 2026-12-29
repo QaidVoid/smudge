@@ -1038,7 +1038,13 @@ fn what_code_asks_of_a_window_reaches_the_windowing_layer_in_order() {
     use window::WindowCommand;
 
     let mut app = App::new(config(), panel);
-    app.set_capabilities([Capability::Fullscreen]);
+    app.set_capabilities([
+        Capability::Fullscreen,
+        Capability::Position,
+        Capability::Level,
+        Capability::TaskbarExclusion,
+    ]);
+    let corner = Point { x: -40.0, y: 8.0 };
     let (small, large) = (Size::new(200.0, 100.0), Size::new(800.0, 600.0));
     app.configure(|_| {
         window::set_resizable(true);
@@ -1046,6 +1052,9 @@ fn what_code_asks_of_a_window_reaches_the_windowing_layer_in_order() {
         window::set_max_size(None);
         window::set_size(large);
         window::set_fullscreen(true);
+        window::set_position(corner);
+        window::set_level(window::WindowLevel::AlwaysOnTop);
+        window::set_taskbar(false);
         window::request_attention();
     });
     assert_eq!(
@@ -1056,6 +1065,9 @@ fn what_code_asks_of_a_window_reaches_the_windowing_layer_in_order() {
             WindowCommand::SetMaxSize(None),
             WindowCommand::SetSize(large),
             WindowCommand::SetFullscreen(true),
+            WindowCommand::SetPosition(corner),
+            WindowCommand::SetLevel(window::WindowLevel::AlwaysOnTop),
+            WindowCommand::SetTaskbar(false),
             WindowCommand::RequestAttention,
         ]
     );

@@ -565,6 +565,7 @@ pub(crate) fn opens_so(attributes: &mut WindowAttributes, command: &WindowComman
         WindowCommand::ToggleMaximize => attributes.maximized = !attributes.maximized,
         WindowCommand::SetResizable(resizable) => attributes.resizable = resizable,
         WindowCommand::MoveTo(output) => attributes.output = Some(output),
+        WindowCommand::SetPosition(position) => attributes.position = Some(position),
         WindowCommand::SetLayer(ref layer) if matches!(attributes.role, SurfaceRole::Layer(_)) => {
             attributes.role = SurfaceRole::Layer(layer.clone());
         }
@@ -739,8 +740,8 @@ pub(crate) struct Wanted {
         expect(dead_code, reason = "no backend there opens a second window")
     )]
     pub(crate) attributes: Box<WindowAttributes>,
-    /// The last command for the parts that take clicks and the last one for those
-    /// that blur, which no attribute names.
+    /// The last command of each kind that no attribute names: the parts that take
+    /// clicks, those that blur, the level, and whether a taskbar lists the window.
     #[cfg_attr(
         not(all(
             any(feature = "_window", feature = "embed"),
@@ -748,7 +749,7 @@ pub(crate) struct Wanted {
         )),
         expect(dead_code, reason = "no backend there opens a second window")
     )]
-    pub(crate) regions: [Option<WindowCommand>; 2],
+    pub(crate) later: [Option<WindowCommand>; 4],
 }
 
 /// The options of the run that hold for every window.
@@ -1444,13 +1445,15 @@ impl Driver {
                         .iter()
                         .position(|wanted| wanted.surface == surface) =>
                 {
-                    let region = match command {
+                    let kind = match command {
                         WindowCommand::SetInputRegion(_) => Some(0),
                         WindowCommand::SetBackgroundBlur(_) => Some(1),
+                        WindowCommand::SetLevel(_) => Some(2),
+                        WindowCommand::SetTaskbar(_) => Some(3),
                         _ => None,
                     };
-                    if let Some(region) = region {
-                        self.wanted[at].regions[region] = Some(command);
+                    if let Some(kind) = kind {
+                        self.wanted[at].later[kind] = Some(command);
                         continue;
                     }
                     if !opens_so(&mut self.wanted[at].attributes, &command) {
@@ -1596,7 +1599,7 @@ impl Driver {
                         surface,
                         parent,
                         attributes,
-                        regions: [None, None],
+                        later: [const { None }; 4],
                     });
                 }
                 WindowChange::Closed(surface) => self.end(surface, SurfaceState::Closed),
@@ -1725,8 +1728,8 @@ impl Driver {
             if let Some(info) = info {
                 pane.surface_event(&mut app, BackendEvent::SurfaceCreated(info))?;
             }
-            for region in wanted.regions.into_iter().flatten() {
-                pane.apply_command(&mut app, region);
+            for command in wanted.later.into_iter().flatten() {
+                pane.apply_command(&mut app, command);
             }
             Ok::<Pane, PlatformError>(pane)
         });
