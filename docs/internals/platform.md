@@ -160,6 +160,8 @@ Each pane keeps the damage of its last three shown frames. A buffer of the age N
 
 Each of these frames also keeps its key and its moves. A buffer that is one or two frames old gets the pixels of a scroll moved, when the keys prove that it holds the frame before and that every frame since was shown. A discarded or unanswered frame is missing in that chain, and the damage is drawn instead.
 
+`render_gpu` draws all of a frame with a `TextureRenderer` of `smudge-gpu`. The renderer draws into a texture of its own first, because it writes colors that are not multiplied by their alpha, and the copy into the host's texture multiplies them. The commands run inside error scopes, so what the device refuses becomes an error of this one frame and does not reach the handler of the host. A lost device reports nothing by itself. A buffer of a few bytes that cannot be mapped then tells of the loss.
+
 Every entry point holds a guard that notes a panic while the call unwinds. The state of the driver may be half changed then, so no later call reads it, and only the drop runs.
 
 ## Input methods on Wayland

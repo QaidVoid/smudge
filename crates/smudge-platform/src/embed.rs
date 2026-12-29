@@ -68,6 +68,8 @@ use std::time::{Duration, Instant};
 
 use smudge_core::app::{App, FrameOutput};
 use smudge_core::clipboard::Clipboard;
+#[cfg(feature = "gpu")]
+use smudge_core::diagnostics::warn;
 use smudge_core::editor::EditorKey;
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Point, Size};
@@ -79,6 +81,8 @@ use smudge_core::window::{
     WindowCommand, WindowHandle, WindowState,
 };
 use smudge_cpu::PixelRenderer;
+#[cfg(feature = "gpu")]
+use smudge_gpu::{GpuDevice, GpuError, wgpu};
 
 use crate::backend::embedded::{EmbeddedWindow, Host};
 use crate::backend::{Backend, BackendEvent, Waker};
@@ -158,6 +162,18 @@ pub enum EmbedError {
     BadTarget(BadTarget),
     /// The code of the app panicked earlier, so it draws no more.
     Panicked,
+    /// There is no device to draw with. [`Embedded::set_gpu`] sets one.
+    #[cfg(feature = "gpu")]
+    NoDevice,
+    /// The device is lost. The host sets another one with
+    /// [`Embedded::set_gpu`].
+    #[cfg(feature = "gpu")]
+    DeviceLost,
+    /// The device refused the frame, for example because the texture was
+    /// destroyed or belongs to another device. The reason is in the diagnostics
+    /// of the app.
+    #[cfg(feature = "gpu")]
+    Refused,
 }
 
 impl std::fmt::Display for EmbedError {
@@ -166,6 +182,12 @@ impl std::fmt::Display for EmbedError {
             EmbedError::NotConfigured => f.write_str("the surface has no size to draw at"),
             EmbedError::BadTarget(reason) => reason.fmt(f),
             EmbedError::Panicked => f.write_str("the app panicked"),
+            #[cfg(feature = "gpu")]
+            EmbedError::NoDevice => f.write_str("the app has no GPU device"),
+            #[cfg(feature = "gpu")]
+            EmbedError::DeviceLost => f.write_str("the GPU device is lost"),
+            #[cfg(feature = "gpu")]
+            EmbedError::Refused => f.write_str("the GPU device refused the frame"),
         }
     }
 }
@@ -243,6 +265,9 @@ pub struct Embedded {
     until: Option<Instant>,
     /// Whether code of the app panicked.
     panicked: Rc<Cell<bool>>,
+    /// What draws into the textures of the host.
+    #[cfg(feature = "gpu")]
+    gpu: Option<GpuDevice>,
 }
 
 impl Embedded {
@@ -316,6 +341,8 @@ impl Embedded {
             next_stay: 0,
             until: None,
             panicked: Rc::default(),
+            #[cfg(feature = "gpu")]
+            gpu: None,
         };
         embedded.catch_up();
         embedded
@@ -1060,6 +1087,93 @@ impl Embedded {
         drawn?;
         let frames = pane.frames().ok_or(EmbedError::NotConfigured)?;
         Ok(frames.rendered(surface))
+    }
+
+    /// Gives the app the device that [`render_gpu`](Self::render_gpu) draws with,
+    /// or takes it away. The host keeps its own device, queue and textures.
+    ///
+    /// Create the [`GpuDevice`] once, with the adapter, the device and the queue
+    /// of the host, and clone it for other apps on the thread. That compiles the
+    /// shaders, which can take a second, and reads and writes the pipeline cache
+    /// of the user if the device has the feature for it. Everything on the device
+    /// before is let go. The next frame of every surface repaints everything.
+    #[cfg(feature = "gpu")]
+    pub fn set_gpu(&mut self, device: Option<GpuDevice>) {
+        self.gpu = device;
+        for pane in &mut self.driver.panes {
+            if let Some(frames) = pane.frames() {
+                frames.leave_gpu();
+                frames.reset();
+                pane.request_redraw();
+            }
+        }
+    }
+
+    /// Runs a frame of a surface and draws it into a texture of the host.
+    ///
+    /// The texture comes from the device given to [`set_gpu`](Self::set_gpu). It
+    /// is as large as [`pixel_size`](Self::pixel_size) says, with two dimensions,
+    /// one layer and one sample for each pixel, the usage `RENDER_ATTACHMENT` and
+    /// the format `Rgba8Unorm` or `Bgra8Unorm`. Its first mip level is drawn. The
+    /// colors are multiplied by their alpha.
+    ///
+    /// Every frame is drawn whole, so [`Rendered::written`] is the whole surface
+    /// and the texture may hold anything before. [`Rendered::damage`] is what
+    /// changed on the screen, as with [`render_cpu`](Self::render_cpu), and the
+    /// host answers with [`presented`](Self::presented) in the same way. The two
+    /// can take turns on a surface.
+    ///
+    /// The commands are submitted to the queue of the host when this returns, and
+    /// nothing waits for the GPU. What the host submits afterwards sees the
+    /// finished frame.
+    ///
+    /// ```
+    /// use smudge_core::window::SurfaceId;
+    /// use smudge_gpu::wgpu;
+    /// use smudge_platform::embed::{EmbedError, Embedded, Presentation};
+    ///
+    /// fn draw(
+    ///     app: &mut Embedded,
+    ///     surface: SurfaceId,
+    ///     texture: &wgpu::Texture,
+    /// ) -> Result<(), EmbedError> {
+    ///     let token = app.render_gpu(surface, texture)?.token;
+    ///     app.presented(token, Presentation::Shown);
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EmbedError::NoDevice`], [`EmbedError::NotConfigured`] and
+    /// [`EmbedError::BadTarget`] before a frame runs, and
+    /// [`EmbedError::Panicked`] after a panic of the app.
+    ///
+    /// [`EmbedError::Refused`] and [`EmbedError::DeviceLost`] come after it. The
+    /// texture may hold anything then. The frame counts as discarded and needs no
+    /// answer, and the surface needs another one. The handler of the host for
+    /// uncaptured errors hears of neither. A texture from another instance of wgpu
+    /// cannot be told apart, and wgpu may panic on it.
+    #[cfg(feature = "gpu")]
+    pub fn render_gpu(
+        &mut self,
+        surface: SurfaceId,
+        texture: &wgpu::Texture,
+    ) -> Result<Rendered<'_>, EmbedError> {
+        let watch = self.enter().ok_or(EmbedError::Panicked)?;
+        let size = self.pixel_size(surface).ok_or(EmbedError::NotConfigured)?;
+        let device = self.gpu.clone().ok_or(EmbedError::NoDevice)?;
+        target::check_texture(texture, size).map_err(EmbedError::BadTarget)?;
+        self.draw(surface, watch, |frames, frame, _| {
+            let drawn = frames.draw_gpu(frame, texture, &device);
+            drawn.map_err(|error| {
+                warn(&format!("a frame was not drawn: {error}"));
+                match error {
+                    GpuError::SurfaceLost => EmbedError::DeviceLost,
+                    _ => EmbedError::Refused,
+                }
+            })
+        })
     }
 
     /// Takes what became of the frame that `token` names.

@@ -9,7 +9,7 @@ Turn on the `embed` feature. An app that opens no window of its own does not nee
 smudge = { version = "0.7", default-features = false, features = ["embed", "bundled-fonts"] }
 ```
 
-The `Embedded` type holds the app. It opens no window and no connection to a display, and it never reads the environment. It keeps no thread of its own. Only a frame that repaints 500,000 physical pixels or more is drawn by up to four threads, which end before `render_cpu` returns. It works on every desktop system, and not on the web or on Android.
+The `Embedded` type holds the app. It opens no window and no connection to a display, and it never reads the environment. Only a `GpuDevice` that you create for it reads some, to find the pipeline cache of the user. It keeps no thread of its own. Only a frame that repaints 500,000 physical pixels or more is drawn by up to four threads, which end before `render_cpu` returns. It works on every desktop system, and not on the web or on Android.
 
 ## Drawing into a pixel buffer
 
@@ -325,12 +325,56 @@ Without an answer the next frame repaints everything, so a host that never repor
 
 The age is a promise. When something scrolls, `render_cpu` moves the pixels that are in the buffer already and draws only the rest. It does so only after it knows from the answers that every frame since then was shown. A buffer with other pixels than its age says keeps them.
 
+### Textures of the GPU
+
+With the `gpu` feature, `render_gpu` draws into a texture of the host instead, with the host's own device and queue. Both have to use the same version of wgpu, which is `smudge::gpu::wgpu`:
+
+```rust
+use smudge::core::window::SurfaceId;
+use smudge::embed::{EmbedError, Embedded, Presentation};
+use smudge::gpu::{GpuDevice, GpuError, wgpu};
+
+fn lend_the_device(
+    app: &mut Embedded,
+    adapter: &wgpu::Adapter,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+) -> Result<(), GpuError> {
+    let shared = GpuDevice::new(adapter, device.clone(), queue.clone())?;
+    app.set_gpu(Some(shared));
+    Ok(())
+}
+
+fn draw_into(
+    app: &mut Embedded,
+    surface: SurfaceId,
+    texture: &wgpu::Texture,
+) -> Result<(), EmbedError> {
+    let token = app.render_gpu(surface, texture)?.token;
+    app.presented(token, Presentation::Shown);
+    Ok(())
+}
+```
+
+`GpuDevice::new` compiles the shaders, which can take a second, so a host creates one at its start and clones it for every app on the thread. The limits that the device needs come from `smudge::gpu::device_limits`.
+
+| The texture | What it has to be |
+|---|---|
+| Size | What `pixel_size` returns, with two dimensions, one layer and one sample for each pixel. |
+| Format | `Rgba8Unorm` or `Bgra8Unorm`. The colors are multiplied by their alpha. |
+| Usage | `RENDER_ATTACHMENT`, and what the host needs to read it. |
+| Origin | The device that the host gave to `set_gpu`. |
+
+Every frame is drawn whole, so a texture has no age and may hold anything before. The commands are submitted when the call returns, and nothing waits for the GPU. What the host submits to its queue afterwards sees the finished frame.
+
+A texture that the device refuses gives `EmbedError::Refused`, and a lost device gives `EmbedError::DeviceLost`. The surface then needs another frame, and the host's own handler for errors of wgpu hears of neither. After a loss the host creates another device and calls `set_gpu` again, or goes on with `render_cpu`. The two can take turns at any time.
+
 ## What each side may assume
 
 | The host may assume | The app may assume |
 |---|---|
-| No call waits for the display or another program. A frame takes as long as the app's own code and the drawing. | All calls come from the thread that created the app. |
-| Bad sizes and strides are errors, and nothing is drawn. Input for a surface that is gone or has no size does nothing. | The clock never goes back. An earlier time counts as no time passed. |
+| No call waits for the display, the GPU or another program. A frame takes as long as the app's own code and the drawing. | All calls come from the thread that created the app. |
+| Bad sizes, strides and textures are errors, and nothing is drawn. Input for a surface that is gone or has no size does nothing. | The clock never goes back. An earlier time counts as no time passed. |
 | `render_cpu` writes only into the slice and never between its rows. | A buffer holds what its age says. The host calls `target_changed` or gives the age 0 when it does not. |
 | A frame that was refused, discarded or never answered costs a larger repaint later, and never a wrong pixel. | Each frame gets its answer before the next one of the same surface. |
 | A surface can close at any time, also in the middle of a press. | A press ends with its release or with `PointerCancelled`. |

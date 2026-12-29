@@ -324,6 +324,33 @@ mod input_methods {
     }
 }
 
+mod textures {
+    use smudge::core::window::SurfaceId;
+    use smudge::embed::{EmbedError, Embedded, Presentation};
+    use smudge::gpu::{GpuDevice, GpuError, wgpu};
+
+    fn lend_the_device(
+        app: &mut Embedded,
+        adapter: &wgpu::Adapter,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<(), GpuError> {
+        let shared = GpuDevice::new(adapter, device.clone(), queue.clone())?;
+        app.set_gpu(Some(shared));
+        Ok(())
+    }
+
+    fn draw_into(
+        app: &mut Embedded,
+        surface: SurfaceId,
+        texture: &wgpu::Texture,
+    ) -> Result<(), EmbedError> {
+        let token = app.render_gpu(surface, texture)?.token;
+        app.presented(token, Presentation::Shown);
+        Ok(())
+    }
+}
+
 mod panics {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 

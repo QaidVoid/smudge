@@ -5,6 +5,8 @@ use smudge_core::geometry::PixelRect;
 use smudge_core::paint::FrameKey;
 use smudge_core::window::SurfaceId;
 use smudge_cpu::{ChannelOrder, PixelRenderer};
+#[cfg(feature = "gpu")]
+use smudge_gpu::{GpuDevice, GpuError, TextureRenderer, wgpu::Texture};
 
 use crate::present::{DamageHistory, Moves, key_of, missing_region};
 
@@ -70,6 +72,10 @@ pub enum BadTarget {
         /// How many bytes the target needs.
         needed: usize,
     },
+    /// The texture has a shape, a usage or a format that no frame can be drawn
+    /// into, as [`Embedded::render_gpu`](super::Embedded::render_gpu) tells.
+    #[cfg(feature = "gpu")]
+    Texture,
 }
 
 impl std::fmt::Display for BadTarget {
@@ -86,6 +92,8 @@ impl std::fmt::Display for BadTarget {
             BadTarget::Length { needed } => {
                 write!(f, "the target must hold {needed} bytes")
             }
+            #[cfg(feature = "gpu")]
+            BadTarget::Texture => f.write_str("the texture cannot take a frame"),
         }
     }
 }
@@ -112,6 +120,22 @@ impl PixelTarget<'_> {
         }
         Ok(())
     }
+}
+
+/// Checks that `texture` can take a frame of `size` physical pixels.
+#[cfg(feature = "gpu")]
+pub(super) fn check_texture(texture: &Texture, size: (u32, u32)) -> Result<(), BadTarget> {
+    let target = (texture.width(), texture.height());
+    if !TextureRenderer::supports(texture) {
+        return Err(BadTarget::Texture);
+    }
+    if target != size {
+        return Err(BadTarget::Size {
+            surface: size,
+            target,
+        });
+    }
+    Ok(())
 }
 
 /// Names one render of a surface, so that its outcome cannot be taken for
@@ -172,6 +196,9 @@ pub(crate) struct Frames {
     moves: Moves,
     /// What a target copies instead of drawing it.
     repairs: Moves,
+    /// What draws the surface into the textures of the host.
+    #[cfg(feature = "gpu")]
+    textures: Option<TextureRenderer>,
 }
 
 impl Frames {
@@ -228,6 +255,38 @@ impl Frames {
             copies,
         );
         drawn.expect("the target passed its check, and the frame is one of its surface");
+    }
+
+    /// Draws all of `frame` into `texture`, whose size is that of the surface.
+    ///
+    /// # Errors
+    ///
+    /// Returns what the GPU refused. The render then counts as discarded.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn draw_gpu(
+        &mut self,
+        frame: &FrameOutput<'_>,
+        texture: &Texture,
+        device: &GpuDevice,
+    ) -> Result<(), GpuError> {
+        self.begin(frame.damage, frame.full, 0);
+        self.key = key_of(frame);
+        self.moves.set(frame);
+        let textures = &mut self.textures;
+        let drawn = textures
+            .get_or_insert_with(|| TextureRenderer::new(device))
+            .render(frame, texture);
+        if drawn.is_err() {
+            self.open = false;
+            self.discarded = true;
+        }
+        drawn
+    }
+
+    /// Lets go of what draws on the GPU.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn leave_gpu(&mut self) {
+        self.textures = None;
     }
 
     /// Opens a render that changes `damage`, or everything when `full`, decides
