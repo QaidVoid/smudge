@@ -189,6 +189,8 @@ pub(crate) struct Gallery {
     pub(crate) ratio: RwSignal<f32>,
     /// Where the vertical scroll view rests.
     pub(crate) offset: RwSignal<f32>,
+    /// The offset of the list with sticky headers.
+    pub(crate) sections: RwSignal<f32>,
     /// Whether the delete dialog is open.
     pub(crate) confirm_open: RwSignal<bool>,
     /// Whether the command palette is open.
@@ -244,6 +246,7 @@ impl Gallery {
             extras_open: RwSignal::new(false),
             ratio: RwSignal::new(0.4),
             offset: RwSignal::new(0.0),
+            sections: RwSignal::new(44.0),
             confirm_open: RwSignal::new(false),
             picture: RwSignal::new(Some(sample_image())),
             toasts: Toasts::new(),
@@ -1072,6 +1075,7 @@ pub(crate) fn lists_section(g: &Gallery) -> Element<Panel> {
                         .width(pct(100.0)),
                     ),
             ),
+            group("Sticky headers", sticky_specimen(g)),
             group(
                 "Tabs",
                 panel().height(px(64.0)).child(
@@ -1082,6 +1086,32 @@ pub(crate) fn lists_section(g: &Gallery) -> Element<Panel> {
                 ),
             ),
         ]),
+    )
+}
+
+/// Sections whose headers stay at the top of the list while it scrolls.
+pub(crate) fn sticky_specimen(g: &Gallery) -> Element<Panel> {
+    let sections = [
+        (
+            "Drafts",
+            ["Letter to Ada", "Shopping", "Ideas for the trip"],
+        ),
+        ("Sent", ["Invoice 12", "Photos", "The new address"]),
+        ("Archive", ["Lease", "Old notes", "Recipes"]),
+    ];
+    let sections = sections.map(|(name, items)| {
+        let line = |text: &str| label(text).padding_xy(Size::new(10.0, 5.0));
+        let header = panel()
+            .background(ColorToken::SURFACE_SELECTED)
+            .sticky(Edge::Top)
+            .child(line(name).font_weight(600));
+        column().child(header).children(items.map(line))
+    });
+    column().border(1.0).border_color(ColorToken::BORDER).child(
+        scroll(column().children(sections))
+            .offset(g.sections.clone())
+            .height(px(110.0))
+            .accessible_label("Letters"),
     )
 }
 

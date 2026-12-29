@@ -3455,6 +3455,41 @@ impl<W: Widget> Element<W> {
         self
     }
 
+    /// Keeps the node at `edge` of the scroll view around it while its parent is
+    /// in view, such as the header of a section above the rows that scroll.
+    ///
+    /// The node scrolls with its siblings until it would leave the view at that
+    /// edge. There it stays, until the far edge of its parent pushes it out, so
+    /// the header of the next section takes its place. Give each section a
+    /// parent of its own for that. A node right in the scroll view stays to the
+    /// end. It keeps its place in the layout, and where it lies then is also
+    /// where it takes the pointer and where a screen reader finds it. A focused
+    /// row scrolls into the part of the view that such a node leaves free.
+    ///
+    /// The nearest scroll view counts, along whatever axis it scrolls. The
+    /// sticky children of a node paint above their siblings there, so give them
+    /// a background. The Tab order and the order for a screen reader stay those
+    /// of the children. Outside a scroll view, and on an absolutely positioned
+    /// node, this does nothing.
+    ///
+    /// ```
+    /// use smudge_core::style::{Edge, Overflow, px};
+    /// use smudge_core::theme::ColorToken;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let header = panel().height(px(24.0)).background(ColorToken::SURFACE);
+    /// let section = panel()
+    ///     .column()
+    ///     .child(header.sticky(Edge::Top))
+    ///     .child(panel().height(px(400.0)));
+    /// let view = panel().column().overflow(Overflow::Scroll).child(section);
+    /// ```
+    pub fn sticky(mut self, edge: crate::style::Edge) -> Self {
+        let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
+        watchers.sticky = Some(crate::tree::sticky::Sticky::new(edge));
+        self
+    }
+
     /// Leaves fingers to what lies below the node, as if the node and its
     /// descendants were not there. A mouse and a pen still reach them.
     #[doc(hidden)]

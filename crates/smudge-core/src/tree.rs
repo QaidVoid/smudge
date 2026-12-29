@@ -74,6 +74,8 @@ pub(crate) mod picture;
 mod retained;
 #[path = "sheet.rs"]
 mod sheet;
+#[path = "sticky.rs"]
+pub(crate) mod sticky;
 #[path = "touch.rs"]
 pub(crate) mod touch;
 #[cfg(feature = "devtools")]
@@ -381,6 +383,9 @@ struct Node {
     /// below the top of its content box, set by the element's builders.
     /// [`WidgetTree::layout_round`] applies it after each pass.
     pin: Option<(usize, f32)>,
+    /// Whether a child of the node can stick to an edge of a scroll view, and so
+    /// paints above the others.
+    lifts: bool,
     /// The node's interaction state: hovered, pressed, disabled and focus.
     interaction: Interaction,
     /// The cursor the node's element set for the pointer over it, or `None`
@@ -1203,6 +1208,11 @@ pub(crate) struct WidgetTree {
     pub(crate) scrolls: Vec<Scroll>,
     /// The number of the one that the walk moves the content of, from 1, or 0.
     scrolling: u8,
+    /// What finds the part of a scroll view beside its sticky children, once
+    /// the tree has had one.
+    beside_sticky: Option<sticky::Beside>,
+    /// Whether the walk is in a child whose way to stick to it changed.
+    sticks: bool,
     /// What the lists know about pieces, once they hold some.
     pieces: Option<Pieces>,
     /// Nodes whose rectangle or content box a layout changed, or whose row
@@ -1542,6 +1552,8 @@ impl WidgetTree {
             pending_damage: Vec::new(),
             scrolls: Vec::new(),
             scrolling: 0,
+            beside_sticky: None,
+            sticks: false,
             pieces: None,
             laid_out: Vec::new(),
             layout_previous: HashMap::new(),
@@ -1837,6 +1849,7 @@ impl WidgetTree {
             pin: None,
             interaction: Interaction::default(),
             cursor: None,
+            lifts: false,
             handlers: Handlers::default(),
             a11y_role: None,
             projected: None,

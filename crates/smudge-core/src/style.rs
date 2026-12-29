@@ -195,6 +195,20 @@ impl<T: Copy> Edges<T> {
     }
 }
 
+/// An edge that [`Element::sticky`](crate::element::Element::sticky) keeps a
+/// node at.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Edge {
+    /// The top.
+    Top,
+    /// The bottom.
+    Bottom,
+    /// Inline start: left in LTR and right in RTL.
+    Start,
+    /// Inline end: right in LTR and left in RTL.
+    End,
+}
+
 /// Four box edges named either in physical coordinates or in reading order.
 ///
 /// A style property keeps one whole set. A later value replaces that set;

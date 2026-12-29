@@ -562,7 +562,7 @@ impl WidgetTree {
                 let frame = self.child_frame(parent);
                 let pins = self.nodes[parent].pin.is_some();
                 let (origin, shift) = frame.child(&self.nodes[id], pins);
-                (origin, frame.clip, shift)
+                (origin, frame.clip, self.stick(id, origin, shift))
             }
             (None, None) => (Point::default(), window, Shift::default()),
         };
@@ -571,6 +571,7 @@ impl WidgetTree {
         self.scrolling = scroll;
         let moved = self.update_subtree(id, origin, clip, false, shift);
         self.scrolling = 0;
+        self.sticks = false;
         self.walked = Canvas::WINDOW;
         if self.place_overlays(false) || moved {
             // The subtree moved under a pointer that stays still, so the
@@ -1203,7 +1204,9 @@ impl WidgetTree {
         self.round_subtree(id, start, parent_start);
         let frame = self.child_frame(parent);
         let (origin, shift) = frame.child(&self.nodes[id], false);
+        let shift = self.stick(id, origin, shift);
         let changed = self.update_subtree(id, origin, frame.clip, false, shift);
+        self.sticks = false;
         self.end_box(id);
         changed
     }
@@ -1574,11 +1577,12 @@ impl WidgetTree {
             && !repaint
             && super::visible_part(rect, node.clip) != super::visible_part(rect, clip);
         if !repaint
-            && changed
+            && (changed || self.sticks)
             && let Some(painted) = &mut node.painted
         {
             let room = 2.0 / self.scale;
             let alone = self.scrolling > 0
+                && !self.sticks
                 && painted.clip == clip
                 && painted.shift.place == shift.place
                 && painted.canvas == self.walked;
@@ -1672,6 +1676,7 @@ impl WidgetTree {
             shift,
         );
         let pins = node.pin.is_some();
+        node.lifts = false;
         if extends {
             self.forget_extent(id);
         }
@@ -1682,6 +1687,7 @@ impl WidgetTree {
             self.mark_a11y(id, false);
         }
 
+        let sticks = self.sticks;
         let mut subtree_changed = changed;
         let mut index = 0;
         while let Some(child) = self
@@ -1697,7 +1703,9 @@ impl WidgetTree {
                     self.redrawn(id);
                 }
             }
+            let shift = self.stick(child, origin, shift);
             subtree_changed |= self.update_subtree(child, origin, frame.clip, hidden, shift);
+            self.sticks = sticks;
             index += 1;
         }
         subtree_changed

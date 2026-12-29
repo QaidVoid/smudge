@@ -120,7 +120,7 @@ pub use smudge_core::path::{Dash, Path, PathPaint, Stroke};
 pub use smudge_core::reactive::prelude::*;
 pub use smudge_core::reactive::{Memo, Owner, ReadSignal, RenderEffect, RwSignal, WriteSignal};
 pub use smudge_core::style::{
-    Align, ComputedText, Direction, EdgeValues, FontFamilies, FontFamily, Justify, Length,
+    Align, ComputedText, Direction, Edge, EdgeValues, FontFamilies, FontFamily, Justify, Length,
     Overflow, Shadow, TextAlign, TextProps, Track, TrackSize, WritingDirection, em, lh, pct, px,
 };
 pub use smudge_core::theme::{

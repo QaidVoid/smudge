@@ -108,7 +108,8 @@ impl WidgetTree {
     ///
     /// A node contributes its cached operations, then the operations of
     /// [`Widget::paint_inside`](crate::widget::Widget::paint_inside) inside a
-    /// clip to the area inside its border, then its children in order. The
+    /// clip to the area inside its border, then its children in the order of
+    /// [`WidgetTree::paint_order`]. The
     /// children of a node that clips are wrapped in a
     /// [`PushClip`](crate::paint::DisplayItem::PushClip) carrying the area
     /// inside the node's border, in the node's paint coordinates, and a
@@ -121,7 +122,8 @@ impl WidgetTree {
     /// closes it after them. The children a node's scroll offset moves are wrapped in a
     /// [`PushOffset`](crate::paint::DisplayItem::PushOffset) scope of minus
     /// the offset, so a renderer draws them moved by the scroll without the
-    /// operations being repainted. A node drawn below full opacity wraps
+    /// operations being repainted. A child that sticks to an edge of its scroll
+    /// view has another such scope around it alone. A node drawn below full opacity wraps
     /// itself and its subtree in a
     /// [`PushGroup`](crate::paint::DisplayItem::PushGroup) at that opacity
     /// and a matching [`PopGroup`](crate::paint::DisplayItem::PopGroup). A
@@ -202,9 +204,10 @@ impl WidgetTree {
             let from = node.paint_shift.place;
             for &child in &node.children {
                 let place = self.nodes[child].paint_shift.place;
+                let stuck = self.nodes[child].stuck_by();
                 let by = Point {
-                    x: place.x - from.x,
-                    y: place.y - from.y,
+                    x: place.x - from.x + stuck.x,
+                    y: place.y - from.y + stuck.y,
                 };
                 let reach = self.extent(child).translated(by);
                 if !self.nodes[child].resolved.layout.hidden {
@@ -391,7 +394,7 @@ impl WidgetTree {
         let mut offset_open = false;
         let mut sight = Sight::default();
         let skips_children = skips && !self.shows_whole(id);
-        for &child in &node.children {
+        for child in self.paint_order(node) {
             let Some(child_style) = self.style(child) else {
                 continue;
             };
@@ -415,11 +418,19 @@ impl WidgetTree {
                 x: place.x - node.paint_shift.place.x,
                 y: place.y - node.paint_shift.place.y,
             };
-            if place == Point::default() {
-                whole &= self.emit(child, list, pieces.as_deref_mut(), skips);
-            } else {
+            let stuck = self.nodes[child].stuck_by();
+            let (placed, sticks) = (place != Point::default(), stuck != Point::default());
+            if placed {
                 list.push_place(place);
-                whole &= self.emit(child, list, pieces.as_deref_mut(), skips);
+            }
+            if sticks {
+                list.push_offset(stuck);
+            }
+            whole &= self.emit(child, list, pieces.as_deref_mut(), skips);
+            if sticks {
+                list.pop_offset();
+            }
+            if placed {
                 list.pop_place();
             }
         }

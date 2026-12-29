@@ -402,6 +402,8 @@ pub(crate) struct Watchers {
     pub(crate) only_fingers: bool,
     /// Lets the height of the node grow with the text the person wants.
     pub(crate) height_follows_text: bool,
+    /// Keeps the node at an edge of the scroll view around it.
+    pub(crate) sticky: Option<super::sticky::Sticky>,
     /// How long the pointer rests before the tooltips of the node show, which
     /// they read when it enters.
     pub(crate) tooltip_delay: Option<Rc<Cell<Option<std::time::Duration>>>>,
@@ -2461,12 +2463,12 @@ impl WidgetTree {
         };
         let mut sight = Sight::default();
         let at = Rect::new(position.x, position.y, position.x, position.y);
-        for child in node.children.iter().rev().filter(|_| reaches_children) {
-            if eligibility.is_none() && self.misses(*child, at, &mut sight) {
+        for child in self.paint_order(node).rev().filter(|_| reaches_children) {
+            if eligibility.is_none() && self.misses(child, at, &mut sight) {
                 continue;
             }
             if let Some(hit) = self.hit::<PROJECTED, PENDING, RECORD>(
-                *child,
+                child,
                 position,
                 disabled,
                 eligibility,
@@ -4141,7 +4143,7 @@ impl WidgetTree {
         if node.withdrawn() || self.observes_drag_claim(id) {
             return;
         }
-        for &child in node.children.iter().rev() {
+        for child in self.paint_order(node).rev() {
             self.nearest_drag_origin(child, position, across, nearest);
         }
         if let Some(rect) = self.drag_origin_rect(id) {

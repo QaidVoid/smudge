@@ -241,6 +241,30 @@ let rows = column()
 
 The pin moves the children the way a scroll offset does, so do not give the same node a scroll offset as well. A change of the pin alone moves the children without a layout pass.
 
+## Sticky children
+
+`sticky(edge)` lets a child scroll with its siblings until it would leave the [scroll view](./widgets#scroll-view) around it at that edge, and keeps it there while its parent is in view. `Edge::Top` suits the header of a section and `Edge::Bottom` a sum below one. `Edge::Start` and `Edge::End` follow the writing direction, for the first column of something wide:
+
+```rust
+let table = scroll(
+    row()
+        .child(
+            panel()
+                .background(ColorToken::SURFACE)
+                .sticky(Edge::Start)
+                .child(label("Name")),
+        )
+        .child(panel().width(px(900.0))),
+)
+.axis(ScrollAxis::Horizontal);
+```
+
+The nearest box that scrolls counts, whichever way it scrolls. The child stays inside the content box of its parent, so the far edge of the parent pushes it out of the view. A child right in the scroll view has no such limit.
+
+The child keeps its place in the layout, and nothing is laid out or painted again while it sticks. Where it shows is also where it takes the pointer and where a screen reader finds it. Among the children of one parent, the sticky ones paint above the others, in their own order. The Tab order and the reading order stay those of the children. When the focus moves to a row, the view scrolls it clear of the header of its section.
+
+Outside a scroll view, and on an absolutely positioned child, `sticky` does nothing.
+
 ## Clipping and hiding
 
 `clip(true)` clips children to the panel's padding box, following its corner radius when it has one ([Styling](./styling)). `overflow(Overflow::Scroll)` clips the same way and also makes the panel a scroll container: as a flex item it shrinks to the space it is given instead of growing to its content, which is what the scroll view and the virtual lists use, so a list with `grow(1.0)` in a column fills what is left of it. `hidden(true)` removes a node from layout and paint while keeping it mounted, so its state survives; bind it to a signal to toggle visibility cheaply. To mount and unmount instead, use [`show`](./dynamic-content).

@@ -12,7 +12,7 @@ use smudge_core::element::{ContainerAxis, Element, for_each};
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::paint::{ExternalTable, PaintOp, PixelMove};
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::style::{Direction, Edges, Length, Overflow, Shadow, px};
+use smudge_core::style::{Direction, Edge, Edges, Length, Overflow, Shadow, px};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
@@ -54,6 +54,8 @@ struct Shape {
     /// Its bounds then have no end, which hides those of everything around it.
     loose: bool,
     border: f32,
+    /// The edge of the scroll view around it that it stays at.
+    sticky: Option<Edge>,
     /// The axes on which it keeps its size whatever is in it.
     container: Option<ContainerAxis>,
     drawing: Option<Place>,
@@ -156,6 +158,7 @@ const PLAIN: Shape = Shape {
     row: false,
     loose: false,
     border: 0.0,
+    sticky: None,
     container: None,
     drawing: None,
 };
@@ -187,22 +190,32 @@ fn any_shape() -> impl Strategy<Value = Shape> {
         1 => Just(Some(ContainerAxis::Block)),
         2 => Just(Some(ContainerAxis::Both)),
     ];
+    let edge = prop_oneof![
+        4 => Just(Edge::Top),
+        2 => Just(Edge::Bottom),
+        1 => Just(Edge::Start),
+    ];
+    let sticky = prop::option::weighted(0.35, edge);
     let drawing = prop_oneof![
         1 => Just(None),
         2 => Just(Some(Place::Content)),
         1 => Just(Some(Place::Still)),
     ];
-    let shape = (any::<usize>(), flags, 0u8..3, container, drawing);
-    shape.prop_map(|(parent, flags, border, container, drawing)| Shape {
-        parent,
-        fixed: flags.0,
-        absolute: flags.1,
-        row: flags.2,
-        loose: flags.3,
-        border: f32::from(border),
-        container,
-        drawing,
-    })
+    let kinds = (container, sticky, drawing);
+    let shape = (any::<usize>(), flags, 0u8..3, kinds);
+    shape.prop_map(
+        |(parent, flags, border, (container, sticky, drawing))| Shape {
+            parent,
+            fixed: flags.0,
+            absolute: flags.1,
+            row: flags.2,
+            loose: flags.3,
+            border: f32::from(border),
+            sticky,
+            container,
+            drawing,
+        },
+    )
 }
 
 fn any_overflow() -> impl Strategy<Value = Overflow> {
@@ -399,6 +412,9 @@ fn node(
             .width(move || px(width()))
             .height(move || px(height()))
             .shrink(0.0);
+    }
+    if let Some(edge) = shape.sticky {
+        node = node.sticky(edge);
     }
     if let Some(axis) = shape.container {
         node = node.container("side", axis);

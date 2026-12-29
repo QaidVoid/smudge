@@ -2803,7 +2803,10 @@ impl WidgetTree {
                 next = None;
             }
             let row_span = indexed_span.take();
-            let view = self.uncovered(node.content);
+            let mut view = self.uncovered(node.content);
+            if let Some(beside) = self.beside_sticky {
+                view = beside(self, id, from, target, view);
+            }
             if matches!(mode, RevealScroll::Check(_))
                 && !target.is_empty()
                 && target.intersect(view) == target

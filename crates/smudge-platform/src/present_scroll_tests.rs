@@ -13,7 +13,7 @@ use smudge_core::element::{AnyElement, Element, IntoElement, show};
 use smudge_core::geometry::{Color, PixelRect, Point, Size};
 use smudge_core::paint::FrameMoves;
 use smudge_core::reactive::{self, RwSignal, prelude::*};
-use smudge_core::style::{Edges, Length, Shadow, px};
+use smudge_core::style::{Edge, Edges, Length, Shadow, px};
 use smudge_core::theme::{ColorScheme, ColorToken};
 use smudge_core::widget::{Panel, panel};
 use smudge_cpu::CpuRenderer;
@@ -43,8 +43,8 @@ struct Look {
     page: (Option<Color>, f32, bool),
     /// The opacity of what holds the view.
     opacity: f32,
-    /// What decorates the rows, as bits: borders, shadows, rounded clips, and
-    /// text alone without a box.
+    /// What decorates the rows, as bits: borders, shadows, rounded clips, text
+    /// alone without a box, and headers that stay at the top of the view.
     rows: u8,
     /// Whether a second view scrolls beside the rows or in them.
     second: Second,
@@ -117,7 +117,13 @@ fn rows(look: &Look, controls: &Controls) -> Element<Panel> {
             let color = controls.row.clone();
             row = row.background(move || color.get().into());
         }
-        list = list.child(row.child(label(format!("Row {index} gjy"))));
+        let row = row.child(label(format!("Row {index} gjy")));
+        if index % 7 == 3 && look.rows & 16 != 0 {
+            let section = panel().column().child(header(index)).child(row);
+            list = list.child(section.child(panel().height(px(47.0))));
+            continue;
+        }
+        list = list.child(row);
         if index == 2 && look.second == Second::Inside {
             list = list.child(second(controls));
         }
@@ -134,6 +140,17 @@ fn rows(look: &Look, controls: &Controls) -> Element<Panel> {
                 .background(Color::rgb(250, 0, 250))
         },
     ))
+}
+
+/// A header that stays at the top of the view. Some are not opaque.
+fn header(index: u8) -> Element<Panel> {
+    let alpha = if index == 10 { 120 } else { 255 };
+    panel()
+        .row()
+        .height(px(19.0))
+        .background(Color::rgba(40, 200, index * 6, alpha))
+        .child(label(format!("Section {index}")))
+        .sticky(Edge::Top)
 }
 
 fn second(controls: &Controls) -> AnyElement {
@@ -508,7 +525,7 @@ fn any_look() -> impl Strategy<Value = Look> {
         prop_oneof![9 => Just(0.0f32), 1 => Just(9.0)],
         page,
         prop_oneof![12 => Just(1.0f32), 1 => Just(0.5)],
-        prop_oneof![2 => Just(0u8), 1 => Just(1), 1 => 0u8..16],
+        prop_oneof![2 => Just(0u8), 1 => Just(1), 1 => 0u8..32],
         second,
         over,
     )

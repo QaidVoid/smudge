@@ -640,6 +640,26 @@ fn separator_sample() {
 }
 
 #[test]
+fn sticky_header_sample() {
+    let section = |name: &str, people: &[&str]| {
+        let header = panel()
+            .padding(px(6.0))
+            .background(ColorToken::SURFACE)
+            .sticky(Edge::Top)
+            .child(label(name.to_owned()).font_weight(600));
+        let rows = people.iter().map(|person| label(person.to_string()).padding(px(6.0)));
+        column().child(header).children(rows)
+    };
+
+    let contacts = scroll(
+        column()
+            .child(section("A", &["Ada", "Alan", "Anita"]))
+            .child(section("B", &["Barbara", "Blaise"])),
+    )
+    .height(px(120.0));
+}
+
+#[test]
 fn hyperlink_sample() {
     use smudge::widgets::hyperlink;
 

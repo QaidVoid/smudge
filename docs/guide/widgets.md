@@ -362,6 +362,31 @@ impl Widget for InsetMarker {
 let marker = Element::new(InsetMarker::default()).padding(px(6.0));
 ```
 
+### Headers that stay in view
+
+`sticky(Edge::Top)` keeps an element at the top of the scroll view while the rest of its parent scrolls past. Give each section a parent of its own, so the end of a section pushes its header out and the next header takes its place:
+
+```rust
+let section = |name: &str, people: &[&str]| {
+    let header = panel()
+        .padding(px(6.0))
+        .background(ColorToken::SURFACE)
+        .sticky(Edge::Top)
+        .child(label(name.to_owned()).font_weight(600));
+    let rows = people.iter().map(|person| label(person.to_string()).padding(px(6.0)));
+    column().child(header).children(rows)
+};
+
+let contacts = scroll(
+    column()
+        .child(section("A", &["Ada", "Alan", "Anita"]))
+        .child(section("B", &["Barbara", "Blaise"])),
+)
+.height(px(120.0));
+```
+
+A sticky element paints above its siblings and takes the presses there, so give it a background. A label paints none, so put it into a panel. [Layout](./layout#sticky-children) describes the other edges and what the focus and a screen reader do. The virtual lists mount only the rows in view, so a header in one of their rows leaves with its row.
+
 ### Scrolling sideways
 
 `ScrollExt::axis` makes a view scroll sideways, for timelines, wide tables or code that does not wrap, or both ways, for a canvas or a grid:

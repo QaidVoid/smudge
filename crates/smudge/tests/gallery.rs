@@ -304,7 +304,7 @@ fn focused_control(harness: &mut Harness, name: &str) -> SemanticsNode {
 /// The tree rows mount on the second frame. Tab can then reach the selected row.
 fn lists_png(theme: ColorScheme) -> Vec<u8> {
     let state = Gallery::new();
-    let mut harness = first_frame(&state, theme, SECTION_WIDTH, 815.0, view::lists_section);
+    let mut harness = first_frame(&state, theme, SECTION_WIDTH, 961.0, view::lists_section);
     harness.frame();
     harness.press_key(Key::Tab);
     let focused_row = |h: &mut Harness| {
@@ -336,7 +336,7 @@ fn tab_before_the_tree_rows_mount_draws_the_details_focus_ring() {
         (ColorScheme::Dark, [77, 163, 255, 255]),
     ] {
         let state = Gallery::new();
-        let mut harness = mount(&state, theme, SECTION_WIDTH, 815.0, view::lists_section);
+        let mut harness = mount(&state, theme, SECTION_WIDTH, 961.0, view::lists_section);
         let header = focused_control(&mut harness, "Details");
         assert_eq!(header.role, Role::Button);
         assert_eq!(header.expanded, Some(true));
@@ -864,7 +864,7 @@ fn folding_a_section_relays_out_and_matches_a_full_repaint() {
         &state,
         ColorScheme::Light,
         SECTION_WIDTH,
-        815.0,
+        961.0,
         view::lists_section,
     );
     let unfolded = harness.png();
@@ -992,7 +992,7 @@ fn asking_for_the_wanted_size_leaves_every_section_as_it_is() {
         (600.0, view::values_section),
         (320.0, view::choosers_section),
         (541.0, view::overlays_section),
-        (815.0, view::lists_section),
+        (961.0, view::lists_section),
         (595.0, view::layout_section),
         (510.0, view::charts_section),
         (185.0, view::images_section),

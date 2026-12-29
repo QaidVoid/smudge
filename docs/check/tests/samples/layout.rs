@@ -176,3 +176,18 @@ fn logical_edges_and_corners() {
         .child(label("Starts on the leading edge"));
     drop(card);
 }
+
+#[test]
+fn sticky_column() {
+    let table = scroll(
+        row()
+            .child(
+                panel()
+                    .background(ColorToken::SURFACE)
+                    .sticky(Edge::Start)
+                    .child(label("Name")),
+            )
+            .child(panel().width(px(900.0))),
+    )
+    .axis(ScrollAxis::Horizontal);
+}
