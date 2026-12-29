@@ -92,6 +92,18 @@ A frame starts from the clear color. When the first operation is an opaque, squa
 
 In the other scenes the clear shows or is a small part of the work. In builds that start every function on a boundary of 64 bytes, none of their raster medians grew by more than 1.3 percent on a quiet machine. Without that boundary, the place that the linker gives a function can change S2, S31 and S32 by 10 to 30 percent on its own. In S2 a branch in the walk over the display list is then predicted worse, although the number of instructions stays the same.
 
+A shape works out what its rows share once, and what the pixels of a row share once for that row. In a row that crosses a round corner, the pixels that the curve leaves whole join the run that is filled at once, so only the pixels at the edge are worked out one by one. The distance to the center of a corner comes from a square root in `f64`, which every platform rounds the same way.
+
+| Scene | Every pixel of a corner's box | Only the pixels at the edge |
+|---|---:|---:|
+| S1 | 3,927.9 µs | 2,361.9 µs |
+| S2 | 10.7 µs | 7.3 µs |
+| S13 | 13.3 µs | 11.7 µs |
+| S4 | 1,305.3 µs | 1,299.4 µs |
+| S10 | 1,362.5 µs | 1,377.8 µs |
+
+Both changes are in the right column. S4 and S10 are mostly text and run the same number of instructions as before. Keeping the coverage of one straight row for the next one brought nothing beyond the noise, neither in the scenes nor on cards of 400 by 370 pixels, so every row works out its own.
+
 ## On a desktop, CPU renderer
 
 These historical runs used a Ryzen 7 7700 on Linux and one raster thread. Headless frames are 1280 by 800 (S2: 1920 by 1080) and include everything up to finished pixels. Window frames add the copy to the window buffer and were drawn in a tiled window of 1270 by 1388.

@@ -21,6 +21,11 @@ use crate::gradients::Shade;
 use crate::paths::{PathKey, PathScratch, Source};
 use crate::renderer::ShownGlow;
 
+#[path = "coverage.rs"]
+mod coverage;
+
+use coverage::Curves;
+
 /// The largest glyph position, in physical pixels from the surface origin,
 /// that is placed at all.
 ///
@@ -780,7 +785,7 @@ impl Layers {
                 LayerKind::Group(opacity) => {
                     let opacity = *opacity;
                     route(&mut self.open, base, region, &mut |target, part| {
-                        composite(&layer.pixels, region, target, part, |_, _| opacity);
+                        composite(&layer.pixels, region, target, part, |_| move |_| opacity);
                     });
                 }
                 LayerKind::Coverage {
@@ -788,11 +793,13 @@ impl Layers {
                     pieces,
                     count,
                 } => {
+                    let curves = Curves::new(clip.shape);
                     for &(piece, start) in &pieces[..*count] {
                         let pixels = &layer.pixels[start..start + piece.area() as usize * 4];
                         route(&mut self.open, base, piece, &mut |target, part| {
-                            composite(pixels, piece, target, part, |x, y| {
-                                (clip.shape.coverage(x, y) * 255.0 + 0.5) as u32
+                            composite(pixels, piece, target, part, |y| {
+                                let row = curves.row(y);
+                                move |x| (row.coverage(x) * 255.0 + 0.5) as u32
                             });
                         });
                     }
@@ -864,14 +871,14 @@ fn route(
 }
 
 /// Blends the pixels of `source`, which cover `region`, over `part` of
-/// `target`, each at the alpha out of 255 that `alpha` gives for its
-/// position on the surface.
-fn composite(
+/// `target`, each at the alpha out of 255 that `alpha` gives for its row and
+/// then for its column on the surface.
+fn composite<A: Fn(u32) -> u32>(
     source: &[u8],
     region: PixelRect,
     target: &mut Canvas<'_>,
     part: PixelRect,
-    alpha: impl Fn(u32, u32) -> u32,
+    alpha: impl Fn(u32) -> A,
 ) {
     let length = part.width as usize * 4;
     for y in part.y..part.y + part.height {
@@ -880,9 +887,10 @@ fn composite(
         let start = target.index(part.x, y);
         let source = source[from..from + length].as_chunks::<4>().0;
         let row = target.pixels[start..start + length].as_chunks_mut::<4>().0;
+        let alpha = alpha(y);
         for ((x, target), source) in (part.x..).zip(row).zip(source) {
             if source[3] != 0 {
-                blend_image(target, *source, alpha(x, y));
+                blend_image(target, *source, alpha(x));
             }
         }
     }
@@ -975,12 +983,7 @@ impl Canvas<'_> {
                 color,
             } => {
                 if let Some(shape) = Shape::new(offset.rect(rect), radius, self.scale) {
-                    self.fill(
-                        area,
-                        color,
-                        |x, y| shape.coverage(x, y),
-                        |y| shape.steady(y),
-                    );
+                    self.fill_shape(area, shape, color);
                 }
             }
             PaintOp::Shadow {
@@ -1070,12 +1073,7 @@ impl Canvas<'_> {
             return;
         };
         if !blur.is_finite() || blur <= 0.0 {
-            self.fill(
-                area,
-                color,
-                |x, y| shape.coverage(x, y),
-                |y| shape.steady(y),
-            );
+            self.fill_shape(area, shape, color);
             return;
         }
         let shadow = ShadowShape::new(
@@ -1086,17 +1084,12 @@ impl Canvas<'_> {
         );
         let center_x = shape.x0 * 0.5 + shape.x1 * 0.5;
         let center_y = shape.y0 * 0.5 + shape.y1 * 0.5;
-        self.fill(
-            area,
-            color,
-            |x, y| {
-                shadow.coverage(
-                    (x as f32 + 0.5 - center_x).abs(),
-                    (y as f32 + 0.5 - center_y).abs(),
-                )
-            },
-            |_| 0..0,
-        );
+        self.fill(area, color, |y| {
+            let shadow = &shadow;
+            let down = (y as f32 + 0.5 - center_y).abs();
+            let coverage = move |x: u32| shadow.coverage((x as f32 + 0.5 - center_x).abs(), down);
+            (0..0, coverage)
+        });
     }
 
     /// Draws `paint` without a blurred stroke, moved by the logical `offset`,
@@ -1292,10 +1285,12 @@ impl Canvas<'_> {
         let to_source_x = img_width as f32 / (shape.x1 - shape.x0);
         let to_source_y = img_height as f32 / (shape.y1 - shape.y0);
         let pixels = image.pixels();
+        let curves = Curves::new(shape);
         for y in area.y..area.y + area.height {
             let v = (y as f32 + 0.5 - shape.y0) * to_source_y - 0.5;
+            let row = curves.row(y);
             for x in area.x..area.x + area.width {
-                let coverage = shape.coverage(x, y);
+                let coverage = row.coverage(x);
                 if coverage == 0.0 {
                     continue;
                 }
@@ -1450,44 +1445,50 @@ impl Canvas<'_> {
             bottom: widths.bottom * scale,
             left: widths.left * scale,
         };
-        match outer.inset(by) {
-            Some(inner) => self.fill(
-                area,
-                color,
-                |x, y| (outer.coverage(x, y) - inner.coverage(x, y)).max(0.0),
-                // A run inside the inner shape can reach into a corner of the
-                // outer one when the sides differ, where the outer coverage
-                // falls below one, so the run keeps clear of both.
-                |y| {
-                    let (inner, outer) = (inner.steady(y), outer.steady(y));
-                    let start = inner.start.max(outer.start);
-                    start..inner.end.min(outer.end).max(start)
-                },
-            ),
-            None => self.fill(
-                area,
-                color,
-                |x, y| outer.coverage(x, y),
-                |y| outer.steady(y),
-            ),
-        }
+        let Some(inner) = outer.inset(by) else {
+            self.fill_shape(area, outer, color);
+            return;
+        };
+        let curves = (Curves::new(outer), Curves::new(inner));
+        self.fill(area, color, |y| {
+            let (outer, inner) = (curves.0.row(y), curves.1.row(y));
+            let mut run = outer.steady();
+            // A run inside the inner shape can reach into a corner of the
+            // outer one when the sides differ, where the outer coverage
+            // falls below one, so the run keeps clear of both.
+            if !inner.is_empty() {
+                let hole = inner.steady();
+                run.start = run.start.max(hole.start);
+                run.end = run.end.min(hole.end).max(run.start);
+            }
+            let coverage = move |x| (outer.coverage(x) - inner.coverage(x)).max(0.0);
+            (run, coverage)
+        });
     }
 
-    /// Blends `color` into every pixel of `area`, weighted by the coverage
-    /// that `coverage` gives for the pixel's absolute position.
+    /// Blends `color` into the pixels of `area` that `shape` covers.
+    fn fill_shape(&mut self, area: PixelRect, shape: Shape, color: Color) {
+        let curves = Curves::new(shape);
+        self.fill(area, color, |y| {
+            let row = curves.row(y);
+            (row.steady(), move |x| row.coverage(x))
+        });
+    }
+
+    /// Blends `color` into every pixel of `area`, weighted by its coverage.
     ///
-    /// `steady` returns, for a row, a run of pixels that all share one
-    /// coverage, so the coverage is computed once for the whole run. Which
-    /// pixels fall in the run depends only on their position, so a pixel gets
-    /// the same value whichever part of the surface is drawn. Filling the run
-    /// this way took a full repaint of a 1920 by 1080 scene of 200 rounded,
-    /// bordered panels from 18.6 ms to 2.9 ms in a release build.
-    fn fill(
+    /// `row` returns, for a row, a run of pixels that all share one coverage,
+    /// and what gives the coverage of the pixel in a column. The coverage is
+    /// then computed once for the whole run. Which pixels fall in the run
+    /// depends only on their position, so a pixel gets the same value whichever
+    /// part of the surface is drawn. Filling the run this way took a full
+    /// repaint of a 1920 by 1080 scene of 200 rounded, bordered panels from
+    /// 18.6 ms to 2.9 ms in a release build.
+    fn fill<C: Fn(u32) -> f32>(
         &mut self,
         area: PixelRect,
         color: Color,
-        coverage: impl Fn(u32, u32) -> f32,
-        steady: impl Fn(u32) -> Range<u32>,
+        row: impl Fn(u32) -> (Range<u32>, C),
     ) {
         if color.a == 0 {
             return;
@@ -1495,7 +1496,7 @@ impl Canvas<'_> {
         let to_alpha = |coverage: f32| (coverage * f32::from(color.a) + 0.5) as u32;
         let right = area.x + area.width;
         for y in area.y..area.y + area.height {
-            let run = steady(y);
+            let (run, coverage) = row(y);
             let start = run.start.clamp(area.x, right);
             let end = run.end.clamp(start, right);
             let row_start = self.index(area.x, y);
@@ -1504,11 +1505,11 @@ impl Canvas<'_> {
             let (middle, after) = rest.split_at_mut((end - start) as usize * 4);
 
             for (x, target) in (area.x..).zip(before.as_chunks_mut::<4>().0) {
-                put(target, color, to_alpha(coverage(x, y)));
+                put(target, color, to_alpha(coverage(x)));
             }
             if start < end {
                 let middle = middle.as_chunks_mut::<4>().0;
-                match to_alpha(coverage(start, y)) {
+                match to_alpha(coverage(start)) {
                     0 => {}
                     255 => middle.fill([color.r, color.g, color.b, 255]),
                     alpha => middle
@@ -1517,7 +1518,7 @@ impl Canvas<'_> {
                 }
             }
             for (x, target) in (end..).zip(after.as_chunks_mut::<4>().0) {
-                put(target, color, to_alpha(coverage(x, y)));
+                put(target, color, to_alpha(coverage(x)));
             }
         }
     }
@@ -1789,102 +1790,6 @@ impl Shape {
             radius,
             vertical: radius,
         })
-    }
-
-    /// Returns the pixels of row `y` that lie wholly inside the shape's
-    /// straight edges and outside every corner's box, which all share the
-    /// row's vertical coverage.
-    fn steady(&self, y: u32) -> Range<u32> {
-        let top = y as f32;
-        let down = self.y1.min(top + 1.0) - self.y0.max(top);
-        if down <= 0.0 {
-            return 0..0;
-        }
-        let cy = top + 0.5;
-        let (radius, vertical) = (self.radius, self.vertical);
-        let band = |upper: (f32, f32), lower: (f32, f32)| {
-            if cy < self.y0 + upper.1 {
-                upper.0
-            } else if cy > self.y1 - lower.1 {
-                lower.0
-            } else {
-                0.0
-            }
-        };
-        let start = (self.x0
-            + band(
-                (radius.top_left, vertical.top_left),
-                (radius.bottom_left, vertical.bottom_left),
-            ))
-        .ceil() as u32;
-        let end = (self.x1
-            - band(
-                (radius.top_right, vertical.top_right),
-                (radius.bottom_right, vertical.bottom_right),
-            ))
-        .floor() as u32;
-        start..end.max(start)
-    }
-
-    /// Returns how much of pixel `(x, y)` the shape covers, from 0 to 1.
-    ///
-    /// Along the straight edges this is the exact area of the pixel inside the
-    /// shape. Inside a corner's box it is also limited by the distance from
-    /// the pixel center to the corner's curve, which approximates the area
-    /// the curve cuts off. A square corner has no box, so its pixels keep the
-    /// exact area.
-    fn coverage(&self, x: u32, y: u32) -> f32 {
-        let (left, top) = (x as f32, y as f32);
-        let across = (self.x1.min(left + 1.0) - self.x0.max(left)).clamp(0.0, 1.0);
-        let down = (self.y1.min(top + 1.0) - self.y0.max(top)).clamp(0.0, 1.0);
-        let area = across * down;
-        if area == 0.0 {
-            return 0.0;
-        }
-
-        let (cx, cy) = (left + 0.5, top + 0.5);
-        let (radius, vertical) = (self.radius, self.vertical);
-        let (rx, ry, ox, oy) = if cx < self.x0 + radius.top_left
-            && cy < self.y0 + vertical.top_left
-            && radius.top_left > 0.0
-        {
-            let (rx, ry) = (radius.top_left, vertical.top_left);
-            (rx, ry, self.x0 + rx, self.y0 + ry)
-        } else if cx > self.x1 - radius.top_right
-            && cy < self.y0 + vertical.top_right
-            && radius.top_right > 0.0
-        {
-            let (rx, ry) = (radius.top_right, vertical.top_right);
-            (rx, ry, self.x1 - rx, self.y0 + ry)
-        } else if cx > self.x1 - radius.bottom_right
-            && cy > self.y1 - vertical.bottom_right
-            && radius.bottom_right > 0.0
-        {
-            let (rx, ry) = (radius.bottom_right, vertical.bottom_right);
-            (rx, ry, self.x1 - rx, self.y1 - ry)
-        } else if cx < self.x0 + radius.bottom_left
-            && cy > self.y1 - vertical.bottom_left
-            && radius.bottom_left > 0.0
-        {
-            let (rx, ry) = (radius.bottom_left, vertical.bottom_left);
-            (rx, ry, self.x0 + rx, self.y1 - ry)
-        } else {
-            return area;
-        };
-        let inside = if rx == ry {
-            rx - (cx - ox).hypot(cy - oy)
-        } else {
-            // The level of the ellipse's equation over the length of its
-            // gradient, which is the distance to the curve near it.
-            let (u, v) = ((cx - ox) / rx, (cy - oy) / ry);
-            let gradient = 2.0 * ((u / rx).powi(2) + (v / ry).powi(2)).sqrt();
-            if gradient > 0.0 {
-                (1.0 - u * u - v * v) / gradient
-            } else {
-                rx.min(ry)
-            }
-        };
-        area.min((inside + 0.5).clamp(0.0, 1.0))
     }
 }
 
