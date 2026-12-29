@@ -362,7 +362,7 @@ export SMUDGE_LABWC=$(crates/smudge-platform/tests/support/labwc.sh target/labwc
 SMUDGE_REQUIRE_SERVERS=1 cargo test -p smudge-platform --all-features --test servers
 ```
 
-Each check of an ordinary window runs twice, once on winit and once with `SMUDGE_BACKEND=native`, where its name begins with `native`. A check that says nothing about that backend is listed in `NOT_NATIVE` with the reason, which the run prints.
+Each check of an ordinary window runs twice, once on winit and once with `SMUDGE_BACKEND=native`, where its name begins with `native`. The checks of `servers.rs` itself and of `support/hiding.rs` do so without being asked. A check with an ordinary window in another file belongs in `WITH_WINDOWS`. A check that says nothing about the native backend is listed in `NOT_NATIVE` with the reason, which the run prints, and one with `x11` in its name never runs there.
 
 A build for one window system runs the checks of that system alone, and the ones of the other are left out:
 

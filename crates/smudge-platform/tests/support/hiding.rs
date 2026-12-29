@@ -1,4 +1,4 @@
-//! Ordinary windows of the windowing library that hide and come back.
+//! Ordinary windows that hide and come back.
 
 use std::fs;
 use std::io::Write as _;
@@ -16,7 +16,7 @@ use crate::layers::{WIDE, enter, press, settle, start_with};
 use crate::linux::{Check, this};
 use crate::scripted::Scripted;
 use crate::server::screen::Picture;
-use crate::server::{BACKEND, Client, Wayland, wait_for};
+use crate::server::{Client, Wayland, wait_for};
 use crate::toplevels::{fronts, still, typed};
 
 /// A window system that an ordinary app can run on.
@@ -671,72 +671,60 @@ fn a_wayland_window_that_hides_keeps_what_the_app_just_asked_of_it() -> Result<(
 }
 
 fn a_later_window_opens_maximized_and_hidden_when_its_build_asks() -> Result<(), String> {
-    for backend in ["", "native"] {
-        for name in ["hides-maximizes", "maximizes-hides"] {
-            let compositor = compositor("builds-large", 1);
-            let mut client = start_with(&compositor, "first", |command| {
-                command.env(BACKEND, backend);
+    for name in ["hides-maximizes", "maximizes-hides"] {
+        let compositor = compositor("builds-large", 1);
+        let mut client = start_with(&compositor, "first", |_| {});
+        let first = window(&compositor);
+        client.say(&format!("open {name}"));
+        settle(&compositor, &mut client);
+        let shows = move |desk: &crate::scripted::Desk| {
+            let mut all = desk.surfaces.iter().enumerate();
+            let other = all.find(|(at, one)| {
+                *at != first && one.alive && one.toplevel.is_some() && one.picture.is_some()
             });
-            let first = window(&compositor);
-            client.say(&format!("open {name}"));
-            settle(&compositor, &mut client);
-            let shows = move |desk: &crate::scripted::Desk| {
-                let mut all = desk.surfaces.iter().enumerate();
-                let other = all.find(|(at, one)| {
-                    *at != first && one.alive && one.toplevel.is_some() && one.picture.is_some()
-                });
-                other.map(|(_, one)| one.trace.clone())
-            };
-            assert_eq!(
-                compositor.with(move |desk| shows(desk)),
-                None,
-                "{name} starts hidden"
-            );
-            client.say(&format!("show {name}"));
-            let trace = compositor.wait("no window", shows);
-            let asked = trace.iter().rfind(|one| one.ends_with("set_maximized"));
-            let asked = asked.map(String::as_str);
-            assert_eq!(asked, Some("set_maximized"), "{backend} {name}: {trace:#?}");
-            assert!(client.finish());
-        }
+            other.map(|(_, one)| one.trace.clone())
+        };
+        assert_eq!(
+            compositor.with(move |desk| shows(desk)),
+            None,
+            "{name} starts hidden"
+        );
+        client.say(&format!("show {name}"));
+        let trace = compositor.wait("no window", shows);
+        let asked = trace.iter().rfind(|one| one.ends_with("set_maximized"));
+        let asked = asked.map(String::as_str);
+        assert_eq!(asked, Some("set_maximized"), "{name}: {trace:#?}");
+        assert!(client.finish());
     }
     Ok(())
 }
 
 /// The compositor answers neither request, so nothing but the app knows the first.
 fn a_window_that_is_toggled_twice_is_maximized_no_more() -> Result<(), String> {
-    for backend in ["", "native"] {
-        let compositor = compositor("toggles", 1);
-        let mut client = start_with(&compositor, "first", |command| {
-            command.env(BACKEND, backend);
-        });
-        let at = window(&compositor);
-        settle(&compositor, &mut client);
-        for _ in 0..3 {
-            client.say("maximize plain");
-        }
-        settle(&compositor, &mut client);
-        let trace = compositor.with(move |desk| desk.surfaces[at].trace.clone());
-        let asked = trace.iter().filter(|one| one.ends_with("set_maximized"));
-        let asked: Vec<&str> = asked.map(String::as_str).collect();
-        let turns = ["set_maximized", "unset_maximized", "set_maximized"];
-        assert_eq!(asked, turns, "{backend}");
-        assert!(client.finish());
+    let compositor = compositor("toggles", 1);
+    let mut client = start_with(&compositor, "first", |_| {});
+    let at = window(&compositor);
+    settle(&compositor, &mut client);
+    for _ in 0..3 {
+        client.say("maximize plain");
     }
+    settle(&compositor, &mut client);
+    let trace = compositor.with(move |desk| desk.surfaces[at].trace.clone());
+    let asked = trace.iter().filter(|one| one.ends_with("set_maximized"));
+    let asked: Vec<&str> = asked.map(String::as_str).collect();
+    let turns = ["set_maximized", "unset_maximized", "set_maximized"];
+    assert_eq!(asked, turns);
+    assert!(client.finish());
     Ok(())
 }
 
 fn an_app_with_a_hidden_window_hears_of_a_new_monitor() -> Result<(), String> {
-    for backend in ["", "native"] {
-        let compositor = compositor("hides-monitors", 1);
-        let client = start_with(&compositor, "first-hidden-last", |command| {
-            command.env(BACKEND, backend);
-        });
-        typed(&client, "1 monitors");
-        compositor.with(|desk| desk.plug(WIDE));
-        typed(&client, "2 monitors");
-        assert!(client.finish());
-    }
+    let compositor = compositor("hides-monitors", 1);
+    let client = start_with(&compositor, "first-hidden-last", |_| {});
+    typed(&client, "1 monitors");
+    compositor.with(|desk| desk.plug(WIDE));
+    typed(&client, "2 monitors");
+    assert!(client.finish());
     Ok(())
 }
 
@@ -806,17 +794,8 @@ fn a_wayland_window_takes_files_and_copies_after_it_hid() -> Result<(), String> 
 }
 
 fn a_wayland_window_that_hid_gets_no_files_of_an_earlier_drop() -> Result<(), String> {
-    for backend in ["", "native"] {
-        gets_no_files_of_an_earlier_drop(backend)?;
-    }
-    Ok(())
-}
-
-fn gets_no_files_of_an_earlier_drop(backend: &str) -> Result<(), String> {
     let compositor = compositor("hides-drops", 1);
-    let mut client = start_with(&compositor, "hides-files", |command| {
-        command.env(BACKEND, backend);
-    });
+    let mut client = start_with(&compositor, "hides-files", |_| {});
     let first = window(&compositor);
     settle(&compositor, &mut client);
     let drops = |client: &Client, at: usize| {

@@ -223,24 +223,24 @@ mod linux {
         ),
     ];
 
-    /// The checks of other files that start a client with an ordinary window. They
-    /// and [`CHECKS`] run once more without the windowing library.
+    /// The checks of files about other things that start a client with an ordinary
+    /// window. They run once more without the windowing library, as every check of
+    /// [`CHECKS`] and of `hiding` does.
     const WITH_WINDOWS: &[&str] = &[
         "a_strip_docks_sleeps_and_takes_clicks",
         "the_same_keys_mean_the_same_in_a_strip_and_in_a_window",
         "an_overlay_takes_the_keyboard_and_closes_with_escape",
         "a_menu_of_a_panel_takes_the_keys_and_gives_them_back",
         "a_started_program_comes_to_the_front",
-        "a_screen_reader_follows_a_wayland_window_that_hides",
-        "a_wayland_window_that_the_gpu_draws_hides_and_comes_back",
+        "a_later_start_reaches_an_app_without_a_window",
         "a_dragged_wayland_window_content_reaches_another_program",
     ];
 
     /// Why a check says nothing about any backend.
     const NO_WINDOW: &str = "it opens no window";
 
-    /// The checks that say nothing about a window without the windowing library,
-    /// each with the reason.
+    /// The checks with ordinary windows of the windowing library that do not run once
+    /// more without it, each with the reason. Those about X11 are not in here.
     const NOT_NATIVE: &[(&str, &str)] = &[
         (
             "a_child_gets_no_descriptor_but_the_standard_ones",
@@ -251,22 +251,32 @@ mod linux {
             NO_WINDOW,
         ),
         (
-            "the_first_x11_window_uses_the_token_of_the_start",
-            "it is about X11",
-        ),
-        (
             "a_strip_beside_an_ordinary_window_is_refused",
             "the strip opens, as a_strip_opens_beside_an_ordinary_first_window checks",
         ),
         (
-            "an_x11_window_opens_on_a_monitor_and_moves_to_another_one",
-            "it is about X11",
+            "only_the_chosen_backend_asks_for_windows",
+            "it starts an app on each backend",
         ),
         (
-            "an_x11_app_ends_without_an_error_while_a_second_window_is_open",
-            "it is about X11",
+            "an_ordinary_first_window_leaves_the_app_a_connection_without_winit",
+            "it starts an app on each backend",
+        ),
+        (
+            "a_form_reads_the_same_on_both_backends",
+            "it starts an app on each backend",
         ),
     ];
+
+    /// Returns why the check `name` does not run without the windowing library, if
+    /// it does not.
+    fn not_native(name: &str) -> Option<&'static str> {
+        if name.contains("x11") {
+            return Some("it is about X11");
+        }
+        let found = NOT_NATIVE.iter().find(|(not, _)| *not == name);
+        found.map(|(_, reason)| *reason)
+    }
 
     /// Returns whether this build has what the check `name` is about: Wayland, or X11
     /// where the name says so, and the features for a screen reader and the GPU.
@@ -282,8 +292,8 @@ mod linux {
     }
 
     /// Runs every check, one after the other, and fails when one of them does. Names
-    /// as the arguments pick the checks that contain one of them. Those of [`CHECKS`]
-    /// and [`WITH_WINDOWS`] run once more with `native` before their name.
+    /// as the arguments pick the checks that contain one of them. Those with an ordinary
+    /// window run once more with `native` before their name.
     /// With [`CLIENT`] and a name as the arguments, the program is that client
     /// instead, which fails when its run does.
     pub(super) fn main() -> ExitCode {
@@ -328,13 +338,15 @@ mod linux {
         NATIVE.store(true, Ordering::Relaxed);
         let mut applies = true;
         for (name, check) in checks {
-            let is_own = CHECKS.iter().any(|(own, _)| own == name);
+            let mut always = CHECKS.iter().chain(crate::hiding::CHECKS);
+            let has_window = always.any(|(own, _)| own == name)
+                || WITH_WINDOWS.contains(name)
+                || NOT_NATIVE.iter().any(|(not, _)| not == name);
             let native = format!("native {name}");
-            let is_known = is_own || WITH_WINDOWS.contains(name);
-            if !cfg!(feature = "wayland") || !is_known || !is_picked(&native) {
+            if !cfg!(feature = "wayland") || !has_window || !is_picked(&native) {
                 continue;
             }
-            if let Some((_, reason)) = NOT_NATIVE.iter().find(|(not, _)| not == name) {
+            if let Some(reason) = not_native(name) {
                 println!("test {native} ... does not apply: {reason}");
                 applies = false;
             } else {
