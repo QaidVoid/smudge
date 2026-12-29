@@ -15,7 +15,9 @@ jobs:
   gates:
     name: Validation gates
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,6 +46,10 @@ jobs:
         run: RUSTFLAGS="-D warnings" cargo check --locked --target wasm32-unknown-unknown -p docs-check --tests
       - name: Install a system font for the consumer check
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-dejavu-core libpixman-1-dev libxkbcommon-dev pkg-config
+      # The consumers have a build folder of their own, and the disk of the
+      # runner has no room for both.
+      - name: Make room for the consumers
+        run: df -h . && rm -rf target/debug && df -h .
       - name: Check feature consumers
         run: tests/consumers/check.sh
 
