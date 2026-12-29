@@ -1,17 +1,22 @@
-//! What the keys of a keyboard mean under the layout a compositor sends.
+//! What the keys of a keyboard mean under the layout of the window system.
 //!
 //! A layout is the whole text of an XKB keymap. Another file that it names is not
 //! read. A key means what an ordinary window reports for it.
 
+#[cfg(feature = "wayland")]
 use std::fmt;
+#[cfg(feature = "wayland")]
 use std::fs::File;
 use std::ops::RangeInclusive;
+#[cfg(feature = "wayland")]
 use std::os::fd::OwnedFd;
+#[cfg(feature = "wayland")]
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 use kbvm::lookup::LookupTable;
 use kbvm::xkb::compose::{ComposeTable, FeedResult, State};
+#[cfg(feature = "wayland")]
 use kbvm::xkb::diagnostic::Diagnostic;
 use kbvm::xkb::{Context, ContextBuilder};
 use kbvm::{Components, GroupIndex, Keycode, Keysym, ModifierMask, syms};
@@ -20,14 +25,17 @@ use smudge_core::input::{Key, Modifiers};
 
 use crate::keysym;
 
+#[cfg(feature = "wayland")]
 /// How many bytes a keymap may have. Four layouts at once, which are the most
 /// that XKB knows, have far fewer.
 const LONGEST: u32 = 1 << 20;
 
+#[cfg(feature = "wayland")]
 /// How many steps the reader takes at most for a keymap. Four layouts at once
 /// take far fewer.
 const STEPS: u64 = 100_000;
 
+#[cfg(feature = "wayland")]
 /// Why a keymap gives no keys.
 #[derive(Debug)]
 pub(crate) enum BrokenKeymap {
@@ -43,6 +51,7 @@ pub(crate) enum BrokenKeymap {
     Text(Box<Diagnostic>),
 }
 
+#[cfg(feature = "wayland")]
 impl fmt::Display for BrokenKeymap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -59,6 +68,7 @@ impl fmt::Display for BrokenKeymap {
 pub(crate) struct Keymap(LookupTable);
 
 impl Keymap {
+    #[cfg(feature = "wayland")]
     /// Reads the keymap of `size` bytes from the start of `file`.
     ///
     /// The file belongs to somebody else, who can cut it short at any time, so
@@ -81,6 +91,7 @@ impl Keymap {
         }
     }
 
+    #[cfg(feature = "wayland")]
     /// Returns the keymap that `text` describes.
     ///
     /// # Errors
@@ -98,6 +109,12 @@ impl Keymap {
         Ok(Keymap(keymap.to_builder().build_lookup_table()))
     }
 
+    /// Takes the keymap that an X11 server told.
+    #[cfg(feature = "x11")]
+    pub(crate) fn of(keymap: &kbvm::xkb::Keymap) -> Keymap {
+        Keymap(keymap.to_builder().build_lookup_table())
+    }
+
     /// Returns what the key that Linux numbers `code` means while `held` is in
     /// force, or nothing if it means nothing or several things at once.
     pub(crate) fn keysym(&self, code: u32, held: &Held) -> Keysym {
@@ -113,6 +130,7 @@ impl Keymap {
         }
     }
 
+    #[cfg(feature = "wayland")]
     /// Returns whether the key that Linux numbers `code` repeats while it is
     /// held. A key that the keymap does not name never does.
     pub(crate) fn repeats(&self, code: u32) -> bool {
@@ -262,6 +280,6 @@ pub(crate) fn plain(keysym: Keysym) -> (Key, Option<String>) {
     (key.unwrap_or(Key::Other), text)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "wayland"))]
 #[path = "keymap_tests.rs"]
 mod tests;

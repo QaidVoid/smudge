@@ -5,23 +5,26 @@ use std::rc::{Rc, Weak};
 
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
 use smudge_core::geometry::{PixelRect, Size};
-use smudge_core::window::{Capability, SurfaceRole, ToplevelKind, WindowAttributes, WindowCommand};
+use smudge_core::window::{
+    Capability, Cursor, SurfaceRole, ToplevelKind, WindowAttributes, WindowCommand,
+};
 use web_time::Instant;
 use x11rb::connection::Connection as _;
 use x11rb::errors::ReplyOrIdError;
 use x11rb::properties::{WmHints, WmSizeHints, WmSizeHintsSpecification};
 use x11rb::protocol::present::{self, ConnectionExt as _};
 use x11rb::protocol::sync::{self, ConnectionExt as _, Counter};
+use x11rb::protocol::xinput::ConnectionExt as _;
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageEvent, Colormap, ColormapAlloc, ConfigureNotifyEvent,
-    ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, Gcontext, Gravity, PropMode,
-    Window, WindowClass,
+    AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, Colormap, ColormapAlloc,
+    ConfigureNotifyEvent, ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, Gcontext,
+    Gravity, PropMode, Window, WindowClass,
 };
 use x11rb::wrapper::ConnectionExt as _;
 
-use super::Shell;
 use super::look::Look;
 use super::present::{Picture, X11Presenter};
+use super::{Shell, input};
 use crate::backend::winit::opening_size;
 use crate::backend::{SurfaceInfo, SurfaceRequest};
 use crate::color_scheme::Watch;
@@ -76,6 +79,10 @@ pub(crate) struct Shown {
     covered: Cell<bool>,
     /// The parts whose pixels the server lost.
     exposed: RefCell<Vec<PixelRect>>,
+    /// The cursor over the window, whether it shows, and whether the server knows.
+    cursor: Cell<Cursor>,
+    cursor_visible: Cell<bool>,
+    cursor_known: Cell<bool>,
     /// What the window manager wants to hear once the window has its next size, and
     /// then once it has shown a frame of that size.
     resize: Cell<Resize>,
@@ -189,6 +196,7 @@ impl Shown {
         };
         hints.set(connection, window)?;
         limits(&attributes, scale, size).set_normal_hints(connection, window)?;
+        connection.xinput_xi_select_events(window, &[input::wanted()])?;
         if shell.paces {
             let id = connection.generate_id()?;
             let mask = present::EventMask::COMPLETE_NOTIFY;
@@ -217,6 +225,7 @@ impl Shown {
     pub(super) fn hide(&self) {
         self.drop_picture();
         if let Some(objects) = self.objects.take() {
+            self.shell.forget(objects.window);
             let connection = &self.shell.connection;
             let _ = connection.free_gc(objects.gc);
             let _ = connection.destroy_window(objects.window);
@@ -234,9 +243,12 @@ impl Shown {
             &self.waits,
             &self.unmapped,
             &self.covered,
+            &self.cursor_known,
         ] {
             flag.set(false);
         }
+        self.cursor.set(Cursor::Default);
+        self.cursor_visible.set(true);
         self.exposed.take();
         self.resize.take();
     }
@@ -249,6 +261,36 @@ impl Shown {
     /// Returns whether the server calls the window `id`.
     pub(super) fn is(&self, id: Window) -> bool {
         self.id() == Some(id)
+    }
+
+    /// Returns the size in physical pixels.
+    pub(super) fn size(&self) -> (u32, u32) {
+        self.size.get()
+    }
+
+    /// Returns the number of physical pixels per logical pixel.
+    pub(super) fn scale(&self) -> f32 {
+        self.scale.get()
+    }
+
+    /// Gives the window its cursor as the pointer comes over it the first time.
+    pub(super) fn entered(&self) {
+        if !self.cursor_known.replace(true) {
+            self.change_cursor();
+        }
+    }
+
+    /// Shows the cursor that the app wants, once the pointer has been over the window.
+    pub(super) fn change_cursor(&self) {
+        let Some(window) = self.id().filter(|_| self.cursor_known.get()) else {
+            return;
+        };
+        let shell = &self.shell;
+        let shows = self.cursor_visible.get() && shell.keeps_pointer() != Some(window);
+        if let Some(cursor) = shell.cursor(shows.then_some(self.cursor.get())) {
+            let look = ChangeWindowAttributesAux::new().cursor(cursor);
+            let _ = shell.connection.change_window_attributes(window, &look);
+        }
     }
 
     /// Describes the window as it is now. Its first frame waits until `hold`.
@@ -492,6 +534,9 @@ impl X11Window {
             unmapped: Cell::default(),
             covered: Cell::default(),
             exposed: RefCell::default(),
+            cursor: Cell::default(),
+            cursor_visible: Cell::new(true),
+            cursor_known: Cell::default(),
             resize: Cell::default(),
         });
         let mut windows = shell.windows.borrow_mut();
@@ -512,6 +557,20 @@ impl X11Window {
             SurfaceRequest::Command(WindowCommand::SetVisible(visible)) => {
                 shown.visible.set(visible);
             }
+            SurfaceRequest::Cursor(cursor) => {
+                shown.cursor.set(cursor);
+                shown.change_cursor();
+            }
+            SurfaceRequest::CursorVisible(visible) => {
+                shown.cursor_visible.set(visible);
+                shown.change_cursor();
+            }
+            SurfaceRequest::PointerLock(locked) => {
+                let Some(window) = shown.id() else {
+                    return false;
+                };
+                shown.shell.lock_pointer(window, locked);
+            }
             _ => return false,
         }
         true
@@ -528,7 +587,8 @@ impl X11Window {
 
     /// Returns whether the window has the input focus.
     pub(crate) fn focused(&self) -> bool {
-        false
+        let keyboard = self.0.shell.keyboard.borrow();
+        keyboard.over.is_some_and(|window| self.0.is(window))
     }
 
     /// Returns whether the next frame waits for the server.

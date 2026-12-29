@@ -167,6 +167,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     ),
     ("a_keymap_reads_no_other_file", a_keymap_reads_no_other_file),
     (
+        "the_same_keys_mean_the_same_in_x11_windows_with_and_without_winit",
+        the_same_keys_mean_the_same_in_x11_windows_with_and_without_winit,
+    ),
+    (
         "the_same_keys_mean_the_same_in_a_strip_and_in_a_window",
         the_same_keys_mean_the_same_in_a_strip_and_in_a_window,
     ),
@@ -1205,6 +1209,27 @@ fn the_same_keys_mean_the_same_in_a_strip_and_in_a_window() -> Result<(), String
     }
     assert!(strip.finish());
     assert!(window.finish());
+    Ok(())
+}
+
+fn the_same_keys_mean_the_same_in_x11_windows_with_and_without_winit() -> Result<(), String> {
+    let session = Wayland::start("same-keys-x11", &[("zwlr_layer_shell_v1", 4)])?;
+    let compose = session.write("compose", COMPOSE.as_bytes());
+    let mut said = Vec::new();
+    for backend in ["", "native"] {
+        let mut command = session.x11_client(&this("types-window"))?;
+        command.env("XCOMPOSEFILE", &compose).env(BACKEND, backend);
+        let window = Client::start(command);
+        wait_for_window(&session, &window);
+        said.push(type_all(&session, &window));
+        assert!(window.finish());
+        let gone = wait_for(|| session.titles().is_empty().then_some(()));
+        assert!(gone.is_some(), "the window stays");
+    }
+    for (at, (said, expected)) in said[1].iter().zip(&said[0]).enumerate() {
+        assert_eq!(said, expected, "line {at}");
+    }
+    assert_eq!(said[1].len(), said[0].len());
     Ok(())
 }
 

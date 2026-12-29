@@ -683,6 +683,8 @@ impl Backend {
         match *self {
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(_) => true,
+            #[cfg(all(feature = "x11", target_os = "linux"))]
+            Backend::X11(_) => true,
             _ => false,
         }
     }

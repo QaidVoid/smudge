@@ -82,6 +82,9 @@ mod wayland;
 #[cfg(target_os = "linux")]
 #[path = "support/widgets.rs"]
 mod widgets;
+#[cfg(all(target_os = "linux", feature = "x11"))]
+#[path = "support/x11.rs"]
+mod x11;
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 use smudge_platform::wayland;
 
@@ -127,6 +130,9 @@ mod linux {
         BACKEND, Client, NATIVE, ON_X11, Wayland, private, private_dir, required, wait_for,
     };
 
+    #[cfg(feature = "x11")]
+    use crate::x11::{CHECKS as X11, client as on_x11};
+
     /// The argument that makes this program a client.
     const CLIENT: &str = "--client";
 
@@ -160,6 +166,15 @@ mod linux {
     /// Without accessibility nobody reads a window.
     #[cfg(not(feature = "a11y"))]
     const READERS: &[(&str, Check)] = &[];
+
+    /// Without X11 it has no server.
+    #[cfg(not(feature = "x11"))]
+    const X11: &[(&str, Check)] = &[];
+
+    #[cfg(not(feature = "x11"))]
+    fn on_x11(_: &str) -> Option<ExitCode> {
+        None
+    }
 
     #[cfg(not(feature = "a11y"))]
     fn reader(_: &str) -> Option<ExitCode> {
@@ -281,6 +296,7 @@ mod linux {
         "a_window_drops_the_zero_bytes_of_its_names",
         "a_second_wayland_window_outlives_the_first",
         "an_idle_wayland_window_sleeps",
+        "a_held_key_repeats_in_an_idle_wayland_window",
         "an_x11_app_ends_without_an_error_while_a_second_window_is_open",
     ];
 
@@ -346,6 +362,7 @@ mod linux {
             .chain(crate::own::CHECKS)
             .chain(crate::pointer_locks::CHECKS)
             .chain(READERS)
+            .chain(X11)
             .filter(|(name, _)| is_built(name));
         let mut count = 0;
         for (name, check) in checks.clone().filter(|(name, _)| is_picked(name)) {
@@ -518,6 +535,7 @@ mod linux {
                 .or_else(|| crate::own::client(name))
                 .or_else(|| crate::pointer_locks::client(name))
                 .or_else(|| reader(name))
+                .or_else(|| on_x11(name))
         };
         if let Some(ended) = shell() {
             return ended;

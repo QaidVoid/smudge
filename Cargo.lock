@@ -1749,6 +1749,7 @@ dependencies = [
  "smallvec",
  "thiserror 2.0.21",
  "unicode-width",
+ "x11rb 0.14.0",
 ]
 
 [[package]]

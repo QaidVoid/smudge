@@ -41,7 +41,7 @@ window = ["wayland", "x11"]
 wayland = ["_window", "dep:bytemuck", "dep:kbvm", "dep:wayland-backend", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-wlr", "dep:xcursor", "softbuffer?/wayland", "softbuffer?/wayland-dlopen", "winit?/wayland", "winit?/wayland-dlopen"]
 # The same windows, on Linux and the BSDs for X11 alone, so that no Wayland
 # library is loaded. Elsewhere it is the same as `window`.
-x11 = ["_window", "dep:bytemuck", "dep:x11rb", "softbuffer?/x11", "softbuffer?/x11-dlopen", "winit?/x11"]
+x11 = ["_window", "dep:bytemuck", "dep:kbvm", "dep:x11rb", "dep:xcursor", "kbvm?/x11", "softbuffer?/x11", "softbuffer?/x11-dlopen", "winit?/x11"]
 # What `wayland` and `x11` share. No build names it, because the windowing
 # library does not compile on Linux without one of the two.
 _window = ["dep:arboard", "dep:objc2-app-kit", "dep:raw-window-handle", "dep:rustix", "dep:softbuffer", "dep:windows-sys", "dep:winit"]

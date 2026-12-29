@@ -13,16 +13,13 @@ use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
     self, Shape, WpCursorShapeDeviceV1,
 };
-use xcursor::CursorTheme;
-use xcursor::parser::{Image, parse_xcursor};
+use xcursor::parser::Image;
 
 use super::window::Shown;
 use super::{Shell, State};
+use crate::cursor_theme;
 use crate::raw_handle::OwnedSurface;
 use crate::shm::OutgoingBuffer;
-
-/// The size of a cursor in logical pixels where the person chose none.
-const SIZE: u32 = 24;
 
 /// What shows the cursor of one pointer or one pen.
 #[derive(Default)]
@@ -141,31 +138,12 @@ impl Theme {
         if let Some(at) = each.position(|(known, at, _)| (*known, *at) == (cursor, scale)) {
             return at;
         }
-        let size = number("XCURSOR_SIZE").unwrap_or(SIZE);
-        let picture = read(cursor, size.saturating_mul(scale))
+        let size = cursor_theme::chosen_size().unwrap_or(cursor_theme::SIZE);
+        let picture = cursor_theme::read(cursor, None, size.saturating_mul(scale))
             .and_then(|image| shell.cursor_picture(&image, scale));
         self.pictures.push((cursor, scale, picture));
         self.pictures.len() - 1
     }
-}
-
-/// Reads a size from the environment.
-fn number(name: &str) -> Option<u32> {
-    let number = std::env::var(name).ok()?.parse().ok()?;
-    (1..=512).contains(&number).then_some(number)
-}
-
-/// Reads the image of `cursor` whose size is closest to `size`.
-fn read(cursor: Cursor, size: u32) -> Option<Image> {
-    let theme = std::env::var("XCURSOR_THEME").unwrap_or_else(|_| String::from("default"));
-    let theme = CursorTheme::load(&theme);
-    let path = names(cursor)
-        .iter()
-        .find_map(|name| theme.load_icon(name))?;
-    let images = parse_xcursor(&std::fs::read(path).ok()?)?;
-    images
-        .into_iter()
-        .min_by_key(|image| image.size.abs_diff(size))
 }
 
 /// Returns the name of `cursor`.
@@ -186,27 +164,6 @@ fn shape(cursor: Cursor) -> Shape {
             ResizeEdge::SouthWest => Shape::SwResize,
         },
         _ => Shape::Default,
-    }
-}
-
-/// Returns what themes call `cursor`, today's name first.
-fn names(cursor: Cursor) -> &'static [&'static str] {
-    match cursor {
-        Cursor::Pointer => &["pointer", "hand2", "hand1"],
-        Cursor::Text => &["text", "xterm"],
-        Cursor::ColumnResize => &["col-resize", "sb_h_double_arrow"],
-        Cursor::RowResize => &["row-resize", "sb_v_double_arrow"],
-        Cursor::Resize(edge) => match edge {
-            ResizeEdge::North => &["n-resize", "top_side"],
-            ResizeEdge::South => &["s-resize", "bottom_side"],
-            ResizeEdge::East => &["e-resize", "right_side"],
-            ResizeEdge::West => &["w-resize", "left_side"],
-            ResizeEdge::NorthEast => &["ne-resize", "top_right_corner"],
-            ResizeEdge::NorthWest => &["nw-resize", "top_left_corner"],
-            ResizeEdge::SouthEast => &["se-resize", "bottom_right_corner"],
-            ResizeEdge::SouthWest => &["sw-resize", "bottom_left_corner"],
-        },
-        _ => &["default", "left_ptr"],
     }
 }
 

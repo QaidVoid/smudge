@@ -14,6 +14,7 @@ use std::thread::{self, JoinHandle};
 use rustix::io::IoSliceMut;
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
 use smudge_core::geometry::PixelRect;
+use x11rb::protocol::xinput;
 use x11rb::protocol::xproto::{
     self, ConfigureNotifyEvent, Depth, ExposeEvent, Format, GetInputFocusReply, GetPropertyReply,
     ImageOrder, InternAtomReply, QueryExtensionReply, Screen, Setup, VisualClass, Visualtype,
@@ -30,11 +31,12 @@ pub(super) const ROOT: Window = 0x100;
 
 /// The extensions of the server, with the numbers of their first request, event and
 /// error.
-const EXTENSIONS: [(&str, u8, u8, u8); 4] = [
+const EXTENSIONS: [(&str, u8, u8, u8); 5] = [
     (shm::X11_EXTENSION_NAME, 130, 65, 128),
     (present::X11_EXTENSION_NAME, 131, 0, 0),
     (sync::X11_EXTENSION_NAME, 132, 83, 134),
     (bigreq::X11_EXTENSION_NAME, 133, 0, 0),
+    (xinput::X11_EXTENSION_NAME, 135, 66, 136),
 ];
 
 /// What a server is like.
@@ -421,6 +423,14 @@ impl Server {
                 let mut reply = reply.serialize();
                 reply.resize(reply.len().next_multiple_of(4), 0);
                 self.answer(kept, &reply);
+            }
+            Request::XinputXIQueryVersion(request) => {
+                let reply = xinput::XIQueryVersionReply {
+                    major_version: request.major_version,
+                    minor_version: request.minor_version,
+                    ..Default::default()
+                };
+                self.answer(kept, &reply.serialize());
             }
             Request::ShmQueryVersion(_) => {
                 let (major_version, minor_version) = kind.shm.expect("the extension is there");

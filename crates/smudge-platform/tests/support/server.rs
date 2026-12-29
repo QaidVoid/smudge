@@ -397,6 +397,14 @@ impl Wayland {
         Ok(command)
     }
 
+    /// Starts `program`, another server, in the sandbox of the compositor and as a
+    /// client of it.
+    #[cfg(feature = "x11")]
+    pub(crate) fn serve(&self, program: &Command, errors: &str) -> Result<Server, String> {
+        let variables = [("WAYLAND_DISPLAY", &*self.socket)];
+        Server::start(program, &variables, &self.dir, errors)
+    }
+
     /// Returns the directory that is `/tmp` for the compositor.
     pub(crate) fn temporary(&self) -> PathBuf {
         self.dir.join("tmp")

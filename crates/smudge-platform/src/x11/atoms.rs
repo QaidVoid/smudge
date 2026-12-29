@@ -5,6 +5,9 @@ x11rb::atom_manager! {
     pub(super) Atoms:
     /// The answers with the atoms, which have not come yet.
     AtomsCookie {
+        ABS_PRESSURE: b"Abs Pressure" as &[u8],
+        ABS_TILT_X: b"Abs Tilt X",
+        ABS_TILT_Y: b"Abs Tilt Y",
         UTF8_STRING,
         WM_DELETE_WINDOW,
         WM_PROTOCOLS,

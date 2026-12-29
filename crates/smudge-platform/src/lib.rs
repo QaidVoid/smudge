@@ -101,6 +101,8 @@ mod clipboard;
 ))]
 mod color_scheme;
 mod cover;
+#[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "linux"))]
+mod cursor_theme;
 #[cfg(all(
     feature = "_window",
     not(any(target_family = "wasm", target_os = "android"))
@@ -152,10 +154,10 @@ mod headless_cli;
     not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
 ))]
 mod instance;
-#[cfg(all(feature = "wayland", target_os = "linux"))]
+#[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "linux"))]
 mod keymap;
 #[cfg(any(
-    all(feature = "wayland", target_os = "linux"),
+    all(any(feature = "wayland", feature = "x11"), target_os = "linux"),
     all(
         feature = "embed",
         not(any(target_arch = "wasm32", target_os = "android"))

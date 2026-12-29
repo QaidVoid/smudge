@@ -7,6 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::io;
+use std::mem;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::rc::{Rc, Weak};
@@ -15,6 +16,7 @@ use std::sync::mpsc::Receiver;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use smudge_core::geometry::PixelRect;
+use smudge_core::input::InputEvent;
 use smudge_core::window::{Capability, SurfaceError, SurfaceId, SurfaceRole};
 use web_time::Instant;
 use x11rb::connection::{Connection as _, RequestConnection as _};
@@ -24,24 +26,35 @@ use x11rb::protocol::present::{
 };
 use x11rb::protocol::shm::{self, ConnectionExt as _};
 use x11rb::protocol::sync::{self, ConnectionExt as _};
+use x11rb::protocol::xinput::{self, ChangeReason, ConnectionExt as _};
+use x11rb::protocol::xkb::NKNDetail;
 use x11rb::protocol::xproto::{
-    AtomEnum, ConnectionExt as _, ExposeEvent, Visibility, Visualid, Window,
+    AtomEnum, ConnectionExt as _, ExposeEvent, Timestamp, Visibility, Visualid, Window,
 };
 use x11rb::protocol::{ErrorKind, Event};
 use x11rb::rust_connection::RustConnection;
 
 use self::atoms::Atoms;
+use self::cursor::Cursors;
+use self::input::{Heard, Pointers};
+use self::keyboard::Keyboard;
 use self::look::Look;
+use self::pointer_lock::PointerLock;
 use self::window::{News, Shown};
 use crate::backend::{Backend, BackendEvent, PlatformEvent, Waker};
 use crate::bell::Bell;
 use crate::color_scheme::Watch;
+use crate::cursor_theme;
 use crate::driver::{Driver, FIRST_FRAME_HOLD, Setup};
 use crate::error::{BackendError, PlatformError};
 
 mod atoms;
+mod cursor;
+mod input;
+mod keyboard;
 mod look;
 mod output;
+mod pointer_lock;
 mod present;
 #[cfg(test)]
 mod server;
@@ -75,6 +88,17 @@ pub(crate) struct Shell {
     /// The number of physical pixels per logical pixel.
     scale: Cell<f32>,
     windows: RefCell<Vec<Weak<Shown>>>,
+    pointers: RefCell<Pointers>,
+    keyboard: RefCell<Keyboard>,
+    lock: RefCell<PointerLock>,
+    cursors: RefCell<Cursors>,
+    /// The cursor theme and the size in it that the resources of the server name.
+    cursor_theme: Option<String>,
+    cursor_size: Option<u32>,
+    /// What the user did since the run loop last looked.
+    inputs: RefCell<Vec<Heard>>,
+    /// When the user last did something, by the clock of the server.
+    time: Cell<Timestamp>,
     /// What tells the app about the desktop, which ends with the run.
     watches: RefCell<Vec<Watch>>,
 }
@@ -101,6 +125,7 @@ impl Shell {
             shm::X11_EXTENSION_NAME,
             PRESENT_NAME,
             sync::X11_EXTENSION_NAME,
+            xinput::X11_EXTENSION_NAME,
         ];
         for name in extensions {
             connection
@@ -119,13 +144,22 @@ impl Shell {
             )
             .map_err(broken)?;
         let atoms = atoms.reply().map_err(unanswered)?;
-        let [shm, paces, counts] = extensions.map(|name| connection.extension_information(name));
+        let [shm, paces, counts, hears] =
+            extensions.map(|name| connection.extension_information(name));
         let shm = shm.map_err(broken)?.map(|own| own.major_opcode);
         let paces = paces.map_err(broken)?.is_some();
         let counts = counts.map_err(broken)?.is_some();
+        let hears = hears
+            .map_err(broken)?
+            .map(|_| connection.xinput_xi_query_version(2, 2));
         let version = shm.map(|_| connection.shm_query_version());
         let paces = paces && connection.present_query_version(1, 0).is_ok();
         let counts = counts && connection.sync_initialize(3, 1).is_ok();
+        let hears = hears.transpose().map_err(broken)?;
+        if hears.is_none_or(|version| version.reply().is_err()) {
+            let reason = "it has no XInput 2";
+            return Err(BackendError::new("the window system tells of no input", reason).into());
+        }
         let version = version.transpose().map_err(broken)?;
         let version = version.and_then(|version| version.reply().ok());
         let takes_files =
@@ -145,6 +179,15 @@ impl Shell {
             counts,
             scale: Cell::new(output::text_scale(&resources.value).unwrap_or(1.0)),
             windows: RefCell::default(),
+            pointers: RefCell::default(),
+            keyboard: RefCell::default(),
+            lock: RefCell::default(),
+            cursors: RefCell::default(),
+            cursor_theme: output::resource(&resources.value, "Xcursor.theme").map(Into::into),
+            cursor_size: output::resource(&resources.value, "Xcursor.size")
+                .and_then(cursor_theme::sensible),
+            inputs: RefCell::default(),
+            time: Cell::new(x11rb::CURRENT_TIME),
             watches: RefCell::default(),
             connection,
         })
@@ -155,6 +198,13 @@ impl Shell {
         let windows = self.windows.borrow();
         let mut open = windows.iter().filter_map(Weak::upgrade);
         open.find(|window| window.is(id))
+    }
+
+    /// Forgets the window `id`, which is gone.
+    fn forget(&self, id: Window) {
+        self.forget_lock(id);
+        self.forget_pointers(id);
+        self.forget_keyboard(id);
     }
 
     /// Changes what the windows are by `event`.
@@ -205,6 +255,24 @@ impl Shell {
                     window.ticked();
                 }
             }
+            Event::XinputMotion(event)
+            | Event::XinputButtonPress(event)
+            | Event::XinputButtonRelease(event) => self.hear_pointer(event),
+            Event::XinputEnter(event) | Event::XinputLeave(event) => self.hear_crossing(event),
+            Event::XinputTouchBegin(event)
+            | Event::XinputTouchUpdate(event)
+            | Event::XinputTouchEnd(event) => self.hear_finger(event),
+            Event::XinputRawMotion(event) => self.hear_raw_motion(event),
+            Event::XinputDeviceChanged(event) if event.reason == ChangeReason::DEVICE_CHANGE => {
+                self.forget_devices();
+            }
+            Event::XinputKeyPress(event) | Event::XinputKeyRelease(event) => self.hear_key(event),
+            Event::XinputFocusIn(event) | Event::XinputFocusOut(event) => self.hear_focus(event),
+            Event::XkbStateNotify(event) => self.hear_state(event),
+            Event::XkbMapNotify(_) => self.change_keymap(),
+            Event::XkbNewKeyboardNotify(event) if event.changed.contains(NKNDetail::KEYCODES) => {
+                self.change_keymap();
+            }
             Event::Error(error)
                 if Some(error.major_opcode) == self.shm
                     && error.minor_opcode == shm::ATTACH_FD_REQUEST.into()
@@ -224,6 +292,14 @@ impl Shell {
 fn is_local(connection: &RustConnection) -> bool {
     let own = connection.stream().as_fd().try_clone_to_owned();
     own.is_ok_and(|own| UnixStream::from(own).peer_addr().is_ok())
+}
+
+/// Returns whether an app can open a window because of `input`.
+fn presses(input: &InputEvent) -> bool {
+    matches!(
+        input,
+        InputEvent::PointerDown { .. } | InputEvent::PointerUp { .. } | InputEvent::Key(_)
+    )
 }
 
 /// Returns the part of the window that `event` is about.
@@ -358,6 +434,7 @@ impl Run {
         loop {
             self.read()?;
             self.tell_news(driver);
+            self.hand_over(driver);
             while !driver.closing()
                 && let Ok(event) = self.posted.try_recv()
             {
@@ -408,7 +485,7 @@ impl Run {
 
     /// Runs `each` with every window that has a pane.
     fn each(&mut self, driver: &mut Driver, each: impl Fn(&mut Driver, SurfaceId, &Rc<Shown>)) {
-        let mut round = std::mem::take(&mut self.round);
+        let mut round = mem::take(&mut self.round);
         round.extend(driver.panes.iter().filter_map(|pane| match &pane.backend {
             Backend::X11(window) => Some((pane.id, Rc::clone(&window.0))),
             _ => None,
@@ -452,6 +529,41 @@ impl Run {
             }
             None => {}
         });
+    }
+
+    /// Hands to `driver` what the user did, in order.
+    ///
+    /// The windows that the app asks for open before it hears of the next press, so
+    /// presses go one by one and what is between them goes together.
+    fn hand_over(&mut self, driver: &mut Driver) {
+        let mut inputs = self.shell.inputs.take();
+        let mut each = inputs.drain(..).peekable();
+        while !driver.closing()
+            && let Some(first) = each.next()
+        {
+            self.open_windows(driver);
+            let pane = driver.panes.iter_mut().find(|pane| match &pane.backend {
+                Backend::X11(window) => window.0.is(first.window),
+                _ => false,
+            });
+            let Some(pane) = pane.filter(|pane| pane.is_shown()) else {
+                continue;
+            };
+            let surface = pane.id;
+            let mut together = mem::take(&mut pane.spare_inputs);
+            let is_press = presses(&first.input);
+            together.push(first.input);
+            while !is_press
+                && let Some(next) =
+                    each.next_if(|next| next.window == first.window && !presses(&next.input))
+            {
+                together.push(next.input);
+            }
+            driver.event(surface, BackendEvent::Input(together));
+        }
+        drop(each);
+        inputs.clear();
+        self.shell.inputs.replace(inputs);
     }
 
     /// Opens the windows the app asked for.
