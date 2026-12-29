@@ -329,29 +329,31 @@ On window frames, the GPU wins when most of the window changes (S1, S3) and lose
 
 ## Where a GPU frame spends its time
 
-These headless runs drew every frame in damage mode at scale 1 and waited for the GPU to finish it, so they hold no window, no copy to one and no wait for the display. The machine is a Ryzen 7 7700 with a GTX 1060 (driver 580.196.11) and the processor's integrated Radeon GPU (Mesa 26.2.8), both through Vulkan. A build with timers inside the renderer split the frames. Each entry is the median of 300 frames, in microseconds, from the fastest of three runs. The machine was busy with other work, so read the shares rather than the totals. The medians of the steps need not add up to the median of the frame.
+These headless runs drew every frame in damage mode at scale 1 and waited for the GPU to finish it, so they hold no window, no copy to one and no wait for the display. The machine is a Ryzen 7 7700 with a GTX 1060 (driver 580.196.11) and the processor's integrated Radeon GPU (Mesa 26.2.8), both through Vulkan. The bench reports the stages in the `gpu_` columns of its output. Each entry is the median and the 95th percentile of 300 frames, in microseconds, from the fastest of three runs. Preparing the views of other GPU code took at most 2 µs at the median in these scenes, which have none. The device offers no time of its own here, so the wait is the only measure of its work. The machine was busy with other work, so read the shares rather than the totals. The medians of the steps need not add up to the median of the frame.
 
 | GTX 1060 | S1 | S2 | S9 | S30 | S31 | S32 | S33 |
 |---|---|---|---|---|---|---|---|
-| Update, layout, paint, damage | 295 | 17 | 64 | 10 | 40 | 14 | 42 |
-| Convert the display list | 476 | 549 | 2 | 1 | 4 | 471 | 251 |
-| Prepare, upload and submit | 148 | 161 | 165 | 134 | 189 | 149 | 5,574 |
-| Wait for the GPU | 692 | 849 | 425 | 421 | 456 | 610 | 2,681 |
-| **Whole frame** | **1,618** | **1,577** | **657** | **569** | **692** | **1,253** | **8,600** |
+| Update, layout, paint, damage | 456 / 806 | 39 / 73 | 66 / 104 | 12 / 22 | 50 / 60 | 30 / 46 | 28 / 36 |
+| Convert the display list | 612 / 755 | 721 / 1,209 | 3 / 3 | 1 / 2 | 5 / 7 | 689 / 774 | 21 / 25 |
+| Prepare, upload and submit | 232 / 402 | 300 / 487 | 213 / 243 | 181 / 507 | 255 / 296 | 271 / 350 | 413 / 465 |
+| Wait for the GPU | 615 / 657 | 831 / 1,490 | 437 / 452 | 445 / 562 | 471 / 497 | 628 / 653 | 539 / 566 |
+| **Whole frame** | **1,897** / 2,656 | **1,897** / 3,526 | **715** / 794 | **645** / 1,037 | **784** / 853 | **1,635** / 1,798 | **1,007** / 1,138 |
 
 | Integrated Radeon | S1 | S2 | S9 | S30 | S31 | S32 | S33 |
 |---|---|---|---|---|---|---|---|
-| Update, layout, paint, damage | 773 | 45 | 68 | 12 | 44 | 34 | 55 |
-| Convert the display list | 703 | 613 | 2 | 1 | 5 | 595 | 342 |
-| Prepare, upload and submit | 526 | 320 | 241 | 199 | 252 | 284 | 7,474 |
-| Wait for the GPU | 1,908 | 2,184 | 603 | 502 | 788 | 1,794 | 10,611 |
-| **Whole frame** | **3,982** | **3,192** | **917** | **716** | **1,088** | **2,720** | **18,583** |
+| Update, layout, paint, damage | 629 / 1,338 | 54 / 90 | 70 / 111 | 13 / 19 | 60 / 82 | 37 / 110 | 43 / 67 |
+| Convert the display list | 633 / 746 | 706 / 779 | 3 / 3 | 1 / 2 | 7 / 9 | 675 / 737 | 26 / 35 |
+| Prepare, upload and submit | 425 / 747 | 461 / 655 | 255 / 297 | 231 / 396 | 343 / 462 | 373 / 753 | 548 / 772 |
+| Wait for the GPU | 1,941 / 2,750 | 2,242 / 2,644 | 592 / 733 | 554 / 730 | 847 / 950 | 1,842 / 2,836 | 1,518 / 2,758 |
+| **Whole frame** | **3,668** / 5,684 | **3,460** / 4,016 | **927** / 1,118 | **803** / 1,124 | **1,257** / 1,470 | **2,935** / 4,097 | **2,138** / 3,534 |
 
-- **A small change costs what an empty frame costs.** Hiding a caret takes 0.6 to 0.7 ms, nearly all of it in the fixed sequence of GPU passes and the pixels of the whole surface.
-- **Converting shapes costs time on the processor.** The 1,200 fills and borders of S2 and S32 take about half a millisecond in every frame, although at most one of them changes. Converting text costs little, because the renderer passes glyph numbers on and reuses their outlines.
-- **What lies outside the window or its clip is left out.** The renderer compares the bounds of everything an operation draws, shadows, strokes and overhanging glyphs included, with the visible area before it converts the operation. One label of 1,000 lines (S33) went from 10.9 to 1.0 ms on the GTX 1060 and from 18.8 to 2.0 ms on the integrated GPU, and one of 2,000 lines that scrolls (S21) from 48.2 to 1.3 ms and from 53.9 to 2.7 ms. The S33 column above is from before that. Where everything is visible, the comparison adds 1.8 percent to the processor's instructions on S2, and no difference in time stands out from the noise.
+- **A small change costs what an empty frame costs.** Hiding a caret takes 0.6 to 0.8 ms, nearly all of it in the fixed sequence of GPU passes and the pixels of the whole surface.
+- **Converting shapes costs time on the processor.** The 1,200 fills and borders of S2 and S32 take about 0.7 ms in every frame, although at most one of them changes. Converting text costs little, because the renderer passes glyph numbers on and reuses their outlines.
+- **What lies outside the window or its clip is left out.** The renderer compares the bounds of everything an operation draws, shadows, strokes and overhanging glyphs included, with the visible area before it converts the operation. One label of 1,000 lines (S33) went from 10.9 to 1.0 ms on the GTX 1060 and from 18.8 to 2.0 ms on the integrated GPU, and one of 2,000 lines that scrolls (S21) from 48.2 to 1.3 ms and from 53.9 to 2.7 ms. Where everything is visible, the comparison adds 1.8 percent to the processor's instructions on S2, and no difference in time stands out from the noise.
 
-The last pass on the GPU, which colors the pixels, grows with the surface. It took 260 µs of S30 on the GTX 1060 and 330 µs on the integrated GPU. Copying the finished picture to a second texture, as a window does for its surface, added about 0.1 ms and 0.25 ms at 1280 by 800.
+Without damage tracking, the medians of the whole frames were between 15 percent lower and 5 percent higher, with no pattern across the scenes, because the renderer draws the whole surface either way.
+
+A build with timers inside the renderer gave the cost of single passes. The last pass on the GPU, which colors the pixels, grows with the surface. It took 260 µs of S30 on the GTX 1060 and 330 µs on the integrated GPU. Copying the finished picture to a second texture, as a window does for its surface, added about 0.1 ms and 0.25 ms at 1280 by 800.
 
 ## In a virtual machine without a GPU
 
@@ -379,4 +381,4 @@ cargo run --release -p smudge-bench -- \
     --warmup 30 --frames 300 --repeats 3 --out s2.jsonl
 ```
 
-Each report holds every frame's timings by phase (flush, layout, paint, display list, damage, raster, present), the process and machine CPU load during the run, and the adapter for GPU runs. Add `--renderer gpu` with the bench's `gpu` feature to measure the GPU renderer. Its headless reports split the raster time into the work on the processor and the wait for the GPU, `gpu_wait_us`. `VK_DRIVER_FILES` picks the driver, and with it the adapter, on a machine with several.
+Each report holds every frame's timings by phase (flush, layout, paint, display list, damage, raster, present), the process and machine CPU load during the run, and the adapter for GPU runs. Add `--renderer gpu` with the bench's `gpu` feature to measure the GPU renderer. Its headless reports split the raster time into the views of other GPU code (`gpu_views_us`), the conversion of the display list (`gpu_encode_us`), the upload and submission (`gpu_submit_us`) and the wait for the GPU (`gpu_wait_us`). `VK_DRIVER_FILES` picks the driver, and with it the adapter, on a machine with several.

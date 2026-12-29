@@ -6,6 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::sync::{Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
+use std::time::{Duration, Instant};
 
 use futures_executor::block_on;
 use smudge_core::app::FrameOutput;
@@ -218,6 +219,19 @@ impl AdapterSummary {
     }
 }
 
+/// How long the stages of one frame took on the processor.
+#[derive(Clone, Copy, Debug)]
+pub struct FrameStages {
+    /// Preparing the views that other GPU code draws.
+    pub views: Duration,
+    /// Converting the display list, with its shapes, text and images, into the
+    /// scene.
+    pub encode: Duration,
+    /// Preparing the scene for the device, uploading it and submitting the
+    /// work.
+    pub submit: Duration,
+}
+
 impl GpuRenderer {
     /// Creates a renderer for a device, drawing onto a texture of `width` by
     /// `height` physical pixels.
@@ -407,15 +421,39 @@ impl GpuRenderer {
             .expect("the device was lost while waiting for renders");
     }
 
-    /// Returns the distance in bytes between the start of two consecutive
-    /// rows of a readback buffer.
-    fn stride(&self) -> u32 {
-        (self.width * 4).next_multiple_of(ROW_ALIGNMENT)
+    /// Draws `frame` like [`Renderer::render`] and returns how long each stage
+    /// took on the processor.
+    ///
+    /// Only this call reads the clock. It returns once the frame is submitted,
+    /// so the time the device needs is in none of the stages.
+    /// [`GpuRenderer::wait`] waits for that.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the device rejects the frame, and on targets without a
+    /// system clock, such as `wasm32-unknown-unknown`.
+    pub fn render_timed(&mut self, frame: &FrameOutput<'_>) -> FrameStages {
+        let mut stages = [Duration::ZERO; 3];
+        let mut ended = stages.iter_mut();
+        let mut started = Instant::now();
+        self.draw(frame, || {
+            let now = Instant::now();
+            if let Some(stage) = ended.next() {
+                *stage = now - started;
+            }
+            started = now;
+        });
+        let [views, encode, submit] = stages;
+        FrameStages {
+            views,
+            encode,
+            submit,
+        }
     }
-}
 
-impl Renderer for GpuRenderer {
-    fn render(&mut self, frame: &FrameOutput<'_>) {
+    /// Draws `frame` and calls `stage_done` after each stage of
+    /// [`FrameStages`], in the order of its fields.
+    fn draw(&mut self, frame: &FrameOutput<'_>, mut stage_done: impl FnMut()) {
         let params = RenderParams {
             base_color: peniko_color(frame.clear_color),
             width: self.width,
@@ -438,10 +476,25 @@ impl Renderer for GpuRenderer {
             params.width,
             params.height,
         );
+        stage_done();
         encoder.encode(frame, params.width, params.height);
+        stage_done();
         renderer
             .render_to_texture(device, queue, encoder.scene(), view, &params)
             .expect("the device rejected a vello render");
+        stage_done();
+    }
+
+    /// Returns the distance in bytes between the start of two consecutive
+    /// rows of a readback buffer.
+    fn stride(&self) -> u32 {
+        (self.width * 4).next_multiple_of(ROW_ALIGNMENT)
+    }
+}
+
+impl Renderer for GpuRenderer {
+    fn render(&mut self, frame: &FrameOutput<'_>) {
+        self.draw(frame, || {});
     }
 }
 

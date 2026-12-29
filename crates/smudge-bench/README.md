@@ -118,9 +118,11 @@ Each line is one JSON object, and `type` says which:
   runs), display-server presence, timestamp. It is written after the run,
   because the window backend only learns its surface size once it presents.
 - `frame`: repeat, frame, `flush_us`, `layout_us`, `paint_us`, `list_us`,
-  `damage_us`, `raster_us`, `gpu_wait_us` (the part of `raster_us` that waits
-  for the GPU to finish, on the headless GPU renderer; the rest encodes the
-  frame and submits it), `acquire_us` (the wait for a free window
+  `damage_us`, `raster_us`, the parts of `raster_us` on the headless GPU
+  renderer (`gpu_views_us` prepares the views that other GPU code draws,
+  `gpu_encode_us` converts the display list, `gpu_submit_us` prepares, uploads
+  and submits the scene, and `gpu_wait_us` waits for the GPU to finish),
+  `acquire_us` (the wait for a free window
   buffer), `present_us` (the copy and submission after it),
   `frame_total_us` (the sum of the phases without `acquire_us`, so CPU work
   rather than waiting), `latency_us` (from a scripted injection to the end

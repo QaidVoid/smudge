@@ -13,7 +13,9 @@ mod renderer;
 mod surface;
 mod view;
 
-pub use renderer::{AdapterSummary, GpuRenderer, device_features, device_limits, instance};
+pub use renderer::{
+    AdapterSummary, FrameStages, GpuRenderer, device_features, device_limits, instance,
+};
 pub use surface::{GpuDevice, GpuError, GpuSurface};
 pub use view::{GpuFrame, GpuView, GpuViewExt, VIEW_FORMAT, gpu_view};
 

@@ -169,10 +169,8 @@ struct FrameRecord {
     stats: FrameStats,
     /// How long the renderer took, in microseconds.
     raster_us: f64,
-    /// The part of the raster time spent waiting for the GPU to finish, in
-    /// microseconds, on the headless GPU renderer. The rest encodes the frame
-    /// and submits it.
-    gpu_wait_us: Option<f64>,
+    /// The parts of the raster time on the headless GPU renderer.
+    gpu: Option<GpuTimes>,
     /// Distinct physical pixels drawn by the application renderer, if known.
     raster_pixels: Option<u64>,
     /// What the present did, on the window backend.
@@ -678,7 +676,7 @@ fn run_headless(args: &Args, repeat: u32) -> Result<(RepeatRun, Option<AdapterRe
             .take_injection()
             .map(|injected| us(injected.elapsed()));
         let raster_us = us(raster_start.elapsed());
-        let gpu_wait_us = renderer.waited().map(us);
+        let gpu = renderer.gpu_times();
         let allocations = allocations::count() - allocations_before;
         if index >= warmup {
             let raster_pixels = match &renderer {
@@ -691,7 +689,7 @@ fn run_headless(args: &Args, repeat: u32) -> Result<(RepeatRun, Option<AdapterRe
                 frame: (index - warmup) as u32,
                 stats: app.stats().clone(),
                 raster_us,
-                gpu_wait_us,
+                gpu,
                 raster_pixels,
                 present: None,
                 latency_us,
@@ -736,7 +734,7 @@ fn headless_renderer(
             Some(renderer) => {
                 let adapter = AdapterRecord::from(renderer.adapter_summary());
                 Ok((
-                    Headless::Gpu(Box::new(renderer), Duration::ZERO),
+                    Headless::Gpu(Box::new(renderer), GpuTimes::default()),
                     Some(adapter),
                 ))
             }
@@ -747,14 +745,27 @@ fn headless_renderer(
     }
 }
 
+/// The parts of a headless GPU frame's raster time, in microseconds.
+#[derive(Clone, Copy, Default)]
+struct GpuTimes {
+    /// Preparing the views that other GPU code draws.
+    views_us: f64,
+    /// Converting the display list into the renderer's scene.
+    encode_us: f64,
+    /// Preparing the scene for the device, uploading it and submitting it.
+    submit_us: f64,
+    /// Waiting for the device to finish.
+    wait_us: f64,
+}
+
 /// What the headless backend draws with.
 enum Headless {
     /// The CPU renderer, which keeps its surface between the frames and so moves
     /// what a frame scrolls.
     Cpu(Box<CpuRenderer>),
-    /// The GPU renderer, and how long the last frame waited for the GPU.
+    /// The GPU renderer, and the times of the last frame.
     #[cfg(feature = "gpu")]
-    Gpu(Box<smudge_gpu::GpuRenderer>, Duration),
+    Gpu(Box<smudge_gpu::GpuRenderer>, GpuTimes),
 }
 
 impl Headless {
@@ -765,21 +776,26 @@ impl Headless {
         match self {
             Headless::Cpu(renderer) => renderer.render_moved(frame),
             #[cfg(feature = "gpu")]
-            Headless::Gpu(renderer, waited) => {
-                smudge_core::renderer::Renderer::render(renderer.as_mut(), frame);
+            Headless::Gpu(renderer, times) => {
+                let stages = renderer.render_timed(frame);
                 let submitted = Instant::now();
                 renderer.wait();
-                *waited = submitted.elapsed();
+                *times = GpuTimes {
+                    views_us: us(stages.views),
+                    encode_us: us(stages.encode),
+                    submit_us: us(stages.submit),
+                    wait_us: us(submitted.elapsed()),
+                };
             }
         }
     }
 
-    /// Returns how long the last frame waited for the GPU, on a GPU renderer.
-    fn waited(&self) -> Option<Duration> {
+    /// Returns the times of the last frame, on a GPU renderer.
+    fn gpu_times(&self) -> Option<GpuTimes> {
         match self {
             Headless::Cpu(_) => None,
             #[cfg(feature = "gpu")]
-            Headless::Gpu(_, waited) => Some(*waited),
+            Headless::Gpu(_, times) => Some(*times),
         }
     }
 }
@@ -1029,7 +1045,7 @@ impl WindowCapture {
                 frame,
                 stats: stats.clone(),
                 raster_us: us(present.raster),
-                gpu_wait_us: None,
+                gpu: None,
                 raster_pixels: None,
                 present: Some(present),
                 latency_us,
@@ -1138,7 +1154,7 @@ fn frame_line(record: &FrameRecord) -> String {
         concat!(
             r#"{{"type":"frame","repeat":{},"frame":{},"#,
             r#""flush_us":{:.3},"layout_us":{:.3},"paint_us":{:.3},"list_us":{:.3},"#,
-            r#""damage_us":{:.3},"raster_us":{:.3},"gpu_wait_us":{},"acquire_us":{},"present_us":{},"frame_total_us":{:.3},"#,
+            r#""damage_us":{:.3},"raster_us":{:.3},"gpu_views_us":{},"gpu_encode_us":{},"gpu_submit_us":{},"gpu_wait_us":{},"acquire_us":{},"present_us":{},"frame_total_us":{:.3},"#,
             r#""latency_us":{},"layout_ran":{},"nodes_painted":{},"flush_rounds":{},"#,
             r#""damage_rects":{},"damage_pixels":{},"damage_pixels_before_merge":{},"#,
             r#""raster_pixels":{},"bytes_copied":{},"allocations":{},"buffer_age":{}}}"#
@@ -1151,7 +1167,10 @@ fn frame_line(record: &FrameRecord) -> String {
         us(s.list),
         us(s.damage),
         record.raster_us,
-        json_opt_f64(record.gpu_wait_us),
+        json_opt_f64(record.gpu.map(|gpu| gpu.views_us)),
+        json_opt_f64(record.gpu.map(|gpu| gpu.encode_us)),
+        json_opt_f64(record.gpu.map(|gpu| gpu.submit_us)),
+        json_opt_f64(record.gpu.map(|gpu| gpu.wait_us)),
         json_opt_f64(acquire_us),
         json_opt_f64(present_us),
         record.total_us(),
@@ -1279,6 +1298,11 @@ fn pooled_summary_line(records: &[FrameRecord]) -> String {
     )
 }
 
+/// Returns one part of the raster time of every frame that has it.
+fn gpu_values(records: &[FrameRecord], part: impl Fn(GpuTimes) -> f64) -> Vec<f64> {
+    records.iter().filter_map(|r| r.gpu.map(&part)).collect()
+}
+
 /// Builds the percentile columns that both summary lines share.
 fn percentile_columns(records: &[FrameRecord]) -> String {
     let totals: Vec<f64> = records.iter().map(FrameRecord::total_us).collect();
@@ -1290,13 +1314,10 @@ fn percentile_columns(records: &[FrameRecord]) -> String {
         ("list_us", phase_values(records, |s| us(s.list))),
         ("damage_us", phase_values(records, |s| us(s.damage))),
         ("raster_us", record_values(records, |r| r.raster_us)),
-        (
-            "gpu_wait_us",
-            records
-                .iter()
-                .filter_map(|record| record.gpu_wait_us)
-                .collect(),
-        ),
+        ("gpu_views_us", gpu_values(records, |gpu| gpu.views_us)),
+        ("gpu_encode_us", gpu_values(records, |gpu| gpu.encode_us)),
+        ("gpu_submit_us", gpu_values(records, |gpu| gpu.submit_us)),
+        ("gpu_wait_us", gpu_values(records, |gpu| gpu.wait_us)),
     ];
     let with_present = records
         .first()

@@ -62,7 +62,7 @@ fn window_run(repeat: u32, frames: &[u32]) -> RepeatRun {
                 frame,
                 stats: FrameStats::default(),
                 raster_us: 0.0,
-                gpu_wait_us: None,
+                gpu: None,
                 raster_pixels: None,
                 present: None,
                 latency_us: None,
@@ -800,7 +800,7 @@ fn delayed_coverage_stays_with_the_same_frame_including_the_last() {
 
 #[cfg(feature = "gpu")]
 #[test]
-fn a_headless_gpu_frame_reports_the_wait_as_a_part_of_its_raster_time() {
+fn a_headless_gpu_frame_reports_the_parts_of_its_raster_time() {
     let mut args = scripted_window_args("s30", 3);
     args.backend = Backend::Headless;
     args.renderer = RendererArg::Gpu;
@@ -813,17 +813,21 @@ fn a_headless_gpu_frame_reports_the_wait_as_a_part_of_its_raster_time() {
     };
     assert_eq!(run.records.len(), 3);
     for record in &run.records {
-        let wait = record.gpu_wait_us.expect("a wait");
-        assert!(wait < record.raster_us, "{wait} {}", record.raster_us);
+        let gpu = record.gpu.expect("the parts");
+        assert!(gpu.encode_us > 0.0 && gpu.submit_us > 0.0 && gpu.wait_us > 0.0);
+        let parts = gpu.views_us + gpu.encode_us + gpu.submit_us + gpu.wait_us;
+        assert!(parts <= record.raster_us, "{parts} {}", record.raster_us);
     }
 }
 
 #[test]
-fn a_cpu_frame_reports_no_wait_for_a_gpu() {
+fn a_cpu_frame_reports_no_parts_of_a_gpu_frame() {
     let mut args = scripted_window_args("s30", 1);
     args.backend = Backend::Headless;
     args.renderer = RendererArg::Cpu;
     let (run, _) = super::run_headless(&args, 0).expect("a run");
     let line = super::frame_line(&run.records[0]);
-    assert!(line.contains(r#""gpu_wait_us":null"#), "{line}");
+    for part in ["views", "encode", "submit", "wait"] {
+        assert!(line.contains(&format!(r#""gpu_{part}_us":null"#)), "{line}");
+    }
 }
