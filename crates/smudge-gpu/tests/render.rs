@@ -3,7 +3,7 @@
 //! Every test skips with a printed reason if adapter or device setup fails.
 
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
 use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
@@ -23,7 +23,17 @@ const SIZE: u32 = 64;
 
 const WIDE: u32 = 128;
 
+/// The device that all tests of this file draw with, or none without a GPU.
+///
+/// It lives until the process ends. Vulkan's validation layer, which debug builds
+/// load where it is installed, crashes when one thread destroys a device while
+/// another thread uses a different one.
 fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    static SHARED: OnceLock<Option<(wgpu::Device, wgpu::Queue)>> = OnceLock::new();
+    SHARED.get_or_init(open_device).clone()
+}
+
+fn open_device() -> Option<(wgpu::Device, wgpu::Queue)> {
     use futures_executor::block_on;
 
     let adapter = block_on(instance().request_adapter(&wgpu::RequestAdapterOptions::default()))
@@ -110,9 +120,11 @@ fn a_target_one_pixel_over_the_device_limit_returns_surface_too_large() {
 
 #[test]
 fn reading_pixels_from_a_destroyed_device_returns_an_error() {
-    let Some((device, queue)) = headless_device() else {
+    let Some((device, queue)) = open_device() else {
         return;
     };
+    // The validation layer crashes when a device goes while another is in use.
+    std::mem::forget(device.clone());
     let renderer = GpuRenderer::new(device.clone(), queue, SIZE, SIZE)
         .expect("the device can render a surface of the fixture size");
     device.destroy();

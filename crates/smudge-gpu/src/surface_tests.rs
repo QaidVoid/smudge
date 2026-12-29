@@ -119,6 +119,7 @@ fn copy(pixel: [u8; 4], transparent: bool) -> Option<[u8; 4]> {
     let adapter = block_on(adapter).ok()?;
     let device = adapter.request_device(&wgpu::DeviceDescriptor::default());
     let (device, queue) = block_on(device).ok()?;
+    crate::renderer::tests::keep(&device);
     let format = TextureFormat::Rgba8Unorm;
     let texture = |usage| {
         device.create_texture(&TextureDescriptor {

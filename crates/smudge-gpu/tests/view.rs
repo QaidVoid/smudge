@@ -6,6 +6,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
 use smudge_core::geometry::{Color, Point, Rect, Size};
@@ -25,8 +26,18 @@ const VIEWPORT: Size = Size {
     height: 60.0,
 };
 
-/// Requests a device on the default adapter, or `None` without one.
+/// The device that all tests of this file draw with, or none without a GPU.
+///
+/// It lives until the process ends. Vulkan's validation layer, which debug builds
+/// load where it is installed, crashes when one thread destroys a device while
+/// another thread uses a different one.
 fn headless_device() -> Option<(Device, Queue)> {
+    static SHARED: OnceLock<Option<(Device, Queue)>> = OnceLock::new();
+    SHARED.get_or_init(open_device).clone()
+}
+
+/// Requests a device on the default adapter, or `None` without one.
+fn open_device() -> Option<(Device, Queue)> {
     let options = wgpu::RequestAdapterOptions::default();
     let adapter =
         futures_executor::block_on(smudge_gpu::instance().request_adapter(&options)).ok()?;

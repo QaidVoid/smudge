@@ -24,6 +24,7 @@ fn an_encoder_that_goes_leaves_no_view_texture_in_the_renderer() {
         println!("skipped: no GPU adapter");
         return;
     };
+    crate::renderer::tests::keep(&device);
     let options = crate::renderer::vello_options(None);
     let mut renderer = vello::Renderer::new(&device, options).expect("the renderer starts");
     let mut app = App::new(

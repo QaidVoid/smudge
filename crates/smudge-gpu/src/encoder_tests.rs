@@ -865,7 +865,7 @@ impl Rng {
 #[test]
 fn leaving_out_hidden_ink_draws_the_same_pixels() {
     const SCENES: u64 = 400;
-    let Some(mut renderer) = crate::GpuRenderer::headless(200, 150) else {
+    let Some(mut renderer) = crate::renderer::tests::headless(200, 150) else {
         eprintln!("skipping: no headless GPU renderer is available");
         return;
     };

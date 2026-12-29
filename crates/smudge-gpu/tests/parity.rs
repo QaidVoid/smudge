@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use smudge_core::app::{App, AppConfig, RepaintMode};
 use smudge_core::element::Element;
@@ -2099,7 +2099,17 @@ fn sized_image(
         })
 }
 
+/// The device that all tests of this file draw with, or none without a GPU.
+///
+/// It lives until the process ends. Vulkan's validation layer, which debug builds
+/// load where it is installed, crashes when one thread destroys a device while
+/// another thread uses a different one.
 fn headless_device() -> Option<(Device, Queue, String)> {
+    static SHARED: OnceLock<Option<(Device, Queue, String)>> = OnceLock::new();
+    SHARED.get_or_init(open_device).clone()
+}
+
+fn open_device() -> Option<(Device, Queue, String)> {
     use futures_executor::block_on;
 
     let adapter = block_on(instance().request_adapter(&wgpu::RequestAdapterOptions::default()))

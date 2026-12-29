@@ -304,6 +304,7 @@ fn headless_device() -> Option<(Device, Queue)> {
             ..Default::default()
         }))
         .ok()?;
+    crate::renderer::tests::keep(&device);
     Some((device, queue))
 }
 
@@ -325,6 +326,7 @@ fn a_device_without_the_cache_feature_yields_no_cache() {
         eprintln!("skipping: the adapter could not provide a device");
         return;
     };
+    crate::renderer::tests::keep(&device);
     let dir = scratch("no-feature");
     assert_eq!(open_from(&device, &dir.0), None);
 }

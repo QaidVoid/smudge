@@ -51,6 +51,11 @@ impl Host {
         let (device, queue) = block_on(adapter.request_device(&wanted))
             .inspect_err(|error| eprintln!("skipping: no GPU device: {error}"))
             .ok()?;
+        // Vulkan's validation layer, which debug builds load where it is
+        // installed, crashes when one thread destroys a device while another
+        // thread uses a different one. So the device lives until the process
+        // ends.
+        std::mem::forget(device.clone());
         let shared = GpuDevice::new(&adapter, device.clone(), queue.clone());
         Some(Host {
             device,

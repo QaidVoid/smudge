@@ -528,4 +528,4 @@ fn create_target(device: &Device, width: u32, height: u32) -> (Texture, TextureV
 
 #[cfg(test)]
 #[path = "renderer_tests.rs"]
-mod tests;
+pub(crate) mod tests;

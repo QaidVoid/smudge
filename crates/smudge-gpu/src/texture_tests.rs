@@ -40,6 +40,7 @@ impl Gpu {
         let (device, queue) = block_on(adapter.request_device(&wanted))
             .inspect_err(|error| eprintln!("skipping: no GPU device: {error}"))
             .ok()?;
+        crate::renderer::tests::keep(&device);
         let leaked = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&leaked);
         device.on_uncaptured_error(Arc::new(move |_| {
