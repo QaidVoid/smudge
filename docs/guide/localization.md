@@ -24,6 +24,7 @@ photos = { $count ->
 
 taken = Taken on { $date }
 price = Print it for { $amount }
+ad = Ad
 ```
 
 And `src/locales/de.ftl`:
@@ -38,6 +39,7 @@ photos = { $count ->
 
 taken = Aufgenommen am { $date }
 price = Drucken für { $amount }
+ad = Anzeige
 smudge-close = Schließen
 ```
 
@@ -64,6 +66,8 @@ messages! {
         taken(date);
         /// Says what a print costs.
         price(amount);
+        /// Marks an ad.
+        ad();
     }
 }
 
@@ -153,6 +157,25 @@ let day = RwSignal::new(None);
 let field = date_field(day).locale(|| texts::formats().calendar());
 ```
 
+## Number fields and charts
+
+`formats().numbers()` gives a number field and a chart the marks, the digits and the sign of the language:
+
+```rust
+use smudge::widgets::chart::{ChartExt, ChartKind, Series, chart};
+use smudge::widgets::{NumberExt, number_field};
+
+let price = RwSignal::new(1249.5);
+let field = number_field("Price", price, 0.0..=1e6, 0.01).locale(|| texts::formats().numbers());
+let shares = chart(|| vec![Series::new("Print", [120.5]), Series::new("Post", [40.0])])
+    .kind(ChartKind::Pie)
+    .locale(|| texts::formats().numbers());
+```
+
+The field then shows `1.249,50` in German. While it has the focus, the marks between the groups go, so the text is `1249,50`. A person can type or paste a number with or without these marks, with the digits of the language or with 0 to 9. A point starts the decimals in every language, unless it parts groups in this one: in German `1.5` is one and a half, but `1.234` is one thousand two hundred and thirty-four. When the focus leaves the field, it shows the number that it understood, and a text that is no number in the language, such as `1,5` in English, goes back to the number before. The signal, the steps and the limits stay plain numbers. On Android the field asks for the keyboard for numbers.
+
+A chart writes the shares of a pie, the values and the vertical axis in the language, and `live_line` the value that a screen reader hears. The horizontal axis has no marks between groups, because its numbers are often years. An axis with a `format` of its own keeps that. Without `locale`, fields and charts write `1249.5` in every language.
+
 ## A menu for the language
 
 An app follows the system until it says otherwise. `bind_language` lets it say so with a signal, which you can save with the other settings:
@@ -192,6 +215,24 @@ Some widgets bring texts of their own, mostly names that only a screen reader sa
 | `smudge-dock-…` | The commands and messages of a dock, with `$panel` and `$other` |
 
 [`WidgetText`](https://docs.rs/smudge-core/latest/smudge_core/widget_text/struct.WidgetText.html) lists them all with their values. The words of a calendar come with its `locale` instead.
+
+### The word on an ad
+
+The word on a [native ad](./ads#native-ads) is a text of your app, "Ad" if you give none. Take it from a message:
+
+```rust
+use smudge_ads::{NativeAdLayout, native_ad, native_ad_view};
+
+let unit = "ca-app-pub-3940256099942544/2247696110";
+let ad = native_ad(unit, NativeAdLayout::Card).label(texts::ad());
+let view = native_ad_view(&ad);
+```
+
+The ad keeps the word that it was made with. To change it with the language, make the ad again, which loads a new one.
+
+### Documents
+
+The numbers of a list in [Markdown](./markdown) and of the lines in a diff stay as they are in every language, because they belong to the document. Only the names around them, such as "Copy", are texts of the widgets.
 
 ## Fonts
 

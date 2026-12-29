@@ -224,7 +224,7 @@ fn sales() -> Element<Chart> {
 }
 ```
 
-`Series::new` puts the values at the places 0, 1, 2 and so on, which `Axis::labels` names. `Series::points` takes pairs of numbers for an axis with a scale of its own. A value that is infinite or not a number leaves a gap in a line and has no bar. For a pie, the values of a series add up to its slice. Bars and areas start at zero, because their length is what a reader compares.
+`Series::new` puts the values at the places 0, 1, 2 and so on, which `Axis::labels` names. `Series::points` takes pairs of numbers for an axis with a scale of its own. A value that is infinite or not a number leaves a gap in a line and has no bar. For a pie, the values of a series add up to its slice. Bars and areas start at zero, because their length is what a reader compares. Numbers without a `format` are plain, unless `.locale` gives the chart [the language of the app](./localization#number-fields-and-charts).
 
 The numbers along an axis are round, and labels that have no room are left out, so they never overlap. `Axis::format` writes them for a unit, a date or a language, also in the tooltip. An axis follows the data unless you set an end of it with a `Scale`:
 

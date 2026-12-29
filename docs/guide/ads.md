@@ -447,7 +447,7 @@ It loads and lives as an `inline_banner` does, so in a list, make the ads outsid
 
 **Its looks** come from the [tokens of the theme](/guide/styling) at that place: `surface`, `text`, `text-muted`, `accent`, `accent-text` and `border`, with `radius-medium`, `space-small` and `space-medium`. The texts follow the font size there, and with it the setting of the person. A change of the theme reaches the ad that shows. The font is always the one of the system, because the parts are views of Android. No text is cut, so an ad can be higher with a large font.
 
-**What always shows.** Google asks for a word that says that this is an ad, and for its own mark in the corner. No setting takes them away. `label` translates the word, and Google allows "Ad", "Advertisement" and "Sponsored" in the language of the app.
+**What always shows.** Google asks for a word that says that this is an ad, and for its own mark in the corner. No setting takes them away. `label` translates the word, [from a message](./localization#the-word-on-an-ad) if you like, and Google allows "Ad", "Advertisement" and "Sponsored" in the language of the app.
 
 **A tap** on a part of the ad belongs to Google, and one beside the parts does nothing. Do not put a handler of your own around the ad. The ad has to [look different from your content](https://support.google.com/admob/answer/6329638), so do not make it look like one of your articles.
 

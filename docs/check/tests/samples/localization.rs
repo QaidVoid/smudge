@@ -27,6 +27,8 @@ messages! {
         taken(date);
         /// Says what a print costs.
         price(amount);
+        /// Marks an ad.
+        ad();
     }
 }
 
@@ -80,6 +82,19 @@ fn calendars_and_fields() {
     let field = date_field(day).locale(|| texts::formats().calendar());
 }
 
+fn number_fields_and_charts() {
+    use smudge::prelude::*;
+
+    use smudge::widgets::chart::{ChartExt, ChartKind, Series, chart};
+    use smudge::widgets::{NumberExt, number_field};
+
+    let price = RwSignal::new(1249.5);
+    let field = number_field("Price", price, 0.0..=1e6, 0.01).locale(|| texts::formats().numbers());
+    let shares = chart(|| vec![Series::new("Print", [120.5]), Series::new("Post", [40.0])])
+        .kind(ChartKind::Pie)
+        .locale(|| texts::formats().numbers());
+}
+
 fn a_menu_for_the_language() -> Result<(), smudge::prelude::PlatformError> {
     use smudge::prelude::*;
 
@@ -96,4 +111,12 @@ fn a_menu_for_the_language() -> Result<(), smudge::prelude::PlatformError> {
         },
         move |app| app.bind_language(move || shown.get()),
     )
+}
+
+fn the_word_on_an_ad() {
+    use smudge_ads::{NativeAdLayout, native_ad, native_ad_view};
+
+    let unit = "ca-app-pub-3940256099942544/2247696110";
+    let ad = native_ad(unit, NativeAdLayout::Card).label(texts::ad());
+    let view = native_ad_view(&ad);
 }

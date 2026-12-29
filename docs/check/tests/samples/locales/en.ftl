@@ -8,3 +8,4 @@ photos = { $count ->
 
 taken = Taken on { $date }
 price = Print it for { $amount }
+ad = Ad

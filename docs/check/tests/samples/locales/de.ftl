@@ -7,4 +7,5 @@ photos = { $count ->
 
 taken = Aufgenommen am { $date }
 price = Drucken für { $amount }
+ad = Anzeige
 smudge-close = Schließen
