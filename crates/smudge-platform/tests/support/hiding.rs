@@ -5,7 +5,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use wayland_protocols::xdg::shell::server::xdg_toplevel::State;
 use wayland_server::protocol::wl_pointer::ButtonState;
@@ -221,6 +221,40 @@ fn lists(session: &Wayland, titles: &[&str]) {
         (last == titles).then_some(())
     });
     assert!(listed.is_some(), "{last:?} instead of {titles:?}");
+}
+
+/// Waits until the compositor lists the windows `plain` and `dialog` of the client,
+/// which has built both.
+///
+/// It hides them and shows them again, one after the other, whenever that takes long.
+/// The compositor hears of the first picture of an X11 window on one socket and whose
+/// picture it is on another. Up to wlroots 0.20.2 it never shows a window whose picture
+/// comes first, and never asks for another picture of it. That is likely while it is
+/// busy with another new window.
+pub(crate) fn lists_both(session: &Wayland, client: &mut Client) {
+    let comes = |count: usize| {
+        let end = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < end {
+            if session.titles() == vec!["Settings"; count] {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        false
+    };
+    for _ in 0..20 {
+        if comes(2) {
+            return;
+        }
+        client.say("hide plain");
+        client.say("hide dialog");
+        lists(session, &[]);
+        client.say("show plain");
+        if comes(1) {
+            client.say("show dialog");
+        }
+    }
+    lists(session, &["Settings", "Settings"]);
 }
 
 /// Checks for a while that no monitor shows a window.
@@ -439,11 +473,13 @@ fn keeps_its_dialog(on: On) -> Result<(), String> {
     let session = Wayland::start("hides-beside", NEEDS)?;
     let mut client = on.start(&session, "first")?;
     client.say("open dialog plain");
-    lists(&session, &["Settings", "Settings"]);
+    let (_, built) = client.until(|line| line.starts_with("dialog focused"));
+    assert!(built.is_some(), "the dialog is not built");
+    lists_both(&session, &mut client);
     client.say("hide plain");
     lists(&session, &["Settings"]);
     client.say("show plain");
-    lists(&session, &["Settings", "Settings"]);
+    lists_both(&session, &mut client);
     client.say("hide plain");
     client.say("hide dialog");
     lists(&session, &[]);

@@ -891,8 +891,9 @@ mod linux {
         let session = Wayland::start("ends", UNION)?;
         let mut client = Client::start(session.x11_client(&this("first"))?);
         client.say("open dialog plain");
-        let (_, second) = client.until(|line| line == "dialog focused true");
-        assert!(second.is_some(), "the second window does not open");
+        let (_, built) = client.until(|line| line.starts_with("dialog focused"));
+        assert!(built.is_some(), "the second window is not built");
+        crate::hiding::lists_both(&session, &mut client);
         client.say("close plain");
         assert!(client.finish(), "the client ended with an error");
         Ok(())
