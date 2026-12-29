@@ -16,7 +16,7 @@ use web_time::Instant;
 
 use super::pointer::Press;
 use super::{Shell, Shown, State, events};
-use crate::backend::winit::is_first_start;
+use crate::backend::is_first_start;
 use crate::driver::Driver;
 
 /// How long the compositor may take to answer.

@@ -1,11 +1,11 @@
 //! What an app and the window manager change about a window.
 
+use dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::image::Image;
 use smudge_core::window::{
     OutputId, ResizeEdge, SurfaceRole, ToplevelKind, WindowCommand, WindowLevel,
 };
-use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use x11rb::NONE;
 use x11rb::properties::WmHints;
 use x11rb::protocol::shape::{self, ConnectionExt as _};
@@ -18,8 +18,8 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use super::Shell;
 use super::window::{Shown, limits, pixels};
-use crate::backend::winit::{desktop_position, opening_size};
-use crate::driver::opens_so;
+use crate::backend::desktop_position;
+use crate::driver::{opening_size, opens_so};
 use crate::icon::square;
 
 /// How many states of a window are read, which any program can write.

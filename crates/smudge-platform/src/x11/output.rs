@@ -1,7 +1,7 @@
 //! The monitors, and how large things are on them.
 
+use dpi::{PhysicalPosition, PhysicalSize};
 use smudge_core::window::OutputId;
-use winit::dpi::{PhysicalPosition, PhysicalSize};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::randr::{self, ConnectionExt as _, ModeFlag, ModeInfo, MonitorInfo};
 use x11rb::protocol::xproto::{

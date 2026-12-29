@@ -8,10 +8,10 @@
 use std::cell::Cell;
 use std::rc::{Rc, Weak};
 
+use dpi::{PhysicalPosition, PhysicalSize};
 use smudge_core::diagnostics::warn;
 use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::window::PopupPlace;
-use winit::dpi::{PhysicalPosition, PhysicalSize};
 use x11rb::NONE;
 use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xinput::{ConnectionExt as _, GrabOwner};

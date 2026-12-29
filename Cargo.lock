@@ -3510,6 +3510,7 @@ dependencies = [
  "accesskit_winit",
  "arboard",
  "bytemuck",
+ "dpi",
  "futures-executor",
  "kbvm",
  "objc2-app-kit 0.3.2",

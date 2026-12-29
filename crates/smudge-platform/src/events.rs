@@ -9,12 +9,12 @@
 use std::path::Path;
 use std::path::PathBuf;
 
+use dpi::PhysicalPosition;
 use smudge_core::dropped_file::DroppedFile;
 use smudge_core::geometry::Point;
 use smudge_core::input::{
     GesturePhase, InputEvent, Key, KeyEvent, Modifiers, Pointer, PointerButton, PointerId,
 };
-use winit::dpi::PhysicalPosition;
 use winit::event::{
     DeviceId, ElementState, Ime, KeyEvent as WinitKeyEvent, MouseButton, MouseScrollDelta, Touch,
     TouchPhase, WindowEvent,

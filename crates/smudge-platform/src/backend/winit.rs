@@ -15,11 +15,14 @@ use std::time::Duration;
     any(target_os = "windows", target_os = "macos", target_os = "ios")
 ))]
 use accesskit_winit::Adapter;
+use dpi::LogicalSize;
 use smudge_core::app::{App, FrameOutput};
 use smudge_core::clipboard::Clipboard;
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::clipboard::MemoryClipboard;
-use smudge_core::geometry::{Point, Size};
+use smudge_core::geometry::Point;
+#[cfg(not(target_arch = "wasm32"))]
+use smudge_core::geometry::Size;
 use smudge_core::input::{ImePurpose, InputEvent};
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::window::{Capability, OutputId, SurfaceError, SurfaceId, WindowLevel};
@@ -27,7 +30,6 @@ use smudge_core::window::{Cursor, WindowAttributes, WindowCommand, WindowState a
 use softbuffer::{Context, SoftBufferError, Surface};
 use web_time::Instant;
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::error::EventLoopError;
 use winit::event::{DeviceEvent, DeviceId, Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -50,7 +52,9 @@ use winit::window::{CursorGrabMode, CursorIcon, Fullscreen, ResizeDirection, Win
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::monitors::{Monitor, Monitors};
-use super::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker};
+use super::{
+    Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker, desktop_position,
+};
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 use crate::a11y_delivery::ReaderLink;
 #[cfg(all(
@@ -68,7 +72,7 @@ use crate::driver::FIRST_FRAME_HOLD;
 use crate::driver::logical_size;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::driver::opens_so;
-use crate::driver::{DEFAULT_PERIOD, Driver, Setup, observe_size, require_ordinary};
+use crate::driver::{DEFAULT_PERIOD, Driver, Setup, observe_size, opening_size, require_ordinary};
 use crate::error::{BackendError, PlatformError};
 use crate::events::EventTranslator;
 use crate::present::{CpuFrames, PresentStats, PresentedFrame, Presenter};
@@ -586,28 +590,7 @@ impl Platform {
 fn start_token(event_loop: &ActiveEventLoop) -> Option<winit::window::ActivationToken> {
     use winit::platform::startup_notify::EventLoopExtStartupNotify as _;
     let token = event_loop.read_token_from_env()?;
-    is_first_start().then_some(token)
-}
-
-/// Returns whether nothing used the token yet that somebody started the program
-/// with, and counts it as used.
-///
-/// It lets one window come to the front, so neither a later window nor a later
-/// run in the same process gets it.
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "redox",
-        target_family = "wasm",
-        target_os = "android",
-        target_os = "ios",
-        target_os = "macos"
-    ))
-))]
-pub(crate) fn is_first_start() -> bool {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static TAKEN: AtomicBool = AtomicBool::new(false);
-    !TAKEN.swap(true, Ordering::Relaxed)
+    super::is_first_start().then_some(token)
 }
 
 /// Opens a window with the attributes `options`.
@@ -1563,7 +1546,7 @@ impl WinitWindow {
             }
             #[cfg(not(target_arch = "wasm32"))]
             SurfaceRequest::Command(WindowCommand::SetPosition(at)) if self.opens.is_none() => {
-                window.set_outer_position(winit::dpi::LogicalPosition::new(at.x, at.y));
+                window.set_outer_position(dpi::LogicalPosition::new(at.x, at.y));
             }
             #[cfg(not(target_arch = "wasm32"))]
             SurfaceRequest::Command(WindowCommand::SetLevel(level)) if self.opens.is_none() => {
@@ -1583,7 +1566,7 @@ impl WinitWindow {
                 window.request_user_attention(Some(UserAttentionType::Informational));
             }
             SurfaceRequest::Command(WindowCommand::ShowMenu(at)) => {
-                window.show_window_menu(winit::dpi::LogicalPosition::new(at.x, at.y));
+                window.show_window_menu(dpi::LogicalPosition::new(at.x, at.y));
             }
             #[cfg(not(target_arch = "wasm32"))]
             SurfaceRequest::Command(WindowCommand::MoveTo(output)) => return self.move_to(output),
@@ -1610,7 +1593,7 @@ impl WinitWindow {
                 window.set_ime_allowed(allowed);
             }
             SurfaceRequest::ImeArea(area) => window.set_ime_cursor_area(
-                winit::dpi::LogicalPosition::new(f64::from(area.x0), f64::from(area.y0)),
+                dpi::LogicalPosition::new(f64::from(area.x0), f64::from(area.y0)),
                 LogicalSize::new(f64::from(area.width()), f64::from(area.height())),
             ),
             SurfaceRequest::InhibitIdle(_)
@@ -2273,7 +2256,7 @@ pub(super) fn watch_reduced_motion(app: &mut App, waker: &Waker) {
             target_os = "macos"
         ))
     ))]
-    let _lasts_for_the_process = follow_motion(waker);
+    let _lasts_for_the_process = super::follow_motion(waker);
     #[cfg(target_arch = "wasm32")]
     watch_motion_query(waker.clone());
     #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -2296,25 +2279,6 @@ pub(super) fn watch_reduced_motion(app: &mut App, waker: &Waker) {
         )
     )))]
     let _ = waker;
-}
-
-/// Starts posting the desktop's reduced-motion setting through `waker`, now and
-/// whenever it changes, until the watch ends.
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "redox",
-        target_family = "wasm",
-        target_os = "android",
-        target_os = "ios",
-        target_os = "macos"
-    ))
-))]
-pub(super) fn follow_motion(waker: &Waker) -> crate::color_scheme::Watch {
-    let waker = waker.clone();
-    crate::color_scheme::start_reduced_motion(move |reduced| {
-        waker.post(PlatformEvent::ReducedMotionChanged(reduced));
-    })
 }
 
 /// Reports the page's `prefers-reduced-motion` media query through `waker`,
@@ -2350,19 +2314,6 @@ fn color_scheme(theme: winit::window::Theme) -> smudge_core::theme::ColorScheme 
     }
 }
 
-/// Converts a physical desktop position to logical pixels. Canvas positions
-/// are relative to the browser viewport and do not enter desktop geometry.
-pub(crate) fn desktop_position(physical: PhysicalPosition<i32>, scale: f32) -> Option<Point> {
-    if cfg!(target_arch = "wasm32") || !scale.is_finite() || scale <= 0.0 {
-        return None;
-    }
-    let logical = physical.to_logical::<f32>(f64::from(scale));
-    Some(Point {
-        x: logical.x,
-        y: logical.y,
-    })
-}
-
 /// Reads the outer position when the window system exposes it. Wayland does
 /// not report desktop positions, and the web exposes only a canvas position.
 fn window_position(window: &Window, scale: f32) -> Option<Point> {
@@ -2370,20 +2321,6 @@ fn window_position(window: &Window, scale: f32) -> Option<Point> {
         return None;
     }
     desktop_position(window.outer_position().ok()?, scale)
-}
-
-/// Returns the logical size a window with these attributes opens with.
-pub(crate) fn opening_size(options: &WindowAttributes) -> Size {
-    let mut size = options.size;
-    if let Some(min) = options.min_size {
-        size.width = size.width.max(min.width);
-        size.height = size.height.max(min.height);
-    }
-    if let Some(max) = options.max_size {
-        size.width = size.width.min(max.width);
-        size.height = size.height.min(max.height);
-    }
-    size
 }
 
 /// Converts an image into a window icon, whose pixels the window system

@@ -7,6 +7,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use dpi::PhysicalPosition;
 use smudge_core::app::{App, AppConfig, RepaintMode};
 use smudge_core::dropped_file::DroppedFile;
 use smudge_core::element::IntoElement;
@@ -18,7 +19,6 @@ use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{text_area, text_input};
-use winit::dpi::PhysicalPosition;
 use winit::event::{
     DeviceId, ElementState, Force, Ime, MouseButton, MouseScrollDelta, Touch, TouchPhase,
     WindowEvent,

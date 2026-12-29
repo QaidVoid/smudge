@@ -5,6 +5,7 @@ use std::rc::{Rc, Weak};
 #[cfg(feature = "gpu")]
 use std::sync::Arc;
 
+use dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use smudge_core::clipboard::Clipboard;
 use smudge_core::geometry::{PixelRect, Rect, Size};
 use smudge_core::image::Image;
@@ -14,7 +15,6 @@ use smudge_core::window::{
     Capability, Cursor, OutputId, SurfaceRole, ToplevelKind, WindowAttributes, WindowLevel,
 };
 use web_time::Instant;
-use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use x11rb::connection::Connection as _;
 use x11rb::errors::ReplyOrIdError;
 use x11rb::properties::{WmHints, WmSizeHints, WmSizeHintsSpecification};
@@ -40,9 +40,9 @@ use super::reader::Read;
 use super::selection::X11Clipboard;
 use super::{Shell, ime, input};
 use crate::backend::monitors::Place;
-use crate::backend::winit::opening_size;
 use crate::backend::{BackendEvent, SurfaceInfo, SurfaceRequest};
 use crate::color_scheme::Watch;
+use crate::driver::opening_size;
 use crate::driver::usable;
 use crate::error::PlatformError;
 #[cfg(feature = "gpu")]

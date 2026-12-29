@@ -10,7 +10,7 @@ use x11rb::protocol::xproto::{
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::Shell;
-use crate::backend::winit::is_first_start;
+use crate::backend::is_first_start;
 
 /// How many abilities of a window manager are read. A list is a property that any
 /// program can write.

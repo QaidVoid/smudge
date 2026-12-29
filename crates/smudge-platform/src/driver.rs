@@ -2357,6 +2357,21 @@ pub(crate) fn apply_appearance(app: &mut App, report: crate::color_scheme::Appea
     app.set_system_contrast(report.contrast);
 }
 
+/// Returns the logical size a window with these attributes opens with.
+#[cfg(all(feature = "_window", not(target_os = "android")))]
+pub(crate) fn opening_size(options: &WindowAttributes) -> Size {
+    let mut size = options.size;
+    if let Some(min) = options.min_size {
+        size.width = size.width.max(min.width);
+        size.height = size.height.max(min.height);
+    }
+    if let Some(max) = options.max_size {
+        size.width = size.width.min(max.width);
+        size.height = size.height.min(max.height);
+    }
+    size
+}
+
 /// Keeps the last usable restore size through maximization and minimization.
 pub(crate) fn observe_size(
     mut geometry: Geometry,

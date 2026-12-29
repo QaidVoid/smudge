@@ -4,7 +4,7 @@
 //! nothing of the window but its place and its focus.
 
 use accesskit::{Rect, TreeUpdate};
-use winit::dpi::{PhysicalPosition, PhysicalSize};
+use dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;

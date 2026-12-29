@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
+use dpi::PhysicalSize;
 use web_time::Instant;
-use winit::dpi::PhysicalSize;
 
 use smudge_core::app::RepaintMode;
 use smudge_core::element::IntoElement;
@@ -15,7 +15,8 @@ use smudge_core::window::{
 
 use super::{WindowOptions, run_view, run_with};
 use crate::PlatformError;
-use crate::backend::winit::{opening_size, prepare, straight_rgba};
+use crate::backend::winit::{prepare, straight_rgba};
+use crate::driver::opening_size;
 #[cfg(all(
     feature = "_window",
     unix,

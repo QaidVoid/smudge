@@ -1,6 +1,6 @@
+use dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use smudge_core::geometry::{Point, Size};
 use smudge_core::window::OutputId;
-use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 
 use super::{Monitor, Monitors};
 

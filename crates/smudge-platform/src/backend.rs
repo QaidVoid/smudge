@@ -45,6 +45,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
+#[cfg(all(feature = "_window", not(target_os = "android")))]
+use dpi::PhysicalPosition;
 use smudge_core::app::App;
 use smudge_core::clipboard::Clipboard;
 use smudge_core::geometry::{Point, Rect};
@@ -471,6 +473,62 @@ fn follow_desktop(waker: &Waker) -> crate::color_scheme::Watch {
     let waker = waker.clone();
     crate::color_scheme::start(move |report| {
         waker.post(PlatformEvent::AppearanceChanged(report));
+    })
+}
+
+/// Starts posting the desktop's reduced-motion setting through `waker`, now and
+/// whenever it changes, until the watch ends.
+#[cfg(all(
+    feature = "_window",
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+fn follow_motion(waker: &Waker) -> crate::color_scheme::Watch {
+    let waker = waker.clone();
+    crate::color_scheme::start_reduced_motion(move |reduced| {
+        waker.post(PlatformEvent::ReducedMotionChanged(reduced));
+    })
+}
+
+/// Returns whether nothing used the token yet that somebody started the program
+/// with, and counts it as used.
+///
+/// It lets one window come to the front, so neither a later window nor a later
+/// run in the same process gets it.
+#[cfg(all(
+    feature = "_window",
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+pub(crate) fn is_first_start() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static TAKEN: AtomicBool = AtomicBool::new(false);
+    !TAKEN.swap(true, Ordering::Relaxed)
+}
+
+/// Converts a physical desktop position to logical pixels. Canvas positions
+/// are relative to the browser viewport and do not enter desktop geometry.
+#[cfg(all(feature = "_window", not(target_os = "android")))]
+pub(crate) fn desktop_position(physical: PhysicalPosition<i32>, scale: f32) -> Option<Point> {
+    if cfg!(target_arch = "wasm32") || !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let logical = physical.to_logical::<f32>(f64::from(scale));
+    Some(Point {
+        x: logical.x,
+        y: logical.y,
     })
 }
 
@@ -923,9 +981,9 @@ impl Backend {
             ))]
             Backend::Embedded(_) => {}
             #[cfg(all(feature = "wayland", target_os = "linux"))]
-            Backend::Layer(ref window) => window.keep(winit::follow_motion(waker)),
+            Backend::Layer(ref window) => window.keep(follow_motion(waker)),
             #[cfg(all(feature = "x11", target_os = "linux"))]
-            Backend::X11(ref window) => window.keep(winit::follow_motion(waker)),
+            Backend::X11(ref window) => window.keep(follow_motion(waker)),
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => {}
         }

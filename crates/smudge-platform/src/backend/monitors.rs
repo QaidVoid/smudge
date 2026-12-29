@@ -1,8 +1,8 @@
 //! The monitors as plain values, and where a window goes on one.
 
+use dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position};
 use smudge_core::geometry::{Point, Size};
 use smudge_core::window::{Output, OutputId};
-use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position};
 use winit::monitor::MonitorHandle;
 
 /// A monitor as the windowing library describes it.
