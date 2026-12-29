@@ -31,7 +31,7 @@
     --surface-pressed: #e0e0e0;
     --surface-selected: #cce5ff;
     --text: #1a1a1a;
-    --text-muted: #666666;
+    --text-muted: #616161;
     --warning: #d97706;
     --warning-surface: #faefe1;
     --radius-large: 8px;
@@ -69,7 +69,7 @@
         --surface-pressed: #383838;
         --surface-selected: #1c3c5e;
         --text: #f0f0f0;
-        --text-muted: #999999;
+        --text-muted: #a6a6a6;
         --warning: #fbbf24;
         --warning-surface: #41381f;
         --radius-large: 8px;

@@ -1,6 +1,6 @@
 ---
 source: crates/smudge-widgets/tests/dock.rs
-expression: "themed(Theme::dark()).png()"
+expression: "themed(ColorScheme::Dark).png()"
 extension: png
 snapshot_kind: binary
 ---

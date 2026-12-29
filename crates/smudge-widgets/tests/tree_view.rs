@@ -455,14 +455,14 @@ fn big_window(stash: &Stash) -> Harness {
             move || Rc::clone(&model),
             |node| Rc::from(node.children.as_slice()),
             |node| node.id,
-            20.0,
+            24.0,
             |node, _depth| {
                 panel()
-                    .height(px(20.0))
+                    .height(px(24.0))
                     .child(label(format!("Node {}", node.id)))
             },
         )
-        .height(px(200.0));
+        .height(px(240.0));
         stash.borrow_mut().expanded = Some(view.expanded());
         panel().child(view)
     });
@@ -473,7 +473,7 @@ fn big_window(stash: &Stash) -> Harness {
 
 #[test]
 fn ten_thousand_nodes_keep_a_window_of_rows_mounted() {
-    // Every row is 20 pixels tall and the viewport is 200, so ten rows are
+    // Every row is 24 pixels tall and the viewport is 240, so ten rows are
     // visible and the row that begins at the viewport's bottom edge makes
     // eleven; the overscan adds four on each side: nineteen at most.
     const MOUNTED_BOUND: usize = 19;
@@ -503,7 +503,7 @@ fn ten_thousand_nodes_keep_a_window_of_rows_mounted() {
         "the tree reports the rows it shows"
     );
 
-    wheel(&mut harness, 50_000.0);
+    wheel(&mut harness, 60_000.0);
     harness.settle();
     let names = row_names(&mut harness);
     assert!(
@@ -803,13 +803,13 @@ fn editable_tree(
         },
         |node| Rc::from(node.children.as_slice()),
         |node| node.id,
-        20.0,
+        24.0,
         {
             let builds = Rc::clone(&builds);
             move |node, _| {
                 builds.set(builds.get() + 1);
                 panel()
-                    .height(px(20.0))
+                    .height(px(24.0))
                     .child(label(format!("{} {}", node.name, node.id)))
             }
         },
@@ -904,7 +904,7 @@ fn the_arrows_reach_a_parent_outside_the_mounted_rows() {
         let last = format!("Child {count}");
         let to_end = |harness: &mut Harness| {
             harness.move_to(Point { x: 150.0, y: 120.0 });
-            wheel(harness, 20.0 * count as f32);
+            wheel(harness, 24.0 * count as f32);
             harness.settle();
             click_row(harness, &last);
             assert!(!row_names(harness).contains(&"Root 0".to_owned()));
@@ -938,7 +938,7 @@ fn the_arrows_reach_a_parent_outside_the_mounted_rows() {
         );
         wheel(&mut harness, 0.0);
         harness.move_to(Point { x: 150.0, y: 120.0 });
-        wheel(&mut harness, -20.0 * count as f32);
+        wheel(&mut harness, -24.0 * count as f32);
         harness.settle();
         assert!(row_names(&mut harness).contains(&"Root 0".to_owned()));
         assert_eq!(focused_row(&mut harness), None);

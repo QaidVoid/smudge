@@ -36,7 +36,7 @@ fn each_scrollbar_takes_its_own_track_and_thumb_rules_and_moves_the_hit_area() {
     assert_eq!(view.pixel(196, 10), Some([204, 204, 204, 255]));
     view.move_to(thumb);
     view.settle();
-    assert_eq!(view.pixel(196, 10), Some([102, 102, 102, 255]));
+    assert_eq!(view.pixel(196, 10), Some([97, 97, 97, 255]));
     view.button_down(thumb);
     view.settle();
     assert_eq!(view.pixel(196, 10), Some([26, 26, 26, 255]));
@@ -72,7 +72,7 @@ fn each_scrollbar_takes_its_own_track_and_thumb_rules_and_moves_the_hit_area() {
     assert_eq!(view.pixel(190, 10), Some(CYAN));
     view.move_to(Point { x: 190.0, y: 74.0 });
     view.settle();
-    assert_eq!(view.pixel(190, 74), Some([102, 102, 102, 255]));
+    assert_eq!(view.pixel(190, 74), Some([97, 97, 97, 255]));
     view.move_to(Point { x: 20.0, y: 20.0 });
     view.settle();
     assert_eq!(view.pixel(190, 74), Some(GREEN));

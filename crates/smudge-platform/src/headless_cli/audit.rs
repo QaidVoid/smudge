@@ -19,9 +19,10 @@ const LEAST_CONTRAST: f32 = 4.5;
 /// The sides that a target of a press needs, in logical pixels.
 const LEAST_TARGET: f32 = 24.0;
 
-/// The parts of controls that only a pointer takes. Keys do the same on the
-/// control, and a screen reader is told of that one alone.
-const POINTER_PARTS: [&str; 8] = [
+/// The parts that only a pointer takes. Keys do the same on the control around
+/// a part, and a screen reader is told of that one alone. A toast is spoken when
+/// it opens, and a press on it only ends it early.
+const POINTER_PARTS: [&str; 9] = [
     "combobox-toggle",
     "number-field",
     "number-stepper",
@@ -30,6 +31,7 @@ const POINTER_PARTS: [&str; 8] = [
     "scrollbar-thumb",
     "split-divider",
     "table-resize-handle",
+    "toast",
 ];
 
 /// Something that keeps a person from using a node.
@@ -105,12 +107,16 @@ pub(super) fn audit(app: &mut App, renderer: &CpuRenderer, scale: f32) -> Vec<Pr
             bounds: warning.rect,
         });
     }
-    problems.extend(nodes.iter().filter(|node| is_small(node)).map(|node| {
-        let (width, height) = (node.bounds.width(), node.bounds.height());
+    problems.extend(nodes.iter().filter_map(|node| {
+        let target = target(app, node, &nodes);
+        if !is_small(node, target) {
+            return None;
+        }
+        let (width, height) = (target.width(), target.height());
         let message = format!(
             "it is {width} by {height} pixels, and a target needs {LEAST_TARGET} by {LEAST_TARGET}"
         );
-        Problem::new(node, "small-target", message)
+        Some(Problem::new(node, "small-target", message))
     }));
     problems.extend(faint(app, renderer, scale, &nodes));
     problems.extend(traps(app, &nodes));
@@ -130,9 +136,19 @@ fn holds_text(id: WidgetId, nodes: &[SemanticsNode]) -> bool {
     })
 }
 
-/// Returns whether a finger can miss `node`. A link in a text is as high as its
-/// line.
-fn is_small(node: &SemanticsNode) -> bool {
+/// Returns where a press reaches `node`. The thumbs of a range slider share the
+/// presses of the whole slider.
+fn target(app: &App, node: &SemanticsNode, nodes: &[SemanticsNode]) -> Rect {
+    let name = app.node_details(node.id).and_then(|node| node.styles.name);
+    let slider = nodes
+        .iter()
+        .find(|slider| name == Some("slider-thumb") && Some(slider.id) == node.parent);
+    slider.unwrap_or(node).bounds
+}
+
+/// Returns whether a finger can miss `node`, which takes the presses in
+/// `target`. A link in a text is as high as its line.
+fn is_small(node: &SemanticsNode, target: Rect) -> bool {
     let is_target = match node.role {
         Role::Link => false,
         Role::TextInput | Role::PasswordInput | Role::MultilineTextInput | Role::Slider => true,
@@ -140,8 +156,8 @@ fn is_small(node: &SemanticsNode) -> bool {
     };
     is_target
         && !node.disabled
-        && !node.bounds.is_empty()
-        && (node.bounds.width() < LEAST_TARGET || node.bounds.height() < LEAST_TARGET)
+        && !target.is_empty()
+        && (target.width() < LEAST_TARGET || target.height() < LEAST_TARGET)
 }
 
 /// Returns the nodes that Tab and Shift+Tab do not leave.

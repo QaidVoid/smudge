@@ -16,11 +16,11 @@ use smudge_core::stylesheet::Stylesheet;
 use smudge_core::text::TextScale;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
-use smudge_text::TextSystem;
+use smudge_text::{TextSystem, label};
 use smudge_widgets::dock::{DockLayout, DockNode, DockPanel, dock};
 use smudge_widgets::{
-    Column, ScrollAxis, ScrollExt, SplitExt, color_picker, column, range_slider, scroll, slider,
-    split, table,
+    Column, ScrollAxis, ScrollExt, SplitExt, collapsible, color_picker, column, range_slider,
+    scroll, slider, split, table,
 };
 
 const GREEN: [u8; 4] = [0, 255, 0, 255];
@@ -84,6 +84,34 @@ fn drag(window: &mut Harness, from: Point, to: Point) {
     window.button_up(to);
     window.settle();
     window.assert_matches_full_repaint();
+}
+
+#[test]
+fn stacked_targets_are_high_enough_for_a_finger_and_keep_their_own_presses() {
+    let values = [RwSignal::new(0.0), RwSignal::new(0.0)];
+    let open = [RwSignal::new(false), RwSignal::new(false)];
+    let (bound, folds) = (values.clone(), open.clone());
+    let mut view = window([200.0, 120.0], "", move || {
+        column()
+            .child(slider(bound[0].clone(), 0.0..=100.0, 1.0))
+            .child(slider(bound[1].clone(), 0.0..=100.0, 1.0))
+            .child(collapsible(folds[0].clone(), label("One"), panel))
+            .child(collapsible(folds[1].clone(), label("Two"), panel))
+    });
+    for (at_y, moved) in [(1.0, 0), (23.0, 0), (25.0, 1), (47.0, 1)] {
+        view.click(at(100.0, at_y));
+        let read = values.each_ref().map(|value| value.get() > 0.0);
+        assert_eq!(read, [moved == 0, moved == 1], "a press at {at_y}");
+        values[moved].set(0.0);
+        view.frame();
+    }
+    for (at_y, folded) in [(49.0, 0), (71.0, 0), (73.0, 1), (95.0, 1)] {
+        view.click(at(100.0, at_y));
+        let read = open.each_ref().map(Get::get);
+        assert_eq!(read, [folded == 0, folded == 1], "a press at {at_y}");
+        open[folded].set(false);
+        view.frame();
+    }
 }
 
 /// A slider without a ring, with a green thumb over a blue track.

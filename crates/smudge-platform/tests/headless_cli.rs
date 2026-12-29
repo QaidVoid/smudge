@@ -29,7 +29,7 @@ use smudge_platform::{
     PlatformError, RunUntil, WindowOptions, run_view_with, run_with_frame_script,
 };
 use smudge_text::{TextSystem, label};
-use smudge_widgets::{button, combobox, number_field};
+use smudge_widgets::{Toasts, button, combobox, number_field, range_slider, slider, toast_host};
 
 const APP: &str = "SMUDGE_TEST_APP";
 
@@ -203,6 +203,8 @@ fn faulty(_: &()) -> AnyElement {
 }
 
 fn sound(_: &()) -> AnyElement {
+    let toasts = Toasts::new();
+    toasts.show("Saved");
     panel()
         .column()
         .child(button("Save").on_press(|| {}))
@@ -210,6 +212,12 @@ fn sound(_: &()) -> AnyElement {
         .child(button("Off").disabled(true))
         .child(number_field("Count", RwSignal::new(2.0), 0.0..=9.0, 1.0))
         .child(combobox(|| vec!["Oslo".to_owned()], RwSignal::new(None)).accessible_label("City"))
+        .child(slider(RwSignal::new(2.0), 0.0..=9.0, 1.0).accessible_label("Volume"))
+        .child(
+            range_slider(RwSignal::new(2.0), RwSignal::new(7.0), 0.0..=9.0)
+                .accessible_labels("From", "To"),
+        )
+        .child(toast_host(&toasts))
         .child(
             panel()
                 .role(Role::ListItem)
@@ -379,6 +387,7 @@ fn the_audit_of_a_sound_app_finds_nothing() {
     let files = Files::new("sound");
     let audit = files.path("audit.json");
     let audit = ("SMUDGE_HEADLESS_AUDIT", audit.to_str().expect("a path"));
-    files.passes("sound", "", &[audit]);
+    let size = ("SMUDGE_HEADLESS_SIZE", "400x600");
+    files.passes("sound", "", &[audit, size]);
     assert!(files.text("audit.json").contains("\"problems\": []"));
 }

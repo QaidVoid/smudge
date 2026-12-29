@@ -211,7 +211,7 @@ radio:checked > radio-circle > radio-dot {
 }
 
 slider, range-slider {
-    height: 20px;
+    height: 24px;
     min-width: 80px;
     border: 2px solid transparent;
 }
@@ -360,6 +360,7 @@ option:selected > mark {
 }
 
 collapsible-header {
+    min-height: 24px;
     border: 2px solid transparent;
     border-radius: var(--radius-small);
 }
@@ -554,6 +555,10 @@ table-sort-arrow {
 }
 
 table-row, tree-item { background-color: transparent; }
+tree-item {
+    min-height: 24px;
+    align-items: center;
+}
 table-row:selected, tree-item:selected { background-color: var(--surface-selected); }
 
 color-picker, color-square {
@@ -635,8 +640,9 @@ dock-tab:selected > label, dock-drag-preview { color: var(--text); }
 dock-tab:selected { border-color: var(--accent); }
 
 dock-close {
-    width: 20px;
-    height: 20px;
+    width: 24px;
+    height: 24px;
+    margin: -2px;
 }
 
 dock-close, dock-grip {

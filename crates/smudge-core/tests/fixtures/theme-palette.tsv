@@ -25,7 +25,7 @@ light	color	surface_hover	f0f0f0ff
 light	color	surface_pressed	e0e0e0ff
 light	color	surface_selected	cce5ffff
 light	color	text	1a1a1aff
-light	color	text_muted	666666ff
+light	color	text_muted	616161ff
 light	color	warning	d97706ff
 light	color	warning_surface	faefe1ff
 light	radius	large	41000000
@@ -61,7 +61,7 @@ dark	color	surface_hover	2a2a2aff
 dark	color	surface_pressed	383838ff
 dark	color	surface_selected	1c3c5eff
 dark	color	text	f0f0f0ff
-dark	color	text_muted	999999ff
+dark	color	text_muted	a6a6a6ff
 dark	color	warning	fbbf24ff
 dark	color	warning_surface	41381fff
 dark	radius	large	41000000
