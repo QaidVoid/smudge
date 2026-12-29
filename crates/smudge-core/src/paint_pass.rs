@@ -191,9 +191,10 @@ impl WidgetTree {
     ///
     /// A node is painted when it is still live and its flag is not
     /// [`Dirty::Clean`], which means its layout or its paint properties
-    /// changed. The pass adds the bounds the node painted last frame to
-    /// `damage`, regenerates the node's operations, and adds the bounds it
-    /// paints now unless they equal the old ones, which already cover them. A
+    /// changed. The pass regenerates the node's operations. A node that has the
+    /// same clip and place as before, and as many operations, adds the old and
+    /// the new bounds of each operation that changed to `damage`. Any other node
+    /// adds the bounds it painted last frame and the ones it paints now. A
     /// node's painted bounds are the union of its operations' bounds in the
     /// node's paint coordinates, kept together with the clip the layout pass
     /// gave it and the shift the bounds are relative to, and the two are
@@ -260,6 +261,7 @@ impl WidgetTree {
         // node's rectangle inside its border reads the tree, and it is put
         // back cleared so its capacity is reused.
         let mut queue = std::mem::take(&mut self.paint_queue);
+        let (mut old_ops, mut old_inner) = std::mem::take(&mut self.replaced_ops);
         for &id in &queue {
             if !self.nodes.contains_key(id) {
                 continue;
@@ -305,13 +307,10 @@ impl WidgetTree {
             }
 
             let old = node.painted.take();
-            if let Some(bounds) = old {
-                damage.add(&bounds);
-            }
+            old_ops.append(&mut node.ops);
+            old_inner.append(&mut node.inner_ops);
 
             self.externals.repaint_widget(id);
-            node.ops.clear();
-            node.inner_ops.clear();
             let mut animating = false;
             if node.clip_retest.get().is_eligibility() {
                 let armed = self.armed_clip_footprints.get_mut();
@@ -590,11 +589,50 @@ impl WidgetTree {
                     canvas: node.canvas,
                 })
             };
-            if let Some(bounds) = node.painted
-                && node.painted != old
-            {
-                damage.add(&bounds);
+            let place = |of: PaintedBounds| PaintedBounds {
+                bounds: Rect::default(),
+                inner: Rect::default(),
+                ..of
+            };
+            let pairs = old.map(place) == node.painted.map(place)
+                && old_ops.len() == node.ops.len()
+                && old_inner.len() == node.inner_ops.len();
+            if let Some(mut part) = node.painted.filter(|_| pairs) {
+                for (is_inner, old, new) in [
+                    (false, &old_ops, &node.ops),
+                    (true, &old_inner, &node.inner_ops),
+                ] {
+                    part = place(part);
+                    for (old, new) in old.iter().zip(new) {
+                        if old == new {
+                            continue;
+                        }
+                        let (old, new) = (old.bounds(), new.bounds());
+                        let apart = old.intersect(new).is_empty();
+                        let first = if apart { old } else { old.union(new) };
+                        for covered in [first, new] {
+                            *(if is_inner {
+                                &mut part.inner
+                            } else {
+                                &mut part.bounds
+                            }) = covered;
+                            damage.add(&part);
+                            if !apart {
+                                break;
+                            }
+                        }
+                    }
+                }
+            } else {
+                for bounds in old
+                    .iter()
+                    .chain(node.painted.iter().filter(|_| node.painted != old))
+                {
+                    damage.add(bounds);
+                }
             }
+            old_ops.clear();
+            old_inner.clear();
             node.stalled = animating && !node.shows();
             if animating && !node.stalled {
                 self.animating.push(id);
@@ -609,13 +647,14 @@ impl WidgetTree {
         }
         queue.clear();
         self.paint_queue = queue;
+        self.replaced_ops = (old_ops, old_inner);
 
         // A node drawn at a new opacity, or clipping its children to new
         // corners, changes the pixels of its whole subtree, whose operations
-        // stay as they are, so every descendant's painted bounds are damage.
+        // stay as they are, so the painted bounds of all of it are damage.
         let mut changed = std::mem::take(&mut self.subtree_changed);
         for root in changed.drain(..) {
-            self.damage_descendants(root, &mut damage);
+            self.damage_subtree(root, &mut damage);
         }
         self.subtree_changed = changed;
 
@@ -667,13 +706,11 @@ impl WidgetTree {
 }
 
 impl WidgetTree {
-    /// Adds the painted bounds of every descendant of `root` to `damage`.
-    fn damage_descendants(&mut self, root: WidgetId, damage: &mut Damages<'_>) {
+    /// Adds the painted bounds of `root` and every node below it to `damage`.
+    fn damage_subtree(&mut self, root: WidgetId, damage: &mut Damages<'_>) {
         let mut walk = std::mem::take(&mut self.walk);
         walk.clear();
-        if let Some(node) = self.nodes.get(root) {
-            walk.extend_from_slice(&node.children);
-        }
+        walk.push(root);
         while let Some(id) = walk.pop() {
             let Some(node) = self.nodes.get(id) else {
                 continue;

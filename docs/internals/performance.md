@@ -25,6 +25,7 @@
 | S23 | A form of 24 cards of wrapped text gets 3 pixels wider for 100 frames and narrower for the next 100, as in a live resize. |
 | S24 | All 300 labels change text, and 30 of them show each of ten values. |
 | S26 | One value in a dashboard of 40 panels of a fixed size gets another width. |
+| S25 | One canvas draws a grid, 64 bars, a line and a crosshair that moves. Everything but the crosshair stays the same. |
 | S30 | The caret of an empty text field shows or hides. |
 | S31 | One letter typed into or taken from one line of a text area of ten lines. |
 | S32 | A spinner turns in a corner beside 600 static boxes. |

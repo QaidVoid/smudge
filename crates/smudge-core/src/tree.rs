@@ -1171,6 +1171,8 @@ pub(crate) struct WidgetTree {
     overlay_count: u64,
     /// Nodes that need painting, in the order they were first marked.
     paint_queue: Vec<WidgetId>,
+    /// What a node drew before it painted again, kept for their capacity.
+    replaced_ops: (Vec<PaintOp>, Vec<PaintOp>),
     /// External content registered by cached node paints.
     externals: ExternalTable,
     /// Whether any node needs a new layout pass.
@@ -1527,6 +1529,7 @@ impl WidgetTree {
             pointer_on: Some(picture::Canvas::WINDOW),
             overlay_count: 0,
             paint_queue: Vec::new(),
+            replaced_ops: Default::default(),
             externals: ExternalTable::default(),
             layout_dirty: false,
             dirty_boxes: Vec::new(),

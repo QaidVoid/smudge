@@ -34,6 +34,7 @@ counts, and on the window backend the present's statistics.
 | `s23` | A form of 24 settings in cards, each with a name, an explanation that wraps and a control, whose width grows by 3 pixels in each of 100 frames and shrinks again in the next 100 | 1280 by 800 | A live resize of a page of text. Run it with `--frames 400` |
 | `s24` | 300 labels that show ten values, 30 labels each, where every label gets the next value in each frame | 1280 by 800 | Labels that share one text layout |
 | `s26` | A dashboard of 40 panels of a fixed size with 14 elements in each, where the live value of one panel gets another width, the next panel in each frame | 1280 by 800 | The layout of one box of a fixed size without the rest of the tree |
+| `s25` | One canvas with a grid, 64 bars, a line across them and a crosshair, which moves in every frame | 1280 by 800 | Damage inside a node: only the crosshair's old and new lines differ, 47,104 of 1,024,000 pixels at the median. The CPU renderer still builds the mask of the whole line for each damaged area, which is most of what is left |
 | `s30` | One focused, empty text field whose caret shows and hides in turn | 1280 by 800 | The smallest change a window makes: the thin rectangle of a caret |
 | `s31` | A text area of ten lines, given 60 letters at the end of one line and then 60 backspaces | 1280 by 800 | Typing into longer text. One line changes, and the damage covers the ink of the whole text, because the area is one widget |
 | `s32` | The 600 static boxes of `s2` beside a spinner of 32 by 32 pixels in the corner | 1280 by 800 | Motion in a corner of a busy window |
@@ -60,7 +61,7 @@ still changes the ink and no extra shadow toggle is needed at the boundary.
 ## Flags
 
 ```sh
-smudge-bench --scene s1|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15|s16|s17|s18|s21|s22|s23|s24|s26|s30|s31|s32|s33|s34|s34-preview [--mode damage|full] [--backend headless|window]
+smudge-bench --scene s1|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15|s16|s17|s18|s21|s22|s23|s24|s25|s26|s30|s31|s32|s33|s34|s34-preview [--mode damage|full] [--backend headless|window]
              [--renderer cpu|gpu]
              [--warmup 30] [--frames 300] [--repeats 3] [--scale 1.0]
              [--label <text>] [--out <path>]

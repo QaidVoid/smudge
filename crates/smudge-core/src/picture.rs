@@ -87,6 +87,7 @@ impl Damages<'_> {
 
     /// Adds what `bounds` drew to the damage of the surface it shows in. That of
     /// a picture that is gone goes with it.
+    #[inline(never)]
     pub(super) fn add(&mut self, bounds: &PaintedBounds) {
         self.add_scrolled(bounds, 0);
     }

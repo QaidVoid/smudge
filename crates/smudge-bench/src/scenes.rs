@@ -19,8 +19,9 @@ use std::time::Instant;
 
 use smudge_core::app::App;
 use smudge_core::element::Element;
-use smudge_core::geometry::{Color, Point, Rect, Size};
+use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
+use smudge_core::path::{Path, Stroke};
 use smudge_core::reactive::{self, RwSignal, prelude::*};
 use smudge_core::style::{Align, Edges, FontFamilies, FontFamily, Length, Shadow, px};
 use smudge_core::stylesheet::Stylesheet;
@@ -30,8 +31,8 @@ use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown, markdown_blocks
 use smudge_text::{LabelExt, TextInputExt, TextSystem, label, text_area, text_input};
 use smudge_widgets::chart::{LiveSeries, live_line};
 use smudge_widgets::{
-    ScrollExt, checkbox, collapsible, column, number_field, progress, radio_group, row, scroll,
-    slider, spinner, switch, virtual_list, virtual_list_keyed,
+    ScrollExt, canvas, checkbox, collapsible, column, number_field, progress, radio_group, row,
+    scroll, slider, spinner, switch, virtual_list, virtual_list_keyed,
 };
 
 /// The columns and rows that set the wrapped grid's dimensions.
@@ -63,6 +64,10 @@ const S7_SEED: u64 = 0x5EED_0007;
 const S8_SEED: u64 = 0x5EED_0008;
 const S15_SEED: u64 = 0x5EED_0015;
 const S16_SEED: u64 = 0x5EED_0016;
+const S25_SEED: u64 = 0x5EED_0025;
+
+/// How many bars the plot under the crosshair has.
+const CROSSHAIR_BARS: usize = 64;
 
 const SCATTERED_WIDTH: u64 = 1920;
 const SCATTERED_HEIGHT: u64 = 1080;
@@ -175,6 +180,8 @@ pub(crate) struct Driver {
     /// The grid of photos, once it mounted.
     #[cfg(feature = "images")]
     photos: Option<photos::Photos>,
+    /// Where the crosshair of the plot is, once it mounted.
+    crosshair: Option<RwSignal<Point>>,
     /// The samples of the live chart, once it mounted.
     chart: Option<LiveSeries>,
     /// The write ends of the animated colors, in mount order.
@@ -269,6 +276,7 @@ impl Driver {
             display_list: None,
             #[cfg(feature = "images")]
             photos: None,
+            crosshair: None,
             chart: None,
             colors: Vec::new(),
             texts: Vec::new(),
@@ -594,6 +602,12 @@ static SCENES: &[Scene] = &[
         step: step_dashboard,
     },
     Scene {
+        key: "s25",
+        viewport: Size::new(VIEWPORT.0, VIEWPORT.1),
+        mount: mount_crosshair,
+        step: step_crosshair,
+    },
+    Scene {
         key: "s30",
         viewport: Size::new(VIEWPORT.0, VIEWPORT.1),
         mount: mount_caret,
@@ -622,6 +636,56 @@ static SCENES: &[Scene] = &[
     #[cfg(feature = "images")]
     photos::PREVIEW,
 ];
+
+/// Mounts a plot whose lines, bars and crosshair one canvas draws.
+fn mount_crosshair(driver: &mut Driver) -> Element<Panel> {
+    let at = RwSignal::new(Point::default());
+    driver.crosshair = Some(at.clone());
+    let mut rng = Xorshift::new(S25_SEED);
+    let bars: Vec<f32> = (0..CROSSHAIR_BARS)
+        .map(|_| (rng.next() % 500) as f32 + 100.0)
+        .collect();
+    panel().child(
+        canvas(move |painter| {
+            let Size { width, height } = painter.size();
+            for line in 0..10 {
+                let y = height * line as f32 / 10.0;
+                let rect = Rect::new(0.0, y, width, y + 1.0);
+                painter.fill_rect(rect, Corners::ZERO, Color::rgb(60, 60, 60));
+            }
+            let slot = width / bars.len() as f32;
+            for (index, bar) in bars.iter().enumerate() {
+                let x = slot * index as f32;
+                let rect = Rect::new(x + 2.0, height - bar, x + slot - 2.0, height);
+                painter.fill_rect(rect, Corners::all(3.0), Color::rgb(84, 152, 220));
+            }
+            let point = |(index, bar): (usize, &f32)| Point {
+                x: slot * (index as f32 + 0.5),
+                y: height - bar - 40.0,
+            };
+            let line = Path::polyline(bars.iter().enumerate().map(point));
+            painter.stroke(&line, Stroke::new(2.0, Color::rgb(224, 140, 72)));
+            let Point { x, y } = at.get();
+            for rect in [
+                Rect::new(x, 0.0, x + 1.0, height),
+                Rect::new(0.0, y, width, y + 1.0),
+            ] {
+                painter.fill_rect(rect, Corners::ZERO, Color::WHITE);
+            }
+        })
+        .grow(1.0),
+    )
+}
+
+/// Moves the crosshair over the plot, as a pointer that crosses it would.
+fn step_crosshair(driver: &Shared, _app: &mut App, frame: u64) {
+    let driver = driver.borrow();
+    let at = driver.crosshair.as_ref().expect("the plot mounted");
+    at.set(Point {
+        x: ((frame * 7) % VIEWPORT.0 as u64) as f32,
+        y: ((frame * 3) % VIEWPORT.1 as u64) as f32,
+    });
+}
 
 /// Mounts the animated box grid of the first scene.
 fn mount_boxes(driver: &mut Driver) -> Element<Panel> {

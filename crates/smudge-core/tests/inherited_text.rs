@@ -587,29 +587,27 @@ fn a_painter_reading_only_the_style_repaints_for_authored_colors_and_scoped_toke
         .add_stylesheet(sheet(".ink { --accent: blue; }"));
     harness.frame();
     assert_eq!(harness.pixel(2, 2), Some([255, 0, 0, 255]));
-    let check = |h: &mut Harness, expected| {
+    let whole = PixelRect {
+        x: 0,
+        y: 0,
+        width: 40,
+        height: 20,
+    };
+    let check = |h: &mut Harness, expected, damage: &[PixelRect]| {
         let frame = h.frame();
         assert_eq!(h.pixel(2, 2), Some(expected));
         assert!(!frame.layout_ran);
         assert_eq!(frame.nodes_painted, 1, "a plain child needs no repaint");
-        assert_eq!(
-            frame.damage,
-            [PixelRect {
-                x: 0,
-                y: 0,
-                width: 40,
-                height: 20
-            }]
-        );
+        assert_eq!(frame.damage, damage);
     };
     authored.set(BLUE.into());
-    check(&mut harness, [0, 0, 255, 255]);
+    check(&mut harness, [0, 0, 255, 255], &[whole]);
     authored.set(ColorToken::ACCENT.into());
-    check(&mut harness, [0, 0, 255, 255]);
+    check(&mut harness, [0, 0, 255, 255], &[]);
     harness
         .app()
         .add_stylesheet(sheet(".ink { --accent: red; }"));
-    check(&mut harness, [255, 0, 0, 255]);
+    check(&mut harness, [255, 0, 0, 255], &[whole]);
     harness.assert_matches_full_repaint();
 }
 

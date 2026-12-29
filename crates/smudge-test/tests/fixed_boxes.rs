@@ -1,17 +1,22 @@
 //! Changes in boxes of a fixed size, which are laid out alone, against a fresh
-//! mount: what shows, where everything lies and what a press reaches.
+//! mount: what shows, where everything lies and what a press reaches. Two window
+//! buffers that take turns have to show the same as well.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use proptest::prelude::*;
 use proptest::test_runner::FileFailurePersistence;
+use smudge_core::app::FrameOutput;
 use smudge_core::element::{ContainerAxis, Element, for_each};
-use smudge_core::geometry::{Color, Point};
+use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
+use smudge_core::paint::{ExternalTable, PaintOp, PixelMove};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Direction, Edges, Length, Overflow, Shadow, px};
 use smudge_core::stylesheet::Stylesheet;
-use smudge_core::widget::{Panel, panel};
+use smudge_core::tree::Dirty;
+use smudge_core::widget::{PaintCx, Panel, Widget, panel};
+use smudge_cpu::XrgbRenderer;
 use smudge_test::Harness;
 use smudge_test::pieces::Pieces;
 use smudge_text::{TextSystem, label};
@@ -51,7 +56,78 @@ struct Shape {
     border: f32,
     /// The axes on which it keeps its size whatever is in it.
     container: Option<ContainerAxis>,
+    drawing: Option<Place>,
 }
+
+/// Where the drawing of a node lies.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    /// With the content, which scrolls.
+    Content,
+    /// At one place, also while the content scrolls.
+    Still,
+}
+
+/// One operation of a drawing.
+#[derive(Clone, Copy, Debug)]
+struct Mark {
+    at: (f32, f32),
+    side: f32,
+    color: Color,
+    is_round: bool,
+}
+
+const MARK: Mark = Mark {
+    at: (4.0, 4.0),
+    side: 6.0,
+    color: Color::rgb(200, 30, 90),
+    is_round: false,
+};
+
+/// How many operations a drawing has, of which the last two stay inside its
+/// border.
+const MARKS: usize = 5;
+
+/// A widget that draws a fixed number of marks.
+struct Drawing([Mark; MARKS]);
+
+impl Mark {
+    fn op(&self, origin: Point) -> PaintOp {
+        let (x, y) = (origin.x + self.at.0, origin.y + self.at.1);
+        let rect = Rect::new(x, y, x + self.side, y + self.side);
+        let color = self.color;
+        if self.is_round {
+            let (radius, width) = (Corners::all(3.0), 1.5);
+            PaintOp::StrokeRect {
+                rect,
+                radius,
+                width,
+                color,
+            }
+        } else {
+            let radius = Corners::ZERO;
+            PaintOp::FillRect {
+                rect,
+                radius,
+                color,
+            }
+        }
+    }
+}
+
+impl Widget for Drawing {
+    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        let under = &self.0[..MARKS - 2];
+        out.extend(under.iter().map(|mark| mark.op(cx.rect.origin())));
+    }
+
+    fn paint_inside(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        let over = &self.0[MARKS - 2..];
+        out.extend(over.iter().map(|mark| mark.op(cx.rect.origin())));
+    }
+}
+
+struct MarksKey;
 
 /// What the changes set.
 #[derive(Clone, Debug)]
@@ -70,6 +146,7 @@ struct Look {
     /// How many small boxes it has.
     dots: usize,
     opacity: f32,
+    marks: [Mark; MARKS],
 }
 
 const PLAIN: Shape = Shape {
@@ -80,6 +157,7 @@ const PLAIN: Shape = Shape {
     loose: false,
     border: 0.0,
     container: None,
+    drawing: None,
 };
 
 const STILL: Look = Look {
@@ -93,6 +171,7 @@ const STILL: Look = Look {
     text: 0,
     dots: 0,
     opacity: 1.0,
+    marks: [MARK; MARKS],
 };
 
 fn any_shape() -> impl Strategy<Value = Shape> {
@@ -108,16 +187,21 @@ fn any_shape() -> impl Strategy<Value = Shape> {
         1 => Just(Some(ContainerAxis::Block)),
         2 => Just(Some(ContainerAxis::Both)),
     ];
-    (any::<usize>(), flags, 0u8..3, container).prop_map(|(parent, flags, border, container)| {
-        Shape {
-            parent,
-            fixed: flags.0,
-            absolute: flags.1,
-            row: flags.2,
-            loose: flags.3,
-            border: f32::from(border),
-            container,
-        }
+    let drawing = prop_oneof![
+        1 => Just(None),
+        2 => Just(Some(Place::Content)),
+        1 => Just(Some(Place::Still)),
+    ];
+    let shape = (any::<usize>(), flags, 0u8..3, container, drawing);
+    shape.prop_map(|(parent, flags, border, container, drawing)| Shape {
+        parent,
+        fixed: flags.0,
+        absolute: flags.1,
+        row: flags.2,
+        loose: flags.3,
+        border: f32::from(border),
+        container,
+        drawing,
     })
 }
 
@@ -133,18 +217,40 @@ fn any_shadow() -> impl Strategy<Value = Option<(f32, f32)>> {
     prop::option::weighted(0.4, (-60.0f32..60.0, 0.0f32..6.0))
 }
 
+/// Offsets, of which some are whole pixels at every scale.
+fn any_scroll() -> impl Strategy<Value = f32> {
+    prop_oneof![
+        0.0f32..120.0,
+        (0u8..30).prop_map(|step| f32::from(step) * 4.0)
+    ]
+}
+
+fn any_mark() -> impl Strategy<Value = Mark> {
+    let place = (-6.0f32..50.0, -6.0f32..40.0);
+    let color = (any::<u8>(), prop_oneof![Just(255u8), Just(120)]);
+    (place, 0.0f32..16.0, color, any::<bool>()).prop_map(|(at, side, (shade, alpha), is_round)| {
+        Mark {
+            at,
+            side,
+            color: Color::rgba(shade, 90, 255 - shade, alpha),
+            is_round,
+        }
+    })
+}
+
 fn any_look() -> impl Strategy<Value = Look> {
     (
-        (20.0f32..110.0, 12.0f32..60.0, any_overflow(), 0.0f32..80.0),
+        (20.0f32..110.0, 12.0f32..60.0, any_overflow(), any_scroll()),
         (prop::bool::weighted(0.1), any_shadow(), -30.0f32..60.0),
         (
             0..TEXTS.len(),
             0usize..8,
             prop_oneof![4 => Just(1.0f32), 1 => Just(0.5), 1 => Just(0.0)],
+            prop::array::uniform5(any_mark()),
         ),
     )
         .prop_map(
-            |(sides, (hidden, shadow, away), (text, dots, opacity))| Look {
+            |(sides, (hidden, shadow, away), (text, dots, opacity, marks))| Look {
                 width: sides.0,
                 height: sides.1,
                 overflow: sides.2,
@@ -155,6 +261,7 @@ fn any_look() -> impl Strategy<Value = Look> {
                 text,
                 dots,
                 opacity,
+                marks,
             },
         )
 }
@@ -170,6 +277,7 @@ enum Change {
     Size(f32, f32),
     Overflow(Overflow),
     Opacity(f32),
+    Mark(usize, Mark),
 }
 
 fn any_change() -> impl Strategy<Value = Change> {
@@ -178,7 +286,8 @@ fn any_change() -> impl Strategy<Value = Change> {
         5 => (0usize..8).prop_map(Change::Dots),
         3 => any_shadow().prop_map(Change::Shadow),
         3 => (-60.0f32..90.0).prop_map(Change::Away),
-        5 => (0.0f32..120.0).prop_map(Change::Scroll),
+        5 => any_scroll().prop_map(Change::Scroll),
+        8 => (0..MARKS, any_mark()).prop_map(|(at, mark)| Change::Mark(at, mark)),
         2 => any::<bool>().prop_map(Change::Hidden),
         1 => (20.0f32..110.0, 12.0f32..60.0).prop_map(|(width, height)| Change::Size(width, height)),
         1 => any_overflow().prop_map(Change::Overflow),
@@ -195,6 +304,17 @@ fn crowding_change() -> impl Strategy<Value = Change> {
     ]
 }
 
+/// Changes that leave the size of everything as it is, for the content of a view
+/// that scrolls.
+fn still_change() -> impl Strategy<Value = Change> {
+    prop_oneof![
+        8 => (0..MARKS, any_mark()).prop_map(|(at, mark)| Change::Mark(at, mark)),
+        2 => (0usize..3).prop_map(Change::Text),
+        1 => any_shadow().prop_map(Change::Shadow),
+        1 => prop_oneof![Just(1.0f32), Just(0.5)].prop_map(Change::Opacity),
+    ]
+}
+
 impl Change {
     fn apply(&self, look: &mut Look) {
         match *self {
@@ -207,6 +327,7 @@ impl Change {
             Change::Size(width, height) => (look.width, look.height) = (width, height),
             Change::Overflow(overflow) => look.overflow = overflow,
             Change::Opacity(opacity) => look.opacity = opacity,
+            Change::Mark(at, mark) => look.marks[at] = mark,
         }
     }
 }
@@ -319,6 +440,27 @@ fn node(
     node = node
         .child(label(read(&look, |look| TEXTS[look.text].to_owned())).class("note"))
         .child(dots.column());
+    if let Some(place) = shape.drawing {
+        let marks = read(&look, |look| look.marks);
+        let drawing = Element::new(Drawing([MARK; MARKS]))
+            .bind(MarksKey, marks, |drawing, marks| {
+                drawing.0 = marks;
+                Dirty::Paint
+            })
+            .width(px(44.0))
+            .height(px(34.0))
+            .shrink(0.0)
+            .border(2.0);
+        node = node.child(match place {
+            Place::Content => drawing,
+            Place::Still => drawing.absolute().inset(Edges {
+                top: px(3.0),
+                right: Length::Auto,
+                bottom: Length::Auto,
+                left: px(12.0),
+            }),
+        });
+    }
     for (child, shape) in shapes.iter().enumerate().skip(at + 1) {
         if shape.parent % child == at {
             node = node.child(self::node(child, shapes, looks, pressed));
@@ -367,10 +509,104 @@ impl Scene {
     }
 }
 
+/// What turns one frame into the next.
+#[derive(Clone, Default)]
+struct Step {
+    damage: Vec<PixelRect>,
+    copies: Vec<PixelMove>,
+    raster: Vec<PixelRect>,
+}
+
+/// Window buffers that take turns, so that each one holds the frame before the
+/// last. The first two draw the damage of both frames, and the others move
+/// pixels where a frame allows it.
+struct Buffers {
+    renderer: XrgbRenderer,
+    drawn: [Vec<u32>; 2],
+    moved: [Vec<u32>; 2],
+    whole: Vec<u32>,
+    before: Option<Step>,
+    turn: usize,
+}
+
+impl Buffers {
+    fn new(harness: &mut Harness) -> Buffers {
+        let (width, height) = harness.app().surface_size();
+        let empty = vec![0; width as usize * height as usize];
+        Buffers {
+            renderer: XrgbRenderer::new(width, height),
+            drawn: [empty.clone(), empty.clone()],
+            moved: [empty.clone(), empty.clone()],
+            whole: empty,
+            before: None,
+            turn: 0,
+        }
+    }
+
+    /// Brings the next two buffers to the last frame of `harness` and compares
+    /// them with a whole repaint.
+    fn check(&mut self, harness: &Harness, damage: &[PixelRect], clear_color: Color, scale: f32) {
+        let whole = [PixelRect {
+            x: 0,
+            y: 0,
+            width: self.renderer.width(),
+            height: self.renderer.height(),
+        }];
+        let externals = ExternalTable::default();
+        let frame = |damage| FrameOutput {
+            list: harness.list(),
+            externals: &externals,
+            damage,
+            full: false,
+            clear_color,
+            scale,
+        };
+        self.renderer.render_into(&frame(&whole), &mut self.whole);
+        let moves = harness.list().moves().filter(|_| !damage.is_empty());
+        let step = Step {
+            damage: damage.to_vec(),
+            copies: moves.map_or(Vec::new(), |moves| moves.copies.clone()),
+            raster: moves.map_or(damage, |moves| &moves.raster).to_vec(),
+        };
+        let (drawn, moved) = (&mut self.drawn[self.turn], &mut self.moved[self.turn]);
+        if let Some(before) = self.before.replace(step.clone()) {
+            let damage = [before.damage, step.damage].concat();
+            self.renderer.render_into(&frame(&damage), drawn);
+            let mut raster = [&before.raster[..], &step.raster].concat();
+            for copy in &step.copies {
+                let parts = before
+                    .raster
+                    .iter()
+                    .filter_map(|drawn| drawn.intersect(copy.source));
+                raster.extend(parts.map(|part| PixelRect {
+                    x: part.x.wrapping_add_signed(copy.dx),
+                    y: part.y.wrapping_add_signed(copy.dy),
+                    ..part
+                }));
+            }
+            let copies = [before.copies, step.copies].concat();
+            self.renderer
+                .render_into_copied(&frame(&raster), moved, &copies);
+        } else {
+            self.drawn.fill(self.whole.clone());
+            self.moved.fill(self.whole.clone());
+        }
+        assert!(
+            self.drawn[self.turn] == self.whole,
+            "the drawn buffer is stale"
+        );
+        assert!(
+            self.moved[self.turn] == self.whole,
+            "the moved buffer is stale"
+        );
+        self.turn = 1 - self.turn;
+    }
+}
+
 fn check(
     shapes: &[Shape],
     looks: Vec<Look>,
-    frames: &[Vec<(prop::sample::Index, Change)>],
+    frames: &[Vec<(usize, Change)>],
     scale: f32,
     has_pieces: bool,
 ) {
@@ -379,13 +615,16 @@ fn check(
     if has_pieces {
         scene.harness.app().mark_pieces();
     }
-    scene.harness.frame();
+    let report = scene.harness.frame();
+    let mut buffers = Buffers::new(&mut scene.harness);
+    buffers.check(&scene.harness, &report.damage, report.clear_color, scale);
     for changes in frames {
         for (at, change) in changes {
-            at.get(&scene.looks).update(|look| change.apply(look));
+            scene.looks[at % shapes.len()].update(|look| change.apply(look));
         }
-        scene.harness.frame();
+        let report = scene.harness.frame();
         pieces.check(scene.harness.list());
+        buffers.check(&scene.harness, &report.damage, report.clear_color, scale);
         scene.harness.assert_matches_full_repaint();
         let looks = scene.looks.iter().map(|look| look.get()).collect();
         let mut fresh = Scene::new(shapes, looks, scale);
@@ -410,7 +649,7 @@ proptest! {
     fn changes_in_fixed_boxes_show_and_take_presses_as_in_a_fresh_mount(
         nodes in prop::collection::vec((any_shape(), any_look()), 2..8),
         frames in prop::collection::vec(
-            prop::collection::vec((any::<prop::sample::Index>(), any_change()), 1..3),
+            prop::collection::vec((any::<usize>(), any_change()), 1..3),
             1..8,
         ),
         scale in prop_oneof![Just(1.0f32), Just(1.25), Just(2.0)],
@@ -421,11 +660,58 @@ proptest! {
     }
 
     #[test]
+    fn drawings_that_change_while_they_scroll_show_as_in_a_fresh_mount(
+        rows in prop::collection::vec((prop::array::uniform5(any_mark()), 0usize..4), 4..9),
+        over in any::<bool>(),
+        border in 0u8..3,
+        frames in prop::collection::vec(
+            (
+                prop::option::weighted(0.8, 0u8..16),
+                prop::collection::vec((any::<usize>(), still_change()), 0..4),
+            ),
+            2..9,
+        ),
+        scale in prop_oneof![Just(1.0f32), Just(1.25), Just(2.0)],
+    ) {
+        let view = Shape {
+            fixed: true,
+            drawing: over.then_some(Place::Still),
+            border: f32::from(border),
+            ..PLAIN
+        };
+        let row = Shape { fixed: true, drawing: Some(Place::Content), ..PLAIN };
+        let mut shapes = vec![row; rows.len() + 1];
+        shapes[0] = view;
+        let mut looks = vec![Look {
+            width: 160.0,
+            height: 140.0,
+            overflow: Overflow::Scroll,
+            ..STILL
+        }];
+        looks.extend(rows.into_iter().map(|(marks, dots)| Look {
+            width: 140.0,
+            height: 40.0,
+            marks,
+            dots,
+            ..STILL
+        }));
+        let frames: Vec<Vec<_>> = frames
+            .into_iter()
+            .map(|(scroll, mut changes)| {
+                let scroll = scroll.map(|step| Change::Scroll(f32::from(step) * 4.0));
+                changes.extend(scroll.map(|scroll| (0, scroll)));
+                changes
+            })
+            .collect();
+        check(&shapes, looks, &frames, scale, false);
+    }
+
+    #[test]
     fn a_text_in_a_crowded_row_breaks_into_the_lines_of_a_fresh_mount(
         looks in prop::collection::vec((90.0f32..105.0, 0..TEXTS.len(), 0usize..3), 1..4),
         fixed in any::<bool>(),
         frames in prop::collection::vec(
-            prop::collection::vec((any::<prop::sample::Index>(), crowding_change()), 1..3),
+            prop::collection::vec((any::<usize>(), crowding_change()), 1..3),
             1..8,
         ),
         scale in prop_oneof![Just(1.0f32), Just(1.25), Just(2.0)],

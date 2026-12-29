@@ -294,7 +294,8 @@ fn a_transparent_window_shows_what_is_behind_it() -> Result<(), String> {
     });
     client.say("paint glass");
     settle(&compositor, &mut client);
-    assert_eq!(shows(2), (false, blue, [0; 4]));
+    let dark = [0, 0, 64, 128];
+    assert_eq!(shows(2), (false, dark, [0; 4]));
     assert!(client.finish());
     Ok(())
 }
@@ -530,12 +531,14 @@ fn open(name: &str) {
     });
 }
 
-/// Gives the window `name` its other color.
+/// Gives the window `name` the next of three colors, so that two changes that
+/// share a picture still change it.
 fn paint(name: &str) {
     WINDOWS.with_borrow(|all| {
         let color = &all[name].color;
         let next = match color.get().r {
             0 => Color::rgba(255, 0, 0, 128),
+            255 => Color::rgba(128, 0, 0, 128),
             _ => Color::rgba(0, 0, 255, 128),
         };
         color.set(next);

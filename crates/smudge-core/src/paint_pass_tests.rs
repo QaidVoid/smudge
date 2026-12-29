@@ -154,6 +154,28 @@ fn changing_a_box_color_damages_exactly_its_rect() {
 }
 
 #[test]
+fn external_content_that_paints_again_repaints_its_rect() {
+    let mut tree = WidgetTree::new();
+    let root = tree.insert(None, Box::new(Panel), packing());
+    let view = Box::new(ExternalMark::new(1));
+    let view = tree.insert(Some(root), view, fixed(50.0, 20.0));
+    let mut damage = DamageAccumulator::new();
+    tree.layout(VIEWPORT);
+    paint_frame(&mut tree, &mut damage);
+
+    tree.mark(view, crate::tree::Dirty::Paint);
+    let (_, repainted) = paint_frame(&mut tree, &mut damage);
+
+    let rect = PixelRect {
+        x: 0,
+        y: 0,
+        width: 50,
+        height: 20,
+    };
+    assert_eq!(repainted, vec![rect]);
+}
+
+#[test]
 fn moving_a_box_damages_its_old_and_new_rects() {
     let mut tree = WidgetTree::new();
     let root = tree.insert(None, Box::new(Panel), packing());
