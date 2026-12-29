@@ -89,6 +89,9 @@ mod x11;
 #[path = "support/x11_exchange.rs"]
 mod x11_exchange;
 #[cfg(all(target_os = "linux", feature = "x11"))]
+#[path = "support/x11_popups.rs"]
+mod x11_popups;
+#[cfg(all(target_os = "linux", feature = "x11"))]
 #[path = "support/x11_windows.rs"]
 mod x11_windows;
 #[cfg(all(target_os = "linux", feature = "wayland"))]
@@ -141,6 +144,8 @@ mod linux {
     #[cfg(feature = "x11")]
     use crate::x11_exchange::CHECKS as X11_EXCHANGE;
     #[cfg(feature = "x11")]
+    use crate::x11_popups::CHECKS as X11_POPUPS;
+    #[cfg(feature = "x11")]
     use crate::x11_windows::CHECKS as X11_WINDOWS;
 
     /// Runs the client `name`, if it is one for X11.
@@ -192,6 +197,8 @@ mod linux {
     const X11_WINDOWS: &[(&str, Check)] = &[];
     #[cfg(not(feature = "x11"))]
     const X11_EXCHANGE: &[(&str, Check)] = &[];
+    #[cfg(not(feature = "x11"))]
+    const X11_POPUPS: &[(&str, Check)] = &[];
 
     #[cfg(not(feature = "x11"))]
     fn on_x11(_: &str) -> Option<ExitCode> {
@@ -398,6 +405,7 @@ mod linux {
             .chain(X11)
             .chain(X11_WINDOWS)
             .chain(X11_EXCHANGE)
+            .chain(X11_POPUPS)
             .filter(|(name, _)| is_built(name));
         let mut count = 0;
         for (name, check) in checks.clone().filter(|(name, _)| is_picked(name)) {

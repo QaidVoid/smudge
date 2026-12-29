@@ -16,9 +16,11 @@ use std::time::Duration;
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
-use smudge_core::geometry::PixelRect;
-use smudge_core::input::InputEvent;
-use smudge_core::window::{Capability, OutputId, SurfaceError, SurfaceId, SurfaceRole};
+use smudge_core::geometry::{PixelRect, Point, Size};
+use smudge_core::input::{InputEvent, Modifiers};
+use smudge_core::window::{
+    Capability, OutputId, SurfaceError, SurfaceId, SurfaceRole, WindowAttributes,
+};
 use web_time::Instant;
 use x11rb::connection::{Connection as _, RequestConnection as _};
 use x11rb::errors::{ConnectionError, ReplyError, ReplyOrIdError};
@@ -47,6 +49,7 @@ use self::keyboard::Keyboard;
 use self::look::Look;
 use self::manager::Manager;
 use self::pointer_lock::PointerLock;
+use self::popup::Popup;
 use self::selection::Selections;
 use self::window::{News, Shown};
 use crate::backend::monitors::Monitors;
@@ -54,7 +57,8 @@ use crate::backend::{Backend, BackendEvent, PlatformEvent, Waker};
 use crate::bell::Bell;
 use crate::color_scheme::Watch;
 use crate::cursor_theme;
-use crate::driver::{Driver, FIRST_FRAME_HOLD, Setup};
+use crate::driver::pane::Pane;
+use crate::driver::{Driver, FIRST_FRAME_HOLD, Setup, Wanted};
 use crate::error::{BackendError, PlatformError};
 
 mod atoms;
@@ -67,6 +71,7 @@ mod look;
 mod manager;
 mod output;
 mod pointer_lock;
+mod popup;
 mod present;
 mod selection;
 #[cfg(test)]
@@ -93,6 +98,9 @@ pub(crate) struct Shell {
     translucent: Option<Look>,
     /// The selection that the program owns which puts the windows together.
     compositing: Atom,
+    /// Whether such a program runs, and the window that it owns the selection with.
+    composited: Cell<bool>,
+    compositor: Cell<Window>,
     /// The name of this machine, without which a process has no number.
     machine: Option<Vec<u8>>,
     /// Whether the server reads the pixels from shared memory.
@@ -120,6 +128,10 @@ pub(crate) struct Shell {
     /// What is pressed.
     press: Cell<Option<Press>>,
     selections: RefCell<Selections>,
+    /// The menus that are open, the last one at the end.
+    menus: RefCell<Vec<Weak<Shown>>>,
+    /// The pointer that the app grabbed for them.
+    grabbed: Cell<Option<u16>>,
     /// The drag of another program over the app, and the one of the app.
     incoming: RefCell<Option<Incoming>>,
     outgoing: RefCell<Option<Outgoing>>,
@@ -249,6 +261,8 @@ impl Shell {
             look,
             translucent,
             compositing,
+            composited: Cell::default(),
+            compositor: Cell::default(),
             machine: machine.map(|name| name.trim_ascii().to_vec()),
             shares: Cell::new(shares),
             shm,
@@ -264,6 +278,8 @@ impl Shell {
             news: Cell::default(),
             press: Cell::default(),
             selections: RefCell::default(),
+            menus: RefCell::default(),
+            grabbed: Cell::default(),
             incoming: RefCell::default(),
             outgoing: RefCell::default(),
             told: RefCell::default(),
@@ -282,18 +298,11 @@ impl Shell {
             connection,
         };
         shell.follow_desktop();
+        shell.ask_for_compositor();
         shell.read_settings();
         shell.ask_for_monitors();
         shell.ask_for_manager();
         Ok(shell)
-    }
-
-    /// Returns whether a program puts the windows together, so that one can show through
-    /// another.
-    fn is_composited(&self) -> bool {
-        let owner = self.connection.get_selection_owner(self.compositing);
-        let owner = owner.ok().and_then(|owner| owner.reply().ok());
-        owner.is_some_and(|owner| owner.owner != x11rb::NONE)
     }
 
     /// Returns whether an event has brought something that the run loop has not looked at.
@@ -334,6 +343,14 @@ impl Shell {
             window.property_changed(event.atom);
         }
         self.news.set(news);
+    }
+
+    fn note_manager(&self) {
+        let news = self.news.get();
+        self.news.set(DesktopNews {
+            manager: true,
+            ..news
+        });
     }
 
     fn note_monitors(&self) {
@@ -392,6 +409,9 @@ impl Shell {
                     window.close();
                 }
                 self.forget_drags(event.window);
+                if event.window == self.compositor.get() {
+                    self.note_manager();
+                }
             }
             Event::ReparentNotify(event) => {
                 if let Some(window) = self.window(event.window) {
@@ -406,6 +426,12 @@ impl Shell {
             Event::SelectionRequest(event) => self.hear_selection_request(event),
             Event::SelectionNotify(event) => self.hear_selection(event),
             Event::ClientMessage(event) if self.hear_drag(event) => {}
+            Event::ClientMessage(event) if event.window == self.root => {
+                let is_new = event.format == 32 && event.type_ == self.atoms.MANAGER;
+                if is_new && event.data.as_data32()[1] == self.compositing {
+                    self.note_manager();
+                }
+            }
             Event::ClientMessage(event) => {
                 if let Some(window) = self.window(event.window) {
                     window.hear(event);
@@ -534,7 +560,7 @@ impl Prepared {
         let shell = self.shell;
         let hold = Instant::now() + FIRST_FRAME_HOLD;
         let first = &self.setup.options.window;
-        let window = X11Window::new(&shell, first, None);
+        let window = X11Window::new(&shell, first, None, None);
         let surface = if first.visible {
             window.0.open().map_err(refused)?;
             Some(window.0.info(Some(hold)))
@@ -556,6 +582,7 @@ impl Prepared {
             on: Vec::new(),
             round: Vec::new(),
             next: None,
+            focus: None,
         };
         if let Err(error) = run.drive(&mut driver) {
             let root = driver.root();
@@ -570,12 +597,54 @@ impl Prepared {
     }
 }
 
-/// Returns what a window with this `role` needs and this backend does not have.
+/// Returns what a first window with this `role` needs and this backend does not have.
 fn missing(role: &SurfaceRole) -> Option<Capability> {
     match role {
         SurfaceRole::Toplevel(_) => None,
         SurfaceRole::Popup(_) => Some(Capability::Popup),
         _ => Some(Capability::LayerShell),
+    }
+}
+
+/// Returns the pane of the window `id`.
+fn pane_of(driver: &mut Driver, id: Window) -> Option<&mut Pane> {
+    driver.panes.iter_mut().find(|pane| match &pane.backend {
+        Backend::X11(window) => window.0.is(id),
+        _ => false,
+    })
+}
+
+/// Returns the window that shows `surface`, if it opened.
+fn window_of(driver: &Driver, surface: SurfaceId) -> Option<Rc<Shown>> {
+    let pane = driver.panes.iter().find(|pane| pane.id == surface)?;
+    match &pane.backend {
+        Backend::X11(window) => Some(Rc::clone(&window.0)),
+        _ => None,
+    }
+}
+
+/// Returns whether the window that `wanted` asks for is a popup of one that opens now.
+fn waits(driver: &Driver, wanted: &Wanted) -> bool {
+    matches!(wanted.attributes.role, SurfaceRole::Popup(_))
+        && window_of(driver, wanted.parent)
+            .is_some_and(|parent| parent.id().is_some() && !parent.shows.get())
+}
+
+/// Closes `menu` and tells the app. Its window goes last, after what draws to it.
+fn close_menu(driver: &mut Driver, menu: &Rc<Shown>) {
+    if let Some(pane) = menu.id().and_then(|id| pane_of(driver, id)) {
+        let surface = pane.id;
+        driver.event(surface, BackendEvent::Closed);
+    }
+    menu.hide();
+}
+
+/// Tells the app where its popup `window` is beside the parent, if that is news.
+fn tell_position(driver: &mut Driver, surface: SurfaceId, window: &Shown) {
+    if let Some(position) = window.popup.as_ref().and_then(Popup::take_position)
+        && let Some(mut app) = driver.app.surface_mut(surface)
+    {
+        app.set_popup_position(position);
     }
 }
 
@@ -594,6 +663,9 @@ struct Run {
     on: Vec<(SurfaceId, Option<OutputId>)>,
     /// The windows to look at in this round, whose memory is used again.
     round: Vec<(SurfaceId, Rc<Shown>)>,
+    /// The window that has the keyboard, and the one that hears of the keys, which is the
+    /// menu that opened last.
+    focus: Option<(Window, Window)>,
     /// An event that came just before the sleep.
     next: Option<Event>,
 }
@@ -623,6 +695,8 @@ impl Run {
             }
             let until = driver.turn();
             self.open_windows(driver);
+            self.follow_popups(driver);
+            self.move_keyboard(driver);
             if driver.closing() {
                 return Ok(());
             }
@@ -678,6 +752,7 @@ impl Run {
         let news = shell.news.take();
         if news.manager {
             shell.ask_for_manager();
+            shell.ask_for_compositor();
             driver.app.set_capabilities(shell.capabilities());
         }
         if news.settings {
@@ -748,11 +823,14 @@ impl Run {
             && let Some(first) = each.next()
         {
             self.open_windows(driver);
-            let pane = driver.panes.iter_mut().find(|pane| match &pane.backend {
-                Backend::X11(window) => window.0.is(first.window),
-                _ => false,
-            });
-            let Some(pane) = pane.filter(|pane| pane.is_shown()) else {
+            if let InputEvent::PointerDown { position, .. } = first.input
+                && !self.close_menus_for(driver, first.window, position)
+            {
+                continue;
+            }
+            self.move_keyboard(driver);
+            let window = self.hearing(&first);
+            let Some(pane) = pane_of(driver, window).filter(|pane| pane.is_shown()) else {
                 continue;
             };
             let surface = pane.id;
@@ -774,6 +852,117 @@ impl Run {
         if later.is_empty() {
             *later = inputs;
         }
+    }
+
+    /// Closes the menus that are in the way of a press at `position` of the window `id`.
+    /// Returns whether anything of the app hears of that press. What is outside of the
+    /// window is on another program, which the grab of the menus tells of.
+    fn close_menus_for(&mut self, driver: &mut Driver, id: Window, position: Point) -> bool {
+        let Some(window) = self.shell.window(id) else {
+            return true;
+        };
+        if self.shell.last_menu().is_none() {
+            return true;
+        }
+        if window.contains(position) {
+            self.close_menus(driver, &window, Some(position));
+            return true;
+        }
+        while !driver.closing()
+            && let Some(menu) = self.shell.last_menu()
+        {
+            close_menu(driver, &menu);
+        }
+        false
+    }
+
+    /// Closes the menus that are in the way of a press on `window` at `position`, or of a
+    /// menu that opens beside `window`, from the top down.
+    fn close_menus(&mut self, driver: &mut Driver, window: &Rc<Shown>, position: Option<Point>) {
+        while !driver.closing()
+            && let Some(menu) = self.shell.menu_in_the_way(window, position)
+        {
+            close_menu(driver, &menu);
+        }
+    }
+
+    /// Returns the window that hears of `heard`. A menu stands in for the window that has
+    /// the keyboard.
+    fn hearing(&mut self, heard: &Heard) -> Window {
+        let stand_in = |shell: &Shell| {
+            let menu = shell.last_menu().and_then(|menu| menu.id());
+            menu.unwrap_or(heard.window)
+        };
+        match heard.input {
+            InputEvent::Key(_) | InputEvent::ModifiersChanged(_) => stand_in(&self.shell),
+            InputEvent::WindowFocus(true) => {
+                let window = stand_in(&self.shell);
+                self.focus = Some((heard.window, window));
+                window
+            }
+            InputEvent::WindowFocus(false) => {
+                let focus = self.focus.take_if(|(own, _)| *own == heard.window);
+                focus.map_or(heard.window, |(_, at)| at)
+            }
+            _ => heard.window,
+        }
+    }
+
+    /// Lets the menu that opened last hear of the keys, or the window that has the
+    /// keyboard once no menu is open.
+    fn move_keyboard(&mut self, driver: &mut Driver) {
+        let Some((window, before)) = self.focus else {
+            return;
+        };
+        if self.shell.window(window).is_none() {
+            self.focus = None;
+            return;
+        }
+        let menu = self.shell.last_menu().and_then(|menu| menu.id());
+        let now = menu.unwrap_or(window);
+        if now == before {
+            return;
+        }
+        self.focus = Some((window, now));
+        let held = self.shell.keyboard.borrow().modifiers();
+        for (id, has) in [(before, false), (now, true)] {
+            let Some(pane) = pane_of(driver, id).filter(|pane| pane.is_shown()) else {
+                continue;
+            };
+            let surface = pane.id;
+            let held = if has { held } else { Modifiers::default() };
+            let mut inputs = mem::take(&mut pane.spare_inputs);
+            inputs.extend([
+                InputEvent::WindowFocus(has),
+                InputEvent::ModifiersChanged(held),
+            ]);
+            driver.event(surface, BackendEvent::Input(inputs));
+        }
+    }
+
+    /// Makes each popup as large as its content wants to be now, and puts it beside its
+    /// parent. One whose parent does not show closes.
+    fn follow_popups(&mut self, driver: &mut Driver) {
+        self.each(driver, |driver, surface, window| {
+            if window.popup.is_none() || window.id().is_none() {
+                return;
+            }
+            let parent = window.parent.upgrade();
+            let Some(parent) = parent.filter(|parent| parent.id().is_some()) else {
+                window.close();
+                return;
+            };
+            if let Some(mut app) = driver.app.surface_mut(surface) {
+                let room = parent.room_beside();
+                if app.take_wanted_change() | window.change_room(room)
+                    && let Some(wants) = app.wanted_popup(room)
+                {
+                    window.follow_content(wants);
+                }
+            }
+            window.follow_parent();
+            tell_position(driver, surface, window);
+        });
     }
 
     /// Hands to `driver` what became of the drags.
@@ -798,36 +987,70 @@ impl Run {
         }
     }
 
-    /// Opens the windows the app asked for.
+    /// Opens the windows the app asked for. A popup waits until its parent shows.
     fn open_windows(&mut self, driver: &mut Driver) {
-        while let Some(wanted) = driver.take_wanted() {
-            let attributes = &wanted.attributes;
-            if let Some(missing) = missing(&attributes.role) {
-                let why = SurfaceError::Unsupported(missing);
-                driver.refused(wanted.surface, why, &PlatformError::Unsupported(missing));
+        while let Some(wanted) = driver.next_wanted(|wanted| waits(driver, wanted)) {
+            let (surface, parent) = (wanted.surface, window_of(driver, wanted.parent));
+            let attributes = wanted.attributes.clone();
+            let popup = self.popup_for(driver, surface, &attributes, parent.as_ref());
+            let Some(wanted) = driver.take_wanted_for(surface) else {
                 continue;
-            }
-            let opener = driver.panes.iter().find(|pane| pane.id == wanted.parent);
-            let opener = opener.and_then(|pane| match &pane.backend {
-                Backend::X11(window) => Some(&window.0),
-                _ => None,
-            });
-            let window = X11Window::new(&self.shell, attributes, opener);
+            };
+            let popup = match popup {
+                Ok(popup) => popup,
+                Err((why, reason)) => {
+                    driver.refused(surface, why, &reason);
+                    continue;
+                }
+            };
+            let window = X11Window::new(&self.shell, &attributes, parent.as_ref(), popup);
             let mut info = None;
             if attributes.visible {
                 if let Err(error) = window.0.open() {
-                    driver.refused(wanted.surface, SurfaceError::Refused, &error);
+                    driver.refused(surface, SurfaceError::Refused, &error);
                     continue;
                 }
                 info = Some(window.0.info(self.hold));
             }
             let shown = Rc::clone(&window.0);
             let shows = info.is_some() && self.hold.is_none();
+            tell_position(driver, surface, &shown);
             driver.opened(wanted, Backend::X11(window), info);
             if shows {
                 shown.show();
             }
         }
+    }
+
+    /// Returns what the window with `attributes` that shows `surface` is beside `parent`,
+    /// if it is a popup. Fails for one that cannot open.
+    fn popup_for(
+        &mut self,
+        driver: &mut Driver,
+        surface: SurfaceId,
+        attributes: &WindowAttributes,
+        parent: Option<&Rc<Shown>>,
+    ) -> Result<Option<Popup>, (SurfaceError, &'static str)> {
+        let place = match attributes.role {
+            SurfaceRole::Toplevel(_) => return Ok(None),
+            SurfaceRole::Popup(place) => place,
+            _ => {
+                let missing = SurfaceError::Unsupported(Capability::LayerShell);
+                return Err((missing, "X11 has no surfaces of a desktop shell"));
+            }
+        };
+        let parent = parent.filter(|parent| parent.id().is_some());
+        let refused = (SurfaceError::Refused, "a popup needs a window that shows");
+        let parent = parent.ok_or(refused)?;
+        if place.grab {
+            self.close_menus(driver, parent, None);
+        }
+        let room = parent.room_beside();
+        let app = driver.app.surface_mut(surface);
+        let is_passed = app.as_ref().is_some_and(|app| !app.takes_pointer());
+        let wants = app.and_then(|mut app| app.wanted_popup(room));
+        let (place, size) = wants.unwrap_or((place, Size::default()));
+        Ok(Some(Popup::new(place, room, size, is_passed)))
     }
 
     /// Shows what the server lost, and draws the windows whose turn it is.

@@ -1510,8 +1510,14 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
     let options = match name {
         "menus" => strip().into(),
         "hidden-menus" | "shell-menus" => hidden(RendererChoice::Cpu),
+        "window-menus" => WindowAttributes::new()
+            .size(Size::new(200.0, 100.0))
+            .clear_color(Color::WHITE)
+            .transparent(true)
+            .into(),
         _ => return None,
     };
+    let is_window = name == "window-menus";
     if name == "shell-menus" {
         let build = || {
             note("app", RwSignal::new(Size::default()));
@@ -1523,11 +1529,16 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
         };
         return Some(exit(run_with(options, build, |_| listen_for(follow))));
     }
-    let build = || {
+    let build = move || {
         note("app", RwSignal::new(Size::default()));
         note("root", RwSignal::new(Size::default()));
         if !window::supports(Capability::Popup) {
             println!("no popups");
+        }
+        if is_window {
+            RenderEffect::new(|| {
+                println!("clear {}", window::supports(Capability::Transparency));
+            });
         }
         let later = RwSignal::new(String::new());
         LATER.set(Some(later.clone()));

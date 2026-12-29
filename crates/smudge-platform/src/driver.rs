@@ -1623,7 +1623,7 @@ impl Driver {
     }
 
     /// Returns the next window the app asked for that `waits` does not hold back.
-    #[cfg(all(feature = "wayland", target_os = "linux"))]
+    #[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "linux"))]
     pub(crate) fn next_wanted(&self, waits: impl Fn(&Wanted) -> bool) -> Option<&Wanted> {
         let mut wanted = self.wanted.iter().filter(|_| !self.closing);
         wanted.find(|wanted| !waits(wanted))
@@ -1641,7 +1641,7 @@ impl Driver {
     /// Takes the window the app asked for that shows `surface`, as
     /// [`Driver::take_wanted`] takes the next one.
     #[cfg(any(
-        all(feature = "wayland", target_os = "linux"),
+        all(any(feature = "wayland", feature = "x11"), target_os = "linux"),
         all(
             feature = "embed",
             not(any(target_arch = "wasm32", target_os = "android"))

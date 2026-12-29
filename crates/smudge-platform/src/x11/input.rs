@@ -4,7 +4,8 @@ use smudge_core::geometry::Point;
 use smudge_core::input::{InputEvent, Pointer, PointerButton, PointerId, PointerKind};
 use x11rb::protocol::xinput::{
     self, ButtonPressEvent, ConnectionExt as _, Device, DeviceClassData, EnterEvent, Fp3232,
-    PointerEventFlags, RawButtonPressEvent, ScrollType, TouchBeginEvent, XIDeviceInfo, XIEventMask,
+    NotifyMode, PointerEventFlags, RawButtonPressEvent, ScrollType, TouchBeginEvent, XIDeviceInfo,
+    XIEventMask,
 };
 use x11rb::protocol::xproto::{Atom, Window};
 
@@ -77,21 +78,26 @@ pub(super) fn wanted() -> xinput::EventMask {
     xinput::EventMask {
         deviceid: Device::ALL_MASTER.into(),
         mask: vec![
-            XIEventMask::DEVICE_CHANGED
-                | XIEventMask::BUTTON_PRESS
-                | XIEventMask::BUTTON_RELEASE
-                | XIEventMask::MOTION
-                | XIEventMask::ENTER
-                | XIEventMask::LEAVE
+            pointing()
+                | XIEventMask::DEVICE_CHANGED
                 | XIEventMask::FOCUS_IN
                 | XIEventMask::FOCUS_OUT
                 | XIEventMask::KEY_PRESS
-                | XIEventMask::KEY_RELEASE
-                | XIEventMask::TOUCH_BEGIN
-                | XIEventMask::TOUCH_UPDATE
-                | XIEventMask::TOUCH_END,
+                | XIEventMask::KEY_RELEASE,
         ],
     }
+}
+
+/// Returns what of it is about mice, pens and fingers.
+pub(super) fn pointing() -> XIEventMask {
+    XIEventMask::BUTTON_PRESS
+        | XIEventMask::BUTTON_RELEASE
+        | XIEventMask::MOTION
+        | XIEventMask::ENTER
+        | XIEventMask::LEAVE
+        | XIEventMask::TOUCH_BEGIN
+        | XIEventMask::TOUCH_UPDATE
+        | XIEventMask::TOUCH_END
 }
 
 /// Returns `number` with its fraction.
@@ -420,6 +426,10 @@ impl Shell {
             return;
         };
         if event.event_type == xinput::LEAVE_EVENT {
+            // The pointer that a menu grabs is still where it was.
+            if self.grabbed.get().is_some() && event.mode == NotifyMode::GRAB {
+                return;
+            }
             let last = self.pointers.borrow_mut().last.take();
             let pointer = last.map_or(Pointer::MOUSE, |(_, _, pointer)| pointer);
             let left = InputEvent::PointerLeft { pointer };

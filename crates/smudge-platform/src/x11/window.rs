@@ -10,7 +10,7 @@ use smudge_core::window::{
     Capability, Cursor, OutputId, SurfaceRole, ToplevelKind, WindowAttributes, WindowLevel,
 };
 use web_time::Instant;
-use winit::dpi::{LogicalSize, PhysicalSize};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use x11rb::connection::Connection as _;
 use x11rb::errors::ReplyOrIdError;
 use x11rb::properties::{WmHints, WmSizeHints, WmSizeHintsSpecification};
@@ -26,6 +26,7 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use super::control::{Asked, Doubts, Standing};
 use super::look::Look;
+use super::popup::Popup;
 use super::present::{Picture, X11Presenter};
 use super::selection::X11Clipboard;
 use super::{Shell, input};
@@ -68,8 +69,10 @@ pub(crate) struct Shown {
     pub(super) listed: Cell<bool>,
     pub(super) region: RefCell<Option<Vec<Rect>>>,
     icon: RefCell<Option<Image>>,
-    /// The window that it belongs to, if it is a dialog.
+    /// The window that it belongs to, if it is a dialog or a popup.
     pub(super) parent: Weak<Shown>,
+    /// What it is beside its parent, if it is a popup.
+    pub(super) popup: Option<Popup>,
     /// Whether the window manager was asked to show it.
     pub(super) shows: Cell<bool>,
     /// Whether the app wants it to show.
@@ -153,17 +156,28 @@ impl Shown {
         let atoms = &shell.atoms;
         let attributes = self.attributes.borrow();
         let logical = opening_size(&attributes);
+        let parent = self.parent.upgrade();
+        let popup = self.popup.as_ref().zip(parent);
+        let put = popup.map(|(popup, parent)| popup.put(&parent));
         let monitors = shell.monitors.borrow();
         let place = monitors.place(
             attributes.position,
             attributes.output,
             LogicalSize::new(logical.width.into(), logical.height.into()),
         );
-        let place = place.map(Place::physical);
+        let place = match put {
+            Some(put) => Some(PhysicalPosition::from(put.corner)),
+            None => place.map(Place::physical),
+        };
         let there = place.and_then(|place| monitors.under(place, PhysicalSize::new(1, 1)));
         drop(monitors);
-        let scale = shell.scale_on(there);
-        let size = pixels(logical, scale);
+        let (scale, size) = match put {
+            Some(put) => (put.scale, put.size),
+            None => {
+                let scale = shell.scale_on(there);
+                (scale, pixels(logical, scale))
+            }
+        };
         let corner = place.map_or((0, 0), |place| (place.x, place.y));
         let within = |at: i32| at.clamp(i16::MIN.into(), i16::MAX.into()) as i16;
         let window = connection.generate_id()?;
@@ -176,6 +190,9 @@ impl Shown {
                     | EventMask::VISIBILITY_CHANGE
                     | EventMask::PROPERTY_CHANGE,
             );
+        if put.is_some() {
+            look = look.override_redirect(1).save_under(1);
+        }
         let own_colors = self.look.visual != shell.visual;
         let colormap = own_colors.then(|| connection.generate_id()).transpose()?;
         if let Some(colormap) = colormap {
@@ -217,6 +234,8 @@ impl Shown {
         let kind = match attributes.role {
             SurfaceRole::Toplevel(ToplevelKind::Dialog { .. }) => atoms._NET_WM_WINDOW_TYPE_DIALOG,
             SurfaceRole::Toplevel(ToplevelKind::Utility) => atoms._NET_WM_WINDOW_TYPE_UTILITY,
+            SurfaceRole::Popup(place) if place.grab => atoms._NET_WM_WINDOW_TYPE_POPUP_MENU,
+            SurfaceRole::Popup(_) => atoms._NET_WM_WINDOW_TYPE_TOOLTIP,
             _ => atoms._NET_WM_WINDOW_TYPE_NORMAL,
         };
         set(atoms._NET_WM_WINDOW_TYPE, AtomEnum::ATOM.into(), &[kind])?;
@@ -274,6 +293,9 @@ impl Shown {
         self.on.set(there);
         self.tell_states(window);
         self.tell_parent(window);
+        if let Some(put) = put {
+            self.tell_shape(window, put);
+        }
         if self.region.borrow().is_some() {
             self.tell_region(window);
         }
@@ -289,8 +311,16 @@ impl Shown {
     }
 
     /// Asks for the window on the screen.
-    pub(super) fn show(&self) {
+    pub(super) fn show(self: &Rc<Self>) {
         if let Some(window) = self.id() {
+            if let Some(popup) = &self.popup {
+                self.shows.set(true);
+                let _ = self.shell.connection.map_window(window);
+                if popup.is_menu() {
+                    self.shell.add_menu(self);
+                }
+                return;
+            }
             self.shows.set(true);
             self.shell.end_start(window);
             let _ = self.shell.connection.map_window(window);
@@ -303,6 +333,9 @@ impl Shown {
         self.drop_picture();
         if let Some(objects) = self.objects.take() {
             self.shell.forget(objects.window);
+            if self.popup.is_some() {
+                self.shell.follow_menus();
+            }
             let connection = &self.shell.connection;
             let _ = connection.free_gc(objects.gc);
             let _ = connection.destroy_window(objects.window);
@@ -625,20 +658,24 @@ impl Drop for X11Window {
 
 impl X11Window {
     /// Creates a window with `attributes`, which nobody sees until it opens. A dialog
-    /// belongs to `parent`.
+    /// belongs to `parent`, and so does a `popup`.
     pub(super) fn new(
         shell: &Rc<Shell>,
         attributes: &WindowAttributes,
         parent: Option<&Rc<Shown>>,
+        popup: Option<Popup>,
     ) -> X11Window {
         let dialog = matches!(
             attributes.role,
             SurfaceRole::Toplevel(ToplevelKind::Dialog { .. })
         );
-        let parent = parent.filter(|_| dialog);
+        let parent = parent.filter(|_| dialog || popup.is_some());
+        let clear = shell
+            .translucent
+            .filter(|_| shell.composited.get() && (attributes.transparent || popup.is_some()));
         let shown = Rc::new(Shown {
             shell: Rc::clone(shell),
-            look: shell.look,
+            look: clear.unwrap_or(shell.look),
             objects: RefCell::default(),
             picture: RefCell::default(),
             attributes: RefCell::new(attributes.clone()),
@@ -647,6 +684,7 @@ impl X11Window {
             region: RefCell::default(),
             icon: RefCell::new(attributes.icon.clone()),
             parent: parent.map(Rc::downgrade).unwrap_or_default(),
+            popup,
             shows: Cell::default(),
             visible: Cell::new(attributes.visible),
             size: Cell::default(),
@@ -681,7 +719,7 @@ impl X11Window {
 
     /// Carries out `request`, and returns whether the window took it.
     pub(crate) fn request(&mut self, request: SurfaceRequest<'_>) -> bool {
-        let shown = &*self.0;
+        let shown = &self.0;
         match request {
             SurfaceRequest::Show => shown.show(),
             SurfaceRequest::Title(title) => {

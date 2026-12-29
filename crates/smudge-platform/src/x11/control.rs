@@ -597,6 +597,9 @@ impl Shown {
     /// The window grows and shrinks towards its far corner, which can move most of it
     /// back to the monitor that it came from. So only a move or another monitor counts.
     pub(super) fn follow_monitor(&self, window: Window) {
+        if self.popup.is_some() {
+            return;
+        }
         let output = self.output();
         let (before, scale) = (self.scale(), self.shell.scale_on(output));
         if before == scale {
@@ -636,7 +639,7 @@ impl Shown {
 
 /// Returns the pixels of the server that `part` of a window covers at `scale`, if there
 /// are some.
-fn rectangle(part: Rect, scale: f32) -> Option<Rectangle> {
+pub(super) fn rectangle(part: Rect, scale: f32) -> Option<Rectangle> {
     let (left, top) = ((part.x0 * scale).floor(), (part.y0 * scale).floor());
     let (right, bottom) = ((part.x1 * scale).ceil(), (part.y1 * scale).ceil());
     let whole = |at: f32| at.clamp(i16::MIN.into(), i16::MAX.into()) as i32;

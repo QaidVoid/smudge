@@ -191,7 +191,9 @@ impl Shell {
                 | randr::NotifyMask::OUTPUT_CHANGE;
             let _ = connection.randr_select_input(self.root, mask);
         }
-        let hears = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+        // A program that starts to put the windows together says so to the root window.
+        let hears = EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY;
+        let hears = ChangeWindowAttributesAux::new().event_mask(hears);
         for window in [Some(self.root), self.settings].into_iter().flatten() {
             let _ = connection.change_window_attributes(window, &hears);
         }

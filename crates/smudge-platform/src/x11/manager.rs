@@ -1,9 +1,11 @@
 //! The window manager, and what it can do for the windows.
 
 use smudge_core::window::Capability;
+use x11rb::NONE;
 use x11rb::protocol::shape;
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, PropMode, Window,
+    Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt as _, EventMask,
+    PropMode, Window,
 };
 use x11rb::wrapper::ConnectionExt as _;
 
@@ -61,6 +63,20 @@ impl Shell {
         })
     }
 
+    /// Asks whether a program puts the windows together, so that one can show through
+    /// another, and to hear when that ends.
+    pub(super) fn ask_for_compositor(&self) {
+        let owner = self.connection.get_selection_owner(self.compositing);
+        let owner = owner.ok().and_then(|owner| owner.reply().ok());
+        let owner = owner.map_or(NONE, |owner| owner.owner);
+        self.composited.set(owner != NONE);
+        self.compositor.set(owner);
+        if owner != NONE {
+            let hears = ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY);
+            let _ = self.connection.change_window_attributes(owner, &hears);
+        }
+    }
+
     /// Returns whether the window manager knows `ability`.
     pub(super) fn has(&self, ability: Atom) -> bool {
         let manager = self.manager.borrow();
@@ -98,6 +114,11 @@ impl Shell {
             (Capability::Hide, true),
             (Capability::InputRegion, self.shapes),
             (Capability::DragOut, true),
+            (Capability::Popup, true),
+            (
+                Capability::Transparency,
+                self.composited.get() && self.translucent.is_some(),
+            ),
         ];
         let each = each.into_iter();
         each.filter_map(|(name, has)| has.then_some(name)).collect()

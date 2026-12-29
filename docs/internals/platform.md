@@ -228,6 +228,8 @@ The backend for X11 is in `x11.rs` and the files in `x11/`. An app gets it only 
 
 **Copies and drags.** A window that nobody sees owns what the app copies and drags and receives what it pastes, so an app without an open window keeps its copy. It opens with the first copy, paste or drag. Content over 256 KiB goes in parts, and the next part waits until the other program took the last one. A paste ends after one second of silence, after ten seconds, or beyond 64 MiB. When the app ends, the program that keeps the clipboard gets a short time to take the copy, unless it is a secret. During a drag out of the app the backend grabs the pointer and looks for the window below it itself. A drag over the app's own windows sends no message to the server.
 
+**Popups.** No window manager handles a popup. The backend puts it beside its parent with the rules of `PopupPlace::place` and moves it along with the parent. While a menu is open, the backend grabs the pointer, so a press on another program closes the menu and reaches nothing else of the app. The keyboard stays with the window that has it, and the run loop hands its keys to the menu that opened last. A popup and a transparent window let the desktop through only while a program puts the windows together, which the owner of `_NET_WM_CM_S0` tells for the first screen. Without one a popup has no shadow, and its rounded corners are filled.
+
 Properties and messages can come from any program. Every read has a limit, numbers are cut to what the protocol can hold, and what makes no sense is ignored.
 
 ## The Android window

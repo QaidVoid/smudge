@@ -3,7 +3,9 @@
 use kbvm::xkb::x11::{KbvmX11Ext as _, X11Error};
 use smudge_core::diagnostics::warn;
 use smudge_core::input::{InputEvent, KeyEvent, Modifiers};
-use x11rb::protocol::xinput::{self, EnterEvent, KeyEventFlags, KeyPressEvent, NotifyDetail};
+use x11rb::protocol::xinput::{
+    self, EnterEvent, KeyEventFlags, KeyPressEvent, NotifyDetail, NotifyMode,
+};
 use x11rb::protocol::xkb::{
     self, ConnectionExt as _, EventType, MapPart, SelectEventsAux, StateNotifyEvent,
 };
@@ -33,7 +35,7 @@ pub(super) struct Keyboard {
 }
 
 impl Keyboard {
-    fn modifiers(&self) -> Modifiers {
+    pub(super) fn modifiers(&self) -> Modifiers {
         self.held.modifiers()
     }
 }
@@ -164,6 +166,10 @@ impl Shell {
             return;
         }
         if event.event_type == xinput::FOCUS_OUT_EVENT {
+            // Another program can take the keyboard for a moment, as for a shortcut.
+            if [NotifyMode::NORMAL, NotifyMode::WHILE_GRABBED].contains(&event.mode) {
+                self.leave_menus();
+            }
             return self.unfocus(window);
         }
         if self.window(window).is_none() || self.keyboard.borrow().over == Some(window) {

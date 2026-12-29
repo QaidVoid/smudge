@@ -433,6 +433,8 @@ impl Shell {
                 .change_property32(mode, own, name, kind, &names);
         }
         self.press.set(None);
+        // The grab of the drag took the place of the one of a menu.
+        self.grabbed.set(None);
         self.outgoing.replace(Some(Outgoing {
             device: press.device,
             types: names,
@@ -722,6 +724,7 @@ impl Shell {
         // The next press goes to a window again only once the server knows.
         let ungrab = connection.xinput_xi_ungrab_device(x11rb::CURRENT_TIME, drag.device);
         let _ = ungrab.map(|ungrab| ungrab.check());
+        self.follow_menus();
         if let Some((icon, _)) = drag.icon.take() {
             let _ = connection.destroy_window(icon);
         }
@@ -823,7 +826,7 @@ impl Shell {
         at: (i32, i32),
     ) -> Result<Window, x11rb::errors::ReplyOrIdError> {
         let connection = &self.connection;
-        let clear = self.translucent.filter(|_| self.is_composited());
+        let clear = self.translucent.filter(|_| self.composited.get());
         let look = clear.unwrap_or(self.look);
         let [window, pixels, gc, colors] = [(); 4].map(|()| connection.generate_id());
         let (window, pixels, gc, colors) = (window?, pixels?, gc?, colors?);
