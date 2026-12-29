@@ -181,6 +181,25 @@ fn opacity() {
 }
 
 #[test]
+fn transforms() {
+    let stamp = panel()
+        .padding(px(8.0))
+        .border(2.0)
+        .transform(Transform::new().rotate(-8.0).scale(1.2))
+        .transform_origin((0.0, 100.0))
+        .child(label("Paid"));
+}
+
+#[test]
+fn a_transform_that_moves() {
+    let open = RwSignal::new(false);
+    let turned = open.clone();
+    let arrow = label("\u{203a}")
+        .transform(move || Transform::new().rotate(if turned.get() { 90.0 } else { 0.0 }))
+        .transition(Spring::SNAPPY);
+}
+
+#[test]
 fn transitions() {
     let row_item = panel()
         .padding(px(8.0))

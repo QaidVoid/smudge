@@ -221,6 +221,8 @@ Default, desktop and app sheets can set these properties.
 | `border-top-left-radius`, `border-top-right-radius`, `border-bottom-right-radius`, `border-bottom-left-radius` | Length | No |
 | `box-shadow` | `none` or comma-separated outer shadows. Each has signed x and y offsets, optional blur length, then optional signed spread. A color may precede or follow all lengths and defaults to `currentColor` | No |
 | `opacity` | Number clamped to 0 through 1 for the subtree | No |
+| `transform` | `none`, or `translate(x, y)`, `rotate(angle)`, `skew(x, y)` and `scale(x, y)`, each at most once and in this order. [Turns an element](#transform) | No |
+| `transform-origin` | `left`, `center`, `right`, `top`, `bottom` or percentages from the top left corner, one or two of them. Without it, the center | No |
 | `color` | Color, or a [gradient](#gradients), of which children inherit one color | Yes |
 | `text-decoration`, `text-decoration-line` | `underline`, `none` | No |
 | `padding` | One to four lengths or percentages | No |
@@ -297,10 +299,28 @@ menu-arrow { content: "\bb"; }
 
 Both properties return to the built-in look with `initial`.
 
-The spring animates background, border and text colors, radii and opacity,
+The spring animates background, border and text colors, radii, opacity and transforms,
 and the way of a `switch-thumb` along its track.
 Strokes, marks, signs, layout, text metrics and alignment change immediately. Reduced motion skips the
 transition.
+
+#### Transform
+
+`transform` draws an element and its content rotated, scaled, skewed or moved,
+and leaves the layout around it as it is:
+
+```css
+badge { transform: translate(2px, -2px) rotate(-8deg) scale(1.2); transform-origin: left bottom; }
+disclosure { transition: spring(snappy); }
+collapsible-header:expanded > disclosure { transform: rotate(90deg); }
+```
+
+The distances of `translate` are lengths in `px`, and the second one is zero
+when it is left out. Angles are in `deg`, and the second one of `skew` is zero
+when it is left out. One number in `scale` counts for both axes, and a negative
+one mirrors. A `:hover` rule that moves an element away from the pointer ends
+with the next move of the pointer. The element is not mirrored for a language
+that reads from right to left.
 
 #### Repeated motion
 

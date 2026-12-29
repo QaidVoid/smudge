@@ -315,9 +315,28 @@ let ghost = panel()
 
 The children cover each other as usual, and only the result shows through, so overlapping children never show through each other. A node at 0.0 draws nothing, while it still takes part in layout and hit testing. Changing the opacity repaints no child: the group is blended again over the pixels it covers.
 
+## Transforms
+
+`transform` rotates, scales, skews and moves a node together with everything in it:
+
+```rust
+let stamp = panel()
+    .padding(px(8.0))
+    .border(2.0)
+    .transform(Transform::new().rotate(-8.0).scale(1.2))
+    .transform_origin((0.0, 100.0))
+    .child(label("Paid"));
+```
+
+A rotation counts in degrees and goes clockwise, and `translate` counts in logical pixels. The parts always apply in one order, whichever order you call them in: the node is scaled first, then skewed, then rotated, then moved. Nest two nodes to get another order. `transform_origin` names the point that stays in place, in percent of the node's width and height from its top left corner. Without it, that is the center.
+
+Layout does not know about transforms. The node keeps the room it has without one, its neighbors stay where they are, and it can draw over them. The pointer finds the node where it shows, a popup hangs on the rectangle around it there, and that rectangle is also what a screen reader gets and what scrolls into view with the focus. Text stays sharp, because the letters are drawn at their final size and angle. Only bitmap emoji are stretched like pictures. A scale of zero draws nothing and takes no input.
+
+A changed transform repaints the pixels the node covered and those it covers now, without a layout pass. Turned text costs more to draw than upright text, because its letters are not kept from one frame to the next. When a node moves under a pointer that rests, the hover follows with the next move of the pointer. A scroll by the wheel inside a turned node goes along the axes of the node.
+
 ## Transitions
 
-`transition` moves a node's background, border color, text color, corner radius and opacity under a spring whenever their values change, instead of switching them at once. The change can come from a state patch, a bound closure or a theme switch.
+`transition` moves a node's background, border color, text color, corner radius, opacity and transform under a spring whenever their values change, instead of switching them at once. The change can come from a state patch, a bound closure or a theme switch.
 
 ```rust
 let row_item = panel()
@@ -330,7 +349,17 @@ let row_item = panel()
 
 `Spring::SNAPPY` suits state changes, `Spring::SMOOTH` arrives without overshooting, and `Spring::BOUNCY` swings past its value and back. A `Spring` of your own sets its stiffness, damping and mass. Colors move in linear sRGB with premultiplied alpha, so a fade never passes through a darker or lighter color than its ends, and a background or border that appears or goes away fades in or out. A node can animate between two text colors of its own, but switches to or from an inherited color immediately. Children that inherit a moving text color follow it on every frame. A new value that arrives mid-motion continues from where the motion is, at the speed it has, so a hover that ends halfway turns back without a jump. The node's first paint shows its values as they are.
 
-Color changes repaint the affected nodes without a layout pass. Font sizes and other text metrics do not animate. The window keeps drawing frames while anything moves and goes idle once everything has arrived. When the system asks for reduced motion, every new value shows at once. The window reads that setting from the desktop's settings portal on Linux and the `prefers-reduced-motion` media query on the web, following their changes, and from the system's accessibility settings on Windows and macOS, when it starts and whenever it regains the focus. On Android it follows the setting that turns animations off. `App::set_reduced_motion` overrides it for your app. Layout properties never move.
+A transform moves part by part, so a node that rotates by half a turn goes around and does not shrink on the way:
+
+```rust
+let open = RwSignal::new(false);
+let turned = open.clone();
+let arrow = label("\u{203a}")
+    .transform(move || Transform::new().rotate(if turned.get() { 90.0 } else { 0.0 }))
+    .transition(Spring::SNAPPY);
+```
+
+Color, opacity and transform changes repaint the affected nodes without a layout pass. Font sizes and other text metrics do not animate. The window keeps drawing frames while anything moves and goes idle once everything has arrived. When the system asks for reduced motion, every new value shows at once. The window reads that setting from the desktop's settings portal on Linux and the `prefers-reduced-motion` media query on the web, following their changes, and from the system's accessibility settings on Windows and macOS, when it starts and whenever it regains the focus. On Android it follows the setting that turns animations off. `App::set_reduced_motion` overrides it for your app. Layout properties never move.
 
 ## Styling children
 
