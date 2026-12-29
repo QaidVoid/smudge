@@ -22,7 +22,7 @@
 //! | `paused` | view, paused | Whether something else has the person's attention while the view may still show |
 //! | `insets` | view, left, top, right, bottom, keyboard, ahead | What the system's bars and the cutout cover at each edge of the view, and how far the keyboard reaches from its bottom, in pixels. When it is ahead, the keyboard is still on its way there, and only the edges count |
 //! | `fontScale` | twelve sizes | What the sizes of `TextScale::SAMPLED` are on this device with the person's text size, in logical pixels |
-//! | `appearance` | dark, contrast, reduced motion, accent | What Android's settings say about the look of apps. The accent is a color, or zero without one. Java calls it before `create` too, so that the first frame fits |
+//! | `appearance` | dark, contrast, reduced motion, solid, accent | What Android's settings say about the look of apps. It is solid below Android 12, which cannot blur what lies behind a node. The accent is a color, or zero without one. Java calls it before `create` too, so that the first frame fits |
 //! | `locale` | languages, formats, 24 hours, listed | The person's languages in order, as tags with commas between them, the tag whose formats dates and numbers take, and whether their clock counts 24 hours. In a debug build from Android 13 on, the last one has the languages that the package lists, and otherwise it is null. Java calls it before `create` too |
 //! | `backMoves` | view, progress, edge | The back gesture has come this far, from 0 to 1, from the left edge (0), the right one (1) or none |
 //! | `backStops` | view | The person let go of the back gesture |
@@ -210,7 +210,7 @@ pub(crate) const METHODS: [(&CStr, &CStr); 45] = [
     (c"paused", c"(IZ)I"),
     (c"insets", c"(IIIIIIZ)I"),
     (c"fontScale", c"(FFFFFFFFFFFF)I"),
-    (c"appearance", c"(ZZZI)I"),
+    (c"appearance", c"(ZZZZI)I"),
     (
         c"locale",
         c"(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;)I",
@@ -551,6 +551,19 @@ pub(crate) const MASK_PATH: i32 = 20;
 /// Draws what follows through a matrix until the matching [`RESTORE`]. Floats:
 /// the nine numbers of the matrix, row by row.
 pub(crate) const TURN: i32 = 21;
+
+/// Filters what the commands after it draw, on pixels of their own. Integers:
+/// how many integers and how many floats those commands take. Floats: where
+/// their pixels start from the left and from the top, their width and height,
+/// the standard deviation of the blur in pixels, and for each of red, green and
+/// blue how much it gets of red, green, blue and white. It has no [`RESTORE`].
+/// Below Android 12 only the colors change.
+pub(crate) const FILTER: i32 = 22;
+/// Draws what all the commands before it drew once more, filtered, inside of the
+/// open clips, from Android 12 on. Floats: the edges of the part to filter in
+/// the pixels of the view, the thirteen numbers of the filter as for [`FILTER`],
+/// and the matrix that leads from the pixels of the view to the current ones.
+pub(crate) const BACKDROP: i32 = 23;
 
 /// The most glyphs of one [`GLYPHS`]. Java counts their corners in a short.
 pub(crate) const GLYPHS_MOST: usize = 4096;

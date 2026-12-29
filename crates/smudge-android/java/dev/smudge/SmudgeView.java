@@ -1047,7 +1047,8 @@ final class SmudgeView extends ViewGroup
                         ? resources.getColor(android.R.color.system_accent1_500, null)
                         : 0;
         boolean dark = night == Configuration.UI_MODE_NIGHT_YES;
-        follow(Native.appearance(dark, contrast, speed == 0, accent));
+        boolean solid = Build.VERSION.SDK_INT < Build.VERSION_CODES.S;
+        follow(Native.appearance(dark, contrast, speed == 0, solid, accent));
     }
 
     /**

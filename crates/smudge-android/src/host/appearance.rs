@@ -14,6 +14,8 @@ pub(crate) struct Appearance {
     pub(crate) contrast: bool,
     /// Whether animations are off.
     pub(crate) reduced_motion: bool,
+    /// Whether Android cannot blur what lies behind a node.
+    pub(crate) solid: bool,
     /// The accent of the phone's palette, where Android has one.
     pub(crate) accent: Option<Color>,
 }
@@ -29,6 +31,7 @@ impl Appearance {
         app.set_system_accent(self.accent);
         app.set_system_contrast(self.contrast);
         app.set_system_reduced_motion(self.reduced_motion);
+        app.set_reduced_transparency(self.solid);
     }
 }
 

@@ -20,6 +20,7 @@ const DARK: Appearance = Appearance {
     dark: true,
     contrast: false,
     reduced_motion: false,
+    solid: false,
     accent: None,
 };
 

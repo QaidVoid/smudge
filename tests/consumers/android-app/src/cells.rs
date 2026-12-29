@@ -13,6 +13,8 @@ use smudge::core::widget::{PaintCx, Widget};
 use smudge::prelude::*;
 use smudge::widgets::{checkbox, slider, switch};
 
+use crate::pixels::Surface;
+
 /// The room around the text of a cell, in logical pixels.
 const GAP: f32 = 4.0;
 
@@ -120,6 +122,13 @@ const LIST: Limit = Limit::Shape {
     stray: (0, 0),
 };
 
+/// A clip that is turned. The emulator of Android 16 cuts it without soft edges,
+/// also where the contrast is too low for an edge.
+const TURNED: Limit = Limit::Path {
+    inside: 12,
+    jagged: (20, 110),
+};
+
 /// One thing to compare, on a white ground.
 pub(crate) struct Cell {
     /// What the check calls it in its log.
@@ -142,8 +151,9 @@ pub(crate) fn at(x: f32, y: f32) -> Edges<Length> {
     }
 }
 
-/// Every cell for a window with this size in logical pixels and this scale.
-pub(crate) fn cells(scale: f32, window: (f32, f32)) -> Vec<Cell> {
+/// Every cell for a surface whose window has this size in logical pixels.
+pub(crate) fn cells(surface: Surface, window: (f32, f32)) -> Vec<Cell> {
+    let scale = surface.scale;
     let mut cells = texts(scale);
     cells.extend(shapes(scale));
     cells.extend(scopes(scale));
@@ -151,6 +161,10 @@ pub(crate) fn cells(scale: f32, window: (f32, f32)) -> Vec<Cell> {
     cells.extend(paths(scale));
     cells.extend(gradients());
     cells.extend(tints(scale));
+    cells.extend(filters());
+    if surface.blurs {
+        cells.extend(blurs());
+    }
     for (name, limit, build) in [
         ("the scene list", LIST, list as fn() -> AnyElement),
         ("the scene form", path(45, 220), form),
@@ -651,6 +665,126 @@ fn paths(scale: f32) -> Vec<Cell> {
                 .height(px(whole(44.0)))
                 .clip(true)
                 .child(ops)
+                .into_any()
+        }),
+    ]
+}
+
+/// A picture with sharp edges in several colors, part of it translucent.
+fn bars() -> AnyElement {
+    let bar = |x: f32, color: Color| {
+        panel()
+            .absolute()
+            .inset(at(x, 8.0))
+            .width(px(16.0))
+            .height(px(40.0))
+            .corner_radius(5.0)
+            .background(color)
+    };
+    panel()
+        .absolute()
+        .inset(at(8.0, 8.0))
+        .width(px(80.0))
+        .height(px(56.0))
+        .child(bar(6.0, RED))
+        .child(bar(26.0, AMBER))
+        .child(bar(46.0, Color::rgba(43, 93, 207, 140)))
+        .into_any()
+}
+
+/// The colors of a picture after each filter that changes them.
+fn filters() -> Vec<Cell> {
+    let one = |name, filter: Filter| {
+        cell(name, SHAPE, move || {
+            panel()
+                .width(px(100.0))
+                .height(px(70.0))
+                .filter(filter)
+                .child(bars())
+                .into_any()
+        })
+    };
+    let new = Filter::new;
+    vec![
+        one("filter, brighter", new().brightness(1.6)),
+        one("filter, darker", new().brightness(0.4)),
+        one("filter, contrast", new().contrast(1.8)),
+        one("filter, saturated", new().saturate(2.5)),
+        one("filter, grey", new().grayscale(1.0)),
+        one("filter, two", new().contrast(0.5).saturate(0.3)),
+    ]
+}
+
+/// Blurred pictures, and glass over sharp ones.
+fn blurs() -> Vec<Cell> {
+    let one = |name, build: fn() -> AnyElement| cell(name, LIST, build);
+    fn blurred(deviation: f32) -> AnyElement {
+        panel()
+            .width(px(100.0))
+            .height(px(70.0))
+            .filter(Filter::new().blur(deviation))
+            .child(bars())
+            .into_any()
+    }
+    fn over(glass: AnyElement) -> AnyElement {
+        panel()
+            .width(px(102.0))
+            .height(px(72.0))
+            .child(bars())
+            .child(glass)
+            .into_any()
+    }
+    fn glass(filter: Filter) -> Element<Panel> {
+        panel()
+            .absolute()
+            .inset(at(24.0, 20.0))
+            .width(px(60.0))
+            .height(px(36.0))
+            .corner_radius(9.0)
+            .background(Color::rgba(255, 255, 255, 70))
+            .backdrop_filter(filter)
+    }
+    vec![
+        one("blur, 1", || blurred(1.0)),
+        one("blur, 3", || blurred(3.0)),
+        one("blur, 9", || blurred(9.0)),
+        one("blur in a blur", || {
+            panel()
+                .width(px(100.0))
+                .height(px(70.0))
+                .filter(Filter::new().blur(1.5).grayscale(0.7))
+                .child(blurred(2.0))
+                .into_any()
+        }),
+        one("blur, turned", || {
+            panel()
+                .width(px(100.0))
+                .height(px(70.0))
+                .transform(Transform::new().rotate(20.0).scale(0.8))
+                .child(blurred(3.0))
+                .into_any()
+        }),
+        one("glass", || {
+            over(glass(Filter::new().blur(4.0).saturate(1.4)).into_any())
+        }),
+        one("glass over glass", || {
+            let upper = glass(Filter::new().blur(3.0)).inset(at(40.0, 32.0));
+            let lower = over(glass(Filter::new().blur(4.0)).into_any());
+            panel().child(lower).child(upper).into_any()
+        }),
+        cell("glass, turned", TURNED, || {
+            let glass = glass(Filter::new().blur(4.0));
+            over(glass.transform(Transform::new().rotate(15.0)).into_any())
+        }),
+        one("glass in a fading, rounded node", || {
+            panel()
+                .width(px(100.0))
+                .height(px(70.0))
+                .corner_radius(16.0)
+                .background(AMBER)
+                .clip(true)
+                .opacity(0.7)
+                .child(over(glass(Filter::new().blur(4.0)).into_any()))
                 .into_any()
         }),
     ]

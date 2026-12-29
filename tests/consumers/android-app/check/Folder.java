@@ -1,6 +1,7 @@
 package dev.smudge.consumer.check;
 
 import android.content.Context;
+import android.os.Build;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -40,7 +41,8 @@ final class Folder {
 
     /** Asks the app for something on a surface of this size, and waits for its answer. */
     String ask(String what, int width, int height, float density, boolean jagged) throws Exception {
-        String size = " " + width + " " + height + " " + density + (jagged ? " jagged" : "");
+        String size = " " + width + " " + height + " " + density + (jagged ? " jagged" : " soft");
+        size += Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? " blurs" : "";
         write("ask", (what + size).getBytes(StandardCharsets.UTF_8));
         return read("ready");
     }

@@ -6,6 +6,7 @@ const SURFACE: Surface = Surface {
     height: 100,
     scale: 2.625,
     jagged: false,
+    blurs: true,
 };
 
 #[test]

@@ -370,6 +370,7 @@ extern "system" fn appearance(
     dark: jboolean,
     contrast: jboolean,
     reduced_motion: jboolean,
+    solid: jboolean,
     accent: jint,
 ) -> jint {
     let [_, r, g, b] = accent.to_be_bytes();
@@ -377,6 +378,7 @@ extern "system" fn appearance(
         dark,
         contrast,
         reduced_motion,
+        solid,
         accent: (accent != 0).then_some(Color::rgb(r, g, b)),
     };
     with(|host| host.appearance(appearance))

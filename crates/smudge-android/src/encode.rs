@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use smudge_core::app::FrameOutput;
 use smudge_core::brush::Brush;
+use smudge_core::filter::Filter;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::image::Image;
 use smudge_core::paint::{DisplayItem, ExternalTable, GlyphRun, PaintOp, Shift};
@@ -193,6 +194,8 @@ struct Upright {
     end: Point,
     /// Leads from the pixels under the transform to the ones around it.
     map: Affine,
+    /// How many of those a blur carries each pixel further.
+    reach: f32,
 }
 
 /// A clip, a group or a transform that is open, or the whole list.
@@ -279,6 +282,8 @@ enum Kind {
     Piece,
     /// A transform, which has pixels of its own.
     Turn,
+    /// A filter, which has pixels of its own too.
+    Filter,
 }
 
 /// Returns the edges of `area`.
@@ -569,7 +574,9 @@ impl Encoder {
             | DisplayItem::PopOffset
             | DisplayItem::PopPlace => self.moves(item),
             DisplayItem::PushTransform(map) => self.turn(*map),
-            DisplayItem::PopTransform => match self.turns.pop() {
+            DisplayItem::PushFilter(filter) => self.filter(*filter),
+            DisplayItem::Backdrop(filter) => self.backdrop(*filter),
+            DisplayItem::PopTransform | DisplayItem::PopFilter => match self.turns.pop() {
                 Some(None) => self.moves(&DisplayItem::PopPlace),
                 Some(turn) => {
                     self.turns.push(turn);
@@ -629,6 +636,7 @@ impl Encoder {
             exact: self.exact,
             end: self.end,
             map,
+            reach: 0.0,
         };
         let shown = self.visible().zip(map.inverse());
         let shown = shown.map(|(area, back)| back.rect(pixels(area)));
@@ -672,7 +680,96 @@ impl Encoder {
         }
     }
 
-    /// Goes back to the pixels around the innermost transform, and returns which
+    /// Opens a filter. What it holds is drawn on pixels of its own, which also
+    /// hold what lies outside of the clips and of the surface, as far as the
+    /// blur carries it back in.
+    fn filter(&mut self, filter: Filter) {
+        let (deviation, colors) = filter.to_parts();
+        let deviation = deviation * self.scale;
+        let reach = (3.0 * deviation).ceil();
+        let area = self.visible();
+        let shown = area.map_or(Rect::default(), pixels);
+        let start = [shown.x0 - reach, shown.y0 - reach];
+        self.turns.push(Some(Upright {
+            surface: self.surface,
+            origin: self.origin,
+            far: self.far,
+            scale: self.scale,
+            shift: self.shift,
+            exact: self.exact,
+            end: self.end,
+            map: Affine::translation(Point {
+                x: start[0],
+                y: start[1],
+            }),
+            reach,
+        }));
+        let sides = [shown.width(), shown.height()].map(|side| side + 2.0 * reach);
+        self.origin = [0, 1].map(|axis| self.origin[axis] + f64::from(start[axis]));
+        self.surface = PixelRect {
+            x: 0,
+            y: 0,
+            width: sides[0] as u32,
+            height: sides[1] as u32,
+        };
+        self.far = sides;
+        self.end = Point {
+            x: f32::NAN,
+            y: f32::NAN,
+        };
+        self.shift.offset = self.offset();
+        self.open(area.map(|_| self.surface), Kind::Filter);
+        self.ints.put([wire::FILTER, 0, 0]);
+        self.floats
+            .put([start[0], start[1], sides[0], sides[1], deviation]);
+        self.floats.put(colors);
+    }
+
+    /// Filters what was drawn so far inside of the open clips, but not in a
+    /// filter, whose pixels hold only a part of that.
+    fn backdrop(&mut self, filter: Filter) {
+        let Some(area) = self.visible() else {
+            return;
+        };
+        if self.scopes.iter().any(|scope| scope.kind == Kind::Filter) {
+            return;
+        }
+        let turns = || self.turns.iter().flatten();
+        let map = turns()
+            .rev()
+            .fold(Affine::IDENTITY, |map, turn| map.then(turn.map));
+        let Some(back) = map.inverse() else {
+            return;
+        };
+        let whole = turns().next().map_or(self.surface, |turn| turn.surface);
+        let (deviation, colors) = filter.to_parts();
+        let stretch = (map.xx * map.yy - map.yx * map.xy).abs().sqrt();
+        let deviation = (deviation * self.scale * stretch).min(FARTHEST as f32);
+        let reach = (3.0 * deviation).ceil() + 1.0;
+        let shown = map.rect(pixels(area));
+        let from = Rect::new(
+            shown.x0.floor() - reach,
+            shown.y0.floor() - reach,
+            shown.x1.ceil() + reach,
+            shown.y1.ceil() + reach,
+        );
+        let from = from.intersect(pixels(whole));
+        if from.is_empty() || !deviation.is_finite() {
+            return;
+        }
+        self.flush();
+        self.ints.put([wire::BACKDROP]);
+        self.floats
+            .put([from.x0, from.y0, from.x1, from.y1, deviation]);
+        self.floats.put(colors);
+        self.floats.put([
+            back.xx, back.yx, back.dx, back.xy, back.yy, back.dy, 0.0, 0.0, 1.0,
+        ]);
+        self.drew(area);
+        self.overlap(area);
+    }
+
+    /// Goes back to the pixels around the innermost transform or filter, and returns which
     /// of them the ones of `area` under it can change.
     fn upright(&mut self, area: PixelRect) -> PixelRect {
         let Some(before) = self.turns.pop().flatten() else {
@@ -689,6 +786,13 @@ impl Encoder {
             return area;
         }
         let around = before.map.rect(pixels(area));
+        let reach = before.reach;
+        let around = Rect::new(
+            around.x0 - reach,
+            around.y0 - reach,
+            around.x1 + reach,
+            around.y1 + reach,
+        );
         PixelRect::from_logical(around, 1.0, self.surface.width, self.surface.height)
             .and_then(|area| area.intersect(self.visible()?))
             .unwrap_or_default()
@@ -935,9 +1039,14 @@ impl Encoder {
         let node = self.node();
         self.clips.clear();
         self.rims.clear();
-        whole &= !items
-            .iter()
-            .any(|item| matches!(item, DisplayItem::PushTransform(_)));
+        whole &= !items.iter().any(|item| {
+            matches!(
+                item,
+                DisplayItem::PushTransform(_)
+                    | DisplayItem::PushFilter(_)
+                    | DisplayItem::Backdrop(_)
+            )
+        });
         for item in items {
             let rect = match item {
                 DisplayItem::Op(op) => {
@@ -1017,7 +1126,8 @@ impl Encoder {
             return;
         };
         let mut area = scope.drawn;
-        if scope.kind == Kind::Turn {
+        let own = matches!(scope.kind, Kind::Turn | Kind::Filter);
+        if own {
             self.flush();
             area = self.upright(area);
         }
@@ -1049,14 +1159,18 @@ impl Encoder {
             }
             _ => {}
         }
-        if scope.kind != Kind::Plain {
+        if scope.kind == Kind::Filter {
+            let (ints, floats) = scope.start;
+            let content = [self.ints.len - ints - 3, self.floats.len - floats - 17];
+            self.ints.set(ints + 1, content.map(|len| len as i32));
+        } else if scope.kind != Kind::Plain {
             self.ints.put([wire::RESTORE]);
         }
         self.drew(area);
         if group {
             self.overlap(area);
         }
-        if scope.kind == Kind::Turn {
+        if own {
             self.overlap(area);
             self.overlap(area);
         }
@@ -1107,7 +1221,9 @@ impl Encoder {
     /// the innermost group, which is a shape of its own when it ends.
     fn overlap(&mut self, area: PixelRect) {
         let scopes = self.scopes.iter_mut().rev();
-        for scope in scopes.take_while(|scope| !matches!(scope.kind, Kind::Group | Kind::Turn)) {
+        for scope in scopes
+            .take_while(|scope| !matches!(scope.kind, Kind::Group | Kind::Turn | Kind::Filter))
+        {
             if let Some(soft) = &mut scope.soft {
                 soft.drew(area);
             }

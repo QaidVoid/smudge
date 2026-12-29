@@ -73,6 +73,8 @@ pub(crate) struct Surface {
     pub(crate) scale: f32,
     /// Whether the device draws free paths without soft edges.
     pub(crate) jagged: bool,
+    /// Whether the device can blur.
+    pub(crate) blurs: bool,
 }
 
 /// Returns whether the check asked for this mode.
@@ -149,6 +151,7 @@ fn step(shown: &RwSignal<Shown>, drawn: &RwSignal<Drawn>) {
             height: height.parse().unwrap_or(1),
             scale: scale.parse().unwrap_or(1.0),
             jagged: next() == "jagged",
+            blurs: next() == "blurs",
         };
         let again = match what {
             "again" => Some(Drawn::Again),
@@ -252,7 +255,7 @@ fn pages(surface: Surface) -> Vec<Vec<Placed>> {
     let height = surface.height as f32 / surface.scale;
     let mut pages: Vec<Vec<Placed>> = vec![Vec::new()];
     let (mut x, mut y, mut row) = (0.0, 0.0, 0.0_f32);
-    for cell in cells(surface.scale, (width, height)) {
+    for cell in cells(surface, (width, height)) {
         let (wide, high) = cell.size;
         if x + wide > width && x > 0.0 {
             (x, y, row) = (0.0, y + row, 0.0);
@@ -362,6 +365,11 @@ fn as_a_window_shows(list: &DisplayList, surface: Surface) -> DisplayList {
                 shift = shifts.pop().unwrap_or(shift);
                 reaching.pop_place();
             }
+            DisplayItem::PushTransform(map) => reaching.push_transform(*map),
+            DisplayItem::PopTransform => reaching.pop_transform(),
+            DisplayItem::PushFilter(filter) => reaching.push_filter(*filter),
+            DisplayItem::PopFilter => reaching.pop_filter(),
+            DisplayItem::Backdrop(filter) => reaching.push_backdrop(*filter),
             item => panic!("no place is known for {item:?}"),
         }
     }

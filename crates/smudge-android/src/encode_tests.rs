@@ -6,6 +6,7 @@ use std::sync::Arc;
 use proptest::prelude::*;
 use smudge_core::app::FrameOutput;
 use smudge_core::brush::{Brush, Gradient};
+use smudge_core::filter::Filter;
 use smudge_core::geometry::{Color, Corners, Point, Rect};
 use smudge_core::paint::{DisplayList, External, ExternalTable, PaintOp};
 use smudge_core::path::{Path, PathPaint, Stroke};
@@ -1241,5 +1242,115 @@ proptest! {
         prop_assert!(floats.iter().all(|float| float.is_finite()));
         let opened = ints.iter().filter(|int| **int == wire::TURN).count();
         prop_assert!(opened <= small.len() + maps.len());
+    }
+}
+
+/// Splits a filter, whose command starts the numbers, into its own numbers and
+/// the commands and floats inside of it.
+fn filtered<'a>(ints: &'a [i32], floats: &'a [f32]) -> (&'a [f32], &'a [i32], &'a [f32]) {
+    assert_eq!(ints[0], wire::FILTER);
+    let [count, more] = [ints[1], ints[2]].map(|count| count as usize);
+    let (own, rest) = floats.split_at(17);
+    (own, &ints[3..3 + count], &rest[..more])
+}
+
+#[test]
+fn a_filter_holds_its_commands_on_pixels_that_reach_past_the_view() {
+    let (ints, floats) = drawn(2.0, |list| {
+        list.push_place(Point { x: -4.0, y: 6.0 });
+        list.push_filter(Filter::new().blur(3.0).brightness(0.5));
+        list.push_op(fill(1.0, 2.0, 30.0, 20.0));
+        list.pop_filter();
+        list.pop_place();
+        list.push_op(fill(0.0, 0.0, 5.0, 5.0));
+    });
+    let (own, inside, edges) = filtered(&ints, &floats);
+    assert_eq!(own[..2], [-18.0, -18.0]);
+    assert_eq!(own[4], 6.0);
+    assert_eq!(own[5..9], [0.5, 0.0, 0.0, 0.0]);
+    assert_eq!(inside, [wire::RECT, RED_ARGB]);
+    assert_eq!(edges, [12.0, 34.0, 70.0, 70.0]);
+    assert_eq!(ints[3 + inside.len()..], [wire::RECT, RED_ARGB]);
+    assert_eq!(floats[21..], [0.0, 0.0, 10.0, 10.0]);
+}
+
+#[test]
+fn a_filter_without_anything_in_it_leaves_no_trace() {
+    let drawn = drawn(1.0, |list| {
+        list.push_filter(Filter::new().blur(3.0));
+        list.push_op(fill(900.0, 2.0, 930.0, 20.0));
+        list.pop_filter();
+    });
+    assert_eq!(drawn, nothing());
+}
+
+#[test]
+fn a_backdrop_names_the_part_of_the_view_that_it_reads() {
+    let glass = |list: &mut DisplayList| {
+        list.push_rounded_clip(Rect::new(20.0, 20.0, 40.0, 30.0), Corners::all(4.0));
+        list.push_backdrop(Filter::new().blur(2.0));
+        list.pop_clip();
+    };
+    let (ints, floats) = drawn(1.0, glass);
+    assert_eq!(ints[2], wire::BACKDROP);
+    assert_eq!(floats[8..13], [13.0, 13.0, 47.0, 37.0, 2.0]);
+    assert_eq!(floats[25..], [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+
+    let (_, turned) = drawn(1.0, |list| {
+        list.push_transform(
+            Transform::new()
+                .rotate(90.0)
+                .around(Point { x: 30.0, y: 25.0 }),
+        );
+        glass(list);
+        list.pop_transform();
+    });
+    let near = |edge: usize, to: f32| (turned[17 + edge] - to).abs() <= 2.0;
+    assert!(near(0, 18.0) && near(1, 8.0) && near(2, 42.0) && near(3, 42.0));
+
+    let in_filter = commands_of(|list| {
+        list.push_filter(Filter::new().blur(1.0));
+        list.push_op(fill(0.0, 0.0, 40.0, 40.0));
+        glass(list);
+        list.pop_filter();
+    });
+    assert!(!in_filter.contains(&wire::BACKDROP));
+}
+
+#[test]
+fn a_hosted_view_hides_while_a_node_around_it_is_filtered() {
+    let (_, hides) = with_external(seven(), 1.0, |list, view| {
+        list.push_filter(Filter::new().grayscale(1.0));
+        list.push_op(view(SLOT, Corners::ZERO));
+        list.pop_filter();
+    });
+    assert!(hides);
+}
+
+proptest! {
+    #[test]
+    fn no_filter_is_too_wild_for_the_encoder(
+        maps in prop::collection::vec(prop::array::uniform6(prop::num::f32::ANY), 1..3),
+        numbers in prop::collection::vec(prop::num::f32::ANY, 4),
+    ) {
+        let filter = Filter::new().blur(numbers[0]).contrast(numbers[1]);
+        let filter = filter.saturate(numbers[2]).brightness(numbers[3]);
+        let (_, floats) = drawn(1.5, |list| {
+            for (at, [xx, xy, yx, yy, dx, dy]) in maps.iter().copied().enumerate() {
+                list.push_op(fill(0.0, 0.0, 30.0, 20.0));
+                list.push_transform(Affine { xx, xy, yx, yy, dx, dy });
+                list.push_backdrop(filter);
+                if at == 1 {
+                    list.push_filter(filter);
+                    list.push_op(fill(-5.0, 12.0, 30.0, 20.0));
+                    list.push_backdrop(filter);
+                    list.pop_filter();
+                }
+            }
+            for _ in &maps {
+                list.pop_transform();
+            }
+        });
+        prop_assert!(floats.iter().all(|float| float.is_finite()));
     }
 }

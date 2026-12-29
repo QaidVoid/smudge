@@ -5,6 +5,7 @@ import android.graphics.BitmapShader;
 import android.graphics.BlendMode;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.DashPathEffect;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
@@ -13,6 +14,7 @@ import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.RecordingCanvas;
 import android.graphics.RectF;
+import android.graphics.RenderEffect;
 import android.graphics.RenderNode;
 import android.graphics.Shader;
 import android.graphics.SweepGradient;
@@ -78,6 +80,8 @@ final class Replay {
     static final int KEPT = 19;
     static final int MASK_PATH = 20;
     static final int TURN = 21;
+    static final int FILTER = 22;
+    static final int BACKDROP = 23;
 
     static final int GLYPHS_MOST = 4096;
 
@@ -224,6 +228,66 @@ final class Replay {
             node.setForceDarkAllowed(false);
         }
     }
+
+    /** A filter of the picture, and what Android recorded of the part that it changes. */
+    private static final class Effect {
+        final RenderNode node = new RenderNode("filter");
+        final Paint paint = new Paint();
+        private final float[] numbers = new float[13];
+        private boolean made;
+
+        /** The place of its command in the picture. */
+        int at;
+
+        Effect() {
+            node.setForceDarkAllowed(false);
+        }
+
+        /** Takes the standard deviation and the twelve parts of the colors that start here. */
+        void set(float[] floats, int from) {
+            boolean same = made;
+            for (int part = 0; part < 13; part++) {
+                same &= numbers[part] == floats[from + part];
+                numbers[part] = floats[from + part];
+            }
+            if (same) {
+                return;
+            }
+            made = true;
+            float[] colors = new float[20];
+            for (int row = 0; row < 3; row++) {
+                System.arraycopy(numbers, 1 + 4 * row, colors, 5 * row, 3);
+                colors[5 * row + 4] = 255 * numbers[4 + 4 * row];
+            }
+            colors[18] = 1;
+            ColorMatrixColorFilter filter = new ColorMatrixColorFilter(colors);
+            paint.setColorFilter(filter);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Blurs.set(node, numbers[0], filter);
+            }
+        }
+    }
+
+    /** What only Android 12 and later have. */
+    private static final class Blurs {
+        static void set(RenderNode node, float deviation, ColorMatrixColorFilter filter) {
+            // Android makes a deviation from a radius by this rule.
+            float radius = (deviation - 0.5f) / 0.57735f;
+            RenderEffect effect =
+                    radius > 0
+                            ? RenderEffect.createColorFilterEffect(
+                                    filter,
+                                    RenderEffect.createBlurEffect(
+                                            radius, radius, Shader.TileMode.CLAMP))
+                            : RenderEffect.createColorFilterEffect(filter);
+            node.setRenderEffect(effect);
+        }
+    }
+
+    /** The filters of the picture that ran already, in the order of their commands. */
+    private Effect[] effects = new Effect[0];
+
+    private int effectCount;
 
     Replay() {
         glyphs.setAntiAlias(false);
@@ -581,15 +645,16 @@ final class Replay {
 
     void run(SmudgeView view, Canvas canvas) {
         open = 0;
-        run(view, canvas, HEADER, ints[BITMAPS]);
+        effectCount = 0;
+        run(view, canvas, HEADER, ints[BITMAPS], 0);
     }
 
-    /** Runs the commands between two places, whose floats start at the first one. */
-    private void run(SmudgeView view, Canvas canvas, int from, int end) {
+    /** Runs the commands between two places, whose floats start at the third one. */
+    private void run(SmudgeView view, Canvas canvas, int from, int end, int floatsFrom) {
         final int[] ints = this.ints;
         final float[] floats = this.floats;
         int at = from;
-        int f = 0;
+        int f = floatsFrom;
         while (at < end) {
             int command = ints[at++];
             switch (command) {
@@ -707,8 +772,20 @@ final class Replay {
                     at += 5;
                     f += 5;
                     break;
+                case FILTER:
+                    filter(view, canvas, at, f);
+                    f += 17 + ints[at + 1];
+                    at += 2 + ints[at];
+                    break;
+                case BACKDROP:
+                    backdrop(canvas, at, f);
+                    f += 26;
+                    break;
                 case HOSTED:
-                    Hosted.draw(view, canvas, ints[at++]);
+                    if (view != null) {
+                        Hosted.draw(view, canvas, ints[at]);
+                    }
+                    at++;
                     break;
                 case PIECE:
                     piece(canvas, pieces[ints[at]], ints[at + 1], ints[at + 2]);
@@ -722,6 +799,101 @@ final class Replay {
                     throw new IllegalStateException("unknown command " + command);
             }
         }
+    }
+
+    /** Returns the filter whose command is at this place if it ran already, or null. */
+    private Effect ran(int at) {
+        for (int number = 0; number < effectCount; number++) {
+            if (effects[number].at == at) {
+                return effects[number];
+            }
+        }
+        return null;
+    }
+
+    /** Returns the next filter, for the command at this place with its numbers at the other. */
+    private Effect next(int at, int numbers) {
+        if (effectCount == effects.length) {
+            effects = Arrays.copyOf(effects, effectCount + 1);
+            effects[effectCount] = new Effect();
+        }
+        Effect effect = effects[effectCount++];
+        effect.at = at;
+        effect.set(floats, numbers);
+        return effect;
+    }
+
+    /** Draws the commands after this place filtered, whose lengths are there. */
+    private void filter(SmudgeView view, Canvas canvas, int at, int f) {
+        boolean blurs =
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && canvas.isHardwareAccelerated();
+        Effect effect = blurs ? ran(at) : null;
+        if (effect != null) {
+            canvas.drawRenderNode(effect.node);
+            return;
+        }
+        effect = next(at, f + 4);
+        float left = floats[f];
+        float top = floats[f + 1];
+        float right = left + floats[f + 2];
+        float bottom = top + floats[f + 3];
+        int from = at + 2;
+        int end = from + ints[at];
+        if (!blurs) {
+            canvas.saveLayer(left, top, right, bottom, effect.paint);
+            canvas.translate(left, top);
+            run(view, canvas, from, end, f + 17);
+            canvas.restore();
+            return;
+        }
+        RenderNode node = effect.node;
+        node.setPosition((int) left, (int) top, (int) right, (int) bottom);
+        RecordingCanvas recording = node.beginRecording();
+        try {
+            run(null, recording, from, end, f + 17);
+        } finally {
+            node.endRecording();
+        }
+        canvas.drawRenderNode(node);
+    }
+
+    /**
+     * Draws what the commands before this place draw, filtered. Filters among them do not run again,
+     * and hosted views are missing.
+     */
+    private void backdrop(Canvas canvas, int at, int f) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !canvas.isHardwareAccelerated()) {
+            return;
+        }
+        Effect effect = ran(at);
+        if (effect == null) {
+            effect = next(at, f + 4);
+            RenderNode node = effect.node;
+            int left = (int) floats[f];
+            int top = (int) floats[f + 1];
+            node.setPosition(left, top, (int) floats[f + 2], (int) floats[f + 3]);
+            RecordingCanvas recording = node.beginRecording();
+            int scopesBefore = open;
+            try {
+                int saves = recording.save();
+                recording.translate(-left, -top);
+                run(null, recording, HEADER, at - 1, 0);
+                while (open > scopesBefore) {
+                    erase(recording);
+                    recording.restore();
+                }
+                recording.restoreToCount(saves);
+            } finally {
+                node.endRecording();
+                open = scopesBefore;
+            }
+        }
+        canvas.save();
+        System.arraycopy(floats, f + 17, SOURCES, 0, 9);
+        matrix.setValues(SOURCES);
+        canvas.concat(matrix);
+        canvas.drawRenderNode(effect.node);
+        canvas.restore();
     }
 
     /**
@@ -755,7 +927,7 @@ final class Replay {
         float[] ownFloats = floats;
         ints = piece.ints;
         floats = piece.floats;
-        run(null, canvas, 0, piece.count);
+        run(null, canvas, 0, piece.count, 0);
         ints = ownInts;
         floats = ownFloats;
     }
