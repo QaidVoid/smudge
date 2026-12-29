@@ -39,6 +39,7 @@ A dot always indicates a class.
 | `chart-plot` | Axes and marks. The labels of the axes paint with `color` in its font, and the lines take the stroke properties | |
 | `chart-swatch` | The color of a series in the legend and the tooltip, drawn as the chart draws the series | |
 | `chart-tooltip`, `chart-tooltip-rows`, `chart-tooltip-row` | The values at the crosshair, their list, and one of them beside its color | The labels use `.title` and `.value` |
+| `terminal` | Terminal with its background, border and padding. Its font has to be monospace. `--terminal-background`, `--terminal-foreground`, `--terminal-cursor` and `--terminal-0` to `--terminal-15` set the colors of the text | `terminal::selection` is the selected text |
 | `toast-host`, `toast` | Notification stack and individual card, with a label and optional button. [`fade`](/reference/stylesheets#fade) on `toast` fades it in and out | `.success`, `.info`, `.warning` or `.error` on the card when a kind is set |
 
 `.own-ink` gives the default color rule enough specificity to apply at

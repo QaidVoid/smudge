@@ -845,3 +845,134 @@ fn calendar_locale_sample() {
 
     let _ = day;
 }
+
+#[test]
+fn terminal_sample() {
+    use smudge::widgets::terminal::{TerminalExt, TerminalIo, terminal};
+
+    let io = TerminalIo::new();
+    let title = RwSignal::new(String::new());
+    let shown = title.clone();
+
+    let view = column()
+        .child(label(move || shown.get()))
+        .child(
+            terminal(io.clone())
+                .scrollback(5_000)
+                .on_title(move |new| title.set(new.into()))
+                .on_open_link(|address| println!("asked to open {address}"))
+                .width(px(640.0))
+                .height(px(400.0)),
+        );
+
+    io.feed(b"\x1b[32mready\x1b[0m\r\n");
+
+    let _ = view;
+}
+
+#[test]
+fn terminal_program_sample() {
+    use std::cell::RefCell;
+    use std::io::{Read, Write};
+    use std::rc::Rc;
+    use std::sync::mpsc;
+    use std::thread;
+
+    use smudge::core::channel::channel;
+    use smudge::widgets::terminal::TerminalIo;
+
+    fn connect(
+        io: &TerminalIo,
+        mut output: impl Read + Send + 'static,
+        mut input: impl Write + Send + 'static,
+        resize: impl Fn(u16, u16) + 'static,
+    ) {
+        let size = io.clone();
+        RenderEffect::new(move || {
+            let (columns, rows) = size.grid();
+            resize(columns, rows);
+        });
+
+        // The reader goes on once the terminal has all of its last piece.
+        let (go_on, taken) = mpsc::channel();
+        let waiting = Rc::new(RefCell::new(Vec::new()));
+        let feed = {
+            let (io, waiting) = (io.clone(), Rc::clone(&waiting));
+            move || {
+                let mut waiting = waiting.borrow_mut();
+                if !waiting.is_empty() {
+                    let count = io.feed(&waiting);
+                    waiting.drain(..count);
+                    if waiting.is_empty() {
+                        let _ = go_on.send(());
+                    }
+                }
+            }
+        };
+        let (room, again) = (io.clone(), feed.clone());
+        RenderEffect::new(move || {
+            if room.has_room() {
+                again();
+            }
+        });
+        let arrived = channel(move |piece: Vec<u8>| {
+            *waiting.borrow_mut() = piece;
+            feed();
+        });
+        thread::spawn(move || {
+            let mut buffer = [0; 64 * 1024];
+            while let Ok(count @ 1..) = output.read(&mut buffer) {
+                if arrived.send(buffer[..count].to_vec()).is_err() || taken.recv().is_err() {
+                    break;
+                }
+            }
+        });
+
+        // The next input goes out once the program has taken the last one.
+        let (keys, pressed) = mpsc::channel::<Vec<u8>>();
+        let writing = RwSignal::new(false);
+        let program = io.clone();
+        let busy = writing.clone();
+        RenderEffect::new(move || {
+            if !busy.get() && program.has_input() {
+                let mut bytes = Vec::new();
+                program.take_input(&mut bytes);
+                busy.set(keys.send(bytes).is_ok());
+            }
+        });
+        let written = channel(move |()| writing.set(false));
+        thread::spawn(move || {
+            for bytes in pressed {
+                if input.write_all(&bytes).is_err() || written.send(()).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    let io = TerminalIo::new();
+    let shown = io.clone();
+    let printed = "0123456789".repeat(300_000) + "\x1b[2J\x1b[Hdone";
+    let config = smudge::core::AppConfig {
+        viewport: Size::new(640.0, 400.0),
+        scale: 1.0,
+        clear_color: Color::WHITE.into(),
+        repaint: smudge::core::RepaintMode::Damage,
+    };
+    let mut app = smudge::core::App::new(config, move || {
+        connect(&shown, std::io::Cursor::new(printed), std::io::sink(), |_, _| {});
+        smudge::widgets::terminal::terminal(shown)
+            .width(pct(100.0))
+            .height(pct(100.0))
+    });
+    for _ in 0..10_000 {
+        app.frame();
+        let nodes = app.semantics_nodes();
+        let text = nodes.iter().find_map(|node| node.value.clone());
+        if text.is_some_and(|text| text.trim_end() == "done") {
+            return;
+        }
+        thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("the output never arrived");
+}

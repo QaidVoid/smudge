@@ -1,0 +1,59 @@
+terminal {
+    --screen: var(--terminal-background, #fbfbfa);
+    --ink: var(--terminal-foreground, #24292f);
+    --caret: var(--terminal-cursor, #24292f);
+    --ansi-0: var(--terminal-0, #24292f);
+    --ansi-1: var(--terminal-1, #b9222c);
+    --ansi-2: var(--terminal-2, #146c2e);
+    --ansi-3: var(--terminal-3, #825000);
+    --ansi-4: var(--terminal-4, #0b5bc4);
+    --ansi-5: var(--terminal-5, #8a38c0);
+    --ansi-6: var(--terminal-6, #0d6d78);
+    --ansi-7: var(--terminal-7, #6b737c);
+    --ansi-8: var(--terminal-8, #59626c);
+    --ansi-9: var(--terminal-9, #cc2f38);
+    --ansi-10: var(--terminal-10, #1a7f37);
+    --ansi-11: var(--terminal-11, #965f00);
+    --ansi-12: var(--terminal-12, #1f6feb);
+    --ansi-13: var(--terminal-13, #9a4dd0);
+    --ansi-14: var(--terminal-14, #147a86);
+    --ansi-15: var(--terminal-15, #8a929b);
+}
+
+@media (prefers-color-scheme: dark) {
+    terminal {
+        --screen: var(--terminal-background, #15181d);
+        --ink: var(--terminal-foreground, #d9dee5);
+        --caret: var(--terminal-cursor, #d9dee5);
+        --ansi-0: var(--terminal-0, #3a414b);
+        --ansi-1: var(--terminal-1, #f0717a);
+        --ansi-2: var(--terminal-2, #72c98a);
+        --ansi-3: var(--terminal-3, #dfb35c);
+        --ansi-4: var(--terminal-4, #6cabf7);
+        --ansi-5: var(--terminal-5, #c795f0);
+        --ansi-6: var(--terminal-6, #5fc4d0);
+        --ansi-7: var(--terminal-7, #c3c9d1);
+        --ansi-8: var(--terminal-8, #7f8894);
+        --ansi-9: var(--terminal-9, #ff929a);
+        --ansi-10: var(--terminal-10, #94e0a8);
+        --ansi-11: var(--terminal-11, #f5cd7f);
+        --ansi-12: var(--terminal-12, #94c4ff);
+        --ansi-13: var(--terminal-13, #dcb5ff);
+        --ansi-14: var(--terminal-14, #88dde7);
+        --ansi-15: var(--terminal-15, #f7f9fb);
+    }
+}
+
+terminal {
+    min-width: 0;
+    min-height: 0;
+    padding: 6px 8px;
+    background-color: var(--screen);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-medium);
+    font-family: monospace;
+    font-size: 14px;
+    line-height: 1.3;
+}
+
+terminal:focus-visible { border-color: var(--focus-ring); }

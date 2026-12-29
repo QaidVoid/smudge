@@ -55,6 +55,8 @@ mod separator;
 mod split;
 mod table;
 mod tabs;
+#[cfg(feature = "terminal")]
+pub mod terminal;
 mod toasts;
 mod tree_view;
 mod virtual_list;

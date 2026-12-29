@@ -1,0 +1,6 @@
+---
+source: crates/smudge-widgets/tests/terminal.rs
+expression: term.harness.png()
+extension: png
+snapshot_kind: binary
+---

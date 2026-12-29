@@ -18,6 +18,7 @@
 | `complex-scripts` | no | Word and line break dictionaries for Chinese, Japanese, Thai, Lao, Khmer and Burmese. About 3 MB per binary and about 5 percent slower layout of other text. |
 | `system-fonts` | no | Also finds the fonts installed on the machine, on Linux, FreeBSD, Windows, Android and Apple platforms. The same feature of `smudge-text`, forwarded, so applications can turn it on without adding `smudge-text` themselves. |
 | `serde` | no | Serialization of dock layouts, forwarded to `smudge-widgets`. The app chooses the format and storage. See [Saving a dock layout](/guide/rendering#saving-a-dock-layout). |
+| `terminal` | no | The view of a terminal in `smudge::widgets::terminal`, forwarded to `smudge-widgets`. The app runs the program that prints into it. See [Terminals](/guide/widgets#terminals). New in 0.8. |
 | `markdown` | no | Markdown rendered from a source that grows while it shows, through `smudge::markdown`. See [Markdown](/guide/markdown). |
 | `syntax-highlighting` | no | Colors code in Markdown documents, `code_view` and diff views, with grammars for over 200 languages. Implies `markdown`. Without it, `markdown` alone shows code in one color and leaves the grammar engine out of the build. It is one of the larger features, see [what it costs](/guide/small-binary#syntax-highlighting) and [Highlighted code](/guide/markdown#highlighted-code). |
 | `image` | no | Async image files or encoded bytes through `smudge::image`, with PNG decoding and playback of animated PNG. See [Images](/guide/widgets#images). |
@@ -44,6 +45,7 @@ smudge = { version = "0.7", features = ["gpu"] }
 | `app-fonts` | no | Counts the fonts the application registers as its font source, as the same feature of `smudge-text` does. |
 | `grid` | yes | The `grid` container, and grid layout in the core crate. |
 | `serde` | no | Implements `Serialize` and `Deserialize` for `DockLayout` and its saved parts. |
+| `terminal` | no | The `terminal` module, with a view that shows what a program prints and sends it the keys. Adds the `unicode-width` crate. The `smudge` feature of the same name turns this on. New in 0.8. |
 | `hot-reload` | no | Turns on hot reload in the core crate, which carries the values of the signals a build created across a hot patch, a keyed list's measured heights among them. The `smudge` feature of the same name turns this on. See [Hot reload](/guide/hot-reload). |
 
 ## `smudge-text`

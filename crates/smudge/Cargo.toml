@@ -75,6 +75,9 @@ markdown = ["dep:smudge-markdown"]
 syntax-highlighting = ["markdown", "smudge-markdown/syntax-highlighting"]
 # Dock layout serialization through the widgets crate, with storage left to the app.
 serde = ["smudge-widgets/serde"]
+# A view of a terminal, through the `terminal` module of the widgets crate. The
+# app brings the program that runs in it.
+terminal = ["smudge-widgets/terminal"]
 # Devtools drawn over the running app: a key shows the panel over the
 # window, and the `devtools` module re-exports the crate. Without a window there
 # is that module alone. Never on by default, and meant for development builds
@@ -174,6 +177,10 @@ test = true
 [[example]]
 name = "gallery"
 required-features = ["window", "grid"]
+
+[[example]]
+name = "terminal"
+required-features = ["window", "terminal"]
 
 [[example]]
 name = "themes"

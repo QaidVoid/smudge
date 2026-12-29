@@ -1221,6 +1221,180 @@ let side = tabs(shown)
 
 A press on a tab shows its panel, and Left and Right move along the tabs and show each panel as they reach it. Every panel is built once and stays mounted, hidden while another shows, so what it holds, such as the text of a field or where a list was scrolled to, is there again when its tab comes back. Screen readers hear a tab list, its tabs with the shown one selected, and the panels.
 
+## Terminals
+
+`terminal(io)` shows the screen of a terminal, as a program that runs in one expects it. It is behind the `terminal` [feature](/reference/features), which is off by default:
+
+```toml
+[dependencies]
+smudge = { version = "0.7", features = ["terminal"] }
+```
+
+The app keeps one clone of the `TerminalIo` and gives the other to the view. What the program prints goes in with `feed`, and what the user types comes out with `take_input`:
+
+```rust
+use smudge::widgets::terminal::{TerminalExt, TerminalIo, terminal};
+
+let io = TerminalIo::new();
+let title = RwSignal::new(String::new());
+let shown = title.clone();
+
+let view = column()
+    .child(label(move || shown.get()))
+    .child(
+        terminal(io.clone())
+            .scrollback(5_000)
+            .on_title(move |new| title.set(new.into()))
+            .on_open_link(|address| println!("asked to open {address}"))
+            .width(px(640.0))
+            .height(px(400.0)),
+    );
+
+io.feed(b"\x1b[32mready\x1b[0m\r\n");
+```
+
+The terminal has as many columns and rows as fit into the view, and lines that were wrapped are wrapped anew when that changes. The text belongs to the `TerminalIo`, so a view that goes away and comes back, such as the one of a tab, shows the same screen. Output waits while no view shows it, so a program behind a closed view pauses once the queue is full.
+
+`cargo run -p smudge --example terminal --features terminal` plays a recorded session.
+
+### Connecting a program
+
+Smudge starts no processes. A crate for pseudo-terminals, or the calls of the system, gives the app a side to read, a side to write and a way to set the size. This connects them, with a thread for each direction, because both can block:
+
+```rust
+use std::cell::RefCell;
+use std::io::{Read, Write};
+use std::rc::Rc;
+use std::sync::mpsc;
+use std::thread;
+
+use smudge::core::channel::channel;
+use smudge::widgets::terminal::TerminalIo;
+
+fn connect(
+    io: &TerminalIo,
+    mut output: impl Read + Send + 'static,
+    mut input: impl Write + Send + 'static,
+    resize: impl Fn(u16, u16) + 'static,
+) {
+    let size = io.clone();
+    RenderEffect::new(move || {
+        let (columns, rows) = size.grid();
+        resize(columns, rows);
+    });
+
+    // The reader goes on once the terminal has all of its last piece.
+    let (go_on, taken) = mpsc::channel();
+    let waiting = Rc::new(RefCell::new(Vec::new()));
+    let feed = {
+        let (io, waiting) = (io.clone(), Rc::clone(&waiting));
+        move || {
+            let mut waiting = waiting.borrow_mut();
+            if !waiting.is_empty() {
+                let count = io.feed(&waiting);
+                waiting.drain(..count);
+                if waiting.is_empty() {
+                    let _ = go_on.send(());
+                }
+            }
+        }
+    };
+    let (room, again) = (io.clone(), feed.clone());
+    RenderEffect::new(move || {
+        if room.has_room() {
+            again();
+        }
+    });
+    let arrived = channel(move |piece: Vec<u8>| {
+        *waiting.borrow_mut() = piece;
+        feed();
+    });
+    thread::spawn(move || {
+        let mut buffer = [0; 64 * 1024];
+        while let Ok(count @ 1..) = output.read(&mut buffer) {
+            if arrived.send(buffer[..count].to_vec()).is_err() || taken.recv().is_err() {
+                break;
+            }
+        }
+    });
+
+    // The next input goes out once the program has taken the last one.
+    let (keys, pressed) = mpsc::channel::<Vec<u8>>();
+    let writing = RwSignal::new(false);
+    let program = io.clone();
+    let busy = writing.clone();
+    RenderEffect::new(move || {
+        if !busy.get() && program.has_input() {
+            let mut bytes = Vec::new();
+            program.take_input(&mut bytes);
+            busy.set(keys.send(bytes).is_ok());
+        }
+    });
+    let written = channel(move |()| writing.set(false));
+    thread::spawn(move || {
+        for bytes in pressed {
+            if input.write_all(&bytes).is_err() || written.send(()).is_err() {
+                break;
+            }
+        }
+    });
+}
+```
+
+Call `connect` where the view is built, so that its effects live as long as the view. Set `TERM` to `xterm-256color` and `COLORTERM` to `truecolor` in the environment of the program.
+
+Neither direction grows without a limit. `feed` takes what fits into 1 MiB and returns how many bytes that were, and `has_room` tells when to come again. One frame reads at most 128 KiB, so a flood of output does not hold the window up. For the program, 64 KiB of keys and answers wait, and one paste of any size beside them. A key or a paste that does not fit is dropped as a whole, and `on_refused_input` hears of it. While an answer has no room, the terminal stops reading, so no answer is lost.
+
+### Memory
+
+The history keeps 10,000 rows, or as many as `scrollback` says, and drops the oldest first. A cell takes 16 bytes and a row up to 1 KiB more, for accents and links. With 3 MiB for the queues and the addresses of the links, 10,000 rows of 80 columns stay below 27 MB, and usual output takes about 17 MB. A program that gives every cell its own accents and its own link can make a cell take 80 bytes. All links together take at most 1 MiB, and later ones are plain text then.
+
+### Keys and the mouse
+
+All keys go to the program, Tab and Control+C included. On macOS, Command takes the place of Control and Shift in the first two rows.
+
+| Keys | What they do |
+|---|---|
+| Control+Shift+C, Control+Shift+V | Copy the selected text, and paste |
+| Control+Shift+A | Select everything |
+| Shift with Page Up, Page Down, Home or End | Scroll through the history |
+| Control+Tab, Control+Shift+Tab | Move the focus out of the terminal |
+| Control+Shift+Space | Select with the keyboard: the arrow keys move, Shift extends, Enter copies and Escape ends |
+
+A drag selects characters, a double click a word and a triple click a line. While a program asks for the mouse, it gets the clicks and the wheel, and Shift gives them back to the terminal. A middle click pastes the last selection on systems that have one. A finger scrolls, and selects from a long press on. For a menu of your own, `io.selected_text()` returns the selected text and `io.paste(text)` pastes one.
+
+Links come from the program or from an address in the text that starts with `https://`, `http://`, `ftp://`, `file://` or `mailto:`. Control or Command and a click passes the address to `on_open_link`. The program chooses it, and the text on the screen can say something else, so check an address before you open it.
+
+### What a program cannot do
+
+The output of a program is not trusted. It can hold a file that someone else wrote, so the terminal leaves out on purpose what lets a text act on its own:
+
+- It never writes to the clipboard and never tells what is in it.
+- It opens nothing. Only a click of the user reaches `on_open_link`.
+- It answers questions about the cursor, its size, its modes and its colors. It never sends back a text that the program chose, such as the title.
+- A paste loses its control characters, so a copied text cannot press keys.
+- Colors come from the theme. The sequences that change the palette do nothing.
+
+Images, blinking text, control characters of eight bits, synchronized output and the extended keyboard protocols are not supported, and their sequences leave no trace on the screen. The keys of a number pad send what is printed on them in every mode.
+
+### Colors
+
+The colors follow the light and the dark theme. A stylesheet replaces them one by one, with 0 to 7 for the eight colors and 8 to 15 for the bright ones:
+
+```css
+terminal {
+    --terminal-background: #101418;
+    --terminal-foreground: #d5dbe1;
+    --terminal-cursor: #ffb454;
+    --terminal-1: #ff6b6b;
+    font-size: 13px;
+}
+```
+
+The font has to be monospace. The bundled one has no Chinese, Japanese and Korean characters and no emoji, so turn on `system-fonts` or [register a font](/guide/text-and-input) for them.
+
+Assistive technology reads the rows that show as text that cannot be changed, with the cursor, the selection and the links.
+
 ## Writing your own
 
 The button, the containers, the scroll view and the virtual list are composed from `panel`, `label` and the public element builders. A component of your own is the same thing, a function that returns an element:

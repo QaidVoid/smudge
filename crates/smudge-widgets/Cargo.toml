@@ -11,6 +11,7 @@ version.workspace = true
 serde = { version = "1", default-features = false, features = ["std", "derive"], optional = true }
 smudge-core = { version = "0.8.0-alpha.1", path = "../smudge-core", default-features = false }
 smudge-text = { version = "0.8.0-alpha.1", path = "../smudge-text", default-features = false }
+unicode-width = { version = "0.2.3", default-features = false, optional = true }
 web-time = "1.1.0"
 
 [lints]
@@ -33,6 +34,8 @@ grid = ["smudge-core/grid"]
 hot-reload = ["smudge-core/hot-reload"]
 # Lets the app serialize dock layouts without prescribing a format or storage.
 serde = ["dep:serde"]
+# A view of a terminal, through the `terminal` module.
+terminal = ["dep:unicode-width"]
 
 [dev-dependencies]
 insta = "1.49.0"
