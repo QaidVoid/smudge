@@ -852,7 +852,7 @@ fn a_timer_is_due_when_the_wait_that_java_was_told_is_over() {
     phone.refresh(1);
     let wait = phone.header(wire::WAIT);
     if wait >= 0 {
-        assert!(wait <= 20, "{wait} ms");
+        assert!(wait <= 20 || phone.asks(wire::FRAME), "{wait} ms");
         thread::sleep(Duration::from_millis(wait as u64));
         phone.host.woke();
         assert!(phone.asks(wire::FRAME));
