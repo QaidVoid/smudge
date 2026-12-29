@@ -125,7 +125,8 @@ fn a_new_android_app_stays_as_small_as_it_was_and_shows_what_is_added() {
             row.name, row.bytes
         );
         errors.extend(row.check(bytes).err());
-        if more < NOISE as u64 {
+        // The rest of the package may compress a few bytes better beside it.
+        if more < NOISE as u64 * 99 / 100 {
             errors.push(format!("{} misses a part of the noise", row.name));
         }
         if row.check(grown).is_ok() {
