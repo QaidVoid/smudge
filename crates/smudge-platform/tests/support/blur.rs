@@ -87,6 +87,17 @@ fn blurred(compositor: &Scripted, at: usize) -> Vec<[i32; 4]> {
     compositor.with(move |desk| desk.surfaces[at].blurred.clone())
 }
 
+/// Waits until something else than `old` blurs behind the surface numbered `at`,
+/// and returns it. A blur that changes right after a picture waits until the
+/// compositor asks for the next one.
+fn wait_for_change(compositor: &Scripted, at: usize, old: &[[i32; 4]]) -> Vec<[i32; 4]> {
+    let old = old.to_vec();
+    compositor.wait("no other blur", move |desk| {
+        let blurred = &desk.surfaces[at].blurred;
+        (*blurred != old).then(|| blurred.clone())
+    })
+}
+
 /// Returns what the client asked of the surface numbered `at` since the last call.
 fn news(compositor: &Scripted, at: usize) -> Vec<String> {
     compositor.with(move |desk| std::mem::take(&mut desk.surfaces[at].trace))
@@ -215,15 +226,14 @@ fn a_blur_follows_the_size_of_its_window() -> Result<(), String> {
         let size = (size.0 as i32 + shadow.0, size.1 as i32 + shadow.1);
         wait_for_blur(&compositor, at, size, frame, 8);
     }
+    let whole = blurred(&compositor, 1);
     client.say("parts window 10,10,50,40,4 300,200,900,900,0 -50,-50,-10,-10,0");
-    settle(&compositor, &mut client);
-    let rects = blurred(&compositor, 1);
+    let rects = wait_for_change(&compositor, 1, &whole);
     let (last, part) = rects.split_last().expect("two parts");
     assert!(fills(part, [10, 10, 40, 30], 4), "{rects:?}");
     assert_eq!(*last, [300, 200, 20, 40], "it ends with the window");
     client.say("none window");
-    settle(&compositor, &mut client);
-    assert_eq!(blurred(&compositor, 1), [[0; 4]; 0]);
+    assert_eq!(wait_for_change(&compositor, 1, &rects), [[0; 4]; 0]);
     assert!(client.finish());
     Ok(())
 }
@@ -269,6 +279,17 @@ fn shows(compositor: &Scripted, at: usize) -> (bool, [u8; 4], [u8; 4]) {
     (picture.opaque, pixels[0], pixels[pixels.len() - 1])
 }
 
+/// Waits until the surface numbered `at` lets what is behind it through, with this
+/// first pixel and a clear last one.
+fn wait_for_color(compositor: &Scripted, at: usize, first: [u8; 4]) {
+    compositor.wait("no picture of the color", move |desk| {
+        let picture = desk.surfaces[at].picture.as_ref()?;
+        let pixels = picture.pixels.as_chunks::<4>().0;
+        let clear = !picture.opaque && pixels[pixels.len() - 1] == [0; 4];
+        (clear && pixels[0] == first).then_some(())
+    });
+}
+
 fn a_transparent_window_shows_what_is_behind_it() -> Result<(), String> {
     let (compositor, mut client) = start("transparent", false);
     hears(&client, "blurs false");
@@ -284,18 +305,14 @@ fn a_transparent_window_shows_what_is_behind_it() -> Result<(), String> {
     let blue = [128, 0, 0, 128];
     assert_eq!(shows(2), (false, blue, [0; 4]));
     client.say("paint glass");
-    settle(&compositor, &mut client);
-    let red = [0, 0, 128, 128];
-    assert_eq!(shows(2), (false, red, [0; 4]));
+    wait_for_color(&compositor, 2, [0, 0, 128, 128]);
     compositor.with(|desk| desk.resize(2, (320, 240)));
     compositor.wait("no picture of the size", |desk| {
         let picture = desk.surfaces[2].picture.as_ref()?;
         (picture.size == (320, 240)).then_some(())
     });
     client.say("paint glass");
-    settle(&compositor, &mut client);
-    let dark = [0, 0, 64, 128];
-    assert_eq!(shows(2), (false, dark, [0; 4]));
+    wait_for_color(&compositor, 2, [0, 0, 64, 128]);
     assert!(client.finish());
     Ok(())
 }
