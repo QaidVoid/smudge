@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use parley::layout::Affinity;
 use parley::{Cursor as ParleyCursor, FontWeight};
+use smudge_core::brush::Brush;
 use smudge_core::element::{Element, Value};
 use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 use smudge_core::image::Image;
@@ -385,8 +386,8 @@ struct RichAside {
 struct Painted {
     /// The origin the operations are absolute to.
     origin: Point,
-    /// The color of each span.
-    colors: Vec<Color>,
+    /// What the text of each span is painted with.
+    colors: Vec<Brush>,
     /// The resolved background color of each span.
     backgrounds: Vec<Option<Color>>,
     underline_links: bool,
@@ -790,15 +791,15 @@ impl RichText {
 
     /// Returns the color of the span `span` under the current theme: its own
     /// color, the link color for a link, or otherwise `base`.
-    fn span_color(span: &Span, base: Color, cx: &PaintCx<'_>) -> Color {
+    fn span_color(span: &Span, base: &Brush, cx: &PaintCx<'_>) -> Brush {
         match (&span.style.color, &span.style.link) {
-            (Some(color), _) => color.resolve(cx.theme),
+            (Some(color), _) => color.resolve(cx.theme).into(),
             (None, Some(_)) => cx
                 .part(Part::Link)
                 .text
                 .color
-                .map_or(base, |value| value.resolve(cx.theme)),
-            (None, None) => base,
+                .map_or_else(|| base.clone(), |value| value.resolve(cx.theme).into()),
+            (None, None) => base.clone(),
         }
     }
 
@@ -1167,7 +1168,7 @@ impl Widget for RichText {
         if let Some(reveal) = &self.reveal {
             reveal.painted(cx.content.width());
         }
-        let base = cx.text().color;
+        let base = &cx.text_brush();
         let origin = cx.content.origin();
         self.inset.set(Point {
             x: origin.x - cx.rect.x0,
@@ -1214,7 +1215,7 @@ impl Widget for RichText {
                     .all(|(span, color)| Self::span_background(span, cx) == *color)
         });
         if !current {
-            let colors: Vec<Color> = self
+            let colors: Vec<Brush> = self
                 .spans
                 .iter()
                 .map(|span| Self::span_color(span, base, cx))
@@ -1236,7 +1237,7 @@ impl Widget for RichText {
                         background_ops.push(PaintOp::FillRect {
                             rect,
                             radius,
-                            color,
+                            brush: color.into(),
                         });
                     }
                 }
@@ -1244,11 +1245,11 @@ impl Widget for RichText {
             let runs = painted
                 .take()
                 .map_or_else(|| rich_glyph_runs(layout), |painted| painted.runs);
-            let ink = |span: usize| colors.get(span).copied().unwrap_or(Color::BLACK);
+            let ink = |span: usize| colors.get(span).cloned().unwrap_or(Color::BLACK.into());
             let mut ops: Vec<PaintOp> = self.image_ops(layout, origin);
             ops.extend(runs.runs.iter().map(|(run, span)| PaintOp::Glyphs {
                 origin,
-                color: ink(*span),
+                brush: ink(*span),
                 run: Arc::clone(run),
             }));
             if underline_links {
@@ -1258,7 +1259,7 @@ impl Widget for RichText {
                         .map(|&(rect, span)| PaintOp::FillRect {
                             rect: rect.translated(origin),
                             radius: Corners::ZERO,
-                            color: ink(span),
+                            brush: ink(span),
                         }),
                 );
             }
@@ -1272,7 +1273,7 @@ impl Widget for RichText {
                         ops.push(PaintOp::FillRect {
                             rect,
                             radius: Corners::ZERO,
-                            color: colors[span],
+                            brush: colors[span].clone(),
                         });
                     }
                 }
@@ -1327,14 +1328,14 @@ impl Widget for RichText {
                             rect,
                             radius,
                             width: widths.top,
-                            color,
+                            brush: color.into(),
                         }
                     } else {
                         PaintOp::StrokeSides {
                             rect,
                             radius,
                             widths,
-                            color,
+                            brush: color.into(),
                         }
                     });
                 }
@@ -1387,7 +1388,7 @@ impl RichText {
                 out.push(PaintOp::FillRect {
                     rect,
                     radius: Corners::ZERO,
-                    color,
+                    brush: color.into(),
                 });
             }
         }

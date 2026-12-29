@@ -919,7 +919,7 @@ fn token_background_and_small_radius_changes_repaint_without_layout() {
             .iter()
             .filter_map(|item| match item {
                 DisplayItem::Op(PaintOp::FillRect {
-                    color: fill,
+                    brush: smudge_core::brush::Brush::Solid(fill),
                     radius,
                     ..
                 }) if *fill == color => Some(*radius),
@@ -1033,9 +1033,11 @@ fn images_and_highlights(harness: &mut Harness) -> (Vec<Rect>, Vec<Rect>) {
     for item in frame.list.items() {
         match item {
             DisplayItem::Op(PaintOp::Image { rect, .. }) => images.push(*rect),
-            DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if color.a == 96 => {
-                highlights.push(*rect)
-            }
+            DisplayItem::Op(PaintOp::FillRect {
+                rect,
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            }) if color.a == 96 => highlights.push(*rect),
             _ => {}
         }
     }

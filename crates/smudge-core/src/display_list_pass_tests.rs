@@ -313,7 +313,10 @@ fn drawn(app: &mut App) -> Vec<u8> {
     let items = app.frame().list.items().iter();
     items
         .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::FillRect { color, .. }) => Some(color.r),
+            DisplayItem::Op(PaintOp::FillRect {
+                brush: crate::brush::Brush::Solid(color),
+                ..
+            }) => Some(color.r),
             _ => None,
         })
         .collect()

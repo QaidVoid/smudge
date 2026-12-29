@@ -145,7 +145,7 @@ fn a_caption_keeps_its_runs() {
             for run in &self.runs {
                 out.push(PaintOp::Glyphs {
                     origin: cx.content.origin(),
-                    color: cx.theme.color(ColorToken::TEXT),
+                    brush: cx.theme.color(ColorToken::TEXT).into(),
                     run: Arc::clone(run),
                 });
             }

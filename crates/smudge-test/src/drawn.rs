@@ -1,18 +1,19 @@
-//! Runs of glyphs together with where and in which color a list draws them.
+//! Runs of glyphs together with where and with what a list draws them.
 
 use std::ops::Deref;
 use std::sync::Arc;
 
+use smudge_core::brush::Brush;
 use smudge_core::geometry::{Color, Point};
 use smudge_core::paint::{DisplayItem, DisplayList, GlyphRun, PaintOp, PositionedGlyph};
 
-/// A run of glyphs with the origin and the color of its operation.
+/// A run of glyphs with the origin and the brush of its operation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrawnRun {
     /// Where the positions in the run count from.
     pub origin: Point,
-    /// The color that the glyphs paint with.
-    pub color: Color,
+    /// What the glyphs are painted with.
+    pub brush: Brush,
     /// The run, which operations can share.
     pub run: Arc<GlyphRun>,
 }
@@ -22,9 +23,14 @@ impl DrawnRun {
     pub fn op(self) -> PaintOp {
         PaintOp::Glyphs {
             origin: self.origin,
-            color: self.color,
+            brush: self.brush,
             run: self.run,
         }
+    }
+
+    /// Returns the one color of the glyphs, or the first of their gradient.
+    pub fn color(&self) -> Color {
+        self.brush.stand_in()
     }
 
     /// Returns the glyphs where the operation draws them.
@@ -45,27 +51,28 @@ impl Deref for DrawnRun {
     }
 }
 
-/// Returns `runs` as they are drawn at `origin` in `color`.
+/// Returns `runs` as they are drawn at `origin` with `brush`.
 pub fn drawn_at(
     runs: impl IntoIterator<Item = GlyphRun>,
     origin: Point,
-    color: Color,
+    brush: impl Into<Brush>,
 ) -> Vec<DrawnRun> {
+    let brush = brush.into();
     let drawn = |run| DrawnRun {
         origin,
-        color,
+        brush: brush.clone(),
         run: Arc::new(run),
     };
     runs.into_iter().map(drawn).collect()
 }
 
-/// Returns the operations that draw `runs` at `origin` in `color`.
+/// Returns the operations that draw `runs` at `origin` with `brush`.
 pub fn glyph_ops(
     runs: impl IntoIterator<Item = GlyphRun>,
     origin: Point,
-    color: Color,
+    brush: impl Into<Brush>,
 ) -> Vec<PaintOp> {
-    let runs = drawn_at(runs, origin, color).into_iter();
+    let runs = drawn_at(runs, origin, brush).into_iter();
     runs.map(DrawnRun::op).collect()
 }
 
@@ -73,9 +80,9 @@ pub fn glyph_ops(
 /// leave out the scopes around them.
 pub fn drawn_runs(list: &DisplayList) -> Vec<DrawnRun> {
     let runs = list.items().iter().filter_map(|item| match item {
-        DisplayItem::Op(PaintOp::Glyphs { origin, color, run }) => Some(DrawnRun {
+        DisplayItem::Op(PaintOp::Glyphs { origin, brush, run }) => Some(DrawnRun {
             origin: *origin,
-            color: *color,
+            brush: brush.clone(),
             run: Arc::clone(run),
         }),
         _ => None,

@@ -306,9 +306,9 @@ fn warm_cache(
     let epoch = cache.epoch();
     for step in plan {
         if let Step::Op(op) = step
-            && let DisplayItem::Op(PaintOp::Glyphs { origin, color, run }) = &items[op.index]
+            && let DisplayItem::Op(PaintOp::Glyphs { origin, brush, run }) = &items[op.index]
             && damage.iter().any(|rect| rect.intersect(op.area).is_some())
-            && (!warm_glyphs(cache, run, *origin, *color, scale, op.offset)
+            && (!warm_glyphs(cache, run, *origin, brush.stand_in(), scale, op.offset)
                 || cache.epoch() != epoch)
         {
             return false;

@@ -77,7 +77,10 @@ fn changing_text_color_repaints_all_labels_without_layout() {
             .items()
             .iter()
             .filter_map(|item| match item {
-                DisplayItem::Op(PaintOp::Glyphs { color, .. }) => Some(*color),
+                DisplayItem::Op(PaintOp::Glyphs {
+                    brush: smudge_core::brush::Brush::Solid(color),
+                    ..
+                }) => Some(*color),
                 _ => None,
             })
             .collect();
@@ -186,9 +189,11 @@ fn settings_hover_advances_every_ten_frames_and_wraps() {
             .items()
             .iter()
             .filter_map(|item| match item {
-                DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if *color == hover => {
-                    Some(*rect)
-                }
+                DisplayItem::Op(PaintOp::FillRect {
+                    rect,
+                    brush: smudge_core::brush::Brush::Solid(color),
+                    ..
+                }) if *color == hover => Some(*rect),
                 _ => None,
             })
             .collect();
@@ -504,7 +509,11 @@ fn scattered_fills(app: &mut App) -> Vec<(Rect, Color)> {
         .items()
         .iter()
         .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) => Some((*rect, *color)),
+            DisplayItem::Op(PaintOp::FillRect {
+                rect,
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            }) => Some((*rect, *color)),
             _ => None,
         })
         .collect()
@@ -581,7 +590,7 @@ fn a_large_static_tree_repaints_its_label_and_splices_at_the_front_every_tenth_m
         front @ DisplayItem::Op(PaintOp::FillRect { .. }),
         DisplayItem::Op(PaintOp::Glyphs {
             origin,
-            color,
+            brush: smudge_core::brush::Brush::Solid(color),
             run: initial_ink,
         }),
         tail @ ..,
@@ -618,7 +627,7 @@ fn a_large_static_tree_repaints_its_label_and_splices_at_the_front_every_tenth_m
         assert_eq!(&items[0], front);
         let DisplayItem::Op(PaintOp::Glyphs {
             origin: place,
-            color,
+            brush: smudge_core::brush::Brush::Solid(color),
             run,
         }) = &items[1]
         else {

@@ -53,6 +53,7 @@ use std::rc::Rc;
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::{FileFailurePersistence, RngAlgorithm, TestRng, TestRunner};
+use smudge_core::brush::BoxGradient;
 use smudge_core::element::{AnyElement, Element, IntoElement, for_each, show};
 use smudge_core::geometry::{Color, Point, Size};
 use smudge_core::image::Image;
@@ -64,6 +65,7 @@ use smudge_core::stylesheet::Stylesheet;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_test::Harness;
 use smudge_test::drawn::glyph_ops;
+use smudge_test::gradients::{brush, in_place_of};
 use smudge_text::{TextLayout, TextStyle, TextSystem};
 use smudge_widgets::{ImageView, ScrollExt, ScrollView, column, image, scroll};
 
@@ -842,7 +844,11 @@ impl Widget for TextBlock {
             *cache = Some((self.text.clone(), TextLayout::new(&self.text, &style, None)));
         }
         let layout = &cache.as_ref().expect("the layout was just built").1;
-        out.extend(glyph_ops(layout.paint_runs(), cx.rect.origin(), self.color));
+        out.extend(glyph_ops(
+            layout.paint_runs(),
+            cx.rect.origin(),
+            brush(self.color, cx.rect),
+        ));
     }
 }
 
@@ -1357,7 +1363,7 @@ fn style_node<W: Widget>(scene: &Rc<Scene>, index: usize, element: Element<W>) -
         })
         .direction(spec.direction)
         .border(spec.border)
-        .border_color(spec.border_color)
+        .border_gradient(filled(spec.border_color))
         .clip(spec.clip);
     if spec.absolute {
         element = element.absolute().inset(spec.inset);
@@ -1410,9 +1416,12 @@ fn style_node<W: Widget>(scene: &Rc<Scene>, index: usize, element: Element<W>) -
     element = match (&node.color, spec.background) {
         (Some(color), _) => {
             let color = Rc::clone(color);
-            element.background(move || color().into())
+            element.background_gradient(move || filled(color()))
         }
-        (None, Some(color)) => element.background(color),
+        (None, Some(color)) => match in_place_of(color) {
+            Some(gradient) => element.background_gradient(gradient),
+            None => element.background(color),
+        },
         (None, None) => element,
     };
     if let Some(hidden) = &node.hidden {
@@ -1420,6 +1429,13 @@ fn style_node<W: Widget>(scene: &Rc<Scene>, index: usize, element: Element<W>) -
         element = element.hidden(move || hidden());
     }
     element
+}
+
+/// Returns the gradient of a color, which is even where a generated scene keeps
+/// the color.
+fn filled(color: Color) -> BoxGradient {
+    let even = || BoxGradient::linear(0.0).with_color(color);
+    in_place_of(color).unwrap_or_else(even)
 }
 
 /// The scroll view the root mounts.

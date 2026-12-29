@@ -13,6 +13,7 @@ use smudge_core::paint::{
 
 use smudge_core::path::{Path, PathPaint, Stroke};
 use smudge_core::renderer::Renderer;
+use smudge_test::gradients::brush;
 
 use super::{Encoder, Visibility, downscale, fitted_side, fitted_size};
 
@@ -362,7 +363,7 @@ fn glyphs_of(font: Vec<u8>, id: u64) -> DisplayList {
     for size in [12.0, 40.0, 130.0] {
         list.push_op(PaintOp::Glyphs {
             origin: Point::default(),
-            color: Color::BLACK,
+            brush: Color::BLACK.into(),
             run: std::sync::Arc::new(smudge_core::paint::GlyphRun {
                 font: font.clone(),
                 size,
@@ -460,7 +461,7 @@ fn empty_fills_encode_no_shape() {
             list.push_op(PaintOp::FillRect {
                 rect,
                 radius,
-                color: Color::BLACK,
+                brush: Color::BLACK.into(),
             });
         }
     }
@@ -479,13 +480,13 @@ fn borders_with_empty_outer_rectangles_encode_no_shape() {
             rect,
             radius,
             width: 2.0,
-            color: Color::BLACK,
+            brush: Color::BLACK.into(),
         });
         list.push_op(PaintOp::StrokeSides {
             rect,
             radius,
             widths: smudge_core::style::Edges::xy(2.0, 1.0),
-            color: Color::BLACK,
+            brush: Color::BLACK.into(),
         });
     }
     list.finish();
@@ -536,7 +537,7 @@ fn text_in(fonts: &[&FontBlob]) -> DisplayList {
     for font in fonts {
         list.push_op(PaintOp::Glyphs {
             origin: Point::default(),
-            color: Color::BLACK,
+            brush: Color::BLACK.into(),
             run: Arc::new(GlyphRun {
                 font: (*font).clone(),
                 size: 16.0,
@@ -776,13 +777,13 @@ impl Rng {
             0 => PaintOp::FillRect {
                 rect,
                 radius,
-                color,
+                brush: brush(color, rect),
             },
             1 => PaintOp::StrokeRect {
                 rect,
                 radius,
                 width: self.within(0.5, 6.0),
-                color,
+                brush: brush(color, rect),
             },
             2 | 3 => PaintOp::Shadow {
                 rect,
@@ -813,7 +814,7 @@ impl Rng {
                     x: self.within(-100.0, 200.0),
                     y: self.within(-60.0, 160.0),
                 },
-                color,
+                brush: brush(color, rect),
                 run: Arc::clone(&runs[self.below(runs.len() as u64) as usize]),
             },
         }
@@ -920,13 +921,19 @@ fn text_outside_the_window_or_its_clip_is_not_encoded() {
     let mut encoder = Encoder::new(SURFACE);
     let font = font_copy(1, 0);
     let run = |y: f32| match text_in(&[&font]).items() {
-        [DisplayItem::Op(PaintOp::Glyphs { color, run, .. })] => {
+        [
+            DisplayItem::Op(PaintOp::Glyphs {
+                brush: smudge_core::brush::Brush::Solid(color),
+                run,
+                ..
+            }),
+        ] => {
             let mut run = GlyphRun::clone(run);
             run.glyphs[0].y = 0.0;
             run.ink_bounds = Rect::new(0.0, -20.0, 20.0, 4.0);
             PaintOp::Glyphs {
                 origin: Point { x: 0.0, y },
-                color: *color,
+                brush: (*color).into(),
                 run: Arc::new(run),
             }
         }

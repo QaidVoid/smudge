@@ -135,7 +135,7 @@ A write to `samples` reruns the binding, and the next frame repaints exactly thi
 
 ## Drawing text that moves or changes color
 
-Shaping a text and turning it into glyphs costs more than drawing it. A `GlyphRun` holds the glyphs, their positions relative to an origin and the font, but neither the place nor the color. `PaintOp::Glyphs` adds those two, so a widget keeps the runs of its text and pushes them again wherever and in whichever color it needs them:
+Shaping a text and turning it into glyphs costs more than drawing it. A `GlyphRun` holds the glyphs, their positions relative to an origin and the font, but neither the place nor the brush. `PaintOp::Glyphs` adds those two, so a widget keeps the runs of its text and pushes them again wherever and in whichever color it needs them:
 
 ```rust
 use std::sync::Arc;
@@ -163,7 +163,7 @@ impl Widget for Caption {
         for run in &self.runs {
             out.push(PaintOp::Glyphs {
                 origin: cx.content.origin(),
-                color: cx.theme.color(ColorToken::TEXT),
+                brush: cx.theme.color(ColorToken::TEXT).into(),
                 run: Arc::clone(run),
             });
         }
@@ -173,4 +173,8 @@ impl Widget for Caption {
 
 Make the runs again only when the text, the font or the width changes. The labels, the rich text and the inputs of the library do the same, so a color that fades and a row that moves shape nothing.
 
-**Coming from 0.7.** `GlyphRun` had a `color` field, and its glyphs and `ink_bounds` were absolute. Both now count from the origin of the operation. Write `PaintOp::Glyphs { origin, color, run }` where you wrote `PaintOp::Glyphs(run)`, leave the color out of the run, and add the origin where you read a glyph's position. `PaintOp::bounds` returns the ink where it is drawn. `TextLayout::paint_runs()` replaces `TextLayout::glyph_runs_at(origin, color)`.
+A `Brush` is a color or a `Gradient`, and `FillRect`, `StrokeRect` and `StrokeSides` have one too. The gradient of an operation lies in the same coordinates as its rectangle or its origin. `cx.text_brush()` returns what the style of the node paints its text with, and `BoxGradient::resolve` fits the gradient of a style to a rectangle.
+
+**Coming from 0.7.** `GlyphRun` had a `color` field, and its glyphs and `ink_bounds` were absolute. Both now count from the origin of the operation. Write `PaintOp::Glyphs { origin, brush: color.into(), run }` where you wrote `PaintOp::Glyphs(run)`, leave the color out of the run, and add the origin where you read a glyph's position. `PaintOp::bounds` returns the ink where it is drawn. `TextLayout::paint_runs()` replaces `TextLayout::glyph_runs_at(origin, color)`.
+
+The `color` of `PaintOp::FillRect`, `PaintOp::StrokeRect` and `PaintOp::StrokeSides` became a `brush` too. Write `brush: color.into()` where you wrote `color`. Where you read an operation, `brush.color()` returns the color, or `None` for a gradient.

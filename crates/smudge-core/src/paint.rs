@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::app::FrameOutput;
+use crate::brush::Brush;
 use crate::geometry::{Color, Corners, PixelRect, Point, Rect};
 use crate::moves;
 use crate::style::Edges;
@@ -195,8 +196,8 @@ pub enum PaintOp {
         rect: Rect,
         /// Corner radii of the filled shape.
         radius: Corners,
-        /// Straight-alpha sRGB fill color.
-        color: Color,
+        /// What fills the shape. A gradient lies in the same coordinates.
+        brush: Brush,
     },
     /// A Gaussian-blurred rounded rectangle, drawn beneath its caster.
     Shadow {
@@ -219,8 +220,9 @@ pub enum PaintOp {
         /// Border thickness in logical pixels, measured inwards from the edge
         /// of `rect`.
         width: f32,
-        /// Straight-alpha sRGB border color.
-        color: Color,
+        /// What the border is painted with. A gradient lies in the same
+        /// coordinates.
+        brush: Brush,
     },
     /// A border drawn inside `rect` with a width of its own on each side, so
     /// it never extends past the rectangle.
@@ -243,19 +245,22 @@ pub enum PaintOp {
         /// The thickness of each side in logical pixels, measured inwards
         /// from that side of `rect`.
         widths: Edges<f32>,
-        /// Straight-alpha sRGB border color.
-        color: Color,
+        /// What the border is painted with. A gradient lies in the same
+        /// coordinates.
+        brush: Brush,
     },
-    /// A shaped run of glyphs, painted in one font, size and color.
+    /// A shaped run of glyphs, painted in one font, size and brush.
     Glyphs {
         /// Where the run's glyph positions and its ink bounds count from.
         origin: Point,
-        /// The straight-alpha sRGB color the glyphs paint with.
+        /// What the glyphs are painted with. A gradient lies in the same
+        /// coordinates as `origin`, so it runs on from one run to the next.
         ///
         /// A color glyph, such as an emoji, keeps its font's own colors and
         /// uses this one only where the font paints in the text color, alpha
-        /// included. Its other parts are not faded by this color's alpha.
-        color: Color,
+        /// included. Its other parts are not faded by this color's alpha. Of a
+        /// gradient it takes [`Brush::stand_in`].
+        brush: Brush,
         /// The glyphs, shared so that a frame in which only the place or the
         /// color of a text changed copies none of them.
         run: Arc<GlyphRun>,
@@ -852,7 +857,7 @@ impl DisplayList {
     /// list.push_op(PaintOp::FillRect {
     ///     rect: Rect::new(0.0, 0.0, 8.0, 8.0),
     ///     radius: Corners::ZERO,
-    ///     color: Color::BLACK,
+    ///     brush: Color::BLACK.into(),
     /// });
     /// list.finish();
     /// assert_eq!(list.len(), 1);

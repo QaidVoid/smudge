@@ -5,9 +5,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
+use crate::box_gradient::Line;
 use crate::inspect::{CustomProperty, NodeStyles, StyleDeclaration, StyleRule, StyleSource};
 use crate::path::{LineCap, LineJoin};
-use crate::style::{Length, PropSet, Style, StyleField};
+use crate::style::{GradientSlot, Length, PaintProps, PropSet, Style, StyleField};
 use crate::stylesheet::property::{PROPERTY_NAMES, invalid_at_computed_value};
 use crate::stylesheet::selector::Compound;
 use crate::stylesheet::{CssValue, Declaration, Property, Stylesheet, is_css_space, tokens};
@@ -351,8 +352,16 @@ impl Priority {
         field!(ColumnSpan, GridColumn, layout.column_span.to_string());
         field!(RowSpan, GridRow, layout.row_span.to_string());
         field!(Shadows, BoxShadow, format!("{:?}", paint.shadows));
-        field!(Background, BackgroundColor, color(paint.background));
-        field!(BorderColor, BorderColor, color(paint.border_color));
+        field!(
+            Background,
+            BackgroundColor,
+            shade(paint, paint.background, GradientSlot::Background)
+        );
+        field!(
+            BorderColor,
+            BorderColor,
+            shade(paint, paint.border_color, GradientSlot::Border)
+        );
         field!(BorderDash, BorderDash, format!("{:?}", paint.border_dash));
         field!(
             StrokeCap,
@@ -383,7 +392,11 @@ impl Priority {
                 .stroke_width
                 .map_or_else(|| "initial".to_owned(), |width| format!("{width}px"))
         );
-        field!(TextColor, Color, color(text.color));
+        field!(
+            TextColor,
+            Color,
+            shade(paint, text.color, GradientSlot::Text)
+        );
         field!(FontFamily, FontFamily, format!("{:?}", text.family));
         field!(
             FontSize,
@@ -447,6 +460,20 @@ fn length(length: Length) -> String {
         Length::Percent(value) => format!("{value}%"),
         Length::Auto => "auto".to_owned(),
     }
+}
+
+/// Returns a color, or the gradient that shows in its place.
+fn shade(paint: &PaintProps, value: Option<ColorValue>, slot: GradientSlot) -> String {
+    let Some(gradient) = paint.gradient(slot) else {
+        return color(value);
+    };
+    let colors = gradient.stops.iter().map(|&(own, _)| color(Some(own)));
+    let kind = match gradient.line {
+        Line::Angle(_) | Line::Corner(..) => "linear",
+        Line::Circle(_) => "radial",
+        Line::Turn(_) => "conic",
+    };
+    format!("{kind}-gradient({})", colors.collect::<Vec<_>>().join(", "))
 }
 
 fn color(value: Option<ColorValue>) -> String {

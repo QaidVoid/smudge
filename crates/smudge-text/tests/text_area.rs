@@ -1257,13 +1257,13 @@ fn an_area_paints_its_own_background_and_border() {
     for item in output.list.items() {
         match item {
             smudge_core::paint::DisplayItem::Op(smudge_core::paint::PaintOp::FillRect {
-                color,
+                brush: smudge_core::brush::Brush::Solid(color),
                 ..
             }) => {
                 background |= *color == smudge_core::geometry::Color::rgb(30, 31, 36);
             }
             smudge_core::paint::DisplayItem::Op(smudge_core::paint::PaintOp::StrokeRect {
-                color,
+                brush: smudge_core::brush::Brush::Solid(color),
                 width,
                 ..
             }) => {
@@ -1331,9 +1331,11 @@ fn selection_rows(harness: &mut Harness) -> Vec<f32> {
         .items()
         .iter()
         .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if color.a == 96 => {
-                Some((rect.y0 + rect.y1) / 2.0)
-            }
+            DisplayItem::Op(PaintOp::FillRect {
+                rect,
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            }) if color.a == 96 => Some((rect.y0 + rect.y1) / 2.0),
             _ => None,
         })
         .collect()

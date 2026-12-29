@@ -533,6 +533,13 @@ fn is_even(op: &PaintOp, shift: Shift, region: PixelRect, scale: f32) -> bool {
         is_inside(edges, radius, region, scale)
     };
     match op {
+        PaintOp::FillRect { brush, .. }
+        | PaintOp::StrokeRect { brush, .. }
+        | PaintOp::StrokeSides { brush, .. }
+            if brush.color().is_none() =>
+        {
+            false
+        }
         PaintOp::FillRect { rect, radius, .. } => within(rect, *radius, Edges::all(0.0)),
         PaintOp::StrokeRect {
             rect,
@@ -552,7 +559,7 @@ fn is_even(op: &PaintOp, shift: Shift, region: PixelRect, scale: f32) -> bool {
 
 /// Returns whether nothing before `op` shows through it.
 fn hides(op: &PaintOp) -> bool {
-    matches!(op, PaintOp::FillRect { color, .. } if color.is_opaque())
+    matches!(op, PaintOp::FillRect { brush, .. } if brush.is_opaque())
 }
 
 /// Returns whether a renderer gives `op` the same pixels at both ends of a step
@@ -562,6 +569,14 @@ fn moves_whole(op: &PaintOp, place: Place, by: (i32, i32), scale: f32) -> bool {
         edges_move(*rect, radii, widths, place, by, scale)
     };
     match op {
+        PaintOp::FillRect { brush, .. }
+        | PaintOp::StrokeRect { brush, .. }
+        | PaintOp::StrokeSides { brush, .. }
+        | PaintOp::Glyphs { brush, .. }
+            if brush.color().is_none() && !shades_move(place, scale) =>
+        {
+            false
+        }
         PaintOp::FillRect { rect, radius, .. } | PaintOp::Image { rect, radius, .. } => {
             shape(rect, *radius, Edges::all(0.0))
         }
@@ -591,6 +606,23 @@ fn moves_whole(op: &PaintOp, place: Place, by: (i32, i32), scale: f32) -> bool {
         }
         _ => false,
     }
+}
+
+/// Returns whether a gradient gives a pixel the same color at both ends of a
+/// step.
+///
+/// A renderer takes the place of the pixel in the coordinates of the operation.
+/// With a scale that is a power of two and places in steps of 1/256 of a pixel,
+/// that is exact, so it is the same at both ends.
+fn shades_move(place: Place, scale: f32) -> bool {
+    let exact = |shift: Shift| {
+        let at = shift.point(Point::default());
+        let [x, y] = [at.x * scale, at.y * scale];
+        [x, y]
+            .iter()
+            .all(|at| (at * 256.0).fract() == 0.0 && at.abs() < 65_536.0)
+    };
+    scale.log2().fract() == 0.0 && exact(place.now) && exact(place.before)
 }
 
 /// Returns whether a shape keeps its coverage over a step `by` whole pixels.

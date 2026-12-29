@@ -484,7 +484,7 @@ fn highlights_partition_glyphs_and_theme_changes_only_repaint() {
         assert_eq!(actual, expected);
         let colors = runs
             .iter()
-            .flat_map(|run| std::iter::repeat_n(run.color, run.glyphs.len()))
+            .flat_map(|run| std::iter::repeat_n(run.color(), run.glyphs.len()))
             .collect::<Vec<_>>();
         assert_eq!(
             colors,
@@ -515,7 +515,7 @@ fn unordered_overlapping_highlights_clamp_and_later_ranges_win() {
     let runs = area_glyphs(&mut harness);
     let colors = runs
         .iter()
-        .flat_map(|run| std::iter::repeat_n(run.color, run.glyphs.len()))
+        .flat_map(|run| std::iter::repeat_n(run.color(), run.glyphs.len()))
         .collect::<Vec<_>>();
     assert_eq!(colors, vec![red, blue, green, green]);
 }
@@ -539,10 +539,10 @@ fn changed_highlights_invalidate_cached_paragraph_colors() {
             })
     });
     harness.frame();
-    assert_eq!(area_glyphs(&mut harness).last().unwrap().color, red);
+    assert_eq!(area_glyphs(&mut harness).last().unwrap().color(), red);
     harness.type_text("b");
     harness.frame();
-    assert_eq!(area_glyphs(&mut harness).last().unwrap().color, blue);
+    assert_eq!(area_glyphs(&mut harness).last().unwrap().color(), blue);
 }
 
 #[test]
@@ -567,7 +567,7 @@ fn highlight_partition_preserves_wrapped_bidi_and_ligature_glyphs() {
         runs.into_iter()
             .flat_map(|run| {
                 let one =
-                    |glyph: PositionedGlyph| (run.font.id, glyph.id, glyph.x, glyph.y, run.color);
+                    |glyph: PositionedGlyph| (run.font.id, glyph.id, glyph.x, glyph.y, run.color());
                 run.placed().map(one).collect::<Vec<_>>()
             })
             .collect::<Vec<_>>()
@@ -612,7 +612,7 @@ fn selection_binding_preserves_preedit_until_an_external_move() {
     assert_eq!(selection.get(), crate::CaretRange::at(4));
     let colors = area_glyphs(&mut harness)
         .into_iter()
-        .flat_map(|run| std::iter::repeat_n(run.color, run.glyphs.len()))
+        .flat_map(|run| std::iter::repeat_n(run.color(), run.glyphs.len()))
         .collect::<Vec<_>>();
     assert_eq!(colors, vec![Color::BLACK, preedit_color, Color::BLACK]);
     harness.frame();
@@ -861,7 +861,7 @@ fn highlights_follow_byte_offsets_when_an_earlier_paragraph_grows() {
     harness.frame();
     let colored_id = |runs: Vec<DrawnRun>| {
         runs.into_iter()
-            .filter(|run| run.color == red)
+            .filter(|run| run.color() == red)
             .flat_map(|run| run.placed().map(|glyph| glyph.id).collect::<Vec<_>>())
             .collect::<Vec<_>>()
     };
@@ -924,7 +924,7 @@ fn editing_one_highlighted_paragraph_reuses_other_paragraph_runs() {
     assert_eq!(themed.len(), 3);
     for (previous, current) in after.iter().zip(&themed) {
         assert!(!Arc::ptr_eq(&previous.run, &current.run));
-        assert_eq!(current.color, accent);
+        assert_eq!(current.color(), accent);
     }
 }
 
@@ -1008,7 +1008,7 @@ fn reversed_highlight_ranges_color_nothing() {
     harness.frame();
     let runs = area_glyphs(&mut harness);
     assert_eq!(runs.iter().map(|run| run.glyphs.len()).sum::<usize>(), 6);
-    assert!(runs.iter().all(|run| run.color == Color::BLACK));
+    assert!(runs.iter().all(|run| run.color() == Color::BLACK));
 }
 
 #[test]

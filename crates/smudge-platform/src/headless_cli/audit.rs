@@ -235,14 +235,14 @@ fn shown_text(app: &App) -> Vec<Shown> {
             DisplayItem::PopGroup => {
                 groups.pop();
             }
-            DisplayItem::Op(op @ PaintOp::Glyphs { color, run, .. }) if !run.glyphs.is_empty() => {
+            DisplayItem::Op(op @ PaintOp::Glyphs { brush, run, .. }) if !run.glyphs.is_empty() => {
                 shown.push(Shown {
                     area: op.bounds().translated(offset).intersect(clip),
-                    color: *color,
+                    color: brush.stand_in(),
                     opacity: groups.last().copied().unwrap_or(1.0),
                 });
             }
-            DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if color.a > 0 => {
+            DisplayItem::Op(PaintOp::FillRect { rect, brush, .. }) if brush.draws() => {
                 let over = rect.translated(offset).intersect(clip);
                 shown.retain(|text| over.intersect(text.area).is_empty());
             }

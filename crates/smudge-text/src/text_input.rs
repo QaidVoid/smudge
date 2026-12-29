@@ -289,7 +289,7 @@ impl Widget for TextInput {
                     text_origin.y + area.y1,
                 ),
                 radius: Corners::ZERO,
-                color,
+                brush: color.into(),
             });
         }
 

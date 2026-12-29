@@ -17,12 +17,12 @@ use smudge_core::path::{FillRule, LineCap, LineJoin, Path, PathPaint, Segment, S
 use smudge_core::style::Edges;
 
 use crate::glyph_cache::{GlyphCache, MAX_GLYPH_SIZE, MaskKey, Pixels};
-use crate::gradients::Shade;
+use crate::gradients::{PlacedShade, Shade};
 use crate::paths::{PathKey, PathScratch, Source};
 use crate::renderer::ShownGlow;
 
 #[path = "coverage.rs"]
-mod coverage;
+pub(crate) mod coverage;
 
 use coverage::Curves;
 
@@ -980,10 +980,13 @@ impl Canvas<'_> {
             PaintOp::FillRect {
                 rect,
                 radius,
-                color,
+                ref brush,
             } => {
                 if let Some(shape) = Shape::new(offset.rect(rect), radius, self.scale) {
-                    self.fill_shape(area, shape, color);
+                    match brush.color() {
+                        Some(color) => self.fill_shape(area, shape, color),
+                        None => self.shade(area, (&Curves::new(shape), None), (brush, offset)),
+                    }
                 }
             }
             PaintOp::Shadow {
@@ -996,18 +999,18 @@ impl Canvas<'_> {
                 rect,
                 radius,
                 width,
-                color,
+                ref brush,
             } => {
                 if !width.is_finite() || width <= 0.0 {
                     return;
                 }
-                self.ring(area, offset.rect(rect), radius, Edges::all(width), color);
+                self.ring(area, rect, radius, Edges::all(width), (brush, offset));
             }
             PaintOp::StrokeSides {
                 rect,
                 radius,
                 widths,
-                color,
+                ref brush,
             } => {
                 let side = |width: f32| {
                     if width.is_finite() && width > 0.0 {
@@ -1025,13 +1028,13 @@ impl Canvas<'_> {
                 if widths == Edges::all(0.0) {
                     return;
                 }
-                self.ring(area, offset.rect(rect), radius, widths, color);
+                self.ring(area, rect, radius, widths, (brush, offset));
             }
             PaintOp::Glyphs {
                 origin,
-                color,
+                ref brush,
                 ref run,
-            } => self.draw_glyphs(run, origin, color, area, offset),
+            } => self.draw_glyphs(run, origin, brush, area, offset),
             PaintOp::Image {
                 rect,
                 radius,
@@ -1339,13 +1342,17 @@ impl Canvas<'_> {
         &mut self,
         run: &GlyphRun,
         origin: Point,
-        ink: Color,
+        brush: &Brush,
         area: PixelRect,
         offset: Shift,
     ) {
+        let ink = brush.stand_in();
         let Some(placement) = GlyphPlacement::new(run, origin, ink, self.scale, offset) else {
             return;
         };
+        let shade = brush
+            .gradient()
+            .map(|own| PlacedShade::new(own, offset, self.scale));
         let Canvas {
             pixels,
             width,
@@ -1410,6 +1417,11 @@ impl Canvas<'_> {
                     }
                 } else {
                     let coverage = &entry.data()[mask_offset..mask_offset + columns];
+                    if let Some(shade) = &shade {
+                        shade.blend_row(targets, (ix0 as u32, y as u32), coverage);
+                        mask_offset += mask_width as usize;
+                        continue;
+                    }
                     for (target, &coverage) in targets.zip(coverage) {
                         if coverage == 0 {
                             continue;
@@ -1433,9 +1445,9 @@ impl Canvas<'_> {
         rect: Rect,
         radius: Corners,
         widths: Edges<f32>,
-        color: Color,
+        (brush, offset): (&Brush, Shift),
     ) {
-        let Some(outer) = Shape::new(rect, radius, self.scale) else {
+        let Some(outer) = Shape::new(offset.rect(rect), radius, self.scale) else {
             return;
         };
         let scale = self.scale;
@@ -1446,23 +1458,21 @@ impl Canvas<'_> {
             left: widths.left * scale,
         };
         let Some(inner) = outer.inset(by) else {
-            self.fill_shape(area, outer, color);
+            match brush.color() {
+                Some(color) => self.fill_shape(area, outer, color),
+                None => self.shade(area, (&Curves::new(outer), None), (brush, offset)),
+            }
             return;
         };
         let curves = (Curves::new(outer), Curves::new(inner));
+        let Some(color) = brush.color() else {
+            self.shade(area, (&curves.0, Some(&curves.1)), (brush, offset));
+            return;
+        };
         self.fill(area, color, |y| {
             let (outer, inner) = (curves.0.row(y), curves.1.row(y));
-            let mut run = outer.steady();
-            // A run inside the inner shape can reach into a corner of the
-            // outer one when the sides differ, where the outer coverage
-            // falls below one, so the run keeps clear of both.
-            if !inner.is_empty() {
-                let hole = inner.steady();
-                run.start = run.start.max(hole.start);
-                run.end = run.end.min(hole.end).max(run.start);
-            }
             let coverage = move |x| (outer.coverage(x) - inner.coverage(x)).max(0.0);
-            (run, coverage)
+            (outer.steady_around(&inner), coverage)
         });
     }
 
@@ -1524,7 +1534,7 @@ impl Canvas<'_> {
     }
 
     /// Returns the byte offset of the surface pixel `(x, y)`.
-    fn index(&self, x: u32, y: u32) -> usize {
+    pub(crate) fn index(&self, x: u32, y: u32) -> usize {
         ((y - self.top) as usize * self.width as usize + (x - self.left) as usize) * 4
     }
 
@@ -1656,12 +1666,12 @@ pub(crate) fn hides(items: &[DisplayItem], scale: f32, rect: PixelRect) -> bool 
     let Some(DisplayItem::Op(PaintOp::FillRect {
         rect: fill,
         radius,
-        color,
+        brush,
     })) = items.first()
     else {
         return false;
     };
-    color.a == 255
+    brush.is_opaque()
         && Shape::new(*fill, *radius, scale).is_some_and(|shape| {
             shape.radius == Corners::ZERO
                 && shape.x0 <= rect.x as f32
@@ -1921,7 +1931,7 @@ fn sample_bilinear(pixels: &[u8], width: u32, height: u32, u: f32, v: f32) -> [u
 /// The coverage scales the premultiplied sample, and the pixel keeps the
 /// part of itself that the effective source alpha, the sample's own alpha
 /// times the coverage, leaves.
-fn blend_image(target: &mut [u8; 4], sample: [u8; 4], alpha: u32) {
+pub(crate) fn blend_image(target: &mut [u8; 4], sample: [u8; 4], alpha: u32) {
     let a = (u32::from(sample[3]) * alpha + 127) / 255;
     let rest = 255 - a;
     let mix =

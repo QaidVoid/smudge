@@ -260,7 +260,7 @@ impl Widget for TimelineView {
                 out.push(PaintOp::FillRect {
                     rect: Rect::new(right - BAR, area.y0, right, area.y1),
                     radius: Corners::all(0.0),
-                    color: HOVERED,
+                    brush: HOVERED.into(),
                 });
             }
         }
@@ -278,7 +278,7 @@ impl Widget for TimelineView {
                     out.push(PaintOp::FillRect {
                         rect: Rect::new(left, top, right, bottom),
                         radius: Corners::all(0.0),
-                        color,
+                        brush: color.into(),
                     });
                 }
                 bottom = top;
@@ -290,7 +290,7 @@ impl Widget for TimelineView {
             out.push(PaintOp::FillRect {
                 rect: Rect::new(x, budget, (x + DASH).min(area.x1), budget + 1.0),
                 radius: Corners::all(0.0),
-                color: BUDGET_COLOR,
+                brush: BUDGET_COLOR.into(),
             });
             x += 2.0 * DASH;
         }

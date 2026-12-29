@@ -5,9 +5,12 @@
 //! nothing, so it always starts from the clear color.
 
 use smudge_core::app::FrameOutput;
+use smudge_core::brush::BoxGradient;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
+use smudge_core::theme::Theme;
 use smudge_cpu::{ChannelOrder, CpuRenderer, PixelRenderer, XrgbRenderer};
+use smudge_test::gradients::brush;
 
 /// The scales the scenes are drawn at.
 const SCALES: [f32; 5] = [1.0, 1.25, 1.5, 1.7, 2.0];
@@ -48,12 +51,22 @@ impl Random {
     }
 }
 
-/// Adds a fill of `rect`.
+/// Adds a fill of `rect` with a color or a gradient, of which some have opaque
+/// colors only.
 fn fill(list: &mut DisplayList, rect: Rect, radius: f32, color: Color) {
+    let brush = if color.a == 0 {
+        color.into()
+    } else if color.a == 255 && color.g.is_multiple_of(3) {
+        let gradient = BoxGradient::linear(30.0).with_color(color);
+        let gradient = gradient.with_color(Color::rgb(color.b, color.g, color.r));
+        gradient.resolve(rect, &Theme::light()).into()
+    } else {
+        brush(color, rect)
+    };
     list.push_op(PaintOp::FillRect {
         rect,
         radius: Corners::all(radius),
-        color,
+        brush,
     });
 }
 

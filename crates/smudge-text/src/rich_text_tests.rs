@@ -214,7 +214,11 @@ fn wrapped_backgrounds_paint_behind_glyphs_without_hanging_spaces() {
     let rects = ops
         .iter()
         .filter_map(|op| match op {
-            PaintOp::FillRect { rect, color, .. } if *color == background => Some(*rect),
+            PaintOp::FillRect {
+                rect,
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            } if *color == background => Some(*rect),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -232,7 +236,7 @@ fn wrapped_backgrounds_paint_behind_glyphs_without_hanging_spaces() {
         .unwrap();
     let last_background = ops
         .iter()
-        .rposition(|op| matches!(op, PaintOp::FillRect { color, .. } if *color == background))
+        .rposition(|op| matches!(op, PaintOp::FillRect { brush: smudge_core::brush::Brush::Solid(color), .. } if *color == background))
         .unwrap();
     assert!(
         last_background < first_glyph,
@@ -271,7 +275,11 @@ fn strikes_paint_only_marked_spans_in_their_resolved_foreground() {
     let strikes = ops
         .iter()
         .filter_map(|op| match op {
-            PaintOp::FillRect { rect, color, .. } => Some((*rect, *color)),
+            PaintOp::FillRect {
+                rect,
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            } => Some((*rect, *color)),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -281,7 +289,11 @@ fn strikes_paint_only_marked_spans_in_their_resolved_foreground() {
     let glyphs = ops
         .iter()
         .filter_map(|op| match op {
-            PaintOp::Glyphs { origin, color, run } => Some((origin, color, run)),
+            PaintOp::Glyphs {
+                origin,
+                brush: smudge_core::brush::Brush::Solid(color),
+                run,
+            } => Some((origin, color, run)),
             _ => None,
         })
         .collect::<Vec<_>>();

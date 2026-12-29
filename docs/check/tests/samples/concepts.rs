@@ -98,7 +98,7 @@ fn custom_widget() {
             out.push(PaintOp::FillRect {
                 rect: cx.rect,
                 radius: Corners::ZERO,
-                color: self.color,
+                brush: self.color.into(),
             });
         }
     }
@@ -244,7 +244,7 @@ fn widget_focus_stops() {
                     rect: rect.translated(cx.content.origin()),
                     radius: Corners::ZERO,
                     width: 1.5,
-                    color: cx.theme.color(ColorToken::FOCUS_RING),
+                    brush: cx.theme.color(ColorToken::FOCUS_RING).into(),
                 });
             }
         }

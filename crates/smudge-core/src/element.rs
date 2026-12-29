@@ -44,6 +44,7 @@ use std::hash::Hash;
 use std::rc::{Rc, Weak};
 
 use crate::animation::Spring;
+use crate::brush::BoxGradient;
 use crate::drag::{DragAction, DragActions, DragPayload};
 use crate::dropped_file::DroppedFile;
 use crate::geometry::{Color, Corners, Point, Rect, Size};
@@ -59,9 +60,9 @@ use crate::semantics::{
     ANNOUNCEMENT_CAP, Announcer, Checked, PendingAnnouncement, Role, SortDirection, ValueRange,
 };
 use crate::style::{
-    Align, Direction, Display, EdgeValues, Edges, FontFamilies, FontFamily, Justify, LayoutProps,
-    Length, Overflow, PaintProps, Position, PropSet, Shadow, Style, StyleField, TextAlign, Track,
-    WritingDirection,
+    Align, Direction, Display, EdgeValues, Edges, FontFamilies, FontFamily, GradientSlot, Justify,
+    LayoutProps, Length, Overflow, PaintProps, Position, PropSet, Shadow, Style, StyleField,
+    TextAlign, Track, WritingDirection,
 };
 use crate::theme::{
     ColorToken, ColorValue, CornerRadii, CornerValues, LengthValue, RadiusToken, RadiusValue,
@@ -593,6 +594,7 @@ macro_rules! static_values {
 }
 
 static_values!(
+    BoxGradient,
     ColorValue,
     FontFamily,
     RadiusValue,
@@ -2742,7 +2744,29 @@ impl<W: Widget> Element<W> {
     /// theme that is current when the node paints.
     pub fn background(self, color: impl Into<Value<ColorValue>>) -> Self {
         self.paint_value(Prop::Background, color, |paint, color| {
-            paint.background = Some(color)
+            paint.background = Some(color);
+            paint.set_gradient(GradientSlot::Background, None);
+        })
+    }
+
+    /// Fills the node with a gradient in the place of the color that
+    /// [`Element::background`] sets. This repaints the node without laying it
+    /// out again.
+    ///
+    /// ```
+    /// use smudge_core::brush::BoxGradient;
+    /// use smudge_core::geometry::Color;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let sky = BoxGradient::linear(180.0)
+    ///     .with_color(Color::rgb(70, 130, 230))
+    ///     .with_color(Color::rgb(190, 220, 250));
+    /// let card = panel().background_gradient(sky).corner_radius(12.0);
+    /// ```
+    pub fn background_gradient(self, gradient: impl Into<Value<BoxGradient>>) -> Self {
+        self.paint_value(Prop::Background, gradient, |paint, gradient| {
+            paint.background = Some(gradient.stand_in());
+            paint.set_gradient(GradientSlot::Background, Some(Rc::new(gradient)));
         })
     }
 
@@ -2754,7 +2778,17 @@ impl<W: Widget> Element<W> {
     /// theme that is current when the node paints.
     pub fn border_color(self, color: impl Into<Value<ColorValue>>) -> Self {
         self.paint_value(Prop::BorderColor, color, |paint, color| {
-            paint.border_color = Some(color)
+            paint.border_color = Some(color);
+            paint.set_gradient(GradientSlot::Border, None);
+        })
+    }
+
+    /// Paints the border whose width [`Element::border`] sets with a gradient in
+    /// the place of a color. It runs across the whole box of the node.
+    pub fn border_gradient(self, gradient: impl Into<Value<BoxGradient>>) -> Self {
+        self.paint_value(Prop::BorderColor, gradient, |paint, gradient| {
+            paint.border_color = Some(gradient.stand_in());
+            paint.set_gradient(GradientSlot::Border, Some(Rc::new(gradient)));
         })
     }
 
@@ -2826,7 +2860,23 @@ impl<W: Widget> Element<W> {
     /// not invalidate text measurements.
     pub fn text_color(self, color: impl Into<Value<ColorValue>>) -> Self {
         self.text_value(Prop::TextColor, color, |style, color| {
-            style.text.color = Some(color)
+            style.text.color = Some(color);
+            style.paint.set_gradient(GradientSlot::Text, None);
+        })
+    }
+
+    /// Paints the text of this node with a gradient across its content box in the
+    /// place of a color. This is for a label or a rich text itself.
+    ///
+    /// Descendants do not inherit the gradient. They take
+    /// [`BoxGradient::stand_in`] as their text color, and so does everything of
+    /// this node that can have only one color.
+    pub fn text_gradient(self, gradient: impl Into<Value<BoxGradient>>) -> Self {
+        self.text_value(Prop::TextColor, gradient, |style, gradient| {
+            style.text.color = Some(gradient.stand_in());
+            style
+                .paint
+                .set_gradient(GradientSlot::Text, Some(Rc::new(gradient)));
         })
     }
 

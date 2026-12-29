@@ -680,7 +680,7 @@ impl Widget for Caret {
             out.push(PaintOp::FillRect {
                 rect,
                 radius: Corners::ZERO,
-                color,
+                brush: color.into(),
             });
         }
     }
@@ -1217,7 +1217,7 @@ pub(crate) fn paint_selection(
             origin.y + area.y1,
         ),
         radius: Corners::ZERO,
-        color,
+        brush: color.into(),
     }));
 }
 
@@ -1311,7 +1311,7 @@ pub(crate) fn paint_paragraphs(
         };
         out.extend(paragraph.runs.iter().map(|(run, own)| PaintOp::Glyphs {
             origin,
-            color: own.unwrap_or(color),
+            brush: own.unwrap_or(color).into(),
             run: Arc::clone(run),
         }));
     }
@@ -1397,7 +1397,7 @@ impl Placeholder {
         });
         out.extend(runs.iter().map(|run| PaintOp::Glyphs {
             origin,
-            color,
+            brush: color.into(),
             run: Arc::clone(run),
         }));
     }

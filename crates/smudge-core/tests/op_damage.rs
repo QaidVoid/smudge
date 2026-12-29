@@ -40,13 +40,13 @@ impl Shape {
             0 => PaintOp::FillRect {
                 rect,
                 radius,
-                color,
+                brush: color.into(),
             },
             1 => PaintOp::StrokeRect {
                 rect,
                 radius,
                 width: 1.5,
-                color,
+                brush: color.into(),
             },
             2 => PaintOp::Shadow {
                 rect,

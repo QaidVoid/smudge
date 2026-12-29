@@ -307,6 +307,34 @@ const TOLERANCES: &[Tolerance] = &[
         over_eight: 0.002,
     },
     Tolerance {
+        scene: "gradients in boxes",
+        scale: 1.0,
+        mean: 1.003,
+        max: 74,
+        over_eight: 0.0388,
+    },
+    Tolerance {
+        scene: "gradients in boxes",
+        scale: 2.0,
+        mean: 0.544,
+        max: 81,
+        over_eight: 0.0201,
+    },
+    Tolerance {
+        scene: "gradients in text",
+        scale: 1.0,
+        mean: 5.665,
+        max: 243,
+        over_eight: 0.1215,
+    },
+    Tolerance {
+        scene: "gradients in text",
+        scale: 2.0,
+        mean: 1.424,
+        max: 171,
+        over_eight: 0.0511,
+    },
+    Tolerance {
         scene: "colr emoji",
         scale: 1.0,
         mean: 1.8799,
@@ -533,7 +561,7 @@ fn invalid_or_zero_blur_shadows_match_rounded_fills() {
         fills.push_op(PaintOp::FillRect {
             rect,
             radius: Corners::all(radius.min(rect.width().min(rect.height()) / 2.0)),
-            color,
+            brush: color.into(),
         });
     }
     for list in [&mut shadows, &mut fills] {
@@ -668,10 +696,10 @@ fn empty_fills_and_clips_preserve_the_visible_sibling() {
     let mut gpu = headless_device().map(|(device, queue, _)| {
         GpuRenderer::new(device, queue, side, side).expect("the test extent is valid")
     });
-    let fill = |rect, radius, color| PaintOp::FillRect {
+    let fill = |rect, radius, color: Color| PaintOp::FillRect {
         rect,
         radius,
-        color,
+        brush: color.into(),
     };
     let mut list = DisplayList::new();
     let outer = Rect::new(0.0, 0.0, 24.0, 16.0);
@@ -784,13 +812,13 @@ fn borders_without_an_inner_area_fill_only_their_outer_bounds() {
             rect: Rect::new(left, 2.0, right, 12.0),
             radius: Corners::ZERO,
             width: 5.0,
-            color: Color::BLACK,
+            brush: Color::BLACK.into(),
         });
         list.push_op(PaintOp::StrokeSides {
             rect: Rect::new(left, 14.0, right, 24.0),
             radius: Corners::ZERO,
             widths: Edges::xy(5.0, 1.0),
-            color: Color::BLACK,
+            brush: Color::BLACK.into(),
         });
     }
     list.finish();
@@ -852,7 +880,7 @@ fn opacity_groups_apply_each_fractional_clip_once() {
     let fill = |rect| PaintOp::FillRect {
         rect,
         radius: Corners::ZERO,
-        color: Color::WHITE,
+        brush: Color::WHITE.into(),
     };
     for (scale, offset, left, edge) in [(1.0, 0.0, 0.5, 0), (1.5, 1.0, 0.0, 1)] {
         let clip = Rect::new(left, 0.0, 16.0, 16.0);
@@ -921,6 +949,76 @@ fn opacity_groups_apply_each_fractional_clip_once() {
     }
 }
 
+/// The gradients are longer than their ramp has colors, so each color of the
+/// ramp shows, and a renderer that rounds another way puts an edge beside the
+/// pixel of the other one.
+#[test]
+fn a_hard_edge_of_a_gradient_lies_on_the_same_pixel_on_both_renderers() {
+    use smudge_core::app::FrameOutput;
+    use smudge_core::brush::{Extend, Gradient};
+    use smudge_core::geometry::{Corners, PixelRect, Point, Rect};
+    use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
+
+    let (width, height) = (1300, 340);
+    let Some((device, queue, _)) = headless_device() else {
+        return;
+    };
+    let (red, blue) = (Color::rgb(255, 0, 0), Color::rgb(0, 0, 255));
+    let fading = Color::rgba(0, 0, 255, 0);
+    let kinds = [
+        Gradient::linear(Point { x: 5.0, y: 0.0 }, Point { x: 628.0, y: 40.0 }),
+        Gradient::radial(Point { x: 20.0, y: 30.0 }, 611.0),
+        Gradient::conic(Point { x: 640.0, y: 150.0 }, 0.4),
+    ];
+    let mut list = DisplayList::new();
+    let mut gpu = GpuRenderer::new(device, queue, width, height).expect("the extent is valid");
+    let mut cpu = CpuRenderer::new(width, height);
+    for kind in kinds {
+        for extend in [Extend::Pad, Extend::Repeat, Extend::Reflect] {
+            let gradient = kind
+                .clone()
+                .with_stop(0.0, red)
+                .with_stop(0.37, blue)
+                .with_stop(0.37, red)
+                .with_stop(0.61, fading)
+                .with_stop(0.61, blue)
+                .with_stop(1.0, red)
+                .with_extend(extend);
+            list.clear();
+            list.push_op(PaintOp::FillRect {
+                rect: Rect::new(0.0, 0.0, width as f32, height as f32),
+                radius: Corners::ZERO,
+                brush: gradient.into(),
+            });
+            list.finish();
+            let frame = FrameOutput {
+                list: &list,
+                externals: &ExternalTable::default(),
+                damage: &[PixelRect {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                }],
+                full: true,
+                clear_color: Color::WHITE,
+                scale: 1.0,
+            };
+            cpu.render(&frame);
+            gpu.render(&frame);
+            let drawn = gpu.read_pixels().expect("GPU readback succeeded");
+            let pairs = cpu.pixels().chunks(4).zip(drawn.chunks(4));
+            let far = pairs.filter(|(one, other)| {
+                let mut channels = one.iter().zip(*other);
+                channels.any(|(one, other)| one.abs_diff(*other) > 2)
+            });
+            let far = far.count();
+            eprintln!("{extend:?}: {far} pixels differ");
+            assert!(far <= 60, "{far} pixels of {kind:?} {extend:?}");
+        }
+    }
+}
+
 /// A scene of square clips whose edges fall inside pixels at scales 1.25
 /// and 1.5, drawn through both renderers.
 ///
@@ -943,7 +1041,7 @@ fn a_fractional_clip_edge_blends_the_same_way_on_both_renderers() {
     let fill = |rect: Rect, color: Color| PaintOp::FillRect {
         rect,
         radius: Corners::ZERO,
-        color,
+        brush: color.into(),
     };
     let mut list = DisplayList::new();
     list.push_clip(Rect::new(0.0, 0.0, 200.0, 4.6));
@@ -1265,7 +1363,7 @@ fn corrupt_color_tables_draw_outlines_on_both_renderers() {
         let mut list = DisplayList::new();
         list.push_op(PaintOp::Glyphs {
             origin: Point::default(),
-            color: Color::BLACK,
+            brush: Color::BLACK.into(),
             run: Arc::new(GlyphRun {
                 font: FontBlob {
                     id: u64::MAX - index as u64,
@@ -2355,6 +2453,8 @@ fn scenes() -> &'static [Scene] {
         ("paths", paths),
         ("glows", glows),
         ("gradients", gradients),
+        ("gradients in boxes", gradients_in_boxes),
+        ("gradients in text", gradients_in_text),
     ]
 }
 
@@ -2458,6 +2558,40 @@ fn gradients() -> Element<Panel> {
     panel().child(at(0.0, 0.0, 200.0, 150.0).child(canvas.width(px(200.0)).height(px(150.0))))
 }
 
+/// The rectangles and borders with gradients that every renderer draws alike.
+fn gradients_in_boxes() -> Element<Panel> {
+    panel().child(at(0.0, 0.0, 200.0, 150.0).child(Element::new(GradientBoxes)))
+}
+
+struct GradientBoxes;
+
+impl smudge_core::widget::Widget for GradientBoxes {
+    fn paint(
+        &self,
+        _: &smudge_core::widget::PaintCx<'_>,
+        out: &mut Vec<smudge_core::paint::PaintOp>,
+    ) {
+        out.extend(smudge_test::gradients::boxes());
+    }
+}
+
+/// Text with gradients, of which one comes from a color font and one is bold.
+fn gradients_in_text() -> Element<Panel> {
+    use smudge_core::brush::BoxGradient;
+
+    let two = |gradient: BoxGradient| {
+        let gradient = gradient.with_color(Color::rgb(220, 30, 40));
+        gradient.with_color(Color::rgb(30, 70, 220))
+    };
+    text_lines()
+        .child(label("Gradient text").text_gradient(two(BoxGradient::linear(90.0))))
+        .child(
+            label("Bold and faint")
+                .font_weight(700)
+                .text_gradient(two(BoxGradient::linear(180.0)).with_color(Color::TRANSPARENT)),
+        )
+}
+
 /// A small deterministic generator for the grid scene's box colors.
 struct Rng(u64);
 
@@ -2538,7 +2672,7 @@ fn single_color_glyph(
     let mut list = DisplayList::new();
     list.push_op(PaintOp::Glyphs {
         origin: Point::default(),
-        color: Color::BLACK,
+        brush: Color::BLACK.into(),
         run: Arc::new(GlyphRun {
             font: FontBlob {
                 id: identity,
@@ -2795,7 +2929,7 @@ fn a_color_glyph_fades_as_one_picture_and_repaints_in_damage() {
         }
         list.push_op(PaintOp::Glyphs {
             origin: Point::default(),
-            color: Color::rgba(0, 0, 255, if outer_group { 255 } else { alpha }),
+            brush: Color::rgba(0, 0, 255, if outer_group { 255 } else { alpha }).into(),
             run: Arc::new(GlyphRun {
                 font: FontBlob {
                     id: 9_319,
@@ -2898,7 +3032,7 @@ fn the_native_ebdt_mask_has_the_same_tint_and_placement_on_both_renderers() {
     let mut list = DisplayList::new();
     list.push_op(PaintOp::Glyphs {
         origin: Point::default(),
-        color: Color::rgba(20, 110, 220, 128),
+        brush: Color::rgba(20, 110, 220, 128).into(),
         run: Arc::new(GlyphRun {
             font: FontBlob {
                 id: 9_320,

@@ -170,7 +170,7 @@ fn fill(out: &mut Vec<PaintOp>, rect: Rect, color: Color) {
         out.push(PaintOp::FillRect {
             rect,
             radius: Corners::ZERO,
-            color,
+            brush: color.into(),
         });
     }
 }
@@ -425,7 +425,7 @@ impl Shapes {
             let font = &self.fonts[group.font as usize];
             out.push(PaintOp::Glyphs {
                 origin: origin_of_text,
-                color: group.color,
+                brush: group.color.into(),
                 run: Arc::new(GlyphRun {
                     font: font.font.clone(),
                     coords: font.coords.clone(),

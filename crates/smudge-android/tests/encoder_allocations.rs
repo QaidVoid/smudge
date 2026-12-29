@@ -74,14 +74,14 @@ fn scene(view: PaintOp) -> DisplayList {
             list.push_op(PaintOp::FillRect {
                 rect,
                 radius: Corners::all(radius),
-                color,
+                brush: color.into(),
             });
         }
         list.push_op(PaintOp::StrokeSides {
             rect,
             radius: Corners::all(4.0),
             widths: Edges::all(1.5),
-            color,
+            brush: color.into(),
         });
         list.pop_group();
         list.push_op(PaintOp::Shadow {

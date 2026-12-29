@@ -24,7 +24,7 @@
 //! ```
 
 use crate::brush::Brush;
-use crate::geometry::{Point, Rect};
+use crate::geometry::{Corners, Point, Rect};
 
 /// How far from the origin, in logical pixels, every point of a path must
 /// lie for the path to draw. A path that reaches further draws nothing, so
@@ -272,6 +272,25 @@ impl Path {
         } else {
             path.close()
         }
+    }
+
+    /// Creates a closed rectangle whose corners are quarter circles of `radii`.
+    /// It starts at the left end of the upper left corner and runs clockwise.
+    /// A radius is held between zero and half the shorter side.
+    pub fn rounded_rect(rect: Rect, radii: Corners) -> Path {
+        use std::f32::consts::{FRAC_PI_2, PI};
+
+        let most = (rect.width().min(rect.height()) / 2.0).max(0.0);
+        let fit = |radius: f32| radius.max(0.0).min(most);
+        let corner = |path: Path, x: f32, y: f32, r: f32, start: f32| {
+            path.arc(Point { x, y }, Point { x: r, y: r }, start, FRAC_PI_2)
+        };
+        let (tl, tr) = (fit(radii.top_left), fit(radii.top_right));
+        let (br, bl) = (fit(radii.bottom_right), fit(radii.bottom_left));
+        let path = corner(Path::new(), rect.x0 + tl, rect.y0 + tl, tl, PI);
+        let path = corner(path, rect.x1 - tr, rect.y0 + tr, tr, -FRAC_PI_2);
+        let path = corner(path, rect.x1 - br, rect.y1 - br, br, 0.0);
+        corner(path, rect.x0 + bl, rect.y1 - bl, bl, FRAC_PI_2).close()
     }
 
     /// Creates a closed circle around `center` with `radius`.

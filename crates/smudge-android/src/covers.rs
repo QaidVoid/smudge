@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use smudge_core::app::FrameOutput;
 use smudge_core::brush::Brush;
-use smudge_core::geometry::{Color, Corners, Rect};
+use smudge_core::geometry::{Corners, Rect};
 use smudge_core::paint::{DisplayItem, PaintOp, Shift};
 use smudge_core::style::Edges;
 
@@ -159,30 +159,29 @@ struct Cover {
 fn painted(op: &PaintOp, shows: bool) -> Option<Cover> {
     let one = |rect: Rect, paints: bool| paints.then_some(Cover { rect, hole: None });
     match op {
-        PaintOp::FillRect { rect, color, .. } => one(*rect, color.a > 0 && is_wide(*rect)),
+        PaintOp::FillRect { rect, brush, .. } => one(*rect, brush.draws() && is_wide(*rect)),
         PaintOp::StrokeRect {
             rect,
             radius,
             width,
-            color,
-        } => border(*rect, *radius, Edges::all(*width), *color),
+            brush,
+        } => border(*rect, *radius, Edges::all(*width), brush),
         PaintOp::StrokeSides {
             rect,
             radius,
             widths,
-            color,
-        } => border(*rect, *radius, *widths, *color),
-        PaintOp::Glyphs { color, run, .. } => {
+            brush,
+        } => border(*rect, *radius, *widths, brush),
+        PaintOp::Glyphs { brush, run, .. } => {
             let ink = op.bounds();
             let ink = Rect::new(ink.x0 + 1.0, ink.y0 + 1.0, ink.x1 - 1.0, ink.y1 - 1.0);
-            one(ink, !run.glyphs.is_empty() && color.a > 0)
+            one(ink, !run.glyphs.is_empty() && brush.draws())
         }
         PaintOp::Image { rect, tint, .. } => one(*rect, tint.is_none_or(|tint| tint.a > 0)),
         PaintOp::Path(paint) => {
-            let shows = |brush: &Brush| brush.color().is_none_or(|color| color.a > 0);
             let stroke = paint.stroke.as_ref().map(|stroke| &stroke.brush);
             let mut brushes = paint.fill.iter().chain(stroke);
-            one(paint.bounds(), brushes.any(shows))
+            one(paint.bounds(), brushes.any(Brush::draws))
         }
         PaintOp::External { rect, .. } => one(*rect, shows),
         _ => None,
@@ -191,11 +190,11 @@ fn painted(op: &PaintOp, shows: bool) -> Option<Cover> {
 
 /// Returns where a border covers something: between its outline and the hole that
 /// the sides which are more than a line leave.
-fn border(rect: Rect, radius: Corners, widths: Edges<f32>, color: Color) -> Option<Cover> {
+fn border(rect: Rect, radius: Corners, widths: Edges<f32>, brush: &Brush) -> Option<Cover> {
     let wide = |width: f32| if width > LINE { width } else { 0.0 };
     let [left, top, right, bottom] =
         [widths.left, widths.top, widths.right, widths.bottom].map(wide);
-    if color.a == 0 || [left, top, right, bottom] == [0.0; 4] {
+    if !brush.draws() || [left, top, right, bottom] == [0.0; 4] {
         return None;
     }
     let most = rect.width().min(rect.height()) / 2.0;

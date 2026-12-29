@@ -119,7 +119,7 @@ impl Scene {
 
     fn fills(&mut self, ink: Color) -> usize {
         self.window.app().display_list().items().iter().filter(|item| {
-            matches!(item, DisplayItem::Op(PaintOp::FillRect {color, ..}) if *color == ink)
+            matches!(item, DisplayItem::Op(PaintOp::FillRect {brush: smudge_core::brush::Brush::Solid(color), ..}) if *color == ink)
         }).count()
     }
 }
@@ -446,7 +446,12 @@ fn diff_gutters_use_muted_ink_until_the_app_overrides_them() {
                 .expect("visible text on the context row")
                 .bounds;
             let ink = list.items().iter().find_map(|item| {
-                let DisplayItem::Op(PaintOp::Glyphs { origin, color, run }) = item else {
+                let DisplayItem::Op(PaintOp::Glyphs {
+                    origin,
+                    brush: smudge_core::brush::Brush::Solid(color),
+                    run,
+                }) = item
+                else {
                     return None;
                 };
                 let glyph = run.glyphs.first()?;

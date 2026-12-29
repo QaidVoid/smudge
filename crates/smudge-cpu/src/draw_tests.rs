@@ -92,7 +92,7 @@ fn shadow_zero_blur_matches_rounded_fill() {
                 PaintOp::FillRect {
                     rect,
                     radius: Corners::all(radius),
-                    color: COLOR,
+                    brush: COLOR.into(),
                 },
                 scale,
             );
@@ -122,7 +122,7 @@ fn a_square_fill_covers_every_pixel_by_its_area() {
             PaintOp::FillRect {
                 rect,
                 radius: Corners::ZERO,
-                color: Color::BLACK,
+                brush: Color::BLACK.into(),
             },
             scale,
         );
@@ -158,7 +158,7 @@ fn a_square_corner_beside_rounded_ones_covers_its_area() {
                 top_left: 0.0,
                 ..Corners::all(6.0)
             },
-            color: Color::BLACK,
+            brush: Color::BLACK.into(),
         },
         1.0,
     );
@@ -166,7 +166,7 @@ fn a_square_corner_beside_rounded_ones_covers_its_area() {
         PaintOp::FillRect {
             rect,
             radius: Corners::all(6.0),
-            color: Color::BLACK,
+            brush: Color::BLACK.into(),
         },
         1.0,
     );

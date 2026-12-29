@@ -137,7 +137,7 @@ fn an_output_that_differs_from_the_frame_has_no_key() {
     list.push_op(PaintOp::FillRect {
         rect: Rect::new(0.0, 0.0, 5.0, 5.0),
         radius: Corners::ZERO,
-        color: Color::BLACK,
+        brush: Color::BLACK.into(),
     });
     let more = FrameOutput {
         list: &list,

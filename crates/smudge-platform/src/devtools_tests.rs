@@ -579,7 +579,7 @@ fn boxed(at: Rect) -> DisplayList {
     list.push_op(PaintOp::FillRect {
         rect: at,
         radius: Corners::all(0.0),
-        color: Color::rgb(30, 90, 200),
+        brush: Color::rgb(30, 90, 200).into(),
     });
     list
 }
@@ -717,7 +717,7 @@ fn tints(devtools: &mut Devtools) -> bool {
     output.list.items().iter().any(|item| {
         matches!(
             item,
-            DisplayItem::Op(PaintOp::FillRect { color, .. }) if *color == Color::rgba(255, 64, 64, 96)
+            DisplayItem::Op(PaintOp::FillRect { brush: smudge_core::brush::Brush::Solid(color), .. }) if *color == Color::rgba(255, 64, 64, 96)
         )
     })
 }
@@ -761,11 +761,10 @@ fn flash_opacities(devtools: &mut Devtools) -> Vec<u8> {
         .items()
         .iter()
         .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::FillRect { color, .. })
-                if (color.r, color.g, color.b) == (70, 210, 120) =>
-            {
-                Some(color.a)
-            }
+            DisplayItem::Op(PaintOp::FillRect {
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            }) if (color.r, color.g, color.b) == (70, 210, 120) => Some(color.a),
             _ => None,
         })
         .collect()
@@ -864,9 +863,11 @@ fn outlines(devtools: &mut Devtools) -> Vec<Rect> {
         .items()
         .iter()
         .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::StrokeRect { rect, color, .. }) if depths.contains(color) => {
-                Some(*rect)
-            }
+            DisplayItem::Op(PaintOp::StrokeRect {
+                rect,
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            }) if depths.contains(color) => Some(*rect),
             _ => None,
         })
         .collect()
@@ -1796,7 +1797,11 @@ fn the_hit_testing_overlay_outlines_what_takes_a_press() {
         .items()
         .iter()
         .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::StrokeRect { rect, color, .. }) => Some((*rect, *color)),
+            DisplayItem::Op(PaintOp::StrokeRect {
+                rect,
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            }) => Some((*rect, *color)),
             _ => None,
         })
         .collect();

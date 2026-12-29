@@ -32,7 +32,7 @@ impl Widget for Beacon {
         out.push(PaintOp::FillRect {
             rect: cx.rect,
             radius: Corners::ZERO,
-            color: Color::rgb(200, 30, 30),
+            brush: Color::rgb(200, 30, 30).into(),
         });
     }
 
@@ -97,7 +97,7 @@ impl Widget for Stopwatch {
         out.push(PaintOp::FillRect {
             rect: cx.rect,
             radius: Corners::ZERO,
-            color: Color::rgb(200, 30, 30),
+            brush: Color::rgb(200, 30, 30).into(),
         });
     }
 

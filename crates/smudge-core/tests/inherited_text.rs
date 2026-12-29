@@ -32,7 +32,7 @@ impl Widget for Ink {
         out.push(PaintOp::FillRect {
             rect: cx.rect,
             radius: Corners::ZERO,
-            color: cx.text().color,
+            brush: (cx.text().color).into(),
         });
     }
 }
@@ -120,7 +120,7 @@ impl Widget for Bar {
         out.push(PaintOp::FillRect {
             rect,
             radius: Corners::ZERO,
-            color: BLUE,
+            brush: BLUE.into(),
         });
     }
 }
@@ -496,13 +496,14 @@ fn an_authored_size_change_with_identical_metrics_repaints_only_its_reader() {
             out.push(PaintOp::FillRect {
                 rect: cx.rect,
                 radius: Corners::ZERO,
-                color: if cx.style.text.weight.is_some() && cx.style.text.family.is_some() {
+                brush: (if cx.style.text.weight.is_some() && cx.style.text.family.is_some() {
                     Color::BLACK
                 } else if cx.style.font_size_in_em {
                     BLUE
                 } else {
                     RED
-                },
+                })
+                .into(),
             });
         }
     }
@@ -563,7 +564,7 @@ impl Widget for StyleInk {
         out.push(PaintOp::FillRect {
             rect: cx.rect,
             radius: Corners::ZERO,
-            color,
+            brush: color.into(),
         });
     }
 }

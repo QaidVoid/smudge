@@ -299,7 +299,11 @@ fn a_selectable_rtl_cut_highlights_only_visible_clusters_but_copies_all_text() {
         .items()
         .iter()
         .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if color.a == 96 => Some(*rect),
+            DisplayItem::Op(PaintOp::FillRect {
+                rect,
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            }) if color.a == 96 => Some(*rect),
             _ => None,
         })
         .collect();
@@ -343,7 +347,11 @@ fn a_natural_rtl_cut_does_not_highlight_a_hidden_newline() {
         .items()
         .iter()
         .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if color.a == 96 => Some(*rect),
+            DisplayItem::Op(PaintOp::FillRect {
+                rect,
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            }) if color.a == 96 => Some(*rect),
             _ => None,
         })
         .collect();
@@ -902,7 +910,11 @@ fn selecting_only_an_rtl_paragraph_break_does_not_cover_latin_text() {
         .items()
         .iter()
         .find_map(|item| match item {
-            DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if color.a == 96 => Some(*rect),
+            DisplayItem::Op(PaintOp::FillRect {
+                rect,
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            }) if color.a == 96 => Some(*rect),
             _ => None,
         })
         .expect("the selected line break is highlighted");
@@ -1087,7 +1099,7 @@ fn rtl_caret_and_selection_use_the_same_line_at_a_bidi_boundary_after_a_wrap() {
         (latin.start, hebrew.start)
     );
     assert!(harness.app().frame().list.items().iter().any(|item| {
-        matches!(item, DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if color.a == 96 && rect.y0 < row && rect.y1 > row && rect.width() >= hebrew.bounds.width() - 0.02)
+        matches!(item, DisplayItem::Op(PaintOp::FillRect { rect, brush: smudge_core::brush::Brush::Solid(color), .. }) if color.a == 96 && rect.y0 < row && rect.y1 > row && rect.width() >= hebrew.bounds.width() - 0.02)
     }), "selection covers the Hebrew run on the current row");
 }
 
@@ -1397,7 +1409,7 @@ fn selectable_rtl_blocks_highlight_the_selected_run_after_a_wrap() {
             (hebrew.start, latin.start)
         );
         assert!(harness.app().frame().list.items().iter().any(|item| {
-            matches!(item, DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if color.a == 96 && rect.y0 < y && rect.y1 > y && rect.width() >= hebrew.bounds.width() - 0.02)
+            matches!(item, DisplayItem::Op(PaintOp::FillRect { rect, brush: smudge_core::brush::Brush::Solid(color), .. }) if color.a == 96 && rect.y0 < y && rect.y1 > y && rect.width() >= hebrew.bounds.width() - 0.02)
         }), "the selected run paints on the second row (rich: {rich})");
     }
 }
@@ -2669,9 +2681,11 @@ fn a_selection_in_a_cut_line_ends_at_the_ellipsis() {
             .items()
             .iter()
             .filter_map(|item| match item {
-                DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if color.a == 96 => {
-                    Some(*rect)
-                }
+                DisplayItem::Op(PaintOp::FillRect {
+                    rect,
+                    brush: smudge_core::brush::Brush::Solid(color),
+                    ..
+                }) if color.a == 96 => Some(*rect),
                 _ => None,
             })
             .filter(|rect| rect.y1 > y)

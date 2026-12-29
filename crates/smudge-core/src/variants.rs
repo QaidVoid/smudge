@@ -40,11 +40,12 @@
 use std::rc::Rc;
 
 use crate::animation::Spring;
+use crate::brush::BoxGradient;
 use crate::geometry::Size;
 use crate::path::{Dash, LineCap, LineJoin};
 use crate::style::{
-    Align, Direction, Display, EdgeValues, Edges, FontFamilies, Justify, Length, Overflow,
-    Position, PropSet, Shadow, Style, StyleField, TextAlign, Track,
+    Align, Direction, Display, EdgeValues, Edges, FontFamilies, GradientSlot, Justify, Length,
+    Overflow, Position, PropSet, Shadow, Style, StyleField, TextAlign, Track,
 };
 use crate::theme::{ColorValue, CornerValues, LengthValue, RadiusValue, Spacing};
 
@@ -381,7 +382,19 @@ impl PatchBuilder {
     pub fn background(self, color: impl Into<ColorValue>) -> Self {
         let color = color.into();
         self.push(StyleField::Background, move |style| {
-            style.paint.background = Some(color)
+            style.paint.background = Some(color);
+            style.paint.set_gradient(GradientSlot::Background, None);
+        })
+    }
+
+    /// Fills the node with a gradient in the place of a color.
+    pub fn background_gradient(self, gradient: BoxGradient) -> Self {
+        let gradient = Rc::new(gradient);
+        self.push(StyleField::Background, move |style| {
+            style.paint.background = Some(gradient.stand_in());
+            style
+                .paint
+                .set_gradient(GradientSlot::Background, Some(gradient.clone()));
         })
     }
 
@@ -394,7 +407,19 @@ impl PatchBuilder {
     pub fn border_color(self, color: impl Into<ColorValue>) -> Self {
         let color = color.into();
         self.push(StyleField::BorderColor, move |style| {
-            style.paint.border_color = Some(color)
+            style.paint.border_color = Some(color);
+            style.paint.set_gradient(GradientSlot::Border, None);
+        })
+    }
+
+    /// Paints the border with a gradient in the place of a color.
+    pub fn border_gradient(self, gradient: BoxGradient) -> Self {
+        let gradient = Rc::new(gradient);
+        self.push(StyleField::BorderColor, move |style| {
+            style.paint.border_color = Some(gradient.stand_in());
+            style
+                .paint
+                .set_gradient(GradientSlot::Border, Some(gradient.clone()));
         })
     }
 
@@ -434,7 +459,20 @@ impl PatchBuilder {
     pub fn text_color(self, color: impl Into<ColorValue>) -> Self {
         let color = color.into();
         self.push(StyleField::TextColor, move |style| {
-            style.text.color = Some(color)
+            style.text.color = Some(color);
+            style.paint.set_gradient(GradientSlot::Text, None);
+        })
+    }
+
+    /// Paints the text of this node, and not that of its descendants, with a
+    /// gradient in the place of a color.
+    pub fn text_gradient(self, gradient: BoxGradient) -> Self {
+        let gradient = Rc::new(gradient);
+        self.push(StyleField::TextColor, move |style| {
+            style.text.color = Some(gradient.stand_in());
+            style
+                .paint
+                .set_gradient(GradientSlot::Text, Some(gradient.clone()));
         })
     }
 

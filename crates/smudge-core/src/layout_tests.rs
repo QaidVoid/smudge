@@ -1051,7 +1051,7 @@ impl Widget for Recorder {
         out.push(PaintOp::FillRect {
             rect: cx.rect,
             radius: Corners::ZERO,
-            color: Color::BLACK,
+            brush: Color::BLACK.into(),
         });
     }
 }

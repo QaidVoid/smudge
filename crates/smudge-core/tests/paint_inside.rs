@@ -32,7 +32,7 @@ impl Widget for Spill {
                     cx.rect.y0 + content.y1,
                 ),
                 radius: Corners::all(0.0),
-                color: Color::rgb(0, 0, 255),
+                brush: Color::rgb(0, 0, 255).into(),
             });
         }
     }

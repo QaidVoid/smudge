@@ -354,7 +354,7 @@ impl Widget for InsetMarker {
         out.push(PaintOp::FillRect {
             rect: self.content,
             radius: Corners::ZERO,
-            color: Color::rgb(48, 99, 190),
+            brush: Color::rgb(48, 99, 190).into(),
         });
     }
 }
@@ -620,7 +620,7 @@ A blur hides small details, so a renderer draws the line into a small mask, blur
 
 A path that changes needs a new mask in that frame. This is made on the CPU by every renderer and takes time that grows with the area of the mask, so a narrow blur along a large path costs most. For a line that grows in every frame, use a wide blur, or give the glow only to the last piece of the line, as a short path of its own.
 
-`fill`, `Stroke::new` and `PathPaint` take a `Gradient` wherever they take a color. `Gradient::linear` runs along a line, `Gradient::radial` from a center outwards, and `Gradient::conic` around a center, all in the canvas's coordinates. Each `with_stop` adds a color at an offset between zero and one along that way, and two stops at one offset make a hard edge. `with_extend` takes an `Extend` from `smudge::core::brush`, which says what lies beyond the ends: the last color, or the colors again, forwards or in turns. A gradient without stops draws nothing. The alpha is part of what blends, so a gradient into `Color::TRANSPARENT` only fades. A blurred stroke takes the gradient too, so this line and its glow fade towards their old end. The CPU renderer and the GPU renderer draw a gradient in 512 steps, so a stripe narrower than one of them can vanish, and a blurred stroke takes its colors at the coarse resolution of its blur:
+`fill`, `fill_rect`, `stroke_rect`, `Stroke::new` and `PathPaint` take a `Gradient` wherever they take a color. For the box of an element, a style has [gradients of its own](./styling#gradients). `Gradient::linear` runs along a line, `Gradient::radial` from a center outwards, and `Gradient::conic` around a center, all in the canvas's coordinates. Each `with_stop` adds a color at an offset between zero and one along that way, and two stops at one offset make a hard edge. `with_extend` takes an `Extend` from `smudge::core::brush`, which says what lies beyond the ends: the last color, or the colors again, forwards or in turns. A gradient without stops draws nothing. The alpha is part of what blends, so a gradient into `Color::TRANSPARENT` only fades. A blurred stroke takes the gradient too, so this line and its glow fade towards their old end. The CPU renderer and the GPU renderer draw a gradient in 512 steps, so a stripe narrower than one of them can vanish, and a blurred stroke takes its colors at the coarse resolution of its blur:
 
 ```rust
 let line = Path::polyline([

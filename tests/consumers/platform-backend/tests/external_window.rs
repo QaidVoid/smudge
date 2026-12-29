@@ -565,7 +565,7 @@ fn moves() -> Loop {
             out.push(PaintOp::FillRect {
                 rect: Rect::new(0.0, 0.0, width, 20.0),
                 radius: Corners::ZERO,
-                color: BAR,
+                brush: BAR.into(),
             });
         }
 

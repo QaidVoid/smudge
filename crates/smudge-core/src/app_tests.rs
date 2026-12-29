@@ -258,7 +258,7 @@ fn a_layout_handler_updates_paint_on_the_same_frame() {
     let output = app.frame();
     assert!(
         output.list.items().iter().any(|item| matches!(item,
-            DisplayItem::Op(PaintOp::FillRect { rect, color, .. })
+            DisplayItem::Op(PaintOp::FillRect { rect, brush: crate::brush::Brush::Solid(color), .. })
                 if *rect == Rect::new(0.0, 9.0, 48.0, 15.0) && *color == Color::rgb(13, 21, 34)
         )),
         "the first frame uses both the new geometry and its on-layout paint style"

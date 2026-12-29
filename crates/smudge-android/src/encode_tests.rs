@@ -72,7 +72,7 @@ fn rounded(rect: Rect, radius: Corners) -> PaintOp {
     PaintOp::FillRect {
         rect,
         radius,
-        color: RED,
+        brush: RED.into(),
     }
 }
 
@@ -81,7 +81,7 @@ fn border(rect: Rect, radius: f32, width: f32) -> PaintOp {
         rect,
         radius: Corners::all(radius),
         width,
-        color: RED,
+        brush: RED.into(),
     }
 }
 
@@ -150,7 +150,7 @@ fn a_corner_between_two_widths_is_an_ellipse_or_square() {
             right: 8.0,
             bottom: f32::NAN,
         },
-        color: RED,
+        brush: RED.into(),
     };
     let (ints, floats) = drawn(1.0, |list| list.push_op(sides));
     assert_eq!(ints, [wire::RING, RED_ARGB]);
@@ -170,7 +170,7 @@ fn a_wide_side_cuts_the_corners_of_the_other_one_and_keeps_their_centers() {
             right,
             bottom,
         },
-        color: RED,
+        brush: RED.into(),
     };
     for (widths, whole, across, down, inner) in [
         (
@@ -214,7 +214,7 @@ fn an_operation_that_shows_nothing_writes_nothing() {
     let transparent = PaintOp::FillRect {
         rect: Rect::new(0.0, 0.0, 10.0, 10.0),
         radius: Corners::ZERO,
-        color: CLEAR,
+        brush: CLEAR.into(),
     };
     let hidden = [
         transparent,
@@ -995,4 +995,103 @@ fn a_hosted_view_without_a_height_has_its_place_and_width_but_is_not_drawn() {
     };
     assert_eq!(place(20.0), [7, 10, 20, 60, 20, 0, 50, 1]);
     assert_eq!(place(40.0), [7, 10, 40, 60, 40, 0, 50, 1]);
+}
+
+/// A gradient from red to blue across a rectangle.
+fn shaded(rect: Rect) -> Brush {
+    let gradient = Gradient::linear(Point { x: rect.x0, y: 0.0 }, Point { x: rect.x1, y: 0.0 });
+    let gradient = gradient.with_stop(0.0, RED);
+    gradient.with_stop(1.0, Color::rgb(0, 0, 255)).into()
+}
+
+const BLACK_ARGB: i32 = 0xff00_0000_u32 as i32;
+
+#[test]
+fn a_rectangle_with_a_gradient_is_a_path_between_the_same_edges() {
+    let rect = Rect::new(10.0, 5.0, 30.0, 25.0);
+    let op = PaintOp::FillRect {
+        rect,
+        radius: Corners::all(3.0),
+        brush: shaded(rect),
+    };
+    let commands = commands_of(|list| list.push_op(op.clone()));
+    assert_eq!(commands, [wire::FILL_PATH, 0, BLACK_ARGB, 1]);
+    let faded = commands_of(|list| {
+        list.push_group(0.5);
+        list.push_op(op);
+        list.pop_group();
+    });
+    assert_eq!(faded, [wire::FILL_PATH, 0, 0x8000_0000_u32 as i32, 1]);
+}
+
+#[test]
+fn a_border_with_a_gradient_is_the_mask_of_it() {
+    let rect = Rect::new(10.0, 5.0, 30.0, 25.0);
+    let op = PaintOp::StrokeRect {
+        rect,
+        radius: Corners::ZERO,
+        width: 2.0,
+        brush: shaded(rect),
+    };
+    let commands = commands_of(|list| list.push_op(op));
+    let expected = [
+        [wire::GROUP, 255, wire::RING, BLACK_ARGB].as_slice(),
+        &[wire::MASK_PATH, 0, BLACK_ARGB, 1, wire::RESTORE],
+    ];
+    assert_eq!(commands, expected.concat());
+}
+
+#[test]
+fn letters_are_the_mask_of_a_gradient_and_emoji_keep_their_colors() {
+    let mut fonts = TextSystem::bundled_only();
+    let added = fonts.register_font(smudge_test::COLR_FONT);
+    added.expect("the font is readable");
+    fonts.install();
+    let style = TextStyle {
+        family: smudge_text::FontFamily::named(smudge_test::COLR_FAMILY),
+        ..TextStyle::default()
+    };
+    let glyphs = |text: &str, style: &TextStyle| {
+        let runs = TextLayout::new(text, style, None).paint_runs();
+        let place = Rect::new(4.0, 4.0, 60.0, 20.0);
+        let ops = glyph_ops(runs, place.origin(), shaded(place));
+        commands_of(|list| list.extend_ops(&ops))
+    };
+    let letters = glyphs("ab", &TextStyle::default());
+    assert_eq!(letters[..3], [wire::GROUP, 255, wire::GLYPHS]);
+    assert_eq!(letters[4], BLACK_ARGB, "a mask, which has no color");
+    assert_eq!(letters[6], wire::MASK_PATH);
+    assert_eq!(letters[10..], [wire::RESTORE]);
+    let emoji = glyphs("\u{1f600}", &style);
+    assert_eq!(emoji[0], wire::GLYPHS, "no mask: {emoji:?}");
+}
+
+#[test]
+fn a_gradient_that_shows_nothing_writes_nothing() {
+    let rect = Rect::new(10.0, 5.0, 30.0, 25.0);
+    let clear = |brush: Brush| {
+        commands_of(|list| {
+            list.push_op(PaintOp::FillRect {
+                rect,
+                radius: Corners::ZERO,
+                brush: brush.clone(),
+            });
+            let (radius, width) = (Corners::ZERO, 0.0);
+            list.push_op(PaintOp::StrokeRect {
+                rect,
+                radius,
+                width,
+                brush: shaded(rect),
+            });
+        })
+    };
+    let ends = [Point::default(), Point { x: 9.0, y: 9.0 }];
+    let none = Gradient::linear(ends[0], ends[1]);
+    let clear_stops = none
+        .clone()
+        .with_stop(0.0, Color::TRANSPARENT)
+        .with_stop(1.0, Color::rgba(9, 9, 9, 0));
+    for gradient in [none, clear_stops] {
+        assert_eq!(clear(gradient.into()), []);
+    }
 }

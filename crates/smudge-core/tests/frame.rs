@@ -67,7 +67,7 @@ fn fill(rect: Rect, color: Color) -> PaintOp {
     PaintOp::FillRect {
         rect,
         radius: Corners::ZERO,
-        color,
+        brush: color.into(),
     }
 }
 
@@ -1042,7 +1042,7 @@ fn a_layout_submitted_reveal_batch_drains_before_paint() {
     let output = app.frame();
     assert_eq!(calls.get(), 100);
     assert!(output.list.items().iter().any(|item| matches!(item,
-        DisplayItem::Op(PaintOp::FillRect { color, .. }) if *color == Color::BLACK)));
+        DisplayItem::Op(PaintOp::FillRect { brush: smudge_core::brush::Brush::Solid(color), .. }) if *color == Color::BLACK)));
     assert!(!app.needs_frame());
 }
 
@@ -1248,7 +1248,7 @@ fn a_layout_mark_with_the_same_measure_only_repaints() {
     assert_eq!(app.stats().nodes_painted, 1);
     assert!(shown.items.iter().any(|item| matches!(
         item,
-        DisplayItem::Op(PaintOp::FillRect { color, .. }) if *color == Color::rgb(9, 0, 0)
+        DisplayItem::Op(PaintOp::FillRect { brush: smudge_core::brush::Brush::Solid(color), .. }) if *color == Color::rgb(9, 0, 0)
     )));
 
     content.set((9, Size::new(30.0, 25.0)));

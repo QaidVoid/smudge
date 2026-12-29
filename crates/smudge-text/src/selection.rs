@@ -1742,7 +1742,7 @@ pub(crate) fn paint_selected<B: Brush>(
             out.push(PaintOp::FillRect {
                 rect,
                 radius: Corners::ZERO,
-                color,
+                brush: color.into(),
             });
         }
     });
@@ -1861,7 +1861,7 @@ pub(crate) fn paint_rich_selected(
                             origin.y + rect.y1,
                         ),
                         radius: Corners::ZERO,
-                        color,
+                        brush: color.into(),
                     });
                 }
             };

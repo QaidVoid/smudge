@@ -8,7 +8,7 @@ use crate::paint::{DisplayList, PaintOp, Shift};
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(
-        size_of::<super::DisplayItem>() <= 56,
+        size_of::<super::DisplayItem>() <= 64,
         "an item of the display list has grown"
     );
 };
@@ -17,7 +17,7 @@ fn fill() -> PaintOp {
     PaintOp::FillRect {
         rect: Rect::new(0.0, 0.0, 10.0, 10.0),
         radius: Corners::ZERO,
-        color: Color::BLACK,
+        brush: Color::BLACK.into(),
     }
 }
 

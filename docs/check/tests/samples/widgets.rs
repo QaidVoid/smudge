@@ -189,7 +189,7 @@ fn widget_layout_hook() {
             out.push(PaintOp::FillRect {
                 rect: self.content,
                 radius: Corners::ZERO,
-                color: Color::rgb(48, 99, 190),
+                brush: Color::rgb(48, 99, 190).into(),
             });
         }
     }

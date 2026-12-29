@@ -251,7 +251,7 @@ fn switching_theme_recolors_highlighted_code_without_layout() {
     assert!(
         glyphs(&mut harness)
             .iter()
-            .any(|run| run.color == light.color(ColorToken::CODE_KEYWORD))
+            .any(|run| run.color() == light.color(ColorToken::CODE_KEYWORD))
     );
     harness
         .app()
@@ -262,7 +262,7 @@ fn switching_theme_recolors_highlighted_code_without_layout() {
     assert!(
         glyphs(&mut harness)
             .iter()
-            .any(|run| run.color == dark.color(ColorToken::CODE_KEYWORD))
+            .any(|run| run.color() == dark.color(ColorToken::CODE_KEYWORD))
     );
     harness.assert_matches_full_repaint();
 }
@@ -337,7 +337,7 @@ fn inherited_metrics_move_retained_lines_and_remeasure_the_unmounted_prefix() {
         assert!(
             glyphs(&mut harness)
                 .iter()
-                .any(|run| run.color == color.get())
+                .any(|run| run.color() == color.get())
         );
         size.set(24.0);
         assert!(harness.frame().layout_ran);

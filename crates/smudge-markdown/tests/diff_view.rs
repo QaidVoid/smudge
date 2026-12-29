@@ -176,9 +176,11 @@ fn row_fill(harness: &mut Harness, y: f32) -> Color {
         .iter()
         .rev()
         .find_map(|item| match item {
-            DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if rect.contains(point) => {
-                Some(*color)
-            }
+            DisplayItem::Op(PaintOp::FillRect {
+                rect,
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            }) if rect.contains(point) => Some(*color),
             _ => None,
         })
         .unwrap_or_else(|| panic!("no row fill at {point:?}"))
@@ -313,11 +315,11 @@ fn a_timestamped_deletion_paints_the_same_syntax_colors_as_a_plain_one() {
             .items()
             .iter()
             .filter_map(|item| match item {
-                DisplayItem::Op(PaintOp::Glyphs { origin, color, run })
-                    if origin.y + run.glyphs[0].y >= row.y0 =>
-                {
-                    Some((run.glyphs.len(), *color))
-                }
+                DisplayItem::Op(PaintOp::Glyphs {
+                    origin,
+                    brush: smudge_core::brush::Brush::Solid(color),
+                    run,
+                }) if origin.y + run.glyphs[0].y >= row.y0 => Some((run.glyphs.len(), *color)),
                 _ => None,
             })
             .collect()

@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use smudge_core::app::FrameOutput;
+use smudge_core::brush::Gradient;
 use smudge_core::geometry::{Color, Corners, Point, Rect};
 use smudge_core::paint::{DisplayList, External, ExternalTable, PaintOp};
 
@@ -14,7 +15,7 @@ fn fill(rect: Rect, color: Color) -> PaintOp {
     PaintOp::FillRect {
         rect,
         radius: Corners::ZERO,
-        color,
+        brush: color.into(),
     }
 }
 
@@ -64,7 +65,7 @@ fn what_covers_a_part_or_no_plain_rectangle_does_not_count() {
     let rounded = PaintOp::FillRect {
         rect: HEADER,
         radius: Corners::all(8.0),
-        color: NIGHT,
+        brush: NIGHT.into(),
     };
     assert_eq!(read(|list| list.push_op(rounded)), [true, true]);
     let id = ExternalTable::default().insert(Rc::new(External::new(1, 0, None, None)));
@@ -160,4 +161,23 @@ fn icons_are_dark_where_black_shows_better() {
         let icons = read(|list| list.push_op(fill(ALL, color)));
         assert_eq!(icons, [light; 2], "{color:?}");
     }
+}
+
+#[test]
+fn a_gradient_counts_with_its_color_behind_each_bar() {
+    let down = Gradient::linear(Point { x: 0.0, y: 0.0 }, Point { x: 0.0, y: 180.0 });
+    let down = down.with_stop(0.0, NIGHT).with_stop(1.0, Color::WHITE);
+    let shown = |place: f32| {
+        read(|list| {
+            list.push_place(Point { x: 0.0, y: place });
+            list.push_op(PaintOp::FillRect {
+                rect: Rect::new(0.0, -place, 100.0, 200.0 - place),
+                radius: Corners::ZERO,
+                brush: down.clone().into(),
+            });
+            list.pop_place();
+        })
+    };
+    assert_eq!(shown(0.0), [false, true]);
+    assert_eq!(shown(-180.0), [true, true], "the gradient lies above");
 }

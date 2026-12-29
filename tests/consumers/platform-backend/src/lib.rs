@@ -104,7 +104,7 @@ impl ExternalPresenter for Presenter {
             return Outcome::Unchanged;
         }
         let bars = frame.list.items().iter().filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if *color == BAR => {
+            DisplayItem::Op(PaintOp::FillRect { rect, brush: smudge_core::brush::Brush::Solid(color), .. }) if *color == BAR => {
                 Some(rect.width())
             }
             _ => None,

@@ -136,7 +136,7 @@ impl TextLayout {
     ///     .into_iter()
     ///     .map(|run| PaintOp::Glyphs {
     ///         origin: Point { x: 8.0, y: 8.0 },
-    ///         color: Color::BLACK,
+    ///         brush: Color::BLACK.into(),
     ///         run: Arc::new(run),
     ///     })
     ///     .collect();

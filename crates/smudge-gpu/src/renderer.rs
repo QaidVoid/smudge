@@ -149,7 +149,7 @@ const ROW_ALIGNMENT: u32 = 256;
 /// list.push_op(PaintOp::FillRect {
 ///     rect: Rect::new(0.0, 0.0, 64.0, 64.0),
 ///     radius: Corners::ZERO,
-///     color: Color::BLACK,
+///     brush: Color::BLACK.into(),
 /// });
 /// list.finish();
 /// renderer.render(&FrameOutput {

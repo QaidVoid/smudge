@@ -523,13 +523,13 @@ impl Label {
         cx: &PaintCx<'_>,
         out: &mut Vec<PaintOp>,
     ) {
-        let color = cx.text().color;
+        let brush = cx.text_brush();
         let mut runs = self.runs.borrow_mut();
         let runs =
             runs.get_or_insert_with(|| layout.paint_runs().into_iter().map(Arc::new).collect());
         out.extend(runs.iter().map(|run| PaintOp::Glyphs {
             origin,
-            color,
+            brush: brush.clone(),
             run: Arc::clone(run),
         }));
         if cx.style.paint.underline {
@@ -537,7 +537,7 @@ impl Label {
                 out.push(PaintOp::FillRect {
                     rect,
                     radius: Corners::ZERO,
-                    color,
+                    brush: brush.clone(),
                 });
             }
         }

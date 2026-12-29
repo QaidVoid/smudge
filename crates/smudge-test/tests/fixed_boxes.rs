@@ -18,6 +18,7 @@ use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_cpu::XrgbRenderer;
 use smudge_test::Harness;
+use smudge_test::gradients::{brush, in_place_of};
 use smudge_test::pieces::Pieces;
 use smudge_text::{TextSystem, label};
 
@@ -97,21 +98,21 @@ impl Mark {
     fn op(&self, origin: Point) -> PaintOp {
         let (x, y) = (origin.x + self.at.0, origin.y + self.at.1);
         let rect = Rect::new(x, y, x + self.side, y + self.side);
-        let color = self.color;
+        let brush = brush(self.color, rect);
         if self.is_round {
             let (radius, width) = (Corners::all(3.0), 1.5);
             PaintOp::StrokeRect {
                 rect,
                 radius,
                 width,
-                color,
+                brush,
             }
         } else {
             let radius = Corners::ZERO;
             PaintOp::FillRect {
                 rect,
                 radius,
-                color,
+                brush,
             }
         }
     }
@@ -407,6 +408,11 @@ fn node(
                 .collect::<Rc<[Shadow]>>()
         }))
         .on_pointer_down(move |_| log.borrow_mut().push((at, None)));
+    if let Some(gradient) = in_place_of(color(at)) {
+        node = node
+            .background_gradient(gradient.clone())
+            .border_gradient(gradient);
+    }
     if shape.fixed {
         node = node
             .width(move || px(width()))
@@ -453,9 +459,11 @@ fn node(
                 .on_pointer_down(move |_| log.borrow_mut().push((at, Some(dot))))
         },
     );
-    node = node
-        .child(label(read(&look, |look| TEXTS[look.text].to_owned())).class("note"))
-        .child(dots.column());
+    let mut note = label(read(&look, |look| TEXTS[look.text].to_owned())).class("note");
+    if let Some(gradient) = in_place_of(color(at + 1)) {
+        note = note.text_gradient(gradient);
+    }
+    node = node.child(note).child(dots.column());
     if let Some(place) = shape.drawing {
         let marks = read(&look, |look| look.marks);
         let drawing = Element::new(Drawing([MARK; MARKS]))

@@ -16,7 +16,7 @@ impl Widget for Mark {
         out.push(PaintOp::FillRect {
             rect: Rect::new(cx.rect.x0, cx.rect.y0, cx.rect.x0 + 30.0, cx.rect.y0 + 10.0),
             radius: Corners::ZERO,
-            color: Color::BLACK,
+            brush: Color::BLACK.into(),
         });
     }
 }
@@ -494,9 +494,10 @@ impl Widget for ParentColorMark {
         out.push(PaintOp::FillRect {
             rect: cx.rect,
             radius: Corners::ZERO,
-            color: cx
+            brush: (cx
                 .parent_text_color
-                .map_or(Color::BLACK, |color| color.resolve(cx.theme)),
+                .map_or(Color::BLACK, |color| color.resolve(cx.theme)))
+            .into(),
         });
     }
 }
@@ -507,7 +508,10 @@ fn marker_colors(tree: &mut WidgetTree) -> Vec<Color> {
     list.items()
         .iter()
         .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::FillRect { color, .. }) => Some(*color),
+            DisplayItem::Op(PaintOp::FillRect {
+                brush: crate::brush::Brush::Solid(color),
+                ..
+            }) => Some(*color),
             _ => None,
         })
         .collect()

@@ -96,7 +96,7 @@ fn diff() -> AnyElement {
 }
 
 fn colored_with(runs: &[DrawnRun], color: Color) -> Vec<&DrawnRun> {
-    runs.iter().filter(|run| run.color == color).collect()
+    runs.iter().filter(|run| run.color() == color).collect()
 }
 
 fn code_colored(runs: &[DrawnRun], theme: &Theme) -> bool {

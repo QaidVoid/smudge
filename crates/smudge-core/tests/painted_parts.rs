@@ -30,7 +30,7 @@ fn fill(cx: &PaintCx<'_>, out: &mut Vec<PaintOp>, color: Color) {
     out.push(PaintOp::FillRect {
         rect: cx.rect,
         radius: Corners::ZERO,
-        color,
+        brush: color.into(),
     });
 }
 

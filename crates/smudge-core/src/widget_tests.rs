@@ -43,13 +43,13 @@ fn a_panel_paints_its_background_and_border() {
             PaintOp::FillRect {
                 rect: rect(),
                 radius: Corners::all(4.0),
-                color: Color::WHITE,
+                brush: Color::WHITE.into(),
             },
             PaintOp::StrokeRect {
                 rect: rect(),
                 radius: Corners::all(4.0),
                 width: 2.0,
-                color: Color::BLACK,
+                brush: Color::BLACK.into(),
             },
         ]
     );
@@ -78,7 +78,7 @@ fn a_panel_border_with_different_sides_draws_each_side_at_its_width() {
             rect: rect(),
             radius: Corners::ZERO,
             widths,
-            color: Color::BLACK,
+            brush: Color::BLACK.into(),
         }]
     );
 }

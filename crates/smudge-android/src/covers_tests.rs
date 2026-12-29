@@ -93,7 +93,7 @@ fn fill(rect: Rect, color: Color) -> PaintOp {
     PaintOp::FillRect {
         rect,
         radius: Corners::ZERO,
-        color,
+        brush: color.into(),
     }
 }
 
@@ -102,7 +102,7 @@ fn border(rect: Rect, width: f32, color: Color) -> PaintOp {
         rect,
         radius: Corners::ZERO,
         width,
-        color,
+        brush: color.into(),
     }
 }
 
@@ -209,7 +209,7 @@ fn a_border_hides_a_view_where_it_is_wide() {
             rect: VIEW,
             radius: Corners::ZERO,
             widths,
-            color: RED,
+            brush: RED.into(),
         })
     };
     assert!(!sided(Edges::all(2.0)));
@@ -226,14 +226,14 @@ fn a_border_hides_a_view_where_it_is_wide() {
 
 #[test]
 fn the_arc_of_a_wide_border_covers_and_what_it_surrounds_does_not() {
-    let ring = |view: Rect, color| {
+    let ring = |view: Rect, color: Color| {
         let shown = shown([place(&source(7, true), 1)], |list, [host]| {
             list.push_op(host(view));
             list.push_op(PaintOp::StrokeRect {
                 rect: Rect::new(0.0, 0.0, 80.0, 80.0),
                 radius: Corners::all(100.0),
                 width: 8.0,
-                color,
+                brush: color.into(),
             });
         });
         shown == [false]

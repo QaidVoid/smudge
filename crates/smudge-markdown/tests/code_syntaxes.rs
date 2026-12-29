@@ -45,7 +45,7 @@ fn code_colored(harness: &mut Harness, theme: &Theme) -> bool {
     ]
     .map(|token| theme.color(token));
     harness.app().display_list().items().iter().any(
-        |item| matches!(item, DisplayItem::Op(PaintOp::Glyphs { color, .. }) if tokens.contains(color)),
+        |item| matches!(item, DisplayItem::Op(PaintOp::Glyphs { brush: smudge_core::brush::Brush::Solid(color), .. }) if tokens.contains(color)),
     )
 }
 

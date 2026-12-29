@@ -506,7 +506,7 @@ impl Widget for Matches {
             out.extend(fill.map(|color| PaintOp::FillRect {
                 rect,
                 radius,
-                color,
+                brush: color.into(),
             }));
             let draws = [widths.top, widths.right, widths.bottom, widths.left]
                 .iter()
@@ -515,7 +515,7 @@ impl Widget for Matches {
                 rect,
                 radius,
                 widths,
-                color,
+                brush: color.into(),
             }));
         }
     }

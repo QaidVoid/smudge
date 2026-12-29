@@ -308,7 +308,7 @@ fn the_destination_has_the_color_of_plain_text_and_not_of_the_link() {
     harness.settle();
     let colors: Vec<_> = smudge_test::drawn::drawn_runs(harness.list())
         .iter()
-        .map(|run| run.color)
+        .map(|run| run.color())
         .collect();
     let [link, plain, destination] = colors[..] else {
         panic!("one run for each text: {colors:?}");

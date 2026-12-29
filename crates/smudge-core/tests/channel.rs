@@ -45,7 +45,7 @@ fn fill(rect: Rect, color: Color) -> PaintOp {
     PaintOp::FillRect {
         rect,
         radius: Corners::ZERO,
-        color,
+        brush: color.into(),
     }
 }
 

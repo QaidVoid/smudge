@@ -2,7 +2,8 @@
 //! what the app draws behind each bar.
 
 use smudge_core::app::FrameOutput;
-use smudge_core::geometry::{Color, Corners, Rect};
+use smudge_core::brush::{Brush, GradientShape};
+use smudge_core::geometry::{Color, Corners, Point, Rect};
 use smudge_core::paint::{DisplayItem, PaintOp, Shift};
 
 /// The luminance at which black and white show equally well.
@@ -20,8 +21,8 @@ const ROUNDING: f32 = 0.5;
 /// frame.
 ///
 /// Every plain rectangle that lies behind a whole bar counts, blended over what
-/// is below it. Pictures, gradients and rounded shapes do not, and neither does
-/// what scrolls, because the icons would change under a moving list.
+/// is below it, a gradient with its color nearest to the bar. Pictures and
+/// rounded shapes do not, and neither does what scrolls, because the icons would change under a moving list.
 #[derive(Default)]
 pub(super) struct Bars {
     shift: Shift,
@@ -78,7 +79,7 @@ impl Bars {
             DisplayItem::Op(PaintOp::FillRect {
                 rect,
                 radius,
-                color,
+                brush,
             }) if self.scrolled == 0 && *radius == Corners::ZERO => {
                 let Some(area) = self.visible(*rect) else {
                     return;
@@ -86,7 +87,7 @@ impl Bars {
                 if let Some((_, layers)) = self.groups.last_mut() {
                     for (layer, bar) in layers.iter_mut().zip(bars) {
                         if covers(area, *bar) {
-                            layer.cover(Layer::new(*color), 1.0);
+                            layer.cover(Layer::new(shade(brush, *bar, self.shift)), 1.0);
                         }
                     }
                 }
@@ -160,6 +161,28 @@ impl Layer {
         let [r, g, b] = self.color.map(|part| part.powf(2.2));
         0.2126 * r + 0.7152 * g + 0.0722 * b
     }
+}
+
+/// Returns the color of `brush` behind the middle of `bar`: of a gradient the
+/// stop that is nearest. What is not linear shows its last color at the edges.
+fn shade(brush: &Brush, bar: Rect, shift: Shift) -> Color {
+    let Some(gradient) = brush.gradient() else {
+        return brush.color().unwrap_or(Color::TRANSPARENT);
+    };
+    let from = shift.point(Point::default());
+    let part = match gradient.shape() {
+        GradientShape::Linear { start, end } => {
+            let (x, y) = (end.x - start.x, end.y - start.y);
+            let right = (bar.x0 + bar.x1) / 2.0 - from.x - start.x;
+            let down = (bar.y0 + bar.y1) / 2.0 - from.y - start.y;
+            ((right * x + down * y) / (x * x + y * y)).clamp(0.0, 1.0)
+        }
+        _ => 1.0,
+    };
+    let away = |offset: f32| (offset - part).abs();
+    let stops = gradient.stops().iter();
+    let nearest = stops.min_by(|a, b| away(a.offset).total_cmp(&away(b.offset)));
+    nearest.map_or(Color::TRANSPARENT, |stop| stop.color)
 }
 
 /// Whether `area` lies behind all of `bar`.

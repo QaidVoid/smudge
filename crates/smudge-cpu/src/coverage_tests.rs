@@ -1,13 +1,16 @@
 //! The coverage of a row equals the coverage of each pixel worked out alone.
 
 use smudge_core::app::FrameOutput;
+use smudge_core::brush::Brush;
 use smudge_core::geometry::{Color, Corners, PixelRect, Rect};
-use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
+use smudge_core::paint::{DisplayList, ExternalTable, PaintOp, Shift};
 use smudge_core::style::Edges;
+use smudge_test::gradients::brush;
 
-use super::super::{Shape, put};
+use super::super::{Shape, blend_image, put};
 use super::Curves;
 use crate::CpuRenderer;
+use crate::gradients::PlacedShade;
 
 /// The scales that the shapes are drawn at.
 const SCALES: [f32; 4] = [1.0, 1.25, 1.5, 2.0];
@@ -229,7 +232,7 @@ fn compare_drawn(
     renderer: &mut CpuRenderer,
     (rect, radius, widths): (Rect, Corners, Edges<f32>),
     is_border: bool,
-    color: Color,
+    brush: &Brush,
     scale: f32,
 ) {
     let Some(outer) = Shape::new(rect, radius, scale) else {
@@ -242,13 +245,13 @@ fn compare_drawn(
             rect,
             radius,
             widths,
-            color,
+            brush: brush.clone(),
         }
     } else {
         PaintOp::FillRect {
             rect,
             radius,
-            color,
+            brush: brush.clone(),
         }
     });
     renderer.render(&FrameOutput {
@@ -264,13 +267,24 @@ fn compare_drawn(
         clear_color: Color::WHITE,
         scale,
     });
+    let gradient = brush.gradient();
+    let shade = gradient.map(|own| PlacedShade::new(own, Shift::default(), scale));
     for (at, pixel) in renderer.pixels().as_chunks::<4>().0.iter().enumerate() {
         let (x, y) = (at as u32 % SIDE, at as u32 / SIDE);
         let hole = hole.map_or(0.0, |inner| reference(&inner, x, y).0);
         let coverage = (reference(&outer, x, y).0 - hole).max(0.0);
         let mut expected = [255; 4];
-        let alpha = (coverage * f32::from(color.a) + 0.5) as u32;
-        put(&mut expected, color, alpha);
+        match (&shade, brush.color()) {
+            (Some(shade), _) => {
+                let part = (coverage * 255.0 + 0.5) as u32;
+                blend_image(&mut expected, shade.pixel(x, y), part);
+            }
+            (None, color) => {
+                let color = color.expect("a brush without a gradient has one color");
+                let alpha = (coverage * f32::from(color.a) + 0.5) as u32;
+                put(&mut expected, color, alpha);
+            }
+        }
         assert_eq!(
             *pixel, expected,
             "pixel ({x}, {y}) of {rect:?} with {radius:?} and {widths:?} at {scale}"
@@ -284,9 +298,11 @@ fn fills_and_borders_draw_the_coverage_of_every_pixel() {
     let mut renderer = CpuRenderer::new(SIDE, SIDE);
     for round in 0..8_000 {
         let shape = random.shape();
-        let color = Color::rgba(200, 40, 90, [255, 140][round / 4 % 2]);
+        let kinds = [200, 40, 41, 42, 43];
+        let color = Color::rgba(kinds[round % 5], 40, 90, [255, 140][round / 4 % 2]);
+        let brush = brush(color, shape.0);
         let is_border = round / 8 % 2 == 0 && shape.2 != Edges::all(0.0);
-        compare_drawn(&mut renderer, shape, is_border, color, SCALES[round % 4]);
+        compare_drawn(&mut renderer, shape, is_border, &brush, SCALES[round % 4]);
     }
 }
 
@@ -298,5 +314,6 @@ fn a_border_row_that_ends_a_corner_keeps_the_curve_of_the_outer_edge() {
     };
     let shape = (Rect::new(4.0, 2.95, 30.0, 20.0), Corners::all(1.0), top);
     let mut renderer = CpuRenderer::new(SIDE, SIDE);
-    compare_drawn(&mut renderer, shape, true, Color::rgb(200, 40, 90), 1.0);
+    let brush = Color::rgb(200, 40, 90).into();
+    compare_drawn(&mut renderer, shape, true, &brush, 1.0);
 }

@@ -398,7 +398,7 @@ fn boxes_list(boxes: &[(Rect, Color)]) -> DisplayList {
         list.push_op(PaintOp::FillRect {
             rect,
             radius: Corners::all(3.0),
-            color,
+            brush: color.into(),
         });
     }
     list.finish();
@@ -772,7 +772,7 @@ fn overlay_list() -> DisplayList {
     list.push_op(PaintOp::FillRect {
         rect: OVERLAY_SQUARE,
         radius: Corners::all(0.0),
-        color: Color::rgb(220, 30, 30),
+        brush: Color::rgb(220, 30, 30).into(),
     });
     list.finish();
     list

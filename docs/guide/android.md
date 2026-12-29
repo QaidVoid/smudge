@@ -929,7 +929,7 @@ background = { light = "#f6f7f9", dark = "#14161a" }
 
 **An app that is always light** needs both: `app.set_color_scheme(Some(ColorScheme::Light))` for what it draws, and one color such as `background = "#f6f7f9"` for the moment before. An app that is always dark does the same with its own scheme and color.
 
-**The bars of the system** lie over the app, and their icons are dark or light after what the app draws there. Each bar goes by itself, so a dark header gets light icons while the bar at the bottom keeps dark ones. What counts is the last plain rectangle that covers the whole bar, such as the background of the root, a header or the shade behind a dialog, blended over what lies below it. Without one it is the window color. Content that scrolls does not count, and neither does a photo or a gradient behind a bar, so put a header with a plain color over a photo that would hide the icons.
+**The bars of the system** lie over the app, and their icons are dark or light after what the app draws there. Each bar goes by itself, so a dark header gets light icons while the bar at the bottom keeps dark ones. What counts is the last square-cornered rectangle that covers the whole bar, such as the background of the root, a header or the shade behind a dialog, blended over what lies below it. Without one it is the window color. Content that scrolls does not count, and neither does a photo behind a bar. Of a gradient background the color nearest to the bar counts. Put a header with a plain color over a photo that would hide the icons.
 
 ## Languages
 

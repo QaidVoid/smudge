@@ -57,7 +57,7 @@ fn stroke(out: &mut Vec<PaintOp>, rect: Rect, width: f32, color: Color) {
         rect,
         radius: Corners::all(0.0),
         width,
-        color,
+        brush: color.into(),
     });
 }
 
@@ -91,14 +91,14 @@ impl Widget for Marks {
             out.push(PaintOp::FillRect {
                 rect,
                 radius: Corners::all(0.0),
-                color: Color { a: alpha, ..FLASH },
+                brush: (Color { a: alpha, ..FLASH }).into(),
             });
         }
         for &rect in &self.damage {
             out.push(PaintOp::FillRect {
                 rect,
                 radius: Corners::all(0.0),
-                color: TINT,
+                brush: TINT.into(),
             });
         }
         for &(depth, rect) in &self.bounds {
@@ -106,7 +106,7 @@ impl Widget for Marks {
                 rect,
                 radius: Corners::all(0.0),
                 width: 1.0,
-                color: DEPTHS[depth % DEPTHS.len()],
+                brush: (DEPTHS[depth % DEPTHS.len()]).into(),
             });
         }
         if let Some(boxes) = self.highlight {
@@ -115,7 +115,7 @@ impl Widget for Marks {
                 out.push(PaintOp::FillRect {
                     rect,
                     radius: Corners::all(0.0),
-                    color,
+                    brush: color.into(),
                 });
             }
         }
@@ -141,7 +141,7 @@ impl Widget for Marks {
                 out.push(PaintOp::FillRect {
                     rect,
                     radius: Corners::all(0.0),
-                    color: PRESSED,
+                    brush: PRESSED.into(),
                 });
             }
         }

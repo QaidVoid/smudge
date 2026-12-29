@@ -13,7 +13,7 @@ use smudge_core::brush::Brush;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::image::Image;
 use smudge_core::paint::{DisplayItem, ExternalTable, GlyphRun, PaintOp, Shift};
-use smudge_core::path::{LineCap, LineJoin, PathPaint, Stroke};
+use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
 use smudge_core::sort::sort_small;
 use smudge_core::style::Edges;
 use smudge_core::tree::WidgetId;
@@ -1175,20 +1175,23 @@ impl Encoder {
             PaintOp::FillRect {
                 rect,
                 radius,
-                color,
-            } => self.fill(rect, radius, color),
+                ref brush,
+            } => match brush.color() {
+                Some(color) => self.fill(rect, radius, color),
+                None => self.shade_rect(rect, radius, brush),
+            },
             PaintOp::StrokeRect {
                 rect,
                 radius,
                 width,
-                color,
-            } => self.border(rect, radius, Edges::all(width), color),
+                ref brush,
+            } => self.stroke(rect, radius, Edges::all(width), brush, area),
             PaintOp::StrokeSides {
                 rect,
                 radius,
                 widths,
-                color,
-            } => self.border(rect, radius, widths, color),
+                ref brush,
+            } => self.stroke(rect, radius, widths, brush, area),
             PaintOp::Shadow {
                 rect,
                 radius,
@@ -1197,9 +1200,12 @@ impl Encoder {
             } => self.shadow(rect, radius, blur, color, area),
             PaintOp::Glyphs {
                 origin,
-                color,
+                ref brush,
                 ref run,
-            } => self.glyphs(run, origin, color, area),
+            } => match brush.color() {
+                Some(color) => self.glyphs(run, origin, color, area),
+                None => self.shade_glyphs(run, origin, brush, op.bounds(), area),
+            },
             PaintOp::Image {
                 rect,
                 radius,
@@ -1462,6 +1468,99 @@ impl Encoder {
             return false;
         };
         self.shape(edges, self.radii(radius, edges), color);
+        true
+    }
+
+    /// Fills a rectangle with a gradient, as a free path between the edges that a
+    /// solid one has.
+    fn shade_rect(&mut self, rect: Rect, radius: Corners, brush: &Brush) -> bool {
+        let Some(edges) = self.edges(rect).filter(|_| brush.draws()) else {
+            return false;
+        };
+        let Point { x, y } = self.shift.point(Point::default());
+        let [x0, y0, x1, y1] = edges.map(|edge| edge / self.scale);
+        let rect = Rect::new(x0 - x, y0 - y, x1 - x, y1 - y);
+        let paint = PathPaint::filled(Path::rounded_rect(rect, radius), brush.clone());
+        self.outline(&Arc::new(paint), Some(brush), None);
+        true
+    }
+
+    /// Writes a border of one color, or one with a gradient.
+    fn stroke(
+        &mut self,
+        rect: Rect,
+        radius: Corners,
+        widths: Edges<f32>,
+        brush: &Brush,
+        area: PixelRect,
+    ) -> bool {
+        match brush.color() {
+            Some(color) => self.border(rect, radius, widths, color),
+            None => self.shade(brush, rect, area, |encoder| {
+                encoder.border(rect, radius, widths, Color::BLACK)
+            }),
+        }
+    }
+
+    /// Writes the glyphs of `run` with a gradient. The ones with colors of their
+    /// own go over the others.
+    fn shade_glyphs(
+        &mut self,
+        run: &GlyphRun,
+        origin: Point,
+        brush: &Brush,
+        bounds: Rect,
+        area: PixelRect,
+    ) -> bool {
+        let mut own = Vec::new();
+        let drew = self.shade(brush, bounds, area, |encoder| {
+            encoder.glyphs(run, origin, brush.stand_in(), area);
+            let quads = &mut encoder.quads;
+            own.extend(quads.extract_if(.., |quad| quad.color));
+            quads.iter_mut().for_each(|quad| quad.tint = Color::BLACK);
+            !quads.is_empty()
+        });
+        let colored = !own.is_empty();
+        if colored {
+            self.quads = own;
+            self.waiting = area;
+        }
+        drew || colored
+    }
+
+    /// Writes what `draw` does on `area` as a mask of a gradient, which covers at
+    /// least `bounds`. Returns whether there was anything.
+    fn shade(
+        &mut self,
+        brush: &Brush,
+        bounds: Rect,
+        area: PixelRect,
+        draw: impl FnOnce(&mut Self) -> bool,
+    ) -> bool {
+        if !brush.draws() {
+            return false;
+        }
+        self.flush();
+        let start = (self.ints.len, self.floats.len);
+        self.ints.put([wire::GROUP, 255]);
+        let edges = [area.x, area.y, area.x + area.width, area.y + area.height];
+        self.floats.put(edges.map(|edge| edge as f32));
+        if !draw(self) {
+            (self.ints.len, self.floats.len) = start;
+            return false;
+        }
+        self.flush();
+        let around = Rect::new(
+            bounds.x0 - 1.0,
+            bounds.y0 - 1.0,
+            bounds.x1 + 1.0,
+            bounds.y1 + 1.0,
+        );
+        let command = self.ints.len;
+        let paint = PathPaint::filled(Path::rounded_rect(around, Corners::ZERO), brush.clone());
+        self.outline(&Arc::new(paint), Some(brush), None);
+        self.ints.set(command, [wire::MASK_PATH]);
+        self.ints.put([wire::RESTORE]);
         true
     }
 

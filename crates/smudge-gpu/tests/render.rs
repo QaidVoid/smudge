@@ -197,7 +197,7 @@ fn a_filled_rect_covers_its_center_and_leaves_the_clear_color_outside() {
         &[PaintOp::FillRect {
             rect: Rect::new(16.0, 16.0, 48.0, 48.0),
             radius: Corners::ZERO,
-            color: Color::rgb(200, 30, 40),
+            brush: Color::rgb(200, 30, 40).into(),
         }],
         1.0,
     );
@@ -220,7 +220,7 @@ fn the_scale_factor_maps_logical_rects_to_physical_pixels() {
         &[PaintOp::FillRect {
             rect: Rect::new(8.0, 8.0, 24.0, 24.0),
             radius: Corners::ZERO,
-            color: Color::rgb(200, 30, 40),
+            brush: Color::rgb(200, 30, 40).into(),
         }],
         2.0,
     );
@@ -240,7 +240,7 @@ fn a_stroke_draws_inside_its_rectangle() {
             rect: Rect::new(8.0, 8.0, 56.0, 56.0),
             radius: Corners::ZERO,
             width: 8.0,
-            color: Color::rgb(200, 30, 40),
+            brush: Color::rgb(200, 30, 40).into(),
         }],
         1.0,
     );
@@ -268,7 +268,7 @@ fn a_side_of_width_zero_draws_nothing_where_it_cuts_through_pixels() {
                 bottom: 3.0,
                 left: 0.0,
             },
-            color: Color::rgb(20, 20, 20),
+            brush: Color::rgb(20, 20, 20).into(),
         }],
         1.0,
     );
@@ -336,7 +336,7 @@ fn a_side_wider_than_the_rounded_rectangle_allows_draws_nothing_outside_it() {
                 rect,
                 radius,
                 widths,
-                color,
+                brush: color.into(),
             }],
             scale,
         );
@@ -345,7 +345,7 @@ fn a_side_wider_than_the_rounded_rectangle_allows_draws_nothing_outside_it() {
             &[PaintOp::FillRect {
                 rect,
                 radius,
-                color,
+                brush: color.into(),
             }],
             scale,
         );
@@ -378,7 +378,7 @@ fn a_pushed_clip_limits_what_after_it_draws() {
     list.push_op(PaintOp::FillRect {
         rect: Rect::new(0.0, 0.0, 64.0, 64.0),
         radius: Corners::ZERO,
-        color: Color::rgb(200, 30, 40),
+        brush: Color::rgb(200, 30, 40).into(),
     });
     list.pop_clip();
     list.finish();
@@ -405,13 +405,13 @@ fn an_offset_moves_what_after_it_draws() {
     list.push_op(PaintOp::FillRect {
         rect: Rect::new(8.0, 8.0, 32.0, 32.0),
         radius: Corners::ZERO,
-        color: Color::rgb(200, 30, 40),
+        brush: Color::rgb(200, 30, 40).into(),
     });
     list.pop_offset();
     list.push_op(PaintOp::FillRect {
         rect: Rect::new(48.0, 48.0, 64.0, 64.0),
         radius: Corners::ZERO,
-        color: Color::rgb(30, 40, 200),
+        brush: Color::rgb(30, 40, 200).into(),
     });
     list.finish();
     renderer.render(&FrameOutput {
@@ -447,7 +447,7 @@ fn an_offset_is_in_logical_pixels_at_any_scale() {
     list.push_op(PaintOp::FillRect {
         rect: Rect::new(2.0, 2.0, 8.0, 8.0),
         radius: Corners::ZERO,
-        color: Color::rgb(200, 30, 40),
+        brush: Color::rgb(200, 30, 40).into(),
     });
     list.pop_offset();
     list.finish();
@@ -482,7 +482,7 @@ fn a_clip_under_an_offset_clips_where_the_offset_puts_it() {
     list.push_op(PaintOp::FillRect {
         rect: Rect::new(0.0, 0.0, 64.0, 64.0),
         radius: Corners::ZERO,
-        color: Color::rgb(200, 30, 40),
+        brush: Color::rgb(200, 30, 40).into(),
     });
     list.pop_clip();
     list.pop_offset();

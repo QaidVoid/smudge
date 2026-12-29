@@ -582,7 +582,7 @@ impl Widget for Knob {
                 out.push(PaintOp::FillRect {
                     rect: Rect::new(x - 1.0, y, x + 1.0, y + RADIUS),
                     radius: Corners::ZERO,
-                    color,
+                    brush: color.into(),
                 });
                 (x - RADIUS, y + 4.0)
             }
@@ -598,7 +598,7 @@ impl Widget for Knob {
         out.push(PaintOp::FillRect {
             rect: Rect::new(left, top, left + 2.0 * RADIUS, top + 2.0 * RADIUS),
             radius,
-            color,
+            brush: color.into(),
         });
     }
 }

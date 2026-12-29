@@ -21,6 +21,7 @@ use std::rc::Rc;
 
 pub(crate) mod cascade;
 mod color;
+mod gradient;
 mod ink;
 pub(crate) mod media;
 mod path_data;

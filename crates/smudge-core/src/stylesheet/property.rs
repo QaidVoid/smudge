@@ -10,6 +10,7 @@ use crate::style::{
 use super::path_data;
 
 use super::color::{CssColor, color_hint, parse_color};
+use super::gradient::{CssGradient, gradient};
 use super::selector::unknown_name;
 
 use super::value;
@@ -167,6 +168,7 @@ pub(crate) enum CssValue {
     Raw(Rc<str>),
     Deferred(Rc<str>),
     Color(CssColor),
+    Gradient(Rc<CssGradient>),
     ColorToken(crate::theme::ColorToken),
     Length(CssLength),
     Number(f32),
@@ -267,7 +269,15 @@ pub(crate) fn parse_property(name: &str, input: &str) -> Result<Values, String> 
         .map_err(|reason| invalid(&reason))
 }
 
-fn component_color(input: &str) -> Result<CssColor, String> {
+/// Parses what a background, a border or text is painted with.
+fn paint(input: &str) -> Result<CssValue, String> {
+    match gradient(input) {
+        Some(gradient) => Ok(CssValue::Gradient(Rc::new(gradient?))),
+        None => Ok(CssValue::Color(component_color(input)?)),
+    }
+}
+
+pub(super) fn component_color(input: &str) -> Result<CssColor, String> {
     let input = comment_boundaries(input)?;
     parse_color(&input).map_err(|message| {
         color_hint(&input).map_or_else(
@@ -364,7 +374,7 @@ fn border(input: &str) -> Result<Values, String> {
         return Ok(values);
     }
 
-    let (width, color) = border_parts(input, component_color)?;
+    let (width, color) = border_parts(input, paint)?;
     let mut values: Values = BORDER_EDGES
         .iter()
         .cloned()
@@ -372,7 +382,7 @@ fn border(input: &str) -> Result<Values, String> {
         .collect();
     values.extend([
         (BorderDash, CssValue::Dash(Rc::from([]))),
-        (BorderColor, CssValue::Color(color)),
+        (BorderColor, color),
     ]);
     Ok(values)
 }
@@ -722,7 +732,7 @@ fn parse_non_global(prop: &Property, input: &str) -> Result<Values, String> {
         other => other,
     };
     let value = match canonical {
-        BackgroundColor | Color | BorderColor => V::Color(component_color(input)?),
+        BackgroundColor | Color | BorderColor => paint(input)?,
         BorderStyle => {
             return border_style(input)
                 .map_err(|error| keyword_error(input, &["solid", "none"], error));

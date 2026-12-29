@@ -76,6 +76,7 @@ final class Replay {
     static final int HOSTED = 17;
     static final int PIECE = 18;
     static final int KEPT = 19;
+    static final int MASK_PATH = 20;
 
     static final int GLYPHS_MOST = 4096;
 
@@ -678,8 +679,11 @@ final class Replay {
                     f += 8;
                     break;
                 case FILL_PATH:
+                case MASK_PATH:
                     paint.setColor(ints[at + 1]);
+                    paint.setBlendMode(command == MASK_PATH ? BlendMode.SRC_IN : null);
                     freePath(canvas, ints[at], ints[at + 2], paint, f);
+                    paint.setBlendMode(null);
                     at += 3;
                     f += 3;
                     break;

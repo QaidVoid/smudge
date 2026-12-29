@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use insta::assert_binary_snapshot;
 use smudge_core::app::FrameOutput;
+use smudge_core::brush::Gradient;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::paint::{DisplayItem, DisplayList, ExternalTable, PaintOp};
 use smudge_core::style::Edges;
@@ -32,25 +33,25 @@ fn scene() -> DisplayList {
     list.push_op(PaintOp::FillRect {
         rect: SCENE,
         radius: Corners::all(8.0),
-        color: Color::rgb(245, 245, 245),
+        brush: Color::rgb(245, 245, 245).into(),
     });
     let panel = Rect::new(4.0, 4.0, 44.0, 28.0);
     list.push_op(PaintOp::FillRect {
         rect: panel,
         radius: Corners::all(5.0),
-        color: Color::rgb(60, 120, 210),
+        brush: Color::rgb(60, 120, 210).into(),
     });
     list.push_op(PaintOp::StrokeRect {
         rect: panel,
         radius: Corners::all(5.0),
         width: 2.0,
-        color: Color::rgb(20, 40, 80),
+        brush: Color::rgb(20, 40, 80).into(),
     });
     list.push_clip(Rect::new(10.0, 10.0, 34.0, 22.0));
     list.push_op(PaintOp::FillRect {
         rect: Rect::new(12.0, 12.0, 50.0, 28.0),
         radius: Corners::all(4.0),
-        color: Color::rgb(250, 190, 60),
+        brush: Color::rgb(250, 190, 60).into(),
     });
     list.pop_clip();
     list.finish();
@@ -96,7 +97,7 @@ fn rounded_clip_scene() -> DisplayList {
     list.push_op(PaintOp::FillRect {
         rect: SCENE,
         radius: Corners::ZERO,
-        color: Color::rgb(40, 40, 60),
+        brush: Color::rgb(40, 40, 60).into(),
     });
     let card = Rect::new(4.0, 4.0, 44.0, 28.0);
     let radii = Corners {
@@ -108,13 +109,13 @@ fn rounded_clip_scene() -> DisplayList {
     list.push_op(PaintOp::FillRect {
         rect: card,
         radius: radii,
-        color: Color::rgb(245, 245, 245),
+        brush: Color::rgb(245, 245, 245).into(),
     });
     list.push_rounded_clip(card, radii);
     list.push_op(PaintOp::FillRect {
         rect: Rect::new(0.0, 0.0, 48.0, 32.0),
         radius: Corners::ZERO,
-        color: Color::rgb(220, 60, 40),
+        brush: Color::rgb(220, 60, 40).into(),
     });
     list.pop_clip();
     list.finish();
@@ -234,7 +235,7 @@ fn text_scene() -> DisplayList {
     list.push_op(PaintOp::FillRect {
         rect: SCENE,
         radius: Corners::ZERO,
-        color: Color::WHITE,
+        brush: Color::WHITE.into(),
     });
     list.extend_ops(&glyph_ops(
         layout.paint_runs(),
@@ -341,18 +342,18 @@ fn group_scene() -> DisplayList {
     list.push_op(PaintOp::FillRect {
         rect: SCENE,
         radius: Corners::all(0.0),
-        color: Color::rgb(40, 120, 200),
+        brush: Color::rgb(40, 120, 200).into(),
     });
     list.push_group(0.5);
     list.push_op(PaintOp::FillRect {
         rect: Rect::new(6.0, 6.0, 28.0, 26.0),
         radius: Corners::all(4.0),
-        color: Color::rgb(230, 60, 60),
+        brush: Color::rgb(230, 60, 60).into(),
     });
     list.push_op(PaintOp::FillRect {
         rect: Rect::new(18.0, 10.0, 42.0, 28.0),
         radius: Corners::all(4.0),
-        color: Color::rgb(250, 220, 60),
+        brush: Color::rgb(250, 220, 60).into(),
     });
     list.pop_group();
     list.finish();
@@ -370,19 +371,19 @@ fn nested_groups_multiply_their_opacities() {
     list.push_op(PaintOp::FillRect {
         rect: SCENE,
         radius: Corners::all(0.0),
-        color: Color::rgb(245, 245, 245),
+        brush: Color::rgb(245, 245, 245).into(),
     });
     list.push_group(0.8);
     list.push_op(PaintOp::FillRect {
         rect: Rect::new(4.0, 4.0, 44.0, 28.0),
         radius: Corners::all(6.0),
-        color: Color::rgb(40, 40, 40),
+        brush: Color::rgb(40, 40, 40).into(),
     });
     list.push_group(0.5);
     list.push_op(PaintOp::FillRect {
         rect: Rect::new(12.0, 8.0, 36.0, 24.0),
         radius: Corners::all(4.0),
-        color: Color::rgb(60, 200, 120),
+        brush: Color::rgb(60, 200, 120).into(),
     });
     list.pop_group();
     list.pop_group();
@@ -471,7 +472,7 @@ fn render_variable_weights() -> (Vec<Vec<i16>>, Vec<u8>, Vec<u32>) {
     list.push_op(PaintOp::FillRect {
         rect: Rect::new(0.0, 0.0, 64.0, 72.0),
         radius: Corners::ZERO,
-        color: Color::WHITE,
+        brush: Color::WHITE.into(),
     });
     let mut coords = Vec::new();
     for (line, weight) in VARIABLE_WEIGHTS.into_iter().enumerate() {
@@ -555,7 +556,7 @@ fn render_border(widths: Edges<f32>, radius: f32) -> CpuRenderer {
         rect: Rect::new(4.0, 4.0, 44.0, 36.0),
         radius: Corners::all(radius),
         widths,
-        color: BORDER,
+        brush: BORDER.into(),
     });
     list.finish();
     let (width, height) = (48, 40);
@@ -740,7 +741,7 @@ fn a_border_of_unequal_sides_repainted_from_any_column_matches_a_full_repaint() 
             rect,
             radius: Corners::all(radius),
             widths,
-            color: BORDER,
+            brush: BORDER.into(),
         });
         list.finish();
         let full = border_pixels(&list, None);
@@ -777,7 +778,7 @@ fn a_pill_with_a_bottom_border_leaves_its_top_corners_blank() {
             bottom: 4.0,
             left: 0.0,
         },
-        color: BORDER,
+        brush: BORDER.into(),
     });
     list.finish();
     let pixels = border_pixels(&list, None);
@@ -921,4 +922,35 @@ fn gradients_at_scale_one() {
 #[test]
 fn gradients_at_scale_two() {
     assert_binary_snapshot!(".png", render_list(&gradient_scene(), 400, 300, 2.0));
+}
+
+fn gradient_box_scene() -> DisplayList {
+    let mut list = DisplayList::new();
+    list.extend_ops(&smudge_test::gradients::boxes());
+    list.finish();
+    list
+}
+
+#[test]
+fn gradients_in_boxes_at_scale_one() {
+    assert_binary_snapshot!(".png", render_list(&gradient_box_scene(), 200, 90, 1.0));
+}
+
+#[test]
+fn gradients_in_boxes_at_scale_one_and_a_half() {
+    assert_binary_snapshot!(".png", render_list(&gradient_box_scene(), 300, 135, 1.5));
+}
+
+#[test]
+fn gradients_in_text_run_on_from_line_to_line() {
+    TextSystem::bundled_only().install();
+    let layout = TextLayout::new("Wide\nwords", &TextStyle::default(), None);
+    let (red, blue) = (Color::rgb(230, 40, 50), Color::rgb(40, 90, 230));
+    let gradient = Gradient::linear(Point { x: 4.0, y: 0.0 }, Point { x: 44.0, y: 0.0 });
+    let gradient = gradient.with_stop(0.0, red).with_stop(1.0, blue);
+    let mut list = DisplayList::new();
+    let origin = Point { x: 4.0, y: 4.0 };
+    list.extend_ops(&glyph_ops(layout.paint_runs(), origin, gradient));
+    list.finish();
+    assert_binary_snapshot!(".png", render_list(&list, 100, 90, 2.0));
 }

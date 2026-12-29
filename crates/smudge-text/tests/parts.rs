@@ -43,9 +43,11 @@ fn boxes(harness: &mut Harness, expected: Color) -> Vec<Rect> {
         .items()
         .iter()
         .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if *color == expected => {
-                Some(*rect)
-            }
+            DisplayItem::Op(PaintOp::FillRect {
+                rect,
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            }) if *color == expected => Some(*rect),
             _ => None,
         })
         .collect()
@@ -180,7 +182,7 @@ fn changing_placeholder_ink_repaints_both_editors_without_tinting_text() {
             .child(label("label").class("probe"))
     });
     harness.frame();
-    let ink = |h: &mut Harness| glyphs(h).iter().map(|run| run.color).collect::<Vec<_>>();
+    let ink = |h: &mut Harness| glyphs(h).iter().map(|run| run.color()).collect::<Vec<_>>();
     let muted = Theme::light().color(ColorToken::TEXT_MUTED);
     assert_eq!(ink(&mut harness), [muted, muted, Color::BLACK]);
     for color in [RED, BLUE] {
@@ -224,7 +226,7 @@ fn a_link_can_change_its_underline_alone_and_still_activate_with_enter() {
     harness.frame();
     let before = glyphs(&mut harness);
     assert_eq!(
-        before.iter().map(|run| run.color).collect::<Vec<_>>(),
+        before.iter().map(|run| run.color()).collect::<Vec<_>>(),
         [RED, BLUE, Color::BLACK]
     );
     for (decoration, count) in [("none", 0), ("underline", 1), ("none", 0)] {

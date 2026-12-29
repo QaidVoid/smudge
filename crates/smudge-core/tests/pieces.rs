@@ -140,7 +140,7 @@ impl Widget for Writing {
         };
         out.push(PaintOp::Glyphs {
             origin: cx.rect.origin(),
-            color: text.color,
+            brush: text.color.into(),
             run: Arc::new(run),
         });
         out.push(PaintOp::Image {

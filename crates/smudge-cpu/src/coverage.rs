@@ -5,7 +5,7 @@ use std::ops::Range;
 use super::Shape;
 
 /// A shape with what its rows need, worked out once for all of them.
-pub(super) struct Curves {
+pub(crate) struct Curves {
     /// The left, top, right and bottom edge.
     edges: [f32; 4],
     /// The columns that lie wholly between the left and the right edge.
@@ -31,7 +31,7 @@ struct Corner {
 
 /// What the pixels of one row share.
 #[derive(Clone, Copy)]
-pub(super) struct Row<'a> {
+pub(crate) struct Row<'a> {
     /// The shape.
     curves: &'a Curves,
     /// How much of the row's height the shape covers.
@@ -77,7 +77,7 @@ impl Curves {
 
     /// Prepares the pixels of row `y`.
     #[inline]
-    pub(super) fn row(&self, y: u32) -> Row<'_> {
+    pub(crate) fn row(&self, y: u32) -> Row<'_> {
         let [_, y0, _, y1] = self.edges;
         let top = y as f32;
         let y = top + 0.5;
@@ -114,7 +114,7 @@ impl<'a> Row<'a> {
     /// Returns a run of pixels that lie wholly between the left and the right
     /// edge and inside every corner's curve, which all share one coverage.
     #[inline]
-    pub(super) fn steady(&self) -> Range<u32> {
+    pub(crate) fn steady(&self) -> Range<u32> {
         if self.is_empty() {
             return 0..0;
         }
@@ -131,6 +131,22 @@ impl<'a> Row<'a> {
         start..end.max(start)
     }
 
+    /// Returns a run of pixels of the band between this shape and the one
+    /// inside it, which all share one coverage.
+    #[inline]
+    pub(crate) fn steady_around(&self, inner: &Row<'_>) -> Range<u32> {
+        let mut run = self.steady();
+        // A run inside the inner shape can reach into a corner of the outer
+        // one when the sides differ, where the outer coverage falls below one,
+        // so the run keeps clear of both.
+        if !inner.is_empty() {
+            let hole = inner.steady();
+            run.start = run.start.max(hole.start);
+            run.end = run.end.min(hole.end).max(run.start);
+        }
+        run
+    }
+
     /// Returns how much of the row's pixel in column `x` the shape covers,
     /// from 0 to 1.
     ///
@@ -140,7 +156,7 @@ impl<'a> Row<'a> {
     /// the curve cuts off. A square corner has no box, so its pixels keep the
     /// exact area.
     #[inline]
-    pub(super) fn coverage(&self, x: u32) -> f32 {
+    pub(crate) fn coverage(&self, x: u32) -> f32 {
         let [x0, _, x1, _] = self.curves.edges;
         let left = x as f32;
         let area = (x1.min(left + 1.0) - x0.max(left)).clamp(0.0, 1.0) * self.down;

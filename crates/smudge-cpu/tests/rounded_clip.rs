@@ -45,7 +45,7 @@ fn scene(color: Color) -> DisplayList {
     list.push_op(PaintOp::FillRect {
         rect: card,
         radius: radii,
-        color: Color::rgb(245, 245, 245),
+        brush: Color::rgb(245, 245, 245).into(),
     });
     list.push_rounded_clip(card, radii);
     list.push_op(fill(Rect::new(0.0, 0.0, 819.2, 512.0), color));
@@ -77,7 +77,7 @@ fn fill(rect: Rect, color: Color) -> PaintOp {
     PaintOp::FillRect {
         rect,
         radius: Corners::ZERO,
-        color,
+        brush: color.into(),
     }
 }
 
@@ -274,7 +274,7 @@ fn a_rounded_clip_inside_a_group_blends_at_the_group_opacity() {
     rounded.push_op(PaintOp::FillRect {
         rect,
         radius: Corners::all(8.0),
-        color: Color::BLACK,
+        brush: Color::BLACK.into(),
     });
     rounded.pop_group();
     rounded.finish();

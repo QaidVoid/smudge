@@ -427,7 +427,7 @@ fn text_that_returns_in_any_order_stays_near_the_limit() {
             let text = Text {
                 run: &run.run,
                 origin: run.origin,
-                ink: run.color,
+                ink: run.color(),
             };
             atlas.draw(&mut bitmaps, text, 1.0, Shift::default(), area, &mut quads);
             assert_eq!(quads.len(), 1);
@@ -638,7 +638,7 @@ fn a_page_of_scattered_glyphs_draws_from_each_bitmap_once() {
         mixed.push_op(PaintOp::FillRect {
             rect: Rect::new(0.0, y + 58.0, 1600.0, y + 59.0),
             radius: smudge_core::geometry::Corners::ZERO,
-            color: Color::rgb(200, 220, 240),
+            brush: Color::rgb(200, 220, 240).into(),
         });
         let runs: Vec<_> = (0..40).flat_map(|step| line(step, y)).collect();
         for (place, run) in runs.iter().enumerate().skip(row % 3) {
@@ -679,7 +679,7 @@ fn text_beside_a_blinking_caret_sends_one_page_at_most_and_then_none() {
                 list.push_op(PaintOp::FillRect {
                     rect: Rect::new(2.0, 4.0, 3.0, 40.0),
                     radius: smudge_core::geometry::Corners::ZERO,
-                    color: Color::BLACK,
+                    brush: Color::BLACK.into(),
                 });
             }
             list.finish();

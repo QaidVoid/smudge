@@ -367,7 +367,7 @@ impl Widget for InheritedColorChip {
         out.push(PaintOp::FillRect {
             rect: cx.rect,
             radius: Corners::ZERO,
-            color,
+            brush: color.into(),
         });
     }
 }

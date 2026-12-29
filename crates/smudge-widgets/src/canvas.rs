@@ -113,25 +113,34 @@ impl Painter {
         self.draw(PathPaint::stroked(path.clone(), stroke));
     }
 
-    /// Fills `rect` with `color`, its corners rounded by `radius`.
-    pub fn fill_rect(&mut self, rect: Rect, radius: Corners, color: Color) {
+    /// Fills `rect` with `brush`, a color or a gradient, its corners rounded by
+    /// `radius`.
+    pub fn fill_rect(&mut self, rect: Rect, radius: Corners, brush: impl Into<Brush>) {
         let rect = self.placed(rect);
+        let brush = brush.into().translated(self.place.origin);
         self.ops.push(PaintOp::FillRect {
             rect,
             radius,
-            color,
+            brush,
         });
     }
 
-    /// Strokes the inside of `rect` with a line `width` wide in `color`,
-    /// its corners rounded by `radius`.
-    pub fn stroke_rect(&mut self, rect: Rect, radius: Corners, width: f32, color: Color) {
+    /// Strokes the inside of `rect` with a line `width` wide in `brush`,
+    /// a color or a gradient, its corners rounded by `radius`.
+    pub fn stroke_rect(
+        &mut self,
+        rect: Rect,
+        radius: Corners,
+        width: f32,
+        brush: impl Into<Brush>,
+    ) {
         let rect = self.placed(rect);
+        let brush = brush.into().translated(self.place.origin);
         self.ops.push(PaintOp::StrokeRect {
             rect,
             radius,
             width,
-            color,
+            brush,
         });
     }
 
@@ -196,7 +205,7 @@ impl Painter {
         self.ops
             .extend(layout.paint_runs().into_iter().map(|run| PaintOp::Glyphs {
                 origin,
-                color,
+                brush: color.into(),
                 run: Arc::new(run),
             }));
         layout.size()

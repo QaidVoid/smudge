@@ -1268,7 +1268,10 @@ fn painted(harness: &mut Harness) -> (Vec<Rect>, Vec<Color>) {
     for item in output.list.items() {
         match item {
             DisplayItem::Op(PaintOp::FillRect { rect, .. }) => fills.push(*rect),
-            DisplayItem::Op(PaintOp::Glyphs { color, .. }) => glyph_colors.push(*color),
+            DisplayItem::Op(PaintOp::Glyphs {
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            }) => glyph_colors.push(*color),
             _ => {}
         }
     }
@@ -1717,10 +1720,17 @@ fn an_input_paints_its_own_background_and_border() {
     let mut border = false;
     for item in output.list.items() {
         match item {
-            DisplayItem::Op(PaintOp::FillRect { color, .. }) => {
+            DisplayItem::Op(PaintOp::FillRect {
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            }) => {
                 background |= *color == Color::rgb(30, 31, 36);
             }
-            DisplayItem::Op(PaintOp::StrokeRect { color, width, .. }) => {
+            DisplayItem::Op(PaintOp::StrokeRect {
+                brush: smudge_core::brush::Brush::Solid(color),
+                width,
+                ..
+            }) => {
                 border |= *color == Color::rgb(70, 74, 88) && *width == 1.0;
             }
             _ => {}
@@ -1782,9 +1792,11 @@ fn selection_rows(harness: &mut Harness) -> Vec<f32> {
         .items()
         .iter()
         .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if color.a == 96 => {
-                Some((rect.y0 + rect.y1) / 2.0)
-            }
+            DisplayItem::Op(PaintOp::FillRect {
+                rect,
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            }) if color.a == 96 => Some((rect.y0 + rect.y1) / 2.0),
             _ => None,
         })
         .collect()
@@ -2387,7 +2399,10 @@ fn the_caret_uses_the_same_animated_text_color_on_the_same_frame() {
         .items()
         .iter()
         .find_map(|item| match item {
-            DisplayItem::Op(PaintOp::Glyphs { color, .. }) => Some(*color),
+            DisplayItem::Op(PaintOp::Glyphs {
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            }) => Some(*color),
             _ => None,
         })
         .expect("the app painted text");
@@ -2396,9 +2411,11 @@ fn the_caret_uses_the_same_animated_text_color_on_the_same_frame() {
         .items()
         .iter()
         .find_map(|item| match item {
-            DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if rect.width() <= 1.0 => {
-                Some(*color)
-            }
+            DisplayItem::Op(PaintOp::FillRect {
+                rect,
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            }) if rect.width() <= 1.0 => Some(*color),
             _ => None,
         })
         .expect("a visible caret paints");

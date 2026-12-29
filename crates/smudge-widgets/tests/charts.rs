@@ -242,7 +242,11 @@ fn the_band_of_a_chosen_group_leaves_its_bars_as_they_are() {
         chart(move || vec![Series::new("Online", [12.0, 19.0]).color(ink)]).kind(ChartKind::Bar)
     });
     let bar = harness.list().items().iter().find_map(|item| match item {
-        DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if *color == ink => Some(*rect),
+        DisplayItem::Op(PaintOp::FillRect {
+            rect,
+            brush: smudge_core::brush::Brush::Solid(color),
+            ..
+        }) if *color == ink => Some(*rect),
         _ => None,
     });
     let bar = bar.expect("the first group has a bar");
@@ -481,7 +485,7 @@ fn a_color_of_the_app_wins_over_that_of_the_theme() {
     let harness = harness(WritingDirection::LeftToRight, move || {
         chart(move || vec![Series::new("Failed", [5.0]).color(red)]).kind(ChartKind::Bar)
     });
-    let is_bar = |item: &DisplayItem| matches!(item, DisplayItem::Op(PaintOp::FillRect { color, .. }) if *color == red);
+    let is_bar = |item: &DisplayItem| matches!(item, DisplayItem::Op(PaintOp::FillRect { brush: smudge_core::brush::Brush::Solid(color), .. }) if *color == red);
     assert!(harness.list().items().iter().any(is_bar));
 }
 
@@ -497,7 +501,7 @@ fn a_stylesheet_changes_the_color_of_a_series_unless_its_value_is_invalid() {
         harness.settle();
         move |color: Color| {
             let mut items = harness.list().items().iter();
-            items.any(|item| matches!(item, DisplayItem::Op(PaintOp::FillRect { color: ink, .. }) if *ink == color))
+            items.any(|item| matches!(item, DisplayItem::Op(PaintOp::FillRect { brush: smudge_core::brush::Brush::Solid(ink), .. }) if *ink == color))
         }
     };
     let default = Color::rgb(0x1f, 0x74, 0xd8);

@@ -32,7 +32,7 @@ impl Widget for Drawing {
                 x: from.x + text.at.x,
                 y: from.y + text.at.y,
             },
-            color: text.color,
+            brush: text.color.into(),
             run: Arc::clone(&text.run),
         }));
     }

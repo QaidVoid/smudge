@@ -13,7 +13,7 @@ fn only_what_ends_with_the_layout_is_drawn_to_the_end_of_the_surface() {
     let fill = |right: f32| PaintOp::FillRect {
         rect: Rect::new(0.0, 0.0, right, 9.0),
         radius: Corners::ZERO,
-        color: Color::BLACK,
+        brush: Color::BLACK.into(),
     };
     let far = Point { x: 40.0, y: 0.0 };
     let mut list = DisplayList::new();

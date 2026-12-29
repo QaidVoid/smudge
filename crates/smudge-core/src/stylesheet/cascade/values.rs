@@ -2,9 +2,12 @@ use std::rc::Rc;
 
 use crate::geometry::{Color as Rgba, Point};
 use crate::path::Dash;
-use crate::style::{EdgeValues, Edges, Length, Rare, Shadow, Style, WritingDirection};
+use crate::style::{
+    EdgeValues, Edges, GradientSlot, Length, Rare, Shadow, Style, WritingDirection,
+};
 use crate::theme::{ColorValue, CornerRadii, LengthValue, RadiusValue, Theme};
 
+use super::super::gradient::CssGradient;
 use super::{CssLength, CssValue, Declaration, Property};
 use Property::*;
 
@@ -142,8 +145,26 @@ pub(super) fn apply(
             }
         };
     }
+    let gradient = |value: &CssGradient| {
+        value.resolve(&|color| cx.color(color), &|own| match own {
+            CssLength::Em(factor) => Length::px(factor * cx.em),
+            own => length(own).unwrap_or(Length::pct(0.0)),
+        })
+    };
     macro_rules! color {
-        ($field:ident) => {
+        ($field:ident, $slot:expr) => {{
+            let gradient = match (from, value) {
+                (Some((source, _)), _) => {
+                    let own = source.paint.gradient($slot);
+                    own.map(|gradient| gradient.in_theme(parent_theme))
+                }
+                (_, CssValue::Gradient(value)) => Some(Rc::new(gradient(value))),
+                _ => None,
+            };
+            if let Some(gradient) = &gradient {
+                style.paint.$field = Some(gradient.stand_in());
+            }
+            style.paint.set_gradient($slot, gradient);
             if let Some((source, _)) = from {
                 style.paint.$field = source
                     .paint
@@ -154,20 +175,30 @@ pub(super) fn apply(
             } else if let CssValue::ColorToken(token) = value {
                 style.paint.$field = Some((*token).into());
             }
-        };
+        }};
     }
     match property {
-        BackgroundColor => color!(background),
-        BorderColor => color!(border_color),
-        Color => match value {
-            CssValue::Inherit | CssValue::Color(super::CssColor::CurrentColor) => {
-                style.text.color = None;
+        BackgroundColor => color!(background, GradientSlot::Background),
+        BorderColor => color!(border_color, GradientSlot::Border),
+        Color => {
+            let own = match value {
+                CssValue::Gradient(value) => Some(Rc::new(gradient(value))),
+                _ => None,
+            };
+            if let Some(gradient) = &own {
+                style.text.color = Some(gradient.stand_in());
             }
-            CssValue::Color(value) => style.text.color = Some(cx.color(value).into()),
-            CssValue::ColorToken(token) => style.text.color = Some((*token).into()),
-            CssValue::Initial => style.text.color = Some(cx.initial_color.into()),
-            _ => {}
-        },
+            style.paint.set_gradient(GradientSlot::Text, own);
+            match value {
+                CssValue::Inherit | CssValue::Color(super::CssColor::CurrentColor) => {
+                    style.text.color = None;
+                }
+                CssValue::Color(value) => style.text.color = Some(cx.color(value).into()),
+                CssValue::ColorToken(token) => style.text.color = Some((*token).into()),
+                CssValue::Initial => style.text.color = Some(cx.initial_color.into()),
+                _ => {}
+            }
+        }
         FontSize => match value {
             CssValue::Length(value) => {
                 if let Some(size) = length(*value) {

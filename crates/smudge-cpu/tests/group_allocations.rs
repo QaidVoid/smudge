@@ -48,7 +48,7 @@ fn square(x: f32, y: f32, color: Color) -> PaintOp {
     PaintOp::FillRect {
         rect: Rect::new(x, y, x + 20.0, y + 20.0),
         radius: Corners::all(3.0),
-        color,
+        brush: color.into(),
     }
 }
 
@@ -57,7 +57,7 @@ fn bleed(color: Color) -> PaintOp {
     PaintOp::FillRect {
         rect: Rect::new(0.0, 0.0, 40.0, 51.2),
         radius: Corners::ZERO,
-        color,
+        brush: color.into(),
     }
 }
 

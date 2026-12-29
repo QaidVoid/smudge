@@ -537,7 +537,7 @@ fn deferred_inherit_tracks_parent_inline_changes_without_a_scope_change() {
     let recorded = h.app().frame();
     let reds = recorded.list.items().iter().filter(|item| matches!(
         item,
-        smudge_core::paint::DisplayItem::Op(smudge_core::paint::PaintOp::FillRect { color, .. })
+        smudge_core::paint::DisplayItem::Op(smudge_core::paint::PaintOp::FillRect { brush: smudge_core::brush::Brush::Solid(color), .. })
             if *color == Color::rgb(255, 0, 0)
     )).count();
     assert_eq!(
@@ -886,7 +886,10 @@ fn a_color_inherited_before_the_first_flush_uses_the_queued_parent_token() {
         .items()
         .iter()
         .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::FillRect { color, .. }) => Some(*color),
+            DisplayItem::Op(PaintOp::FillRect {
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            }) => Some(*color),
             _ => None,
         })
         .collect();

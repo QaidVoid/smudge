@@ -349,12 +349,14 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
         visibility,
     } = encoder;
     let transform = visibility.transform();
+    let scale = visibility.scale.as_coeffs()[0] as f32;
+    let paint = |brush: &Brush| (peniko_brush(brush), from_centers(brush, scale));
     match *op {
         PaintOp::FillRect {
             rect,
             radius,
-            color,
-        } => fill(scene, transform, color, rect, radius),
+            ref brush,
+        } => fill(scene, transform, paint(brush), rect, radius),
         PaintOp::Shadow {
             rect,
             radius,
@@ -365,7 +367,7 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
             rect,
             radius,
             width,
-            color,
+            ref brush,
         } => {
             if !width.is_finite() || width <= 0.0 {
                 return;
@@ -374,7 +376,7 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
                 scene,
                 ring,
                 transform,
-                color,
+                paint(brush),
                 rect,
                 radius,
                 Edges::all(width),
@@ -384,7 +386,7 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
             rect,
             radius,
             widths,
-            color,
+            ref brush,
         } => {
             let side = |width: f32| {
                 if width.is_finite() && width > 0.0 {
@@ -402,13 +404,14 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
             if widths == Edges::all(0.0) {
                 return;
             }
-            border(scene, ring, transform, color, rect, radius, widths);
+            border(scene, ring, transform, paint(brush), rect, radius, widths);
         }
         PaintOp::Glyphs {
             origin,
-            color,
+            ref brush,
             ref run,
         } => {
+            let color = brush.stand_in();
             if color.a == 0 || !run.size.is_finite() || run.size <= 0.0 {
                 return;
             }
@@ -419,6 +422,7 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
             let embolden = f64::from(embolden);
             let slant =
                 (skew != 0.0).then(|| Affine::skew(f64::from(skew).to_radians().tan(), 0.0));
+            let (own, laid) = paint(brush);
             if colors.plain(&run.font) {
                 scene
                     .draw_glyphs(font)
@@ -430,7 +434,8 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
                             .with_miter_limit(f64::from(EMBOLDEN_MITER_LIMIT)),
                     )
                     .glyph_transform(slant)
-                    .brush(peniko_color(color))
+                    .brush(&own)
+                    .brush_transform(laid)
                     .draw(
                         Fill::NonZero,
                         run.glyphs.iter().map(|glyph| Glyph {
@@ -450,7 +455,8 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
                 let placement = place * shear * Affine::scale(f64::from(run.size));
                 if !colors.draw(scene, run, color, glyph, physical, placement) {
                     let placed = place * Affine::FLIP_Y * slant.unwrap_or(Affine::IDENTITY);
-                    outline_glyph(scene, ring, placed, run, color, glyph.id, embolden);
+                    let own = (&own, laid.map(|laid| placed.inverse() * transform * laid));
+                    outline_glyph(scene, ring, placed, run, own, glyph.id, embolden);
                 }
             }
         }
@@ -493,7 +499,6 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
             }
         }
         PaintOp::Path(ref paint) => {
-            let scale = visibility.scale.as_coeffs()[0] as f32;
             draw_path(scene, ring, transform, paint, scale);
             if let Some(stroke) = &paint.stroke
                 && visibility.shown(paint.bounds()).is_some()
@@ -522,28 +527,23 @@ pub(crate) fn draw_tinted(
     tint: Color,
     source: impl FnOnce(&mut Scene),
 ) {
-    scene.push_layer(
-        Fill::NonZero,
-        BlendMode::default(),
-        1.0,
-        Affine::IDENTITY,
-        &bounds,
-    );
+    let tint = (&peniko_color(tint).into(), None);
+    draw_masked(scene, Affine::IDENTITY, bounds, tint, source);
+}
+
+/// Fills `bounds` with a brush in an isolated layer, using the coverage of what
+/// `source` draws there.
+fn draw_masked(
+    scene: &mut Scene,
+    transform: Affine,
+    bounds: KurboRect,
+    (brush, place): (&peniko::Brush, Option<Affine>),
+    source: impl FnOnce(&mut Scene),
+) {
+    scene.push_layer(Fill::NonZero, BlendMode::default(), 1.0, transform, &bounds);
     source(scene);
-    scene.push_layer(
-        Fill::NonZero,
-        Compose::SrcIn,
-        1.0,
-        Affine::IDENTITY,
-        &bounds,
-    );
-    scene.fill(
-        Fill::NonZero,
-        Affine::IDENTITY,
-        peniko_color(tint),
-        None,
-        &bounds,
-    );
+    scene.push_layer(Fill::NonZero, Compose::SrcIn, 1.0, transform, &bounds);
+    scene.fill(Fill::NonZero, transform, brush, place, &bounds);
     scene.pop_layer();
     scene.pop_layer();
 }
@@ -865,17 +865,23 @@ impl AsRef<[u8]> for SharedPixels {
     }
 }
 
-/// Fills a rectangle with optional rounded corners.
-fn fill(scene: &mut Scene, transform: Affine, color: Color, rect: Rect, radius: Corners) {
+/// Fills the rounded `rect` with a brush, which lies where its own transform
+/// puts it.
+fn fill(
+    scene: &mut Scene,
+    transform: Affine,
+    (brush, place): (peniko::Brush, Option<Affine>),
+    rect: Rect,
+    radius: Corners,
+) {
     if rect.is_empty() {
         return;
     }
-    let color = peniko_color(color);
     if radius == Corners::ZERO {
-        scene.fill(Fill::NonZero, transform, color, None, &kurbo_rect(rect));
+        scene.fill(Fill::NonZero, transform, &brush, place, &kurbo_rect(rect));
     } else {
         let shape = RoundedRect::from_rect(kurbo_rect(rect), kurbo_radii(radius));
-        scene.fill(Fill::NonZero, transform, color, None, &shape);
+        scene.fill(Fill::NonZero, transform, &brush, place, &shape);
     }
 }
 
@@ -896,7 +902,13 @@ fn shadow(scene: &mut Scene, transform: Affine, rect: Rect, radius: f32, blur: f
     }
     let radius = fitted(rect, Corners::all(radius));
     if !blur.is_finite() || blur <= 0.0 {
-        fill(scene, transform, color, rect, radius);
+        fill(
+            scene,
+            transform,
+            (peniko_color(color).into(), None),
+            rect,
+            radius,
+        );
         return;
     }
     let rect = kurbo_rect(rect);
@@ -926,7 +938,7 @@ fn border(
     scene: &mut Scene,
     ring: &mut BezPath,
     transform: Affine,
-    color: Color,
+    brush: (peniko::Brush, Option<Affine>),
     rect: Rect,
     radius: Corners,
     widths: Edges<f32>,
@@ -935,7 +947,7 @@ fn border(
     let outer = outline(rect, outer_radius, outer_radius);
     let inner = inset(rect, outer_radius, widths);
     let Some(inner) = inner.and_then(|(inner, across, down)| outline(inner, across, down)) else {
-        fill(scene, transform, color, rect, radius);
+        fill(scene, transform, brush, rect, radius);
         return;
     };
     let Some(mut outer) = outer else {
@@ -964,7 +976,7 @@ fn border(
     ring.truncate(0);
     push_outline(ring, &outer, false);
     push_outline(ring, &inner, true);
-    scene.fill(Fill::NonZero, transform, peniko_color(color), None, &*ring);
+    scene.fill(Fill::NonZero, transform, &brush.0, brush.1, &*ring);
 }
 
 /// Returns `radius` with each corner held between zero and half the shorter
@@ -1218,20 +1230,19 @@ fn push_outline(path: &mut BezPath, bends: &[Bend; 4], reverse: bool) {
     path.close_path();
 }
 
-/// Fills the outline of `glyph` from `run` in `color`, moved by `placed` and
+/// Fills the outline of `glyph` from `run` with a brush, moved by `placed` and
 /// widened by `embolden` like vello's own outlines, for a glyph whose color
 /// data vello must not read.
 ///
 /// The outline is drawn into `path` from skrifa, unhinted at the run's size
 /// and instance. With an embolden, the fill and a stroke twice as wide are
-/// drawn opaque inside a layer at the color's alpha, so their overlap
-/// does not blend twice.
+/// the mask of the brush, so their overlap does not blend twice.
 fn outline_glyph(
     scene: &mut Scene,
     path: &mut BezPath,
     placed: Affine,
     run: &GlyphRun,
-    color: Color,
+    (brush, place): (&peniko::Brush, Option<Affine>),
     glyph: u32,
     embolden: f64,
 ) {
@@ -1252,30 +1263,24 @@ fn outline_glyph(
         return;
     }
     if embolden <= 0.0 {
-        scene.fill(Fill::NonZero, placed, peniko_color(color), None, &*path);
+        scene.fill(Fill::NonZero, placed, brush, place, &*path);
         return;
     }
-    let opaque = Color { a: 255, ..color };
     let reach = embolden * f64::from(EMBOLDEN_MITER_LIMIT);
     let bounds = path.bounding_box().inflate(reach, reach);
-    scene.push_layer(
-        Fill::NonZero,
-        BlendMode::default(),
-        f32::from(color.a) / 255.0,
-        placed,
-        &bounds,
-    );
-    scene.fill(Fill::NonZero, placed, peniko_color(opaque), None, &*path);
-    scene.stroke(
-        &KurboStroke::new(embolden * 2.0)
-            .with_join(Join::Miter)
-            .with_miter_limit(f64::from(EMBOLDEN_MITER_LIMIT)),
-        placed,
-        peniko_color(opaque),
-        None,
-        &*path,
-    );
-    scene.pop_layer();
+    draw_masked(scene, placed, bounds, (brush, place), |scene| {
+        let ink = peniko_color(Color::BLACK);
+        scene.fill(Fill::NonZero, placed, ink, None, &*path);
+        scene.stroke(
+            &KurboStroke::new(embolden * 2.0)
+                .with_join(Join::Miter)
+                .with_miter_limit(f64::from(EMBOLDEN_MITER_LIMIT)),
+            placed,
+            ink,
+            None,
+            &*path,
+        );
+    });
 }
 
 /// Collects a skrifa outline into a kurbo path.

@@ -9,14 +9,17 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::brush::Brush;
 use crate::editor::{EditorEdit, EditorState};
 use crate::element::Element;
-use crate::geometry::{Color, Corners, Point, Rect, Size};
+use crate::geometry::{Corners, Point, Rect, Size};
 use crate::input::{Handled, ImePurpose, KeyEvent, TextTouch};
 use crate::paint::{External, ExternalId, ExternalTable, PaintOp};
 use crate::path::{Dash, Path, PathPaint, Stroke};
 use crate::semantics::{Role, Semantics, TextSelection};
-use crate::style::{ComputedPart, ComputedText, FontSize, Part, Style, WritingDirection};
+use crate::style::{
+    ComputedPart, ComputedText, FontSize, GradientSlot, Part, Style, WritingDirection,
+};
 use crate::text::TextScale;
 use crate::theme::Theme;
 use crate::tree::Dirty;
@@ -587,6 +590,22 @@ impl<'a> PaintCx<'a> {
         &self.text
     }
 
+    /// Returns what the text of this node is painted with: the color of
+    /// [`PaintCx::text`], or the gradient that the node's own style gives its
+    /// text, across the content box.
+    ///
+    /// # Panics
+    ///
+    /// Panics like [`PaintCx::text`].
+    pub fn text_brush(&self) -> Brush {
+        let color = self.text().color;
+        let gradient = self.style.paint.gradient(GradientSlot::Text);
+        match gradient.filter(|_| self.style.text.color.is_some()) {
+            Some(gradient) => gradient.resolve(self.content, self.theme).into(),
+            None => color.into(),
+        }
+    }
+
     /// Returns the computed style of a painted part. Its text starts from
     /// the node's text. Other properties start from their defaults. Rules
     /// on the part modify neither the node nor its children. The returned
@@ -753,14 +772,14 @@ impl Widget for Panel {
         // The radius is resolved only for an operation that uses it, so a node
         // that paints nothing never consults the theme and a theme switch
         // leaves it alone.
-        if let Some(background) = &paint.background {
+        if let Some(brush) = paint.background_brush(cx.rect, cx.theme) {
             out.push(PaintOp::FillRect {
                 rect: cx.rect,
                 radius: cx.corner_radii(),
-                color: background.resolve(cx.theme),
+                brush,
             });
         }
-        if let Some(border) = &paint.border_color {
+        if paint.border_color.is_some() {
             let widths = cx.border_widths();
             let sides = [widths.top, widths.right, widths.bottom, widths.left];
             if !sides.iter().any(|side| *side > 0.0) {
@@ -768,10 +787,12 @@ impl Widget for Panel {
             }
             let rect = cx.rect;
             let radius = cx.corner_radii();
-            let color = border.resolve(cx.theme);
+            let Some(brush) = paint.border_brush(rect, cx.theme) else {
+                return;
+            };
             if let Some(dash) = &paint.border_dash {
                 let width = sides.into_iter().fold(0.0, f32::max);
-                out.push(dashed_border(rect, radius, width, color, Dash::clone(dash)));
+                out.push(dashed_border(rect, radius, width, brush, Dash::clone(dash)));
                 return;
             }
             // Four equal sides keep the single stroke, whose rounded corners
@@ -781,14 +802,14 @@ impl Widget for Panel {
                     rect,
                     radius,
                     width: widths.top,
-                    color,
+                    brush,
                 });
             } else {
                 out.push(PaintOp::StrokeSides {
                     rect,
                     radius,
                     widths,
-                    color,
+                    brush,
                 });
             }
         }
@@ -797,9 +818,7 @@ impl Widget for Panel {
 
 /// Strokes `dash` along the middle of a border `width` wide inside `rect`,
 /// whose outer corners have `radius`.
-fn dashed_border(rect: Rect, radius: Corners, width: f32, color: Color, dash: Dash) -> PaintOp {
-    use std::f32::consts::{FRAC_PI_2, PI};
-
+fn dashed_border(rect: Rect, radius: Corners, width: f32, brush: Brush, dash: Dash) -> PaintOp {
     let half = width / 2.0;
     let line = Rect::new(
         rect.x0 + half,
@@ -807,20 +826,17 @@ fn dashed_border(rect: Rect, radius: Corners, width: f32, color: Color, dash: Da
         rect.x1 - half,
         rect.y1 - half,
     );
-    let most = (line.width().min(line.height()) / 2.0).max(0.0);
-    let inset = |outer: f32| (outer - half).clamp(0.0, most);
-    let corner = |path: Path, x: f32, y: f32, r: f32, start: f32| {
-        path.arc(Point { x, y }, Point { x: r, y: r }, start, FRAC_PI_2)
+    let inset = |outer: f32| outer - half;
+    let radii = Corners {
+        top_left: inset(radius.top_left),
+        top_right: inset(radius.top_right),
+        bottom_right: inset(radius.bottom_right),
+        bottom_left: inset(radius.bottom_left),
     };
-    let (tl, tr) = (inset(radius.top_left), inset(radius.top_right));
-    let (br, bl) = (inset(radius.bottom_right), inset(radius.bottom_left));
-    let path = corner(Path::new(), line.x0 + tl, line.y0 + tl, tl, PI);
-    let path = corner(path, line.x1 - tr, line.y0 + tr, tr, -FRAC_PI_2);
-    let path = corner(path, line.x1 - br, line.y1 - br, br, 0.0);
-    let path = corner(path, line.x0 + bl, line.y1 - bl, bl, FRAC_PI_2);
+    let path = Path::rounded_rect(line, radii);
     PaintOp::Path(Arc::new(PathPaint::stroked(
-        path.close(),
-        Stroke::new(width, color).with_dash(dash),
+        path,
+        Stroke::new(width, brush).with_dash(dash),
     )))
 }
 

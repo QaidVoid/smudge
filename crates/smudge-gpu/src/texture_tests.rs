@@ -113,7 +113,7 @@ fn draw(renderer: &mut TextureRenderer, texture: &Texture) -> Result<(), GpuErro
     let mut list = DisplayList::new();
     list.extend_ops(&[PaintOp::FillRect {
         rect: Rect::new(0.0, 0.0, 32.0, 32.0),
-        color: Color::rgba(255, 0, 0, 128),
+        brush: Color::rgba(255, 0, 0, 128).into(),
         radius: Corners::ZERO,
     }]);
     list.finish();

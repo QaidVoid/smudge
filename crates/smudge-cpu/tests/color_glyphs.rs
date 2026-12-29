@@ -207,7 +207,7 @@ fn glyphs_of(font: Vec<u8>, id: u64, ids: impl Iterator<Item = u32>) -> DisplayL
     let mut list = DisplayList::new();
     list.push_op(PaintOp::Glyphs {
         origin: Point::default(),
-        color: Color::BLACK,
+        brush: Color::BLACK.into(),
         run: Arc::new(GlyphRun {
             font: FontBlob {
                 id,
@@ -345,7 +345,7 @@ fn overlap_scene(alpha: u8, outer_group: bool) -> DisplayList {
     }
     list.push_op(PaintOp::Glyphs {
         origin: Point::default(),
-        color: Color::rgba(0, 0, 255, if outer_group { 255 } else { alpha }),
+        brush: Color::rgba(0, 0, 255, if outer_group { 255 } else { alpha }).into(),
         run: Arc::new(GlyphRun {
             font: FontBlob {
                 id: 9254,
@@ -436,7 +436,7 @@ fn monochrome_scene(font: FontBlob, id: u32, size: f32, color: Color) -> Display
     let mut list = DisplayList::new();
     list.push_op(PaintOp::Glyphs {
         origin: Point::default(),
-        color,
+        brush: color.into(),
         run: Arc::new(GlyphRun {
             font,
             size,

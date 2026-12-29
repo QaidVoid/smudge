@@ -76,7 +76,7 @@ fn fill(rect: Rect, color: Color) -> PaintOp {
     PaintOp::FillRect {
         rect,
         radius: Corners::ZERO,
-        color,
+        brush: color.into(),
     }
 }
 
@@ -118,19 +118,19 @@ fn scene(inner: Color) -> DisplayList {
     list.push_op(PaintOp::FillRect {
         rect: Rect::new(4.0, 4.0, 20.0, 20.0),
         radius: Corners::all(3.0),
-        color: inner,
+        brush: inner.into(),
     });
     list.push_op(PaintOp::StrokeRect {
         rect: Rect::new(4.0, 4.0, 20.0, 20.0),
         radius: Corners::all(3.0),
         width: 1.5,
-        color: Color::rgba(20, 40, 80, 180),
+        brush: Color::rgba(20, 40, 80, 180).into(),
     });
     list.push_clip(Rect::new(6.0, 6.0, 30.0, 30.0));
     list.push_op(PaintOp::FillRect {
         rect: Rect::new(2.0, 2.0, 34.0, 34.0),
         radius: Corners::all(5.0),
-        color: Color::rgb(220, 40, 90),
+        brush: Color::rgb(220, 40, 90).into(),
     });
     list.pop_clip();
     list.finish();
@@ -610,7 +610,7 @@ fn corner_radius_is_in_logical_pixels() {
     let list = list_of(PaintOp::FillRect {
         rect: Rect::new(0.0, 0.0, 40.0, 40.0),
         radius: Corners::all(10.0),
-        color: Color::BLACK,
+        brush: Color::BLACK.into(),
     });
     render(&mut renderer, &list, &[surface(80)], 2.0);
 
@@ -625,13 +625,13 @@ fn border_outer_edge_follows_a_background_with_the_same_radius() {
     let background = list_of(PaintOp::FillRect {
         rect,
         radius,
-        color: Color::BLACK,
+        brush: Color::BLACK.into(),
     });
     let border = list_of(PaintOp::StrokeRect {
         rect,
         radius,
         width: 4.0,
-        color: Color::BLACK,
+        brush: Color::BLACK.into(),
     });
     let mut filled = CpuRenderer::new(40, 40);
     render(&mut filled, &background, &[surface(40)], 1.0);
@@ -792,7 +792,7 @@ fn damage_render_equals_a_full_repaint_under_an_offset() {
         list.push_op(PaintOp::FillRect {
             rect: Rect::new(4.0, 4.0, 20.0, 20.0),
             radius: Corners::all(3.0),
-            color: inner,
+            brush: inner.into(),
         });
         list.pop_clip();
         list.pop_offset();
@@ -866,13 +866,13 @@ fn groups_a_list_leaves_open_still_draw_their_inner_pixels() {
     list.push_op(PaintOp::FillRect {
         rect: Rect::new(0.0, 0.0, 10.0, 10.0),
         radius: Corners::all(0.0),
-        color: Color::rgb(200, 40, 40),
+        brush: Color::rgb(200, 40, 40).into(),
     });
     list.push_group(0.5);
     list.push_op(PaintOp::FillRect {
         rect: Rect::new(20.0, 20.0, 30.0, 30.0),
         radius: Corners::all(0.0),
-        color: Color::rgb(40, 40, 200),
+        brush: Color::rgb(40, 40, 200).into(),
     });
     let mut renderer = CpuRenderer::new(32, 32);
     let damage = [PixelRect {

@@ -12,6 +12,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use crate::brush::{BoxGradient, Brush};
 use crate::geometry::{Color, Point, Rect};
 use crate::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
 use crate::text::{TextRole, TextScale};
@@ -585,6 +586,17 @@ impl PropSet {
         clone_field!(Shadows, paint.shadows);
         copy!(Background, paint.background);
         copy!(BorderColor, paint.border_color);
+        for (field, slot) in [
+            (StyleField::Background, GradientSlot::Background),
+            (StyleField::BorderColor, GradientSlot::Border),
+            (StyleField::TextColor, GradientSlot::Text),
+        ] {
+            if self.contains(field) {
+                style
+                    .paint
+                    .set_gradient(slot, source.paint.gradient(slot).cloned());
+            }
+        }
         clone_field!(BorderDash, paint.border_dash);
         copy!(StrokeCap, paint.stroke_cap);
         copy!(StrokeJoin, paint.stroke_join);
@@ -1033,6 +1045,54 @@ pub struct PaintProps {
 }
 
 impl PaintProps {
+    /// Returns what the box `area` of a node is filled with: the gradient of the
+    /// style, or its color, or `None` for no fill.
+    ///
+    /// # Panics
+    ///
+    /// Panics in debug builds when `theme` does not define the token of a color,
+    /// as [`ColorValue::resolve`] does.
+    pub fn background_brush(&self, area: Rect, theme: &Theme) -> Option<Brush> {
+        self.brush(self.background, GradientSlot::Background, area, theme)
+    }
+
+    /// Returns what the border inside `area` is painted with, or `None` for no
+    /// border.
+    ///
+    /// # Panics
+    ///
+    /// Panics like [`PaintProps::background_brush`].
+    pub fn border_brush(&self, area: Rect, theme: &Theme) -> Option<Brush> {
+        self.brush(self.border_color, GradientSlot::Border, area, theme)
+    }
+
+    fn brush(
+        &self,
+        color: Option<ColorValue>,
+        slot: GradientSlot,
+        area: Rect,
+        theme: &Theme,
+    ) -> Option<Brush> {
+        let color = color?;
+        Some(match self.gradient(slot) {
+            Some(gradient) => gradient.resolve(area, theme).into(),
+            None => color.resolve(theme).into(),
+        })
+    }
+
+    pub(crate) fn gradient(&self, slot: GradientSlot) -> Option<&Rc<BoxGradient>> {
+        self.rare.as_ref()?.gradients[slot as usize].as_ref()
+    }
+
+    /// Sets the gradient that shows in the place of a color, which a new color
+    /// takes away. It allocates only for a gradient.
+    pub(crate) fn set_gradient(&mut self, slot: GradientSlot, gradient: Option<Rc<BoxGradient>>) {
+        if gradient.is_some() || self.gradient(slot).is_some() {
+            let rare = Rc::make_mut(self.rare.get_or_insert_default());
+            rare.gradients[slot as usize] = gradient;
+        }
+    }
+
     /// Returns `own`, the stroke a shape has without a style, with the width,
     /// the cap and the join this style sets. What the style leaves unset stays
     /// as it is in `own`.
@@ -1158,6 +1218,16 @@ pub(crate) struct Rare {
     pub(crate) content: Option<Rc<str>>,
     pub(crate) animation_duration: Option<Duration>,
     pub(crate) fade: Option<crate::animation::Spring>,
+    /// The gradients in the place of the colors, by their [`GradientSlot`].
+    pub(crate) gradients: [Option<Rc<BoxGradient>>; 3],
+}
+
+/// What a gradient of a style paints.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum GradientSlot {
+    Background,
+    Border,
+    Text,
 }
 
 /// The opacity a node's subtree draws at for the prop `opacity`: clamped to

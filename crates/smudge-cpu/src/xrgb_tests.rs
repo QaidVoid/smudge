@@ -60,18 +60,18 @@ pub(crate) fn scene(step: u32) -> DisplayList {
     list.push_op(PaintOp::FillRect {
         rect: Rect::new(0.0, 0.0, 32.0, 32.0),
         radius: Corners::ZERO,
-        color: Color::rgb(200, 210, 220),
+        brush: Color::rgb(200, 210, 220).into(),
     });
     list.push_op(PaintOp::FillRect {
         rect: Rect::new(2.0 + shift, 3.0, 18.0 + shift, 15.0),
         radius: Corners::all(4.0),
-        color: Color::rgba(40, (step * 37 % 255) as u8, 90, 170),
+        brush: Color::rgba(40, (step * 37 % 255) as u8, 90, 170).into(),
     });
     list.push_op(PaintOp::StrokeRect {
         rect: Rect::new(1.0, 1.0, 30.0, 30.0),
         radius: Corners::all(3.0),
         width: 1.25,
-        color: Color::rgba(20, 40, 80, 200),
+        brush: Color::rgba(20, 40, 80, 200).into(),
     });
     let run = TextLayout::new("Ag", &TextStyle::default(), None)
         .paint_runs()

@@ -111,7 +111,7 @@ pub fn line_at(place: f32) -> DisplayList {
     list.push_op(PaintOp::FillRect {
         rect: Rect::new(0.0, 5.0, 50.0, 6.0),
         radius: Corners::ZERO,
-        color: Color::BLACK,
+        brush: Color::BLACK.into(),
     });
     list.pop_place();
     list.pop_offset();
@@ -132,7 +132,7 @@ fn draw_row(list: &mut DisplayList, text: &PaintOp, row: u8, width: f32) {
     list.push_op(PaintOp::FillRect {
         rect: area,
         radius,
-        color: Color::rgba(40, 90, 200, 130),
+        brush: Color::rgba(40, 90, 200, 130).into(),
     });
     list.push_rounded_clip(Rect::new(3.0, 2.0, width - 1.0, 24.0), Corners::all(5.0));
     list.push_op(text.clone());
@@ -161,7 +161,7 @@ fn draw_row(list: &mut DisplayList, text: &PaintOp, row: u8, width: f32) {
         rect: area,
         radius,
         width: 1.0,
-        color: Color::BLACK,
+        brush: Color::BLACK.into(),
     });
     list.push_op(PaintOp::StrokeSides {
         rect: area,
@@ -172,6 +172,6 @@ fn draw_row(list: &mut DisplayList, text: &PaintOp, row: u8, width: f32) {
             bottom: 1.0,
             left: 2.0,
         },
-        color: Color::rgb(20, 120, 60),
+        brush: Color::rgb(20, 120, 60).into(),
     });
 }

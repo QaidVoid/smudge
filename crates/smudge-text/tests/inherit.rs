@@ -39,9 +39,11 @@ fn caret(harness: &mut Harness) -> (Rect, Color) {
         .items()
         .iter()
         .find_map(|item| match item {
-            DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if rect.width() <= 1.0 => {
-                Some((*rect, *color))
-            }
+            DisplayItem::Op(PaintOp::FillRect {
+                rect,
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            }) if rect.width() <= 1.0 => Some((*rect, *color)),
             _ => None,
         })
         .expect("the active editor displays a caret")
@@ -59,7 +61,7 @@ fn node(harness: &mut Harness, role: Role) -> SemanticsNode {
 fn glyph_styles(harness: &mut Harness) -> Vec<(f32, Color)> {
     runs(harness)
         .iter()
-        .map(|run| (run.size, run.color))
+        .map(|run| (run.size, run.color()))
         .collect()
 }
 
@@ -224,7 +226,10 @@ fn a_button_label_uses_the_buttons_color_on_every_spring_frame() {
             .items()
             .iter()
             .find_map(|item| match item {
-                DisplayItem::Op(PaintOp::Glyphs { color, .. }) => Some(*color),
+                DisplayItem::Op(PaintOp::Glyphs {
+                    brush: smudge_core::brush::Brush::Solid(color),
+                    ..
+                }) => Some(*color),
                 _ => None,
             })
             .expect("the button painted its label")
@@ -278,7 +283,7 @@ fn a_class_rule_selects_the_ordered_family_weight_and_slant_for_both_layouts() {
     let first = runs(&mut harness);
     assert_eq!(first.len(), 2);
     assert!(first.iter().all(|run| run.size == 21.0
-        && run.color == RED
+        && run.color() == RED
         && run.font.data.as_ref().as_ref() == include_bytes!("../assets/fonts/NotoSans-Bold.ttf")));
     assert_eq!(node(&mut harness, Role::Label).bounds.height(), 42.0);
 
@@ -423,7 +428,7 @@ fn editor_and_rich_text_color_changes_keep_shapes_selection_and_caret_geometry()
     assert_eq!(color, RED);
     let before = runs(&mut harness);
     assert_eq!(before.len(), 4);
-    assert!(before.iter().all(|run| run.color == RED
+    assert!(before.iter().all(|run| run.color() == RED
         && run.size == 16.0
         && run.font.data.as_ref().as_ref()
             == include_bytes!("../assets/fonts/NotoSansMono-Regular.ttf")));
@@ -438,7 +443,7 @@ fn editor_and_rich_text_color_changes_keep_shapes_selection_and_caret_geometry()
     assert_eq!(after.len(), before.len());
     for (old, new) in before.iter().zip(after) {
         assert_eq!(old.glyphs, new.glyphs);
-        assert_eq!(new.color, BLUE);
+        assert_eq!(new.color(), BLUE);
     }
     harness.assert_matches_full_repaint();
 
@@ -456,7 +461,7 @@ fn editor_and_rich_text_color_changes_keep_shapes_selection_and_caret_geometry()
     assert!(
         grown
             .iter()
-            .all(|run| run.size == 24.0 && run.color == BLUE)
+            .all(|run| run.size == 24.0 && run.color() == BLUE)
     );
     harness.assert_matches_full_repaint();
 }

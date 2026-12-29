@@ -1955,7 +1955,7 @@ impl Widget for Progress {
             out.push(PaintOp::FillRect {
                 rect,
                 radius,
-                color,
+                brush: color.into(),
             });
         }
     }

@@ -145,13 +145,13 @@ fn replacing_part_rules_repaints_warm_chips_and_link_focus_without_moving_them()
         let mut rings = Vec::new();
         for item in window.app().frame().list.items() {
             match item {
-                DisplayItem::Op(PaintOp::FillRect { color, radius, .. })
-                    if *color == PINK || *color == GREEN =>
-                {
-                    fills.push((*color, *radius))
-                }
+                DisplayItem::Op(PaintOp::FillRect {
+                    brush: smudge_core::brush::Brush::Solid(color),
+                    radius,
+                    ..
+                }) if *color == PINK || *color == GREEN => fills.push((*color, *radius)),
                 DisplayItem::Op(PaintOp::StrokeRect {
-                    color,
+                    brush: smudge_core::brush::Brush::Solid(color),
                     radius,
                     width,
                     ..
@@ -177,7 +177,7 @@ fn replacing_part_rules_repaints_warm_chips_and_link_focus_without_moving_them()
     ));
     assert!(!window.frame().layout_ran);
     assert!(window.app().frame().list.items().iter().any(|item| {
-        matches!(item, DisplayItem::Op(PaintOp::StrokeSides { widths, color, .. })
+        matches!(item, DisplayItem::Op(PaintOp::StrokeSides { widths, brush: smudge_core::brush::Brush::Solid(color), .. })
              if *color == BLUE && [widths.top, widths.right, widths.bottom, widths.left] == [1.0, 2.0, 3.0, 4.0])
     }));
     window.assert_matches_full_repaint();
@@ -212,9 +212,11 @@ fn a_span_background_does_not_round_the_paragraph_clip_or_shadow() {
             DisplayItem::Op(PaintOp::Shadow { radius, color, .. }) if *color == BLUE => {
                 shadow = Some(*radius)
             }
-            DisplayItem::Op(PaintOp::FillRect { radius, color, .. }) if *color == GREEN => {
-                fill = Some(*radius)
-            }
+            DisplayItem::Op(PaintOp::FillRect {
+                radius,
+                brush: smudge_core::brush::Brush::Solid(color),
+                ..
+            }) if *color == GREEN => fill = Some(*radius),
             DisplayItem::PushRoundedClip { .. } => panic!("rounded the paragraph clip"),
             _ => {}
         }

@@ -160,7 +160,7 @@ fn layers_paint_first_lowest_before_the_widgets_fill() {
             PaintOp::FillRect {
                 rect: Rect::new(40.0, 40.0, 80.0, 70.0),
                 radius: Corners::ZERO,
-                color: Color::WHITE
+                brush: Color::WHITE.into()
             },
         ]
     );
@@ -283,7 +283,7 @@ impl Widget for Mark {
         out.push(PaintOp::FillRect {
             rect: cx.rect,
             radius: Corners::ZERO,
-            color: Color::WHITE,
+            brush: Color::WHITE.into(),
         });
     }
 }
@@ -314,7 +314,7 @@ fn custom_widgets_receive_shadows_beneath_their_own_paint() {
             PaintOp::FillRect {
                 rect: Rect::new(40.0, 40.0, 80.0, 70.0),
                 radius: Corners::ZERO,
-                color: Color::WHITE
+                brush: Color::WHITE.into()
             },
         ]
     );

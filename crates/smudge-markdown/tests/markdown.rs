@@ -971,7 +971,11 @@ fn inline_chips_and_strikes_paint_in_both_themes_without_relayout() {
             .items()
             .iter()
             .filter_map(|item| match item {
-                DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) => Some((*rect, *color)),
+                DisplayItem::Op(PaintOp::FillRect {
+                    rect,
+                    brush: smudge_core::brush::Brush::Solid(color),
+                    ..
+                }) => Some((*rect, *color)),
                 _ => None,
             })
             .collect();

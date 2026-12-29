@@ -7,8 +7,12 @@
 
 use std::f32::consts::TAU;
 
-use smudge_core::brush::{Extend, Gradient, GradientShape, GradientStop};
-use smudge_core::geometry::{Color, Point};
+use smudge_core::brush::{Brush, Extend, Gradient, GradientShape, GradientStop};
+use smudge_core::geometry::{Color, PixelRect, Point};
+use smudge_core::paint::Shift;
+
+use crate::draw::coverage::Curves;
+use crate::draw::{Canvas, blend_image};
 
 /// How many colors a ramp has.
 const SAMPLES: usize = 512;
@@ -67,6 +71,98 @@ impl Shade {
         };
         let at = (offset * (SAMPLES - 1) as f32).round() as usize;
         self.ramp[at.min(SAMPLES - 1)]
+    }
+}
+
+/// A gradient at its place on a surface.
+pub(crate) struct PlacedShade {
+    shade: Shade,
+    origin: Point,
+    scale: f32,
+}
+
+impl PlacedShade {
+    /// Places a gradient of an operation that `offset` moves.
+    #[cold]
+    pub(crate) fn new(gradient: &Gradient, offset: Shift, scale: f32) -> PlacedShade {
+        PlacedShade {
+            shade: Shade::new(gradient),
+            origin: offset.point(Point::default()),
+            scale,
+        }
+    }
+
+    /// Returns the premultiplied color of a pixel, taken at its center.
+    pub(crate) fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
+        self.shade.at(Point {
+            x: (x as f32 + 0.5) / self.scale - self.origin.x,
+            y: (y as f32 + 0.5) / self.scale - self.origin.y,
+        })
+    }
+
+    /// Blends the gradient into a row of pixels that starts at `(x, y)`, by a
+    /// coverage out of 255 for each.
+    #[cold]
+    pub(crate) fn blend_row<'a>(
+        &self,
+        targets: impl Iterator<Item = &'a mut [u8; 4]>,
+        (x, y): (u32, u32),
+        coverage: &[u8],
+    ) {
+        for ((x, target), &coverage) in (x..).zip(targets).zip(coverage) {
+            if coverage != 0 {
+                blend_image(target, self.pixel(x, y), u32::from(coverage));
+            }
+        }
+    }
+}
+
+impl Canvas<'_> {
+    /// Fills a shape, less the one inside it, with the gradient of a brush.
+    ///
+    /// The pixels that share one coverage still have a color each, by their
+    /// own place.
+    pub(crate) fn shade(
+        &mut self,
+        area: PixelRect,
+        (outer, inner): (&Curves, Option<&Curves>),
+        (brush, offset): (&Brush, Shift),
+    ) {
+        let Some(gradient) = brush.gradient() else {
+            return;
+        };
+        let shade = PlacedShade::new(gradient, offset, self.scale);
+        let right = area.x + area.width;
+        for y in area.y..area.y + area.height {
+            let outer = outer.row(y);
+            let inner = inner.map(|inner| inner.row(y));
+            let part = |x: u32| {
+                let hole = inner.map_or(0.0, |inner| inner.coverage(x));
+                ((outer.coverage(x) - hole).max(0.0) * 255.0 + 0.5) as u32
+            };
+            let run = match &inner {
+                Some(inner) => outer.steady_around(inner),
+                None => outer.steady(),
+            };
+            let shared = if run.is_empty() { 0 } else { part(run.start) };
+            let start = self.index(area.x, y);
+            let row = &mut self.pixels[start..start + area.width as usize * 4];
+            let row = row.as_chunks_mut::<4>().0;
+            let mut x = area.x;
+            while x < right {
+                let inside = run.contains(&x);
+                if inside && shared == 0 {
+                    x = run.end;
+                    continue;
+                }
+                let part = if inside { shared } else { part(x) };
+                if part != 0 {
+                    let target = &mut row[(x - area.x) as usize];
+                    blend_image(target, shade.pixel(x, y), part);
+                }
+                x += 1;
+            }
+        }
     }
 }
 

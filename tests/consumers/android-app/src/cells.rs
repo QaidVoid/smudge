@@ -271,7 +271,7 @@ fn fill(rect: Rect, radius: Corners, color: Color) -> PaintOp {
     PaintOp::FillRect {
         rect,
         radius,
-        color,
+        brush: color.into(),
     }
 }
 
@@ -316,7 +316,7 @@ fn shapes(scale: f32) -> Vec<Cell> {
             rect,
             radius: Corners::all(radius),
             width,
-            color: BLUE,
+            brush: BLUE.into(),
         }
     }
     fn sides(rect: Rect, radius: f32, widths: [f32; 4]) -> PaintOp {
@@ -330,7 +330,7 @@ fn shapes(scale: f32) -> Vec<Cell> {
                 bottom,
                 left,
             },
-            color: BLUE,
+            brush: BLUE.into(),
         }
     }
     vec![

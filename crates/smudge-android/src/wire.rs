@@ -544,6 +544,10 @@ pub(crate) const PIECE: i32 = 18;
 /// and draws nothing. Integers: how many integers and how many floats they take.
 pub(crate) const KEPT: i32 = 19;
 
+/// Fills a path inside a group, with the integers and floats of [`FILL_PATH`],
+/// but only where the group holds something, whose colors it replaces.
+pub(crate) const MASK_PATH: i32 = 20;
+
 /// The most glyphs of one [`GLYPHS`]. Java counts their corners in a short.
 pub(crate) const GLYPHS_MOST: usize = 4096;
 

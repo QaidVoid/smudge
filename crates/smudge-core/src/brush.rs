@@ -25,6 +25,8 @@ use std::sync::Arc;
 
 use crate::geometry::{Color, Point};
 
+pub use crate::box_gradient::BoxGradient;
+
 /// The shortest line or radius, in logical pixels, along which a gradient still
 /// changes its color.
 const SHORTEST: f32 = 1.0e-3;
@@ -74,6 +76,31 @@ impl Brush {
                 .gradient()
                 .is_some_and(|gradient| gradient.stops.iter().any(|stop| stop.color.a > 0)),
         }
+    }
+
+    /// Returns whether nothing shows through what the brush paints.
+    pub fn is_opaque(&self) -> bool {
+        match (self.color(), self) {
+            (Some(color), _) => color.is_opaque(),
+            (None, Brush::Gradient(gradient)) => {
+                gradient.stops.iter().all(|stop| stop.color.is_opaque())
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns the color for what can take only one, such as a color glyph with
+    /// parts in the color of the text: the one color of the brush, or the first
+    /// of its gradient that is not fully transparent.
+    pub fn stand_in(&self) -> Color {
+        match (self.color(), self) {
+            (None, Brush::Gradient(gradient)) => {
+                let mut colors = gradient.stops.iter().map(|stop| stop.color);
+                colors.find(|color| color.a > 0)
+            }
+            (color, _) => color,
+        }
+        .unwrap_or(Color::TRANSPARENT)
     }
 
     /// Returns the brush moved by `by`, for a shape that moves with it.

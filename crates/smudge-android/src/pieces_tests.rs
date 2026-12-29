@@ -21,6 +21,7 @@ use smudge_core::theme::{ColorScheme, ColorToken};
 use smudge_core::timer::VirtualClock;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_test::drawn::glyph_ops;
+use smudge_test::gradients::brush;
 use smudge_test::pieces::without_pieces;
 use smudge_text::{FontFamily, TextLayout, TextStyle, TextSystem};
 use smudge_widgets::ScrollExt;
@@ -84,6 +85,8 @@ struct Clip {
     /// The edges, the radii and whether it has a layer, for a clip that covers
     /// some pixels only in part.
     soft: Option<([f32; 4], [f32; 4], bool)>,
+    /// How many shapes came before it.
+    first: usize,
 }
 
 /// One shape of a picture, with its clips around it.
@@ -203,6 +206,7 @@ impl Java {
             shown: surface,
             alpha: 0,
             soft: None,
+            first: 0,
         };
         self.run(&streams, [0.0; 2], &mut vec![whole], &mut shapes);
         shapes
@@ -277,6 +281,7 @@ impl Java {
                             shown: cut(whole, shown),
                             alpha: 0,
                             soft: soft.filter(|_| entry == 0),
+                            first: shapes.len(),
                         });
                     }
                     continue;
@@ -287,6 +292,7 @@ impl Java {
                         shown,
                         alpha: ints[at],
                         soft: None,
+                        first: shapes.len(),
                     });
                     at += 1;
                     continue;
@@ -319,8 +325,8 @@ impl Java {
                 wire::RING => (1, 16),
                 wire::RING_CUT => (1, 20),
                 wire::IMAGE => (3, 4),
-                wire::FILL_PATH | wire::STROKE_PATH => {
-                    let count = if command == wire::FILL_PATH { 3 } else { 5 };
+                wire::FILL_PATH | wire::STROKE_PATH | wire::MASK_PATH => {
+                    let count = if command == wire::STROKE_PATH { 5 } else { 3 };
                     let mut place = take(count);
                     (place[0], place[1]) = (place[0] + by[0], place[1] + by[1]);
                     let [x, y, scale] = [place[0], place[1], place[2]];
@@ -333,6 +339,9 @@ impl Java {
                         y + y1 + reach,
                     ];
                     let seen = cut(seen, shown);
+                    let first = clips.last().expect("the surface").first;
+                    let unseen = shapes[first..].iter().all(|shape| shape.sliver);
+                    let masks_nothing = command == wire::MASK_PATH && unseen;
                     if seen[0] >= seen[2] || seen[1] >= seen[3] {
                         at += count;
                         continue;
@@ -351,7 +360,7 @@ impl Java {
                         around: around(clips, seen),
                         seen,
                         pixels: Vec::new(),
-                        sliver: narrow(seen),
+                        sliver: masks_nothing || narrow(seen),
                     });
                     continue;
                 }
@@ -618,13 +627,13 @@ impl Widget for Content {
             } else {
                 radius
             },
-            color,
+            brush: brush(color, inner),
         });
         out.push(PaintOp::StrokeRect {
             rect: inner,
             radius,
             width: 1.2,
-            color: Color::BLACK,
+            brush: brush(Color::rgb(self.shade / 5, 0, 0), inner),
         });
         if self.kind > 1 {
             out.push(PaintOp::Image {
@@ -692,12 +701,13 @@ impl Widget for Content {
         if self.kind == 5 {
             style.family = FontFamily::named(smudge_test::COLR_FAMILY);
         }
+        let ink = brush(Color::rgb(self.shade / 3, 0, 0), inner);
         let layout = TextLayout::new(&self.text, &style, None);
         let start = Point {
             x: x0 + 11.0 + 2.0 * self.kind as f32,
             y: if self.kind == 1 { y1 - 9.0 } else { y0 + 3.0 },
         };
-        out.extend(glyph_ops(layout.paint_runs(), start, Color::BLACK));
+        out.extend(glyph_ops(layout.paint_runs(), start, ink));
     }
 }
 
@@ -1220,7 +1230,7 @@ fn a_small_card_is_a_part_and_a_row_of_text_is_none() {
         let fill = PaintOp::FillRect {
             rect: Rect::new(0.0, 0.0, 40.0, 20.0),
             radius: Corners::all(3.0),
-            color: Color::BLACK,
+            brush: Color::BLACK.into(),
         };
         let (_, placed) = beside_a_change(vec![fill; operations], 100);
         assert_eq!(placed, wanted, "{operations} operations");

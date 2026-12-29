@@ -221,7 +221,7 @@ impl Widget for Plot {
             out.push(PaintOp::FillRect {
                 rect: rect.translated(origin),
                 radius: Corners::ZERO,
-                color: if is_base { ink } else { faint },
+                brush: (if is_base { ink } else { faint }).into(),
             });
         }
 
@@ -245,10 +245,11 @@ impl Widget for Plot {
                 out.push(PaintOp::FillRect {
                     rect: band.translated(origin),
                     radius: Corners::ZERO,
-                    color: Color {
+                    brush: (Color {
                         a: text.a / 10,
                         ..text
-                    },
+                    })
+                    .into(),
                 });
                 let count = data.series.len();
                 for (band, stop) in data.stops.iter().enumerate() {
@@ -257,7 +258,7 @@ impl Widget for Plot {
                             out.push(PaintOp::FillRect {
                                 rect: rect.translated(origin),
                                 radius,
-                                color: ink(at),
+                                brush: ink(at).into(),
                             });
                         }
                     }
@@ -317,7 +318,7 @@ impl Widget for Plot {
             };
             out.extend(label.runs.iter().map(|run| PaintOp::Glyphs {
                 origin,
-                color,
+                brush: color.into(),
                 run: Arc::clone(run),
             }));
         }
@@ -358,7 +359,7 @@ impl Widget for Crosshair {
                 out.push(PaintOp::FillRect {
                     rect: rect.translated(origin),
                     radius: Corners::ZERO,
-                    color: ink,
+                    brush: ink.into(),
                 });
             }
         }
@@ -398,12 +399,12 @@ impl Widget for Swatch {
             ChartKind::Line | ChartKind::Area => out.push(PaintOp::FillRect {
                 rect: Rect::new(x0, middle.y - 1.5, x1, middle.y + 1.5),
                 radius: Corners::all(1.5),
-                color,
+                brush: color.into(),
             }),
             _ => out.push(PaintOp::FillRect {
                 rect: cx.content,
                 radius: Corners::all(2.0),
-                color,
+                brush: color.into(),
             }),
         }
     }
