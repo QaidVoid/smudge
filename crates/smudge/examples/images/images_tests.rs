@@ -2,7 +2,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use smudge::core::app::{App, AppConfig, RepaintMode};
-use smudge::core::input::{InputEvent, Pointer, PointerButton, PointerId};
+use smudge::core::input::{GesturePhase, InputEvent, Pointer, PointerButton, PointerId};
 use smudge::core::paint::{DisplayItem, PaintOp};
 use smudge::core::semantics::Role;
 use smudge::core::timer::VirtualClock;
@@ -117,9 +117,9 @@ fn the_gallery_draws_bundled_assets_and_reports_the_missing_file() {
     let _ = wait_for_gallery(&mut app, &wake, 192);
 }
 
-#[test]
-fn a_pinch_zooms_a_picture_around_the_place_under_the_fingers() {
-    let mut app = App::new(
+/// Shows a picture of 160 by 100 that zooms.
+fn one_picture() -> App {
+    App::new(
         AppConfig {
             viewport: WINDOW_SIZE,
             scale: 1.0,
@@ -133,7 +133,23 @@ fn a_pinch_zooms_a_picture_around_the_place_under_the_fingers() {
                 100.0,
             ))
         },
-    );
+    )
+}
+
+/// Returns where the picture is that is twice as wide now.
+fn zoomed(app: &mut App) -> Rect {
+    let mut zoomed = None;
+    app.visit_nodes(|_, _, rect| {
+        if rect.width() == 320.0 {
+            zoomed = Some(rect);
+        }
+    });
+    zoomed.expect("the picture is twice as wide")
+}
+
+#[test]
+fn a_pinch_zooms_a_picture_around_the_place_under_the_fingers() {
+    let mut app = one_picture();
     app.frame();
     let finger = |id| Pointer::touch(PointerId(id));
     for (id, x) in [(1, 60.0), (2, 100.0)] {
@@ -148,12 +164,27 @@ fn a_pinch_zooms_a_picture_around_the_place_under_the_fingers() {
         pointer: finger(2),
     });
     app.frame();
-    let mut zoomed = None;
-    app.visit_nodes(|_, _, rect| {
-        if rect.width() == 320.0 {
-            zoomed = Some(rect);
-        }
+    let zoomed = zoomed(&mut app);
+    assert_eq!((zoomed.x0, zoomed.y0, zoomed.y1), (-60.0, -50.0, 150.0));
+}
+
+#[test]
+fn a_pinch_on_a_touchpad_zooms_a_picture_around_the_pointer() {
+    let mut app = one_picture();
+    app.frame();
+    app.handle_event(InputEvent::PointerMoved {
+        position: Point { x: 60.0, y: 50.0 },
+        pointer: Pointer::MOUSE,
     });
-    let zoomed = zoomed.expect("the picture is twice as wide");
+    for (phase, scale) in [
+        (GesturePhase::Started, 1.0),
+        (GesturePhase::Changed, 1.6),
+        (GesturePhase::Changed, 1.25),
+        (GesturePhase::Ended, 1.0),
+    ] {
+        app.handle_event(InputEvent::Pinch { phase, scale });
+    }
+    app.frame();
+    let zoomed = zoomed(&mut app);
     assert_eq!((zoomed.x0, zoomed.y0, zoomed.y1), (-60.0, -50.0, 150.0));
 }
