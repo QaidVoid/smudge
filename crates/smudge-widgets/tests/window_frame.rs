@@ -6,15 +6,17 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use smudge_core::element::IntoElement;
-use smudge_core::geometry::{Color, Point, Rect, Size};
+use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 use smudge_core::input::{InputEvent, Key, Modifiers, PointerButton};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{WritingDirection, pct, px};
 use smudge_core::stylesheet::Stylesheet;
-use smudge_core::theme::{ColorScheme, ColorToken};
+use smudge_core::theme::{ColorScheme, ColorToken, ColorValue};
 use smudge_core::widget::panel;
-use smudge_core::window::{Capability, Cursor, ResizeEdge, TiledEdges, WindowCommand, WindowState};
+use smudge_core::window::{
+    Capability, Cursor, ResizeEdge, TiledEdges, WindowCommand, WindowShape, WindowState,
+};
 use smudge_test::Harness;
 use smudge_text::{TextSystem, label, text_input};
 use smudge_widgets::{
@@ -807,5 +809,144 @@ fn a_frame_that_comes_later_keeps_what_a_person_did() {
         assert_eq!(buttons(&mut harness).contains(&"Close".into()), is_framed);
         harness.type_text(new);
         assert_eq!(text.read(Clone::clone), wanted);
+    }
+}
+
+/// A window with the frame that its shadow surrounds.
+fn floating() -> Harness {
+    let mut harness = window(content);
+    let frame: Rc<dyn Fn(_) -> _> = Rc::new(|content| window_frame(content).floating().into_any());
+    harness.app().set_window_frame(Some(frame));
+    report(&mut harness, WindowState::default());
+    harness
+}
+
+fn shape(harness: &mut Harness) -> Option<Rc<WindowShape>> {
+    harness.app().frame_shape().borrow().clone()
+}
+
+#[test]
+fn a_floating_frame_is_round_and_has_a_weaker_shadow_without_the_focus() {
+    let mut harness = floating();
+    harness.event(InputEvent::WindowFocus(true));
+    harness.frame();
+    let active = shape(&mut harness).expect("a shape");
+    assert_eq!(active.corners, Corners::all(15.0));
+    harness.event(InputEvent::WindowFocus(false));
+    harness.frame();
+    let idle = shape(&mut harness).expect("a shape");
+    assert_eq!(idle.corners, active.corners);
+    let dark = |shape: &WindowShape| -> u32 {
+        let each = shape.shadows.iter().map(|shadow| match shadow.color {
+            ColorValue::Literal(color) => u32::from(color.a),
+            _ => panic!("the color is resolved"),
+        });
+        each.sum()
+    };
+    assert!(dark(&idle) > 0 && dark(&idle) < dark(&active));
+
+    report(&mut harness, WindowState::default().with_active(true));
+    assert_eq!(shape(&mut harness), Some(active), "the system moves it");
+    report(&mut harness, WindowState::default());
+    assert_eq!(shape(&mut harness), Some(idle));
+}
+
+#[test]
+fn a_floating_frame_is_square_where_it_touches_something() {
+    let mut harness = floating();
+    let filled = [
+        WindowState::default().with_maximized(true),
+        WindowState::default().with_fullscreen(true),
+    ];
+    for state in filled {
+        report(&mut harness, state);
+        assert_eq!(shape(&mut harness), None, "{state:?}");
+    }
+    for (tiled, edge, _) in sides() {
+        report(&mut harness, WindowState::default().with_tiled(tiled));
+        let corners = shape(&mut harness)
+            .expect("the other side is round")
+            .corners;
+        let radius = |square: bool| if square { 0.0 } else { 15.0 };
+        let wanted = Corners {
+            top_left: radius(tiled.top || tiled.left),
+            top_right: radius(tiled.top || tiled.right),
+            bottom_right: radius(tiled.bottom || tiled.right),
+            bottom_left: radius(tiled.bottom || tiled.left),
+        };
+        assert_eq!(corners, wanted, "{edge:?}");
+        harness.assert_matches_full_repaint();
+    }
+}
+
+#[test]
+fn a_floating_frame_resizes_from_beside_the_window() {
+    let mut harness = floating();
+    for (x, y, edge) in EDGES {
+        let outwards = |at: f32, size: f32| match at {
+            0.5 => -9.0,
+            at if at == size - 0.5 => size + 9.0,
+            at => at,
+        };
+        let at = Point {
+            x: outwards(x, WIDTH),
+            y: outwards(y, HEIGHT),
+        };
+        let asked = press(&mut harness, at);
+        assert_eq!(asked, [WindowCommand::Resize(edge)], "{at:?}");
+        assert_eq!(press(&mut harness, Point { x, y }), asked, "{x} {y}");
+    }
+    let corner = Point { x: -9.0, y: -9.0 };
+    assert_eq!(
+        press(&mut harness, corner),
+        [WindowCommand::Resize(ResizeEdge::NorthWest)]
+    );
+    for at in [Point { x: -11.0, y: 70.0 }, Point { x: 3.0, y: 70.0 }] {
+        assert_eq!(press(&mut harness, at), [], "{at:?}");
+    }
+    report(&mut harness, WindowState::default().with_resizable(false));
+    for x in [-5.0, 0.5] {
+        assert_eq!(press(&mut harness, Point { x, y: 70.0 }), [], "{x}");
+    }
+}
+
+#[test]
+fn an_app_changes_the_shadow_and_the_corners_or_takes_them_away() {
+    let mut harness = floating();
+    let sheet = "window-frame { --frame-radius: 4px; --frame-shadow: 0 0 9px 3px #ff0000; }";
+    harness
+        .app()
+        .add_stylesheet(Stylesheet::parse("app.css", sheet));
+    harness.event(InputEvent::WindowFocus(false));
+    harness.settle();
+    let own = shape(&mut harness).expect("a shape");
+    assert_eq!(own.corners, Corners::all(4.0));
+    let [shadow] = &own.shadows[..] else {
+        panic!("one shadow: {own:?}");
+    };
+    assert_eq!((shadow.blur, shadow.spread), (9.0, 3.0));
+    assert_eq!(shadow.color, Color::rgb(255, 0, 0).into());
+
+    report(&mut harness, WindowState::default().with_maximized(true));
+    assert_eq!(shape(&mut harness), None, "the state still takes them away");
+    report(&mut harness, WindowState::default());
+
+    let sheet = "window-frame { --frame-radius: 0; --frame-shadow: none; }";
+    harness
+        .app()
+        .add_stylesheet(Stylesheet::parse("app.css", sheet));
+    harness.settle();
+    assert_eq!(shape(&mut harness), None);
+    assert_eq!(harness.pixel(0, 0).expect("inside")[3], 255);
+}
+
+#[test]
+fn a_floating_frame_in_both_themes() {
+    for (scheme, theme) in [(ColorScheme::Light, "light"), (ColorScheme::Dark, "dark")] {
+        let mut harness = floating();
+        harness.app().set_color_scheme(Some(scheme));
+        harness.settle();
+        harness.assert_matches_full_repaint();
+        insta::assert_binary_snapshot!(&format!("floating_{theme}.png"), harness.png());
     }
 }

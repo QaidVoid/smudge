@@ -45,6 +45,38 @@ window-frame.tiled-bottom > window-body > window-content { border-bottom-width: 
 window-frame.tiled-left > window-body > window-bar { padding-left: 0; }
 window-frame.tiled-left > window-body,
 window-frame.tiled-left > window-body > window-content { border-left-width: 0; }
+window-frame.floating {
+    --frame-padding: 0px;
+    border-radius: var(--frame-radius, 15px);
+    box-shadow: var(--frame-shadow, 0 1px 3px rgb(0 0 0 / 14%), 0 3px 14px 2px rgb(0 0 0 / 10%));
+}
+window-frame.floating.active {
+    box-shadow: var(--frame-shadow, 0 1px 4px rgb(0 0 0 / 22%), 0 3px 18px 2px rgb(0 0 0 / 20%));
+}
+window-frame.floating > window-body {
+    overflow: clip;
+    border-radius: inherit;
+}
+window-frame.floating.maximized, window-frame.floating.fullscreen {
+    border-radius: 0;
+    box-shadow: none;
+}
+window-frame.floating.tiled-top {
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+}
+window-frame.floating.tiled-right {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+}
+window-frame.floating.tiled-bottom {
+    border-bottom-right-radius: 0;
+    border-bottom-left-radius: 0;
+}
+window-frame.floating.tiled-left {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+}
 
 window-edge { position: absolute; }
 window-edge.top, window-edge.bottom {
@@ -65,10 +97,33 @@ window-edge.top { top: 0; }
 window-edge.right { right: 0; }
 window-edge.bottom { bottom: 0; }
 window-edge.left { left: 0; }
+window-frame.floating > window-edge.top, window-frame.floating > window-edge.bottom {
+    left: -10px;
+    right: -10px;
+    padding-top: 10px;
+    padding-bottom: calc(var(--frame-border-width, 1px) + var(--frame-padding, 4px));
+    min-height: 12px;
+}
+window-frame.floating > window-edge.left, window-frame.floating > window-edge.right {
+    top: -10px;
+    bottom: -10px;
+    padding-left: 10px;
+    padding-right: calc(var(--frame-border-width, 1px) + var(--frame-padding, 4px));
+    min-width: 12px;
+}
+window-frame.floating > window-edge.top { top: -10px; }
+window-frame.floating > window-edge.right { right: -10px; }
+window-frame.floating > window-edge.bottom { bottom: -10px; }
+window-frame.floating > window-edge.left { left: -10px; }
 window-frame.fixed-size > window-edge {
     --frame-padding: 0px;
     min-width: 0;
     min-height: 0;
+}
+window-frame.floating.fixed-size > window-edge {
+    padding: 0;
+    min-width: 12px;
+    min-height: 12px;
 }
 window-corner { position: absolute; }
 window-edge.top > window-corner, window-edge.bottom > window-corner {
@@ -81,6 +136,10 @@ window-edge.left > window-corner, window-edge.right > window-corner {
     right: 0;
     height: 16px;
 }
+window-frame.floating > window-edge.top > window-corner,
+window-frame.floating > window-edge.bottom > window-corner { width: 26px; }
+window-frame.floating > window-edge.left > window-corner,
+window-frame.floating > window-edge.right > window-corner { height: 26px; }
 window-corner.left { left: 0; }
 window-corner.right { right: 0; }
 window-corner.top { top: 0; }

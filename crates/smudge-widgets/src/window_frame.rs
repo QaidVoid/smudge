@@ -100,7 +100,7 @@ pub fn title_area() -> Element<Panel> {
     panel()
         .style_name("title-bar")
         .default_stylesheet(stylesheet())
-        .class_if("active", window::focused)
+        .class_if("active", window::active)
         .class_if("maximized", window::maximized)
         .hidden(window::fullscreen)
         .keeps_focus()
@@ -256,6 +256,7 @@ fn can_maximize() -> bool {
 pub struct WindowFrame {
     content: AnyElement,
     bar: AnyElement,
+    floating: bool,
 }
 
 /// Creates a frame around `content`, for a window that draws its own.
@@ -305,6 +306,7 @@ pub fn window_frame(content: impl IntoElement) -> WindowFrame {
     WindowFrame {
         content: content.into_any(),
         bar: title_bar().into_any(),
+        floating: false,
     }
 }
 
@@ -316,6 +318,23 @@ impl WindowFrame {
         self.bar = bar.into_any();
         self
     }
+
+    /// Gives the window round corners and a shadow, and lets the edges resize it from
+    /// beside it.
+    ///
+    /// This is the frame that the facade crate draws where the compositor leaves that
+    /// to the app, through the `client_frame` of the window options. Only there does the
+    /// window end at its round corners, with the shadow outside of it. Anywhere else the
+    /// shadow has no room.
+    ///
+    /// The frame has the class `.floating`, and its edges reach 10 pixels out of the
+    /// window. Two more custom properties set its look, `--frame-radius` and
+    /// `--frame-shadow`. A maximized or fullscreen window has neither, and one that
+    /// touches something has no shadow and no round corners at that edge.
+    pub fn floating(mut self) -> WindowFrame {
+        self.floating = true;
+        self
+    }
 }
 
 impl IntoElement for WindowFrame {
@@ -325,7 +344,8 @@ impl IntoElement for WindowFrame {
         let mut frame = panel()
             .style_name("window-frame")
             .default_stylesheet(stylesheet())
-            .class_if("active", window::focused)
+            .class_if("floating", self.floating)
+            .class_if("active", window::active)
             .class_if("maximized", window::maximized)
             .class_if("fullscreen", window::fullscreen)
             .class_if("fixed-size", || !window::resizable())
