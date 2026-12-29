@@ -5,7 +5,8 @@ use x11rb::connection::Connection as _;
 use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
     BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ClientMessageEvent, ConfigureWindowAux,
-    ConnectionExt as _, CreateWindowAux, EventMask, ImageFormat, ImageOrder, Window, WindowClass,
+    ConnectionExt as _, CreateWindowAux, EventMask, GrabMode, GrabStatus, ImageFormat, ImageOrder,
+    Window, WindowClass,
 };
 
 use crate::keys::skip_to;
@@ -29,6 +30,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "an_x11_popup_lets_the_desktop_through_where_a_program_mixes_the_windows",
         an_x11_popup_lets_the_desktop_through_where_a_program_mixes_the_windows,
+    ),
+    (
+        "a_menu_of_an_x11_window_works_while_another_program_holds_the_pointer",
+        a_menu_of_an_x11_window_works_while_another_program_holds_the_pointer,
     ),
 ];
 
@@ -365,6 +370,48 @@ fn an_x11_popup_lets_the_desktop_through_where_a_program_mixes_the_windows() -> 
     client.say("close menu");
     skip_to(&client, "menu is Closed");
     assert_eq!(depth(popup(&mut client)), 24);
+    assert!(client.finish(), "the client ended with an error");
+    Ok(())
+}
+
+fn a_menu_of_an_x11_window_works_while_another_program_holds_the_pointer() -> Result<(), String> {
+    const A: u32 = 30;
+    const ESCAPE: u32 = 1;
+    let bare = Bare::start("menu-refused-x11")?;
+    let errors = bare.session.temporary().join("errors");
+    let mut command = bare.command("window-menus");
+    command.stderr(std::fs::File::create(&errors).map_err(|error| error.to_string())?);
+    let mut client = Client::start(command);
+    let window = wait_for(|| bare.windows().into_iter().next()).expect("the window shows");
+    bare.focus(window);
+    skip_to(&client, "root focused true");
+    let grab = bare.connection.grab_pointer(
+        false,
+        bare.root,
+        EventMask::NO_EVENT,
+        GrabMode::ASYNC,
+        GrabMode::ASYNC,
+        x11rb::NONE,
+        x11rb::NONE,
+        x11rb::CURRENT_TIME,
+    );
+    let grab = grab.expect("the server listens").reply();
+    let status = grab.expect("the server has a pointer").status;
+    assert_eq!(status, GrabStatus::SUCCESS);
+    client.say(&format!("on key {MENU}"));
+    client.say("ready");
+    skip_to(&client, "ready");
+    bare.key(A);
+    skip_to(&client, "root focused false");
+    bare.key(A);
+    skip_to(&client, "menu key 'a'");
+    bare.key(ESCAPE);
+    let (before, last) = client.until(|line| line == "root focused true");
+    assert!(last.is_some(), "the keys do not come back: {before:?}");
+    let closed = before.iter().filter(|line| *line == "menu is Closed");
+    assert_eq!(closed.count(), 1);
+    let told = std::fs::read_to_string(&errors).unwrap_or_default();
+    assert_eq!(told.matches("the pointer is taken").count(), 1, "{told}");
     assert!(client.finish(), "the client ended with an error");
     Ok(())
 }

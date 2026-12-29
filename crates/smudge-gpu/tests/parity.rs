@@ -756,6 +756,20 @@ const TOLERANCES: &[Tolerance] = &[
         max: 56,
         over_eight: 0.00094,
     },
+    Tolerance {
+        scene: "transparent window",
+        scale: 1.0,
+        mean: 0.1581,
+        max: 89,
+        over_eight: 0.00380,
+    },
+    Tolerance {
+        scene: "transparent window",
+        scale: 2.0,
+        mean: 0.0700,
+        max: 81,
+        over_eight: 0.00210,
+    },
 ];
 
 /// The mean, maximum and over-8 difference of one channel over one image.
@@ -832,6 +846,62 @@ fn both_renderers_draw_the_feature_subset_within_the_calibrated_tolerances() {
         "the renderers disagree past the calibrated tolerances:\n{}",
         violations.join("\n")
     );
+}
+
+/// Both have the colors multiplied by their alpha, as a window shows them.
+#[test]
+fn a_transparent_window_looks_the_same_with_both_renderers() {
+    const NAME: &str = "transparent window";
+    let Some((device, queue, adapter)) = headless_device() else {
+        return;
+    };
+    eprintln!("parity adapter: {adapter}");
+    let tolerance = |scale: f32| {
+        let mut each = TOLERANCES.iter();
+        each.find(|one| one.scene == NAME && one.scale == scale)
+            .expect("every scale has one")
+    };
+    for (card, shadow) in [
+        (Color::rgb(250, 250, 252), Color::rgba(0, 0, 0, 90)),
+        (Color::rgb(36, 38, 44), Color::rgba(0, 0, 0, 170)),
+    ] {
+        for scale in SCALES {
+            let config = AppConfig {
+                viewport: VIEWPORT,
+                scale,
+                clear_color: Color::TRANSPARENT.into(),
+                repaint: RepaintMode::Full,
+            };
+            let mut app = App::new(config, move || {
+                let offset = Point { x: 0.0, y: 3.0 };
+                let shadow = Shadow::new(offset, 9.0, shadow);
+                panel().child(
+                    at(40.0, 30.0, 120.0, 80.0)
+                        .corner_radius(12.0)
+                        .background(card)
+                        .shadows(Rc::<[Shadow]>::from([shadow])),
+                )
+            });
+            let (width, height) = app.surface_size();
+            let frame = app.frame();
+            let mut cpu = CpuRenderer::new(width, height);
+            cpu.render(&frame);
+            let mut gpu = GpuRenderer::new(device.clone(), queue.clone(), width, height)
+                .expect("the test extent is valid");
+            gpu.render(&frame);
+            let mut shown = gpu.read_pixels().expect("GPU readback succeeded");
+            for pixel in shown.as_chunks_mut::<4>().0 {
+                let alpha = u32::from(pixel[3]);
+                for channel in &mut pixel[..3] {
+                    *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
+                }
+            }
+            assert_eq!(shown[3], 0, "nothing is in the corner of the window");
+            let metrics = compare(cpu.pixels(), &shown);
+            print_metrics(NAME, scale, &metrics);
+            assert_eq!(exceed(&metrics, tolerance(scale)), None, "at {scale}");
+        }
+    }
 }
 
 #[test]

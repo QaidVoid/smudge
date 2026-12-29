@@ -1,11 +1,13 @@
 //! Tests for drawing or copying a frame into the window buffer and for
 //! choosing the region a present has to carry.
 
+use std::rc::Rc;
+
 use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
-use smudge_core::geometry::{Color, Corners, PixelRect, Rect, Size};
+use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect, Size};
 use smudge_core::paint::{DisplayList, ExternalTable, FrameKey, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::style::px;
+use smudge_core::style::{Shadow, px};
 use smudge_core::widget::panel;
 use smudge_cpu::{CpuRenderer, XrgbRenderer};
 use smudge_widgets::{ScrollExt, column, scroll};
@@ -1283,6 +1285,71 @@ fn a_scroll_after_a_lost_or_failed_frame_shows_no_stale_row() {
         for step in 0..2 {
             offset.set(32.0 + step as f32 * 4.0);
             show(&mut app, &mut frames, &mut chain);
+        }
+    }
+}
+
+#[test]
+fn a_transparent_surface_matches_a_full_repaint_while_a_shadow_fades_and_it_resizes() {
+    const BLUE: Color = Color::rgba(0, 40, 200, 160);
+    for (shows_damage, count) in [(false, 1), (false, 2), (false, 3), (true, 2)] {
+        let strength = RwSignal::new(200_u8);
+        let depth = strength.clone();
+        let mut app = App::new(
+            AppConfig {
+                viewport: Size::new(64.0, 64.0),
+                scale: 1.0,
+                clear_color: Color::TRANSPARENT.into(),
+                repaint: RepaintMode::Damage,
+            },
+            move || {
+                let card = panel()
+                    .size(Size::new(30.0, 24.0))
+                    .corner_radius(8.0)
+                    .background(BLUE)
+                    .shadows(move || {
+                        let color = Color::rgba(0, 0, 0, depth.get());
+                        let offset = Point { x: 0.0, y: 2.0 };
+                        Rc::<[Shadow]>::from([Shadow::new(offset, 5.0, color)])
+                    });
+                panel().padding(px(14.0)).child(card)
+            },
+        );
+        let mut side = 64;
+        let mut chain = SwapChain::new(count, side, true);
+        let mut frames = CpuFrames::with_alpha(side, side, shows_damage);
+        let steps = [200_u8, 150, 90, 90, 30, 0, 0, 60, 255, 10, 0, 140];
+        for (step, alpha) in steps.into_iter().enumerate() {
+            strength.set(alpha);
+            if step == 7 {
+                side = 80;
+                app.set_viewport(Size::new(80.0, 80.0), 1.0);
+                chain.resize(side);
+                frames = CpuFrames::with_alpha(side, side, shows_damage);
+            }
+            let output = app.frame();
+            let whole = [PixelRect {
+                x: 0,
+                y: 0,
+                width: side,
+                height: side,
+            }];
+            let mut fresh = vec![0; (side * side) as usize];
+            let full = FrameOutput {
+                damage: &whole,
+                full: true,
+                ..output
+            };
+            CpuFrames::with_alpha(side, side, false).draw(&full, None, 0, &mut fresh);
+            assert_eq!(fresh[0], 0, "nothing is in the corner");
+            let drawn = chain.present(&mut frames, &output).1.to_vec();
+            if !shows_damage {
+                assert!(drawn == fresh, "step {step} with {count} buffers");
+                continue;
+            }
+            for (at, (drawn, fresh)) in drawn.iter().zip(&fresh).enumerate() {
+                assert!(drawn >> 24 >= fresh >> 24, "pixel {at} of step {step}");
+            }
         }
     }
 }

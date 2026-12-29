@@ -954,3 +954,62 @@ fn gradients_in_text_run_on_from_line_to_line() {
     list.finish();
     assert_binary_snapshot!(".png", render_list(&list, 100, 90, 2.0));
 }
+
+/// Renders a rounded card with a shadow in a window that shows what is behind it.
+fn render_card(card: Color, shadow: Color, scale: f32) -> CpuRenderer {
+    let mut list = DisplayList::new();
+    let rect = Rect::new(10.0, 8.0, 38.0, 22.0);
+    list.push_op(PaintOp::Shadow {
+        rect: Rect::new(10.0, 10.0, 38.0, 24.0),
+        radius: 6.0,
+        blur: 5.0,
+        color: shadow,
+    });
+    list.push_op(PaintOp::FillRect {
+        rect,
+        radius: Corners::all(6.0),
+        brush: card.into(),
+    });
+    list.finish();
+    let width = (SCENE.width() * scale) as u32;
+    let height = (SCENE.height() * scale) as u32;
+    let mut renderer = CpuRenderer::new(width, height);
+    renderer.render(&FrameOutput {
+        externals: &ExternalTable::default(),
+        list: &list,
+        damage: &[PixelRect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }],
+        full: true,
+        clear_color: Color::TRANSPARENT,
+        scale,
+    });
+    renderer
+}
+
+#[test]
+fn a_card_with_a_shadow_on_a_transparent_window() {
+    let themes = [
+        ("light", Color::rgb(250, 250, 252), Color::rgba(0, 0, 0, 90)),
+        ("dark", Color::rgb(36, 38, 44), Color::rgba(0, 0, 0, 170)),
+    ];
+    for (theme, card, shadow) in themes {
+        for scale in [1.0, 1.5] {
+            let renderer = render_card(card, shadow, scale);
+            let width = (SCENE.width() * scale) as usize;
+            let alpha = |x: f32, y: f32| {
+                let at = (y * scale) as usize * width + (x * scale) as usize;
+                renderer.pixels()[at * 4 + 3]
+            };
+            assert_eq!(alpha(24.0, 15.0), 255, "the card is opaque");
+            assert_eq!(alpha(0.0, 0.0), 0, "nothing is in the corner");
+            let below = alpha(24.0, 24.0);
+            assert!(below > 0 && below < shadow.a, "{below} below the card");
+            let name = format!("card_{theme}_{scale}.png").replace(".5", "_5");
+            assert_binary_snapshot!(&name, renderer.encode_png());
+        }
+    }
+}
