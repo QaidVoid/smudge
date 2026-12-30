@@ -250,7 +250,10 @@ impl App {
         damage.clear();
         let mut painted = 0;
         if let Some(mut window) = self.visit(shown.window) {
-            let tree = &window.surface.tree;
+            let tree = &mut window.surface.tree;
+            if let Some(picture) = tree.picture_mut(canvas) {
+                picture.draws = true;
+            }
             let retest = if tree.waits_for(canvas)
                 || tree.moves_on(canvas)
                 || window.has_pending_updates()
@@ -263,7 +266,6 @@ impl App {
             if let Some(picture) = tree.picture_mut(canvas) {
                 damage.append(&mut picture.damage);
                 painted = std::mem::take(&mut picture.painted);
-                picture.draws = true;
             }
             if full || painted > 0 || !damage.is_empty() {
                 tree.build_picture_list(canvas, &mut list);

@@ -236,6 +236,24 @@ fn a_hover_repaints_the_menu_and_a_clock_the_window() {
 }
 
 #[test]
+fn a_menu_that_was_put_elsewhere_paints_once_to_open() {
+    let mut bar = bar(32.0);
+    beside(&mut bar.harness);
+    bar.open.set(true);
+    bar.harness.frame();
+    let menu = one(opened(&mut bar.harness)).id;
+    let mut surface = bar.harness.surface(menu);
+    surface.app().set_popup_position(at(0.0, -90.0));
+    assert!(!surface.frame().damage.is_empty());
+    drop(surface);
+    bar.harness.frame();
+    let mut surface = bar.harness.surface(menu);
+    assert!(!surface.app().needs_frame(), "nothing is left to paint");
+    let again = surface.frame().damage;
+    assert!(again.is_empty(), "it repaints {again:?}");
+}
+
+#[test]
 fn a_frame_of_the_window_wakes_the_menu_that_it_changed() {
     let (mut bar, id) = with_menu();
     assert!(!bar.harness.surface(id).woken());
