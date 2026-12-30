@@ -555,7 +555,7 @@ A kiosk is one app full screen on a monitor, without a compositor or an X server
 
 ```toml
 [dependencies]
-smudge = { version = "0.7", default-features = false, features = ["kms", "bundled-fonts"] }
+smudge = { version = "0.8", default-features = false, features = ["kms", "bundled-fonts"] }
 ```
 
 ```rust

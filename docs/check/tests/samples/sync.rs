@@ -272,7 +272,7 @@ fn every_page_with_rust_samples_is_listed() {
 }
 
 /// The release that the docs are written for, as a dependency names it.
-const RELEASE: &str = "0.7";
+const RELEASE: &str = "0.8";
 
 #[test]
 fn the_starter_program_matches_its_release_app() {

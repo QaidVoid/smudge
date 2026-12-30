@@ -1239,7 +1239,7 @@ A press on a tab shows its panel, and Left and Right move along the tabs and sho
 
 ```toml
 [dependencies]
-smudge = { version = "0.7", features = ["terminal"] }
+smudge = { version = "0.8", features = ["terminal"] }
 ```
 
 The app keeps one clone of the `TerminalIo` and gives the other to the view. What the program prints goes in with `feed`, and what the user types comes out with `take_input`:
