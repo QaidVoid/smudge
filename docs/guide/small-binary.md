@@ -94,6 +94,7 @@ It takes the other options of `cargo build`, such as `--bin` and `--features`, a
 | Setting | What it does | What it costs |
 |---|---|---|
 | `-Z build-std` | Compiles the standard library with the app, for size and without the parts that nothing uses. | Needs the nightly toolchain, and the first build takes longer. |
+| `-Z build-std-features=optimize_for_size` | Takes the smaller ways of the standard library to sort, to search and to write numbers. | Sorting a long list of numbers takes about three times as long, 4 ms in place of 1.4 ms for 100,000 of them. Lists of texts take the same time. |
 | `panic = "immediate-abort"` | Leaves out the messages of panics and the code that prints them. | A panic ends the app at once and says nothing. |
 | `-C force-unwind-tables=no` | Leaves out the tables that describe the stack. | Debuggers, profilers and crash reports cannot walk the stack. |
 

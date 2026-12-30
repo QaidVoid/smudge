@@ -155,6 +155,8 @@ fn arguments(build: &Build, host: &str) -> Vec<String> {
     if build.minimal {
         for feature in [
             "build-std=std,panic_abort",
+            // Naming features replaces the default ones, so they stand here as well.
+            "build-std-features=backtrace,panic-unwind,optimize_for_size",
             "panic-immediate-abort",
             "profile-rustflags",
         ] {
