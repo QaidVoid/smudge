@@ -10,11 +10,6 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-#[cfg(all(
-    feature = "a11y",
-    any(target_os = "windows", target_os = "macos", target_os = "ios")
-))]
-use accesskit_winit::Adapter;
 use dpi::LogicalSize;
 use smudge_core::app::{App, FrameOutput};
 use smudge_core::clipboard::Clipboard;
@@ -106,6 +101,11 @@ use crate::wayland_data_device::WaylandDataDevice;
     ))
 ))]
 mod reader;
+#[cfg(all(feature = "a11y", target_os = "macos"))]
+#[allow(unsafe_code)]
+mod reader_view;
+#[cfg(all(feature = "a11y", target_os = "windows"))]
+mod reader_window;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
@@ -121,6 +121,10 @@ mod web;
     ))
 ))]
 use reader::Adapter;
+#[cfg(all(feature = "a11y", target_os = "macos"))]
+use reader_view::Adapter;
+#[cfg(all(feature = "a11y", target_os = "windows"))]
+use reader_window::Adapter;
 
 /// An app and the event loop it is about to run on.
 pub(crate) struct Prepared {
@@ -537,7 +541,7 @@ impl Platform {
                 }
                 let Some(options) = window.opens_again() else {
                     #[cfg(feature = "a11y")]
-                    window.let_readers_in(event_loop, &self.waker);
+                    window.let_readers_in(&self.waker);
                     let info = window.show(
                         geometry,
                         #[cfg(all(
@@ -895,7 +899,7 @@ fn open_window(
     };
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     if options.visible || !window.leaves_readers() {
-        window.let_readers_in(event_loop, waker);
+        window.let_readers_in(waker);
     }
     let surface = options.visible.then(|| {
         window.show(
@@ -1174,19 +1178,13 @@ impl WinitWindow {
     /// Lets the accessibility readers find the window, which must not show yet,
     /// unless they already can.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-    fn let_readers_in(&mut self, event_loop: &ActiveEventLoop, waker: &Waker) {
+    fn let_readers_in(&mut self, waker: &Waker) {
         let (Some(window), None) = (&self.window, &self.adapter) else {
             return;
         };
         let (link, readers) = ReaderLink::new(waker);
         self.reader_generation = readers;
-        self.adapter = Some(Adapter::with_direct_handlers(
-            event_loop,
-            window,
-            link.clone(),
-            link.clone(),
-            link,
-        ));
+        self.adapter = Adapter::new(window, link);
     }
 
     /// Returns how a window opens that the app shows again and that closed when

@@ -6,7 +6,6 @@
 use accesskit::{Rect, TreeUpdate};
 use dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
-use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;
 
 use crate::a11y_delivery::ReaderLink;
@@ -15,20 +14,15 @@ use crate::a11y_delivery::ReaderLink;
 pub(crate) struct Adapter(accesskit_unix::Adapter);
 
 impl Adapter {
-    /// Lets assistive technology read a window. The arguments are those of the
-    /// adapter on the other systems.
-    pub(super) fn with_direct_handlers(
-        _: &ActiveEventLoop,
-        _: &Window,
-        activation: ReaderLink,
-        action: ReaderLink,
-        deactivation: ReaderLink,
-    ) -> Adapter {
-        Adapter(accesskit_unix::Adapter::new(
-            activation,
-            action,
-            deactivation,
-        ))
+    /// Lets assistive technology read a window. There is always an adapter here,
+    /// unlike on the other systems.
+    #[expect(clippy::unnecessary_wraps, reason = "the other adapters can fail")]
+    pub(super) fn new(_: &Window, link: ReaderLink) -> Option<Adapter> {
+        Some(Adapter(accesskit_unix::Adapter::new(
+            link.clone(),
+            link.clone(),
+            link,
+        )))
     }
 
     /// Hands over `update` if somebody reads the window.

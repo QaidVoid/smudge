@@ -57,9 +57,8 @@ gpu = ["dep:smudge-gpu", "dep:futures-executor", "wayland-backend?/client_system
 # dependencies live in the non-wasm target table, so this feature is a no-op
 # on wasm, which has no accessibility backend. A window hands the projection to
 # the screen reader, and with `embed` the host program does. On Linux and the
-# BSDs the adapter needs no window system. `accesskit_winit` would bring the
-# windowing library, which does not compile there without one.
-a11y = ["dep:smudge-a11y", "dep:accesskit", "dep:accesskit_atspi_common", "dep:accesskit_unix", "dep:accesskit_winit"]
+# BSDs the adapter needs no window system.
+a11y = ["dep:smudge-a11y", "dep:accesskit", "dep:accesskit_atspi_common", "dep:accesskit_macos", "dep:accesskit_unix", "dep:accesskit_windows"]
 # The `embed` module, which runs an app inside a host program that draws its
 # surfaces. It has no effect on the web and on Android.
 embed = []
@@ -135,9 +134,11 @@ xim-parser = { version = "0.3", default-features = false }
 zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+accesskit_windows = { version = "0.35.2", default-features = false, optional = true }
 windows-sys = { version = "0.61.2", default-features = false, features = ["Win32_UI_WindowsAndMessaging"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+accesskit_macos = { version = "0.27.2", default-features = false, optional = true }
 bytemuck = { version = "1.25.2", default-features = false, optional = true }
 objc2 = { version = "0.6.5", default-features = false, features = ["std"], optional = true }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace", "NSAccessibility", "NSResponder", "NSView", "NSWindow", "objc2-core-foundation", "objc2-quartz-core"], optional = true }
@@ -151,9 +152,6 @@ raw-window-handle = { version = "0.6.2", default-features = false, optional = tr
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 sys-locale = { version = "0.3.2", default-features = false }
-
-[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "ios"))'.dependencies]
-accesskit_winit = { version = "0.34.2", default-features = false, features = ["rwh_06"], optional = true }
 
 [target.'cfg(not(any(target_os = "android", target_os = "linux")))'.dependencies]
 softbuffer = { version = "0.4", default-features = false, optional = true }
