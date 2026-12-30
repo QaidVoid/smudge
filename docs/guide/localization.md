@@ -4,7 +4,7 @@
 
 ```toml
 [dependencies]
-smudge = { version = "0.7", features = ["locale"] }
+smudge = { version = "0.8", features = ["locale"] }
 ```
 
 The feature is new in 0.8.

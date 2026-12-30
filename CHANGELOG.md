@@ -1,5 +1,5 @@
 
-## [0.8.0-alpha.2](https://github.com/QaidVoid/smudge/compare/v0.8.0-alpha.1...v0.8.0-alpha.2) - 2026-12-30
+## [0.8.0](https://github.com/QaidVoid/smudge/compare/v0.8.0-alpha.1...v0.8.0) - 2026-12-30
 
 ### ⛰️  Features
 

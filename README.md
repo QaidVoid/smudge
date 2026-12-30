@@ -45,7 +45,7 @@ Smudge builds your interface once as a tree of widgets and keeps it. State lives
 ## Example
 
 ```sh
-cargo add smudge@0.7
+cargo add smudge@0.8
 ```
 
 ```rust

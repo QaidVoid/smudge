@@ -12,7 +12,7 @@
 ```sh
 cargo new hello-smudge
 cd hello-smudge
-cargo add smudge@0.7
+cargo add smudge@0.8
 ```
 
 The default features give you a window and the CPU renderer. Add `--features gpu` for the GPU renderer as well, see [Cargo features](/reference/features).
