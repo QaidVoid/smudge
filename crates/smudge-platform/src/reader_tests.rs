@@ -131,6 +131,14 @@ fn a_reader_may_come_late_and_leave_early() {
             desk.settle();
         }
         desk.turn(true);
+        desk.await_app();
+        desk.turn(false);
+        desk.turn(true);
+        desk.meet();
+        assert!(desk.read().contains("\"Name\": \"Submit\""));
+        desk.turn(false);
+        desk.settle();
+        desk.turn(true);
         desk.turn(false);
         desk.turn(true);
         desk.meet();

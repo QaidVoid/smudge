@@ -248,11 +248,22 @@ impl Desk {
         Some(desk)
     }
 
-    /// Waits until the app came to the registry and shows a window.
-    pub(super) fn meet(&mut self) {
+    /// Waits until the app came to the registry.
+    pub(super) fn await_app(&mut self) {
         let plug = self.plugs.recv_timeout(PATIENCE);
         self.app = plug.expect("the app comes");
-        wait_for("a window", || (self.windows() > 0).then_some(()));
+    }
+
+    /// Waits until the app came to the registry and shows a window. An app that left again
+    /// comes back under another name, so the newest one counts.
+    pub(super) fn meet(&mut self) {
+        self.await_app();
+        wait_for("a window", || {
+            if let Some(plug) = self.plugs.try_iter().last() {
+                self.app = plug;
+            }
+            (self.windows() > 0).then_some(())
+        });
         self.hear();
     }
 
