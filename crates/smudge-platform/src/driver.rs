@@ -735,7 +735,7 @@ pub(crate) struct Wanted {
     /// The surface whose code asked.
     #[cfg_attr(
         not(any(
-            all(feature = "_window", target_os = "windows"),
+            all(feature = "_window", any(target_os = "windows", target_os = "macos")),
             all(any(feature = "wayland", feature = "x11"), target_os = "linux")
         )),
         expect(dead_code, reason = "elsewhere a window cannot be told its parent")

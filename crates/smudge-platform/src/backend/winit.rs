@@ -6,6 +6,8 @@ use std::cell::RefCell;
 use std::num::NonZeroU32;
 use std::ops::Deref;
 use std::rc::Rc;
+#[cfg(target_os = "macos")]
+use std::sync::MutexGuard;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -93,6 +95,11 @@ use crate::renderer::RendererChoice;
 ))]
 use crate::wayland_data_device::WaylandDataDevice;
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod popup;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[allow(unsafe_code)]
+mod popup_parent;
 #[cfg(all(
     feature = "a11y",
     unix,
@@ -231,6 +238,10 @@ impl Prepared {
             monitors: Rc::default(),
             #[cfg(not(target_arch = "wasm32"))]
             monitors_may_change: false,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            focus: None,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            lost_focus: false,
             #[cfg(all(
                 unix,
                 not(any(
@@ -352,6 +363,12 @@ struct Platform {
     /// monitors or the one a window is on.
     #[cfg(not(target_arch = "wasm32"))]
     monitors_may_change: bool,
+    /// The window with the keyboard, and the one that hears of the keys.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    focus: popup::Focus,
+    /// Whether a window lost the focus since the loop last slept.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    lost_focus: bool,
     /// Until when a first frame waits for the desktop's first appearance report,
     /// as long as that has not come.
     #[cfg(all(
@@ -460,6 +477,8 @@ impl Platform {
             self.hold,
             #[cfg(target_os = "windows")]
             None,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            None,
             #[cfg(target_arch = "wasm32")]
             self.canvas.take(),
         )?;
@@ -528,6 +547,23 @@ impl Platform {
         };
         #[cfg(not(target_arch = "wasm32"))]
         while let Some(wanted) = driver.take_wanted() {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            let mut wanted = wanted;
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            let popup = match popup::place_of(&wanted.attributes.role) {
+                Some(place) => match popup::beside(driver, wanted.surface, place, wanted.parent) {
+                    Ok(popup) => {
+                        wanted.attributes.size = popup.size();
+                        wanted.attributes.transparent = true;
+                        Some(popup)
+                    }
+                    Err((why, reason)) => {
+                        driver.refused(wanted.surface, why, &reason);
+                        continue;
+                    }
+                },
+                None => None,
+            };
             let opened = open_window(
                 event_loop,
                 &wanted.attributes,
@@ -550,9 +586,21 @@ impl Platform {
                 driver
                     .pane(wanted.parent)
                     .and_then(|pane| owner_window(pane.backend.winit().window.as_ref()?)),
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                popup,
             );
             match opened {
                 Ok((window, surface)) => {
+                    #[cfg(any(target_os = "macos", target_os = "windows"))]
+                    if let (Some(popup), Some(mut app)) =
+                        (&window.popup, driver.app.surface_mut(wanted.surface))
+                    {
+                        app.set_popup_position(popup.position());
+                        #[cfg(target_os = "macos")]
+                        if !app.takes_pointer() {
+                            let _ = window.shown().set_cursor_hittest(false);
+                        }
+                    }
                     report_monitors(driver, &self.monitors);
                     driver.opened(wanted, Backend::Winit(Box::new(window)), surface);
                 }
@@ -627,6 +675,8 @@ impl Platform {
                     self.hold,
                     #[cfg(target_os = "windows")]
                     None,
+                    #[cfg(any(target_os = "macos", target_os = "windows"))]
+                    None,
                 )?;
                 pane.backend.winit().replace(opened);
                 pane.follow_new_window();
@@ -692,6 +742,7 @@ fn open_window(
     ))]
     hold: Option<Instant>,
     #[cfg(target_os = "windows")] owner: Option<isize>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))] popup: Option<Box<popup::Popup>>,
     #[cfg(target_arch = "wasm32")] page_canvas: Option<web_sys::HtmlCanvasElement>,
 ) -> Result<(WinitWindow, Option<SurfaceInfo>), PlatformError> {
     let display = event_loop
@@ -818,11 +869,30 @@ fn open_window(
             None => web.with_append(true),
         }))
     };
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let window = match &popup {
+        Some(popup) => {
+            let attributes = popup.attributes(attributes);
+            popup_parent::open(event_loop, attributes, &popup.beside).map(Some)
+        }
+        None => event_loop
+            .create_window(attributes)
+            .map(|window| Some(Window::new(window))),
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let window = (options.visible || !wayland)
-        .then(|| event_loop.create_window(attributes))
-        .transpose()
+        .then(|| event_loop.create_window(attributes).map(Window::new))
+        .transpose();
+    let window = window
         .map_err(|error| BackendError::new("the window could not be created", error))?
-        .map(|window| Arc::new(Window(window)));
+        .map(Arc::new);
+    // On Windows a window takes its place only after it is there.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if let (Some(popup), Some(window)) = (&popup, &window) {
+        window.set_positioner(popup.positioner());
+        #[cfg(target_os = "macos")]
+        window.share_level(&popup.root);
+    }
     let fullscreen = match &window {
         Some(window) if options.visible => window.fullscreen(),
         _ => fullscreen,
@@ -896,6 +966,10 @@ fn open_window(
             window.as_ref().map(Arc::downgrade).unwrap_or_default(),
         )),
         window,
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        popup,
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        lends_keys: false,
     };
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     if options.visible || !window.leaves_readers() {
@@ -1090,6 +1164,13 @@ pub(crate) struct WinitWindow {
     pub(super) window: Option<Arc<Window>>,
     /// The same window for the callbacks of the app, which outlive it.
     shared: Rc<RefCell<Weak<Window>>>,
+    /// What the window is beside its parent, if it is a popup. It goes after the window,
+    /// because it keeps the window of the parent.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    popup: Option<Box<popup::Popup>>,
+    /// Whether one of its menus hears of the keys that the window gets.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub(super) lends_keys: bool,
 }
 
 /// The monitors, which the windows of a run share.
@@ -1226,12 +1307,26 @@ impl WinitWindow {
     /// unless they already can.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     fn let_readers_in(&mut self, waker: &Waker) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if self.popup.is_some() {
+            return;
+        }
         let (Some(window), None) = (&self.window, &self.adapter) else {
             return;
         };
         let (link, readers) = ReaderLink::new(waker);
         self.reader_generation = readers;
         self.adapter = Adapter::new(window, link);
+    }
+
+    /// Returns what the input method was told for this window, and the window that it
+    /// writes in, which is `own` unless this is a popup.
+    fn input_method<'a>(&'a mut self, own: &'a Window) -> (&'a mut InputMethod, &'a Window) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if let Some(popup) = &mut self.popup {
+            return (&mut popup.ime, &popup.root);
+        }
+        (&mut self.ime, own)
     }
 
     /// Returns how a window opens that the app shows again and that closed when
@@ -1391,7 +1486,15 @@ impl WinitWindow {
             if maximize && !window.is_maximized() {
                 window.set_maximized(true);
             }
-            window.set_visible(true);
+            // A popup on macOS shows from the start, and to show it here would hand it
+            // the keyboard.
+            #[cfg(target_os = "macos")]
+            let shows = self.popup.is_some() && window.is_visible() == Some(true);
+            #[cfg(not(target_os = "macos"))]
+            let shows = false;
+            if !shows {
+                window.set_visible(true);
+            }
         }
         geometry.maximized = window.is_maximized();
         geometry.fullscreen = window.fullscreen().is_some();
@@ -1470,6 +1573,7 @@ impl WinitWindow {
                 Capability::InputMethod,
                 Capability::Hide,
                 Capability::Transparency,
+                Capability::Popup,
             ]
         } else if self.opens.is_some() {
             &[
@@ -1495,10 +1599,12 @@ impl WinitWindow {
                 Capability::InputMethod,
                 Capability::Hide,
                 Capability::Transparency,
+                Capability::Popup,
             ]
         };
         let mut all = known.to_vec();
-        all.retain(|one| self.lets_through || *one != Capability::Transparency);
+        let needs_that = [Capability::Transparency, Capability::Popup];
+        all.retain(|one| self.lets_through || !needs_that.contains(one));
         all
     }
 
@@ -1659,21 +1765,32 @@ impl WinitWindow {
                 return window.set_cursor_grab(CursorGrabMode::None).is_ok();
             }
             SurfaceRequest::ImePurpose(purpose) => {
-                self.ime.purpose = match purpose {
+                let own = Arc::clone(window);
+                let (ime, window) = self.input_method(&own);
+                ime.purpose = match purpose {
                     ImePurpose::Password => winit::window::ImePurpose::Password,
                     _ => winit::window::ImePurpose::Normal,
                 };
-                self.ime.tell(window);
+                ime.tell(window);
             }
             SurfaceRequest::ImeAllowed(allowed) => {
                 if !allowed {
                     self.translator.forget_composition();
                 }
-                self.ime.allow(window, allowed);
+                let own = Arc::clone(window);
+                let (ime, window) = self.input_method(&own);
+                ime.allow(window, allowed);
             }
             SurfaceRequest::ImeArea(area) => {
-                self.ime.area = area;
-                self.ime.tell(window);
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                let area = match &self.popup {
+                    Some(popup) => popup.on_root(area),
+                    None => area,
+                };
+                let own = Arc::clone(window);
+                let (ime, window) = self.input_method(&own);
+                ime.area = area;
+                ime.tell(window);
             }
             SurfaceRequest::InhibitIdle(_)
             | SurfaceRequest::OpenUrl(_)
@@ -1819,6 +1936,24 @@ impl ApplicationHandler for Platform {
             return;
         };
         let surface = pane.id;
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let hears = {
+            if let Some(at) = popup::press(&event) {
+                let at = crate::events::logical_point(at, pane.scale);
+                popup::close_menus(driver, surface, Some(at));
+            }
+            self.lost_focus |= matches!(event, WindowEvent::Focused(false));
+            popup::hearing(driver, &mut self.focus, surface, &event)
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let hears = surface;
+        let drops_composition = driver
+            .pane(hears)
+            .is_some_and(|pane| pane.drops_composition());
+        let Some(pane) = driver.pane(surface) else {
+            self.follow(event_loop);
+            return;
+        };
         let scale = pane.scale;
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(
@@ -1830,7 +1965,6 @@ impl ApplicationHandler for Platform {
         ) {
             self.monitors_may_change = true;
         }
-        let drops_composition = pane.drops_composition();
         let spare = std::mem::take(&mut pane.spare_inputs);
         let backend = pane.backend.winit();
         let Some(window) = &backend.window else {
@@ -1901,13 +2035,13 @@ impl ApplicationHandler for Platform {
             #[cfg(any(target_os = "macos", target_os = "windows", target_arch = "wasm32"))]
             WindowEvent::ThemeChanged(theme) => BackendEvent::ColorScheme(color_scheme(theme)),
             WindowEvent::Ime(Ime::Preedit(..) | Ime::Commit(_)) if drops_composition => {
-                driver.settle(surface);
+                driver.settle(hears);
                 self.follow(event_loop);
                 return;
             }
             other => BackendEvent::Input(backend.translator.window_event(&other, scale)),
         };
-        driver.event(surface, event);
+        driver.event(hears, event);
         self.follow(event_loop);
         // To quit from the menu ends the process, and the loop never returns.
         #[cfg(target_os = "macos")]
@@ -1967,6 +2101,8 @@ impl ApplicationHandler for Platform {
         if let Some(device) = &self.data_device {
             device.poll(|_| (None, crate::exchange::Hears::default()));
         }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        popup::follow_parents(driver);
         // A window that took a new size at once gets no event for it.
         #[cfg(not(target_arch = "wasm32"))]
         for (surface, resized) in take_resized(driver) {
@@ -1976,6 +2112,13 @@ impl ApplicationHandler for Platform {
         if std::mem::take(&mut self.monitors_may_change) || misses_monitors(driver) {
             follow_monitors(&self.monitors, event_loop.available_monitors());
             report_monitors(driver, &self.monitors);
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            if std::mem::take(&mut self.lost_focus) {
+                popup::leave_menus(driver);
+            }
+            popup::move_keyboard(driver, &mut self.focus);
         }
         let until = driver.turn();
         self.follow(event_loop);
@@ -2525,18 +2668,53 @@ fn show_x11(window: &Window, maximize: bool, asked: &mut Asked) {
 }
 
 /// A window of the windowing library.
-pub(crate) struct Window(Box<dyn winit::window::Window>);
+pub(crate) struct Window {
+    inner: Box<dyn winit::window::Window>,
+    /// The level that it was put on last, which its popups share on macOS.
+    #[cfg(target_os = "macos")]
+    level: Mutex<winit::window::WindowLevel>,
+}
+
+impl Window {
+    fn new(inner: Box<dyn winit::window::Window>) -> Window {
+        Window {
+            inner,
+            #[cfg(target_os = "macos")]
+            level: Mutex::default(),
+        }
+    }
+}
 
 impl Deref for Window {
     type Target = dyn winit::window::Window;
 
     fn deref(&self) -> &Self::Target {
-        &*self.0
+        &*self.inner
     }
 }
 
 #[cfg(target_os = "macos")]
 impl Window {
+    fn level(&self) -> MutexGuard<'_, winit::window::WindowLevel> {
+        self.level.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keeps the window above or below the others.
+    fn set_window_level(&self, level: winit::window::WindowLevel) {
+        *self.level() = level;
+        self.inner.set_window_level(level);
+    }
+
+    /// Puts a popup on the level of `root`, the window it belongs to. The system leaves
+    /// one on a lower level behind that window.
+    fn share_level(&self, root: &Window) {
+        let level = *root.level();
+        let before = *self.level();
+        if before != level {
+            self.set_window_level(level);
+        }
+    }
+
     /// Returns whether the window is maximized, without a change to it.
     ///
     /// For a window without a frame or of a fixed size, the windowing library puts another
@@ -2545,7 +2723,7 @@ impl Window {
     /// and the Dock leave on a monitor.
     fn is_maximized(&self) -> bool {
         if self.is_decorated() && self.is_resizable() {
-            return self.0.is_maximized();
+            return self.inner.is_maximized();
         }
         let (Some(main_thread), Ok(corner)) =
             (objc2::MainThreadMarker::new(), self.outer_position())
@@ -2575,13 +2753,13 @@ impl Window {
 
 impl HasWindowHandle for Window {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-        self.0.rwh_06_window_handle().window_handle()
+        self.inner.rwh_06_window_handle().window_handle()
     }
 }
 
 impl HasDisplayHandle for Window {
     fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
-        self.0.rwh_06_display_handle().display_handle()
+        self.inner.rwh_06_display_handle().display_handle()
     }
 }
 

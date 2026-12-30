@@ -191,7 +191,7 @@ The resize edges are not part of the bar, because they lie around the whole wind
 
 ### Menus and other popups
 
-A menu that extends past its window is a surface of its own. The app opens it with the role `Popup` and says what it belongs to, in the logical pixels of the surface that opens it. This works in a host that names `Capability::Popup` next to `Capability::SeveralWindows`, and in an app of its own on [Wayland](./shells#popups-of-your-own) and X11. In every other host, and on Windows and macOS, the open fails with `SurfaceError::Unsupported`:
+A menu that extends past its window is a surface of its own. The app opens it with the role `Popup` and says what it belongs to, in the logical pixels of the surface that opens it. This works in a host that names `Capability::Popup` next to `Capability::SeveralWindows`, and in an app of its own on [Wayland](./shells#popups-of-your-own), X11, Windows and macOS. In every other host the open fails with `SurfaceError::Unsupported`:
 
 ```rust
 use smudge::commands;

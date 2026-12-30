@@ -57,6 +57,11 @@ pub fn type_letters(letters: &str) -> Result<(), String> {
     script(&["type", letters]).map(drop)
 }
 
+/// Presses the Escape key.
+pub fn escape() -> Result<(), String> {
+    script(&["escape"]).map(drop)
+}
+
 /// Presses a letter with the key for shortcuts, which is Control on Windows and
 /// Command on macOS.
 pub fn shortcut(letter: char) -> Result<(), String> {

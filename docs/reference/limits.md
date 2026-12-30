@@ -18,7 +18,7 @@ Each name in this table is a value of `Capability`, and `commands::supports` tel
 | Choose the place, `Position` | No | Yes | Yes | Yes | No | No |
 | Above or below other windows, `Level` | No | If the window manager does it | Yes | Yes | No | No |
 | Leave the taskbar, `TaskbarExclusion` | No | If the window manager does it | Yes | No | No | No |
-| Menus and popups that leave the window, `Popup` | Yes | Yes | No | No | No | No |
+| Menus and popups that leave the window, `Popup` | Yes | Yes | With the CPU renderer | With the CPU renderer | No | No |
 | Bars, launchers and wallpapers, `LayerShell` | `zwlr_layer_shell_v1` | Yes | No | No | No | No |
 | Show what is behind the window, `Transparency` | Yes | With a compositing manager | With the CPU renderer | With the CPU renderer | No | No |
 | Blur what is behind the window, `BackgroundBlur` | `ext_background_effect_manager_v1` | No | No | No | No | No |
@@ -49,7 +49,7 @@ These have no `Capability`:
 | [Notifications](/guide/android#notifications), open a link, keep the screen on | No | No | No | No | No | Yes |
 | An icon in the tray, shortcuts for the whole desktop | No | No | No | No | No | No |
 
-On the BSDs another library opens the windows. They have what the column of macOS has, but show nothing behind a window. On Wayland they choose no monitor, place or level but have the window menu.
+On the BSDs another library opens the windows. They have what the column of macOS has, but show nothing behind a window and keep every menu inside of it. On Wayland they choose no monitor, place or level but have the window menu.
 
 An app for the desktop takes another crate for the last two rows, such as one that speaks D-Bus on Linux.
 
@@ -124,6 +124,7 @@ An app for the desktop takes another crate for the last two rows, such as one th
 - **A drag with a finger stays in its window everywhere.** A drag with a pen leaves the app only where the compositor takes a drag from a pen. Other apps can drop files, text and links into an app, and no other content. The preview is a still picture while the window system runs the drag. See [Dragging out of the app](/guide/drag-and-drop#dragging-out-of-the-app).
 - **Windows and macOS have no images on the clipboard and no dropped text.** The way to a copied picture that is available there reserves as much memory as the picture claims to need, and decodes it on the thread that draws the window. A picture from a stranger could end or freeze the app that way, so `copy_image` returns `false` and `paste_image` gives `None`. For a drop those systems tell an app only about files.
 - **Web clipboard access is limited to plain text and images.** Copy, cut and paste use browser clipboard events while the canvas has focus. When the listeners are active, a cut removes text only after the event accepts the transfer. That does not confirm a system clipboard write. If listener installation fails, clipboard actions use an in-memory clipboard instead. A copy outside those events, such as from a button press, asks the browser's asynchronous clipboard API to write the text. The browser allows that only during a user gesture on a secure page, and the write counts as done once it is requested, so a rejection is not reported to the app. The app cannot read the clipboard outside a paste event. See [On the web](/guide/web).
+- **A press on a title bar can leave a menu open.** On Windows and macOS no app hears of a press on the title bar that the system draws, or on the menu bar of macOS. A menu beside its window stays open then, until a press elsewhere, Escape or the loss of the focus closes it. A press on the shadow around such a menu reaches the menu and not what is below.
 - **No screen readers on the web.** Smudge does not expose the canvas widgets to the browser's accessibility tree.
 - **Window geometry is best effort.** Wayland leaves placement to the compositor, and a tiling compositor can override the requested size. The web reports the canvas size without a desktop position or maximized state. See [Remembering state between runs](/guide/windows#remembering-state-between-runs).
 - **A change of the monitors shows late.** On Windows and macOS the window layer reports none, so `commands::outputs()` is read again when a window opens, moves, changes its size or scale, or gains or loses the focus. On Linux an app hears of every change at once. A compositor on Wayland without `xdg-output` tells a fractional scale as the next whole number, which makes the size of the monitor too small. On X11 and Windows the positions of monitors with different scales can overlap or leave gaps in logical pixels. X11 adds a title bar after it placed the window, so a centered window can sit a little low.

@@ -762,6 +762,8 @@ impl Backend {
             Backend::Embedded(ref window) => window.state().active,
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(ref window) => window.active(),
+            #[cfg(all(feature = "_window", any(target_os = "macos", target_os = "windows")))]
+            Backend::Winit(ref window) => window.lends_keys,
             _ => false,
         }
     }

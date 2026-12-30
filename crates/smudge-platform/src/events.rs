@@ -84,6 +84,12 @@ impl EventTranslator {
         self.spare = buffer;
     }
 
+    /// Returns the modifiers that are down.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub(crate) fn modifiers(&self) -> Modifiers {
+        translate_modifiers(self.modifiers)
+    }
+
     /// Translates one window event into the input events it is.
     ///
     /// `scale` is the number of physical pixels per logical pixel and must be

@@ -7,6 +7,8 @@ use std::rc::Rc;
 
 use smudge::commands::{self, WindowHandle, WindowLevel};
 use smudge::core::channel::channel;
+use smudge::core::reactive::Owner;
+use smudge::core::window::{PopupPlace, PopupSide, SurfaceRole};
 use smudge::prelude::*;
 
 use crate::shot::Rgb;
@@ -28,6 +30,14 @@ pub const TOP: [Rgb; 2] = [[0, 200, 0], [200, 200, 200]];
 pub const GLASS: Color = Color::rgba(0, 240, 0, 128);
 /// The color of the bar at the bottom of the translucent window.
 pub const BAR: Rgb = [240, 240, 0];
+/// The color of the menu.
+pub const MENU: Rgb = [200, 96, 32];
+/// The size of the menu, of which only the top is on its window.
+pub const MENU_SIZE: (u16, u16) = (220, 160);
+/// The color of the submenu.
+pub const SUBMENU: Rgb = [32, 120, 128];
+/// The size of the submenu.
+pub const SUBMENU_SIZE: (u16, u16) = (150, 90);
 /// The text the field of the kind `filled` starts with.
 pub const TEXT: &str = "copied text";
 
@@ -66,6 +76,7 @@ pub fn run(kind: &str) -> Result<(), PlatformError> {
         });
         RenderEffect::new(|| println!("maximized {}", smudge::core::window::maximized()));
         RenderEffect::new(|| println!("focus {}", smudge::core::window::focused()));
+        RenderEffect::new(|| println!("active {}", smudge::core::window::active()));
         match field {
             Some(text) => text_field(text),
             None if behind => {
@@ -134,10 +145,44 @@ fn glass(step: &RwSignal<usize>) -> Element<Panel> {
         .child(part(20.0).background(rgb(BAR)))
 }
 
+/// Opens a menu near the bottom of the window. A press on it opens its submenu, and
+/// a press on that says so.
+fn open_menu() -> WindowHandle {
+    let anchor = Rect::new(20.0, 240.0, 120.0, 260.0);
+    popup("menu", PopupPlace::new(anchor), MENU, MENU_SIZE, || {
+        println!("press on the menu");
+        let (width, _) = MENU_SIZE;
+        let row = Rect::new(0.0, 20.0, width.into(), 40.0);
+        let beside = PopupPlace::new(row).side(PopupSide::After);
+        popup("submenu", beside, SUBMENU, SUBMENU_SIZE, || {
+            println!("press on the submenu");
+        });
+    })
+}
+
+fn popup(
+    name: &'static str,
+    place: PopupPlace,
+    color: Rgb,
+    (width, height): (u16, u16),
+    on_press: impl Fn() + 'static,
+) -> WindowHandle {
+    let attributes = WindowAttributes::new().role(SurfaceRole::Popup(place.grab(true)));
+    commands::open(attributes, move || {
+        Owner::on_cleanup(move || println!("{name} closed"));
+        panel()
+            .width(px(width.into()))
+            .height(px(height.into()))
+            .background(rgb(color))
+            .on_press(on_press)
+    })
+}
+
 /// Does what each line of the input asks for.
 fn follow_input() {
     let second: RefCell<Option<WindowHandle>> = RefCell::new(None);
     let step = RwSignal::new(0);
+    let menu = RefCell::new(None);
     let asked = channel(move |line: String| match line.as_str() {
         "grow" => commands::set_size(Size::new(520.0, 340.0)),
         "maximize" => commands::toggle_maximize(),
@@ -152,6 +197,8 @@ fn follow_input() {
             let step = step.clone();
             *second.borrow_mut() = Some(commands::open(attributes, move || glass(&step)));
         }
+        "menu" => *menu.borrow_mut() = Some(open_menu()),
+        "leave" => commands::close(),
         "recolor" => step.set(1),
         "stretch" => step.set(2),
         "close" => {

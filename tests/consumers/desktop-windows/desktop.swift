@@ -3,6 +3,7 @@
 //   computed <process>  prints for how many seconds a process has computed
 //   press <x> <y>       presses the primary button of the mouse
 //   type <letters>      types letters
+//   escape              presses the Escape key
 //   shortcut <letter>   presses a letter with Command
 //   read-clipboard      prints the text on the clipboard
 //   write-clipboard <text>
@@ -121,6 +122,10 @@ case "press":
     press(CGPoint(x: number(2), y: number(3)))
 case "type":
     letters(text(2), command: false)
+case "escape":
+    let escape: CGKeyCode = 53
+    key(escape, down: true, command: false)
+    key(escape, down: false, command: false)
 case "shortcut":
     let command: CGKeyCode = 55
     key(command, down: true, command: true)

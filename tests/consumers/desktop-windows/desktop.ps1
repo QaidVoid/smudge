@@ -4,6 +4,7 @@
 #   screenshot <file>   writes the screen into a PNG file
 #   press <x> <y>       presses the primary button of the mouse
 #   type <letters>      types letters
+#   escape              presses the Escape key
 #   shortcut <letter>   presses a letter with Control
 #   read-clipboard      prints the text on the clipboard
 #   write-clipboard <text>
@@ -88,6 +89,11 @@ switch ($Action) {
         [Native]::mouse_event($up, 0, 0, 0, [UIntPtr]::Zero)
     }
     'type' { Send-Letters $First }
+    'escape' {
+        $escape = 0x1B
+        Send-Key $escape $true
+        Send-Key $escape $false
+    }
     'shortcut' {
         $control = 0x11
         Send-Key $control $true

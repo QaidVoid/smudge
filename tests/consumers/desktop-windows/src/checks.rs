@@ -59,6 +59,12 @@ pub const CHECKS: &[(&str, Check)] = &[
         "a_translucent_window_shows_what_is_behind",
         a_translucent_window_shows_what_is_behind,
     ),
+    ("a_menu_leaves_its_window", a_menu_leaves_its_window),
+    ("a_menu_takes_the_keys", a_menu_takes_the_keys),
+    (
+        "a_window_closes_with_its_menus",
+        a_window_closes_with_its_menus,
+    ),
 ];
 
 /// Where a check runs. Its app ends with it.
@@ -165,17 +171,23 @@ fn a_window_takes_a_new_size(stage: &mut Stage) -> Result<(), String> {
 fn a_resting_window_costs_nothing(stage: &mut Stage) -> Result<(), String> {
     for kind in ["plain", "framed", "fixed"] {
         let id = stage.start(kind)?.id();
-        sleep(REST);
-        let before = desktop::computed(id)?;
-        sleep(REST);
-        let computed = desktop::computed(id)?.saturating_sub(before);
-        if computed > IDLE {
-            return Err(format!(
-                "the app of the kind `{kind}` computed for {computed:?} in {REST:?}"
-            ));
-        }
+        rests(id).map_err(|error| format!("{error} as `{kind}`"))?;
     }
-    Ok(())
+    open_menus(stage)?;
+    let id = stage.app.as_ref().ok_or("the app is gone")?.id();
+    rests(id).map_err(|error| format!("{error} with open menus"))
+}
+
+/// Lets the program `id` come to rest and checks that it computes nothing from then on.
+fn rests(id: u32) -> Result<(), String> {
+    sleep(REST);
+    let before = desktop::computed(id)?;
+    sleep(REST);
+    let computed = desktop::computed(id)?.saturating_sub(before);
+    if computed <= IDLE {
+        return Ok(());
+    }
+    Err(format!("the app computed for {computed:?} in {REST:?}"))
 }
 
 fn a_window_fills_the_screen_and_shrinks_again(stage: &mut Stage) -> Result<(), String> {
@@ -267,6 +279,58 @@ fn a_translucent_window_shows_what_is_behind(stage: &mut Stage) -> Result<(), St
     stage.has(&[((280, 430), app::BAR), ((280, 390), left)])?;
     stage.has(&blend)?;
     stage.has(&empty)
+}
+
+/// The window ends at 400 down, and its menu begins at 120, 360.
+fn a_menu_leaves_its_window(stage: &mut Stage) -> Result<(), String> {
+    open_menus(stage)?;
+    let (below, beside) = ((230, 500), (415, 425));
+    stage.has(&[(below, app::MENU), (beside, app::SUBMENU)])?;
+    let app = stage.app.as_mut().ok_or("the app is gone")?;
+    desktop::press((415, 425))?;
+    app.wait_for("press on the submenu", PATIENCE)?;
+    desktop::press((300, 200))?;
+    app.wait_for("submenu closed", PATIENCE)?;
+    app.wait_for("menu closed", PATIENCE)?;
+    stage.shows(app::MENU, None)?;
+    stage.shows(app::SUBMENU, None)?;
+    stage.shows(app::FIRST, Some(app::SIZE))
+}
+
+/// The window keeps the focus of the system, so its field hears of the keys again.
+fn a_menu_takes_the_keys(stage: &mut Stage) -> Result<(), String> {
+    let app = stage.start("empty")?;
+    press_window(app)?;
+    app.ask("menu")?;
+    stage.shows(app::MENU, Some(app::MENU_SIZE))?;
+    let app = stage.app.as_mut().ok_or("the app is gone")?;
+    let looks = app.heard().iter().rfind(|line| line.starts_with("active"));
+    if looks.is_none_or(|looks| looks != "active true") {
+        return Err("the window does not look active while its menu is open".into());
+    }
+    desktop::escape()?;
+    app.wait_for("menu closed", PATIENCE)?;
+    desktop::type_letters("sad")?;
+    app.wait_for("text sad", PATIENCE)
+}
+
+fn a_window_closes_with_its_menus(stage: &mut Stage) -> Result<(), String> {
+    open_menus(stage)?;
+    stage.ask("leave")?;
+    let app = stage.app.take().ok_or("the app is gone")?;
+    app.finish(PATIENCE).map(drop)
+}
+
+/// Opens a menu beside a window and one beside that.
+fn open_menus(stage: &mut Stage) -> Result<(), String> {
+    let app = stage.start("plain")?;
+    press_window(app)?;
+    app.ask("menu")?;
+    stage.shows(app::MENU, Some(app::MENU_SIZE))?;
+    desktop::press((230, 440))?;
+    let app = stage.app.as_mut().ok_or("the app is gone")?;
+    app.wait_for("press on the menu", PATIENCE)?;
+    stage.shows(app::SUBMENU, Some(app::SUBMENU_SIZE))
 }
 
 /// Presses the middle of the only window of `app`, which brings it to the front

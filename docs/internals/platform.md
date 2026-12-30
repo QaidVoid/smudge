@@ -197,6 +197,8 @@ Windows, macOS, the BSDs and the web take their windows from winit, pinned to on
 - Check how the loop ends. `ApplicationHandler` has no callback for that, so the app is finished after `run_app_on_demand` returned. When somebody quits an app on macOS from its menu, the process ends without that, so there the last `Destroyed` finishes the app.
 - Measure the size of the web app, whose limit is in `.github/workflows/ci.yml`. The windows and the loop of 0.31 are trait objects, so what a page never uses of them, such as custom cursors and monitors, stays in its Wasm file. The limit went up for that, so lower it again if the next version leaves such code out.
 
+A popup is a child window on macOS and an owned one on Windows. The library keeps it above its parent and moves it along, and the backend finds its place with `PopupPlace::place`, as on X11. A popup never takes the keyboard when it opens. The first window below it keeps it and hands the keys to the menu that opened last, and the input method writes in that window too, with the place of the text moved. Nothing grabs the pointer: a press on another window of the app closes the menus that are in its way, and the lost focus tells of a press on another program. The handle of the parent goes to the library in `popup_parent`, the one place there with `unsafe`. The popup holds the window of its parent, which therefore closes last.
+
 The loop is woken by a proxy that carries nothing. The events for it wait in a queue behind a lock, and `proxy_wake_up` takes them out in order.
 
 Files that another app drags in arrive as URIs, some time after the drag entered the window. `events.rs` keeps the drag until then, and a drop that came first waits for its files.
