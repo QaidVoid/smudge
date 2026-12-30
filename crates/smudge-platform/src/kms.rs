@@ -29,8 +29,11 @@ use smudge_core::window::{Cursor, Output, OutputId};
 use crate::backend::{
     DriverHandle, ExternalEvent, ExternalPresenter, ExternalWindow, Setup, SurfaceRequest,
 };
-use crate::error::{BackendError, PlatformError};
-use crate::window::WindowOptions;
+use crate::bus::login::Number;
+use crate::error::BackendError;
+
+pub use crate::error::PlatformError;
+pub use crate::window::WindowOptions;
 
 mod cursor;
 mod device;
@@ -40,13 +43,15 @@ mod input;
 mod keys;
 mod nodes;
 mod present;
+mod seat;
 
 use cursor::Picture;
-use device::{Card, KernelCard, Monitor, capabilities};
-use input::{Device, Inputs, KernelSource, Raw, Source};
+use device::{Card, Monitor, capabilities};
+use input::{Device, Inputs, Raw, Source};
 use keys::Keys;
-use nodes::{Machine, Node};
+use nodes::Node;
 use present::{Frames, Pointer, Shared};
+use seat::{Seat, TakenCard, leave_desktops_alone};
 
 /// How far apart the frames are of a display that does not tell its refresh rate.
 const PERIOD: Duration = Duration::from_micros(16_667);
@@ -66,9 +71,8 @@ pub struct Mode {
 #[derive(Debug, Default)]
 pub struct KmsOptions {
     /// The connector of the monitor to show the app on, by the name the kernel has for it,
-    /// such as `HDMI-A-1`. By default that is the first one with a monitor. The
-    /// monitors are looked up once, at the start, so an app whose connector has none
-    /// then shows nothing.
+    /// such as `HDMI-A-1`. By default that is the first one with a monitor. Without a
+    /// monitor on it the app runs and shows nothing until there is one.
     pub connector: Option<String>,
     /// The mode to set. By default, and where the monitor has no such mode, that is the one
     /// the monitor prefers.
@@ -84,12 +88,14 @@ pub struct KmsOptions {
 
 /// Shows the app that `build` creates full screen on a monitor, until it closes.
 ///
-/// The process needs the seat to itself, so this fails while a desktop runs on it.
+/// The login manager gives the devices of the seat, and takes them while another terminal
+/// shows. Where none knows this program, it needs the permission to open them. Inside of a
+/// desktop this fails and touches nothing.
 ///
 /// # Errors
 ///
-/// Returns [`PlatformError::Backend`] when no graphics card can be taken, with what is
-/// missing for each, and [`PlatformError::ClearColor`] for a translucent clear color. An
+/// Returns [`PlatformError::Backend`] inside of a desktop and when no graphics card can be
+/// taken, with what is missing for each, and [`PlatformError::ClearColor`] for a translucent clear color. An
 /// input device that cannot be taken is left out with a warning.
 ///
 /// # Examples
@@ -99,7 +105,7 @@ pub struct KmsOptions {
 /// use smudge_platform::kms::{self, KmsOptions};
 ///
 /// kms::run(KmsOptions::default(), panel)?;
-/// # Ok::<(), smudge_platform::PlatformError>(())
+/// # Ok::<(), kms::PlatformError>(())
 /// ```
 pub fn run<E: IntoElement + 'static>(
     options: KmsOptions,
@@ -118,41 +124,17 @@ pub fn run_with<E: IntoElement + 'static>(
     build: impl FnOnce() -> E + 'static,
     configure: impl FnOnce(&mut App) + 'static,
 ) -> Result<(), PlatformError> {
-    let machine = Machine::here();
-    let card = take_card(&machine.cards(options.connector.as_deref()))?;
-    let mut kiosk = Kiosk::open(options, Keys::from_environment(), card, build, configure)?;
-    for node in machine.inputs() {
-        let source = node.open().and_then(KernelSource::new);
-        let source = source.and_then(|mut source| source.grab().map(|()| source));
-        match source {
-            Ok(source) => kiosk.add_input(node.number, Box::new(source)),
-            Err(error) => warn(&format!("{} is left out: {error}", node.path.display())),
-        }
-    }
+    leave_desktops_alone(|name| std::env::var(name).ok())?;
+    let mut seat = Seat::open()?;
+    let card = seat.take_card(options.connector.as_deref())?;
+    let keys = Keys::from_environment();
+    let mut kiosk = Kiosk::open(options, keys, seat, card, build, configure)?;
+    kiosk.look();
     while kiosk.is_open() {
         let until = kiosk.turn();
         kiosk.sleep(until)?;
     }
     kiosk.finish()
-}
-
-/// Opens the first of `nodes` that can show something.
-fn take_card(nodes: &[Node]) -> Result<Rc<dyn Card>, PlatformError> {
-    let mut wrong = String::new();
-    for node in nodes {
-        let card = node.open().and_then(KernelCard::new);
-        match card.and_then(|card| card.take_control().map(|()| card)) {
-            Ok(card) => return Ok(Rc::new(card)),
-            Err(error) => {
-                let and = if wrong.is_empty() { "" } else { ", " };
-                wrong += &format!("{and}{}: {error}", node.path.display());
-            }
-        }
-    }
-    if wrong.is_empty() {
-        wrong.push_str("the seat has none");
-    }
-    Err(BackendError::new("no graphics card could be taken", wrong).into())
 }
 
 /// What the app asks of its window.
@@ -205,16 +187,39 @@ impl ExternalWindow for Window {
     }
 }
 
-/// An input device that is open.
+/// An input device that is taken.
 struct Open {
-    /// Its major and its minor number.
-    number: (u32, u32),
-    source: Box<dyn Source>,
+    node: Node,
+    /// The device, unless it is paused.
+    source: Option<Box<dyn Source>>,
     device: Device,
+}
+
+impl Open {
+    fn new(node: Node, source: Option<Box<dyn Source>>) -> Open {
+        let about = source.as_ref().map(|source| source.about());
+        Open {
+            node,
+            source,
+            device: Device::new(about.unwrap_or_default()),
+        }
+    }
+
+    /// Reads from `source` from now on, which starts with nothing held.
+    fn go_on(&mut self, source: Box<dyn Source>) {
+        self.device = Device::new(source.about());
+        self.source = Some(source);
+    }
+
+    /// Whether it moves the pointer now.
+    fn points(&self) -> bool {
+        self.source.is_some() && self.device.points()
+    }
 }
 
 /// The monitor that shows the app.
 struct Shown {
+    monitor: Monitor,
     mode: Mode,
     scale: f32,
 }
@@ -226,6 +231,9 @@ struct Kiosk {
     connector: Option<String>,
     mode: Option<Mode>,
     scale: Option<f32>,
+    seat: Seat,
+    /// The card that is taken, and the card itself unless it is paused.
+    card_node: Option<Node>,
     card: Option<Rc<dyn Card>>,
     shown: Option<Shown>,
     /// The monitors that were there, so that one keeps its number.
@@ -254,24 +262,28 @@ struct Look {
 }
 
 impl Kiosk {
-    /// Starts the app on `card`.
+    /// Starts the app on `card` of `seat`.
     fn open<E: IntoElement + 'static>(
         options: KmsOptions,
         keys: Keys,
-        card: Rc<dyn Card>,
+        seat: Seat,
+        TakenCard { node, card }: TakenCard,
         build: impl FnOnce() -> E + 'static,
         configure: impl FnOnce(&mut App) + 'static,
     ) -> Result<Kiosk, PlatformError> {
         let setup = Setup::new(options.window, build, configure)?;
         let flags = EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK;
         let waker = Arc::new(eventfd(0, flags).map_err(asleep)?);
-        let monitors = card.monitors().unwrap_or_default();
+        let monitors = card
+            .as_ref()
+            .and_then(|card| card.monitors().ok())
+            .unwrap_or_default();
         let usable = |scale: &f32| scale.is_finite() && *scale > 0.0;
         let scale = options.scale.filter(usable);
         let outputs = outputs(&monitors, &[], options.mode, scale);
         let window = Rc::new(Window::default());
         window.outputs.replace(outputs.clone());
-        window.card.replace(Some(Rc::clone(&card)));
+        window.card.replace(card.clone());
         let wake = Arc::clone(&waker);
         let shown: Rc<dyn ExternalWindow> = Rc::clone(&window) as _;
         let driver = DriverHandle::open(setup, shown, move || {
@@ -283,7 +295,9 @@ impl Kiosk {
             connector: options.connector,
             mode: options.mode,
             scale,
-            card: Some(card),
+            seat,
+            card_node: Some(node),
+            card,
             shown: None,
             outputs,
             inputs: Inputs::new(keys),
@@ -303,11 +317,7 @@ impl Kiosk {
         let Some(card) = self.card.clone() else {
             return;
         };
-        let monitor = match &self.connector {
-            Some(name) => monitors.iter().find(|monitor| monitor.name == *name),
-            None => monitors.first(),
-        };
-        let Some(monitor) = monitor else {
+        let Some(monitor) = self.wanted_of(monitors) else {
             return;
         };
         let at = monitor.choose(self.mode);
@@ -321,12 +331,18 @@ impl Kiosk {
         self.window.refresh.set(mode.refresh);
         self.window.shared.flipping.set(false);
         self.window.shared.lit.set(false);
+        let can = capabilities(&*card);
         self.window.card.replace(Some(card));
         self.look = Look::default();
-        self.shown = Some(Shown { mode, scale });
+        self.shown = Some(Shown {
+            monitor: monitor.clone(),
+            mode,
+            scale,
+        });
         self.next = Instant::now();
         let output = self.output_of(&monitor.name);
         self.driver.app().set_output(output);
+        self.driver.app().set_capabilities(can);
         self.driver.event(ExternalEvent::SurfaceCreated {
             size: (mode.width, mode.height),
             scale,
@@ -334,28 +350,33 @@ impl Kiosk {
         self.window.wanted.set(true);
     }
 
+    /// Returns the monitor of `monitors` that the app is for.
+    fn wanted_of<'a>(&self, monitors: &'a [Monitor]) -> Option<&'a Monitor> {
+        match &self.connector {
+            Some(name) => monitors.iter().find(|monitor| monitor.name == *name),
+            None => monitors.first(),
+        }
+    }
+
     fn output_of(&self, name: &str) -> Option<OutputId> {
         let named = |output: &&Output| output.name.as_deref() == Some(name);
         self.outputs.iter().find(named).map(|output| output.id)
     }
 
-    /// Takes an input device that is open, whose number tells it apart.
-    fn add_input(&mut self, number: (u32, u32), source: Box<dyn Source>) {
-        let device = Device::new(source.about());
-        self.devices.push(Open {
-            number,
-            source,
-            device,
-        });
+    /// Lets go of the input device `number`, and of what is held on it.
+    fn drop_input(&mut self, number: Number) {
+        self.pause_input(number);
+        self.devices.retain(|open| open.node.number != number);
     }
 
-    /// Lets go of the input device `number`, and of what is held on it.
-    fn drop_input(&mut self, number: (u32, u32)) {
-        let at = self.devices.iter().position(|open| open.number == number);
-        if let Some(at) = at {
-            let mut open = self.devices.remove(at);
+    /// Reads the input device `number` no more, and lets go of what is held on it.
+    fn pause_input(&mut self, number: Number) {
+        if let Some(at) = self.device(number)
+            && self.devices[at].source.take().is_some()
+        {
             let mut inputs = self.driver.spare_inputs();
-            self.inputs.release(&mut open.device, &mut inputs);
+            self.inputs
+                .release(&mut self.devices[at].device, &mut inputs);
             self.driver.event(ExternalEvent::Input(inputs));
         }
     }
@@ -364,13 +385,27 @@ impl Kiosk {
         !self.driver.closing()
     }
 
-    fn finish(self) -> Result<(), PlatformError> {
+    fn finish(mut self) -> Result<(), PlatformError> {
+        self.drop_card();
+        if let Some(login) = self.seat.login() {
+            login.release_control();
+        }
         self.driver.finish()
     }
 
     /// Runs what is due and draws the frame that is, and returns when to turn again if
     /// nothing happens before.
     fn turn(&mut self) -> Option<Instant> {
+        self.follow_seat();
+        let until = self.draw();
+        let again = self.seat.again();
+        until.map_or(again, |until| {
+            Some(again.map_or(until, |again| again.min(until)))
+        })
+    }
+
+    /// Does that for the app and its display.
+    fn draw(&mut self) -> Option<Instant> {
         loop {
             let until = self.driver.turn();
             if self.driver.closing() {
@@ -415,12 +450,21 @@ impl Kiosk {
             Timespec::try_from(left).unwrap_or_default()
         });
         let card = self.card.clone();
-        let mut polled = vec![PollFd::new(&*self.waker, PollFlags::IN)];
-        let devices = self.devices.iter().map(|open| open.source.fd());
-        polled.extend(devices.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
-        if let Some(card) = &card {
-            polled.push(PollFd::from_borrowed_fd(card.fd(), PollFlags::IN));
-        }
+        let changes = self.seat.changes();
+        let idle = &*self.waker;
+        let none = || PollFd::new(idle, PollFlags::empty());
+        let watched = |fd| PollFd::from_borrowed_fd(fd, PollFlags::IN);
+        let mut polled = vec![
+            PollFd::new(idle, PollFlags::IN),
+            card.as_ref().map_or_else(none, |card| watched(card.fd())),
+            changes.map_or_else(none, watched),
+            self.seat.watch().unwrap_or_else(none),
+        ];
+        let devices = self.devices.iter();
+        polled.extend(devices.map(|open| {
+            let source = open.source.as_ref();
+            source.map_or_else(none, |source| watched(source.fd()))
+        }));
         match poll(&mut polled, wait.as_ref()) {
             Ok(_) | Err(rustix::io::Errno::INTR) => {}
             Err(error) => return Err(asleep(error).into()),
@@ -431,11 +475,19 @@ impl Kiosk {
             let _ = rustix::io::read(&*self.waker, &mut [0; 8]);
         }
         if let Some(card) = &card
-            && told[self.devices.len() + 1]
+            && told[1]
         {
             self.take_flips(&**card);
         }
-        self.read_inputs(&told[1..]);
+        self.read_inputs(&told[4..]);
+        if told[3]
+            && let Some(login) = self.seat.login()
+        {
+            login.listen();
+        }
+        if told[2] && self.seat.has_changed() {
+            self.look();
+        }
         Ok(())
     }
 
@@ -450,6 +502,9 @@ impl Kiosk {
             Err(error) => {
                 warn(&format!("the graphics card is gone: {error}"));
                 self.drop_card();
+                if self.seat.login().is_none() {
+                    self.card_node = None;
+                }
             }
         }
     }
@@ -472,19 +527,26 @@ impl Kiosk {
             if !told {
                 continue;
             }
-            let read = open.source.read(&mut self.raw);
+            let Some(source) = &mut open.source else {
+                continue;
+            };
+            let read = source.read(&mut self.raw);
             for raw in self.raw.drain(..) {
                 self.inputs.take(&mut open.device, raw, &mut inputs);
             }
             if read.is_err() {
-                gone.push(open.number);
+                gone.push(open.node.number);
             }
         }
         if !inputs.is_empty() {
             self.driver.event(ExternalEvent::Input(inputs));
         }
         for number in gone {
-            self.drop_input(number);
+            if self.seat.login().is_some() {
+                self.pause_input(number);
+            } else {
+                self.drop_input(number);
+            }
         }
     }
 
@@ -497,7 +559,7 @@ impl Kiosk {
         if !shared.lit.get() {
             return;
         }
-        let points = self.devices.iter().any(|open| open.device.points());
+        let points = self.devices.iter().any(|open| open.points());
         if !points || self.window.hidden.get() {
             if self.look.on_card.take().is_some() {
                 let _ = card.set_cursor(None);

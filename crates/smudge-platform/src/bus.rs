@@ -16,6 +16,10 @@ use crate::color_scheme::Appearance;
 #[cfg(all(feature = "a11y", target_os = "linux"))]
 mod atspi;
 mod connection;
+#[cfg(all(feature = "kms", target_os = "linux"))]
+mod files;
+#[cfg(all(feature = "kms", target_os = "linux"))]
+pub(crate) mod login;
 #[cfg(all(feature = "a11y", target_os = "linux"))]
 pub(crate) mod reader;
 mod settings;

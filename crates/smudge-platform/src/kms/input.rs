@@ -117,6 +117,14 @@ pub(super) trait Source {
     /// Returns what the device can tell.
     fn about(&self) -> About;
 
+    /// Keeps what the device tells from everybody else, such as the terminal behind the
+    /// app.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error while another program does that.
+    fn grab(&mut self) -> io::Result<()>;
+
     /// Adds what the device told since the last call to `out`. Never waits.
     ///
     /// # Errors
@@ -133,15 +141,13 @@ impl KernelSource {
     pub(super) fn new(node: OwnedFd) -> io::Result<KernelSource> {
         RawDevice::from_fd(node).map(KernelSource)
     }
-
-    /// Keeps what the device tells from everybody else, such as the terminal behind the
-    /// app.
-    pub(super) fn grab(&mut self) -> io::Result<()> {
-        self.0.grab()
-    }
 }
 
 impl Source for KernelSource {
+    fn grab(&mut self) -> io::Result<()> {
+        self.0.grab()
+    }
+
     fn fd(&self) -> BorrowedFd<'_> {
         self.0.as_fd()
     }

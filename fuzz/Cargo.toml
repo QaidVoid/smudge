@@ -82,6 +82,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "bus_files"
+path = "fuzz_targets/bus_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "bus_message"
 path = "fuzz_targets/bus_message.rs"
 test = false

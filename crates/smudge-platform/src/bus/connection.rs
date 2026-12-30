@@ -3,12 +3,16 @@
 
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read, Write};
+#[cfg(all(feature = "kms", target_os = "linux"))]
+use std::os::fd::OwnedFd;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{SocketAddr, UnixStream};
 use std::path::Path;
 use std::time::Duration;
 
+#[cfg(all(feature = "kms", target_os = "linux"))]
+use super::files::{Files, MOST};
 use super::wire::{CALL, Head, LONGEST, Message, Out, Parsed};
 
 /// How long the bus may take for each step of letting this side in.
@@ -29,6 +33,12 @@ pub(super) struct Connection {
     serial: u32,
     /// The name of this side on the bus.
     pub(super) name: String,
+    /// The descriptors that came, on a bus that was asked for them.
+    #[cfg(all(feature = "kms", target_os = "linux"))]
+    files: Option<Files>,
+    /// Those of the message that is being read.
+    #[cfg(all(feature = "kms", target_os = "linux"))]
+    pub(super) held: Vec<OwnedFd>,
 }
 
 impl Connection {
@@ -37,6 +47,16 @@ impl Connection {
         let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
         let runtime = std::env::var_os("XDG_RUNTIME_DIR");
         Connection::first(session(address.as_deref(), runtime.as_deref()))
+    }
+
+    /// Connects to the system bus at the first of `sockets` that has one, which also hands
+    /// over descriptors.
+    #[cfg(all(feature = "kms", target_os = "linux"))]
+    pub(super) fn open_system(sockets: &[SocketAddr]) -> Option<Connection> {
+        sockets.iter().find_map(|socket| {
+            let stream = UnixStream::connect_addr(socket).ok()?;
+            Connection::greet(stream, rustix::process::geteuid().as_raw(), true)
+        })
     }
 
     /// Connects to the first bus of `addresses` that lets this side in.
@@ -53,7 +73,12 @@ impl Connection {
     }
 
     /// Lets the bus at the other end of `stream` know the user `user`.
-    pub(super) fn enter(mut stream: UnixStream, user: u32) -> Option<Connection> {
+    pub(super) fn enter(stream: UnixStream, user: u32) -> Option<Connection> {
+        Connection::greet(stream, user, false)
+    }
+
+    /// Does the same, and asks for descriptors beside the messages if it `takes_files`.
+    fn greet(mut stream: UnixStream, user: u32, takes_files: bool) -> Option<Connection> {
         stream.set_read_timeout(Some(PATIENCE)).ok()?;
         stream.set_write_timeout(Some(PATIENCE)).ok()?;
         let mut hello = String::from("\0AUTH EXTERNAL ");
@@ -62,17 +87,14 @@ impl Connection {
         }
         hello.push_str("\r\n");
         stream.write_all(hello.as_bytes()).ok()?;
-        let mut line = Vec::new();
-        while !line.ends_with(b"\r\n") {
-            let mut byte = [0];
-            stream.read_exact(&mut byte).ok()?;
-            line.push(byte[0]);
-            if line.len() > 128 {
+        if !answer(&mut stream)?.starts_with(b"OK") {
+            return None;
+        }
+        if takes_files {
+            stream.write_all(b"NEGOTIATE_UNIX_FD\r\n").ok()?;
+            if !answer(&mut stream)?.starts_with(b"AGREE_UNIX_FD") {
                 return None;
             }
-        }
-        if !line.starts_with(b"OK") {
-            return None;
         }
         let mut bus = Connection {
             stream,
@@ -81,6 +103,10 @@ impl Connection {
             taken: 0,
             serial: 0,
             name: String::new(),
+            #[cfg(all(feature = "kms", target_os = "linux"))]
+            files: takes_files.then(Files::default),
+            #[cfg(all(feature = "kms", target_os = "linux"))]
+            held: Vec::new(),
         };
         let hello = bus.call_bus("Hello", "", Out::default());
         while bus.name.is_empty() {
@@ -164,7 +190,7 @@ impl Connection {
         let mut part = [0; 4096];
         let mut left = GULP;
         while left > 0 {
-            match self.stream.read(&mut part) {
+            match self.read(&mut part) {
                 Ok(0) => return false,
                 Ok(count) => {
                     self.came.extend_from_slice(&part[..count]);
@@ -181,15 +207,58 @@ impl Connection {
         true
     }
 
+    #[cfg(not(all(feature = "kms", target_os = "linux")))]
+    fn read(&mut self, part: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.read(part)
+    }
+
+    #[cfg(all(feature = "kms", target_os = "linux"))]
+    fn read(&mut self, part: &mut [u8]) -> std::io::Result<usize> {
+        use rustix::net::{
+            RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, recvmsg,
+        };
+        let Some(files) = &mut self.files else {
+            return self.stream.read(part);
+        };
+        let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MOST))];
+        let mut beside = RecvAncillaryBuffer::new(&mut space);
+        let mut parts = [std::io::IoSliceMut::new(part)];
+        let read = recvmsg(
+            &self.stream,
+            &mut parts,
+            &mut beside,
+            RecvFlags::CMSG_CLOEXEC,
+        )?;
+        let came = beside.drain().filter_map(|one| match one {
+            RecvAncillaryMessage::ScmRights(files) => Some(files),
+            _ => None,
+        });
+        let fits = files.arrive(read.bytes, came.flatten());
+        if !fits || read.flags.contains(ReturnFlags::CTRUNC) {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(read.bytes)
+    }
+
     /// Hands every whole message that arrived to `take`, with the connection, and returns
-    /// whether the bytes make sense.
+    /// whether the bytes make sense. Descriptors that came with a message and that `take`
+    /// leaves are closed after it.
     pub(super) fn each(&mut self, mut take: impl FnMut(&mut Connection, &Message<'_>)) -> bool {
         let mut came = std::mem::take(&mut self.came);
         let mut read = 0;
         let whole = loop {
             match Message::parse(&came[read..]) {
                 Parsed::Message(message, length) => {
+                    #[cfg(all(feature = "kms", target_os = "linux"))]
+                    if let Some(files) = &mut self.files {
+                        let Some(own) = files.next(length, message.files) else {
+                            break false;
+                        };
+                        self.held = own;
+                    }
                     take(self, &message);
+                    #[cfg(all(feature = "kms", target_os = "linux"))]
+                    self.held.clear();
                     read += length;
                 }
                 Parsed::Part => break true,
@@ -207,6 +276,27 @@ impl AsFd for Connection {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.stream.as_fd()
     }
+}
+
+/// Reads a line of the bus that lets this side in.
+fn answer(stream: &mut UnixStream) -> Option<Vec<u8>> {
+    let mut line = Vec::new();
+    while !line.ends_with(b"\r\n") {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).ok()?;
+        line.push(byte[0]);
+        if line.len() > 128 {
+            return None;
+        }
+    }
+    Some(line)
+}
+
+/// Returns where the system bus may be: at the sockets of `address`, or at the known place
+/// when that is not given.
+#[cfg(all(feature = "kms", target_os = "linux"))]
+pub(super) fn system(address: Option<&str>) -> Vec<SocketAddr> {
+    sockets(address.unwrap_or("unix:path=/run/dbus/system_bus_socket"))
 }
 
 /// Returns where the session bus may be: at the sockets of `address`, or at the known

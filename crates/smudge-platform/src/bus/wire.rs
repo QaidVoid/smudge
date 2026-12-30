@@ -316,6 +316,8 @@ pub(super) struct Message<'a> {
     pub(super) sender: &'a str,
     pub(super) to: &'a str,
     pub(super) signature: &'a str,
+    /// How many descriptors it says came with it.
+    pub(super) files: u32,
     pub(super) big: bool,
     pub(super) bytes: &'a [u8],
 }
@@ -391,7 +393,11 @@ impl<'a> Message<'a> {
                     self.answers = fields.u32()?;
                     continue;
                 }
-                (1..=8, _) if code != 4 => return None,
+                (9, "u") => {
+                    self.files = fields.u32()?;
+                    continue;
+                }
+                (1..=9, _) if code != 4 => return None,
                 (_, other) => {
                     fields.skip(other)?;
                     continue;

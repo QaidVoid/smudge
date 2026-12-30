@@ -64,6 +64,16 @@ impl Monitor {
 /// A buffer is named by its place, 0 or 1. Every method works on the monitor that
 /// [`Card::open`] chose last.
 pub(super) trait Card {
+    /// Becomes the one that decides what the card shows.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error while another program is.
+    fn take_control(&self) -> io::Result<()>;
+
+    /// Lets another program decide what the card shows.
+    fn drop_control(&self);
+
     /// Returns what tells of [`Card::take_flips`].
     fn fd(&self) -> BorrowedFd<'_>;
 
@@ -192,12 +202,6 @@ impl KernelCard {
                 known.is_ok_and(|known| named(&known, CLIPS).is_ok())
             });
         Ok(card)
-    }
-
-    /// Becomes the one that decides what the card shows, which fails while another
-    /// program is.
-    pub(super) fn take_control(&self) -> io::Result<()> {
-        self.node.acquire_master_lock()
     }
 
     fn connected(&self) -> io::Result<Vec<connector::Info>> {
@@ -362,6 +366,14 @@ impl Plane {
 }
 
 impl Card for KernelCard {
+    fn take_control(&self) -> io::Result<()> {
+        self.node.acquire_master_lock()
+    }
+
+    fn drop_control(&self) {
+        let _ = self.node.release_master_lock();
+    }
+
     fn fd(&self) -> BorrowedFd<'_> {
         self.node.as_fd()
     }

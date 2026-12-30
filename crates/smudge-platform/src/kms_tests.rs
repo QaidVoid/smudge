@@ -9,6 +9,7 @@ use smudge_widgets::column;
 
 use super::fake::{Asked, FakeCard, Hand, monitor};
 use super::input::About;
+use super::nodes::Machine;
 use super::*;
 
 const LEFT: PixelRect = rect(0, 0, 40, 10);
@@ -49,6 +50,13 @@ impl Bars {
     }
 }
 
+fn node(number: Number) -> Node {
+    Node {
+        path: "/nowhere".into(),
+        number,
+    }
+}
+
 struct Desk {
     kiosk: Kiosk,
     card: Rc<FakeCard>,
@@ -66,6 +74,12 @@ pub(super) fn keys() -> Keys {
 }
 
 impl Desk {
+    /// Adds an input device.
+    fn plug(&mut self, device: Box<dyn Source>) {
+        let open = Open::new(node((13, 64)), Some(device));
+        self.kiosk.devices.push(open);
+    }
+
     fn new<E: IntoElement + 'static>(card: FakeCard, view: impl FnOnce() -> E + 'static) -> Desk {
         Desk::with(card, KmsOptions::default(), view)
     }
@@ -77,7 +91,26 @@ impl Desk {
     ) -> Desk {
         let card = Rc::new(card);
         let shown: Rc<dyn Card> = Rc::clone(&card) as _;
-        let kiosk = Kiosk::open(options, keys(), shown, view, |_| {});
+        let nowhere = Machine {
+            classes: "/nowhere".into(),
+            known: "/nowhere".into(),
+            devices: "/nowhere".into(),
+            seat: "seat0".into(),
+        };
+        const NONE: io::ErrorKind = io::ErrorKind::NotFound;
+        let seat = Seat::at(
+            nowhere,
+            Vec::new(),
+            |_| Err(NONE.into()),
+            |_| Err(NONE.into()),
+        );
+        let mut seat = seat.expect("nobody refuses it");
+        seat.changes = None;
+        let taken = TakenCard {
+            node: node((226, 0)),
+            card: Some(shown),
+        };
+        let kiosk = Kiosk::open(options, keys(), seat, taken, view, |_| {});
         let kiosk = kiosk.expect("an app in memory starts");
         Desk { kiosk, card }
     }
@@ -310,7 +343,7 @@ fn a_pointer_moves_without_a_frame_where_the_card_has_a_cursor() {
             .on_pointer_down(move |_| count.update(|count| *count += 1))
     });
     let (hand, device) = Hand::on(mouse());
-    desk.kiosk.add_input((13, 64), device);
+    desk.plug(device);
     desk.settle();
     let (_, start) = desk.card.pointer.borrow().clone().expect("it shows");
     hand.tell([raw(2, 0, 3), raw(2, 1, -4), REPORT]);
@@ -335,7 +368,7 @@ fn a_pointer_in_the_frames_leaves_nothing_behind() {
     (card.cursor, card.clips, card.copies) = (false, true, true);
     let mut desk = Desk::new(card, move || view.view());
     let (hand, device) = Hand::on(mouse());
-    desk.kiosk.add_input((13, 64), device);
+    desk.plug(device);
     for _ in 0..4 {
         desk.frame();
     }
@@ -369,7 +402,7 @@ fn a_device_that_goes_lets_go_of_its_buttons() {
             .on_pointer_up(move |_| up.update(|held| *held -= 1))
     });
     let (hand, device) = Hand::on(mouse());
-    desk.kiosk.add_input((13, 64), device);
+    desk.plug(device);
     desk.settle();
     hand.tell([raw(1, 0x110, 1), REPORT]);
     desk.look_around();

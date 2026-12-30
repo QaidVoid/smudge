@@ -20,6 +20,7 @@ pub(super) enum Asked {
     Mode(usize),
     Flip(usize, Option<Vec<PixelRect>>),
     Flush(usize, Vec<PixelRect>),
+    DropControl,
 }
 
 /// A card that keeps its rules: nobody writes a buffer that shows or is about to.
@@ -30,6 +31,10 @@ pub(super) struct FakeCard {
     pub(super) copies: bool,
     /// Whether the card has a cursor of its own.
     pub(super) cursor: bool,
+    /// Whether another program shows something on it.
+    pub(super) taken: Cell<bool>,
+    /// What the login manager gave for it.
+    pub(super) file: Option<OwnedFd>,
     pub(super) asked: RefCell<Vec<Asked>>,
     /// How many of the next flips fail.
     pub(super) broken: Cell<usize>,
@@ -54,6 +59,8 @@ impl FakeCard {
             clips: false,
             copies: false,
             cursor: true,
+            taken: Cell::new(false),
+            file: None,
             asked: RefCell::default(),
             broken: Cell::new(0),
             pointer: RefCell::default(),
@@ -100,6 +107,17 @@ impl FakeCard {
 }
 
 impl Card for FakeCard {
+    fn take_control(&self) -> io::Result<()> {
+        if self.taken.get() {
+            return Err(io::ErrorKind::ResourceBusy.into());
+        }
+        Ok(())
+    }
+
+    fn drop_control(&self) {
+        self.asked.borrow_mut().push(Asked::DropControl);
+    }
+
     fn fd(&self) -> BorrowedFd<'_> {
         self.told.as_fd()
     }
@@ -242,6 +260,10 @@ struct FakeSource {
 }
 
 impl Source for FakeSource {
+    fn grab(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
     fn fd(&self) -> BorrowedFd<'_> {
         self.hand.told.as_fd()
     }

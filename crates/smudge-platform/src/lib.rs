@@ -14,6 +14,8 @@
 //! and the BSDs it stands for the `wayland` and the `x11` feature. One of them
 //! alone opens its windows on that window system only. Elsewhere each of the three is the same.
 //!
+//! With the `kms` feature an app shows on a display of Linux without any window system.
+//!
 //! On Android the crate builds without a windowing library, a clipboard, an
 //! accessibility adapter or desktop styles. Another crate provides the window
 //! there, through the `backend` module, so the functions that open one and the
@@ -106,17 +108,27 @@ mod backend;
 pub mod backend;
 #[cfg(all(feature = "_window", target_os = "linux"))]
 mod bell;
-#[cfg(all(
-    feature = "_window",
-    unix,
-    not(any(
-        target_os = "redox",
-        target_family = "wasm",
-        target_os = "android",
-        target_os = "ios",
-        target_os = "macos"
-    ))
+#[cfg(any(
+    all(
+        feature = "_window",
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ),
+    all(feature = "kms", target_os = "linux")
 ))]
+#[cfg_attr(
+    not(feature = "_window"),
+    expect(
+        dead_code,
+        reason = "a display without a desktop has no settings to follow"
+    )
+)]
 mod bus;
 #[cfg(all(
     feature = "_window",
@@ -124,17 +136,27 @@ mod bus;
     any(feature = "wayland", not(target_os = "linux"))
 ))]
 mod clipboard;
-#[cfg(all(
-    feature = "_window",
-    unix,
-    not(any(
-        target_os = "redox",
-        target_family = "wasm",
-        target_os = "android",
-        target_os = "ios",
-        target_os = "macos"
-    ))
+#[cfg(any(
+    all(
+        feature = "_window",
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ),
+    all(feature = "kms", target_os = "linux")
 ))]
+#[cfg_attr(
+    not(feature = "_window"),
+    expect(
+        dead_code,
+        reason = "a display without a desktop has no settings to follow"
+    )
+)]
 mod color_scheme;
 mod cover;
 #[cfg(all(
