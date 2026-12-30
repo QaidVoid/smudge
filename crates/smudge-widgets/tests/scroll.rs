@@ -1711,6 +1711,57 @@ fn dragging_an_inner_thumb_leaves_the_outer_view_alone() {
 }
 
 #[test]
+fn a_held_thumb_scrolls_nothing_while_the_view_has_no_height() {
+    let (inner, outer) = (RwSignal::new(0.0f32), RwSignal::new(0.0f32));
+    let (read_inner, read_outer) = (inner.clone(), outer.clone());
+    let height = RwSignal::new(100.0f32);
+    let shown = height.clone();
+    let mut harness = Harness::new(120.0, 200.0, 1.0, move || {
+        panel().column().child(
+            scroll(
+                column()
+                    .child(
+                        scroll(row(300.0, Color::rgb(90, 90, 90)))
+                            .offset(read_inner.clone())
+                            .width(px(80.0))
+                            .height(move || px(shown.get())),
+                    )
+                    .child(row(300.0, Color::rgb(30, 30, 30))),
+            )
+            .offset(read_outer.clone())
+            .height(px(150.0)),
+        )
+    });
+    harness.frame();
+    harness.settle();
+    let mut bars = nodes(&mut harness).into_iter();
+    let bar = bars.find(|node| node.rect.width() == 4.0 && node.rect.x1 <= 80.0);
+    let bar = bar.expect("the inner thumb shows").rect;
+    let at = |y: f32| Point { x: bar.x0 + 2.0, y };
+    harness.button_down(at(bar.y0 + 5.0));
+    height.set(0.0);
+    harness.settle();
+    harness.move_to(at(190.0));
+    harness.advance(Duration::from_millis(160));
+    harness.settle();
+    assert_eq!((inner.get(), outer.get()), (0.0, 0.0));
+
+    height.set(100.0);
+    harness.settle();
+    harness.move_to(at(bar.y0 + 15.0));
+    harness.settle();
+    assert!(inner.get() > 0.0, "the thumb follows the pointer again");
+    assert_eq!(outer.get(), 0.0);
+    harness.button_up(at(bar.y0 + 15.0));
+
+    let before = inner.get();
+    harness.button_down(Point { x: 20.0, y: 50.0 });
+    harness.move_to(Point { x: 20.0, y: 140.0 });
+    harness.advance(Duration::from_millis(160));
+    assert!(inner.get() > before, "a drag of the content still scrolls");
+}
+
+#[test]
 fn dragging_the_thumb_keeps_the_focus_on_the_field() {
     TextSystem::bundled_only().install();
     let offset = RwSignal::new(0.0f32);

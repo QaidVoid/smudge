@@ -274,6 +274,9 @@ struct ScrollChrome {
     scrolled_at: Cell<Option<web_time::Instant>>,
     /// Whether a finger points, once the view knows.
     finger: Cell<Option<bool>>,
+    /// Whether the held press began on a scrollbar. The drag stays with that
+    /// scrollbar, also while it is hidden and hears no moves.
+    bar_held: Cell<bool>,
 }
 
 impl ScrollChrome {
@@ -873,6 +876,7 @@ fn build_scroll(
         idle: crate::signal(false),
         scrolled_at: Cell::default(),
         finger: Cell::default(),
+        bar_held: Cell::default(),
     });
 
     let idle_chrome = Rc::clone(&chrome);
@@ -998,6 +1002,10 @@ fn build_scroll(
     // takes the move only while it can still scroll that way, so a view
     // around it takes over once it reaches its end.
     .on_drag(move |step| match step {
+        Drag::Moved(_) if drag_chrome.bar_held.get() => {
+            auto.stop();
+            Handled::Yes
+        }
         Drag::Moved(at) => {
             let Some((height, width)) = drag_chrome
                 .viewport
@@ -1089,6 +1097,9 @@ fn build_scroll(
             handled
         }
         _ => {
+            if step == Drag::Ended {
+                drag_chrome.bar_held.set(false);
+            }
             auto.stop();
             Handled::No
         }
@@ -1771,6 +1782,7 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<impl Widget> {
         .keeps_focus()
         .keep_pointer_drag()
         .on_pointer_down(move |at| {
+            grab_chrome.bar_held.set(true);
             if let Some(exact) = exact_top(&grab_chrome, along) {
                 let start = along.of(at) + exact.round();
                 thumb_grab.set(Some((start, exact, along.reversed(&grab_chrome))));
@@ -1797,6 +1809,7 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<impl Widget> {
         // beside the thumb, in its padding, grabs the thumb too, and one
         // before or after it pages.
         .on_pointer_down(move |at| {
+            press_chrome.bar_held.set(true);
             let (Some(track), Some(exact)) = (
                 thumb_track(&press_chrome, along),
                 exact_top(&press_chrome, along),
