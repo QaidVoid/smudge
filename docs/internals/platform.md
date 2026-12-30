@@ -302,7 +302,7 @@ The UI thread compares an update with the tree before it, so the events keep the
 
 `bus/notices.rs` posts the notifications of the app. The server names each one by a number that only its answer tells, so what the app wants in the meantime waits, and only the last of it counts. The thread stays while one shows, because a click can still come. When the server starts again, the numbers belong to others and are forgotten.
 
-When the registry of the desktop starts again, the app introduces itself once more. When a bus ends, the windows forget their readers, and an app whose accessibility is turned on later hands its tree over then.
+When the registry of the desktop starts again, the app introduces itself once more. A panic in the crate ends only accessibility: the app says so once on its standard error and goes on without it until it starts again, because the locks of the crate panic on every later use. An app that is built with `panic = "abort"` ends with any panic, and with this one too. When a bus ends, the windows forget their readers, and an app whose accessibility is turned on later hands its tree over then.
 
 `src/reader_tests.rs` runs apps on a private bus. It records what the `form` and `editor` examples read as, and holds the answers and signals of four examples against those of the adapter that AccessKit has for Linux. The BSDs use that adapter in the app as well.
 

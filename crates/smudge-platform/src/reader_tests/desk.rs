@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::fs::File;
 use std::io::{BufRead, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -11,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use zbus::blocking::connection::Builder;
+use zbus::blocking::fdo::DBusProxy;
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::zvariant::{OwnedObjectPath, Structure, Value};
 use zbus::{MatchRule, Message, interface, message};
@@ -37,6 +39,9 @@ const BUS: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus C
   </policy>
 </busconfig>
 "#;
+
+/// The file with what the app says on its standard error.
+const ERRORS: &str = "errors";
 
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
 const CACHE: &str = "/org/a11y/atspi/cache";
@@ -105,6 +110,10 @@ struct Place(PathBuf);
 
 impl Drop for Place {
     fn drop(&mut self) {
+        if thread::panicking() {
+            let errors = std::fs::read_to_string(self.0.join(ERRORS));
+            eprintln!("the app said: {}", errors.unwrap_or_default());
+        }
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -134,7 +143,7 @@ pub(super) struct Desk {
     shows: Process,
     session: Option<Process>,
     access: Option<Process>,
-    _place: Place,
+    place: Place,
 }
 
 impl Desk {
@@ -202,7 +211,8 @@ impl Desk {
             .env(SHOWS, name)
             .env(super::app::ADAPTER, adapter)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
+            .stdout(Stdio::piped())
+            .stderr(File::create(place.0.join(ERRORS)).expect("the directory is writable"));
         let mut shows = shows.spawn().expect("this program starts again");
         let says = shows.stdin.take().expect("the input is a pipe");
         let output = shows.stdout.take().expect("the output is a pipe");
@@ -230,7 +240,7 @@ impl Desk {
             switch,
             session: Some(session),
             access: Some(access),
-            _place: place,
+            place,
         };
         if on {
             desk.meet();
@@ -249,6 +259,16 @@ impl Desk {
     /// Counts the windows of the app.
     pub(super) fn windows(&self) -> usize {
         self.children(ROOT).len()
+    }
+
+    /// Waits until the app left the bus of assistive technology, and asks it nothing.
+    pub(super) fn await_leave(&self) {
+        let bus = DBusProxy::new(&self.bus).expect("the bus answers");
+        wait_for("the app to leave", || {
+            let app = self.app.0.as_str().try_into().expect("the name of the app");
+            let stays = bus.name_has_owner(app).expect("the bus answers");
+            (!stays).then_some(())
+        });
     }
 
     /// Waits until the app shows `count` windows.
@@ -284,6 +304,21 @@ impl Desk {
         ] {
             change(&self.bus, "org.a11y.atspi.Registry").expect("the bus changes the name");
         }
+    }
+
+    /// Returns what the app said on its standard error.
+    pub(super) fn errors(&self) -> String {
+        std::fs::read_to_string(self.place.0.join(ERRORS)).expect("the app has a file for them")
+    }
+
+    /// Whether the app has a thread for the message buses.
+    pub(super) fn has_bus_thread(&self) -> bool {
+        let tasks = std::fs::read_dir(format!("/proc/{}/task", self.shows.0.id()));
+        let mut tasks = tasks.expect("the app runs").flatten();
+        tasks.any(|task| {
+            std::fs::read_to_string(task.path().join("comm"))
+                .is_ok_and(|name| name.trim() == "smudge-bus")
+        })
     }
 
     /// Ends the bus of assistive technology under everybody.

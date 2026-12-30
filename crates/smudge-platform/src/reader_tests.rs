@@ -217,3 +217,46 @@ fn an_app_goes_on_without_its_buses() {
         });
     }
 }
+
+#[test]
+fn an_app_outlives_a_panic_in_the_crate_of_the_trees() {
+    let reader_first: &[&str] = &[];
+    for first in [reader_first, &["type a"], &["open form"], &["close"]] {
+        play("form", true, |desk| {
+            desk.read();
+            desk.focus_text();
+            desk.tell_app("poison");
+            for line in first {
+                desk.tell_app(line);
+            }
+            desk.cached();
+            for line in ["type b", "open lists", "tab", "close", "focus off"] {
+                desk.tell_app(line);
+                desk.settle();
+            }
+            desk.await_leave();
+            let errors = desk.errors();
+            let said = errors.matches("accessibility failed").count();
+            assert_eq!(said, 1, "{first:?}: {errors}");
+            assert_eq!(desk.has_bus_thread(), first != ["close"], "{first:?}");
+        });
+    }
+}
+
+#[test]
+fn an_app_outlives_a_tree_that_makes_no_sense() {
+    play("rows", true, |desk| {
+        desk.tell_app("wrong");
+        for line in ["rows 5", "wrong", "rows 3"] {
+            desk.tell_app(line);
+            desk.settle();
+        }
+        desk.await_leave();
+        let errors = desk.errors();
+        assert_eq!(
+            errors.matches("accessibility failed").count(),
+            1,
+            "{errors}"
+        );
+    });
+}

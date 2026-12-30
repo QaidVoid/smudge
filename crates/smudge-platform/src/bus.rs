@@ -72,7 +72,7 @@ impl Wish {
             Wish::End(_) => true,
             Wish::Notice(wish, _) => matches!(**wish, notices::Wish::Cancel(_)),
             #[cfg(all(feature = "a11y", target_os = "linux"))]
-            Wish::Reader(reader::Wish::Remove(_)) => true,
+            Wish::Reader(reader::Wish::Remove(_) | reader::Wish::Leave) => true,
             _ => false,
         }
     }

@@ -97,6 +97,17 @@ impl Rows {
         }
     }
 
+    /// Hands over a tree whose focus is nowhere, which the crate of the trees refuses with
+    /// a panic.
+    fn show_wrong(&mut self) {
+        self.reader.tell(|| TreeUpdate {
+            nodes: Vec::new(),
+            tree: None,
+            tree_id: TreeId::ROOT,
+            focus: NodeId(u64::MAX),
+        });
+    }
+
     /// Hands the whole list over.
     fn show(&mut self) {
         let count = self.count;
@@ -249,11 +260,17 @@ pub(super) fn run(name: &str) {
             News::Line(line) => match line.split_once(' ').unwrap_or((&line, "")) {
                 ("answer", _) => println!("answer"),
                 ("open", name) => windows.push(Shown::new(name, &waker)),
+                ("poison", _) => crate::bus::reader::poison(),
                 ("close", _) => drop(windows.pop()),
                 ("rows", count) => {
                     if let Some(rows) = &mut rows {
                         rows.count = count.parse().unwrap_or(0);
                         rows.show();
+                    }
+                }
+                ("wrong", _) => {
+                    if let Some(rows) = &mut rows {
+                        rows.show_wrong();
                     }
                 }
                 _ => {

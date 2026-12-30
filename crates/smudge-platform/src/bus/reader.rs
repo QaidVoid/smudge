@@ -1,6 +1,8 @@
 //! The windows that assistive technology reads.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::mem::ManuallyDrop;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use accesskit::{ActivationHandler, DeactivationHandler, TreeUpdate};
@@ -26,6 +28,30 @@ pub(crate) enum Wish {
     Unregister(usize, FullNodeId, InterfaceSet),
     Tell(usize, Event),
     Added(PlatformNode),
+    /// Leaves the bus of assistive technology for good.
+    Leave,
+}
+
+/// Whether the crate that holds the trees panicked.
+static BROKEN: AtomicBool = AtomicBool::new(false);
+
+/// Does `work`, which goes into the crate that holds the trees.
+///
+/// A panic there leaves locks behind that panic again on every use, on the thread of the
+/// app as well. So the first one ends accessibility for the rest of the process, and
+/// nothing goes into the crate from then on.
+fn guard<T>(work: impl FnOnce() -> T) -> Option<T> {
+    if BROKEN.load(Ordering::Acquire) {
+        return None;
+    }
+    let done = catch_unwind(AssertUnwindSafe(work));
+    if done.is_err() && !BROKEN.swap(true, Ordering::AcqRel) {
+        smudge_core::diagnostics::warn(
+            "accessibility failed, and the app goes on without it until it starts again",
+        );
+        post(Wish::Leave);
+    }
+    done.ok()
 }
 
 fn post(wish: Wish) {
@@ -70,6 +96,23 @@ pub(crate) struct State {
     tree: Option<Tree>,
 }
 
+impl State {
+    /// Gives the tree up. Its end goes into the crate too, so it stays in memory when
+    /// that is broken.
+    fn end_tree(&mut self) {
+        if let Some(tree) = self.tree.take() {
+            let tree = ManuallyDrop::new(tree);
+            guard(move || drop(ManuallyDrop::into_inner(tree)));
+        }
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        self.end_tree();
+    }
+}
+
 /// One window on the bus of assistive technology.
 pub(crate) struct Adapter {
     id: usize,
@@ -92,20 +135,27 @@ impl Adapter {
 
     pub(crate) fn update_if_active(&mut self, update: impl FnOnce() -> TreeUpdate) {
         let link = &self.link;
-        self.with(|state| match &mut state.tree {
-            Some(tree) => tree.update(update()),
-            None if state.wanted => {
-                state.tree = Some(Tree::with_id(
+        self.with(|state| {
+            if !state.wanted || BROKEN.load(Ordering::Acquire) {
+                return;
+            }
+            let update = update();
+            if let Some(tree) = &mut state.tree {
+                guard(|| tree.update(update));
+                return;
+            }
+            let (focused, bounds) = (state.focused, state.bounds);
+            state.tree = guard(|| {
+                Tree::with_id(
                     self.id,
                     app(),
                     Callback,
-                    update(),
-                    state.focused,
-                    state.bounds,
+                    update,
+                    focused,
+                    bounds,
                     link.clone(),
-                ));
-            }
-            None => {}
+                )
+            });
         });
     }
 
@@ -113,7 +163,7 @@ impl Adapter {
         self.with(|state| {
             state.focused = focused;
             if let Some(tree) = &mut state.tree {
-                tree.update_window_focus_state(focused);
+                guard(|| tree.update_window_focus_state(focused));
             }
         });
     }
@@ -123,7 +173,7 @@ impl Adapter {
         self.with(|state| {
             state.bounds = WindowBounds::new(inner, inner);
             if let Some(tree) = &mut state.tree {
-                tree.set_root_window_bounds(state.bounds);
+                guard(|| tree.set_root_window_bounds(state.bounds));
             }
         });
     }
@@ -163,7 +213,8 @@ impl Readers {
             return;
         };
         let open = bus.receive();
-        if !bus.each(|bus, message| windows.hear(bus, message)) || !open {
+        let heard = guard(|| bus.each(|bus, message| windows.hear(bus, message)));
+        if heard != Some(true) || !open {
             self.turn(None);
         }
     }
@@ -171,25 +222,21 @@ impl Readers {
     /// Does what the app wants, and returns whether the desktop has to be asked whether
     /// accessibility is on.
     pub(super) fn grant(&mut self, wish: Wish) -> bool {
-        match (wish, &mut self.bus) {
-            (Wish::Add(id, mut link, state), bus) => {
-                if bus.is_some() {
+        match wish {
+            Wish::Add(id, mut link, state) => {
+                if self.bus.is_some() {
                     activate(&mut link, &state);
                 }
                 self.all.push((id, link, state));
                 return !std::mem::replace(&mut self.follows, true);
             }
-            (Wish::Remove(id), _) => self.all.retain(|(own, ..)| *own != id),
-            (Wish::Register(node, more), Some((_, windows))) => windows.register(node, more),
-            (Wish::Unregister(tree, id, less), Some((_, windows))) => {
-                windows.unregister(tree, id, less);
+            Wish::Remove(id) => self.all.retain(|(own, ..)| *own != id),
+            Wish::Leave => self.turn(None),
+            wish => {
+                if let Some((bus, windows)) = &mut self.bus {
+                    guard(|| tell(bus, windows, wish));
+                }
             }
-            (Wish::Tell(tree, Event::Cache(CacheEvent::Removed(id))), Some((bus, _))) => {
-                Windows::tell_removed(bus, tree, id);
-            }
-            (Wish::Tell(tree, event), Some((bus, _))) => atspi::tell(bus, tree, event),
-            (Wish::Added(node), Some((bus, _))) => Windows::tell_added(bus, &node),
-            (_, None) => {}
         }
         false
     }
@@ -205,25 +252,48 @@ impl Readers {
         if address.is_some() && self.bus.is_some() {
             return;
         }
-        self.bus = address.and_then(Connection::open).map(|mut bus| {
-            let windows = Windows::new(&mut bus, app());
-            (bus, windows)
+        self.bus = address.and_then(Connection::open).and_then(|mut bus| {
+            let windows = guard(|| Windows::new(&mut bus, app()))?;
+            Some((bus, windows))
         });
         for (_, link, state) in &mut self.all {
             if self.bus.is_some() {
                 activate(link, state);
             } else {
                 let mut own = state.lock().unwrap_or_else(PoisonError::into_inner);
-                let tree = own.tree.take();
+                own.end_tree();
                 let wanted = std::mem::take(&mut own.wanted);
                 drop(own);
-                drop(tree);
                 if wanted {
                     link.deactivate_accessibility();
                 }
             }
         }
     }
+}
+
+/// Tells the bus of what changed in a tree.
+fn tell(bus: &mut Connection, windows: &mut Windows, wish: Wish) {
+    match wish {
+        Wish::Register(node, more) => windows.register(node, more),
+        Wish::Unregister(tree, id, less) => windows.unregister(tree, id, less),
+        Wish::Tell(tree, Event::Cache(CacheEvent::Removed(id))) => {
+            Windows::tell_removed(bus, tree, id);
+        }
+        Wish::Tell(tree, event) => atspi::tell(bus, tree, event),
+        Wish::Added(node) => Windows::tell_added(bus, &node),
+        Wish::Add(..) | Wish::Remove(_) | Wish::Leave => {}
+    }
+}
+
+/// Leaves a lock of the crate as a panic in it does.
+#[cfg(test)]
+pub(crate) fn poison() {
+    let poisoned = std::thread::spawn(|| {
+        let _app = app().write();
+        panic!("a test wants this lock poisoned");
+    });
+    assert!(poisoned.join().is_err());
 }
 
 fn activate(link: &mut ReaderLink, state: &Mutex<State>) {
