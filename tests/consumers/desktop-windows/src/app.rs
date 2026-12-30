@@ -19,17 +19,30 @@ pub const SECOND: Rgb = [120, 40, 220];
 pub const SIZE: (u16, u16) = (400, 300);
 /// The size of the second window, which leaves the first one free.
 pub const SECOND_SIZE: (u16, u16) = (200, 150);
+/// The colors of the left and the right half of the window behind a translucent
+/// one.
+pub const HALVES: [Rgb; 2] = [[240, 0, 0], [0, 0, 240]];
+/// The color at the top of the translucent window, and the one it changes to.
+pub const TOP: [Rgb; 2] = [[0, 200, 0], [200, 200, 200]];
+/// The green below that, which has half its strength.
+pub const GLASS: Color = Color::rgba(0, 240, 0, 128);
+/// The color of the bar at the bottom of the translucent window.
+pub const BAR: Rgb = [240, 240, 0];
 /// The text the field of the kind `filled` starts with.
 pub const TEXT: &str = "copied text";
 
 /// Shows an app of the kind `kind` until its window closes.
 ///
 /// `plain` and `framed` have a window of one color, the second one with a frame
-/// of the system. `empty` and `filled` hold a text field.
+/// of the system. `empty` and `filled` hold a text field. `behind` has two colors
+/// and stands behind the translucent window that the line `glass` opens.
 pub fn run(kind: &str) -> Result<(), PlatformError> {
     let shown = Cell::new(false);
     let options = WindowOptions {
-        window: window((100, 100), SIZE, FIRST).decorations(kind == "framed"),
+        window: match kind {
+            "behind" => window((100, 100), (480, 360), FIRST),
+            _ => window((100, 100), SIZE, FIRST).decorations(kind == "framed"),
+        },
         on_frame: Some(Rc::new(move |_, _| {
             if !shown.replace(true) {
                 println!("shown");
@@ -37,6 +50,7 @@ pub fn run(kind: &str) -> Result<(), PlatformError> {
         })),
         ..WindowOptions::default()
     };
+    let behind = kind == "behind";
     let field = match kind {
         "empty" => Some(""),
         "filled" => Some(TEXT),
@@ -50,6 +64,16 @@ pub fn run(kind: &str) -> Result<(), PlatformError> {
         });
         match field {
             Some(text) => text_field(text),
+            None if behind => {
+                let half = |color| pane(color).width(pct(50.0));
+                let [left, right] = HALVES;
+                row()
+                    .width(pct(100.0))
+                    .height(pct(100.0))
+                    .child(half(left))
+                    .child(half(right))
+                    .into_any()
+            }
             None => pane(FIRST).on_press(|| println!("press")).into_any(),
         }
     })
@@ -85,9 +109,31 @@ fn text_field(text: &str) -> AnyElement {
         .into_any()
 }
 
+/// The content of a translucent window: a color, half a color, nothing and a bar
+/// at the bottom. In its second step it has another color, and in the third one
+/// another height.
+fn glass(step: &RwSignal<usize>) -> Element<Panel> {
+    RenderEffect::new(|| commands::set_level(WindowLevel::AlwaysOnTop));
+    let (colors, sizes) = (step.clone(), step.clone());
+    RenderEffect::new(move || {
+        if sizes.get() == 2 {
+            commands::set_size(Size::new(240.0, 280.0));
+        }
+    });
+    let part = |height| panel().width(pct(100.0)).height(px(height));
+    column()
+        .width(pct(100.0))
+        .height(pct(100.0))
+        .child(part(80.0).background(move || rgb(TOP[colors.get().min(1)]).into()))
+        .child(part(80.0).background(GLASS))
+        .child(spacer())
+        .child(part(20.0).background(rgb(BAR)))
+}
+
 /// Does what each line of the input asks for.
 fn follow_input() {
     let second: RefCell<Option<WindowHandle>> = RefCell::new(None);
+    let step = RwSignal::new(0);
     let asked = channel(move |line: String| match line.as_str() {
         "grow" => commands::set_size(Size::new(520.0, 340.0)),
         "hide" => commands::set_visible(false),
@@ -96,6 +142,13 @@ fn follow_input() {
             let attributes = window((560, 100), SECOND_SIZE, SECOND);
             *second.borrow_mut() = Some(commands::open(attributes, || pane(SECOND)));
         }
+        "glass" => {
+            let attributes = window((220, 160), (240, 240), SECOND).transparent(true);
+            let step = step.clone();
+            *second.borrow_mut() = Some(commands::open(attributes, move || glass(&step)));
+        }
+        "recolor" => step.set(1),
+        "stretch" => step.set(2),
         "close" => {
             if let Some(second) = second.take() {
                 second.close();

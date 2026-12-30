@@ -7,12 +7,16 @@ use std::time::{Duration, Instant};
 use crate::app;
 use crate::desktop;
 use crate::program::Program;
-use crate::shot::{Rgb, Shot};
+use crate::shot::{self, Rgb, Shot};
 
 /// How long the first frame of an app may take.
 const START: Duration = Duration::from_secs(60);
 /// How long the app and the screen may take for anything else.
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// How far a channel may be off below a translucent window, whose shadow can
+/// reach there.
+const HAZE: u8 = 50;
 
 type Check = fn(&mut Stage) -> Result<(), String>;
 
@@ -37,6 +41,10 @@ pub const CHECKS: &[(&str, Check)] = &[
     (
         "closing_the_window_ends_the_app",
         closing_the_window_ends_the_app,
+    ),
+    (
+        "a_translucent_window_shows_what_is_behind",
+        a_translucent_window_shows_what_is_behind,
     ),
 ];
 
@@ -79,6 +87,19 @@ impl<'a> Stage<'a> {
             Err(format!(
                 "{found} pixels have the color {color:?} and not {area}"
             ))
+        })
+    }
+
+    /// Looks at the screen until every point has about its color.
+    fn has(&self, points: &[((usize, usize), Rgb)]) -> Result<(), String> {
+        self.screen(|shot| {
+            for &(point, color) in points {
+                let found = shot.at(point);
+                if !found.is_some_and(|found| shot::near(found, color, HAZE)) {
+                    return Err(format!("{point:?} is {found:?} and not {color:?}"));
+                }
+            }
+            Ok(())
         })
     }
 
@@ -173,6 +194,31 @@ fn closing_the_window_ends_the_app(stage: &mut Stage) -> Result<(), String> {
     desktop::close(id)?;
     let app = stage.app.take().ok_or("the app is gone")?;
     app.finish(PATIENCE).map(drop)
+}
+
+/// The upper window begins at 220, 160, and what is behind it changes its color at
+/// 340 across.
+fn a_translucent_window_shows_what_is_behind(stage: &mut Stage) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let [left, right] = app::HALVES;
+    let [before, after] = app::TOP;
+    let blend = [((280, 280), [120, 120, 0]), ((400, 280), [0, 120, 120])];
+    let empty = [((280, 350), left), ((400, 350), right)];
+    stage.start("behind")?;
+    stage.ask("glass")?;
+    stage.has(&[((280, 200), before), ((280, 390), app::BAR)])?;
+    stage.has(&blend)?;
+    stage.has(&empty)?;
+    stage.ask("recolor")?;
+    stage.has(&[((280, 200), after)])?;
+    stage.has(&blend)?;
+    stage.has(&empty)?;
+    stage.ask("stretch")?;
+    stage.has(&[((280, 430), app::BAR), ((280, 390), left)])?;
+    stage.has(&blend)?;
+    stage.has(&empty)
 }
 
 /// Presses the middle of the only window of `app`, which brings it to the front

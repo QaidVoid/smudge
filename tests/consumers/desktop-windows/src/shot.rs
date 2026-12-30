@@ -16,7 +16,10 @@ pub type Rgb = [u8; 3];
 const TOLERANCE: u8 = 28;
 
 /// The pixels of the whole screen.
-pub struct Shot(Vec<Rgb>);
+pub struct Shot {
+    width: usize,
+    pixels: Vec<Rgb>,
+}
 
 impl Shot {
     /// Takes a screenshot, keeps it as the PNG file `path` and reads it.
@@ -36,15 +39,27 @@ impl Shot {
             return Err("it has no colors".into());
         }
         let pixels = bytes[..info.buffer_size()].chunks_exact(samples);
-        Ok(Self(pixels.map(|p| [p[0], p[1], p[2]]).collect()))
+        Ok(Self {
+            width: info.width as usize,
+            pixels: pixels.map(|p| [p[0], p[1], p[2]]).collect(),
+        })
     }
 
     /// Counts the pixels that have about the color `color`.
     pub fn count(&self, color: Rgb) -> usize {
-        let near = |pixel: &&Rgb| {
-            let mut channels = pixel.iter().zip(color);
-            channels.all(|(have, want)| have.abs_diff(want) <= TOLERANCE)
-        };
-        self.0.iter().filter(near).count()
+        let near = |pixel: &&Rgb| near(**pixel, color, TOLERANCE);
+        self.pixels.iter().filter(near).count()
     }
+
+    /// Returns the color at a point of the screen.
+    pub fn at(&self, (x, y): (usize, usize)) -> Option<Rgb> {
+        let row = self.pixels.chunks_exact(self.width).nth(y)?;
+        row.get(x).copied()
+    }
+}
+
+/// Returns whether no channel of the two colors is more than `tolerance` apart.
+pub fn near(one: Rgb, other: Rgb, tolerance: u8) -> bool {
+    let mut channels = one.iter().zip(other);
+    channels.all(|(one, other)| one.abs_diff(other) <= tolerance)
 }

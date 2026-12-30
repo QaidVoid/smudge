@@ -944,9 +944,14 @@ impl Backend {
                 feature = "_window",
                 not(any(target_os = "android", target_os = "linux"))
             ))]
-            Backend::Winit(ref window) => {
-                winit::create_presenter(window.shown(), choice, size.0, size.1, show_damage)
-            }
+            Backend::Winit(ref window) => winit::create_presenter(
+                window.shown(),
+                window.see_through,
+                choice,
+                size.0,
+                size.1,
+                show_damage,
+            ),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(ref window) => Ok(Presenter::External(ExternalFrames::new(
                 window.presenter(size)?,

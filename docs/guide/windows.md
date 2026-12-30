@@ -126,7 +126,7 @@ fn open_player() -> WindowHandle {
 }
 ```
 
-- **`commands::supports(Capability::Transparency)` tells whether it works.** It does on Wayland, and on X11 while a program there mixes the windows, as most desktops have one. Elsewhere the window opens with its `clear_color`, so choose one that suits the content. Here the corners are square then.
+- **`commands::supports(Capability::Transparency)` tells whether it works.** It does on Wayland, on X11 while a program there mixes the windows, as most desktops have one, and on Windows. There such a window takes the CPU renderer, also with `RendererChoice::Auto`, and with `RendererChoice::Gpu` the answer is no. Elsewhere the window opens with its `clear_color`, so choose one that suits the content. Here the corners are square then.
 - **The `clear_color` stays opaque.** It is only for where nothing shows through.
 - **Layer surfaces and popups ignore `transparent`.** They show what is behind them with a translucent literal as their `clear_color`, such as `Color::TRANSPARENT`.
 

@@ -195,10 +195,6 @@ impl CpuFrames {
 
     /// Creates the renderer for a surface that shows what is behind it. Its
     /// words are `0xAARRGGBB` with the colors multiplied by the alpha.
-    #[cfg(any(
-        all(any(feature = "wayland", feature = "x11"), target_os = "linux"),
-        test
-    ))]
     pub(crate) fn with_alpha(width: u32, height: u32, show_damage: bool) -> CpuFrames {
         CpuFrames::keeping(u32::MAX, width, height, show_damage)
     }

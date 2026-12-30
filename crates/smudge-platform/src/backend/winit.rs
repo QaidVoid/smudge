@@ -193,11 +193,18 @@ impl Prepared {
 
     /// Runs the app until its window closes.
     pub(crate) fn run(self) -> Result<(), PlatformError> {
+        // No adapter there offers the GPU renderer a surface with the colors
+        // multiplied by the alpha.
+        #[cfg(not(target_arch = "wasm32"))]
+        let lets_through =
+            cfg!(target_os = "windows") && self.setup.renderer != RendererChoice::Gpu;
         // The web loop takes the state by value, so nothing mutates it here.
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut platform = Platform {
             setup: Some(self.setup),
             driver: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            lets_through,
             #[cfg(not(target_arch = "wasm32"))]
             monitors: Rc::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -306,6 +313,9 @@ struct Platform {
     setup: Option<Setup>,
     /// The app's run loop, once the window exists.
     driver: Option<Driver>,
+    /// Whether a window can show what is behind it.
+    #[cfg(not(target_arch = "wasm32"))]
+    lets_through: bool,
     /// The monitors that the windows can be on.
     #[cfg(not(target_arch = "wasm32"))]
     monitors: SharedMonitors,
@@ -401,6 +411,8 @@ impl Platform {
             event_loop,
             &setup.options.window,
             #[cfg(not(target_arch = "wasm32"))]
+            self.lets_through,
+            #[cfg(not(target_arch = "wasm32"))]
             &self.monitors,
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             &self.waker,
@@ -466,6 +478,7 @@ impl Platform {
             let opened = open_window(
                 event_loop,
                 &wanted.attributes,
+                self.lets_through,
                 &self.monitors,
                 #[cfg(feature = "a11y")]
                 &self.waker,
@@ -544,6 +557,7 @@ impl Platform {
                 let (opened, info) = open_window(
                     event_loop,
                     &options,
+                    self.lets_through,
                     &self.monitors,
                     #[cfg(feature = "a11y")]
                     &self.waker,
@@ -612,8 +626,9 @@ fn start_token(event_loop: &ActiveEventLoop) -> Option<winit::window::Activation
 
 /// Opens a window with the attributes `options`.
 ///
-/// Its first frame waits until `hold` for the desktop's first appearance
-/// report. The first one that the windowing library opens may come to the front
+/// What is behind the window shows through it when it asks for that and the
+/// system `lets_through`. Its first frame waits until `hold` for the desktop's
+/// first appearance report. The first one that the windowing library opens may come to the front
 /// with the token of the start. On Windows a dialog stays above its `owner`, and on
 /// the web the window draws into the page's `page_canvas` when there is one.
 ///
@@ -623,6 +638,7 @@ fn start_token(event_loop: &ActiveEventLoop) -> Option<winit::window::Activation
 fn open_window(
     event_loop: &ActiveEventLoop,
     options: &WindowAttributes,
+    #[cfg(not(target_arch = "wasm32"))] lets_through: bool,
     #[cfg(not(target_arch = "wasm32"))] monitors: &SharedMonitors,
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))] waker: &Waker,
     #[cfg(all(
@@ -691,7 +707,11 @@ fn open_window(
     };
     let fullscreen = (options.fullscreen && !cfg!(target_arch = "wasm32"))
         .then_some(Fullscreen::Borderless(monitor));
+    #[cfg(target_arch = "wasm32")]
+    let lets_through = false;
+    let see_through = lets_through && options.transparent;
     let attributes = attributes
+        .with_transparent(see_through)
         .with_decorations(options.decorations)
         .with_resizable(options.resizable)
         .with_fullscreen(fullscreen.clone().filter(|_| options.visible))
@@ -847,6 +867,9 @@ fn open_window(
         show_after_hold: None,
         x11,
         #[cfg(not(target_arch = "wasm32"))]
+        lets_through,
+        see_through,
+        #[cfg(not(target_arch = "wasm32"))]
         visible: options.visible,
         #[cfg(not(target_arch = "wasm32"))]
         opens: wayland.then(|| Box::new(options.clone())),
@@ -979,6 +1002,11 @@ pub(crate) struct WinitWindow {
     show_after_hold: Option<bool>,
     /// Whether this is a window of X11.
     x11: bool,
+    /// Whether a window of the run can show what is behind it.
+    #[cfg(not(target_arch = "wasm32"))]
+    lets_through: bool,
+    /// Whether what is behind this window shows through it.
+    pub(super) see_through: bool,
     /// Whether the app wants the window to show.
     #[cfg(not(target_arch = "wasm32"))]
     visible: bool,
@@ -1394,6 +1422,7 @@ impl WinitWindow {
                 Capability::TaskbarExclusion,
                 Capability::InputMethod,
                 Capability::Hide,
+                Capability::Transparency,
             ]
         } else if self.opens.is_some() {
             &[
@@ -1420,8 +1449,8 @@ impl WinitWindow {
                 Capability::Hide,
             ]
         };
-        #[allow(unused_mut, reason = "only some systems add to it")]
         let mut all = known.to_vec();
+        all.retain(|one| self.lets_through || *one != Capability::Transparency);
         #[cfg(all(
             feature = "wayland",
             unix,
@@ -2095,8 +2124,11 @@ fn owner_window(window: &Window) -> Option<isize> {
 /// one. An automatic choice falls back on the CPU renderer whenever that
 /// fails or finds only a software rasterizer; an explicit GPU request fails
 /// the run instead.
+///
+/// A window that is `see_through` takes the CPU renderer.
 pub(super) fn create_presenter(
     window: &Arc<Window>,
+    see_through: bool,
     choice: RendererChoice,
     width: u32,
     height: u32,
@@ -2104,7 +2136,7 @@ pub(super) fn create_presenter(
 ) -> Result<Presenter, PlatformError> {
     let gpu = choice.wants_gpu(show_damage)?;
     #[cfg(feature = "gpu")]
-    if let Some(explicit) = gpu {
+    if let Some(explicit) = gpu.filter(|_| !see_through) {
         let target = crate::gpu::Target::Winit(Arc::clone(window));
         if let Some(gpu) = crate::gpu::GpuPath::new(target, (width, height), explicit)? {
             return Ok(Presenter::Gpu(Box::new(gpu)));
@@ -2112,7 +2144,7 @@ pub(super) fn create_presenter(
     }
     #[cfg(not(feature = "gpu"))]
     let _ = gpu;
-    let cpu = CpuPresenter::new(window, width, height, show_damage)?;
+    let cpu = CpuPresenter::new(window, see_through, width, height, show_damage)?;
     Ok(Presenter::Cpu(Box::new(cpu)))
 }
 
@@ -2145,6 +2177,7 @@ impl CpuPresenter {
     /// presents until a resize gives the window an extent.
     pub(crate) fn new(
         window: &Arc<Window>,
+        see_through: bool,
         width: u32,
         height: u32,
         show_damage: bool,
@@ -2156,10 +2189,15 @@ impl CpuPresenter {
         if let (Some(width), Some(height)) = (NonZeroU32::new(width), NonZeroU32::new(height)) {
             surface.resize(width, height).map_err(presentation)?;
         }
+        let frames = if see_through && cfg!(not(target_arch = "wasm32")) {
+            CpuFrames::with_alpha(width, height, show_damage)
+        } else {
+            CpuFrames::new(width, height, show_damage)
+        };
         Ok(CpuPresenter {
             surface,
             window: SharedWindow(Arc::clone(window)),
-            frames: CpuFrames::new(width, height, show_damage),
+            frames,
             width,
             height,
             reported: Vec::new(),

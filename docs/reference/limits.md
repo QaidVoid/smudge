@@ -20,7 +20,7 @@ Each name in this table is a value of `Capability`, and `commands::supports` tel
 | Leave the taskbar, `TaskbarExclusion` | No | If the window manager does it | Yes | No | No | No |
 | Menus and popups that leave the window, `Popup` | Yes | Yes | No | No | No | No |
 | Bars, launchers and wallpapers, `LayerShell` | `zwlr_layer_shell_v1` | Yes | No | No | No | No |
-| Show what is behind the window, `Transparency` | Yes | With a compositing manager | No | No | No | No |
+| Show what is behind the window, `Transparency` | Yes | With a compositing manager | With the CPU renderer | No | No | No |
 | Blur what is behind the window, `BackgroundBlur` | `ext_background_effect_manager_v1` | No | No | No | No | No |
 | Let clicks through, `InputRegion` | Yes | Yes | No | No | No | No |
 | Compose text with an input method, `InputMethod` | `zwp_text_input_manager_v3` | With an input method that speaks XIM | Yes | Yes | Yes | Yes |
