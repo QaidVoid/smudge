@@ -201,6 +201,17 @@ use smudge_platform as _;
 ))]
 pub use smudge_platform::embed;
 
+#[cfg(all(
+    feature = "kms",
+    not(any(feature = "wayland", feature = "x11")),
+    not(target_os = "linux")
+))]
+use smudge_platform as _;
+/// An app full screen on a display without any window system. Available with the `kms`
+/// feature, on Linux.
+#[cfg(all(feature = "kms", target_os = "linux"))]
+pub use smudge_platform::kms;
+
 /// Window creation, input and presentation, available with the `window`,
 /// the `wayland` or the `x11` feature.
 #[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "android"))]

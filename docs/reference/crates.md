@@ -67,6 +67,7 @@ The diagram shows the main paths; most crates also depend on `smudge-core` direc
 | `smudge::notify` | Notifications that an app posts by itself, with the `window` feature |
 | `smudge::files` | Saving, sharing and opening a file through screens of the system, which only Android does. With the `window` feature |
 | `smudge::embed` | The `embed` module of `smudge-platform`, with the `embed` feature |
+| `smudge::kms` | The `kms` module of `smudge-platform`, with the `kms` feature on Linux |
 | `smudge::gpu` | `smudge-gpu`, with the `gpu` feature |
 | `smudge::image` | `smudge-image`, with the `image` feature |
 | `smudge::locale` | `smudge-locale`, with the `locale` feature |

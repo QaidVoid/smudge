@@ -540,3 +540,29 @@ mod window_list {
         row().child(list.direction(Direction::Row))
     }
 }
+
+/// The app that shows on a bare display.
+#[cfg(target_os = "linux")]
+#[expect(dead_code, reason = "it takes the display of the machine")]
+mod kiosk {
+    use smudge::commands;
+    use smudge::core::window::WindowAttributes;
+    use smudge::kms::{self, KmsOptions, PlatformError};
+    use smudge::prelude::*;
+
+    fn main() -> Result<(), PlatformError> {
+        let options = KmsOptions {
+            window: WindowAttributes::new()
+                .clear_color(Color::rgb(16, 17, 21))
+                .into(),
+            ..KmsOptions::default()
+        };
+        kms::run(options, || {
+            column()
+                .align_items(Align::Center)
+                .justify_content(Justify::Center)
+                .child(label("Welcome"))
+                .child(button("End").on_press(commands::close))
+        })
+    }
+}

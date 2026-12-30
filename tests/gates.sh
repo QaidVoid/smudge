@@ -285,7 +285,8 @@ run_frame() {
 }
 
 # With every feature on, code that only a build for Wayland alone or for X11
-# alone leaves unused looks used, so Linux lints each of the two as well.
+# alone leaves unused looks used, so Linux lints each of the two as well, and a
+# build for a bare display.
 lint() {
     local system
     CARGO_TARGET_DIR="$target/gate-lint" CARGO_BUILD_JOBS=4 \
@@ -295,6 +296,8 @@ lint() {
             CARGO_TARGET_DIR="$target/gate-lint" CARGO_BUILD_JOBS=4 \
                 cargo clippy --all-targets --no-default-features --features "smudge/$system,smudge/gpu,smudge/a11y,smudge/embed,smudge/bundled-fonts" -p smudge-platform -p smudge -- -D warnings || return 1
         done
+        CARGO_TARGET_DIR="$target/gate-lint" CARGO_BUILD_JOBS=4 \
+            cargo clippy --all-targets --no-default-features --features smudge/kms,smudge/bundled-fonts -p smudge-platform -p smudge -- -D warnings || return 1
     fi
     CARGO_TARGET_DIR="$target/gate-lint" CARGO_BUILD_JOBS=4 RUSTDOCFLAGS="-D warnings" \
         cargo doc --workspace --no-deps --all-features

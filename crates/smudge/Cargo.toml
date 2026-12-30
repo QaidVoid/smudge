@@ -42,6 +42,9 @@ a11y = ["smudge-platform?/a11y", "smudge-android?/a11y"]
 # Running an app inside a host program that draws its surfaces, through the
 # `embed` module. It has no effect on the web and on Android.
 embed = ["dep:smudge-platform", "smudge-platform/embed"]
+# An app full screen on a display without any window system, through the `kms`
+# module, for kiosks and devices on Linux. It has no effect elsewhere.
+kms = ["dep:smudge-platform", "smudge-platform/kms"]
 # Grid layout and the `grid` container.
 grid = ["smudge-core/grid", "smudge-widgets/grid"]
 # Embeds the fonts in the text crate's assets, so text layout never depends
@@ -137,6 +140,10 @@ required-features = ["embed"]
 [[example]]
 name = "hot"
 required-features = ["window"]
+
+[[example]]
+name = "kiosk"
+required-features = ["kms"]
 
 [[example]]
 name = "languages"

@@ -549,6 +549,58 @@ A surface that lets what is behind it show through draws on the CPU where the gr
 
 A screen reader reads strips, popups and ordinary windows as [in any window](./accessibility), while they show. It announces a surface by its title, although nobody sees one on a strip. Give each surface one with `title` in its attributes, or with `commands::set_title` in the closure that builds it, which is the only way for a surface of the lock.
 
+## Kiosks
+
+A kiosk is one app full screen on a monitor, without a compositor or an X server behind it. On Linux the `kms` feature of `smudge` shows an app that way:
+
+```toml
+[dependencies]
+smudge = { version = "0.7", default-features = false, features = ["kms", "bundled-fonts"] }
+```
+
+```rust
+use smudge::commands;
+use smudge::core::window::WindowAttributes;
+use smudge::kms::{self, KmsOptions, PlatformError};
+use smudge::prelude::*;
+
+fn main() -> Result<(), PlatformError> {
+    let options = KmsOptions {
+        window: WindowAttributes::new()
+            .clear_color(Color::rgb(16, 17, 21))
+            .into(),
+        ..KmsOptions::default()
+    };
+    kms::run(options, || {
+        column()
+            .align_items(Align::Center)
+            .justify_content(Justify::Center)
+            .child(label("Welcome"))
+            .child(button("End").on_press(commands::close))
+    })
+}
+```
+
+Start it from a text terminal, or as a service that has a session there. Inside of a desktop, `run` returns an error that says so and touches nothing. The example `kiosk` of the repository shows a form this way.
+
+- **Give people a way out.** Ctrl+C does not reach the terminal while the app runs. End it with `commands::close`, or from another terminal.
+- The app shows on the first connected monitor, in the mode that this one prefers. `connector`, `mode` and `scale` of `KmsOptions` choose others. It shows on one monitor at a time.
+- `XKB_DEFAULT_LAYOUT` and its companions name the keyboard layout, such as `XKB_DEFAULT_LAYOUT=de`. The files of the layouts have to be installed. Dead keys and compose sequences work as the locale has them.
+- There is no input method, so Chinese, Japanese and other languages that need one cannot be typed. `commands::supports(Capability::InputMethod)` is `false`.
+- The CPU renderer draws. `supports(Capability::AtomicDamage)` says whether the graphics card hears which parts of a frame changed.
+- The program loads no C library for this, so it can be [static](/guide/small-binary).
+
+### Sharing the machine
+
+The app asks the login manager for the graphics card and the input devices, which is `logind` of systemd or `elogind`. No permission for the devices is needed then, and only the session that shows has them:
+
+- Ctrl+Alt and a function key switch to another terminal. The app goes on without a display and hears no input. Its timers wait until it shows again. Once it is back, it draws everything anew.
+- Whatever way the app ends, the login manager gives the terminal back.
+- Monitors and input devices may come and go. The app moves to another monitor when its own is gone, and `commands::outputs()` follows. With `connector` it waits for that one.
+- When the login manager restarts, the app shows nothing until it is back.
+
+Without a login manager that knows the program, the app opens the devices itself. That takes the permission for the files in `/dev/dri` and `/dev/input`, which a service of `root` has. Nothing can switch the terminal then, because the app keeps the keyboard for itself. Do not run it that way without another way in, such as a login over the network.
+
 ## Protocols of your own
 
 Smudge knows only the protocols it needs itself. A shell needs more, such as the list of open windows for a taskbar. `smudge::window::wayland` lets the app use them on a connection of its own:
