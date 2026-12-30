@@ -54,6 +54,10 @@ const HAND_OVER: Duration = Duration::from_millis(200);
 /// How long the app then stays for those that still take content from it.
 const LAST_SENDS: Duration = Duration::from_secs(2);
 
+/// How long an image still has to arrive once the app reads something newer. It is less
+/// than [`READ_TIMEOUT`], so that an app that waits for the newer content gets it.
+const GIVE_WAY: Duration = Duration::from_millis(500);
+
 /// How long another program waits for an image that the app still encodes.
 const ENCODING: Duration = Duration::from_secs(30);
 
@@ -558,6 +562,12 @@ impl Shell {
             until: None,
             since: Instant::now(),
         });
+        if let Some(first) = selections.reads.front_mut()
+            && matches!(first.answer, Answer::Image(..))
+        {
+            let soon = Instant::now() + GIVE_WAY;
+            first.until = first.until.map(|until| until.min(soon));
+        }
         let is_first = selections.reads.len() == 1;
         drop(selections);
         if is_first {
@@ -574,6 +584,7 @@ impl Shell {
         let property = self.intern(std::iter::once(&*format!("_SMUDGE_{turn}")))[0];
         let mut selections = self.selections.borrow_mut();
         let selections = &mut *selections;
+        let is_last = selections.reads.len() == 1;
         let Some(read) = selections.reads.front_mut() else {
             return;
         };
@@ -583,7 +594,8 @@ impl Shell {
         read.since = now;
         read.until = Some(match read.answer {
             Answer::Now => now + READ_TIMEOUT,
-            Answer::Image(..) => now + IMAGE_TIMEOUT,
+            Answer::Image(..) if is_last => now + IMAGE_TIMEOUT,
+            Answer::Image(..) => now + GIVE_WAY,
             _ => now + LATER_TIMEOUT,
         });
         let target = match read.step {

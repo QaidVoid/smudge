@@ -49,6 +49,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         images_go_between_x11_apps_and_other_programs,
     ),
     (
+        "a_slow_image_gives_way_to_a_newer_paste_on_x11",
+        a_slow_image_gives_way_to_a_newer_paste_on_x11,
+    ),
+    (
         "an_x11_app_that_ends_still_gives_all_of_its_image",
         an_x11_app_that_ends_still_gives_all_of_its_image,
     ),
@@ -595,6 +599,80 @@ fn images_go_between_x11_apps_and_other_programs() -> Result<(), String> {
     for client in [own, twin] {
         assert!(client.finish(), "a client ended with an error");
     }
+    Ok(())
+}
+
+/// The images would come for ever, a byte at a time.
+fn a_slow_image_gives_way_to_a_newer_paste_on_x11() -> Result<(), String> {
+    let bare = Bare::start("slow-image-x11")?;
+    let mut client = Client::start(bare.command("exchanges"));
+    skip_to(&client, "ready");
+    let other = Other::new(&bare);
+    let (png, text) = (other.atom("image/png"), other.atom("UTF8_STRING"));
+    let (list, incr) = (other.atom("TARGETS"), other.atom("INCR"));
+    other.own("CLIPBOARD");
+    let tell_types = || {
+        let asked = other.asked();
+        assert_eq!(asked.target, list);
+        let kind = AtomEnum::ATOM.into();
+        other.put_atoms(asked.requestor, asked.property, kind, &[text, png]);
+        other.answer(&asked, true);
+    };
+
+    client.say("picture");
+    tell_types();
+    let image = other.asked();
+    assert_eq!(image.target, png);
+    let hears = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+    let _ = bare
+        .connection
+        .change_window_attributes(image.requestor, &hears);
+    other.put_atoms(image.requestor, image.property, incr, &[1 << 20]);
+    other.answer(&image, true);
+
+    let since = Instant::now();
+    client.say("paste");
+    let asked = loop {
+        let next = other.wait("part or question", |event| match event {
+            Event::PropertyNotify(event) => {
+                (event.atom == image.property && event.state == Property::DELETE).then_some(None)
+            }
+            Event::SelectionRequest(event) => Some(Some(event)),
+            _ => None,
+        });
+        if let Some(asked) = next {
+            break asked;
+        }
+        thread::sleep(Duration::from_millis(50));
+        other.put(image.requestor, image.property, png, b"x");
+    };
+    let waited = since.elapsed();
+    assert!(waited < Duration::from_secs(15), "{waited:?}");
+    assert_eq!(asked.target, list);
+    let kind = AtomEnum::ATOM.into();
+    other.put_atoms(asked.requestor, asked.property, kind, &[text]);
+    other.answer(&asked, true);
+    let asked = other.asked();
+    assert_eq!(asked.target, text);
+    other.put(asked.requestor, asked.property, text, b"xxxxx");
+    other.answer(&asked, true);
+    skip_to(&client, "pasted no picture");
+    skip_to(&client, "pasted 5 true");
+
+    // The newest of two images has all the time.
+    client.say("picture");
+    client.say("picture");
+    tell_types();
+    other.asked();
+    tell_types();
+    let asked = other.asked();
+    thread::sleep(Duration::from_secs(1));
+    let bytes = crate::data::encoded(20);
+    other.put(asked.requestor, asked.property, png, &bytes);
+    other.answer(&asked, true);
+    skip_to(&client, "pasted no picture");
+    skip_to(&client, "pasted picture 20 true");
+    assert!(client.finish(), "the client ended with an error");
     Ok(())
 }
 
