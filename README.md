@@ -23,9 +23,10 @@ Smudge builds your interface once as a tree of widgets and keeps it. State lives
 
 - **Damage-tracked repainting.** Only the rectangles that changed are rasterized and presented. Scrolled content keeps its paint and only moves.
 - **Fine-grained signals.** Bindings are per property, so a write updates exactly what reads it, and layout runs only when a size could have changed.
+- **Async work.** Tasks and loading states that belong to a view and end with it, without an async runtime.
 - **Two renderers.** A CPU renderer that repaints only the damage, and a GPU renderer behind the `gpu` feature. An app can draw its own wgpu content, such as a 3D view, into the interface.
-- **Widgets.** Rows, columns, stacks, buttons, labels, images, scroll views, split panes and virtual lists with rows of any height. Checkboxes, switches, sliders, number fields and tabs. Menus, menu bars, context menus, tooltips, dropdowns, comboboxes, date and time fields with a calendar, and a command palette, on an overlay layer that escapes every clip.
-- **Drawing.** A canvas that strokes and fills paths, with curves, arcs, joins, caps and dashes, in its own coordinates.
+- **Widgets.** Rows, columns, stacks, buttons, labels, images, scroll views, split panes and virtual lists with rows of any height. Trees, tables, charts and a terminal. Checkboxes, switches, sliders, number fields and tabs. Menus, menu bars, context menus, tooltips, dropdowns, comboboxes, date and time fields with a calendar, and a command palette, on an overlay layer that escapes every clip.
+- **Drawing.** Gradients, transforms, blur and color filters on any node. A canvas that strokes and fills paths, with curves, arcs, joins, caps and dashes, in its own coordinates.
 - **Text.** Shaped text with variable fonts at any weight, from the bundled fonts, the system's or the app's own. Rich text with links, text that selects and copies, a text input and a text area with undo, input method composition, and the clipboard. Markdown rendered while it streams in.
 - **Motion.** Springs that move paint properties, and nodes that fade in and out as they mount and leave, following the system's reduced-motion setting.
 - **Input.** Every pointer button, pointer lock with raw motion, arrow-key navigation, focus traps, autofocus and app-wide shortcuts. Fingers scroll, pinch, press long and select text with handles.
@@ -37,6 +38,7 @@ Smudge builds your interface once as a tree of widgets and keeps it. State lives
 - **Desktop shells.** On Linux, an app shows bars, launchers and wallpapers, and on Wayland a lock screen, with menus, popups and ordinary windows beside them.
 - **Embedding.** A compositor, a game or a plugin runs an app inside itself, brings the input and gets the pixels.
 - **Ads as an add-on.** The separate crate `smudge-ads` shows ads from AdMob on Android, after it asked for consent.
+- **Several languages.** Texts from one file for each language, and numbers, dates and times in the way of each.
 - **Testable headless.** An `App` runs without a window, frame by frame, and reports what each frame did.
 
 ## Example
@@ -114,7 +116,7 @@ bun install
 bun run dev
 ```
 
-It covers signals, layout, styling, widgets, text and input, windows, rendering, markdown, the web build, Android, ads, desktop shells, embedding, accessibility, hot reload, devtools, headless testing, and how a frame works inside. The API reference is on [docs.rs](https://docs.rs/smudge).
+It covers signals, layout, styling, widgets, text and input, windows, rendering, markdown, the web build, Android, ads, desktop shells, embedding, languages, accessibility, hot reload, devtools, headless testing, and how a frame works inside. The API reference is on [docs.rs](https://docs.rs/smudge).
 
 ## Crates
 

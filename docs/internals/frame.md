@@ -51,6 +51,10 @@ A renderer that keeps what it made of a part of the picture asks for pieces with
 
 Each node that painted again reports two rectangles: where it drew last frame and where it draws now. A node that moved without repainting, such as a scrolled row, reports its old and new positions, unless its clip hides them. Together these are the frame's damage, in logical pixels. A node whose transform changed reports the upright rectangles around everything in it, before and after.
 
+### Damage under a filter
+
+A node with a `filter` or a `backdrop_filter` draws pixels that depend on others around them. Such a node adds the damage that reaches it, grown by the reach of its blur and cut to where the node draws. The nodes with filters are visited in paint order, so one that shows another through its glass sees what that one added. The renderers never read the finished picture for what lies behind a node, because it also holds what was drawn above. They draw the items before the node again into a buffer beside it, only as far as the blur reaches.
+
 ### Damage inside a node
 
 A node that painted again can draw much of what it drew before, such as a canvas with a crosshair over a plot. When its clip, its place on the screen and the number of its operations are the same, the pass compares the operations one by one and reports only the old and the new bounds of those that differ. Text and paths are equal when their glyphs or segments are, and an image when it is the same one at the same size. External content always counts as changed, because every paint registers it anew. A node that adds or removes an operation reports its whole bounds as before, and so does one with another opacity or other rounded corners to clip to. So a drawing repaints least when it keeps the number and the order of its shapes.

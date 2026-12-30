@@ -24,8 +24,8 @@
 | S22 | 20,000 mounted rows in a scroll view that scrolls in every other frame, and a marker beside it that changes color in every frame. |
 | S23 | A form of 24 cards of wrapped text gets 3 pixels wider for 100 frames and narrower for the next 100, as in a live resize. |
 | S24 | All 300 labels change text, and 30 of them show each of ten values. |
-| S26 | One value in a dashboard of 40 panels of a fixed size gets another width. |
 | S25 | One canvas draws a grid, 64 bars, a line and a crosshair that moves. Everything but the crosshair stays the same. |
+| S26 | One value in a dashboard of 40 panels of a fixed size gets another width. |
 | S30 | The caret of an empty text field shows or hides. |
 | S31 | One letter typed into or taken from one line of a text area of ten lines. |
 | S32 | A spinner turns in a corner beside 600 static boxes. |
@@ -149,7 +149,7 @@ All four label scenes repaint the whole surface in these runs. In a separate bef
 
 The lines of a text stay as they are at every width between that of its widest line and the one they were broken at. In S4 this takes the line breaks of a changed label from 5 to 2, and in S23 it takes the median time a frame spends in text layout from 33 to 13 microseconds.
 
-Labels with the same short text and the same text style share one layout from the second time the text shows up. In S24 this halves the median frame time, from 2.5 to 1.2 milliseconds, and nearly all of that was text layout.
+Labels with the same short text and the same text style share one layout from the second time the text shows up. In S24 this halves the median frame time, from 2.92 to 1.43 milliseconds.
 
 In this earlier settings form run, a slider-only frame damaged 932 of 1,280,000 pixels. Hover changes covered more of the form and contributed to the p95 in damage mode.
 
@@ -438,6 +438,34 @@ These were tried or worked out, and left out:
 - **A lighter GPU renderer.** A wgpu frame that draws a single pixel takes 257 µs with the steps of S5 and 107 µs with those of S9 on the integrated GPU. The CPU renderer draws the whole scenes in 198 and 52 µs. The probe did start in 35 instead of 141 ms and held 69 instead of 558 MB, before the memory setting above.
 
 Drawing only the damage is worth another look when wgpu can present a part of a window, or when the fixed passes of vello get cheaper.
+
+## Goals set before the measurement
+
+Each of these changes had a goal that was written down before anything was measured, and a change that missed it was left out. The times are medians of a frame or of the stage that is named. Two rows were measured outside the scenes above, in a list that scrolls and in one that grows.
+
+| Change | Scene | Goal | Measured | Result |
+|---|---|---|---|---|
+| A text that keeps its size skips the layout | S4 | No measured frame lays out, and the frame takes at least 5 percent less | No frame of 300 lays out, 8.6 percent less | Adopted |
+| Line breaks are kept across widths | S4 | At most 3 line breaks for a changed label in place of 5, and the frame takes at least 4 percent less | 2 line breaks, 5 percent less | Adopted |
+| Line breaks are kept across widths | S23 | At least 40 percent less time in text layout | 33 to 13 µs, 61 percent less | Adopted |
+| Labels with the same text share a layout | S24 | The frame takes at least 50 percent less | 2.92 to 1.43 ms, 50.4 percent less over 150 pairs of runs | Adopted |
+| Only the changed operations of a node are damaged | S25 | At least 80 percent fewer pixels to draw | 1,024,000 to 47,104 pixels, 95 percent fewer | Adopted |
+| A box of a fixed size is laid out on its own | S26 | Layout at least 5 times as fast | 63.0 to 9.4 µs, 6.7 times as fast | Adopted |
+| Photos are decoded at the size they are drawn | S34 | At least 50 percent less memory for pixels, and no higher peak | 1,465 to 2.9 MiB, with a peak of 52 MB in place of 1.5 to 2.0 GB | Adopted |
+| Glyph runs are kept when the color changes | S11 | At least 70 percent less time in paint | 338 to 35 µs, 90 percent less | Adopted |
+| Glyph runs are kept when a text moves | S12 | At least 70 percent less time in paint | 331 to 38 µs, 89 percent less | Adopted |
+| A panel of 400 by 300 pixels blurs what is behind it, on the GPU | The page of the gallery | At most 2 ms more for the GPU, at scale 1 | 0.92 to 0.94 ms more on the integrated Radeon | Adopted |
+| Colors blend with vector instructions on the CPU | S1, S3 | Raster takes at least 25 percent less | At most 3.6 percent less on S1 and 6.2 percent less on S3 | Missed |
+| The rows of a large insert mount over several frames | 5,000 new rows in a scroll view | The first frame takes at least 60 percent less, and all rows are there after at most 110 percent of the time | The first frame took 49 to 94 percent less, and all rows were there after 163 to 780 percent of the time | Missed |
+| A virtual list mounts more rows ahead of a fast scroll | A fling through 100,000 rows | No frame over 8.3 ms, where the fixed number of rows ahead has at least one | The fixed number has none. The slowest of 7,200 frames took 0.96 ms | Missed |
+
+Some goals also named scenes that a change must not slow down. S10 and S12 stayed within 2 percent when texts began to skip the layout. S4 took 0.9 percent less time with shared layouts, although its labels share none. Damage inside a node costs S16 1.8 percent at the median, where 2 percent were allowed. Boxes that are laid out on their own cost 0.02 percent more instructions when 100,000 rows mount. S4 and S9 stayed within 1 percent with kept glyph runs.
+
+Why the three were missed:
+
+- **Vector instructions.** Blending is too small a part of the work. The numbers in the table are from a build without any blending arithmetic, so no faster arithmetic can save more. The renderer does [less work for each pixel](#less-work-for-each-pixel-headless) instead.
+- **Rows over several frames.** The view fills faster at first and is complete far too late. For thousands of rows, a [virtual list](/guide/widgets#virtual-list) mounts only the ones near the view.
+- **More rows ahead.** A row is so cheap to mount that the four rows ahead are enough, even at 30,000 pixels a second. There was no slow frame to remove.
 
 ## In a virtual machine without a GPU
 
