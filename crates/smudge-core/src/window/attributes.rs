@@ -48,9 +48,9 @@ pub struct WindowAttributes {
     /// The monitor the window opens on, in its middle unless
     /// [`position`](Self::position) puts it elsewhere.
     ///
-    /// Without [`Capability::OutputPlacement`] only a window that starts
-    /// [`fullscreen`](Self::fullscreen) follows it. One that is gone counts as
-    /// left out.
+    /// Without [`Capability::OutputPlacement`] only a layer surface and a window
+    /// that starts [`fullscreen`](Self::fullscreen) follow it. One that is gone
+    /// counts as left out.
     pub output: Option<OutputId>,
     /// Whether the window shows from the start, which is the default. A window that
     /// does not still runs its effects and timers, and can open others.
@@ -377,9 +377,11 @@ pub enum Capability {
     WindowMenu,
     /// Choosing the monitor of a window that does not cover its screen.
     ///
-    /// On Wayland it is there for an app whose first window is a layer surface,
-    /// and its layer surfaces choose their monitor. An ordinary window there
-    /// still chooses only when it covers the screen.
+    /// The answer is about windows like the first one of the app. A layer surface
+    /// chooses its monitor in any app, so [`LayerShell`](Self::LayerShell) tells
+    /// whether that is possible. An ordinary window on Wayland chooses only when it
+    /// covers the screen, also where this is there because the app starts with a
+    /// layer surface.
     OutputPlacement,
     /// Moving a window to a place on the desktop. X11, Windows and macOS have it.
     Position,

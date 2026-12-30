@@ -114,8 +114,8 @@ pub fn output() -> Option<Output> {
 /// Moves the window to the middle of a monitor. One that covers its screen
 /// covers that monitor instead.
 ///
-/// Where [`supports`] denies [`Capability::OutputPlacement`], only a window that covers
-/// its screen moves. With no application above the running code, or once the
+/// Where [`supports`] denies [`Capability::OutputPlacement`], only a layer surface and a
+/// window that covers its screen move. With no application above the running code, or once the
 /// monitor is gone, the call does nothing.
 pub fn set_output(output: OutputId) {
     queue(WindowCommand::MoveTo(output));

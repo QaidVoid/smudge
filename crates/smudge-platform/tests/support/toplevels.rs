@@ -84,6 +84,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         the_compositor_chooses_the_monitor_of_a_window,
     ),
     (
+        "a_layer_surface_beside_a_window_chooses_its_monitor",
+        a_layer_surface_beside_a_window_chooses_its_monitor,
+    ),
+    (
         "limits_that_contradict_each_other_do_not_end_the_app",
         limits_that_contradict_each_other_do_not_end_the_app,
     ),
@@ -495,6 +499,28 @@ fn the_compositor_chooses_the_monitor_of_a_window() -> Result<(), String> {
     assert!(!lines.contains(&wrong), "nobody put it there: {lines:#?}");
     let count = compositor.with(|desk| desk.surfaces.len());
     assert_eq!(count, 2, "it does not open again");
+    assert!(client.finish());
+    Ok(())
+}
+
+fn a_layer_surface_beside_a_window_chooses_its_monitor() -> Result<(), String> {
+    let compositor = Scripted::start("shelves", offer(&[PLAIN, WIDE]));
+    let mut client = start_first(&compositor, "first");
+    shown(&compositor, 0);
+    client.say("open shelf");
+    let is_on = |wanted: &'static str| {
+        compositor.wait("the shelf is elsewhere", move |desk| {
+            let mut open = desk.open().filter(|one| one.picture.is_some());
+            let has = open.any(|one| {
+                let role = one.role.as_ref();
+                role.is_some_and(|role| role.screen == Some(wanted))
+            });
+            has.then_some(())
+        });
+    };
+    is_on("WIDE-1");
+    client.say("take shelf PLAIN-1");
+    is_on("PLAIN-1");
     assert!(client.finish());
     Ok(())
 }
@@ -2283,6 +2309,7 @@ fn attributes(name: &str) -> WindowAttributes {
         "maximized" => plain.maximized(true),
         "covers" => plain.fullscreen(true).output(monitor("WIDE-1")),
         "elsewhere" => plain.output(monitor("WIDE-1")),
+        "shelf" => strip().output(monitor("WIDE-1")),
         "dialog" | "other" => {
             plain.role(SurfaceRole::Toplevel(ToplevelKind::Dialog { modal: false }))
         }
