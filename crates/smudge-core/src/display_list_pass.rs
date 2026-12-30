@@ -424,9 +424,19 @@ impl WidgetTree {
             } else {
                 list.push_rounded_clip(inside, node.clip_radii);
             }
-            list.extend_ops(&node.inner_ops);
+            if !node.inner_ops.is_empty() {
+                let own = node.with_widget(|widget| widget.paint_inside_clip(inside));
+                if own != inside {
+                    list.push_clip(own);
+                }
+                list.extend_ops(&node.inner_ops);
+                if own != inside {
+                    list.pop_clip();
+                }
+            }
         } else if !node.inner_ops.is_empty() {
-            list.push_clip(self.inside_border(id));
+            let inside = self.inside_border(id);
+            list.push_clip(node.with_widget(|widget| widget.paint_inside_clip(inside)));
             list.extend_ops(&node.inner_ops);
             list.pop_clip();
         }

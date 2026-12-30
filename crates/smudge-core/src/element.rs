@@ -2171,6 +2171,13 @@ impl<W: Widget> Element<W> {
         self
     }
 
+    /// Returns the widget, for a builder method that adds a child which shares
+    /// state with it.
+    #[doc(hidden)]
+    pub fn widget(&self) -> &W {
+        &self.widget
+    }
+
     /// Paints the node again whenever `read` runs again. Unlike a binding of
     /// the widget it does not make assistive technology ask for the node's
     /// description, which suits a drawing that changes with every frame.

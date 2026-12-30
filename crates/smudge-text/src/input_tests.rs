@@ -871,6 +871,47 @@ proptest! {
             (anchor.min(most) * bullet, caret.min(most) * bullet)
         );
     }
+
+    #[test]
+    fn a_copy_that_follows_the_paragraph_changes_stays_equal_to_the_text(
+        initial in text(),
+        batches in proptest::collection::vec(
+            proptest::collection::vec((0u8..6, 0usize..30, 0usize..30, text()), 0..4),
+            1..8,
+        ),
+    ) {
+        crate::TextSystem::bundled_only().install();
+        let editor = editor_with(&initial);
+        editor.take_paragraph_change();
+        let paragraphs = |editor: &Editor| {
+            let text = editor.raw_text();
+            text.split('\n').map(String::from).collect::<Vec<_>>()
+        };
+        let mut copy = paragraphs(&editor);
+        for batch in batches {
+            for (kind, a, b, new) in batch {
+                editor.set_caret_range(super::CaretRange::new(a, b));
+                match kind {
+                    0 => editor.undo(),
+                    1 => editor.redo(),
+                    2 => editor.compose(&new, None),
+                    3 => editor.set_text(&new),
+                    4 => editor.replace_ranges(
+                        &[(a..b, new.as_str()), (b..a, "\n"), (0..1, "z")],
+                        super::CaretRange::at(a),
+                    ),
+                    _ => editor.paste(&new),
+                }
+            }
+            if let Some(change) = editor.take_paragraph_change() {
+                let gone = change.first..change.first + change.removed;
+                let new = change.first..change.first + change.inserted;
+                copy.splice(gone, new.map(|at| editor.text_in(editor.paragraph_range(at))));
+            }
+            prop_assert_eq!(&copy, &paragraphs(&editor));
+            prop_assert_eq!(copy.len(), editor.paragraph_count());
+        }
+    }
 }
 
 #[test]

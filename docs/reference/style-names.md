@@ -139,6 +139,7 @@ from `TableView::row_height`.
 | `rich-text` | Paragraph of styled spans | See Markdown below for heading and code classes |
 | `text-input`, `text-area` | Single-line and multiline editors | `:invalid` changes the border color. These controls have no border width by default. The picker uses `text-input.hex` |
 | `text-caret` | Editor insertion bar | Follows text ink until given a background. [`width`](/guide/themes#change-the-sizes-of-a-control) is one pixel by default. [`animation-duration`](/reference/stylesheets#repeated-motion) sets the time of a blink |
+| `text-gutter` | Column beside the text of a `text-area`, when the app adds one. Its `padding` comes on top of the width the app gives it | |
 | `tooltip` | Hint containing a label. [`fade`](/reference/stylesheets#fade) on `tooltip` fades it in and out | |
 
 Use these pseudo-elements at the **end** of a selector. They have no

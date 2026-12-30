@@ -259,6 +259,60 @@ pub fn wrap2_ref_mut<A: ?Sized, B, R, F: for<'a> FnMut(&'a A, B) -> R + 'static>
     }
 }
 
+/// Wraps a closure with two arguments by reference that a widget stores
+/// behind `Box<dyn FnMut(&A, &B)>`, so a hot patch replaces its body.
+///
+/// This is the form of a key handler that also gets the editor of its field.
+/// With the `hot-reload` feature off, the closure comes back unchanged.
+#[inline(always)]
+pub fn wrap2_refs_mut<A, B, R, F>(f: F) -> impl for<'a, 'b> FnMut(&'a A, &'b B) -> R + 'static
+where
+    A: ?Sized,
+    B: ?Sized,
+    F: for<'a, 'b> FnMut(&'a A, &'b B) -> R + 'static,
+{
+    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+    {
+        let mut f = f;
+        move |first: &A, second: &B| imp::call2_mut(imp::published(), &mut f, first, second)
+    }
+
+    #[cfg(not(all(feature = "hot-reload", target_os = "linux")))]
+    {
+        f
+    }
+}
+
+/// Wraps a closure that a widget stores behind
+/// `Box<dyn FnMut(&A, B, &mut C)>`, so a hot patch replaces its body.
+///
+/// This is the form of a callback that reads one thing and fills a buffer the
+/// widget reuses. With the `hot-reload` feature off, the closure comes back
+/// unchanged.
+#[inline(always)]
+pub fn wrap3_ref_into_mut<A, B, C, R, F>(
+    f: F,
+) -> impl for<'a, 'b> FnMut(&'a A, B, &'b mut C) -> R + 'static
+where
+    A: ?Sized,
+    C: ?Sized,
+    F: for<'a, 'b> FnMut(&'a A, B, &'b mut C) -> R + 'static,
+{
+    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+    {
+        let mut f = f;
+        let mut f = move |first: &A, (second, third): (B, &mut C)| f(first, second, third);
+        move |first: &A, second, third: &mut C| {
+            imp::call2_mut(imp::published(), &mut f, first, (second, third))
+        }
+    }
+
+    #[cfg(not(all(feature = "hot-reload", target_os = "linux")))]
+    {
+        f
+    }
+}
+
 /// Wraps a closure whose one argument carries a reference inside an
 /// `Option`, which the tree stores behind `Box<dyn FnMut(Option<&A>)>`, so
 /// a hot patch replaces its body.

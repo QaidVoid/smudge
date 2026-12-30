@@ -37,10 +37,10 @@ use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Panel, Widget, 
 use smudge_core::window::Cursor;
 
 use crate::chrome::{
-    Direction, HoldSlot, InputChrome, ParagraphCache, Placeholder, apply_active, apply_move,
-    apply_outside_write, caret_node, click_at, focus_by_click, follow_selection, handle_clipboard,
-    handle_commit, handle_focus, handle_move, handle_preedit, handle_press, is_shortcut,
-    outside_write, paint_paragraphs, paint_selection, types_text,
+    Direction, HoldSlot, InputChrome, KeyFirst, ParagraphCache, Placeholder, apply_active,
+    apply_move, apply_outside_write, caret_node, click_at, focus_by_click, follow_selection,
+    handle_clipboard, handle_commit, handle_focus, handle_move, handle_preedit, handle_press,
+    is_shortcut, outside_write, paint_paragraphs, paint_selection, types_text,
 };
 use crate::handles::{by_touch, handle_cancel, handle_lift};
 use crate::input::{CaretRange, Editor};
@@ -311,7 +311,7 @@ impl Widget for TextInput {
                 text_origin,
                 color,
                 (f32::NEG_INFINITY, f32::INFINITY),
-                &[],
+                |_, _| {},
                 out,
             );
         }
@@ -491,6 +491,30 @@ pub trait TextInputExt: Sized {
     /// ```
     fn on_key_first(self, handler: impl FnMut(&KeyEvent) -> Handled + 'static) -> Self;
 
+    /// Runs `handler` with the editor before the field handles a key.
+    ///
+    /// This is `on_key_first` for a handler that reads or changes the text,
+    /// and it runs under the same rules. The two share one place, so the last
+    /// call of either replaces the handler. What the handler changes shows in
+    /// the next frame with the caret in sight, as after a typed key.
+    ///
+    /// ```
+    /// use smudge_core::input::{Handled, Key};
+    /// use smudge_core::reactive::RwSignal;
+    /// use smudge_text::{TextInputExt, text_input};
+    ///
+    /// // Escape empties the field, which undo takes back.
+    /// let field = text_input(RwSignal::new(String::new())).on_editor_key(|editor, event| {
+    ///     if event.pressed && event.key == Key::Escape && !editor.is_empty() {
+    ///         editor.select_all();
+    ///         editor.insert("");
+    ///         return Handled::Yes;
+    ///     }
+    ///     Handled::No
+    /// });
+    /// ```
+    fn on_editor_key(self, handler: impl FnMut(&Editor, &KeyEvent) -> Handled + 'static) -> Self;
+
     /// Takes no more than `characters` characters from the person.
     ///
     /// A letter beyond that does nothing, and a paste, a word of an input
@@ -659,7 +683,16 @@ struct PlaceholderKey;
 
 impl TextInputExt for Element<TextInput> {
     fn on_key_first(self, handler: impl FnMut(&KeyEvent) -> Handled + 'static) -> Self {
-        let handler: crate::chrome::KeyFirst = Box::new(smudge_core::hot::wrap1_ref_mut(handler));
+        let mut handler = smudge_core::hot::wrap1_ref_mut(handler);
+        let handler: KeyFirst = Box::new(move |_, event| handler(event));
+        self.bind(KeyFirstKey, Value::Static(handler), |field, handler| {
+            *field.chrome.key_first.borrow_mut() = Some(handler);
+            Dirty::Clean
+        })
+    }
+
+    fn on_editor_key(self, handler: impl FnMut(&Editor, &KeyEvent) -> Handled + 'static) -> Self {
+        let handler: KeyFirst = Box::new(smudge_core::hot::wrap2_refs_mut(handler));
         self.bind(KeyFirstKey, Value::Static(handler), |field, handler| {
             *field.chrome.key_first.borrow_mut() = Some(handler);
             Dirty::Clean
@@ -961,7 +994,7 @@ fn set_placeholder(input: &mut TextInput, text: String) -> Dirty {
 fn handle_key(chrome: &InputChrome, event: &KeyEvent) -> Handled {
     if !chrome.editor.is_composing()
         && let Some(handler) = chrome.key_first.borrow_mut().as_mut()
-        && handler(event) == Handled::Yes
+        && chrome.lend(|editor| handler(editor, event)) == Handled::Yes
     {
         return Handled::Yes;
     }

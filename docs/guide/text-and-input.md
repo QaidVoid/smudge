@@ -683,7 +683,82 @@ let composer = text_area(draft).on_key_first(move |event| {
 
 The callback receives releases and repeats as well as presses, so this recipe checks `pressed` before sending. While an input method is composing text in the field, the field skips the callback and handles keys normally, so Enter that confirms an input method's candidate does not send the draft. Each field keeps one callback, and calling `on_key_first` again replaces it.
 
-Text wider than the area wraps at the width its parent gives it. When the text is taller than the area, the view scrolls just enough to keep the caret visible after every edit and caret move.
+`on_editor_key` is the same callback with one more argument, the `Editor` of the field, for a key that reads or changes the text. It has the place of `on_key_first`, so a field has one or the other. `replace_ranges` changes several places at once and sets the selection, and undo takes that back in one step. Its offsets count bytes of the displayed text. This one puts a copy of the line below it on Ctrl+D:
+
+```rust
+use smudge::core::input::{Handled, Key};
+use smudge::text::CaretRange;
+
+let notes = RwSignal::new(String::from("one\ntwo"));
+
+let area = text_area(notes).on_editor_key(|editor, event| {
+    let duplicate = matches!(&event.key, Key::Character(key) if key == "d");
+    if !event.pressed || !event.modifiers.control || !duplicate {
+        return Handled::No;
+    }
+    let caret = editor.caret_range().caret;
+    let line = editor.paragraph_range(editor.paragraph_at(caret));
+    let copy = format!("\n{}", editor.text_in(line.clone()));
+    editor.replace_ranges(
+        &[(line.end..line.end, &copy)],
+        CaretRange::at(caret + copy.len()),
+    );
+    Handled::Yes
+});
+```
+
+Text wider than the area wraps at the width its parent gives it, or stays in one line and scrolls sideways after [`wrap_lines(false)`](#lines-gutters-and-drawings). When the text is taller than the area, the view scrolls just enough to keep the caret visible after every edit and caret move.
+
+### Lines, gutters and drawings
+
+A log, a chat field or an editor often needs something beside the text or behind it. A text area has a few places for that, and the app fills them:
+
+| Method | What it does |
+|---|---|
+| `wrap_lines(false)` | Keeps every line in one piece and scrolls sideways to the caret. |
+| `gutter(Gutter::new(width, paint))` | Adds a column at the start edge. The text, the caret and the scrolling keep to the rest. |
+| `paint_behind(paint)` | Draws behind the selection and the text. |
+| `paint_over(paint)` | Draws over the text and under the caret. |
+| `paragraph_highlights(colors)` | Colors one line at a time, for the lines in sight. |
+| `on_paragraphs_changed(handler)` | Tells which lines an edit replaced, before the frame that shows it. |
+
+The drawings get a `TextPainter`. Its `paragraphs` hands you the lines in sight alone, each with its index, its bytes, its place and its size, and `range_rects` with the boxes of a range in it. A line of the text is one paragraph here, also when it wraps into several rows. This log has a bar and a background at each line that starts with `error`:
+
+```rust
+use smudge::core::geometry::{Corners, Rect};
+use smudge::core::paint::PaintOp;
+use smudge::text::{Gutter, TextPainter};
+
+fn mark_errors(painter: &TextPainter, color: ColorToken) {
+    let (area, top) = (painter.area(), painter.origin().y);
+    painter.paragraphs(|line| {
+        let text = painter.editor().text_in(line.byte_range());
+        if text.starts_with("error") {
+            let y0 = top + line.offset().y;
+            painter.push(PaintOp::FillRect {
+                rect: Rect::new(area.x0, y0, area.x1, y0 + line.size().height),
+                radius: Corners::ZERO,
+                brush: painter.theme().color(color).into(),
+            });
+        }
+    });
+}
+
+let log = RwSignal::new(String::from("started\nerror: no route\nstopped"));
+
+let view = text_area(log)
+    .wrap_lines(false)
+    .gutter(Gutter::new(
+        |_, _| 6.0,
+        |painter| mark_errors(painter, ColorToken::ERROR),
+    ))
+    .paint_behind(|painter| mark_errors(painter, ColorToken::ERROR_SURFACE))
+    .height(px(240.0));
+```
+
+`width` runs again after every edit and whenever a signal it reads changes. It gets the editor and the text style of the gutter, for a column that is as wide as its numbers. `Gutter::on_press` hears a press with the line beside it. A press that it answers with `Handled::No` goes on to the text. A stylesheet reaches the gutter as [`text-gutter`](/reference/style-names#text-and-painted-parts). Screen readers, the selection and a copy leave it out, so put nothing there that the text does not say as well.
+
+A drawing is made again after a change of the text, the selection, the scrolling, the focus or the theme. When it depends on another signal, let a binding of the area read that signal and return `Dirty::Paint`. `highlights` gets the whole text after every edit, which is the simplest way for a short one. For a long text, keep the colors by line with `on_paragraphs_changed` and hand them out with `paragraph_highlights`.
 
 ## Your own editor
 

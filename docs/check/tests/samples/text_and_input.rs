@@ -419,6 +419,62 @@ fn area_keys() {
 }
 
 #[test]
+fn area_editor_keys() {
+    use smudge::core::input::{Handled, Key};
+    use smudge::text::CaretRange;
+
+    let notes = RwSignal::new(String::from("one\ntwo"));
+
+    let area = text_area(notes).on_editor_key(|editor, event| {
+        let duplicate = matches!(&event.key, Key::Character(key) if key == "d");
+        if !event.pressed || !event.modifiers.control || !duplicate {
+            return Handled::No;
+        }
+        let caret = editor.caret_range().caret;
+        let line = editor.paragraph_range(editor.paragraph_at(caret));
+        let copy = format!("\n{}", editor.text_in(line.clone()));
+        editor.replace_ranges(
+            &[(line.end..line.end, &copy)],
+            CaretRange::at(caret + copy.len()),
+        );
+        Handled::Yes
+    });
+}
+
+#[test]
+fn lines_gutters_and_drawings() {
+    use smudge::core::geometry::{Corners, Rect};
+    use smudge::core::paint::PaintOp;
+    use smudge::text::{Gutter, TextPainter};
+
+    fn mark_errors(painter: &TextPainter, color: ColorToken) {
+        let (area, top) = (painter.area(), painter.origin().y);
+        painter.paragraphs(|line| {
+            let text = painter.editor().text_in(line.byte_range());
+            if text.starts_with("error") {
+                let y0 = top + line.offset().y;
+                painter.push(PaintOp::FillRect {
+                    rect: Rect::new(area.x0, y0, area.x1, y0 + line.size().height),
+                    radius: Corners::ZERO,
+                    brush: painter.theme().color(color).into(),
+                });
+            }
+        });
+    }
+
+    let log = RwSignal::new(String::from("started\nerror: no route\nstopped"));
+
+    let view = text_area(log)
+        .wrap_lines(false)
+        .gutter(Gutter::new(
+            |_, _| 6.0,
+            |painter| mark_errors(painter, ColorToken::ERROR),
+        ))
+        .paint_behind(|painter| mark_errors(painter, ColorToken::ERROR_SURFACE))
+        .height(px(240.0));
+}
+
+#[test]
 fn an_editor_of_your_own() {
     use std::ops::Range;
 

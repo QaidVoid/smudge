@@ -40,6 +40,7 @@
 //! ```
 
 mod a11y;
+mod area_parts;
 mod chrome;
 mod counts;
 mod document;
@@ -113,10 +114,11 @@ mod text_area;
 mod text_input;
 mod tooltip;
 
+pub use area_parts::{Gutter, GutterPress, TextPainter};
 pub use counts::FrameCounts;
 pub use document::TextDocument;
 pub use elide::Truncate;
-pub use input::{CaretRange, Editor, EditorParagraph};
+pub use input::{CaretRange, Editor, EditorParagraph, ParagraphChange};
 #[doc(hidden)]
 pub use label::sign;
 pub use label::{Label, LabelExt, label};

@@ -658,7 +658,7 @@ impl WidgetTree {
                 Some(PaintedBounds {
                     bounds,
                     inner,
-                    inside,
+                    inside: node.widget.paint_inside_clip(inside),
                     clip: node.clip,
                     shift: node.paint_shift,
                     canvas: node.canvas,

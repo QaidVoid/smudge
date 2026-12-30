@@ -649,7 +649,7 @@ fn toggle_menu(chrome: &InputChrome) {
 /// Selects the word under a finger that rests or taps for the second time, or
 /// places the caret beside the text. The drag that may follow goes on from
 /// there, and the menu opens after it, unless two taps selected nothing.
-fn long_press(chrome: &Rc<InputChrome>, position: Point) {
+pub(crate) fn long_press(chrome: &Rc<InputChrome>, position: Point) {
     let handles = &chrome.handles;
     handles.press.set(None);
     let twice = handles
@@ -747,7 +747,7 @@ fn grab(chrome: &Rc<InputChrome>, at: usize, position: Point) {
 }
 
 /// Follows the drag of a finger.
-fn drag(chrome: &Rc<InputChrome>, step: Drag) {
+pub(crate) fn drag(chrome: &Rc<InputChrome>, step: Drag) {
     let handles = &chrome.handles;
     match step {
         Drag::Moved(at) => {

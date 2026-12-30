@@ -207,6 +207,8 @@ pub struct Editor {
     sensitive: Cell<bool>,
     /// How many characters an edit of a person can make the text long.
     max_length: Cell<usize>,
+    /// How many changes of the text, the selection or the mark there were.
+    changes: Cell<u64>,
 }
 
 /// The character a masked editor shows in place of each grapheme.
@@ -588,10 +590,54 @@ impl Paragraphs {
     }
 }
 
+/// The paragraphs that an edit replaced, for a caller that keeps something
+/// for each paragraph, such as its colors or a mark beside it.
+///
+/// [`TextAreaExt::on_paragraphs_changed`](crate::TextAreaExt::on_paragraphs_changed)
+/// reports them. `removed` paragraphs from `first` on are gone, and
+/// `inserted` ones stand in their place. The paragraphs around them have the
+/// same text as before, and those after them may have another index.
+///
+/// ```
+/// use smudge_text::ParagraphChange;
+///
+/// fn follow(marks: &mut Vec<bool>, change: ParagraphChange) {
+///     let gone = change.first..change.first + change.removed;
+///     marks.splice(gone, std::iter::repeat_n(false, change.inserted));
+/// }
+/// ```
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ParagraphChange {
+    /// The index of the first paragraph that was replaced.
+    pub first: usize,
+    /// How many paragraphs are gone, counted before the change.
+    pub removed: usize,
+    /// How many paragraphs stand in their place.
+    pub inserted: usize,
+}
+
+impl ParagraphChange {
+    /// Returns the one change that covers this one and the `next`, which
+    /// counts in the paragraphs this one left.
+    fn then(self, next: ParagraphChange) -> ParagraphChange {
+        let end = self.first + self.inserted;
+        let reached = end.max(next.first + next.removed);
+        let first = self.first.min(next.first);
+        ParagraphChange {
+            first,
+            removed: self.first + self.removed + (reached - end) - first,
+            inserted: reached - first - next.removed + next.inserted,
+        }
+    }
+}
+
 /// The paragraphs an editor's buffer is cut into, in text order.
 #[derive(Default)]
 struct ParagraphTable {
     paragraphs: Paragraphs,
+    /// What was replaced since the last [`Editor::take_paragraph_change`].
+    change: Option<ParagraphChange>,
 }
 
 impl ParagraphTable {
@@ -631,7 +677,17 @@ impl ParagraphTable {
         }
         entries.push(Paragraph::entry(len, false));
         let previous = self.paragraphs.len();
+        self.changed(0..previous, entries.len());
         self.paragraphs.0.splice(0..previous, entries.into_iter());
+    }
+
+    fn changed(&mut self, removed: Range<usize>, inserted: usize) {
+        let next = ParagraphChange {
+            first: removed.start,
+            removed: removed.len(),
+            inserted,
+        };
+        self.change = Some(self.change.map_or(next, |change| change.then(next)));
     }
 
     fn splice(&mut self, range: Range<usize>, replacement: &str) {
@@ -650,6 +706,7 @@ impl ParagraphTable {
                 piece.len() + if index == 0 { head } else { 0 } + if ending { tail } else { 0 };
             Paragraph::entry(len, !ending || break_after)
         });
+        self.changed(first..last + 1, count);
         self.paragraphs.0.splice(first..last + 1, entries);
     }
 }
@@ -732,6 +789,7 @@ impl Editor {
             secret: RefCell::new(None),
             sensitive: Cell::new(false),
             max_length: Cell::new(usize::MAX),
+            changes: Cell::new(0),
         }
     }
 
@@ -829,9 +887,15 @@ impl Editor {
     }
 
     /// Returns the signal the text is bound to.
+    ///
+    /// # Panics
+    ///
+    /// Panics for the editor of a
+    /// [`text_area_document`](crate::text_area_document), which is bound to a
+    /// document. [`Editor::text`] returns the text of either.
     pub fn value(&self) -> RwSignal<String> {
         let Binding::String(value) = &self.value else {
-            unreachable!("only the string-bound editor is public");
+            panic!("the editor of a document area is bound to no string");
         };
         value.clone()
     }
@@ -1020,6 +1084,27 @@ impl Editor {
         let index = index.min(table.paragraphs.len().saturating_sub(1));
         let start = table.start(index);
         start..start + table.paragraphs[index].len
+    }
+
+    /// Returns the paragraph at the height `y` of the text, or `None` above
+    /// and below the text.
+    pub(crate) fn paragraph_under(&self, y: f32) -> Option<usize> {
+        let height = self.layout_size().height;
+        (0.0..height)
+            .contains(&y)
+            .then(|| self.session(|session| session.paragraph_at_y(y).0))
+    }
+
+    /// Returns which paragraphs were replaced since the last call. The first
+    /// call reports all of them as new.
+    pub(crate) fn take_paragraph_change(&self) -> Option<ParagraphChange> {
+        self.paragraphs.borrow_mut().change.take()
+    }
+
+    /// Returns a number that is another one after every change of the text or
+    /// the selection.
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes.get()
     }
 
     /// Compares displayed text, including preedit or masking bullets, without copying.
@@ -2349,6 +2434,7 @@ impl Editor {
             let metrics = paragraph.metrics();
             drop(table);
             let start = before.bytes;
+            let at = index;
             index += 1;
             before.bytes += metrics.bytes;
             before.height += metrics.height;
@@ -2357,6 +2443,8 @@ impl Editor {
             }
             f(EditorParagraph {
                 layout: &layout,
+                aligned: self.alignment_width.get().is_some(),
+                index: at,
                 start,
                 stamp,
                 y,
@@ -2610,6 +2698,7 @@ impl Editor {
     /// one. The reader can edit before `mutate` runs, and then an input
     /// method's edit does not run at all.
     fn change(&self, kind: EditorChangeKind, mutate: impl FnOnce()) {
+        self.changes.set(self.changes.get().wrapping_add(1));
         if READ_BY_INPUT_METHODS {
             editor_change(&mut &*self, kind, |_| {
                 if kind == EditorChangeKind::Text {
@@ -3058,6 +3147,10 @@ const START: Anchor = Anchor {
 pub struct EditorParagraph<'a> {
     /// The paragraph's layout.
     layout: &'a TextLayout,
+    /// Whether the lines are aligned to the width of a right-to-left field.
+    aligned: bool,
+    /// How many paragraphs come before this one.
+    index: usize,
     /// The paragraph's first byte offset in the editor's raw text.
     start: usize,
     /// The editor's build count when the layout was built, which changes
@@ -3068,9 +3161,42 @@ pub struct EditorParagraph<'a> {
 }
 
 impl EditorParagraph<'_> {
-    /// Returns the paragraph's byte range in the editor's displayed text.
-    pub(crate) fn byte_range(&self) -> Range<usize> {
+    /// Returns how many paragraphs come before this one.
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Returns where the paragraph stands in [`Editor::raw_text`], without
+    /// its line break.
+    pub fn byte_range(&self) -> Range<usize> {
         self.start..self.start + self.layout.layout.text_len()
+    }
+
+    /// Hands `visit` the rectangles that cover the text of `range` in this
+    /// paragraph, one or more for each line it wraps into, relative to the
+    /// top left of the text as [`EditorParagraph::offset`] is.
+    ///
+    /// The offsets are those of [`Editor::raw_text`]. The parts of `range`
+    /// outside the paragraph have no rectangle, and neither does an empty
+    /// range.
+    pub fn range_rects(&self, range: Range<usize>, mut visit: impl FnMut(Rect)) {
+        let bytes = self.byte_range();
+        let within = |at: usize| at.clamp(bytes.start, bytes.end) - bytes.start;
+        let local = within(range.start)..within(range.end);
+        if local.start < local.end {
+            local_rects(&self.layout.layout, local, self.aligned, |area| {
+                if area.width() > 0.0 {
+                    visit(area.translated(self.offset()));
+                }
+            });
+        }
+    }
+
+    /// Returns how far the baseline of the first line lies below the top of
+    /// the paragraph, in logical pixels, to set other text beside it.
+    pub fn baseline(&self) -> f32 {
+        let first = self.layout.layout.lines().next();
+        first.map_or(0.0, |line| line.metrics().baseline)
     }
 
     /// Returns the stamp the paragraph's layout was built under, which
@@ -3348,34 +3474,14 @@ impl Session<'_> {
                 let local_start = range.start.max(start) - start;
                 let local_end = range.end.min(end) - start;
                 if local_start < local_end {
-                    let mut emit = |area: Rect| {
+                    let emit = |area: Rect| {
                         let area = Rect::new(area.x0, area.y0 + y, area.x1, area.y1 + y);
                         if area.width() > 0.0 && meets(&area) {
                             f(area);
                         }
                     };
-                    if self.alignment_width.is_some() {
-                        crate::layout::rtl_range_rects(
-                            &layout.layout,
-                            local_start..local_end,
-                            |area, _| emit(area),
-                        );
-                    } else {
-                        let selection = ParagraphSelection::new(
-                            Cursor::from_byte_index(
-                                &layout.layout,
-                                local_start,
-                                Affinity::Downstream,
-                            ),
-                            Cursor::from_byte_index(
-                                &layout.layout,
-                                local_end,
-                                Affinity::Downstream,
-                            ),
-                        );
-                        let mut emit = emit;
-                        selection.geometry_with(&layout.layout, |area, _| emit(rect(area)));
-                    }
+                    let aligned = self.alignment_width.is_some();
+                    local_rects(&layout.layout, local_start..local_end, aligned, emit);
                 }
             }
             if index + 1 < count
@@ -4345,6 +4451,25 @@ fn rtl_step<B: parley::Brush>(layout: &parley::Layout<B>, cursor: Cursor, forwar
         })
         .and_then(|row| rtl_line_edge(layout, row, !forward))
         .unwrap_or(cursor)
+}
+
+/// Hands `emit` the rectangles of a range that is not empty, in the
+/// coordinates of its paragraph.
+fn local_rects(
+    layout: &parley::Layout<()>,
+    range: Range<usize>,
+    aligned: bool,
+    mut emit: impl FnMut(Rect),
+) {
+    if aligned {
+        crate::layout::rtl_range_rects(layout, range, |area, _| emit(area));
+    } else {
+        let selection = ParagraphSelection::new(
+            Cursor::from_byte_index(layout, range.start, Affinity::Downstream),
+            Cursor::from_byte_index(layout, range.end, Affinity::Downstream),
+        );
+        selection.geometry_with(layout, |area, _| emit(rect(area)));
+    }
 }
 
 /// Converts one of parley's boxes into a rectangle in logical pixels.

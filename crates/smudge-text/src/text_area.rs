@@ -32,16 +32,19 @@ use smudge_core::tree::Dirty;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Panel, Widget};
 use smudge_core::window::Cursor;
 
+use crate::area_parts::{
+    Changed, Colors, Draw, Gutter, Parts, TextPainter, gutter_node, inside_border,
+};
 use crate::chrome::{
-    Direction, InputChrome, ParagraphCache, Placeholder, apply_active, apply_move, caret_node,
-    focus_by_click, follow_selection, handle_clipboard, handle_commit, handle_focus, handle_move,
-    handle_preedit, handle_press, handle_wheel, is_shortcut, paint_paragraphs, paint_selection,
-    types_text,
+    Direction, InputChrome, KeyFirst, ParagraphCache, Placeholder, apply_active, apply_move,
+    caret_node, focus_by_click, follow_selection, handle_clipboard, handle_commit, handle_focus,
+    handle_move, handle_preedit, handle_press, handle_wheel, is_shortcut, paint_paragraphs,
+    paint_selection, types_text,
 };
 use crate::handles::{by_touch, handle_cancel, handle_lift};
 use crate::style::TextStyle;
 use crate::system::TextSystem;
-use crate::{CaretRange, Editor, TextDocument};
+use crate::{CaretRange, Editor, ParagraphChange, TextDocument};
 
 /// The application's selection signal and what the area last synchronized
 /// with it.
@@ -79,6 +82,10 @@ pub struct TextArea {
     spans: Vec<(Range<usize>, ColorValue)>,
     /// Reused paint-time colors, resolved even when the glyph cache is valid.
     resolved_highlights: RefCell<Vec<(Range<usize>, Color)>>,
+    /// Reused colors of the app for one paragraph.
+    paragraph_colors: RefCell<Vec<(Range<usize>, ColorValue)>>,
+    /// What the app added to the area.
+    parts: Rc<Parts>,
     /// The text shown while the editor is empty.
     placeholder: RefCell<Placeholder>,
     /// The font and color computed for the area.
@@ -113,6 +120,7 @@ impl TextArea {
         self.placeholder.get_mut().invalidate_style();
         *self.runs.get_mut() = None;
         self.relayout.update(|count| *count += 1);
+        self.parts.follow();
     }
 
     /// Creates an area with an empty placeholder and the default style
@@ -133,6 +141,8 @@ impl TextArea {
             highlighted_text: None,
             spans: Vec::new(),
             resolved_highlights: RefCell::new(Vec::new()),
+            paragraph_colors: RefCell::new(Vec::new()),
+            parts: Rc::new(Parts::new()),
             placeholder: RefCell::new(Placeholder::new()),
             style: TextStyle::default(),
             runs: RefCell::new(None),
@@ -164,6 +174,7 @@ impl Widget for TextArea {
 
     fn laid_out(&mut self, rect: Rect, content: Rect) {
         self.chrome.layout(rect, content);
+        self.parts.follow();
     }
 
     fn switched_off(&mut self) {
@@ -190,11 +201,8 @@ impl Widget for TextArea {
     fn semantics(&self) -> Option<Semantics> {
         let label = (!self.placeholder.borrow().text().is_empty())
             .then(|| self.placeholder.borrow().text().into());
-        let scroll = Point {
-            x: -self.chrome.scroll_x.get(),
-            y: -self.chrome.scroll_y.get(),
-        };
-        let (text_runs, selection) = self.chrome.editor.accessible_text(scroll);
+        let origin = self.chrome.text_origin();
+        let (text_runs, selection) = self.chrome.editor.accessible_text(origin);
         Some(Semantics {
             placeholder: label.clone(),
             label,
@@ -252,9 +260,15 @@ impl Widget for TextArea {
         Panel.paint(cx, out);
     }
 
-    /// Appends the selection, the underline under a composing preedit, the
-    /// text or the placeholder, in that order, for the paragraphs the
-    /// content box shows.
+    /// Keeps text that scrolls sideways out of the gutter.
+    fn paint_inside_clip(&self, inside: Rect) -> Rect {
+        self.chrome.beside_gutter(inside)
+    }
+
+    /// Appends what the app draws behind, the selection, the underline under
+    /// a composing preedit, the text or the placeholder, and what the app
+    /// draws over them, in that order, for the paragraphs the content box
+    /// shows.
     ///
     /// Painting also records the content box, which the pointer handlers
     /// and the next edit read, and places the caret against it. An edit has
@@ -269,17 +283,25 @@ impl Widget for TextArea {
     /// which the paint pass cannot do.
     fn paint_inside(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
         let color = cx.text().color;
+        let content = self.chrome.text_box(cx.content);
         let scroll_x = self.chrome.scroll_x.get();
         let scroll_y = self.chrome.scroll_y.get();
         let text_origin = Point {
-            x: cx.content.x0 - scroll_x,
-            y: cx.content.y0 - scroll_y,
+            x: content.x0 - scroll_x,
+            y: content.y0 - scroll_y,
+        };
+        let draw = |draw: &RefCell<Option<Draw>>, out: &mut Vec<PaintOp>| {
+            if let Some(draw) = draw.borrow().as_ref() {
+                let area = self.chrome.beside_gutter(inside_border(cx));
+                TextPainter::run(draw, &self.chrome, cx, area, content, out);
+            }
         };
 
+        draw(&self.parts.behind, out);
         paint_selection(
             &self.chrome,
             text_origin,
-            (scroll_y, scroll_y + cx.content.height()),
+            (scroll_y, scroll_y + content.height()),
             cx,
             out,
         );
@@ -308,7 +330,7 @@ impl Widget for TextArea {
                 .paint(&self.style, &self.chrome, cx, out);
         } else {
             let top = scroll_y;
-            let bottom = scroll_y + cx.content.height();
+            let bottom = scroll_y + content.height();
             let mut highlights = self.resolved_highlights.borrow_mut();
             highlights.clear();
             highlights.extend(
@@ -322,10 +344,27 @@ impl Widget for TextArea {
                 text_origin,
                 color,
                 (top, bottom),
-                &highlights,
+                |paragraph, local| {
+                    let bytes = paragraph.byte_range();
+                    local.extend(highlights.iter().filter_map(|(range, color)| {
+                        let start = range.start.max(bytes.start);
+                        let end = range.end.min(bytes.end);
+                        (start < end).then(|| (start - bytes.start..end - bytes.start, *color))
+                    }));
+                    if let Some(colors) = self.parts.colors.borrow_mut().as_mut() {
+                        let mut own = self.paragraph_colors.borrow_mut();
+                        own.clear();
+                        colors(&self.chrome.editor, paragraph.index(), &mut own);
+                        local.extend(own.iter().filter_map(|(range, color)| {
+                            let end = range.end.min(bytes.len());
+                            (range.start < end).then(|| (range.start..end, color.resolve(cx.theme)))
+                        }));
+                    }
+                },
                 out,
             );
         }
+        draw(&self.parts.over, out);
     }
 
     /// Reports the area the input method anchors to while the area holds
@@ -499,7 +538,10 @@ fn build_area(editor: Editor) -> Element<TextArea> {
     .bind(
         ActiveKey,
         move || active_chrome.track_active(),
-        apply_active,
+        |area: &mut TextArea, active| {
+            area.parts.follow();
+            apply_active(area, active)
+        },
     )
     .on_key(move |event| follow_selection(&key_chrome, event, handle_key))
     .on_clipboard(move |action| handle_clipboard(&clipboard_chrome, action))
@@ -551,12 +593,16 @@ impl Widget for Body {
             AvailableSpace::MinContent | AvailableSpace::MaxContent => None,
         });
         let editor = &self.chrome.editor;
-        if let Some(width) = offered {
+        let wraps = self.chrome.wrap.get();
+        if !wraps {
+            editor.set_wrap_width(None);
+        } else if let Some(width) = offered {
+            let width = width - self.chrome.gutter.get().width();
             editor.set_wrap_width(Some(width.max(0.0)));
         }
         let height = editor.layout_size().height;
         if let Some((content, _)) = self.chrome.laid_out.get() {
-            editor.set_view_width(content.width(), true);
+            editor.set_view_width(content.width(), wraps);
         }
         self.measured.set(height);
         Some(Size {
@@ -626,6 +672,36 @@ pub trait TextAreaExt: Sized {
     /// ```
     fn on_key_first(self, handler: impl FnMut(&KeyEvent) -> Handled + 'static) -> Self;
 
+    /// Runs `handler` with the editor before the field handles a key.
+    ///
+    /// This is `on_key_first` for a handler that reads or changes the text,
+    /// and it runs under the same rules. The two share one place, so the last
+    /// call of either replaces the handler. What the handler changes shows in
+    /// the next frame with the caret in sight, as after a typed key.
+    ///
+    /// ```
+    /// use smudge_core::input::{Handled, Key};
+    /// use smudge_core::reactive::RwSignal;
+    /// use smudge_text::{CaretRange, TextAreaExt, text_area};
+    ///
+    /// // Control and D puts a copy of the paragraph below it.
+    /// let field = text_area(RwSignal::new(String::new())).on_editor_key(|editor, event| {
+    ///     let duplicate = matches!(&event.key, Key::Character(key) if key == "d");
+    ///     if !event.pressed || !event.modifiers.control || !duplicate {
+    ///         return Handled::No;
+    ///     }
+    ///     let caret = editor.caret_range().caret;
+    ///     let paragraph = editor.paragraph_range(editor.paragraph_at(caret));
+    ///     let copy = format!("\n{}", editor.text_in(paragraph.clone()));
+    ///     editor.replace_ranges(
+    ///         &[(paragraph.end..paragraph.end, &copy)],
+    ///         CaretRange::at(caret + copy.len()),
+    ///     );
+    ///     Handled::Yes
+    /// });
+    /// ```
+    fn on_editor_key(self, handler: impl FnMut(&Editor, &KeyEvent) -> Handled + 'static) -> Self;
+
     /// Reads and sets the selection as directed byte offsets into the displayed text.
     ///
     /// Edits and caret moves update `signal` before the next frame paints. External
@@ -683,6 +759,162 @@ pub trait TextAreaExt: Sized {
     ///     });
     /// ```
     fn highlights(self, spans: impl Fn(&str) -> Vec<(Range<usize>, ColorValue)> + 'static) -> Self;
+
+    /// Colors the paragraphs in sight, one at a time.
+    ///
+    /// This is [`TextAreaExt::highlights`] for long texts. `colors` gets the
+    /// editor and the index of a paragraph, and adds the colored byte ranges
+    /// of the paragraph to the empty buffer. The ranges count from the start of the paragraph and follow
+    /// the rules of `highlights`, over whose colors they win. It runs while
+    /// the area paints, for the paragraphs that show, and must not write
+    /// signals.
+    ///
+    /// The colors usually come from what
+    /// [`TextAreaExt::on_paragraphs_changed`] keeps up to date. When they
+    /// change without the text, a binding paints the area again:
+    ///
+    /// ```
+    /// use std::cell::RefCell;
+    /// use std::rc::Rc;
+    ///
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_core::theme::ColorToken;
+    /// use smudge_core::tree::Dirty;
+    /// use smudge_text::{TextAreaExt, text_area};
+    ///
+    /// struct Marked;
+    ///
+    /// // Every line that begins with a hash sign, as long as `marked` says so.
+    /// let marked = RwSignal::new(true);
+    /// let comments = Rc::new(RefCell::new(Vec::<Option<usize>>::new()));
+    /// let (kept, shown) = (comments.clone(), marked.clone());
+    /// let field = text_area(RwSignal::new(String::from("# Title\ntext")))
+    ///     .on_paragraphs_changed(move |editor, change| {
+    ///         let gone = change.first..change.first + change.removed;
+    ///         let new = change.first..change.first + change.inserted;
+    ///         kept.borrow_mut().splice(
+    ///             gone,
+    ///             new.map(|index| {
+    ///                 let line = editor.text_in(editor.paragraph_range(index));
+    ///                 line.starts_with('#').then_some(line.len())
+    ///             }),
+    ///         );
+    ///     })
+    ///     .paragraph_highlights(move |_, index, colors| {
+    ///         if let Some(length) = comments.borrow()[index].filter(|_| shown.get()) {
+    ///             colors.push((0..length, ColorToken::ACCENT.into()));
+    ///         }
+    ///     })
+    ///     .bind(Marked, move || marked.get(), |_, _| Dirty::Paint);
+    /// ```
+    fn paragraph_highlights(
+        self,
+        colors: impl FnMut(&Editor, usize, &mut Vec<(Range<usize>, ColorValue)>) + 'static,
+    ) -> Self;
+
+    /// Runs `handler` with the paragraphs that were replaced, once in each
+    /// frame that shows another text.
+    ///
+    /// The first call reports all paragraphs as new. Several edits before a
+    /// frame come as one change that covers them. The displayed text counts,
+    /// with the preedit of an input method. The handler runs before the area
+    /// paints and before [`TextAreaExt::paragraph_highlights`] asks for
+    /// colors. It must not change the text.
+    ///
+    /// ```
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_text::{TextAreaExt, text_area};
+    ///
+    /// let touched = RwSignal::new(0);
+    /// let field = text_area(RwSignal::new(String::new()))
+    ///     .on_paragraphs_changed(move |_, change| touched.set(change.first));
+    /// ```
+    fn on_paragraphs_changed(self, handler: impl FnMut(&Editor, ParagraphChange) + 'static)
+    -> Self;
+
+    /// Sets whether lines that are longer than the area wrap, which they do
+    /// until this turns it off.
+    ///
+    /// Without wrapping every paragraph is one line. The area scrolls
+    /// sideways to keep the caret in sight, and with the wheel and a finger.
+    ///
+    /// This has nothing to do with
+    /// [`Element::wrap`](smudge_core::element::Element::wrap), which is about
+    /// the children of an element.
+    ///
+    /// ```
+    /// use smudge_core::reactive::RwSignal;
+    /// use smudge_text::{TextAreaExt, text_area};
+    ///
+    /// let log = text_area(RwSignal::new(String::new())).wrap_lines(false);
+    /// ```
+    fn wrap_lines(self, wrap: impl Into<Value<bool>>) -> Self;
+
+    /// Puts `gutter` beside the text, at the start edge of the area.
+    ///
+    /// See [`Gutter`] for what it can do and an example. Calling this again
+    /// replaces the gutter.
+    fn gutter(self, gutter: Gutter) -> Self;
+
+    /// Draws behind the selection and the text.
+    ///
+    /// `paint` runs whenever the area paints and must not write signals. It
+    /// can read the editor and the paragraphs in sight from the
+    /// [`TextPainter`]. The area paints again after a change of the text, the
+    /// selection, the scrolling, the focus or the theme. When the drawing
+    /// also depends on something else, a binding paints it again, as
+    /// [`TextAreaExt::paragraph_highlights`] shows.
+    ///
+    /// ```
+    /// use smudge_core::geometry::{Corners, Rect};
+    /// use smudge_core::paint::PaintOp;
+    /// use smudge_core::reactive::RwSignal;
+    /// use smudge_core::theme::ColorToken;
+    /// use smudge_text::{TextAreaExt, text_area};
+    ///
+    /// // Every other line of a table has a background.
+    /// let rows = text_area(RwSignal::new(String::new())).paint_behind(|painter| {
+    ///     let (area, top) = (painter.area(), painter.origin().y);
+    ///     painter.paragraphs(|row| {
+    ///         if row.index() % 2 == 1 {
+    ///             let y0 = top + row.offset().y;
+    ///             painter.push(PaintOp::FillRect {
+    ///                 rect: Rect::new(area.x0, y0, area.x1, y0 + row.size().height),
+    ///                 radius: Corners::ZERO,
+    ///                 brush: painter.theme().color(ColorToken::SURFACE_HOVER).into(),
+    ///             });
+    ///         }
+    ///     });
+    /// });
+    /// ```
+    fn paint_behind(self, paint: impl Fn(&TextPainter) + 'static) -> Self;
+
+    /// Draws over the text and under the caret, as
+    /// [`TextAreaExt::paint_behind`] draws behind it.
+    ///
+    /// ```
+    /// use smudge_core::geometry::{Corners, Rect};
+    /// use smudge_core::paint::PaintOp;
+    /// use smudge_core::reactive::RwSignal;
+    /// use smudge_core::theme::ColorToken;
+    /// use smudge_text::{TextAreaExt, text_area};
+    ///
+    /// // Strikes out the first four bytes of the text.
+    /// let field = text_area(RwSignal::new(String::from("done"))).paint_over(|painter| {
+    ///     let origin = painter.origin();
+    ///     painter.paragraphs(|paragraph| {
+    ///         paragraph.range_rects(0..4, |rect| {
+    ///             let y = origin.y + (rect.y0 + rect.y1) / 2.0;
+    ///             painter.push(PaintOp::FillRect {
+    ///                 rect: Rect::new(origin.x + rect.x0, y, origin.x + rect.x1, y + 1.0),
+    ///                 radius: Corners::ZERO,
+    ///                 brush: painter.theme().color(ColorToken::TEXT).into(),
+    ///             });
+    ///         });
+    ///     });
+    /// });
+    /// ```
+    fn paint_over(self, paint: impl Fn(&TextPainter) + 'static) -> Self;
 
     /// Takes no more than `characters` characters from the person.
     ///
@@ -787,6 +1019,21 @@ struct ActiveKey;
 /// The key of the area's binding for its longest text.
 struct MaxLengthKey;
 
+/// The key of whether the area wraps its lines.
+struct WrapKey;
+
+/// The key of what the app draws behind the selection.
+struct BehindKey;
+
+/// The key of what the app draws over the text.
+struct OverKey;
+
+/// The key of the app's colors for the paragraphs in sight.
+struct ParagraphHighlightsKey;
+
+/// The key of what hears about replaced paragraphs.
+struct ParagraphsChangedKey;
+
 /// The key of the area's placeholder binding.
 struct PlaceholderKey;
 
@@ -816,16 +1063,93 @@ impl TextAreaExt for Element<TextArea> {
     }
 
     fn on_key_first(self, handler: impl FnMut(&KeyEvent) -> Handled + 'static) -> Self {
-        let handler: crate::chrome::KeyFirst = Box::new(smudge_core::hot::wrap1_ref_mut(handler));
+        let mut handler = smudge_core::hot::wrap1_ref_mut(handler);
+        let handler: KeyFirst = Box::new(move |_, event| handler(event));
         self.bind(KeyFirstKey, Value::Static(handler), |field, handler| {
             *field.chrome.key_first.borrow_mut() = Some(handler);
             Dirty::Clean
         })
     }
 
+    fn paragraph_highlights(
+        self,
+        colors: impl FnMut(&Editor, usize, &mut Vec<(Range<usize>, ColorValue)>) + 'static,
+    ) -> Self {
+        let colors: Colors = Box::new(smudge_core::hot::wrap3_ref_into_mut(colors));
+        self.bind(
+            ParagraphHighlightsKey,
+            Value::Static(colors),
+            |area, colors| {
+                area.parts.colors.replace(Some(colors));
+                Dirty::Paint
+            },
+        )
+    }
+
+    fn on_paragraphs_changed(
+        self,
+        handler: impl FnMut(&Editor, ParagraphChange) + 'static,
+    ) -> Self {
+        let handler: Changed = Box::new(smudge_core::hot::wrap2_ref_mut(handler));
+        self.bind(
+            ParagraphsChangedKey,
+            Value::Static(handler),
+            |area, handler| {
+                area.parts.set_changed(handler);
+                Dirty::Paint
+            },
+        )
+    }
+
+    fn wrap_lines(self, wrap: impl Into<Value<bool>>) -> Self {
+        self.bind(WrapKey, wrap, |area, wrap| {
+            if area.chrome.wrap.replace(wrap) == wrap {
+                return Dirty::Clean;
+            }
+            area.chrome.follow_caret.set(true);
+            area.chrome.lay_out_again();
+            area.relayout.update(|count| *count += 1);
+            area.parts.follow();
+            Dirty::Layout
+        })
+    }
+
+    fn gutter(self, gutter: Gutter) -> Self {
+        let area = self.widget();
+        if !area.parts.set_gutter(gutter) {
+            return self;
+        }
+        let node = gutter_node(&area.chrome, &area.parts, area.relayout.clone());
+        self.focus_on_descendant_press().child(node)
+    }
+
+    fn paint_behind(self, paint: impl Fn(&TextPainter) + 'static) -> Self {
+        let paint: Draw = Box::new(smudge_core::hot::wrap1_ref(paint));
+        self.bind(BehindKey, Value::Static(paint), |area, paint| {
+            area.parts.behind.replace(Some(paint));
+            Dirty::Paint
+        })
+    }
+
+    fn paint_over(self, paint: impl Fn(&TextPainter) + 'static) -> Self {
+        let paint: Draw = Box::new(smudge_core::hot::wrap1_ref(paint));
+        self.bind(OverKey, Value::Static(paint), |area, paint| {
+            area.parts.over.replace(Some(paint));
+            Dirty::Paint
+        })
+    }
+
     fn sensitive(self, sensitive: bool) -> Self {
         self.bind(SensitiveKey, Value::Static(sensitive), |area, sensitive| {
             area.chrome.editor.set_sensitive(sensitive);
+            Dirty::Clean
+        })
+    }
+
+    fn on_editor_key(self, handler: impl FnMut(&Editor, &KeyEvent) -> Handled + 'static) -> Self {
+        let handler: KeyFirst = Box::new(smudge_core::hot::wrap2_refs_mut(handler));
+        self.bind(KeyFirstKey, Value::Static(handler), |field, handler| {
+            *field.chrome.key_first.borrow_mut() = Some(handler);
             Dirty::Clean
         })
     }
@@ -928,8 +1252,10 @@ fn arrange(area: &mut TextArea, (): ()) -> Dirty {
         area.spans = spans;
         area.highlighted_text = Some(text);
     }
+    area.parts.report(&area.chrome.editor);
     area.chrome.place_before_paint();
     area.relayout_if_resized();
+    area.parts.follow();
     Dirty::Paint
 }
 
@@ -970,7 +1296,7 @@ fn visible_lines(chrome: &InputChrome) -> isize {
 fn handle_key(chrome: &InputChrome, event: &KeyEvent) -> Handled {
     if !chrome.editor.is_composing()
         && let Some(handler) = chrome.key_first.borrow_mut().as_mut()
-        && handler(event) == Handled::Yes
+        && chrome.lend(|editor| handler(editor, event)) == Handled::Yes
     {
         return Handled::Yes;
     }

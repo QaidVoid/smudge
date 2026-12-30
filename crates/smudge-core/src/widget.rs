@@ -307,6 +307,33 @@ pub trait Widget: Any + type_name::TypeName {
     /// covers the box `paint` drew. The default draws nothing.
     fn paint_inside(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
 
+    /// Returns the box that cuts off what [`Widget::paint_inside`] draws, in
+    /// the paint coordinates of [`Widget::paint`]. `inside` is the node's
+    /// rectangle inside its border, which the default returns.
+    ///
+    /// A widget returns a smaller box when something else stands along an
+    /// edge, such as a column of numbers beside text that scrolls. The
+    /// children and the pointer keep the whole of `inside`.
+    ///
+    /// ```
+    /// use smudge_core::geometry::Rect;
+    /// use smudge_core::paint::PaintOp;
+    /// use smudge_core::widget::{PaintCx, Widget};
+    ///
+    /// struct Beside(f32);
+    ///
+    /// impl Widget for Beside {
+    ///     fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+    ///
+    ///     fn paint_inside_clip(&self, inside: Rect) -> Rect {
+    ///         Rect::new(inside.x0 + self.0, inside.y0, inside.x1, inside.y1)
+    ///     }
+    /// }
+    /// ```
+    fn paint_inside_clip(&self, inside: Rect) -> Rect {
+        inside
+    }
+
     /// Returns whether this widget still shows motion at the time it
     /// painted, so the next frame paints it again and the window keeps
     /// drawing paced frames while it does, as it does while a spring

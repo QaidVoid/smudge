@@ -21,3 +21,5 @@ tooltip {
     border-radius: var(--radius-small);
 }
 tooltip > label { font-size: 12px; }
+
+text-gutter { color: var(--text-muted); }

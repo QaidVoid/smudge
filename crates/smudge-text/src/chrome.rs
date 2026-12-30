@@ -34,7 +34,7 @@ use smudge_core::window;
 use web_time::Instant;
 
 use crate::handles::{Handles, copied};
-use crate::input::{Editor, READ_BY_INPUT_METHODS, caret_left};
+use crate::input::{Editor, EditorParagraph, READ_BY_INPUT_METHODS, caret_left};
 use crate::layout::{TextLayout, break_rtl};
 use crate::style::TextStyle;
 
@@ -49,7 +49,7 @@ pub(crate) const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(400);
 pub(crate) const DOUBLE_CLICK_DISTANCE: f32 = 4.0;
 
 /// A key handler that runs before the field edits, outside composition.
-pub(crate) type KeyFirst = Box<dyn FnMut(&KeyEvent) -> Handled>;
+pub(crate) type KeyFirst = Box<dyn FnMut(&Editor, &KeyEvent) -> Handled>;
 
 /// The state one editing widget shares between its widget, its handlers and
 /// its caret node.
@@ -73,10 +73,19 @@ pub(crate) struct InputChrome {
     /// widget holds the focus and the window holds the input focus, as
     /// [`InputChrome::track_active`] last saw it.
     pub(crate) active: Cell<bool>,
-    /// The content box in paint coordinates and its inset from the widget,
-    /// as the last layout left them. Presses use the inset to reach editor
-    /// coordinates and editors use the box to place their caret.
+    /// The box of the text in paint coordinates and its inset from the
+    /// widget, as the last layout left them. Presses use the inset to reach
+    /// editor coordinates and editors use the box to place their caret. It is
+    /// the content box without the room of a gutter.
     pub(crate) laid_out: Cell<Option<(Rect, Point)>>,
+    /// The rectangle and the content box of the widget at the last layout.
+    boxes: Cell<Option<(Rect, Rect)>>,
+    /// The gutter beside the text, in paint coordinates, which is empty while
+    /// there is none.
+    pub(crate) gutter: Cell<Rect>,
+    /// Whether an area wraps its lines at its width. A one-line input never
+    /// does.
+    pub(crate) wrap: Cell<bool>,
     /// The physical horizontal scroll offset. Negative values bring left
     /// overflow into view in a right-to-left field.
     pub(crate) scroll_x: Cell<f32>,
@@ -223,6 +232,9 @@ impl InputChrome {
             focused: RwSignal::new(false),
             active: Cell::new(false),
             laid_out: Cell::new(None),
+            boxes: Cell::new(None),
+            gutter: Cell::new(Rect::default()),
+            wrap: Cell::new(multi_line),
             scroll_x: Cell::new(0.0),
             scroll_y: Cell::new(0.0),
             kept: crate::restore::Kept::default(),
@@ -430,11 +442,7 @@ impl InputChrome {
         }
         self.scroll_x.set(0.0);
         self.follow_caret.set(true);
-        if let Some((content, _)) = self.laid_out.get() {
-            self.editor
-                .set_view_width(content.width(), self.scrolls_vertically);
-            self.place(content);
-        }
+        self.lay_out_again();
         true
     }
 
@@ -453,6 +461,8 @@ impl InputChrome {
         if rect.is_empty() {
             return;
         }
+        self.boxes.set(Some((rect, content)));
+        let content = self.text_box(content);
         self.laid_out.set(Some((
             content,
             Point {
@@ -460,14 +470,69 @@ impl InputChrome {
                 y: content.y0 - rect.y0,
             },
         )));
-        self.editor
-            .set_view_width(content.width(), self.scrolls_vertically);
+        self.editor.set_view_width(content.width(), self.wrap.get());
         if let Some(scroll) = self.kept.begin() {
             self.scroll_x.set(scroll.x);
             self.scroll_y.set(scroll.y);
             self.follow_caret.set(false);
         }
         self.place(content);
+    }
+
+    /// Applies the last layout again after a change of the room it leaves for
+    /// the text.
+    pub(crate) fn lay_out_again(&self) {
+        if let Some((rect, content)) = self.boxes.get() {
+            self.layout(rect, content);
+        }
+    }
+
+    /// Returns the part of the content box that a gutter leaves for the text.
+    pub(crate) fn text_box(&self, content: Rect) -> Rect {
+        let width = self.gutter.get().width().min(content.width().max(0.0));
+        if self.editor.direction() == WritingDirection::RightToLeft {
+            Rect::new(content.x0, content.y0, content.x1 - width, content.y1)
+        } else {
+            Rect::new(content.x0 + width, content.y0, content.x1, content.y1)
+        }
+    }
+
+    /// Returns the part of `inside` beyond the gutter, which text that
+    /// scrolls sideways shows in.
+    pub(crate) fn beside_gutter(&self, inside: Rect) -> Rect {
+        let gutter = self.gutter.get();
+        if gutter.width() <= 0.0 {
+            inside
+        } else if self.editor.direction() == WritingDirection::RightToLeft {
+            let end = gutter.x0.clamp(inside.x0, inside.x1.max(inside.x0));
+            Rect::new(inside.x0, inside.y0, end, inside.y1)
+        } else {
+            let start = gutter.x1.clamp(inside.x0, inside.x1.max(inside.x0));
+            Rect::new(start, inside.y0, inside.x1, inside.y1)
+        }
+    }
+
+    /// Returns where the text begins in the content box of the widget.
+    pub(crate) fn text_origin(&self) -> Point {
+        let beside = match (self.laid_out.get(), self.boxes.get()) {
+            (Some((text, _)), Some((_, content))) => text.x0 - content.x0,
+            _ => 0.0,
+        };
+        Point {
+            x: beside + self.align_x.get() - self.scroll_x.get(),
+            y: self.align_y.get() - self.scroll_y.get(),
+        }
+    }
+
+    /// Runs a handler of the app with the editor, and answers what it changed
+    /// as a key of the person is answered.
+    pub(crate) fn lend<R>(&self, run: impl FnOnce(&Editor) -> R) -> R {
+        let before = self.editor.changes();
+        let result = run(&self.editor);
+        if self.editor.changes() != before {
+            self.touched();
+        }
+        result
     }
 
     /// Scrolls the text so the caret stays inside `content`, reports where
@@ -526,6 +591,8 @@ impl InputChrome {
                 content.y0 + caret.y1 - scroll_y + align.y,
             )
         });
+        let covered = |caret: &Rect| !caret.intersect(self.gutter.get()).is_empty();
+        let paint = paint.filter(|caret| !covered(caret));
         if self.caret.read(|current| *current) != paint {
             self.caret.set(paint);
         }
@@ -556,10 +623,7 @@ impl InputChrome {
     }
 
     fn record_origin(&self) {
-        self.editor.draw_at(Point {
-            x: self.align_x.get() - self.scroll_x.get(),
-            y: self.align_y.get() - self.scroll_y.get(),
-        });
+        self.editor.draw_at(self.text_origin());
     }
 
     /// Returns the physical horizontal scroll range and the maximum vertical
@@ -1243,6 +1307,8 @@ pub(crate) struct ParagraphCache {
     /// The buffer the paint before last filled, which the next paint
     /// swaps in and fills again, so a steady frame allocates nothing.
     scratch: Vec<PaintedParagraph>,
+    /// The highlights of the paragraph being painted.
+    highlights: Vec<(Range<usize>, Color)>,
 }
 
 /// The glyph runs of one paragraph of the editor.
@@ -1268,51 +1334,47 @@ struct PaintedParagraph {
 /// Paragraphs entirely outside the range paint nothing and cache nothing,
 /// so a tall document paints its viewport alone. A paragraph's runs are
 /// reused while its layout was not built again and its paragraph-relative
-/// highlight ranges and their resolved colors match.
+/// highlight ranges and their resolved colors match. `highlight` adds these to
+/// an empty buffer for each paragraph.
 pub(crate) fn paint_paragraphs(
     cache: &mut Option<ParagraphCache>,
     editor: &Editor,
     origin: Point,
     color: Color,
     visible: (f32, f32),
-    highlights: &[(Range<usize>, Color)],
+    mut highlight: impl FnMut(&EditorParagraph<'_>, &mut Vec<(Range<usize>, Color)>),
     out: &mut Vec<PaintOp>,
 ) {
     let cache = cache.get_or_insert_with(|| ParagraphCache {
         paragraphs: Vec::new(),
         scratch: Vec::new(),
+        highlights: Vec::new(),
     });
     std::mem::swap(&mut cache.paragraphs, &mut cache.scratch);
     cache.paragraphs.clear();
     let previous = &mut cache.scratch;
     let painted = &mut cache.paragraphs;
+    let highlights = &mut cache.highlights;
     editor.visible_paragraphs(visible, |paragraph| {
         let offset = paragraph.offset();
         let stamp = paragraph.stamp();
-        let bytes = paragraph.byte_range();
-        let local_highlights = || {
-            highlights.iter().filter_map(|(range, color)| {
-                let start = range.start.max(bytes.start);
-                let end = range.end.min(bytes.end);
-                (start < end).then(|| (start - bytes.start..end - bytes.start, *color))
-            })
-        };
-        let cached = previous.iter_mut().find(|entry| {
-            entry.stamp == stamp && entry.highlights.iter().cloned().eq(local_highlights())
-        });
-        let (runs, local_highlights) = match cached {
+        highlights.clear();
+        highlight(&paragraph, highlights);
+        let cached = previous
+            .iter_mut()
+            .find(|entry| entry.stamp == stamp && entry.highlights == *highlights);
+        let (runs, highlights) = match cached {
             Some(entry) => (
                 Rc::clone(&entry.runs),
                 std::mem::take(&mut entry.highlights),
             ),
-            None => {
-                let local_highlights = local_highlights().collect::<Vec<_>>();
-                let runs = paragraph.highlighted_paint_runs(&local_highlights);
-                (Rc::new(runs), local_highlights)
-            }
+            None => (
+                Rc::new(paragraph.highlighted_paint_runs(highlights)),
+                highlights.clone(),
+            ),
         };
         painted.push(PaintedParagraph {
-            highlights: local_highlights,
+            highlights,
             offset,
             stamp,
             runs,
@@ -1388,6 +1450,7 @@ impl Placeholder {
         cx: &PaintCx<'_>,
         out: &mut Vec<PaintOp>,
     ) {
+        let content = chrome.text_box(cx.content);
         let direction = chrome.editor.direction();
         let color = cx
             .part(Part::Placeholder)
@@ -1395,7 +1458,7 @@ impl Placeholder {
             .color
             .map_or(cx.text().color, |value| value.resolve(cx.theme));
         let alignment =
-            (direction == WritingDirection::RightToLeft).then_some(cx.content.width().max(0.0));
+            (direction == WritingDirection::RightToLeft).then_some(content.width().max(0.0));
         let layout = self
             .layout
             .get_or_insert_with(|| TextLayout::new_directed(&self.text, style, None, direction));
@@ -1405,10 +1468,10 @@ impl Placeholder {
         {
             break_rtl(&mut layout.layout, None, width);
         }
-        let align = chrome.align_offset(cx.content, layout.size());
+        let align = chrome.align_offset(content, layout.size());
         let origin = Point {
-            x: cx.content.x0 - chrome.scroll_x.get() + align.x,
-            y: cx.content.y0 - chrome.scroll_y.get() + align.y,
+            x: content.x0 - chrome.scroll_x.get() + align.x,
+            y: content.y0 - chrome.scroll_y.get() + align.y,
         };
         let (_, runs) = self.runs.get_or_insert_with(|| {
             let runs = layout.paint_runs().into_iter().map(Arc::new);
