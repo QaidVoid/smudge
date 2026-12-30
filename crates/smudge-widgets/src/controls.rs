@@ -2192,13 +2192,18 @@ impl Widget for Spinner {
     /// Paints the arc: three quarters of a circle that turns once a
     /// second, or in the time a stylesheet sets. Under reduced motion the arc
     /// stands at its start and pulses, and it stands there without a pulse
-    /// where a stylesheet rests it. It fits the content box where the style sets a width or a
-    /// height, and has the size of the text around it otherwise. A line wider
-    /// than half of it would leave the circle, so it stops there.
+    /// where a stylesheet rests it. It fits the content box where the style sets
+    /// a width, a height or a minimum of either above zero, and has the size of
+    /// the text around it otherwise. A line wider than half of it would leave
+    /// the circle, so it stops there.
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
         let box_ = cx.content;
         let layout = &cx.style.layout;
-        let size = if layout.width == Length::Auto && layout.height == Length::Auto {
+        let unset = [layout.width, layout.height] == [Length::Auto; 2]
+            && [layout.min_width, layout.min_height]
+                .iter()
+                .all(|least| matches!(least, Length::Auto | Length::Px(0.0)));
+        let size = if unset {
             self.size
         } else {
             box_.width().min(box_.height())
@@ -2270,7 +2275,8 @@ impl Widget for Spinner {
 /// The `spinner` paints its arc in `color`. Its `own-ink` class keeps the
 /// accent color even at the app root. The arc has round ends and an eighth of
 /// its size as its width, unless a stylesheet sets `stroke-linecap` or
-/// `stroke-width`. A `width` and a `height` resize it. An `animation-duration`
+/// `stroke-width`. A `width` and a `height` resize it, and so do a `min-width`
+/// and a `min-height`, which a desktop theme can set. An `animation-duration`
 /// sets the time of a turn, and `0s` rests the arc.
 ///
 /// ```

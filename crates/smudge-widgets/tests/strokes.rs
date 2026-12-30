@@ -249,3 +249,30 @@ fn a_change_of_the_stroke_repaints_without_layout() {
         }
     }
 }
+
+#[test]
+fn a_desktop_theme_enlarges_the_arc_with_a_minimum() {
+    let ink = "spinner { color: #ff00ff; }";
+    let mut themed = scene(ink, spinner);
+    let own = themed.ink();
+    let mut theme = |css| {
+        let sheet = Stylesheet::parse("theme.css", css);
+        assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+        themed.window.app().set_desktop_stylesheets(vec![sheet]);
+        themed.window.settle();
+        themed.window.assert_matches_full_repaint();
+        themed.ink()
+    };
+    assert_eq!(
+        theme("spinner { min-width: 40px; min-height: 40px; }"),
+        [10, 10, 49, 49]
+    );
+    assert_eq!(theme("spinner { min-width: 0; min-height: 0; }"), own);
+
+    let grown = scene("spinner { color: #ff00ff; min-width: 0; }", || {
+        let spinner = spinner().grow(1.0);
+        panel().width(px(80.0)).height(px(80.0)).child(spinner)
+    });
+    let [left, _, right, _] = grown.ink();
+    assert!(right - left < 20, "a minimum of nothing does not resize it");
+}

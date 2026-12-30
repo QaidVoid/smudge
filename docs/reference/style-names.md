@@ -32,7 +32,7 @@ A dot always indicates a class.
 | `field` | A named control and its supporting text | `.error` while invalid. The labels use `.name` and `.message` |
 | `mark` | Painted glyph, for example a check or arrow | Paints with `color` and the [stroke properties](./stylesheets#appearance) |
 | `progress` | Track and painted fill. [`animation-duration`](/reference/stylesheets#repeated-motion) sets the time the stripe takes | `.own-ink` and `.indeterminate` when the share is unknown |
-| `spinner` | Painted arc, which follows `width` and `height` and the stroke properties. [`animation-duration`](/reference/stylesheets#repeated-motion) sets the time of a turn | `.own-ink` keeps accent ink at the root |
+| `spinner` | Painted arc, which follows `width` and `height`, or `min-width` and `min-height`, and the stroke properties. [`animation-duration`](/reference/stylesheets#repeated-motion) sets the time of a turn | `.own-ink` keeps accent ink at the root |
 | `live-line` | Live chart, whose line paints with `color` and the stroke properties | `.own-ink` keeps accent ink at the root |
 | `chart` | Chart of data, around its legend and its plot | |
 | `chart-legend`, `chart-legend-entries`, `chart-legend-entry` | The names of the series, the box that wraps them, and one name beside its color | |
