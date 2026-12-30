@@ -1874,6 +1874,7 @@ version = "0.8.0-alpha.1"
 dependencies = [
  "smudge-android",
  "smudge-core",
+ "smudge-image",
  "smudge-locale",
  "smudge-platform",
  "smudge-text",
@@ -1917,6 +1918,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "smudge-image"
+version = "0.8.0-alpha.1"
+dependencies = [
+ "png",
+ "rustix 1.1.5",
+ "smudge-core",
+]
+
+[[package]]
 name = "smudge-locale"
 version = "0.8.0-alpha.1"
 dependencies = [
@@ -1931,6 +1941,7 @@ dependencies = [
  "arboard",
  "bytemuck",
  "dpi",
+ "js-sys",
  "kbvm",
  "objc2-app-kit 0.3.2",
  "raw-window-handle",

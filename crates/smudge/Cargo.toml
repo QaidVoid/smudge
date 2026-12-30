@@ -91,7 +91,7 @@ devtools = ["dep:smudge-devtools", "smudge-platform?/_devtools"]
 # devtools show each patch as it lands.
 dev = ["devtools", "hot-reload"]
 # Reactive image loading with the PNG decoder, through the image module.
-image = ["dep:smudge-image"]
+image = ["dep:smudge-image", "smudge-platform?/web-images"]
 # Adds the JPEG decoder and enables the image feature.
 image-jpeg = ["image", "smudge-image/jpeg"]
 # Adds the GIF decoder and enables the image feature.

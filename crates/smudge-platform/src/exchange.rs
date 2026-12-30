@@ -5,10 +5,11 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use smudge_core::App;
+use smudge_core::clipboard::{CopiedImage, PastedImage};
 use smudge_core::drag::DragPayload;
 use smudge_core::dropped_file::DroppedFile;
 use smudge_core::dropped_text::DroppedText;
@@ -29,6 +30,9 @@ pub(crate) const TEXT_MIMES: [&str; 5] = [
 /// The type that marks a copy as a secret, which history tools leave out.
 pub(crate) const SECRET_MIME: &str = "x-kde-passwordManagerHint";
 
+/// The type that a copied image is offered under.
+pub(crate) const PNG_MIME: &str = "image/png";
+
 /// The type a file manager offers its file list under.
 pub(crate) const URI_LIST_MIME: &str = "text/uri-list";
 
@@ -43,6 +47,13 @@ pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long a paste that the app does not wait for may take. A program that sends
 /// nothing for [`READ_TIMEOUT`] ends it earlier.
 pub(crate) const LATER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a program may send nothing of an image. It may have to encode a large one
+/// first, and the app never waits for that.
+pub(crate) const IMAGE_STALL: Duration = Duration::from_secs(5);
+
+/// How long a program has for all of an image.
+pub(crate) const IMAGE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The most bytes accepted from an incoming paste offer.
 pub(crate) const READ_LIMIT: usize = 64 * 1024 * 1024;
@@ -63,9 +74,89 @@ const LONGEST_TYPE: usize = 1024;
 /// Bytes with the name of their type.
 pub(crate) type Typed = (String, Arc<[u8]>);
 
-/// Returns the types under which a copy is offered.
-pub(crate) fn offered(secret: bool) -> impl Iterator<Item = &'static str> {
-    TEXT_MIMES.into_iter().chain(secret.then_some(SECRET_MIME))
+/// What an app copied, which other programs get in the types that it offers.
+pub(crate) struct Content {
+    text: Option<Arc<str>>,
+    picture: Option<Picture>,
+    is_secret: bool,
+}
+
+/// An image that an app copied, and its PNG once a program asked for that.
+struct Picture {
+    copied: CopiedImage,
+    png: OnceLock<Option<Arc<[u8]>>>,
+}
+
+impl Content {
+    /// Returns a copy of `text`, which history tools leave out if it `is_secret`.
+    pub(crate) fn text(text: String, is_secret: bool) -> Arc<Content> {
+        Arc::new(Content {
+            text: Some(text.into()),
+            picture: None,
+            is_secret,
+        })
+    }
+
+    /// Returns a copy of an image and the text beside it.
+    pub(crate) fn image(mut copied: CopiedImage) -> Arc<Content> {
+        Arc::new(Content {
+            text: copied.text.take().map(Arc::from),
+            picture: Some(Picture {
+                copied,
+                png: OnceLock::new(),
+            }),
+            is_secret: false,
+        })
+    }
+
+    #[cfg(all(feature = "x11", target_os = "linux"))]
+    pub(crate) fn is_secret(&self) -> bool {
+        self.is_secret
+    }
+
+    /// Returns the types that it is offered under, the best one first.
+    pub(crate) fn types(&self) -> impl Iterator<Item = &'static str> + use<> {
+        let text = self.text.as_ref().map(|_| TEXT_MIMES);
+        self.picture
+            .as_ref()
+            .map(|_| PNG_MIME)
+            .into_iter()
+            .chain(text.into_iter().flatten())
+            .chain(self.is_secret.then_some(SECRET_MIME))
+    }
+
+    /// Returns the bytes of the type `mime`, if it has that. The first call for the image
+    /// encodes it, which can take long, and other calls wait for that.
+    pub(crate) fn bytes(&self, mime: &str) -> Option<Arc<[u8]>> {
+        if mime == PNG_MIME {
+            let picture = self.picture.as_ref()?;
+            let encode = || (picture.copied.encode)(&picture.copied.image).map(Arc::from);
+            return picture.png.get_or_init(encode).clone();
+        }
+        if mime == SECRET_MIME {
+            return self.is_secret.then(|| Arc::from(*b"secret"));
+        }
+        let text = self.text.clone().filter(|_| TEXT_MIMES.contains(&mime))?;
+        Some(text.into())
+    }
+
+    /// Returns whether [`bytes`](Self::bytes) has all of the types at hand.
+    #[cfg(all(feature = "x11", target_os = "linux"))]
+    pub(crate) fn is_encoded(&self) -> bool {
+        let mut picture = self.picture.iter();
+        picture.all(|picture| picture.png.get().is_some())
+    }
+
+    /// Returns the text for the app itself.
+    pub(crate) fn own_text(&self) -> Option<&str> {
+        self.text.as_deref()
+    }
+
+    /// Returns the image for the app itself.
+    pub(crate) fn own_image(&self) -> Option<PastedImage> {
+        let picture = self.picture.as_ref()?;
+        Some(PastedImage::Own(picture.copied.image.clone()))
+    }
 }
 
 /// Returns the text that a program sent. A program that sent nothing has none.

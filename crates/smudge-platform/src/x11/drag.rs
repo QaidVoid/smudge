@@ -26,6 +26,7 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use super::Shell;
 use super::present::put_strips;
+use super::selection::Offered;
 use crate::drag_out::{DragIcon, DragNews};
 use crate::exchange::{Dragged, Hears, Part, READ_TIMEOUT, SEND_STALL, TEXT_MIMES, types_of};
 
@@ -454,9 +455,9 @@ impl Shell {
         let content = names
             .iter()
             .copied()
-            .zip(types.into_iter().map(|one| one.1));
+            .zip(types.into_iter().map(|one| Offered::Bytes(one.1)));
         let selection = self.atoms.XdndSelection;
-        if !self.offer(selection, content.collect(), false) {
+        if !self.offer(selection, content.collect(), None) {
             return Err("the window system did not take its content");
         }
         let mask = XIEventMask::MOTION | XIEventMask::BUTTON_RELEASE;

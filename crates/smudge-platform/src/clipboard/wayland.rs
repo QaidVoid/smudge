@@ -16,12 +16,12 @@ use std::io::{ErrorKind, PipeReader, Read};
 use std::os::fd::{AsFd, OwnedFd};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
-use smudge_core::clipboard::{Clipboard, Reading};
+use smudge_core::clipboard::{Clipboard, CopiedImage, PastedImage, Reading};
 use wayland_client::backend::WaylandError;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_callback, wl_registry, wl_seat};
@@ -38,7 +38,8 @@ use wayland_protocols_wlr::data_control::v1::client::{
 };
 
 use crate::exchange::{
-    LATER_TIMEOUT, READ_LIMIT, READ_TIMEOUT, SECRET_MIME, SEND_STALL, TEXT_MIMES, offered, text_of,
+    Content, IMAGE_STALL, IMAGE_TIMEOUT, LATER_TIMEOUT, READ_LIMIT, READ_TIMEOUT, SEND_STALL,
+    TEXT_MIMES, text_of,
 };
 
 /// The size of each read from the pipe a paste receives its text through.
@@ -48,6 +49,9 @@ const READ_CHUNK: usize = 16 * 1024;
 /// requests it could not take yet before the connection counts as failed.
 const CONNECTION_STALL: Duration = Duration::from_secs(5);
 
+/// How long the end of a clipboard waits for programs that still read from it.
+const LAST_SENDS: Duration = Duration::from_secs(2);
+
 /// How long a flush pauses when the socket had room and still took nothing,
 /// so a connection whose full-socket error never clears is not polled in a
 /// busy loop until its deadline.
@@ -56,7 +60,11 @@ const FLUSH_PAUSE: Duration = Duration::from_millis(10);
 /// The highest `wl_seat` version the client binds, the first with `release`.
 const SEAT_VERSION: u32 = 5;
 
-/// Which of the two texts of a session a clipboard holds.
+/// How many types of images are kept of an offer, and how long their names may be.
+const IMAGES: usize = 32;
+const LONGEST_NAME: usize = 256;
+
+/// Which of the two copies of a session a clipboard holds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Slot {
     /// What was copied last.
@@ -155,8 +163,13 @@ impl WaylandClipboard {
 }
 
 impl WaylandClipboard {
-    /// Asks for the text of the first seat that has some.
-    fn ask(&self) -> Option<Asked> {
+    /// Asks for the content of the first seat that has some, in the type that `pick`
+    /// finds in its offer. What the app itself has goes through `own`.
+    fn ask<T>(
+        &self,
+        own: impl FnOnce(&Content) -> Option<T>,
+        pick: impl FnOnce(&BestMime) -> Option<String>,
+    ) -> Option<Asked<T>> {
         if !self.link.alive.load(Ordering::Acquire) {
             return None;
         }
@@ -165,10 +178,10 @@ impl WaylandClipboard {
             let mut held = seats.iter().map(|seat| seat.held(self.slot));
             let held = held.find(|held| held.source.is_some() || held.offer.is_some())?;
             if let Some(source) = &held.source {
-                return source.text().map(|text| Asked::Own(text.into()));
+                return own(source.content()?).map(Asked::Own);
             }
             let offer = held.offer.as_ref()?;
-            let mime = offer.best_mime()?;
+            let mime = pick(offer.types()?)?;
             let (reader, writer) = std::io::pipe().ok()?;
             offer.receive(&mime, &writer);
             reader
@@ -181,25 +194,43 @@ impl WaylandClipboard {
 }
 
 /// The answer to a paste.
-pub(crate) enum Asked {
-    /// The text that this app copied.
-    Own(String),
-    /// The pipe that another program writes its text into.
+pub(crate) enum Asked<T = String> {
+    /// What this app copied.
+    Own(T),
+    /// The pipe that another program writes its content into.
     Pipe(PipeReader),
 }
 
 /// Follows the pipe of a paste in a thread of its own, so the app goes on.
 pub(crate) fn read_later(asked: Option<Asked>) -> Reading {
+    follow(asked, |pipe| {
+        text_of(read_to_end(pipe, LATER_TIMEOUT, READ_LIMIT))
+    })
+}
+
+/// Does that with the pipe of an image.
+pub(crate) fn read_image_later(asked: Option<Asked<PastedImage>>) -> Reading<PastedImage> {
+    follow(asked, |pipe| {
+        let (never, limit) = (None::<fn() -> bool>, READ_LIMIT);
+        let bytes = read_to_end_with(pipe, IMAGE_TIMEOUT, IMAGE_STALL, limit, never)?;
+        (!bytes.is_empty()).then_some(PastedImage::Encoded(bytes))
+    })
+}
+
+fn follow<T: Send + 'static>(
+    asked: Option<Asked<T>>,
+    read: impl FnOnce(PipeReader) -> Option<T> + Send + 'static,
+) -> Reading<T> {
     let pipe = match asked {
         None => return Reading::Done(None),
-        Some(Asked::Own(text)) => return Reading::Done(Some(text)),
+        Some(Asked::Own(own)) => return Reading::Done(Some(own)),
         Some(Asked::Pipe(pipe)) => pipe,
     };
     Reading::Waits(Box::new(move |answer| {
         let sender = answer.clone();
         let thread = std::thread::Builder::new().name("smudge-paste".into());
         let reads = thread.spawn(move || {
-            let _ = sender.send(text_of(read_to_end(pipe, LATER_TIMEOUT, READ_LIMIT)));
+            let _ = sender.send(read(pipe));
         });
         if reads.is_err() {
             let _ = answer.send(None);
@@ -210,7 +241,7 @@ pub(crate) fn read_later(asked: Option<Asked>) -> Reading {
 impl Clipboard for WaylandClipboard {
     fn get(&mut self) -> Option<String> {
         let deadline = Instant::now() + READ_TIMEOUT;
-        match self.ask()? {
+        match self.ask_text()? {
             Asked::Own(text) => Some(text),
             Asked::Pipe(pipe) => {
                 let left = deadline.checked_duration_since(Instant::now())?;
@@ -220,7 +251,18 @@ impl Clipboard for WaylandClipboard {
     }
 
     fn read(&mut self) -> Reading {
-        read_later(self.ask())
+        read_later(self.ask_text())
+    }
+
+    fn try_set_image(&mut self, copy: CopiedImage) -> bool {
+        self.slot == Slot::Copied && self.copy(Content::image(copy))
+    }
+
+    fn read_image(&mut self, types: &'static [&'static str]) -> Reading<PastedImage> {
+        if self.slot == Slot::Selected {
+            return Reading::Done(None);
+        }
+        read_image_later(self.ask(Content::own_image, |offered| offered.image(types)))
     }
 
     fn selection(&mut self) -> Option<&mut dyn Clipboard> {
@@ -236,27 +278,31 @@ impl Clipboard for WaylandClipboard {
     }
 
     fn try_set(&mut self, text: String) -> bool {
-        self.copy(text, false)
+        self.copy(Content::text(text, false))
     }
 
     fn try_set_sensitive(&mut self, text: String) -> bool {
-        self.copy(text, true)
+        self.copy(Content::text(text, true))
     }
 
     fn try_set_sensitive_for_cut(&mut self, text: String) -> bool {
-        self.copy(text, true)
+        self.copy(Content::text(text, true))
     }
 }
 
 impl WaylandClipboard {
-    /// Makes `text` the selection of every seat, and returns whether the
+    /// Asks for the text.
+    fn ask_text(&self) -> Option<Asked> {
+        self.ask(|own| own.own_text().map(String::from), BestMime::get)
+    }
+
+    /// Makes `content` the selection of every seat, and returns whether the
     /// compositor was told in time.
-    fn copy(&mut self, text: String, secret: bool) -> bool {
+    fn copy(&mut self, content: Arc<Content>) -> bool {
         let link = &self.link;
         if !link.alive.load(Ordering::Acquire) {
             return false;
         }
-        let text: Arc<str> = text.into();
         let mut seats = lock(&link.seats);
         if seats.is_empty() {
             return false;
@@ -264,7 +310,7 @@ impl WaylandClipboard {
         for seat in seats.iter_mut() {
             let source = link
                 .manager
-                .create_source(Arc::clone(&text), secret, &link.queue);
+                .create_source(Arc::clone(&content), &link.queue);
             seat.device.set_selection(&source, self.slot);
             if let Some(previous) = seat.held_mut(self.slot).source.replace(source) {
                 previous.destroy();
@@ -277,6 +323,7 @@ impl WaylandClipboard {
 
 impl Drop for Link {
     fn drop(&mut self) {
+        finish_sends();
         // The dispatch thread blocks until an event arrives, so the
         // compositor's answer to this sync is what wakes it to stop. A
         // compositor that never answers leaves the thread blocked, which
@@ -350,14 +397,16 @@ pub(crate) fn flush_within(connection: &Connection, timeout: Duration) -> bool {
 /// within `timeout`, when it writes nothing for [`READ_TIMEOUT`], or when
 /// reading fails.
 fn read_to_end(pipe: PipeReader, timeout: Duration, limit: usize) -> Option<Vec<u8>> {
-    read_to_end_with(pipe, timeout, limit, None::<fn() -> bool>)
+    read_to_end_with(pipe, timeout, READ_TIMEOUT, limit, None::<fn() -> bool>)
 }
 
 /// Allows the window's data-device queue to dispatch source work during a read.
-/// A text offer on one seat can relay the same application's source on another.
+/// A text offer on one seat can relay the same application's source on another. Without
+/// that a writer that sends nothing for `stall` ends the read.
 pub(crate) fn read_to_end_with(
     mut pipe: PipeReader,
     timeout: Duration,
+    stall: Duration,
     limit: usize,
     mut dispatch: Option<impl FnMut() -> bool>,
 ) -> Option<Vec<u8>> {
@@ -374,7 +423,7 @@ pub(crate) fn read_to_end_with(
                 .checked_duration_since(Instant::now())?
                 .min(Duration::from_millis(10))
         } else {
-            left.min(READ_TIMEOUT)
+            left.min(stall)
         };
         let left = Timespec::try_from(left).ok()?;
         let mut fds = [PollFd::new(&pipe, PollFlags::IN)];
@@ -397,14 +446,11 @@ pub(crate) fn read_to_end_with(
     }
 }
 
-/// [Serves](serve) what a copy of `text` holds under the type `mime`.
-pub(crate) fn serve_as(mime: &str, text: &Arc<str>, fd: OwnedFd) {
-    let held = if mime == SECRET_MIME {
-        Arc::from("secret")
-    } else {
-        Arc::clone(text)
-    };
-    serve(held.into(), fd);
+/// [Serves](serve) what `content` holds under the type `mime`. An image is encoded there
+/// too, and the reader gets nothing of it before all of it is there.
+pub(crate) fn serve_as(mime: String, content: &Arc<Content>, fd: OwnedFd) {
+    let content = Arc::clone(content);
+    send_with(fd, move || content.bytes(&mime));
 }
 
 /// Writes `bytes` to `fd` on a thread of its own, then closes it.
@@ -413,11 +459,50 @@ pub(crate) fn serve_as(mime: &str, text: &Arc<str>, fd: OwnedFd) {
 /// and one that stops reading ends it after [`SEND_STALL`]. See
 /// [`write_within`].
 pub(crate) fn serve(bytes: Arc<[u8]>, fd: OwnedFd) {
+    send_with(fd, move || Some(bytes));
+}
+
+/// How many threads still write, and what tells that one is done.
+static SENDS: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// Counts as one of [`SENDS`] as long as it lives.
+struct Sending;
+
+impl Sending {
+    fn new() -> Sending {
+        *lock(&SENDS.0) += 1;
+        Sending
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        *lock(&SENDS.0) -= 1;
+        SENDS.1.notify_all();
+    }
+}
+
+fn send_with(fd: OwnedFd, bytes: impl FnOnce() -> Option<Arc<[u8]>> + Send + 'static) {
+    let counts = Sending::new();
     let _ = std::thread::Builder::new()
         .name("smudge-clipboard-send".into())
         .spawn(move || {
-            write_within(&fd, &bytes, SEND_STALL);
+            if let Some(bytes) = bytes() {
+                write_within(&fd, &bytes, SEND_STALL);
+            }
+            drop(fd);
+            drop(counts);
         });
+}
+
+/// Waits until the programs that paste from the app have all that they asked for, at most
+/// for [`LAST_SENDS`]. The end of the process would cut off the rest, which they cannot
+/// tell from the end of the content.
+pub(crate) fn finish_sends() {
+    let sends = lock(&SENDS.0);
+    let _ = SENDS
+        .1
+        .wait_timeout_while(sends, LAST_SENDS, |sends| *sends > 0);
 }
 
 /// Writes all of `bytes` to `fd`, waiting at most `stall` at a time for the
@@ -457,18 +542,23 @@ fn write_within(fd: &OwnedFd, mut bytes: &[u8], stall: Duration) -> bool {
     true
 }
 
-/// The best text type an offer advertised so far, the user data of every
-/// offer.
+/// The best text type an offer advertised so far and its types of images, the
+/// user data of every offer.
 ///
-/// It holds the type's rank in [`TEXT_MIMES`] and the type exactly as the
-/// offer spelled it, because the copying application may compare the type
-/// a paste asks for byte by byte against the ones it advertised.
-pub(crate) struct BestMime(Mutex<Option<(usize, String)>>);
+/// It holds the types exactly as the offer spelled them, because the copying
+/// application may compare the type a paste asks for byte by byte against the
+/// ones it advertised.
+#[derive(Default)]
+pub(crate) struct BestMime {
+    /// The text type with its rank in [`TEXT_MIMES`].
+    text: Mutex<Option<(usize, String)>>,
+    images: Mutex<Vec<String>>,
+}
 
 impl BestMime {
     /// Returns a record of an offer that advertised no type yet.
     fn new() -> BestMime {
-        BestMime(Mutex::new(None))
+        BestMime::default()
     }
 
     /// Records that the offer advertised `mime`.
@@ -477,9 +567,15 @@ impl BestMime {
             .iter()
             .position(|text| text.eq_ignore_ascii_case(mime))
         else {
+            let is_image = mime.get(..6);
+            let is_image = is_image.is_some_and(|start| start.eq_ignore_ascii_case("image/"));
+            let mut images = lock(&self.images);
+            if is_image && mime.len() <= LONGEST_NAME && images.len() < IMAGES {
+                images.push(mime.to_owned());
+            }
             return;
         };
-        let mut best = lock(&self.0);
+        let mut best = lock(&self.text);
         if best.as_ref().is_none_or(|(kept, _)| rank < *kept) {
             *best = Some((rank, mime.to_owned()));
         }
@@ -488,13 +584,17 @@ impl BestMime {
     /// Returns the best text type advertised, spelled as the offer spelled
     /// it, or `None` when the offer advertised no text type.
     pub(crate) fn get(&self) -> Option<String> {
-        lock(&self.0).as_ref().map(|(_, mime)| mime.clone())
+        lock(&self.text).as_ref().map(|(_, mime)| mime.clone())
     }
-}
 
-impl Default for BestMime {
-    fn default() -> Self {
-        Self::new()
+    /// Returns the first of `types` that is an advertised type of an image, spelled as the
+    /// offer spelled it.
+    pub(crate) fn image(&self, types: &[&str]) -> Option<String> {
+        let images = lock(&self.images);
+        let mut found = types
+            .iter()
+            .filter_map(|wanted| images.iter().find(|one| one.eq_ignore_ascii_case(wanted)));
+        found.next().cloned()
     }
 }
 
@@ -655,13 +755,14 @@ impl Manager {
         }
     }
 
-    /// Creates a source that serves `text` under every accepted text type.
-    fn create_source(&self, text: Arc<str>, secret: bool, queue: &QueueHandle<State>) -> Source {
+    /// Creates a source that serves `content` under each of its types.
+    fn create_source(&self, content: Arc<Content>, queue: &QueueHandle<State>) -> Source {
+        let types = content.types();
         let source = match self {
-            Manager::Ext(manager) => Source::Ext(manager.create_data_source(queue, text)),
-            Manager::Wlr(manager) => Source::Wlr(manager.create_data_source(queue, text)),
+            Manager::Ext(manager) => Source::Ext(manager.create_data_source(queue, content)),
+            Manager::Wlr(manager) => Source::Wlr(manager.create_data_source(queue, content)),
         };
-        for mime in offered(secret) {
+        for mime in types {
             match &source {
                 Source::Ext(source) => source.offer(mime.into()),
                 Source::Wlr(source) => source.offer(mime.into()),
@@ -717,13 +818,12 @@ enum Offer {
 }
 
 impl Offer {
-    /// Returns the best text type the offer advertised, if any.
-    fn best_mime(&self) -> Option<String> {
+    /// Returns the types that the offer advertised.
+    fn types(&self) -> Option<&BestMime> {
         match self {
-            Offer::Ext(offer) => offer.data::<BestMime>(),
-            Offer::Wlr(offer) => offer.data::<BestMime>(),
-        }?
-        .get()
+            Offer::Ext(offer) => offer.data(),
+            Offer::Wlr(offer) => offer.data(),
+        }
     }
 
     /// Asks the offering client to write the selection as `mime` to `fd`.
@@ -745,7 +845,7 @@ impl Offer {
 
 /// A selection this clipboard offers.
 ///
-/// Its user data holds the text it serves.
+/// Its user data holds the content it serves.
 #[derive(PartialEq)]
 enum Source {
     /// A source of the `ext` protocol.
@@ -755,13 +855,13 @@ enum Source {
 }
 
 impl Source {
-    /// Returns the text the source serves.
-    fn text(&self) -> Option<&str> {
+    /// Returns the content the source serves.
+    fn content(&self) -> Option<&Content> {
         match self {
-            Source::Ext(source) => source.data::<Arc<str>>(),
-            Source::Wlr(source) => source.data::<Arc<str>>(),
+            Source::Ext(source) => source.data::<Arc<Content>>(),
+            Source::Wlr(source) => source.data::<Arc<Content>>(),
         }
-        .map(|text| &**text)
+        .map(|content| &**content)
     }
 
     /// Destroys the source.
@@ -884,17 +984,17 @@ macro_rules! dispatch_data_control {
             }
         }
 
-        impl Dispatch<$source::$Source, Arc<str>> for State {
+        impl Dispatch<$source::$Source, Arc<Content>> for State {
             fn event(
                 state: &mut Self,
                 source: &$source::$Source,
                 event: $source::Event,
-                text: &Arc<str>,
+                content: &Arc<Content>,
                 _: &Connection,
                 _: &QueueHandle<Self>,
             ) {
                 match event {
-                    $source::Event::Send { mime_type, fd } => serve_as(&mime_type, text, fd),
+                    $source::Event::Send { mime_type, fd } => serve_as(mime_type, content, fd),
                     $source::Event::Cancelled => state.cancelled(Source::$variant(source.clone())),
                     _ => {}
                 }

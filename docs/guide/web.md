@@ -2,7 +2,7 @@
 
 <p class="lead">The same application runs in a browser. The window becomes a canvas, the CPU renderer draws into it, and damage tracking works exactly as on the desktop.</p>
 
-Browser file drops reach the canvas's drop zones as files with names, sizes and readable contents, but never filesystem paths. Hover has no file names until release. A drop over the canvas does not open the file in the page, even outside a drop zone. A drop or clipboard handler can move the browser's focus to another element of the page. The app hears that focus change as soon as the handler finishes, so a press it was holding is canceled even if the focus comes straight back to the canvas. See [File drops](/guide/drag-and-drop#file-drops) for the same bounded read API used on desktop.
+Browser file drops reach the canvas's drop zones as files with names, sizes and readable contents, but never filesystem paths. Hover has no file names until release. A drop over the canvas does not open the file in the page, even outside a drop zone. A drop or clipboard handler can move the browser's focus to another element of the page. The app hears that focus change as soon as the handler finishes, so a press it was holding is canceled even if the focus comes straight back to the canvas. See [File drops](/guide/drag-and-drop#file-drops) for the same bounded read API used on desktop. Text and links from other pages and programs [drop too](/guide/drag-and-drop#text-and-links-from-other-programs).
 
 ## What changes on the web
 
@@ -12,7 +12,7 @@ Browser file drops reach the canvas's drop zones as files with names, sizes and 
 - The bundled fonts and the fonts the application registers are the only fonts. `system-fonts` is not available.
 - The window commands `start_move`, `start_resize`, `toggle_maximize`, `minimize`, `show_menu`, `set_visible`, `set_input_region`, `set_background_blur`, `set_size`, `set_min_size`, `set_max_size`, `set_fullscreen`, `set_position`, `set_level`, `set_taskbar`, `set_resizable`, `request_attention`, `close` and `quit` do nothing, because the page owns the canvas, and `commands::maximized()` stays `false`. `commands::position()` returns `None`. The attributes `position`, `maximized`, `fullscreen`, `decorations`, `resizable` and `app_id` have no effect, and `min_size` and `max_size` become the limits of the canvas's size.
 - `with_window_handles` returns an error, since there is no native window to parent a dialog to.
-- Copy, cut and paste transfer plain text when the canvas has focus. They use the browser's clipboard events. With clipboard listeners active, a cut removes text only after the event accepts the selected text synchronously. If the transfer is unavailable or refused, the selection and undo history stay intact. Acceptance does not confirm that the browser saved the data to the system clipboard. If the listeners cannot be installed, copy, cut and paste use an in-memory clipboard local to the app. A copy outside those events, such as from a button press, writes through the browser's asynchronous clipboard API, which the browser allows during a user gesture on a secure page. That write is reported as done once it is requested, so a rejection does not reach the app. Password fields can paste, but cannot copy or cut their contents while they hide them.
+- Copy, cut and paste transfer plain text when the canvas has focus, and [images](/guide/text-and-input#images-on-the-clipboard) with the `image` feature. An image is written through the asynchronous clipboard API, which needs a secure page. They use the browser's clipboard events. With clipboard listeners active, a cut removes text only after the event accepts the selected text synchronously. If the transfer is unavailable or refused, the selection and undo history stay intact. Acceptance does not confirm that the browser saved the data to the system clipboard. If the listeners cannot be installed, copy, cut and paste use an in-memory clipboard local to the app. A copy outside those events, such as from a button press, writes through the browser's asynchronous clipboard API, which the browser allows during a user gesture on a secure page. That write is reported as done once it is requested, so a rejection does not reach the app. Password fields can paste, but cannot copy or cut their contents while they hide them.
 - Apps follow the browser's `prefers-color-scheme` from their first frame. An app override set with `App::set_color_scheme` takes precedence. Clear it with `None`.
 - There is no screen reader support yet. See [Known limits](/reference/limits).
 
@@ -122,13 +122,14 @@ python3 -m http.server 8000
 
 ## Browser smoke tests
 
-On pushes to `main` and pull requests targeting it, a CI job runs five tests in headless Firefox and in headless Chromium:
+On pushes to `main` and pull requests targeting it, a CI job runs seven tests in headless Firefox and in headless Chromium:
 
 | Test | What it checks |
 |---|---|
 | `form` | The form's button draws, typing updates the field and repaints its text, and synthetic copy, cut and paste events transfer plain text. |
 | `theme` | A canvas that follows the color scheme starts in dark mode, and repaints with the light theme and clear color when the simulated preference changes. |
 | `files` | A synthetic file dropped on a canvas zone arrives with its bytes, and a drop outside a zone does not open the file in the page. |
+| `exchange` | An image goes through a synthetic copy and a paste with its pixels, half an image pastes nothing, and dropped text and links reach the app. |
 | `cascade` | A stylesheet styles the first frame, and a change to it repaints the canvas. |
 | `language` | The app starts in the languages of the browser and mirrors when they change. |
 | `locale` | Numbers, amounts, dates and times in 16 languages are the ones that the browser writes. |

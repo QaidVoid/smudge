@@ -33,7 +33,8 @@ mod wayland;
     ))
 ))]
 pub(crate) use wayland::{
-    Asked, BestMime, Slot, flush_within, read_later, read_to_end_with, serve, serve_as,
+    Asked, BestMime, Slot, finish_sends, flush_within, read_image_later, read_later,
+    read_to_end_with, serve, serve_as,
 };
 
 #[cfg(target_os = "macos")]

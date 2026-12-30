@@ -14,8 +14,8 @@ publish = false
 
 [target.wasm32-unknown-unknown.dev-dependencies]
 js-sys = "=0.3.106"
-smudge = { path = "../../crates/smudge", default-features = false, features = ["window", "bundled-fonts", "locale"] }
+smudge = { path = "../../crates/smudge", default-features = false, features = ["window", "bundled-fonts", "locale", "image"] }
 wasm-bindgen = "=0.2.129"
 wasm-bindgen-futures = "=0.4.79"
 wasm-bindgen-test = "=0.3.79"
-web-sys = { version = "=0.3.106", default-features = false, features = ["std", "Window", "Document", "HtmlCanvasElement", "CanvasRenderingContext2d", "ImageData", "DomRect", "PointerEvent", "PointerEventInit", "KeyboardEvent", "KeyboardEventInit", "ClipboardEvent", "ClipboardEventInit", "DataTransfer", "DragEvent", "DragEventInit", "DataTransferItemList", "DataTransferItem", "File", "FileList", "Blob", "Location", "PageTransitionEvent"] }
+web-sys = { version = "=0.3.106", default-features = false, features = ["std", "Window", "Document", "HtmlCanvasElement", "CanvasRenderingContext2d", "ImageData", "DomRect", "PointerEvent", "PointerEventInit", "KeyboardEvent", "KeyboardEventInit", "ClipboardEvent", "ClipboardEventInit", "DataTransfer", "DragEvent", "DragEventInit", "DataTransferItemList", "DataTransferItem", "File", "FileList", "FilePropertyBag", "Blob", "Navigator", "Clipboard", "Location", "PageTransitionEvent"] }

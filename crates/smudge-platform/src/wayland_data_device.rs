@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
 use std::io::ErrorKind;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 #[cfg(not(target_os = "linux"))]
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use smudge_core::clipboard::{Clipboard, Reading};
+use smudge_core::clipboard::{Clipboard, CopiedImage, PastedImage, Reading};
 use smudge_core::geometry::Point;
 use smudge_core::input::InputEvent;
 use smudge_core::window::SurfaceId;
@@ -49,12 +49,13 @@ use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection
 use winit::event_loop::OwnedDisplayHandle;
 
 use crate::clipboard::{
-    Asked, BestMime, Slot, flush_within, read_later, read_to_end_with, serve_as,
+    Asked, BestMime, Slot, finish_sends, flush_within, read_image_later, read_later,
+    read_to_end_with, serve_as,
 };
 use crate::drag_out::DragNews;
 use crate::exchange::{
-    Dragged, Hears, LATER_TIMEOUT, Part, READ_LIMIT as TEXT_LIMIT, READ_TIMEOUT as TEXT_TIMEOUT,
-    SECRET_MIME, TEXT_MIMES, URI_LIST_MIME, offered, text_of,
+    Content, Dragged, Hears, LATER_TIMEOUT, Part, READ_LIMIT as TEXT_LIMIT,
+    READ_TIMEOUT as TEXT_TIMEOUT, TEXT_MIMES, URI_LIST_MIME, text_of,
 };
 
 mod drag_out;
@@ -380,11 +381,30 @@ impl Client {
                 return Some(Asked::Own(text));
             }
         } else {
-            match seat.paste_request()? {
-                PasteRequest::Local(text) => return Some(Asked::Own(text.to_string())),
+            match seat.paste_request(BestMime::get)? {
+                PasteRequest::Local(own) => {
+                    return own.own_text().map(|text| Asked::Own(text.into()));
+                }
                 PasteRequest::Offer { offer, mime } => offer.receive(mime, writer.as_fd()),
             }
         }
+        drop(writer);
+        flush_within(&self.connection, TEXT_TIMEOUT).then_some(Asked::Pipe(reader))
+    }
+
+    /// Asks for the image that the active seat copied, in the first of `types` that it has.
+    fn ask_image(&mut self, types: &[&str]) -> Option<Asked<PastedImage>> {
+        if !self.dispatch() {
+            return None;
+        }
+        self.state.confirm_copies();
+        let seat = self.state.focused_seat()?;
+        let (offer, mime) = match seat.paste_request(|offered| offered.image(types))? {
+            PasteRequest::Local(own) => return own.own_image().map(Asked::Own),
+            PasteRequest::Offer { offer, mime } => (offer, mime),
+        };
+        let (reader, writer) = std::io::pipe().ok()?;
+        offer.receive(mime, writer.as_fd());
         drop(writer);
         flush_within(&self.connection, TEXT_TIMEOUT).then_some(Asked::Pipe(reader))
     }
@@ -400,28 +420,30 @@ impl Client {
         };
         let left = deadline.checked_duration_since(Instant::now())?;
         let dispatch = Some(|| self.dispatch_waiting());
-        text_of(read_to_end_with(reader, left, TEXT_LIMIT, dispatch))
+        let bytes = read_to_end_with(reader, left, left, TEXT_LIMIT, dispatch);
+        text_of(bytes)
     }
 
     /// Tells the compositor that `text` was selected on the last keyboard seat, and
     /// returns whether that seat may do so. Nothing waits for the compositor.
     fn select(&mut self, text: String) -> bool {
         let queue = self.queue.handle();
-        let selected = self.dispatch() && self.state.select(text.into(), &queue);
+        let content = Content::text(text, false);
+        let selected = self.dispatch() && self.state.select(content, &queue);
         let _ = self.connection.flush();
         selected
     }
 
-    /// Publishes fresh text on the last keyboard seat using its latest serial.
+    /// Publishes fresh content on the last keyboard seat using its latest serial.
     /// Distinguishes an accepted selection from a flush or a late reply.
     /// Cut must leave the editor alone unless copy has been confirmed.
-    fn copy(&mut self, text: String, secret: bool) -> bool {
+    fn copy(&mut self, content: Arc<Content>) -> bool {
         if !self.dispatch() {
             return false;
         }
         self.state.confirm_copies();
         let queue = self.queue.handle();
-        let Some(copy) = self.state.begin_copy(text.into(), secret, &queue) else {
+        let Some(copy) = self.state.begin_copy(content, &queue) else {
             return false;
         };
         self.connection
@@ -456,6 +478,7 @@ fn has_bytes(socket: &impl AsFd) -> bool {
 
 impl Drop for Client {
     fn drop(&mut self) {
+        finish_sends();
         self.stop.store(true, Ordering::Relaxed);
         if let Some(transfers) = &self.state.transfers {
             transfers.end();
@@ -502,28 +525,46 @@ impl Clipboard for CoreClipboard {
     }
 
     fn try_set(&mut self, text: String) -> bool {
-        self.copy(text, false)
+        self.put(text, false)
+    }
+
+    fn try_set_image(&mut self, copy: CopiedImage) -> bool {
+        self.slot == Slot::Copied && self.copy(Content::image(copy))
+    }
+
+    fn read_image(&mut self, types: &'static [&'static str]) -> Reading<PastedImage> {
+        if self.slot == Slot::Selected {
+            return Reading::Done(None);
+        }
+        read_image_later(self.with(|client| client.ask_image(types)).flatten())
     }
 
     fn try_set_sensitive(&mut self, text: String) -> bool {
-        self.copy(text, true)
+        self.put(text, true)
     }
 
     fn try_set_sensitive_for_cut(&mut self, text: String) -> bool {
-        self.copy(text, true)
+        self.put(text, true)
     }
 }
 
 impl CoreClipboard {
-    fn copy(&self, text: String, secret: bool) -> bool {
-        self.client.upgrade().is_some_and(|client| {
-            client
-                .try_borrow_mut()
-                .is_ok_and(|mut client| match self.slot {
-                    Slot::Copied => client.copy(text, secret),
-                    Slot::Selected => client.select(text),
-                })
-        })
+    /// Runs `run` with the client, unless that is gone or busy.
+    fn with<T>(&self, run: impl FnOnce(&mut Client) -> T) -> Option<T> {
+        let client = self.client.upgrade()?;
+        let mut client = client.try_borrow_mut().ok()?;
+        Some(run(&mut client))
+    }
+
+    fn put(&self, text: String, is_secret: bool) -> bool {
+        match self.slot {
+            Slot::Copied => self.copy(Content::text(text, is_secret)),
+            Slot::Selected => self.with(|client| client.select(text)) == Some(true),
+        }
+    }
+
+    fn copy(&self, content: Arc<Content>) -> bool {
+        self.with(|client| client.copy(content)) == Some(true)
     }
 }
 
@@ -816,8 +857,7 @@ impl State {
     /// Queues an unconfirmed source without dropping the previous owner.
     fn begin_copy(
         &mut self,
-        text: Arc<str>,
-        secret: bool,
+        content: Arc<Content>,
         queue: &QueueHandle<Self>,
     ) -> Option<PendingCopy> {
         let name = self.clipboard_seat()?;
@@ -827,9 +867,9 @@ impl State {
         if seat.pending.is_some() {
             return None;
         }
-        let data = CopyText::new(name, text);
+        let data = Copied::new(name, content);
         let source = manager.create_data_source(queue, data.clone());
-        for mime in offered(secret) {
+        for mime in data.content.types() {
             source.offer(mime.into());
         }
         source.offer(data.tag.clone());
@@ -864,8 +904,8 @@ impl State {
         seat.confirm_copy() && synced
     }
 
-    /// Hands `text` to the compositor as what was selected last.
-    fn select(&mut self, text: Arc<str>, queue: &QueueHandle<Self>) -> bool {
+    /// Hands `content` to the compositor as what was selected last.
+    fn select(&mut self, content: Arc<Content>, queue: &QueueHandle<Self>) -> bool {
         let (Some(name), Some(primaries)) = (self.clipboard_seat(), &self.primaries) else {
             return false;
         };
@@ -874,7 +914,7 @@ impl State {
         else {
             return false;
         };
-        primary.set(primaries, CopyText::new(name, text), serial, queue);
+        primary.set(primaries, Copied::new(name, content), serial, queue);
         true
     }
 
@@ -1122,8 +1162,8 @@ struct PendingCopy {
 struct PendingSource {
     /// Protocol identity, checked against cancellation and copy completion.
     source: wl_data_source::WlDataSource,
-    /// Clipboard text and its per-copy routing tag.
-    data: CopyText,
+    /// What was copied and its per-copy routing tag.
+    data: Copied,
     /// Whether the compositor advertised this exact tag as the selection.
     observed: bool,
     /// Original write barrier, or a fresh one after keyboard Enter. A
@@ -1133,20 +1173,30 @@ struct PendingSource {
 
 /// User data carried by the selection source on the main queue.
 #[derive(Clone)]
-struct CopyText {
+struct Copied {
     /// Registry name of the seat that owns this source.
     seat: u32,
-    /// Plain UTF-8 text served under the usual text types and the tag.
-    text: Arc<str>,
-    /// Opaque per-copy subtype, not derived from the text or a person.
+    /// What is served under its types, and its text under the tag.
+    content: Arc<Content>,
+    /// Opaque per-copy subtype, not derived from the content or a person.
     tag: String,
 }
 
-impl CopyText {
+impl Copied {
     /// Assigns an ephemeral tag distinct from other applications' offers.
-    fn new(seat: u32, text: Arc<str>) -> Self {
+    fn new(seat: u32, content: Arc<Content>) -> Self {
         let tag = fresh_tag();
-        Self { seat, text, tag }
+        Self { seat, content, tag }
+    }
+
+    /// Writes what it holds under `mime` to `fd`.
+    fn serve(&self, mime: String, fd: OwnedFd) {
+        let mime = if mime == self.tag {
+            TEXT_MIMES[0].into()
+        } else {
+            mime
+        };
+        serve_as(mime, &self.content, fd);
     }
 }
 
@@ -1162,8 +1212,8 @@ fn fresh_tag() -> String {
 
 /// Either our retained text or a transfer requested from a selection offer.
 enum PasteRequest<'a> {
-    /// No pipe needed to get the current source's text.
-    Local(&'a str),
+    /// No pipe needed to get the current source's content.
+    Local(&'a Content),
     /// Read the selected type from this offer.
     Offer {
         offer: &'a wl_data_offer::WlDataOffer,
@@ -1191,7 +1241,7 @@ struct Seat {
     /// Latest selection offer for this seat. Never used without focus.
     selection: Option<wl_data_offer::WlDataOffer>,
     /// Our live copy source and the text that bypasses a round trip on paste.
-    source: Option<(wl_data_source::WlDataSource, Arc<str>)>,
+    source: Option<(wl_data_source::WlDataSource, Arc<Content>)>,
     /// A source not yet confirmed as the compositor's current selection.
     pending: Option<PendingSource>,
     /// What was selected last. Missing where the compositor does not keep it.
@@ -1230,7 +1280,7 @@ impl Seat {
         let Some(pending) = self.pending.take_if(|pending| pending.observed) else {
             return false;
         };
-        if let Some((previous, _)) = self.source.replace((pending.source, pending.data.text)) {
+        if let Some((previous, _)) = self.source.replace((pending.source, pending.data.content)) {
             previous.destroy();
         }
         true
@@ -1247,13 +1297,17 @@ impl Seat {
         }
     }
 
-    /// Reads the owned text before considering any compositor offer.
-    fn paste_request(&self) -> Option<PasteRequest<'_>> {
-        if let Some((_, text)) = &self.source {
-            return Some(PasteRequest::Local(text));
+    /// Reads the owned content before considering any compositor offer, of which `pick`
+    /// chooses the type.
+    fn paste_request(
+        &self,
+        pick: impl FnOnce(&BestMime) -> Option<String>,
+    ) -> Option<PasteRequest<'_>> {
+        if let Some((_, own)) = &self.source {
+            return Some(PasteRequest::Local(own));
         }
         let offer = self.selection.as_ref()?;
-        let mime = offer.data::<OfferTypes>()?.text.get()?;
+        let mime = pick(&offer.data::<OfferTypes>()?.text)?;
         Some(PasteRequest::Offer { offer, mime })
     }
 
@@ -1485,23 +1539,17 @@ impl Dispatch<wl_touch::WlTouch, u32> for State {
     }
 }
 
-impl Dispatch<wl_data_source::WlDataSource, CopyText> for State {
+impl Dispatch<wl_data_source::WlDataSource, Copied> for State {
     fn event(
         state: &mut Self,
         source: &wl_data_source::WlDataSource,
         event: wl_data_source::Event,
-        data: &CopyText,
+        data: &Copied,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         match event {
-            wl_data_source::Event::Send { mime_type, fd }
-                if TEXT_MIMES.contains(&mime_type.as_str())
-                    || mime_type == SECRET_MIME
-                    || mime_type == data.tag =>
-            {
-                serve_as(&mime_type, &data.text, fd);
-            }
+            wl_data_source::Event::Send { mime_type, fd } => data.serve(mime_type, fd),
             wl_data_source::Event::Cancelled => {
                 if let Some(seat) = state.seats.get_mut(&data.seat) {
                     if seat
@@ -1571,7 +1619,7 @@ impl Dispatch<wl_data_device::WlDataDevice, u32> for State {
 struct OfferTypes {
     /// Whether the offer carries a list of files or links.
     list: AtomicBool,
-    /// Preferred text MIME name, exactly as advertised.
+    /// Preferred text MIME name and those of images, exactly as advertised.
     text: BestMime,
     /// The opaque core copy tag, if present (never a preferred paste type).
     tag: Mutex<Option<String>>,

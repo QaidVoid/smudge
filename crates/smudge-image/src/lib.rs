@@ -27,6 +27,8 @@
 //! [`load_image_display`] keeps the source and decodes it at the sizes it is
 //! drawn at, for grids of thumbnails and for photos in a window.
 //!
+//! `copy_image` and [`paste_image`] take an image to and from the clipboard.
+//!
 //! # Examples
 //!
 //! Give the source directly to an image widget. The background shows until
@@ -56,6 +58,7 @@
 #[cfg(any(feature = "gif", feature = "png", feature = "webp"))]
 mod animation;
 mod cache;
+mod clipboard;
 mod decode;
 mod display;
 #[cfg(feature = "ico")]
@@ -82,6 +85,9 @@ use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 
 use cache::{Cache, Key, Request};
 
+pub use clipboard::paste_image;
+#[cfg(feature = "png")]
+pub use clipboard::{copy_image, copy_image_with_text};
 pub use display::{DisplayImage, DisplayView, load_image_bytes_display, load_image_display};
 
 #[cfg(fuzzing)]

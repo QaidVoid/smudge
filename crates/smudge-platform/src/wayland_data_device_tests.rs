@@ -23,10 +23,11 @@ use wayland_client::protocol::{
 use wayland_client::{ConnectError, Connection, Dispatch, Proxy, QueueHandle, WEnum};
 
 use super::{
-    CopyText, DragOffer, DragState, OfferTypes, PasteRequest, PendingCopy, PendingSource,
-    READ_POLL, Seat, State,
+    Copied, DragOffer, DragState, OfferTypes, PasteRequest, PendingCopy, PendingSource, READ_POLL,
+    Seat, State,
 };
-use crate::exchange::{Dragged, Hears, LIST_LIMIT, Part};
+use crate::clipboard::BestMime;
+use crate::exchange::{Content, Dragged, Hears, LIST_LIMIT, Part};
 
 fn simulate_drag(list: bool) -> Option<impl FnMut(wl_data_device::Event) -> Vec<InputEvent>> {
     // A closed peer gives the inert proxies a backend without a compositor.
@@ -319,7 +320,7 @@ fn only_a_secret_is_offered_with_the_mark_that_histories_respect() {
         seat.device = device;
         seat.focused = true;
         seat.serial = Some(1);
-        let copy = state.begin_copy(Arc::from("hunter2"), secret, &queue);
+        let copy = state.begin_copy(Content::text("hunter2".into(), secret), &queue);
         let copy = copy.expect("a focused seat takes a copy");
         conn.flush().expect("the compositor reads");
         let mut told = [0; 4096];
@@ -348,10 +349,12 @@ fn only_a_secret_is_offered_with_the_mark_that_histories_respect() {
         let held = crate::clipboard::read_to_end_with(
             reader,
             Duration::from_secs(1),
+            Duration::from_secs(1),
             32,
             None::<fn() -> bool>,
         );
-        assert_eq!(held.as_deref(), Some(b"secret".as_slice()));
+        let wanted: &[u8] = if secret { b"secret" } else { b"" };
+        assert_eq!(held.as_deref(), Some(wanted));
     }
 }
 
@@ -384,7 +387,7 @@ fn copy_refuses_a_lost_focus_even_when_another_seat_keeps_focus() {
     );
     assert!(
         state
-            .begin_copy(Arc::from("not copied"), false, &queue)
+            .begin_copy(Content::text("not copied".into(), false), &queue)
             .is_none()
     );
     assert!(state.seats[&8].focused);
@@ -402,11 +405,11 @@ fn owned_text_is_pasted_directly_even_when_the_offer_cannot_be_read() {
     seat.selection = Some(wl_data_offer::WlDataOffer::inert(backend.clone()));
     seat.source = Some((
         wl_data_source::WlDataSource::inert(backend),
-        Arc::from("owned text"),
+        Content::text("owned text".into(), false),
     ));
     assert!(matches!(
-        seat.paste_request(),
-        Some(PasteRequest::Local("owned text"))
+        seat.paste_request(BestMime::get),
+        Some(PasteRequest::Local(own)) if own.own_text() == Some("owned text")
     ));
 }
 
@@ -449,6 +452,7 @@ fn copy_paste_pipe_can_service_a_source_while_it_waits() {
     let received = crate::clipboard::read_to_end_with(
         reader,
         Duration::from_secs(1),
+        Duration::from_secs(1),
         32,
         Some(|| {
             calls += 1;
@@ -485,14 +489,14 @@ fn compositor_rejection_keeps_the_old_source_and_reports_failed_cut() {
     let queue = conn.new_event_queue::<State>().handle();
     let registry = conn.display().get_registry(&queue, ());
     let manager: wl_data_device_manager::WlDataDeviceManager = registry.bind(1, 3, &queue, ());
-    let old_data = CopyText::new(7, Arc::from("old clipboard"));
+    let old_data = Copied::new(7, Content::text("old clipboard".into(), false));
     let old = manager.create_data_source(&queue, old_data.clone());
-    let new_data = CopyText::new(7, Arc::from("selected text"));
+    let new_data = Copied::new(7, Content::text("selected text".into(), false));
     let new = manager.create_data_source(&queue, new_data.clone());
     assert_ne!(old.id(), new.id());
     let seat = state.seats.get_mut(&7).expect("seat");
     seat.focused = true;
-    seat.source = Some((old.clone(), old_data.text));
+    seat.source = Some((old.clone(), old_data.content));
     let barrier = Arc::new(AtomicBool::new(true));
     seat.pending = Some(PendingSource {
         source: new.clone(),
@@ -516,8 +520,8 @@ fn compositor_rejection_keeps_the_old_source_and_reports_failed_cut() {
     assert!(!state.finish_copy(pending, true));
     assert!(old.is_alive());
     assert!(matches!(
-        state.seats[&7].paste_request(),
-        Some(PasteRequest::Local("old clipboard"))
+        state.seats[&7].paste_request(BestMime::get),
+        Some(PasteRequest::Local(own)) if own.own_text() == Some("old clipboard")
     ));
 }
 
@@ -529,15 +533,15 @@ fn selection_must_echo_this_copy_not_an_unrelated_offer() {
     let queue = conn.new_event_queue::<State>().handle();
     let registry = conn.display().get_registry(&queue, ());
     let manager: wl_data_device_manager::WlDataDeviceManager = registry.bind(1, 3, &queue, ());
-    let copy_text: Arc<str> = Arc::from("clipboard");
-    let unrelated = CopyText::new(7, Arc::clone(&copy_text)).tag;
+    let copy_text = Content::text("clipboard".into(), false);
+    let unrelated = Copied::new(7, Arc::clone(&copy_text)).tag;
     for (sync, offer, matching, leave, success) in [
         (true, false, false, false, false),
         (true, true, false, false, false),
         (false, true, true, false, false),
         (true, true, true, true, true),
     ] {
-        let data = CopyText::new(7, Arc::clone(&copy_text));
+        let data = Copied::new(7, Arc::clone(&copy_text));
         assert_ne!(data.tag, unrelated);
         let tag = data.tag.clone();
         let source = manager.create_data_source(&queue, data.clone());
@@ -583,8 +587,8 @@ fn selection_must_echo_this_copy_not_an_unrelated_offer() {
         );
     }
     assert!(matches!(
-        state.seats[&7].paste_request(),
-        Some(PasteRequest::Local("clipboard"))
+        state.seats[&7].paste_request(BestMime::get),
+        Some(PasteRequest::Local(own)) if own.own_text() == Some("clipboard")
     ));
 }
 
@@ -598,7 +602,7 @@ fn losing_focus_before_an_unseen_acceptance_keeps_the_source_without_cutting() {
     let manager: wl_data_device_manager::WlDataDeviceManager = registry.bind(1, 3, &queue, ());
     state.manager = Some(manager.clone());
     state.keyboard_seat = Some(7);
-    let data = CopyText::new(7, Arc::from("selected text"));
+    let data = Copied::new(7, Content::text("selected text".into(), false));
     let source = manager.create_data_source(&queue, data.clone());
     let seat = state.seats.get_mut(&7).expect("seat");
     seat.focused = true;
@@ -621,7 +625,7 @@ fn losing_focus_before_an_unseen_acceptance_keeps_the_source_without_cutting() {
         "Weston may have handed this source to the next focused app"
     );
     assert!(!matches!(
-        state.seats[&7].paste_request(),
+        state.seats[&7].paste_request(BestMime::get),
         Some(PasteRequest::Local(_))
     ));
 
@@ -640,6 +644,7 @@ fn losing_focus_before_an_unseen_acceptance_keeps_the_source_without_cutting() {
     let received = crate::clipboard::read_to_end_with(
         reader,
         Duration::from_secs(1),
+        Duration::from_secs(1),
         32,
         None::<fn() -> bool>,
     );
@@ -656,8 +661,8 @@ fn losing_focus_before_an_unseen_acceptance_keeps_the_source_without_cutting() {
     state.seats.get_mut(&7).expect("seat").focused = true;
     state.settle_copies();
     assert!(matches!(
-        state.seats[&7].paste_request(),
-        Some(PasteRequest::Local("selected text"))
+        state.seats[&7].paste_request(BestMime::get),
+        Some(PasteRequest::Local(own)) if own.own_text() == Some("selected text")
     ));
 }
 
@@ -669,7 +674,7 @@ fn an_unsynced_attempt_is_bounded_until_a_focused_barrier_resolves_it() {
     let queue = conn.new_event_queue::<State>().handle();
     let registry = conn.display().get_registry(&queue, ());
     let manager: wl_data_device_manager::WlDataDeviceManager = registry.bind(1, 3, &queue, ());
-    let data = CopyText::new(7, Arc::from("first copy"));
+    let data = Copied::new(7, Content::text("first copy".into(), false));
     let source = manager.create_data_source(&queue, data.clone());
     state.manager = Some(manager);
     state.keyboard_seat = Some(7);
@@ -692,7 +697,7 @@ fn an_unsynced_attempt_is_bounded_until_a_focused_barrier_resolves_it() {
     assert!(source.is_alive());
     assert!(
         state
-            .begin_copy(Arc::from("second copy"), false, &queue)
+            .begin_copy(Content::text("second copy".into(), false), &queue)
             .is_none()
     );
     barrier.store(true, Ordering::Relaxed);
@@ -781,7 +786,7 @@ fn a_refocus_enter_cannot_settle_before_its_selection_arrives() {
     let registry = conn.display().get_registry(&queue, ());
     let manager: wl_data_device_manager::WlDataDeviceManager = registry.bind(1, 3, &queue, ());
     for matching in [false, true] {
-        let data = CopyText::new(7, Arc::from("hidden successful copy"));
+        let data = Copied::new(7, Content::text("hidden successful copy".into(), false));
         let source = manager.create_data_source(&queue, data.clone());
         let old_barrier = Arc::new(AtomicBool::new(true));
         let seat = state.seats.get_mut(&7).expect("seat");

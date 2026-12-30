@@ -7,13 +7,16 @@ use std::io::Write;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::rc::Rc;
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use smudge_core::clipboard;
+use smudge_core::clipboard::{self, Clipboard, CopiedImage};
 use smudge_core::dropped_file::DroppedFile;
 use smudge_core::element::Element;
 use smudge_core::geometry::{Rect, Size};
+use smudge_core::image::Image;
 use smudge_core::input::Handled;
 use smudge_core::reactive::Owner;
 use smudge_core::style::{pct, px};
@@ -22,7 +25,9 @@ use smudge_core::window::{
     self, KeyboardInteractivity, LayerAttributes, PopupPlace, SurfaceRole, WindowAttributes,
     WindowHandle,
 };
+use smudge_image::{copy_image_with_text, paste_image};
 use smudge_platform::run_with;
+use smudge_test::Harness;
 use wayland_server::protocol::wl_data_device::{self, WlDataDevice};
 use wayland_server::protocol::wl_data_device_manager::{self, DndAction, WlDataDeviceManager};
 use wayland_server::protocol::wl_data_offer::{self, WlDataOffer};
@@ -74,6 +79,22 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         an_app_pastes_its_own_text_without_a_pipe,
     ),
     ("a_secret_is_marked_as_one", a_secret_is_marked_as_one),
+    (
+        "images_go_from_one_app_to_another",
+        images_go_from_one_app_to_another,
+    ),
+    (
+        "an_app_goes_on_while_a_program_sends_half_an_image",
+        an_app_goes_on_while_a_program_sends_half_an_image,
+    ),
+    (
+        "an_app_that_ends_still_gives_all_of_its_image",
+        an_app_that_ends_still_gives_all_of_its_image,
+    ),
+    (
+        "two_apps_share_an_image_on_a_real_compositor",
+        two_apps_share_an_image_on_a_real_compositor,
+    ),
     (
         "a_copy_names_the_newest_press_of_its_seat",
         a_copy_names_the_newest_press_of_its_seat,
@@ -752,6 +773,84 @@ fn an_app_with_a_clipboard_binds_each_device_once() -> Result<(), String> {
     Ok(())
 }
 
+fn images_go_from_one_app_to_another() -> Result<(), String> {
+    let (compositor, mut one, mut other) = pair("images");
+    assert_eq!(ask(&mut one, "image 700"), "copied true");
+    assert_eq!(ask(&mut one, "picture"), "pasted picture 700 true");
+    assert_eq!(compositor.with(|desk| desk.data.asked.len()), 0);
+    compositor.with(|desk| {
+        desk.blur(0, 0);
+        desk.focus(0, 6, 1);
+    });
+    settle(&compositor, &mut other);
+    assert_eq!(ask(&mut other, "picture"), "pasted picture 700 true");
+    assert_eq!(ask(&mut other, "paste"), "pasted caption");
+    let asked = compositor.with(|desk| desk.data.asked.clone());
+    assert_eq!(asked, ["image/png", TEXT]);
+    assert_eq!(ask(&mut other, "copy text"), "copied true");
+    assert_eq!(ask(&mut other, "picture"), "pasted no picture");
+    assert!(one.finish() && other.finish());
+    Ok(())
+}
+
+fn an_app_goes_on_while_a_program_sends_half_an_image() -> Result<(), String> {
+    let (compositor, mut client) = holding("half-images");
+    let png = ["text/html", "image/bmp", "IMAGE/PNG"].map(String::from);
+    compositor.with(move |desk| {
+        desk.data.put(0, Origin::Check, png.to_vec());
+        desk.tell_clipboard(0, 0);
+    });
+    settle(&compositor, &mut client);
+    let bytes = encoded(300);
+    for stays in [false, true] {
+        client.say("picture");
+        let mut writer = pipe(&compositor);
+        let half = &bytes[..bytes.len() / 2];
+        writer.write_all(half).expect("the app reads");
+        settle(&compositor, &mut client);
+        let writer = stays.then_some(writer);
+        assert_says(&client, &["pasted no picture"]);
+        if let Some(mut writer) = writer {
+            assert!(writer.write_all(&bytes).is_err(), "the app let go of it");
+        }
+    }
+    client.say("picture");
+    pipe(&compositor)
+        .write_all(&bytes)
+        .expect("the app reads all of it");
+    assert_says(&client, &["pasted picture 300 true"]);
+    let asked = compositor.with(|desk| desk.data.asked.clone());
+    assert_eq!(asked, ["IMAGE/PNG"; 3]);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn an_app_that_ends_still_gives_all_of_its_image() -> Result<(), String> {
+    let (compositor, mut one, mut other) = pair("image-ends");
+    assert_eq!(ask(&mut one, "slow 300"), "copied true");
+    compositor.with(|desk| {
+        desk.blur(0, 0);
+        desk.focus(0, 6, 1);
+    });
+    settle(&compositor, &mut other);
+    other.say("picture");
+    compositor.wait("nobody asked for the image", |desk| {
+        (!desk.data.asked.is_empty()).then_some(())
+    });
+    settle(&compositor, &mut one);
+    assert!(one.finish());
+    assert_says(&other, &["pasted picture 300 true"]);
+    assert!(other.finish());
+    Ok(())
+}
+
+fn two_apps_share_an_image_on_a_real_compositor() -> Result<(), String> {
+    share("share-image", "image 700", "copied true", |other| {
+        ask(other, "picture") == "pasted picture 700 true"
+            && ask(other, "paste") == "pasted caption"
+    })
+}
+
 /// Starts an app that has the keyboard, for the check `name`, with something of the
 /// check on the clipboard.
 fn holding(name: &str) -> (Scripted, Client) {
@@ -961,6 +1060,13 @@ fn an_app_behind_another_one_copies_on_a_real_compositor() -> Result<(), String>
     assert!(
         arrived.is_some(),
         "the text of the app behind does not arrive"
+    );
+    assert_eq!(ask(&mut one, "image 200"), "copied true");
+    let arrived = || (ask(&mut other, "picture") == "pasted picture 200 true").then_some(());
+    let arrived = wait_for(arrived);
+    assert!(
+        arrived.is_some(),
+        "the image of the app behind does not arrive"
     );
     assert!(other.finish() && one.finish());
     Ok(())
@@ -1438,6 +1544,92 @@ thread_local! {
 }
 
 /// Runs `run` where the app's first window opens others.
+/// Returns an image of `side` by `side` pixels, which hardly gets shorter as a PNG.
+fn picture(side: u32) -> Image {
+    let mut state = side;
+    let mut pixels = Vec::new();
+    for _ in 0..side * side {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let [_, red, green, blue] = state.to_le_bytes();
+        pixels.extend([red, green, blue, 255]);
+    }
+    Image::from_premultiplied_rgba(side, side, pixels).expect("an image")
+}
+
+/// Copies an image of `side` by `side` pixels with a text into the clipboard of nobody,
+/// and returns what it holds then.
+fn copied(side: u32) -> CopiedImage {
+    /// Keeps what an app copies.
+    struct Keeps(Rc<RefCell<Option<CopiedImage>>>);
+
+    impl Clipboard for Keeps {
+        fn get(&mut self) -> Option<String> {
+            None
+        }
+
+        fn set(&mut self, _text: String) {}
+
+        fn try_set_image(&mut self, copy: CopiedImage) -> bool {
+            self.0.replace(Some(copy));
+            true
+        }
+    }
+
+    let kept = Rc::default();
+    let mut harness = Harness::new(4.0, 4.0, 1.0, panel);
+    harness
+        .app()
+        .set_clipboard(Box::new(Keeps(Rc::clone(&kept))));
+    harness.app().configure(|_| {
+        assert!(copy_image_with_text(&picture(side), "caption"));
+    });
+    kept.take().expect("the image was copied")
+}
+
+/// Returns that image as a PNG.
+pub(crate) fn encoded(side: u32) -> Vec<u8> {
+    let copied = copied(side);
+    (copied.encode)(&copied.image).expect("it encodes")
+}
+
+/// What [`encode_late`] returns.
+static LATE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+/// Takes as long as for an image that is very large.
+fn encode_late(_: &Image) -> Option<Vec<u8>> {
+    thread::sleep(Duration::from_millis(300));
+    LATE.lock().ok().map(|late| late.clone())
+}
+
+/// Copies or pastes an image as the `line` of a check says.
+pub(crate) fn pictures(line: &str) -> bool {
+    let side = |side: &str| side.parse().expect("a number");
+    match line.split_once(' ').unwrap_or((line, "")) {
+        ("image", size) => {
+            let done = copy_image_with_text(&picture(side(size)), "caption");
+            println!("copied {done}");
+        }
+        ("slow", size) => {
+            *LATE.lock().expect("nobody else has it") = encoded(side(size));
+            let copy = CopiedImage {
+                encode: encode_late,
+                ..copied(side(size))
+            };
+            let done = clipboard::with(|own| own.try_set_image(copy));
+            println!("copied {}", done == Some(true));
+        }
+        ("picture", _) => paste_image(|image| match image {
+            Some(image) => {
+                let is_same = image.pixels() == picture(image.width()).pixels();
+                println!("pasted picture {} {is_same}", image.height());
+            }
+            None => println!("pasted no picture"),
+        }),
+        _ => return false,
+    }
+    true
+}
+
 fn in_scope<T>(run: impl FnOnce() -> T) -> T {
     let scope = SCOPE.with_borrow(Clone::clone);
     scope.expect("the app runs").with(run)
@@ -1556,7 +1748,7 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
             turned
         };
         return Some(exit(run_with(attributes, build, move |_| {
-            listen_for(move |line| turns(line) || copies(line));
+            listen_for(move |line| turns(line) || pictures(line) || copies(line));
         })));
     }
     let window: WindowAttributes = overlay().size(Size::new(300.0, 100.0));
@@ -1572,5 +1764,7 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
             Handled::Yes
         })
     };
-    Some(exit(run_with(window, build, |_| listen_for(copies))))
+    Some(exit(run_with(window, build, |_| {
+        listen_for(|line| pictures(line) || copies(line));
+    })))
 }

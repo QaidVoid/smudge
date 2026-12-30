@@ -6,7 +6,8 @@ the bound name and repaint the field. It also dispatches synthetic clipboard
 events to check copy, cut and paste without using the system clipboard. A
 separate fixture drops a synthetic browser File into a canvas zone, reads its bytes and checks that drops outside a zone do not navigate. It also
 moves the page's focus from inside the drop handler and checks that the app
-hears it. Another fixture checks the first dark frame and a live preference change to
+hears it. One copies and pastes an image and drops a text and links, with a clipboard
+of the page in place of that of the system. Another fixture checks the first dark frame and a live preference change to
 light by reading the canvas, and one does the same for the languages of the
 browser. The last one compares the formats of the languages with those of the
 browser. The workspace gates do not run these tests.
@@ -20,7 +21,7 @@ unset GECKODRIVER CHROMEDRIVER GECKODRIVER_REMOTE CHROMEDRIVER_REMOTE NO_HEADLES
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner
 export GECKODRIVER=/path/to/geckodriver # Firefox
 # Or: export CHROMEDRIVER=/path/to/chromedriver
-cargo test --locked --manifest-path tests/web/Cargo.toml --target wasm32-unknown-unknown --test form --test theme --test files --test cascade --test language --test locale
+cargo test --locked --manifest-path tests/web/Cargo.toml --target wasm32-unknown-unknown --test form --test theme --test files --test exchange --test cascade --test language --test locale
 ```
 
 If the driver cannot locate the browser, set

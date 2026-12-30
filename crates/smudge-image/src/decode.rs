@@ -52,6 +52,26 @@ pub(super) fn decode_step(bytes: &[u8], step: u8) -> Result<Decoded, ImageError>
     decode_at(bytes, Resolution::Step(step))
 }
 
+/// The pixels that a pasted image may have. Screenshots of several monitors have more than
+/// what a load keeps.
+#[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "webp"))]
+const MAX_PASTED_BYTES: usize = 256 * 1024 * 1024;
+
+/// Decodes an image that another program sent at the source pixel grid.
+pub(super) fn decode_pasted(bytes: &[u8]) -> Result<Decoded, ImageError> {
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "webp"))]
+    return decode_with_budgets(
+        bytes,
+        Budgets {
+            resolution: Resolution::Full,
+            retained: MAX_PASTED_BYTES,
+            ..Budgets::default()
+        },
+    );
+    #[cfg(not(any(feature = "png", feature = "jpeg", feature = "gif", feature = "webp")))]
+    decode_with_budgets(bytes)
+}
+
 /// Reads the natural size of an image from the start of its bytes.
 pub(super) fn natural_size(bytes: &[u8]) -> Result<Raster, ImageError> {
     if bytes.starts_with(PNG) {

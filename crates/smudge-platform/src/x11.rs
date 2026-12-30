@@ -11,6 +11,7 @@ use std::mem;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -57,7 +58,7 @@ use self::selection::Selections;
 use self::window::News;
 use crate::backend::monitors::Monitors;
 use crate::backend::{Backend, BackendEvent, PlatformEvent, Waker};
-use crate::bell::Bell;
+use crate::bell::{Bell, Ringer};
 use crate::color_scheme::Watch;
 use crate::cursor_theme;
 use crate::driver::pane::Pane;
@@ -143,6 +144,8 @@ pub(crate) struct Shell {
     /// What is pressed.
     press: Cell<Option<Press>>,
     selections: RefCell<Selections>,
+    /// What ends the sleep of the run once a copied image is encoded.
+    ringer: Arc<Ringer>,
     /// What the graphics driver talks to the server through.
     #[cfg(feature = "gpu")]
     driver: lent::DriverConnection,
@@ -201,6 +204,7 @@ impl Shell {
     fn new(
         connection: RustConnection,
         screen: usize,
+        ringer: Arc<Ringer>,
         #[cfg(feature = "a11y")] waker: Waker,
     ) -> Result<Shell, PlatformError> {
         let names = [
@@ -310,6 +314,7 @@ impl Shell {
             news: Cell::default(),
             press: Cell::default(),
             selections: RefCell::default(),
+            ringer,
             #[cfg(feature = "gpu")]
             driver: lent::DriverConnection::default(),
             #[cfg(feature = "a11y")]
@@ -601,6 +606,7 @@ impl Prepared {
         let shell = Shell::new(
             connection,
             screen,
+            bell.ringer(),
             #[cfg(feature = "a11y")]
             waker.clone(),
         );
@@ -740,6 +746,7 @@ impl Run {
     fn drive(&mut self, driver: &mut Driver) -> Result<(), PlatformError> {
         loop {
             self.read()?;
+            self.shell.answer_waiting();
             self.shell.end_stalled();
             self.shell.end_late_drop();
             self.answer_drag(driver);

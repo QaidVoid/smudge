@@ -5,6 +5,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
+#[cfg(feature = "web-images")]
+use smudge_core::clipboard::{CopiedImage, PastedImage, Reading};
 use smudge_core::input::ClipboardAction;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{
@@ -55,6 +57,16 @@ impl Clipboard for BrowserClipboard {
 
     fn try_set_for_cut(&mut self, text: String) -> bool {
         self.write(text, true)
+    }
+
+    #[cfg(feature = "web-images")]
+    fn try_set_image(&mut self, copy: CopiedImage) -> bool {
+        self.write_image(copy)
+    }
+
+    #[cfg(feature = "web-images")]
+    fn read_image(&mut self, types: &'static [&'static str]) -> Reading<PastedImage> {
+        self.image(types)
     }
 
     fn has_text(&mut self) -> bool {
@@ -189,6 +201,10 @@ impl BrowserClipboard {
         dispatch(action);
     }
 }
+
+#[cfg(feature = "web-images")]
+#[path = "web_clipboard/images.rs"]
+mod images;
 
 /// Requests an asynchronous write of `text` through the browser's
 /// clipboard API, for a copy that runs outside a clipboard event.

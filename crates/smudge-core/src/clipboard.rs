@@ -1,9 +1,9 @@
-//! The clipboard an application's widgets copy text through.
+//! The clipboard an application's widgets copy text and images through.
 //!
 //! An [`App`](crate::App) holds one clipboard, installed with
 //! [`App::set_clipboard`](crate::App::set_clipboard). The windowing layer
 //! installs one that reaches the system clipboard; a test installs a
-//! [`MemoryClipboard`], which keeps its text in memory and shares it through
+//! [`MemoryClipboard`], which keeps its content in memory and shares it through
 //! [`MemoryClipboard::clone`]. Widget code reaches whichever one is installed
 //! with [`with`], which finds the clipboard of the app the running code
 //! belongs to, the same way timers find their clock.
@@ -20,12 +20,13 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 use crate::channel::{self, UiSender};
+use crate::image::Image;
 use crate::reactive::runtime;
 
-/// The clipboard text is copied and pasted through.
+/// The clipboard that text and images are copied and pasted through.
 ///
-/// A clipboard holds at most one piece of text. Putting text on it replaces
-/// what it held; reading it leaves the text there.
+/// A clipboard holds one copy, which is a text, an image or an image with a text.
+/// Another copy replaces it, and reading it leaves it there.
 pub trait Clipboard {
     /// Returns the text on the clipboard, or `None` when it holds none or
     /// cannot be read.
@@ -94,6 +95,27 @@ pub trait Clipboard {
         None
     }
 
+    /// Copies an image, and the text beside it if there is one, in place of what the
+    /// clipboard holds. Returns whether the clipboard takes them.
+    ///
+    /// The clipboard calls [`CopiedImage::encode`] on a thread of its own once another
+    /// program wants the image. The default takes no image and leaves the clipboard
+    /// alone.
+    fn try_set_image(&mut self, copy: CopiedImage) -> bool {
+        let _ = copy;
+        false
+    }
+
+    /// Reads the image on the clipboard, which another program can have in several
+    /// formats. `types` has the MIME types that the app can decode, the best one first.
+    ///
+    /// The bytes come from another program and are not checked. The default has no
+    /// image.
+    fn read_image(&mut self, types: &'static [&'static str]) -> Reading<PastedImage> {
+        let _ = types;
+        Reading::Done(None)
+    }
+
     /// Returns whether there is text to paste.
     ///
     /// A system that tells the person about each read answers this without
@@ -105,16 +127,37 @@ pub trait Clipboard {
     }
 }
 
-/// What a clipboard answers to [`Clipboard::read`].
-pub enum Reading {
-    /// The text, or `None` when there is none.
-    Done(Option<String>),
-    /// The text comes later. The function starts to wait for it and returns at
-    /// once. It sends one answer, which is `None` when no text comes.
-    Waits(Box<dyn FnOnce(UiSender<Option<String>>)>),
+/// An image that an app copies.
+#[derive(Clone, Debug)]
+pub struct CopiedImage {
+    /// The image.
+    pub image: Image,
+    /// What a program that takes no images gets instead.
+    pub text: Option<String>,
+    /// Returns the image as a PNG, which can take long for a large one.
+    pub encode: fn(&Image) -> Option<Vec<u8>>,
 }
 
-impl std::fmt::Debug for Reading {
+/// An image that an app pastes.
+#[derive(Clone, Debug)]
+pub enum PastedImage {
+    /// The image that the app itself copied.
+    Own(Image),
+    /// What another program sent, in one of the formats that the app asked for.
+    Encoded(Vec<u8>),
+}
+
+/// What a clipboard answers to [`Clipboard::read`] with a text, and to
+/// [`Clipboard::read_image`] with an image.
+pub enum Reading<T = String> {
+    /// The content, or `None` when there is none.
+    Done(Option<T>),
+    /// The content comes later. The function starts to wait for it and returns at
+    /// once. It sends one answer, which is `None` when nothing comes.
+    Waits(Box<dyn FnOnce(UiSender<Option<T>>)>),
+}
+
+impl<T> std::fmt::Debug for Reading<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.pad(match self {
             Reading::Done(_) => "Done",
@@ -123,7 +166,7 @@ impl std::fmt::Debug for Reading {
     }
 }
 
-/// A clipboard that keeps its text in memory.
+/// A clipboard that keeps its text and its image in memory.
 ///
 /// A test installs one through
 /// [`App::set_clipboard`](crate::App::set_clipboard) and keeps a clone, which
@@ -144,17 +187,26 @@ impl std::fmt::Debug for Reading {
 /// ```
 #[derive(Clone, Default)]
 pub struct MemoryClipboard {
-    /// The text the clipboard holds, shared with every clone.
-    text: Rc<RefCell<Option<String>>>,
+    /// The text and the image the clipboard holds, shared with every clone.
+    held: Rc<RefCell<(Option<String>, Option<Image>)>>,
 }
 
 impl Clipboard for MemoryClipboard {
     fn get(&mut self) -> Option<String> {
-        self.text.borrow().clone()
+        self.held.borrow().0.clone()
     }
 
     fn set(&mut self, text: String) {
-        *self.text.borrow_mut() = Some(text);
+        self.held.replace((Some(text), None));
+    }
+
+    fn try_set_image(&mut self, copy: CopiedImage) -> bool {
+        self.held.replace((copy.text, Some(copy.image)));
+        true
+    }
+
+    fn read_image(&mut self, _types: &'static [&'static str]) -> Reading<PastedImage> {
+        Reading::Done(self.held.borrow().1.clone().map(PastedImage::Own))
     }
 }
 
@@ -210,8 +262,21 @@ pub fn read_selection(done: impl FnOnce(Option<String>) + 'static) {
     finish(reading.flatten(), done);
 }
 
-/// Hands the text of `reading` to `done`, now or once it is there.
-fn finish(reading: Option<Reading>, done: impl FnOnce(Option<String>) + 'static) {
+/// Reads the image on the clipboard of the app as [`read`] does the text, and hands it
+/// to `done`, not decoded yet if it is of another program. `types` has the MIME types
+/// that the app can decode, the best one first.
+///
+/// This is for a crate that brings decoders. An app calls `paste_image` of the
+/// `smudge-image` crate.
+pub fn read_image(
+    types: &'static [&'static str],
+    done: impl FnOnce(Option<PastedImage>) + 'static,
+) {
+    finish(with(|clipboard| clipboard.read_image(types)), done);
+}
+
+/// Hands the content of `reading` to `done`, now or once it is there.
+fn finish<T: Send + 'static>(reading: Option<Reading<T>>, done: impl FnOnce(Option<T>) + 'static) {
     match reading {
         None => done(None),
         Some(Reading::Done(text)) => done(text),

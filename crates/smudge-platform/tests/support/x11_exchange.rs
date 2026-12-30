@@ -45,6 +45,14 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         text_of_any_length_goes_between_x11_apps,
     ),
     (
+        "images_go_between_x11_apps_and_other_programs",
+        images_go_between_x11_apps_and_other_programs,
+    ),
+    (
+        "an_x11_app_that_ends_still_gives_all_of_its_image",
+        an_x11_app_that_ends_still_gives_all_of_its_image,
+    ),
+    (
         "an_x11_app_outlives_a_paste_from_a_broken_program",
         an_x11_app_outlives_a_paste_from_a_broken_program,
     ),
@@ -196,7 +204,12 @@ impl Other<'_> {
 
     /// Asks the owner of `selection` for `target`, and returns what came.
     fn ask(&self, selection: &str, target: Atom) -> Option<Vec<u8>> {
-        let (selection, property) = (self.atom(selection), self.atom("TAKEN"));
+        self.ask_into("TAKEN", selection, target)
+    }
+
+    /// Does that with `property`, which leaves alone what still comes in another one.
+    fn ask_into(&self, property: &str, selection: &str, target: Atom) -> Option<Vec<u8>> {
+        let (selection, property) = (self.atom(selection), self.atom(property));
         let time = x11rb::CURRENT_TIME;
         let asked =
             self.connection
@@ -352,6 +365,22 @@ fn exchange_copies(session: &Wayland, on_x11: Command) -> bool {
         }
     }
     assert!(lost.len() < ROUNDS, "{lost:#?}");
+
+    let on_x11 = on_x11.as_mut().expect("the first round starts it");
+    says(&mut on_wayland, "image 700", "copied true");
+    turn();
+    says(on_x11, "picture", "pasted picture 700 true");
+    for round in 0..ROUNDS {
+        says(on_x11, "image 600", "copied true");
+        thread::sleep(Duration::from_millis(100 << round));
+        turn();
+        let wanted = "pasted picture 600 true";
+        match asks(&mut on_wayland, "picture", wanted, Duration::from_secs(5)) {
+            Ok(()) => break,
+            Err(said) => assert!(round + 1 < ROUNDS, "{said:?} instead of {wanted}"),
+        }
+        turn();
+    }
     true
 }
 
@@ -475,6 +504,133 @@ fn text_of_any_length_goes_between_x11_apps() -> Result<(), String> {
     for client in [own, twin] {
         assert!(client.finish(), "a client ended with an error");
     }
+    Ok(())
+}
+
+fn images_go_between_x11_apps_and_other_programs() -> Result<(), String> {
+    let bare = Bare::start("images-x11")?;
+    let start = || {
+        let client = Client::start(bare.command("exchanges"));
+        skip_to(&client, "ready");
+        client
+    };
+    let (mut own, mut twin) = (start(), start());
+    own.say("image 700");
+    skip_to(&own, "copied true");
+    for client in [&mut own, &mut twin] {
+        client.say("picture");
+        skip_to(client, "pasted picture 700 true");
+    }
+    twin.say("paste");
+    skip_to(&twin, "pasted 7 false");
+
+    // Another program asks for the image before it is encoded, and for the text meanwhile.
+    let other = Other::new(&bare);
+    let (png, text, taken) = (
+        other.atom("image/png"),
+        other.atom("UTF8_STRING"),
+        other.atom("TAKEN"),
+    );
+    let bytes = crate::data::encoded(200);
+    own.say("slow 200");
+    skip_to(&own, "copied true");
+    let list = other.ask("CLIPBOARD", other.atom("TARGETS"));
+    let list = list.expect("the app lists its types");
+    let first = list.as_chunks::<4>().0.get(2);
+    assert_eq!(first.map(|kind| u32::from_ne_bytes(*kind)), Some(png));
+    let (selection, time) = (other.atom("CLIPBOARD"), x11rb::CURRENT_TIME);
+    let asked = bare
+        .connection
+        .convert_selection(other.window, selection, png, taken, time);
+    asked.expect("the server listens");
+    assert_eq!(
+        other.ask_into("BESIDE", "CLIPBOARD", text).as_deref(),
+        Some(&b"caption"[..])
+    );
+    other.wait("image", |event| match event {
+        Event::SelectionNotify(event) => {
+            (event.target == png && event.property == taken).then_some(())
+        }
+        _ => None,
+    });
+    assert_eq!(other.ask("CLIPBOARD", png), Some(bytes.clone()));
+
+    // A copy that goes before it is encoded is refused.
+    own.say("slow 200");
+    skip_to(&own, "copied true");
+    let asked = bare
+        .connection
+        .convert_selection(other.window, selection, png, taken, time);
+    asked.expect("the server listens");
+    bare.connection.flush().expect("the server lives");
+    own.say("copy 3");
+    skip_to(&own, "copied true");
+    assert_eq!(other.ask("CLIPBOARD", png), None);
+
+    // Another program has an image, of which half comes before it stops.
+    other.own("CLIPBOARD");
+    for is_whole in [true, false] {
+        own.say("picture");
+        let asked = other.asked();
+        let kind = AtomEnum::ATOM.into();
+        other.put_atoms(asked.requestor, asked.property, kind, &[text, png]);
+        other.answer(&asked, true);
+        let asked = other.asked();
+        assert_eq!(asked.target, png);
+        if is_whole {
+            other.put(asked.requestor, asked.property, png, &bytes);
+        } else {
+            let length = [bytes.len() as u32];
+            other.put_atoms(asked.requestor, asked.property, other.atom("INCR"), &length);
+        }
+        other.answer(&asked, true);
+        if is_whole {
+            skip_to(&own, "pasted picture 200 true");
+        } else {
+            own.say("select 5");
+            skip_to(&own, "copied true");
+            skip_to(&own, "pasted no picture");
+        }
+    }
+    for client in [own, twin] {
+        assert!(client.finish(), "a client ended with an error");
+    }
+    Ok(())
+}
+
+fn an_x11_app_that_ends_still_gives_all_of_its_image() -> Result<(), String> {
+    let bare = Bare::start("image-ends-x11")?;
+    let mut own = Client::start(bare.command("exchanges"));
+    skip_to(&own, "ready");
+    own.say("slow 400");
+    skip_to(&own, "copied true");
+    let other = Other::new(&bare);
+    let (png, incr) = (other.atom("image/png"), other.atom("INCR"));
+    let (selection, taken) = (other.atom("CLIPBOARD"), other.atom("TAKEN"));
+    let time = x11rb::CURRENT_TIME;
+    let asked = bare
+        .connection
+        .convert_selection(other.window, selection, png, taken, time);
+    asked.expect("the server listens");
+    let text = other.atom("UTF8_STRING");
+    let text = other.ask_into("BESIDE", "CLIPBOARD", text);
+    assert!(text.is_some(), "the app heard of both");
+    let ends = thread::spawn(move || own.finish());
+    other.wait("image", |event| match event {
+        Event::SelectionNotify(event) => (event.target == png).then_some(()),
+        _ => None,
+    });
+    let any = AtomEnum::ANY;
+    let first = bare
+        .connection
+        .get_property(true, other.window, taken, any, 0, 1);
+    let first = first.expect("the server listens").reply();
+    assert_eq!(first.expect("the window is there").type_, incr);
+    assert_eq!(other.take_parts(), crate::data::encoded(400).len());
+    assert!(
+        ends.join().expect("it ends"),
+        "the client ended with an error"
+    );
     Ok(())
 }
 
@@ -1039,6 +1195,9 @@ fn exchanges(takes_text: bool) -> ExitCode {
         .size(Size::new(200.0, 100.0));
     exit(run_with(attributes, build, |_| {
         listen_for(|line| {
+            if crate::data::pictures(line) {
+                return true;
+            }
             let words: Vec<&str> = line.split(' ').collect();
             let text = |length: &str| "x".repeat(length.parse().expect("a length"));
             let copied = |done: Option<bool>| println!("copied {}", done == Some(true));

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use smudge_core::channel::UiSender;
-use smudge_core::clipboard::{Clipboard, Reading};
+use smudge_core::clipboard::{Clipboard, CopiedImage, PastedImage, Reading};
 use smudge_core::diagnostics::warn;
 use web_time::Instant;
 use x11rb::NONE;
@@ -26,8 +26,8 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use super::Shell;
 use crate::exchange::{
-    LATER_TIMEOUT, Part, READ_LIMIT, READ_TIMEOUT, SECRET_MIME, SEND_STALL, TEXT_MIMES, offered,
-    text_of,
+    Content, IMAGE_STALL, IMAGE_TIMEOUT, LATER_TIMEOUT, PNG_MIME, Part, READ_LIMIT, READ_TIMEOUT,
+    SEND_STALL, TEXT_MIMES, text_of,
 };
 
 /// The most bytes that one property carries. More of them go in parts.
@@ -51,6 +51,15 @@ const TURNS: usize = 8;
 /// How long the app stays for a program that keeps the clipboard when it ends.
 const HAND_OVER: Duration = Duration::from_millis(200);
 
+/// How long the app then stays for those that still take content from it.
+const LAST_SENDS: Duration = Duration::from_secs(2);
+
+/// How long another program waits for an image that the app still encodes.
+const ENCODING: Duration = Duration::from_secs(30);
+
+/// How often the app looks whether an image is encoded while it waits for something else.
+const LOOK: Duration = Duration::from_millis(5);
+
 /// What the app has and gets of the selections.
 #[derive(Default)]
 pub(super) struct Selections {
@@ -58,6 +67,8 @@ pub(super) struct Selections {
     window: Option<Window>,
     owned: Vec<Owned>,
     sends: Vec<Sending>,
+    /// Who asked for an image that is not encoded yet, and until when they wait.
+    waiting: Vec<(SelectionRequestEvent, Instant)>,
     /// What the app reads, of which the first one is under way.
     reads: VecDeque<Read>,
     /// How many reads have begun.
@@ -72,8 +83,33 @@ pub(super) struct Selections {
 struct Owned {
     selection: Atom,
     /// The content for each type, the best one first.
-    types: Vec<(Atom, Arc<[u8]>)>,
-    is_secret: bool,
+    types: Vec<(Atom, Offered)>,
+    /// What the app itself gets.
+    content: Option<Arc<Content>>,
+}
+
+/// What the app offers under a type.
+pub(super) enum Offered {
+    /// These bytes.
+    Bytes(Arc<[u8]>),
+    /// The copied image, which is encoded once somebody asks for it.
+    Image(Arc<Content>),
+}
+
+impl Selections {
+    /// Returns the image offered under `selection` that is still to be encoded, and its
+    /// type.
+    fn unencoded(&self, selection: Atom) -> Option<(Atom, &Arc<Content>)> {
+        let mut owned = self.owned.iter();
+        let owned = owned.find(|one| one.selection == selection)?;
+        owned
+            .types
+            .iter()
+            .find_map(|(kind, offered)| match offered {
+                Offered::Image(content) if !content.is_encoded() => Some((*kind, content)),
+                _ => None,
+            })
+    }
 }
 
 /// Content that goes to another program in parts.
@@ -121,6 +157,8 @@ enum Step {
 enum Answer {
     /// The app, in a later frame.
     Later(UiSender<Option<String>>),
+    /// The app, in a later frame, which can decode these types.
+    Image(&'static [&'static str], UiSender<Option<PastedImage>>),
     /// The app, which waits.
     Now,
     /// The drag that is over the app, which has this part.
@@ -133,6 +171,14 @@ impl Read {
         match self.answer {
             Answer::Drag(part) => part.limit(),
             _ => READ_LIMIT,
+        }
+    }
+
+    /// Returns how long the other program may say nothing.
+    fn stall(&self) -> Duration {
+        match self.answer {
+            Answer::Image(..) => IMAGE_STALL,
+            _ => READ_TIMEOUT,
         }
     }
 }
@@ -175,8 +221,8 @@ impl Shell {
     pub(super) fn offer(
         &self,
         selection: Atom,
-        types: Vec<(Atom, Arc<[u8]>)>,
-        is_secret: bool,
+        types: Vec<(Atom, Offered)>,
+        content: Option<Arc<Content>>,
     ) -> bool {
         let Some(window) = self.exchange() else {
             return false;
@@ -189,12 +235,13 @@ impl Shell {
             warn("the X server refused the content that the app offers");
             return false;
         }
+        self.refuse_waiting(selection);
         let mut selections = self.selections.borrow_mut();
         selections.owned.retain(|one| one.selection != selection);
         selections.owned.push(Owned {
             selection,
             types,
-            is_secret,
+            content,
         });
         true
     }
@@ -213,13 +260,78 @@ impl Shell {
     /// Notes that another program offers something under `selection`.
     pub(super) fn hear_selection_clear(&self, owner: Window, selection: Atom) {
         if self.is_exchange(owner) {
+            self.refuse_waiting(selection);
             let mut selections = self.selections.borrow_mut();
             selections.owned.retain(|one| one.selection != selection);
         }
     }
 
-    /// Gives another program what it asks for.
+    /// Gives another program what it asks for, once that is there.
     pub(super) fn hear_selection_request(&self, event: &SelectionRequestEvent) {
+        let mut selections = self.selections.borrow_mut();
+        let image = selections.unencoded(event.selection);
+        let image = image.filter(|(kind, _)| [*kind, self.atoms.MULTIPLE].contains(&event.target));
+        let Some(content) = image.map(|(_, content)| Arc::clone(content)) else {
+            drop(selections);
+            return self.answer_request(event);
+        };
+        let mut waiting = selections.waiting.iter();
+        let is_begun = waiting.any(|(other, _)| other.selection == event.selection);
+        if selections.waiting.len() >= TOGETHER {
+            drop(selections);
+            return self.refuse(event);
+        }
+        let until = Instant::now() + ENCODING;
+        selections.waiting.push((*event, until));
+        if !is_begun {
+            let ringer = Arc::clone(&self.ringer);
+            let _ = std::thread::Builder::new()
+                .name("smudge-clipboard-encode".into())
+                .spawn(move || {
+                    content.bytes(PNG_MIME);
+                    ringer.ring();
+                });
+        }
+    }
+
+    /// Answers those who waited for an image that is encoded now, and refuses those who
+    /// waited too long.
+    pub(super) fn answer_waiting(&self) {
+        let now = Instant::now();
+        let mut selections = self.selections.borrow_mut();
+        if selections.waiting.is_empty() {
+            return;
+        }
+        let waiting = mem::take(&mut selections.waiting);
+        let is_over = |(event, until): &(SelectionRequestEvent, Instant)| {
+            *until <= now || selections.unencoded(event.selection).is_none()
+        };
+        let (over, waiting): (Vec<_>, Vec<_>) = waiting.into_iter().partition(is_over);
+        selections.waiting = waiting;
+        drop(selections);
+        for (event, _) in over {
+            self.answer_request(&event);
+        }
+    }
+
+    /// Refuses those who wait for an image under `selection`, which the app offers no
+    /// longer.
+    fn refuse_waiting(&self, selection: Atom) {
+        let mut selections = self.selections.borrow_mut();
+        let of_it =
+            |(event, _): &mut (SelectionRequestEvent, Instant)| event.selection == selection;
+        let refused: Vec<_> = selections.waiting.extract_if(.., of_it).collect();
+        drop(selections);
+        for (event, _) in refused {
+            self.refuse(&event);
+        }
+    }
+
+    fn refuse(&self, event: &SelectionRequestEvent) {
+        self.answer_with(event, NONE);
+    }
+
+    fn answer_request(&self, event: &SelectionRequestEvent) {
         // An old program names no property and expects the content in the one that has
         // the name of the type.
         let property = if event.property == NONE {
@@ -232,6 +344,11 @@ impl Shell {
         } else {
             self.give(event.requestor, event.selection, event.target, property)
         };
+        self.answer_with(event, if gives { property } else { NONE });
+    }
+
+    /// Says that what `event` asks for is in `property`, or that there is nothing.
+    fn answer_with(&self, event: &SelectionRequestEvent, property: Atom) {
         let answer = SelectionNotifyEvent {
             response_type: x11rb::protocol::xproto::SELECTION_NOTIFY_EVENT,
             sequence: 0,
@@ -239,7 +356,7 @@ impl Shell {
             requestor: event.requestor,
             selection: event.selection,
             target: event.target,
-            property: if gives { property } else { NONE },
+            property,
         };
         let _ = self
             .connection
@@ -295,12 +412,17 @@ impl Shell {
         let sends = &mut selections.sends;
         sends.retain(|send| send.to != to || send.property != property);
         let content = owned.types.iter().find(|(kind, _)| *kind == target);
-        let Some((_, bytes)) = content else {
+        let bytes = content.and_then(|(_, offered)| match offered {
+            Offered::Bytes(bytes) => Some(Arc::clone(bytes)),
+            Offered::Image(content) if content.is_encoded() => content.bytes(PNG_MIME),
+            Offered::Image(_) => None,
+        });
+        let Some(bytes) = bytes else {
             return false;
         };
         if bytes.len() <= self.part() {
             return connection
-                .change_property8(mode, to, property, target, bytes)
+                .change_property8(mode, to, property, target, &bytes)
                 .is_ok();
         }
         let is_own = self.selections_window_is(to, selections.window);
@@ -315,7 +437,7 @@ impl Shell {
             to,
             property,
             kind: target,
-            bytes: Arc::clone(bytes),
+            bytes,
             sent: 0,
             since: Instant::now(),
         });
@@ -388,8 +510,8 @@ impl Shell {
         }
     }
 
-    /// Reads the text of `selection`, which another program has.
-    fn read_text(&self, selection: Atom, answer: Answer) {
+    /// Reads the text or the image of `selection`, which another program has.
+    fn read_copy(&self, selection: Atom, answer: Answer) {
         self.read(
             selection,
             Step::Types,
@@ -461,6 +583,7 @@ impl Shell {
         read.since = now;
         read.until = Some(match read.answer {
             Answer::Now => now + READ_TIMEOUT,
+            Answer::Image(..) => now + IMAGE_TIMEOUT,
             _ => now + LATER_TIMEOUT,
         });
         let target = match read.step {
@@ -482,7 +605,8 @@ impl Shell {
             self.selections.borrow_mut().is_saved = true;
             return;
         }
-        let (step, selection, property) = {
+        let selection = event.selection;
+        let (step, images, property) = {
             let mut selections = self.selections.borrow_mut();
             let Some(read) = selections.reads.front_mut() else {
                 return;
@@ -494,7 +618,11 @@ impl Shell {
                 return;
             }
             read.since = Instant::now();
-            (read.step, read.selection, read.property)
+            let wanted = match read.answer {
+                Answer::Image(types, _) => Some(types),
+                _ => None,
+            };
+            (read.step, wanted, read.property)
         };
         let is_missing = event.property == NONE;
         if step == Step::Types {
@@ -503,9 +631,10 @@ impl Shell {
             } else {
                 self.types_in(window, property)
             };
-            let mut names = self.intern(TEXT_MIMES.into_iter());
+            let wanted = images.unwrap_or(&TEXT_MIMES);
+            let mut names = self.intern(wanted.iter().copied());
             names.reverse();
-            if is_missing {
+            if is_missing && images.is_none() {
                 // A program that cannot list its types may still have a text.
                 names = vec![self.atoms.UTF8_STRING];
             } else {
@@ -635,6 +764,10 @@ impl Shell {
             Some(Answer::Later(answer)) => {
                 let _ = answer.send(text_of(bytes));
             }
+            Some(Answer::Image(_, answer)) => {
+                let bytes = bytes.filter(|bytes| !bytes.is_empty());
+                let _ = answer.send(bytes.map(PastedImage::Encoded));
+            }
             Some(Answer::Now) => self.selections.borrow_mut().kept = Some(bytes),
             Some(Answer::Drag(part)) => self.take_dragged(part, bytes),
             None => {}
@@ -653,9 +786,10 @@ impl Shell {
         let sends = selections.sends.iter().map(|send| send.since + SEND_STALL);
         let read = selections.reads.front().and_then(|read| {
             let until = read.until?;
-            Some(until.min(read.since + READ_TIMEOUT))
+            Some(until.min(read.since + read.stall()))
         });
-        sends.chain(read).min()
+        let waiting = selections.waiting.iter().map(|(_, until)| *until);
+        sends.chain(read).chain(waiting).min()
     }
 
     /// Ends the transfers that go no further.
@@ -668,7 +802,7 @@ impl Shell {
             self.stop_hearing(&selections.sends, send.to);
         }
         let is_over = selections.reads.front().is_some_and(|read| {
-            read.since + READ_TIMEOUT <= now || read.until.is_some_and(|until| until <= now)
+            read.since + read.stall() <= now || read.until.is_some_and(|until| until <= now)
         });
         drop(selections);
         if is_over {
@@ -684,10 +818,14 @@ impl Shell {
                 Ok(None) => {
                     let _ = self.connection.flush();
                     let next = self.next_stall().map_or(until, |next| next.min(until));
-                    let left = next.saturating_duration_since(Instant::now());
+                    let mut left = next.saturating_duration_since(Instant::now());
+                    if !self.selections.borrow().waiting.is_empty() {
+                        left = left.min(LOOK);
+                    }
                     if super::watch(&self.connection, None, Some(left)).is_err() {
                         return;
                     }
+                    self.answer_waiting();
                     self.end_stalled();
                 }
                 Err(_) => return,
@@ -696,27 +834,53 @@ impl Shell {
     }
 
     /// Lets the program that keeps the clipboard, if there is one, have what the app
-    /// copied. A secret ends with the app.
+    /// copied. A secret ends with the app. Those who are still taking content get the rest
+    /// of it, as long as that is soon.
     pub(super) fn save_clipboard(&self) {
+        let is_offered = self.offer_to_manager();
+        let is_busy = |selections: &Selections| {
+            !selections.waiting.is_empty() || !selections.sends.is_empty()
+        };
+        if is_offered {
+            let until = Instant::now() + HAND_OVER;
+            self.wait_until(until, |selections| {
+                selections.is_saved || is_busy(selections)
+            });
+        }
+        if is_busy(&self.selections.borrow()) {
+            self.wait_until(Instant::now() + LAST_SENDS, |selections| {
+                !is_busy(selections) && (selections.is_saved || !is_offered)
+            });
+            // The server can drop the last part if the connection ends before it read that.
+            let _ = self.connection.sync();
+        }
+    }
+
+    /// Asks the program that keeps the clipboard to take what the app copied. Returns
+    /// whether there are both.
+    fn offer_to_manager(&self) -> bool {
         let selections = self.selections.borrow();
         let clipboard = self.atoms.CLIPBOARD;
         let mut owned = selections.owned.iter();
-        let has_copy = owned.any(|one| one.selection == clipboard && !one.is_secret);
+        let has_copy = owned.any(|one| {
+            let content = one.content.as_ref();
+            one.selection == clipboard && content.is_some_and(|content| !content.is_secret())
+        });
         let window = selections.window.filter(|_| has_copy);
         drop(selections);
         let Some(window) = window else {
-            return;
+            return false;
         };
         let connection = &self.connection;
         let manager = self.atoms.CLIPBOARD_MANAGER;
         let owner = connection.get_selection_owner(manager);
         let owner = owner.ok().and_then(|owner| owner.reply().ok());
         if owner.is_none_or(|owner| owner.owner == NONE) {
-            return;
+            return false;
         }
         let (target, time) = (self.atoms.SAVE_TARGETS, x11rb::CURRENT_TIME);
         let _ = connection.convert_selection(window, manager, target, clipboard, time);
-        self.wait_until(Instant::now() + HAND_OVER, |selections| selections.is_saved);
+        true
     }
 }
 
@@ -739,39 +903,38 @@ impl X11Clipboard {
         of(shell.atoms.CLIPBOARD, Some(Box::new(selected)))
     }
 
-    /// Returns the text that the app itself copied, as long as nobody else did.
-    fn own(&self) -> Option<String> {
+    /// Returns what the app itself copied, as long as nobody else did.
+    fn own(&self) -> Option<Arc<Content>> {
         let selections = self.shell.selections.borrow();
         let mut owned = selections.owned.iter();
         let own = owned.find(|one| one.selection == self.selection)?;
-        let (_, text) = own.types.first()?;
-        text_of(Some(text.to_vec())).or(Some(String::new()))
+        own.content.clone()
     }
 
-    fn copy(&self, text: String, secret: bool) -> bool {
-        let text: Arc<[u8]> = text.into_bytes().into();
-        let names: Vec<_> = offered(secret).collect();
+    fn copy(&self, content: Arc<Content>) -> bool {
+        let names: Vec<_> = content.types().collect();
         let kinds = self.shell.intern(names.iter().copied());
-        let each = names.iter().zip(kinds).map(|(name, kind)| {
-            let content = if *name == SECRET_MIME {
-                Arc::from(*b"secret")
+        let each = names.iter().zip(kinds).filter_map(|(name, kind)| {
+            let offered = if *name == PNG_MIME {
+                Offered::Image(Arc::clone(&content))
             } else {
-                Arc::clone(&text)
+                Offered::Bytes(content.bytes(name)?)
             };
-            (kind, content)
+            Some((kind, offered))
         });
-        self.shell.offer(self.selection, each.collect(), secret)
+        let types = each.collect();
+        self.shell.offer(self.selection, types, Some(content))
     }
 }
 
 impl Clipboard for X11Clipboard {
     fn get(&mut self) -> Option<String> {
         if let Some(own) = self.own() {
-            return Some(own);
+            return own.own_text().map(String::from);
         }
         let shell = &self.shell;
         shell.selections.borrow_mut().kept = None;
-        shell.read_text(self.selection, Answer::Now);
+        shell.read_copy(self.selection, Answer::Now);
         shell.wait_until(Instant::now() + READ_TIMEOUT, |selections| {
             selections.kept.is_some()
         });
@@ -784,28 +947,45 @@ impl Clipboard for X11Clipboard {
 
     fn read(&mut self) -> Reading {
         if let Some(own) = self.own() {
-            return Reading::Done(Some(own));
+            return Reading::Done(own.own_text().map(String::from));
         }
         let (shell, selection) = (Rc::clone(&self.shell), self.selection);
         Reading::Waits(Box::new(move |answer| {
-            shell.read_text(selection, Answer::Later(answer));
+            shell.read_copy(selection, Answer::Later(answer));
+        }))
+    }
+
+    fn try_set_image(&mut self, copy: CopiedImage) -> bool {
+        self.selected.is_some() && self.copy(Content::image(copy))
+    }
+
+    fn read_image(&mut self, types: &'static [&'static str]) -> Reading<PastedImage> {
+        if self.selected.is_none() {
+            return Reading::Done(None);
+        }
+        if let Some(own) = self.own() {
+            return Reading::Done(own.own_image());
+        }
+        let (shell, selection) = (Rc::clone(&self.shell), self.selection);
+        Reading::Waits(Box::new(move |answer| {
+            shell.read_copy(selection, Answer::Image(types, answer));
         }))
     }
 
     fn set(&mut self, text: String) {
-        self.copy(text, false);
+        self.try_set(text);
     }
 
     fn try_set(&mut self, text: String) -> bool {
-        self.copy(text, false)
+        self.copy(Content::text(text, false))
     }
 
     fn try_set_sensitive(&mut self, text: String) -> bool {
-        self.copy(text, true)
+        self.copy(Content::text(text, true))
     }
 
     fn try_set_sensitive_for_cut(&mut self, text: String) -> bool {
-        self.copy(text, true)
+        self.copy(Content::text(text, true))
     }
 
     fn selection(&mut self) -> Option<&mut dyn Clipboard> {

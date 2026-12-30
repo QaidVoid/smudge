@@ -17,10 +17,7 @@ use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection
     self, ZwpPrimarySelectionSourceV1,
 };
 
-use crate::clipboard::serve_as;
-use crate::exchange::{TEXT_MIMES, offered};
-
-use super::{CopyText, OfferTypes, State};
+use super::{Copied, OfferTypes, State};
 
 /// The objects of one seat for what was selected last.
 pub(super) struct Primary {
@@ -29,7 +26,7 @@ pub(super) struct Primary {
     /// What the compositor offers, while the app has the keyboard.
     offer: Option<ZwpPrimarySelectionOfferV1>,
     /// What this app selected, until something else replaces it.
-    source: Option<(ZwpPrimarySelectionSourceV1, CopyText)>,
+    source: Option<(ZwpPrimarySelectionSourceV1, Copied)>,
 }
 
 impl Primary {
@@ -47,22 +44,22 @@ impl Primary {
         }
     }
 
-    /// Makes `text` what was selected last. The compositor ignores a `serial` that
+    /// Makes `copied` what was selected last. The compositor ignores a `serial` that
     /// is older than that of the present selection.
     pub(super) fn set(
         &mut self,
         manager: &ZwpPrimarySelectionDeviceManagerV1,
-        text: CopyText,
+        copied: Copied,
         serial: u32,
         queue: &QueueHandle<State>,
     ) {
-        let source = manager.create_source(queue, text.clone());
-        for mime in offered(false) {
+        let source = manager.create_source(queue, copied.clone());
+        for mime in copied.content.types() {
             source.offer(mime.into());
         }
-        source.offer(text.tag.clone());
+        source.offer(copied.tag.clone());
         self.device.set_selection(Some(&source), serial);
-        if let Some((previous, _)) = self.source.replace((source, text)) {
+        if let Some((previous, _)) = self.source.replace((source, copied)) {
             previous.destroy();
         }
     }
@@ -76,7 +73,7 @@ impl Primary {
         if let Some((_, own)) = &self.source
             && types.tag().as_ref() == Some(&own.tag)
         {
-            return Some(Some(own.text.to_string()));
+            return own.content.own_text().map(|text| Some(text.into()));
         }
         offer.receive(types.text.get()?, pipe);
         Some(None)
@@ -152,23 +149,21 @@ impl Dispatch<ZwpPrimarySelectionOfferV1, OfferTypes> for State {
     }
 }
 
-impl Dispatch<ZwpPrimarySelectionSourceV1, CopyText> for State {
+impl Dispatch<ZwpPrimarySelectionSourceV1, Copied> for State {
     fn event(
         state: &mut Self,
         source: &ZwpPrimarySelectionSourceV1,
         event: zwp_primary_selection_source_v1::Event,
-        text: &CopyText,
+        copied: &Copied,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         match event {
-            zwp_primary_selection_source_v1::Event::Send { mime_type, fd }
-                if TEXT_MIMES.contains(&mime_type.as_str()) || mime_type == text.tag =>
-            {
-                serve_as(&mime_type, &text.text, fd);
+            zwp_primary_selection_source_v1::Event::Send { mime_type, fd } => {
+                copied.serve(mime_type, fd);
             }
             zwp_primary_selection_source_v1::Event::Cancelled => {
-                let seat = state.seats.get_mut(&text.seat);
+                let seat = state.seats.get_mut(&copied.seat);
                 if let Some(primary) = seat.and_then(|seat| seat.primary.as_mut())
                     && primary
                         .source
