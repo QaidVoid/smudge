@@ -223,6 +223,19 @@ pub mod handle;
 mod headless_cli;
 #[cfg(all(
     feature = "_window",
+    any(
+        target_os = "macos",
+        target_os = "windows",
+        all(test, target_os = "linux", not(target_env = "musl"))
+    )
+))]
+#[cfg_attr(
+    target_os = "linux",
+    expect(dead_code, reason = "the tests have no loop of the windowing library")
+)]
+mod image_clipboard;
+#[cfg(all(
+    feature = "_window",
     not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
 ))]
 mod instance;

@@ -3404,6 +3404,7 @@ dependencies = [
  "accesskit_windows",
  "arboard",
  "bytemuck",
+ "clipboard-win",
  "dpi",
  "drm",
  "evdev",

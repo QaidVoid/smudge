@@ -80,6 +80,8 @@ use crate::driver::opens_so;
 use crate::driver::{DEFAULT_PERIOD, Driver, Setup, observe_size, opening_size, require_ordinary};
 use crate::error::{BackendError, PlatformError};
 use crate::events::EventTranslator;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use crate::image_clipboard;
 #[cfg(target_os = "macos")]
 use crate::layer_present::LayerSurface;
 use crate::present::{CpuFrames, PresentStats, PresentedFrame, Presenter};
@@ -97,8 +99,6 @@ use crate::renderer::RendererChoice;
 ))]
 use crate::wayland_data_device::WaylandDataDevice;
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-mod clipboard;
 #[cfg(not(target_arch = "wasm32"))]
 mod drag;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -234,7 +234,7 @@ impl Prepared {
         let lets_through = cfg!(any(target_os = "windows", target_os = "macos"))
             && self.setup.renderer != RendererChoice::Gpu;
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        let images = clipboard::Images::new(self.waker.clone());
+        let images = image_clipboard::Images::new(self.waker.clone(), image_clipboard::mark);
         // The web loop takes the state by value, so nothing mutates it here.
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut platform = Platform {
@@ -376,7 +376,7 @@ struct Platform {
     drag: drag::SharedDrag,
     /// The images on their way to and from the clipboard.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    images: clipboard::SharedImages,
+    images: image_clipboard::SharedImages,
     /// Whether an event since the loop last slept can have changed the
     /// monitors or the one a window is on.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1119,7 +1119,7 @@ pub(crate) struct WinitWindow {
     /// The images on their way to and from the clipboard, which the first window
     /// hands to the app.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    images: Option<clipboard::SharedImages>,
+    images: Option<image_clipboard::SharedImages>,
     /// Whether the primary button of the mouse went down here last, and not a finger.
     #[cfg(not(target_arch = "wasm32"))]
     mouse_is_down: bool,
@@ -1910,7 +1910,8 @@ impl WinitWindow {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let system = match (system, self.images.clone()) {
             (Some(text), Some(images)) => {
-                Some(Box::new(clipboard::SystemClipboard { text, images }) as Box<dyn Clipboard>)
+                Some(Box::new(image_clipboard::SystemClipboard { text, images })
+                    as Box<dyn Clipboard>)
             }
             (system, _) => system,
         };
