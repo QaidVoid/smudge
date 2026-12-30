@@ -175,10 +175,13 @@ impl Widget for SwitchThumb {
         };
         for op in out.iter_mut().filter(|_| by.x != 0.0) {
             match op {
-                PaintOp::FillRect { rect, .. }
-                | PaintOp::StrokeRect { rect, .. }
-                | PaintOp::StrokeSides { rect, .. }
-                | PaintOp::Shadow { rect, .. } => *rect = rect.translated(by),
+                PaintOp::FillRect { rect, brush, .. }
+                | PaintOp::StrokeRect { rect, brush, .. }
+                | PaintOp::StrokeSides { rect, brush, .. } => {
+                    *rect = rect.translated(by);
+                    *brush = brush.translated(by);
+                }
+                PaintOp::Shadow { rect, .. } => *rect = rect.translated(by),
                 PaintOp::Path(path) => {
                     *path = Arc::new(PathPaint::clone(path).translated(by));
                 }

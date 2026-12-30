@@ -2,8 +2,9 @@
 
 use std::time::Duration;
 
+use smudge_core::brush::{Gradient, GradientShape};
 use smudge_core::element::IntoElement;
-use smudge_core::geometry::Point;
+use smudge_core::geometry::{Point, Rect};
 use smudge_core::paint::{DisplayItem, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Align, WritingDirection, px};
@@ -186,4 +187,49 @@ fn a_thumb_does_not_slide_when_the_switch_moves_or_motion_is_reduced() {
     scene.window.frame();
     assert_eq!(thumb(&scene), OFF + 50.0);
     assert!(scene.idle());
+}
+
+#[test]
+fn the_gradients_of_a_thumb_slide_with_it() {
+    /// How far each gradient of the thumb starts from the thumb's left side.
+    fn starts(scene: &Scene) -> Vec<f32> {
+        let gradients = scene.ops().filter_map(|op| match op {
+            PaintOp::FillRect { rect, brush, .. }
+            | PaintOp::StrokeRect { rect, brush, .. }
+            | PaintOp::StrokeSides { rect, brush, .. } => Some((rect, brush.gradient()?)),
+            _ => None,
+        });
+        let start = |(rect, gradient): (&Rect, &Gradient)| match gradient.shape() {
+            GradientShape::Linear { start, .. } => start.x - rect.x0,
+            other => panic!("{other:?}"),
+        };
+        gradients.map(start).collect()
+    }
+
+    for widths in ["2px", "2px 2px 2px 1px"] {
+        let css = format!(
+            "switch-thumb {{
+                transition: spring(smooth);
+                background: linear-gradient(to right, red, lime);
+                border-width: {widths};
+                border-color: linear-gradient(to right, blue, white);
+            }}"
+        );
+        let on = RwSignal::new(false);
+        let mut scene = switch_scene(&css, &on, WritingDirection::LeftToRight);
+        let rest = starts(&scene);
+        assert_eq!(rest.len(), 2, "the background and the border");
+        on.set(true);
+        scene.window.frame();
+        for _ in 0..5 {
+            scene.window.advance(FRAME);
+            let moving = starts(&scene);
+            assert_eq!(moving.len(), 2);
+            for (moving, rest) in moving.iter().zip(&rest) {
+                assert!((moving - rest).abs() < 1e-3, "{moving} and not {rest}");
+            }
+            scene.window.assert_matches_full_repaint();
+        }
+        assert!(scene.window.app().is_animating());
+    }
 }
