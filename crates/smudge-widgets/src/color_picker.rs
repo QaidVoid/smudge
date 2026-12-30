@@ -1,6 +1,6 @@
 //! The color picker: a swatch that shows a color and opens a picker for it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use smudge_core::element::{Element, Placement};
@@ -270,6 +270,8 @@ struct Parts {
     alpha: RwSignal<f64>,
     /// The text of the hex field.
     text: RwSignal<String>,
+    /// The text of the hex field that `color` has already.
+    taken: Rc<RefCell<String>>,
     /// Whether the hex field shows the invalid state.
     invalid: RwSignal<bool>,
 }
@@ -282,15 +284,38 @@ impl Parts {
             value,
             alpha,
         } = Hsv::from_color(color.get());
+        let text = hex(color.get());
         Parts {
             color: color.clone(),
             hue: crate::signal(hue),
             saturation: crate::signal(saturation),
             value: crate::signal(value),
             alpha: crate::signal(alpha),
-            text: crate::signal(hex(color.get())),
+            taken: Rc::new(RefCell::new(text.clone())),
+            text: crate::signal(text),
             invalid: crate::signal(false),
         }
+    }
+
+    /// Writes the color that `text` names, unless the field held that text
+    /// before.
+    fn take(&self, text: &str) {
+        if *self.taken.borrow() == text {
+            return;
+        }
+        text.clone_into(&mut self.taken.borrow_mut());
+        let typed = parse_hex(text);
+        if let Some(next) = typed {
+            set_if_changed(&self.color, next);
+        }
+        set_if_changed(&self.invalid, typed.is_none());
+    }
+
+    /// Writes the color typed since the last update, for what reads it in the
+    /// same event.
+    fn take_typed(&self) {
+        let text = self.text.read(Clone::clone);
+        self.take(&text);
     }
 }
 
@@ -486,18 +511,7 @@ fn bound(element: Element<Panel>, parts: Parts) -> Element<Panel> {
         )
         .bind(
             Typed,
-            move || {
-                let typed = typing.text.with(|text| text.trim().to_owned());
-                match parse_hex(&typed) {
-                    Some(next) => {
-                        if typing.color.read(|color| *color) != next {
-                            typing.color.set(next);
-                        }
-                        set_if_changed(&typing.invalid, false);
-                    }
-                    None => set_if_changed(&typing.invalid, true),
-                }
-            },
+            move || typing.text.with(|text| typing.take(text)),
             |_, ()| Dirty::Clean,
         )
 }
@@ -513,14 +527,15 @@ fn set_if_changed<T: Clone + PartialEq + 'static>(signal: &RwSignal<T>, value: T
 /// The square, the sliders and the hex field, each bound to its signal in
 /// `parts`.
 fn controls(parts: Parts) -> Element<Panel> {
+    let (accepted, left) = (parts.clone(), parts.clone());
     let Parts {
-        color: _,
         hue,
         saturation,
         value,
         alpha,
         text,
         invalid,
+        ..
     } = parts;
     // The square depends on the hue alone, so moving the marker or the
     // alpha slider never fills it again.
@@ -697,6 +712,17 @@ fn controls(parts: Parts) -> Element<Panel> {
         .child(
             text_input(text)
                 .class("hex")
+                .on_key_first(move |event| {
+                    if event.pressed && event.key == Key::Enter {
+                        accepted.take_typed();
+                    }
+                    Handled::No
+                })
+                .on_focus_within(move |inside| {
+                    if !inside {
+                        left.take_typed();
+                    }
+                })
                 .invalid(move || invalid.get())
                 .role(Role::TextInput)
                 .accessible_label(|| WidgetText::HEX_COLOR.get())

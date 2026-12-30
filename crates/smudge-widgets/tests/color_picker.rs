@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use smudge_core::geometry::{Color, PixelRect, Point, Rect};
+use smudge_core::geometry::{Color, PixelRect, Point, Rect, Size};
 use smudge_core::input::{Handled, Key, Modifiers};
 use smudge_core::reactive::{RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
@@ -1346,4 +1346,65 @@ fn a_panel_shows_the_controls_in_place_and_leaves_enter_to_what_is_around() {
     let hue = named(&mut harness, "Hue").range.expect("a slider");
     assert_eq!(hue.value, 240.0, "a write from outside moves it");
     harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_typed_color_is_there_for_enter_and_for_the_next_control_without_a_frame() {
+    TextSystem::bundled_only().install();
+    let color = RwSignal::new(ORANGE);
+    let read = RwSignal::new(Vec::new());
+    let (bound, enter, seen) = (color.clone(), color.clone(), read.clone());
+    let mut harness = Harness::new(260.0, 400.0, 1.0, move || {
+        let left = enter.clone();
+        let noted = seen.clone();
+        panel()
+            .align_items(Align::Start)
+            .autofocus_first()
+            .on_unhandled_key(move |event| {
+                if event.key == Key::Enter {
+                    seen.update(|seen| seen.push(enter.get()));
+                    return Handled::Yes;
+                }
+                Handled::No
+            })
+            .child(color_panel(bound).accessible_label("Accent"))
+            .child(
+                panel()
+                    .size(Size::new(40.0, 20.0))
+                    .role(Role::Button)
+                    .accessible_label("OK")
+                    .focusable()
+                    .on_press(move || noted.update(|seen| seen.push(left.get()))),
+            )
+    });
+    harness.settle();
+    for _ in 0..3 {
+        harness.press_key(Key::Tab);
+    }
+    harness.settle();
+
+    select_all(&mut harness);
+    harness.type_text("#0a141e");
+    harness.press_key(Key::Enter);
+    let first = Color::rgb(10, 20, 30);
+    assert_eq!(read.get(), [first], "Enter reads it");
+
+    select_all(&mut harness);
+    harness.type_text("#1e140a");
+    let ok = center(named(&mut harness, "OK").bounds);
+    harness.click(ok);
+    let second = Color::rgb(30, 20, 10);
+    assert_eq!(read.get(), [first, second], "leaving the field writes it");
+
+    let hex = center(named(&mut harness, "Hex color").bounds);
+    harness.click(hex);
+    harness.settle();
+    color.set(ORANGE);
+    harness.press_key(Key::Enter);
+    harness.settle();
+    assert_eq!(color.get(), ORANGE, "text that is not new writes nothing");
+    assert_eq!(
+        named(&mut harness, "Hex color").value.as_deref(),
+        Some("#e6963c")
+    );
 }

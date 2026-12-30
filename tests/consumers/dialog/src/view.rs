@@ -12,7 +12,6 @@ use smudge::core::channel::channel;
 use smudge::core::element::AnyElement;
 use smudge::core::input::{Handled, Key, PointerButton};
 use smudge::core::path::{LineCap, LineJoin};
-use smudge::core::reactive::flush;
 use smudge::core::semantics::Role;
 use smudge::core::stylesheet::Stylesheet;
 use smudge::core::timer;
@@ -192,8 +191,6 @@ pub fn dialog(call: &Call, input: impl Read + Send + 'static, answer: &Answer) -
     {
         let (values, ready, answer) = (part.values, Rc::clone(&part.ready), answer.clone());
         *accepts.borrow_mut() = Some(Rc::new(move || {
-            // Enter can follow the last letter before what depends on it ran.
-            flush();
             if ready() {
                 answer.give(Ending::Accepted(values()));
             }
