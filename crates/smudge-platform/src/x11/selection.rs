@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use smudge_core::channel::UiSender;
 use smudge_core::clipboard::{Clipboard, Reading};
+use smudge_core::diagnostics::warn;
 use web_time::Instant;
 use x11rb::NONE;
 use x11rb::connection::{Connection as _, RequestConnection as _};
@@ -185,6 +186,7 @@ impl Shell {
         let owner = connection.get_selection_owner(selection);
         let owner = owner.ok().and_then(|owner| owner.reply().ok());
         if owner.is_none_or(|owner| owner.owner != window) {
+            warn("the X server refused the content that the app offers");
             return false;
         }
         let mut selections = self.selections.borrow_mut();

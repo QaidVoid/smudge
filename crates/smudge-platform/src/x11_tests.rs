@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 use smudge_core::app::{App, RepaintMode};
+use smudge_core::clipboard;
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, Size};
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
@@ -203,6 +204,30 @@ fn telling(tells: Tells, rate: u32) -> Kind {
         rate: Some(rate),
         ..Kind::default()
     }
+}
+
+#[test]
+fn an_app_hears_that_the_server_refused_its_copy() {
+    let test = "an_app_hears_that_the_server_refused_its_copy";
+    sealed(&name(test), || {
+        // The scripted server names no owner of a selection, whoever asks for it.
+        let copied = Rc::new(RefCell::new(Vec::new()));
+        let told = Rc::clone(&copied);
+        let script = move |_, _| {
+            timer::after(Duration::ZERO, move || {
+                clipboard::with(|slot| {
+                    let text = String::from("text");
+                    told.borrow_mut().push(slot.try_set(text.clone()));
+                    let selected = slot.selection().expect("the server has a selection");
+                    told.borrow_mut().push(selected.try_set(text));
+                });
+                window::close();
+            });
+        };
+        run(Server::start(Kind::default()), RepaintMode::Damage, script)
+            .expect("the app runs to its end");
+        assert_eq!(*copied.borrow(), [false, false]);
+    });
 }
 
 #[test]
