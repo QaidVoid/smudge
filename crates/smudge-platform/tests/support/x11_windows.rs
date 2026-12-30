@@ -329,14 +329,18 @@ fn an_x11_window_opens_where_no_compositor_can_be_reached() -> Result<(), String
         assert!(gone.is_some(), "the window stays");
     }
     if cfg!(feature = "wayland") {
-        let mut command = bare.command("strips");
-        command.env("WAYLAND_DISPLAY", "wayland-of-nobody");
-        let said = Client::start(command).line().unwrap_or_default();
-        assert!(
-            said.contains("the compositor could not be reached"),
-            "{said}"
-        );
-        assert!(bare.windows().is_empty());
+        let start = |name: &str| {
+            let mut command = bare.command(name);
+            command.env("WAYLAND_DISPLAY", "wayland-of-nobody");
+            Client::start(command)
+        };
+        let shell = start("strips");
+        window_on(&bare);
+        assert!(shell.finish(), "the shell ended with an error");
+        let mut locker = start("early-locker");
+        skip_to(&locker, "lock: Err(Unsupported)");
+        locker.say("leave");
+        assert!(locker.finish(), "the locker ended with an error");
     }
     Ok(())
 }

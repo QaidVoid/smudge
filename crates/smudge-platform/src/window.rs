@@ -728,8 +728,8 @@ impl Prepared {
     }
 
     /// Creates the event loop that runs `setup`: that of Wayland where the session
-    /// names a compositor, and otherwise that of X11 where it names a server. An
-    /// ordinary window opens on X11 too where the compositor cannot be reached.
+    /// names a compositor, and otherwise that of X11 where it names a server. The app
+    /// runs on X11 too where the compositor cannot be reached.
     #[cfg(target_os = "linux")]
     fn new(setup: Setup) -> Result<Prepared, PlatformError> {
         let names = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
@@ -747,9 +747,8 @@ impl Prepared {
         }
         #[cfg(feature = "wayland")]
         if on_wayland {
-            let starts_with_layer = matches!(setup.options.window.role, SurfaceRole::Layer(_));
             match crate::wayland::connect() {
-                Err(error) if cfg!(feature = "x11") && on_x11 && !starts_with_layer => {
+                Err(error) if cfg!(feature = "x11") && on_x11 => {
                     warn(&format!("{error}, so the app opens its windows on X11"));
                 }
                 connection => {

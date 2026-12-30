@@ -20,7 +20,7 @@ The first window of a shell stays hidden, because it lives as long as the app wh
 
 From there the app opens layer surfaces, [popups](#menus-and-other-popups) and [ordinary windows](#ordinary-windows). An app that starts with an ordinary window opens layer surfaces too.
 
-On a Wayland compositor without the protocol the run ends at once with `PlatformError::Unsupported(Capability::LayerShell)`, also when the first window is hidden.
+On a Wayland compositor without the protocol the run ends at once with `PlatformError::Unsupported(Capability::LayerShell)`, also when the first window is hidden. Where `WAYLAND_DISPLAY` names a compositor that cannot be reached and `DISPLAY` names an X server, the app says so on the standard error output and runs [on X11](#on-x11).
 
 ## A strip on every monitor
 
