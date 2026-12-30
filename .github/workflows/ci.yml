@@ -98,9 +98,12 @@ jobs:
       - name: Install the message bus, the sandbox and the client libraries
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap dbus-daemon libwayland-client0 xwayland libegl1 libxcb1
       # Ubuntu lets only programs with a profile of their own create the
-      # namespace that the sandbox needs.
+      # namespace that the sandbox needs. The profile of bwrap lets no sandbox
+      # start inside another one, which the second compositor does.
       - name: Let the sandbox start
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
       # The compositor is labwc 0.20.3 from the Alpine image the script pins.
       # It offers every global the checks name, which Sway 1.12 does not.
       - name: Unpack the compositor
@@ -138,9 +141,12 @@ jobs:
       - name: Install the message bus, the sandbox and strace
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap dbus-daemon strace xwayland libegl1
       # Ubuntu lets only programs with a profile of their own create the
-      # namespace that the sandbox needs.
+      # namespace that the sandbox needs. The profile of bwrap lets no sandbox
+      # start inside another one, which the second compositor does.
       - name: Let the sandbox start
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
       - name: Unpack the compositors
         run: |
           echo "SMUDGE_LABWC=$(crates/smudge-platform/tests/support/labwc.sh "$RUNNER_TEMP/labwc")" >> "$GITHUB_ENV"
