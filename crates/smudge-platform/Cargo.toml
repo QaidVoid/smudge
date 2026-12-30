@@ -46,7 +46,7 @@ wayland = ["_window", "dep:kbvm", "dep:wayland-backend", "dep:wayland-client", "
 x11 = ["_window", "dep:kbvm", "dep:x11rb", "dep:xcursor", "dep:xim-ctext", "kbvm?/x11", "softbuffer?/x11", "softbuffer?/x11-dlopen", "winit?/x11"]
 # What `wayland` and `x11` share. No build names it, because a window on Linux
 # needs one of the two.
-_window = ["dep:arboard", "dep:bytemuck", "dep:dpi", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "dep:objc2-quartz-core", "dep:raw-window-handle", "dep:rustix", "dep:softbuffer", "dep:windows-sys", "dep:winit"]
+_window = ["dep:arboard", "dep:bytemuck", "dep:dpi", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "dep:objc2-foundation", "dep:objc2-quartz-core", "dep:raw-window-handle", "dep:rustix", "dep:softbuffer", "dep:windows-sys", "dep:winit"]
 # The GPU renderer and its wgpu presentation path. futures-executor blocks on
 # wgpu's adapter and device requests, which are immediately ready on native.
 # It presents to the windows of this crate, so without one of the features
@@ -144,6 +144,7 @@ objc2 = { version = "0.6.5", default-features = false, features = ["std"], optio
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace", "NSAccessibility", "NSResponder", "NSView", "NSWindow", "objc2-core-foundation", "objc2-quartz-core", "NSScreen"], optional = true }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFData"], optional = true }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColorSpace", "CGDataProvider", "CGImage", "objc2"], optional = true }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"], optional = true }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CATransaction", "objc2-core-foundation"], optional = true }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]

@@ -30,7 +30,7 @@ Smudge builds your interface once as a tree of widgets and keeps it. State lives
 - **Text.** Shaped text with variable fonts at any weight, from the bundled fonts, the system's or the app's own. Rich text with links, text that selects and copies, a text input and a text area with undo and input method composition. Markdown rendered while it streams in.
 - **Motion.** Springs that move paint properties, and nodes that fade in and out as they mount and leave, following the system's reduced-motion setting.
 - **Input.** Every pointer button, pointer lock with raw motion, arrow-key navigation, focus traps, autofocus and app-wide shortcuts. Fingers scroll, pinch, press long and select text with handles.
-- **Clipboard and drags.** Text is copied and pasted, and files drop into an app. On the desktop, text and files also drag out into other apps. Linux and the web take images on the clipboard and dropped text and links too.
+- **Clipboard and drags.** Text is copied and pasted, and files drop into an app. On the desktop, text and files also drag out into other apps. Text and links drop into it on the desktop and the web. Linux and the web take images on the clipboard too.
 - **Accessibility.** The widget tree reaches screen readers on the desktop and on Android with roles, names, states, values and announcements, and works from the keyboard.
 - **Hot reload and devtools.** On x86-64 Linux, `cargo smudge dev` patches a running app on every save. A devtools panel over the app shows what each frame cost, what repainted, why a binding reran, the focus order and the accessibility tree.
 - **Desktop and web.** One window API for the desktop, and the CPU renderer in a browser canvas.

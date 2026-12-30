@@ -70,6 +70,11 @@ pub const CHECKS: &[(&str, Check)] = &[
         "a_drag_reaches_another_window",
         a_drag_reaches_another_window,
     ),
+    ("a_text_drops_into_a_field", a_text_drops_into_a_field),
+    (
+        "a_text_without_a_taker_is_refused",
+        a_text_without_a_taker_is_refused,
+    ),
 ];
 
 /// Where a check runs. Its app ends with it.
@@ -351,6 +356,32 @@ fn a_drag_reaches_another_window(stage: &mut Stage) -> Result<(), String> {
         app.wait_for("end true", PATIENCE)?;
     }
     Ok(())
+}
+
+/// The field begins at 100 across, and the text goes to the place under the pointer.
+fn a_text_drops_into_a_field(stage: &mut Stage) -> Result<(), String> {
+    let mut words = drag_words(stage, "filled")?;
+    words.wait_for("end true", PATIENCE)?;
+    let app = stage.app.as_mut().ok_or("the app is gone")?;
+    app.wait_for(&format!("text {}{}", app::WORDS, app::TEXT), PATIENCE)?;
+    press_window(app)?;
+    desktop::shortcut('z')?;
+    app.wait_for(&format!("text {}", app::TEXT), PATIENCE)
+}
+
+fn a_text_without_a_taker_is_refused(stage: &mut Stage) -> Result<(), String> {
+    drag_words(stage, "plain")?.wait_for("end false", PATIENCE)
+}
+
+/// Starts an app of the kind `kind` and drags a text of another app to its left edge.
+/// Returns the other app.
+fn drag_words(stage: &mut Stage, kind: &str) -> Result<Program, String> {
+    let mut words = Program::myself(&["app", "words"])?;
+    words.wait_for("shown", START)?;
+    stage.start(kind)?;
+    stage.shows(app::SECOND, Some(app::SECOND_SIZE))?;
+    desktop::drag((640, 170), (102, 250))?;
+    Ok(words)
 }
 
 /// Opens a menu beside a window and one beside that.

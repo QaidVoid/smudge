@@ -76,6 +76,7 @@ let zone = panel()
 ```
 
 - **Files win.** A drag that has files and text drops only the files, on the elements with `on_file_drop`. Links win over the text beside them.
+- **On Windows a link is plain text.** `text()` has its address and `links()` is empty there, so look at the text too if your app wants links.
 - **A dropped link comes from a stranger.** Smudge never opens it, so check it before your app does. `links()` leaves out what does not have the form of a link and every `file:` address.
 - **A drop has the limits of a paste.** A text over 64 MiB, or one that does not come in time, drops nothing.
 - **An app that takes no text refuses the drag.** The other program then shows that nothing can fall there.

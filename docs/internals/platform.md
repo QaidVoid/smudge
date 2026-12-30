@@ -206,7 +206,7 @@ The loop is woken by a proxy that carries nothing. The events for it wait in a q
 
 An event must never lead to a question that changes the window. On macOS the library answers `is_maximized` for a window without a frame or of a fixed size by giving it another style for a moment. That reports a new size, whose handler asks again. `Window::is_maximized` in `backend/winit.rs` therefore compares such a window with the free area of the monitors.
 
-Files that another app drags in arrive as URIs, some time after the drag entered the window. `events.rs` keeps the drag until then, and a drop that came first waits for its files.
+What another app drags in arrives some time after the drag entered the window. The backend asks for the files, or else for a link or a text if the app takes text, and refuses a drag without any of them. `drag_in.rs` keeps the drag until the content is there, and a drop that came first waits for it. The library has a name for files and for text but none for a link. On macOS the backend asks for the type of the system, and on Windows the library passes on no other types, so a link is a text there.
 
 ## The clipboard and drops on Wayland
 
@@ -482,7 +482,7 @@ cp Cargo.lock tests/consumers/desktop-windows/
 cargo run --manifest-path tests/consumers/desktop-windows/Cargo.toml -- target/desktop-windows
 ```
 
-It moves the pointer, types and replaces the clipboard, and expects a screen without scaling. So run it only on a machine that nobody works at, such as a virtual one. It starts one app for each of its 16 checks, does what a person would do, and compares pictures of the screen and what the app printed with what should be there. A check that fails leaves a picture and a text in the folder that the command names, and CI keeps them.
+It moves the pointer, types and replaces the clipboard, and expects a screen without scaling. So run it only on a machine that nobody works at, such as a virtual one. It starts one app for each of its 18 checks, does what a person would do, and compares pictures of the screen and what the app printed with what should be there. A check that fails leaves a picture and a text in the folder that the command names, and CI keeps them.
 
 The checks are in `CHECKS` of `checks.rs`:
 
@@ -493,6 +493,7 @@ The checks are in `CHECKS` of `checks.rs`:
 - A transparent window shows what is behind it.
 - Menus leave their window, take the keys, and close with their window.
 - A drag reaches another app and another window of the same app.
+- A text of another app drops into a field at the pointer, one undo takes it back, and an app that takes no text refuses it.
 
 The checks without a window manager start an Xwayland of their own. `SMUDGE_X_SERVER` names another server with its arguments, such as `Xvfb -screen 0 800x600x16`. A CI job runs them on Xvfb, with shared memory, without it, and with 16 bits per pixel.
 

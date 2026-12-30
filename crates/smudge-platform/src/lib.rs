@@ -175,6 +175,12 @@ mod desktop_theme;
 #[cfg(feature = "_devtools")]
 mod devtools;
 #[cfg(all(
+    feature = "_window",
+    not(any(target_arch = "wasm32", target_os = "android")),
+    any(all(test, not(target_env = "musl")), not(target_os = "linux"))
+))]
+mod drag_in;
+#[cfg(all(
     any(feature = "_window", feature = "embed"),
     not(any(target_arch = "wasm32", target_os = "android"))
 ))]
@@ -192,12 +198,6 @@ mod error;
     any(all(test, not(target_env = "musl")), not(target_os = "linux"))
 ))]
 mod events;
-#[cfg(all(
-    feature = "_window",
-    not(any(target_arch = "wasm32", target_os = "android")),
-    any(all(test, not(target_env = "musl")), not(target_os = "linux"))
-))]
-mod file_drag;
 #[cfg(all(
     any(feature = "_window", feature = "embed"),
     not(any(target_arch = "wasm32", target_os = "android"))

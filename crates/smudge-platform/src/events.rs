@@ -18,7 +18,7 @@ use winit::event::{
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::file_drag::FileDrag;
+use crate::drag_in::DragIn;
 
 /// How many logical pixels one line of a line-based wheel delta scrolls.
 const LINE_HEIGHT: f32 = 40.0;
@@ -27,9 +27,9 @@ const LINE_HEIGHT: f32 = 40.0;
 pub(crate) struct EventTranslator {
     /// The modifiers of the last modifiers event.
     modifiers: ModifiersState,
-    /// The files that somebody drags over the window.
+    /// What somebody drags over the window.
     #[cfg(not(target_arch = "wasm32"))]
-    drag: FileDrag,
+    drag: DragIn,
     /// Whether the last preedit the input method sent holds text.
     ///
     /// An input method can stop without clearing its preedit, so a stop
@@ -59,7 +59,7 @@ impl EventTranslator {
         EventTranslator {
             modifiers: ModifiersState::empty(),
             #[cfg(not(target_arch = "wasm32"))]
-            drag: FileDrag::default(),
+            drag: DragIn::default(),
             composing: false,
             fingers: Vec::new(),
             pen: None,

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use dpi::PhysicalPosition;
 use smudge_core::app::{App, AppConfig, RepaintMode};
 use smudge_core::dropped_file::DroppedFile;
+use smudge_core::dropped_text::DroppedText;
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, Point, Size};
 use smudge_core::input::{
@@ -31,6 +32,7 @@ use winit::event_loop::AsyncRequestSerial;
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 
 use super::{EventTranslator, key_name, translate_modifiers};
+use crate::exchange::READ_LIMIT;
 
 /// The mouse at the physical position (`x`, `y`).
 fn cursor(x: f64, y: f64) -> WindowEvent {
@@ -343,13 +345,37 @@ fn a_modifiers_change_reaches_the_app_as_its_own_event() {
     );
 }
 
-/// What another app gives of a drag: the URIs, or `None` while more is to come.
+/// What another app gives of a drag.
 #[derive(Debug)]
-struct Given(Option<Vec<String>>);
+enum Given {
+    /// More is to come.
+    Nothing,
+    Uris(Vec<String>),
+    Text(String),
+    /// A type that has no hint.
+    Link(String),
+}
+
+#[derive(Debug)]
+struct NoHint;
+
+impl TransferType for NoHint {
+    fn hint(&self) -> Option<TypeHint> {
+        None
+    }
+
+    fn matches(&self, _other: &dyn TransferType) -> bool {
+        false
+    }
+}
 
 impl TypedData for Given {
     fn type_(&self) -> &dyn TransferType {
-        &TypeHint::UriList
+        match self {
+            Given::Nothing | Given::Uris(_) => &TypeHint::UriList,
+            Given::Text(_) => &TypeHint::Plaintext,
+            Given::Link(_) => &NoHint,
+        }
     }
 
     fn try_read(&self) -> Option<Box<dyn io::BufRead>> {
@@ -357,11 +383,18 @@ impl TypedData for Given {
     }
 
     fn try_as_uris(&self) -> io::Result<Vec<String>> {
-        self.0.clone().ok_or(io::ErrorKind::WouldBlock.into())
+        match self {
+            Given::Nothing => Err(io::ErrorKind::WouldBlock.into()),
+            Given::Uris(uris) => Ok(uris.clone()),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
     }
 
     fn try_as_string(&self) -> io::Result<String> {
-        Err(io::ErrorKind::Unsupported.into())
+        match self {
+            Given::Text(text) | Given::Link(text) => Ok(text.clone()),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
     }
 }
 
@@ -389,13 +422,16 @@ fn dropped() -> WindowEvent {
     }
 }
 
-fn given(uris: Option<&[&str]>) -> WindowEvent {
-    let uris = uris.map(|uris| uris.iter().copied().map(String::from).collect());
+fn given(content: Given) -> WindowEvent {
     WindowEvent::DataTransferReceived {
         id: DRAG,
         serial: AsyncRequestSerial::get(),
-        value: Arc::new(Given(uris)),
+        value: Arc::new(content),
     }
+}
+
+fn uris(uris: &[&str]) -> Given {
+    Given::Uris(uris.iter().copied().map(String::from).collect())
 }
 
 /// The URI and the file of one path that the system the test runs on can have.
@@ -425,12 +461,9 @@ fn a_drag_of_files_hovers_and_drops_where_it_is() {
     let files = [file];
     let mut translator = EventTranslator::new();
     let mut hear = |event| translator.window_event(&event, 2.0);
-    assert_eq!(
-        hear(drag_entered(Some((20.0, 40.0)))),
-        [hovered(&[], 10.0, 20.0)]
-    );
-    assert_eq!(hear(given(None)), []);
-    assert_eq!(hear(given(Some(&[uri]))), [hovered(&files, 10.0, 20.0)]);
+    assert_eq!(hear(drag_entered(Some((20.0, 40.0)))), []);
+    assert_eq!(hear(given(Given::Nothing)), []);
+    assert_eq!(hear(given(uris(&[uri]))), [hovered(&files, 10.0, 20.0)]);
     assert_eq!(hear(dragged_to(DRAG, (20.0, 40.0))), [], "it did not move");
     assert_eq!(
         hear(dragged_to(DRAG, (30.0, 40.0))),
@@ -446,10 +479,55 @@ fn a_drag_of_files_hovers_and_drops_where_it_is() {
 
 #[test]
 fn a_drag_hovers_once_its_place_is_known() {
+    let (uri, file) = a_file();
     let mut translator = EventTranslator::new();
     let mut hear = |event| translator.window_event(&event, 1.0);
     assert_eq!(hear(drag_entered(None)), []);
-    assert_eq!(hear(dragged_to(DRAG, (0.0, 0.0))), [hovered(&[], 0.0, 0.0)]);
+    assert_eq!(hear(given(uris(&[uri]))), []);
+    assert_eq!(
+        hear(dragged_to(DRAG, (0.0, 0.0))),
+        [hovered(&[file], 0.0, 0.0)]
+    );
+}
+
+#[test]
+fn a_dragged_text_or_link_hovers_and_drops() {
+    let link = DroppedText::from_uri_list("https://example.org/a").unwrap();
+    let file = DroppedText::new("file:///a.txt");
+    let cases = [
+        (
+            Given::Text("two\nlines".into()),
+            DroppedText::new("two\nlines"),
+        ),
+        (
+            Given::Text("https://example.org/a".into()),
+            DroppedText::new("https://example.org/a"),
+        ),
+        (Given::Link("https://example.org/a".into()), link.clone()),
+        (Given::Link("file:///a.txt".into()), file),
+        (uris(&["https://example.org/a"]), link),
+    ];
+    let mut translator = EventTranslator::new();
+    let mut hear = |event| translator.window_event(&event, 1.0);
+    let position = Point { x: 3.0, y: 4.0 };
+    for (content, text) in cases {
+        hear(drag_entered(Some((3.0, 4.0))));
+        let hovers = [InputEvent::TextHovered { position }];
+        assert_eq!(hear(given(content)), hovers);
+        let drops = [InputEvent::TextDropped { text, position }];
+        assert_eq!(hear(dropped()), drops);
+    }
+}
+
+#[test]
+fn a_text_over_the_limit_of_a_paste_is_not_dropped() {
+    let mut translator = EventTranslator::new();
+    let mut hear = |event| translator.window_event(&event, 1.0);
+    for text in [String::new(), "a".repeat(READ_LIMIT + 1)] {
+        hear(drag_entered(Some((3.0, 4.0))));
+        assert_eq!(hear(given(Given::Text(text))), []);
+        assert_eq!(hear(dropped()), [InputEvent::FileHoverCancelled]);
+    }
 }
 
 #[test]
@@ -463,7 +541,7 @@ fn files_that_arrive_after_the_drop_are_dropped_then() {
         files: vec![file],
         position: Point { x: 3.0, y: 4.0 },
     };
-    assert_eq!(hear(given(Some(&[uri]))), [dropped_files]);
+    assert_eq!(hear(given(uris(&[uri]))), [dropped_files]);
 }
 
 #[test]
@@ -484,7 +562,7 @@ fn a_drag_that_leaves_or_has_no_file_ends_the_hover() {
     assert_eq!(hear(dragged_to(DRAG, (5.0, 5.0))), []);
 
     hear(drag_entered(Some((3.0, 4.0))));
-    hear(given(Some(&["https://example.com/a.txt"])));
+    hear(given(uris(&["no link"])));
     assert_eq!(hear(dropped()), [InputEvent::FileHoverCancelled]);
 }
 

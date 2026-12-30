@@ -66,7 +66,7 @@ func key(_ code: CGKeyCode, down: Bool, command: Bool) {
 }
 
 func letters(_ letters: String, command: Bool) {
-    let codes: [Character: CGKeyCode] = ["a": 0, "s": 1, "d": 2, "c": 8, "v": 9]
+    let codes: [Character: CGKeyCode] = ["a": 0, "s": 1, "d": 2, "z": 6, "c": 8, "v": 9]
     for letter in letters {
         guard let code = codes[letter] else { fail("no key for \(letter)") }
         key(code, down: true, command: command)

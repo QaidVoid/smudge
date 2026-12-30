@@ -30,7 +30,7 @@ use web_time::Instant;
 use winit::application::ApplicationHandler;
 use winit::cursor::CursorIcon;
 #[cfg(not(target_arch = "wasm32"))]
-use winit::data_transfer::{DataTransferId, TypeHint};
+use winit::data_transfer::{DataTransferId, TransferType, TypeHint};
 use winit::error::EventLoopError;
 #[cfg(not(target_arch = "wasm32"))]
 use winit::error::NotSupportedError;
@@ -1984,6 +1984,9 @@ impl ApplicationHandler for Platform {
         let drops_composition = driver
             .pane(hears)
             .is_some_and(|pane| pane.drops_composition());
+        #[cfg(not(target_arch = "wasm32"))]
+        let takes_text = matches!(event, WindowEvent::DragEntered { .. })
+            && driver.on(surface, |_, app| app.wants_text_drop()) == Some(true);
         let Some(pane) = driver.pane(surface) else {
             self.follow(event_loop);
             return;
@@ -2024,7 +2027,7 @@ impl ApplicationHandler for Platform {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let WindowEvent::DragEntered { id, .. } = event
-            && !takes_files(event_loop, id)
+            && !takes(event_loop, id, takes_text)
         {
             return;
         }
@@ -2171,14 +2174,29 @@ impl ApplicationHandler for Platform {
     }
 }
 
-/// Takes the drag `id` into the app if it has files, and returns whether it does. The
-/// files arrive later.
+/// Takes the drag `id` into the app if it has files, or a text or a link that the app
+/// `takes_text` for, and returns whether it does. The content arrives later.
 #[cfg(not(target_arch = "wasm32"))]
-fn takes_files(event_loop: &dyn ActiveEventLoop, id: DataTransferId) -> bool {
-    let files = TypeHint::UriList;
-    let offers = event_loop.data_transfer(id);
-    offers.is_ok_and(|offers| offers.has_type(&files))
-        && event_loop.fetch_data_transfer(id, &files).is_ok()
+fn takes(event_loop: &dyn ActiveEventLoop, id: DataTransferId, takes_text: bool) -> bool {
+    let Ok(offers) = event_loop.data_transfer(id) else {
+        return false;
+    };
+    // The windowing library has no name of its own for a link.
+    #[cfg(target_os = "macos")]
+    let link = {
+        use objc2_foundation::NSString;
+        use winit::platform::macos::PasteboardType;
+        PasteboardType::from(NSString::from_str("public.url"))
+    };
+    let types: [(&dyn TransferType, bool); _] = [
+        (&TypeHint::UriList, true),
+        #[cfg(target_os = "macos")]
+        (&link, takes_text),
+        (&TypeHint::Plaintext, takes_text),
+    ];
+    let mut wanted = types.into_iter().filter(|(_, wanted)| *wanted);
+    wanted
+        .any(|(kind, _)| offers.has_type(kind) && event_loop.fetch_data_transfer(id, kind).is_ok())
         && event_loop
             .set_valid_dnd_actions(id, &[winit::event_loop::DndAction::Copy])
             .is_ok()

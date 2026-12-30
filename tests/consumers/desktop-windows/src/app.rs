@@ -44,19 +44,22 @@ pub const SUBMENU_SIZE: (u16, u16) = (150, 90);
 pub const FILE: &str = "Cargo.toml";
 /// The text the field of the kind `filled` starts with.
 pub const TEXT: &str = "copied text";
+/// The text that the kind `words` gives away.
+pub const WORDS: &str = "dropped words ";
 
 /// Shows an app of the kind `kind` until its window closes.
 ///
 /// `plain`, `framed` and `fixed` have a window of one color, the last two with a frame
 /// of the system, and `fixed` keeps its size. `empty` and `filled` hold a text field.
 /// `behind` has two colors and stands behind the translucent window that the line
-/// `glass` opens. `source` has a file to drag away, and `target` takes files.
+/// `glass` opens. `source` has a file to drag away, and `target` takes files. `words`
+/// has a text to drag away.
 pub fn run(kind: &str) -> Result<(), PlatformError> {
     let shown = Cell::new(false);
     let options = WindowOptions {
         window: match kind {
             "behind" => window((100, 100), (480, 360), FIRST),
-            "target" => window((560, 100), SECOND_SIZE, SECOND),
+            "target" | "words" => window((560, 100), SECOND_SIZE, SECOND),
             _ => window((100, 100), SIZE, FIRST)
                 .decorations(matches!(kind, "framed" | "fixed"))
                 .resizable(kind != "fixed"),
@@ -72,6 +75,7 @@ pub fn run(kind: &str) -> Result<(), PlatformError> {
     let drags = match kind {
         "source" => Some(source as fn() -> Element<Panel>),
         "target" => Some(target as fn() -> Element<Panel>),
+        "words" => Some(words as fn() -> Element<Panel>),
         _ => None,
     };
     let field = match kind {
@@ -139,6 +143,14 @@ fn source() -> Element<Panel> {
             DragActions::COPY,
         )
         .on_drag_action(|action| println!("taken {action:?}"))
+        .on_drag_end(|taken| println!("end {taken}"))
+}
+
+/// A text to drag to another app.
+fn words() -> Element<Panel> {
+    pane(SECOND)
+        .drag_source(|| 8_u8)
+        .drag_out(|| DragPayload::Text(String::from(WORDS)), DragActions::COPY)
         .on_drag_end(|taken| println!("end {taken}"))
 }
 
