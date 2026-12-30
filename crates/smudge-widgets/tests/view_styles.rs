@@ -272,7 +272,7 @@ fn tree_item_selection_and_expansion_style_the_current_rows() {
     view.settle();
     view.press_key(Key::ArrowLeft);
     view.settle();
-    assert_eq!(view.pixel(60, 12), Some(CYAN));
+    assert_eq!(view.pixel(60, 12), Some(MAGENTA));
     assert_eq!(view.pixel(60, 36), Some([0, 0, 0, 255]));
     view.assert_matches_full_repaint();
 }

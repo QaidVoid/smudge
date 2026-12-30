@@ -84,8 +84,7 @@ progress { height: 6px; border-radius: 3px; }
     min-height: 96px;
 }
 
-.list.untitled table-header { height: 0; }
-.list.titled table-header {
+.list table-header {
     border-bottom-width: 1px;
     border-color: var(--border);
     font-weight: 600;

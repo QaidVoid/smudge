@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
 
+use crate::activation::Activation;
 use crate::containers::row;
 use crate::marks::{Mark, Shape, mark_showing};
 use crate::scroll::{ScrollAxis, ScrollExt, scroll};
@@ -46,7 +47,8 @@ pub struct Column {
     pub title: String,
     /// How wide the column starts out, in logical pixels. A drag on the
     /// header cell's edge, or a write to the widths signal the view
-    /// exposes, moves it from here.
+    /// exposes, moves it from here. An infinite width takes the space that the
+    /// other columns leave, as [`Column::fill`] says.
     pub width: f32,
     /// How narrow the column may become before a resize stops it, in
     /// logical pixels.
@@ -77,6 +79,28 @@ impl Column {
             sortable,
         }
     }
+
+    /// Lets the column take the space that the others leave in the table, and
+    /// never less than its minimum. Several such columns share the space.
+    ///
+    /// It sets [`width`](Self::width) to infinity. A drag on the edge of the
+    /// column gives it a width of its own from then on.
+    ///
+    /// ```
+    /// use smudge_core::style::Align;
+    /// use smudge_widgets::Column;
+    ///
+    /// let columns = [
+    ///     Column::new("Name", 180.0, 80.0, Align::Start, true).fill(),
+    ///     Column::new("Size", 80.0, 40.0, Align::End, false),
+    /// ];
+    /// ```
+    pub fn fill(self) -> Column {
+        Column {
+            width: f32::INFINITY,
+            ..self
+        }
+    }
 }
 
 /// A table, which [`table`] creates.
@@ -99,6 +123,10 @@ pub struct TableView<K: Eq + Hash + Clone> {
     selectable: Rc<Cell<bool>>,
     /// The height of a row while the person wants no larger text.
     row_height: RwSignal<f32>,
+    /// What the app does with a row that the person opens.
+    activation: Rc<Activation<K>>,
+    /// Whether the header shows.
+    header: RwSignal<bool>,
     /// The table's element.
     content: Element<Panel>,
 }
@@ -110,7 +138,8 @@ impl<K: Eq + Hash + Clone + 'static> TableView<K> {
     /// including zero, stays in the signal and is the starting width
     /// of the next drag. Missing slots use their columns' declared widths.
     /// A resize fills missing slots through the resized column and preserves
-    /// any other saved values. Trailing values are ignored by layout.
+    /// any other saved values. Trailing values are ignored by layout. An
+    /// infinite width is that of a column that [fills](Column::fill) the table.
     pub fn widths(&self) -> RwSignal<Vec<f32>> {
         self.widths.clone()
     }
@@ -155,6 +184,40 @@ impl<K: Eq + Hash + Clone + 'static> TableView<K> {
     /// selection with that row.
     pub fn multiple(self, multiple: bool) -> TableView<K> {
         self.multiple.set(multiple);
+        self
+    }
+
+    /// Runs `activate` with the key of a row that the person opens with Enter or
+    /// a double click. Without this Enter goes on to the handlers around the
+    /// table.
+    ///
+    /// ```
+    /// use std::rc::Rc;
+    ///
+    /// use smudge_core::style::{Align, px};
+    /// use smudge_text::label;
+    /// use smudge_widgets::{Column, table};
+    ///
+    /// let maps: Rc<[&str]> = Rc::from(["Valley", "Ridge"]);
+    /// let view = table(
+    ///     [Column::new("Map", 120.0, 60.0, Align::Start, false).fill()],
+    ///     move || Rc::clone(&maps),
+    ///     |map| *map,
+    ///     |map, _| label(*map),
+    /// )
+    /// .header(false)
+    /// .on_activate(|map| println!("opens {map}"))
+    /// .height(px(240.0));
+    /// ```
+    pub fn on_activate(self, activate: impl Fn(&K) + 'static) -> TableView<K> {
+        self.activation.set(hot::wrap1_ref(activate));
+        self
+    }
+
+    /// Sets whether the header shows, which it does by default. A screen reader
+    /// still hears the titles of a header that does not.
+    pub fn header(self, shows: bool) -> TableView<K> {
+        self.header.set(shows);
         self
     }
 
@@ -254,13 +317,15 @@ impl<K: Eq + Hash + Clone + 'static> IntoElement for TableView<K> {
 /// A press selects its row. With [`TableView::multiple`], Ctrl or Command
 /// toggles the row and Shift adds the range from the anchor. A row press or
 /// an arrow, page, Home or End move without Shift anchors its destination.
-/// Space anchors the row it toggles. Movement and ranges use the current row
+/// Space anchors the row it toggles. Without [`TableView::multiple`] a move with
+/// the keys selects the row it goes to. Movement and ranges use the current row
 /// order. If the anchor is gone, a Shift extension starts at its target.
 /// [`TableView::selectable`] turns the selection off.
 ///
 /// Up and Down stop at the ends of the current order. Page Up and Page Down
 /// move by a page, Home and End go to the ends, and Space toggles the focused
-/// row. The view is one Tab stop and scrolls a keyboard destination into view.
+/// row. [`TableView::on_activate`] hears of Enter and of a double click. The view is
+/// one Tab stop and scrolls a keyboard destination into view.
 ///
 /// The `table` has a `table-header` with a `table-header-cell` per column.
 /// Each cell has a `table-resize-handle` and a `table-heading` containing
@@ -354,6 +419,8 @@ where
     let multiple = Rc::new(Cell::new(false));
     let selectable = Rc::new(Cell::new(true));
     let row_height = signal(ROW_HEIGHT);
+    let activation = Rc::new(Activation::new());
+    let shows_header = signal(true);
     let rows = hot::wrap(rows);
     let key = hot::wrap1_ref(key);
     let cell = RefCell::new(hot::wrap2_ref_mut(cell));
@@ -380,7 +447,12 @@ where
         let direction = signal(WritingDirection::LeftToRight);
         let offset_direction = direction.clone();
         let resize_direction = direction.clone();
+        let filled = widths.clone();
         table_strip(Element::new(TableHeader(direction)))
+            .grow(move || {
+                let fills = filled.with(|all| all.contains(&f32::INFINITY));
+                if fills { 1.0 } else { 0.0 }
+            })
             .style_name("table-header")
             .height_follows_text()
             // The titles slide sideways under an offset scope, the way the
@@ -408,6 +480,7 @@ where
         multiple: Rc::clone(&multiple),
         selectable: Rc::clone(&selectable),
         row_height: row_height.clone(),
+        activation: Rc::clone(&activation),
         anchor: RefCell::new(None),
         visible: visible.clone(),
         seen: Cell::new(focused.write_revision()),
@@ -446,7 +519,7 @@ where
                 .enumerate()
                 .map(|(column_index, column)| {
                     let content: AnyElement = cell(item, column_index).into_any();
-                    cell_slot(column_index, column.width, &widths)
+                    cell_slot(column_index, column, &widths)
                         .role(Role::Cell)
                         .accessible_row_index(row_index)
                         .accessible_column_index(column_index)
@@ -483,6 +556,8 @@ where
         multiple,
         selectable,
         row_height,
+        activation,
+        header: shows_header.clone(),
         content: panel()
             .style_name("table")
             .default_stylesheet(crate::default_stylesheet())
@@ -501,7 +576,20 @@ where
                 current_rows.with(|rows| rows.0.items.len())
             })
             .accessible_column_count(column_count)
-            .child(panel().row().clip(true).shrink(0.0).child(header))
+            .child(
+                panel()
+                    .row()
+                    .clip(true)
+                    .shrink(0.0)
+                    .height(move || {
+                        if shows_header.get() {
+                            Length::Auto
+                        } else {
+                            px(0.0)
+                        }
+                    })
+                    .child(header),
+            )
             .child(
                 table_origin(scroll(list))
                     .border(0.0)
@@ -540,10 +628,26 @@ fn requested_width(widths: &[f32], index: usize, declared: f32) -> f32 {
 
 /// A padded box cannot shrink below its insets. Keep the accessible
 /// bounds and the column stride on a separate, unpadded slot.
-fn cell_slot(index: usize, declared: f32, widths: &RwSignal<Vec<f32>>) -> Element<Panel> {
-    let widths = widths.clone();
+fn cell_slot(index: usize, column: &Column, widths: &RwSignal<Vec<f32>>) -> Element<Panel> {
+    let (declared, least) = (column.width, column.min_width);
+    let (widths, fills) = (widths.clone(), widths.clone());
+    let requested = move |all: &Vec<f32>| requested_width(all, index, declared);
     panel()
-        .width(move || px(widths.with(|all| slot_width(requested_width(all, index, declared)))))
+        .width(move || {
+            let requested = widths.with(requested);
+            px(slot_width(if requested == f32::INFINITY {
+                least
+            } else {
+                requested
+            }))
+        })
+        .grow(move || {
+            if fills.with(requested) == f32::INFINITY {
+                1.0
+            } else {
+                0.0
+            }
+        })
         .height(pct(100.0))
         .shrink(0.0)
         .clip(true)
@@ -585,6 +689,7 @@ struct RowState<T, K> {
     multiple: Rc<Cell<bool>>,
     selectable: Rc<Cell<bool>>,
     row_height: RwSignal<f32>,
+    activation: Rc<Activation<K>>,
     anchor: RefCell<Option<(K, usize)>>,
     visible: RwSignal<Option<f32>>,
     /// The write of `focused` the table made or acted on last. A different
@@ -697,6 +802,13 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> RowState<T, K> {
         });
     }
 
+    fn select_only(&self, key: &K) {
+        self.selection.update(|set| {
+            set.clear();
+            set.insert(key.clone());
+        });
+    }
+
     fn toggle(&self, key: &K) {
         self.selection.update(|set| {
             if !set.remove(key) {
@@ -770,6 +882,7 @@ where
             }
         })
         .on_button_down(move |event| {
+            press.activation.press(&press_key, &event);
             if event.button != PointerButton::Primary || !press.selectable.get() {
                 return Handled::No;
             }
@@ -787,10 +900,7 @@ where
                 press.toggle(&press_key);
                 return Handled::Yes;
             }
-            press.selection.update(|set| {
-                set.clear();
-                set.insert(press_key.clone());
-            });
+            press.select_only(&press_key);
             Handled::Yes
         })
         .on_key(move |event| {
@@ -804,12 +914,18 @@ where
                         | Key::PageUp
                         | Key::PageDown
                         | Key::Space
+                        | Key::Enter
                 )
             {
                 return Handled::No;
             }
             let selectable = navigation.selectable.get();
-            if event.key == Key::Space && !selectable {
+            let ignored = match event.key {
+                Key::Space => !selectable,
+                Key::Enter => event.repeat || !navigation.activation.is_set(),
+                _ => false,
+            };
+            if ignored {
                 return Handled::No;
             }
             let rows = navigation.rows();
@@ -853,6 +969,14 @@ where
                             navigation.toggle(source);
                             return Handled::Yes;
                         }
+                        Key::Enter => {
+                            cancel_if_missing();
+                            if selectable && !navigation.multiple.get() {
+                                navigation.select_only(source);
+                            }
+                            navigation.activation.run(source);
+                            return Handled::Yes;
+                        }
                         Key::ArrowUp if index > 0 => index - 1,
                         Key::ArrowDown if index + 1 < count => index + 1,
                         Key::ArrowUp | Key::ArrowDown => {
@@ -891,6 +1015,9 @@ where
                 navigation.extend_to(&rows, target);
             } else {
                 *navigation.anchor.borrow_mut() = Some((key.clone(), target));
+                if selectable && !navigation.multiple.get() {
+                    navigation.select_only(&key);
+                }
             }
             navigation.publish(Some(key.clone()));
             navigation.queue_from(&move_key, target);
@@ -898,6 +1025,31 @@ where
             Handled::Yes
         })
         .children(cells);
+    let opens = Rc::clone(state);
+    let open_key = indexed.key.clone();
+    let row = if state.selectable.get() || state.activation.is_set() {
+        row.on_press(move || {
+            if opens.activation.release(&open_key) {
+                return;
+            }
+            // A screen reader presses here without a button.
+            let Some(index) = opens.rows().position(&open_key, index) else {
+                return;
+            };
+            if !opens.selectable.get() {
+                opens.activation.run(&open_key);
+                return;
+            }
+            *opens.anchor.borrow_mut() = Some((open_key.clone(), index));
+            if opens.multiple.get() {
+                opens.toggle(&open_key);
+            } else {
+                opens.select_only(&open_key);
+            }
+        })
+    } else {
+        row
+    };
     if state.selectable.get() {
         row.accessible_selected(move || selected_signal.with(|set| set.contains(&selected_key)))
     } else {
@@ -975,11 +1127,12 @@ impl HeaderBorders {
         }
     }
 
-    fn at_start(&self, direction: WritingDirection) -> f32 {
+    /// Returns the widths of the borders at the start and at the end of a line.
+    fn along(&self, direction: WritingDirection) -> (f32, f32) {
         let (left, right) = self.widths.get();
         match direction {
-            WritingDirection::LeftToRight => left,
-            WritingDirection::RightToLeft => right,
+            WritingDirection::LeftToRight => (left, right),
+            WritingDirection::RightToLeft => (right, left),
         }
     }
 }
@@ -1001,7 +1154,7 @@ fn header_cell(
     let arrow_sort = sort.clone();
     let borders = HeaderBorders::new();
     let (slot_borders, inside_borders) = (borders.clone(), borders.clone());
-    let slot = cell_slot(index, column.width, widths)
+    let slot = cell_slot(index, column, widths)
         .on_layout(move |rect| {
             slot_borders.slot.set((rect.x0, rect.x1));
             slot_borders.measure();
@@ -1110,6 +1263,7 @@ fn resize_strip(
 ) -> Element<Panel> {
     let declared = columns[index].width;
     let min_width = columns[index].min_width;
+    let slot = Rc::clone(&borders.slot);
     let start: Rc<Cell<Option<(f32, f32)>>> = Rc::new(Cell::new(None));
     let down_start = Rc::clone(&start);
     let drag_widths = widths.clone();
@@ -1120,13 +1274,20 @@ fn resize_strip(
     panel()
         .style_name("table-resize-handle")
         .absolute()
-        .inset(move || EdgeValues::Logical {
-            start: px(strip_widths
-                .with(|all| slot_width(requested_width(all, index, declared)) - RESIZE_ZONE)
-                - borders.at_start(inset_direction.get())),
-            end: Length::Auto,
-            top: px(0.0),
-            bottom: px(0.0),
+        .inset(move || {
+            let width = strip_widths.with(|all| requested_width(all, index, declared));
+            let (before, after) = borders.along(inset_direction.get());
+            let (start, end) = if width == f32::INFINITY {
+                (Length::Auto, px(-after))
+            } else {
+                (px(slot_width(width) - RESIZE_ZONE - before), Length::Auto)
+            };
+            EdgeValues::Logical {
+                start,
+                end,
+                top: px(0.0),
+                bottom: px(0.0),
+            }
         })
         .width(px(RESIZE_ZONE))
         .min_width(px(RESIZE_ZONE))
@@ -1147,6 +1308,12 @@ fn resize_strip(
                 return Handled::No;
             }
             let width = down_widths.read(|all| requested_width(all, index, declared));
+            let width = if width == f32::INFINITY {
+                let (start, end) = slot.get();
+                end - start
+            } else {
+                width
+            };
             down_start.set(Some((width, 0.0)));
             Handled::Yes
         })

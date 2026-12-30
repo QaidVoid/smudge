@@ -4,13 +4,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::io::Read;
 use std::rc::Rc;
-use std::time::Duration;
 
 use smudge::commands;
 use smudge::core::app::App;
 use smudge::core::channel::channel;
 use smudge::core::element::AnyElement;
-use smudge::core::input::{Handled, Key, PointerButton};
+use smudge::core::input::{Handled, Key};
 use smudge::core::path::{LineCap, LineJoin};
 use smudge::core::stylesheet::Stylesheet;
 use smudge::core::timer;
@@ -40,9 +39,6 @@ const FRAME: Size = Size::new(2.0, 32.0);
 /// The width of a letter in a list, about, and what a cell has beside its text.
 const LETTER: f32 = 9.0;
 const CELL: f32 = 32.0;
-
-/// How long after a click on a row a second one accepts it.
-const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// What a button or a key does.
 type Action = Rc<dyn Fn()>;
@@ -411,7 +407,7 @@ fn progress_of_task(
     }
 }
 
-/// Builds the table for `list`. A second click on a row runs `accept`.
+/// Builds the table for `list`. A row that is opened runs `accept`.
 fn list(list: &List, name: &str, accept: Action) -> Part {
     let count = list.columns.len().max(1);
     let items: Rc<[String]> = list.items.as_slice().into();
@@ -426,75 +422,52 @@ fn list(list: &List, name: &str, accept: Action) -> Part {
         widest.unwrap_or(0).max(title).clamp(2, 60) as f32 * LETTER + CELL
     };
     let wanted: Vec<f32> = (0..count).map(longest).collect();
-    let whole: f32 = wanted.iter().sum();
-    let columns = (0..count).map(|column| {
-        let title = list.columns.get(column).cloned().unwrap_or_default();
-        Column::new(title, 100.0, 40.0, Align::Start, false)
+    let width = wanted.iter().sum::<f32>().clamp(320.0, 640.0);
+    let widest = (0..count).max_by(|one, other| wanted[*one].total_cmp(&wanted[*other]));
+    let columns = wanted.into_iter().enumerate().map(|(at, width)| {
+        let title = list.columns.get(at).cloned().unwrap_or_default();
+        let column = |width| Column::new(title, width, 40.0, Align::Start, false);
+        if Some(at) == widest {
+            Column {
+                min_width: width.min(160.0),
+                ..column(width).fill()
+            }
+        } else {
+            column(width.min(240.0))
+        }
     });
 
     let (all, cells) = (Rc::clone(&rows), Rc::clone(&items));
-    let clicked = Rc::new(Cell::new(None));
     let view = table(
         columns,
         move || Rc::clone(&all),
         |row| *row,
         move |row, column| {
             let text = cells.get(row * count + column);
-            let (row, clicked, accept) = (*row, Rc::clone(&clicked), Rc::clone(&accept));
-            smudge::widgets::row()
-                .class("cell")
-                .on_button_down(move |event| {
-                    let now = timer::now();
-                    let is_second =
-                        clicked
-                            .replace(Some((row, now)))
-                            .is_some_and(|(before, then)| {
-                                before == row && now.duration_since(then) < DOUBLE_CLICK
-                            });
-                    if is_second && event.button == PointerButton::Primary {
-                        accept();
-                    }
-                    Handled::No
-                })
-                .child(
-                    label(text.cloned().unwrap_or_default())
-                        .max_lines(Some(1))
-                        .truncate(Truncate::End),
-                )
+            smudge::widgets::row().class("cell").child(
+                label(text.cloned().unwrap_or_default())
+                    .max_lines(Some(1))
+                    .truncate(Truncate::End),
+            )
         },
     )
     .multiple(list.multiple)
+    .header(!list.columns.is_empty())
+    .on_activate(move |_| accept())
     .accessible_label(name);
 
-    let (selection, focused) = (view.selection(), view.focused());
-    focused.set(rows.first().copied());
+    let selection = view.selection();
     if !list.multiple {
-        let selection = selection.clone();
-        let follow = RenderEffect::new(move || {
-            if let Some(row) = focused.get() {
-                selection.set(HashSet::from([row]));
-            }
-        });
-        Owner::on_cleanup(move || drop(follow));
+        selection.set(rows.first().copied().into_iter().collect());
     }
-    let widths = view.widths();
+    view.focused().set(rows.first().copied());
     let shown = rows.len().clamp(3, ROWS) + usize::from(!list.columns.is_empty());
-    let width = whole.clamp(320.0, 640.0);
     let content = column()
         .class("list")
-        .class(if list.columns.is_empty() {
-            "untitled"
-        } else {
-            "titled"
-        })
         .width(pct(100.0))
         .min_width(px(width))
         .height(px(shown as f32 * ROW_HEIGHT + 2.0))
         .grow(1.0)
-        .on_layout(move |rect| {
-            let room = rect.width() - 2.0;
-            widths.set(fit(&wanted, room));
-        })
         .child(view.height(pct(100.0)));
 
     let (chosen, total, multiple) = (selection.clone(), rows.len(), list.multiple);
@@ -519,26 +492,6 @@ fn list(list: &List, name: &str, accept: Action) -> Part {
                 .collect()
         })
     }
-}
-
-/// Returns the widths of columns that want `wanted` and get `room` together.
-/// What is missing goes from the widest ones, so a short column stays whole.
-fn fit(wanted: &[f32], room: f32) -> Vec<f32> {
-    let whole: f32 = wanted.iter().sum();
-    if whole <= room {
-        return wanted.iter().map(|width| width * room / whole).collect();
-    }
-    let mut sorted = wanted.to_vec();
-    sorted.sort_by(f32::total_cmp);
-    let (mut left, mut limit) = (room, room);
-    for (at, width) in sorted.iter().enumerate() {
-        limit = left / (sorted.len() - at) as f32;
-        if *width > limit {
-            break;
-        }
-        left -= width;
-    }
-    wanted.iter().map(|width| width.min(limit)).collect()
 }
 
 /// Returns the day that it is in UTC, because the system does not tell the

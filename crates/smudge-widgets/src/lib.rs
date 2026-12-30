@@ -27,6 +27,7 @@
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::text::text_scale;
 
+mod activation;
 mod button;
 mod calendar;
 mod canvas;

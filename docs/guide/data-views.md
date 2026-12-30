@@ -103,7 +103,7 @@ let opened = view.expanded();
 let picked = view.selected();
 ```
 
-A press on a row picks it. The forward arrow opens a closed row or moves to its first child. The backward arrow closes an open row or moves to its parent. These are Right and Left in a left-to-right tree and Left and Right in a right-to-left tree. Up, Down, Home and End walk the mounted rows. The whole tree is one Tab stop, which lands on the row with the roving focus, or the picked one, or the first.
+A press on a row picks it, and so do Enter, Space and each move with the keys. `on_activate` runs with the key of a row that the user opens with Enter or a double click, as in a [table](#the-list-of-a-dialog). The forward arrow opens a closed row or moves to its first child. The backward arrow closes an open row or moves to its parent. These are Right and Left in a left-to-right tree and Left and Right in a right-to-left tree. Up, Down, Home and End walk the mounted rows. The whole tree is one Tab stop, which lands on the row with the roving focus, or the picked one, or the first.
 
 The backward arrow goes to the parent the row has now, even if the row moved between branches while it was on screen. The parent can be thousands of rows away: the tree scrolls to it and focuses it. On a closed root the arrow moves nothing.
 
@@ -159,9 +159,40 @@ let widths = view.widths();
 
 When restoring saved widths, write them in column order. Missing widths use the corresponding columns’ starting widths. A resize saves the new width and fills any missing widths before it. Widths beyond the last column are kept in the signal but do not affect layout. An explicit zero still starts a resize at zero and leaves a 16-pixel target on screen.
 
-A press selects its row. With `.multiple(true)`, Ctrl or Cmd toggles one row, and Shift adds the rows between the anchor and the target. A row press or an arrow, page, Home or End move without Shift anchors its destination. Space sets it at the row it toggles. The anchor follows its row's key when the application reorders the table. If that key is gone, a Shift press or move starts a new range at its target. Without multiple selection, choosing a row replaces the selection.
+A press selects its row. With `.multiple(true)`, Ctrl or Cmd toggles one row, and Shift adds the rows between the anchor and the target. A row press or an arrow, page, Home or End move without Shift anchors its destination. Space sets it at the row it toggles. The anchor follows its row's key when the application reorders the table. If that key is gone, a Shift press or move starts a new range at its target. Without multiple selection, choosing a row replaces the selection, and so does each move with the keys.
 
 Up and Down walk the current row order without wrapping. Page Up and Page Down move by a page, Home and End go to the ends, and Space toggles the focused row. The whole table is one Tab stop. Keyboard moves reveal their destination if it is outside the viewport.
+
+### The list of a dialog
+
+`on_activate` runs with the key of a row that the user opens, with Enter or a double click. Without it Enter goes on to the handlers around the table. A screen reader selects a row with a press, and then opens it with Enter. In a table without a selection its press opens the row.
+
+`Column::fill` lets a column take the space that the others leave, but never less than its minimum. Several such columns share the space. A drag on the edge of the column ends that and gives it a width of its own. Until then `view.widths()` holds an infinite width for it, so filter those out before you save the widths in a format without infinity.
+
+`.header(false)` hides the header. A screen reader still hears the titles.
+
+```rust
+let view = table(
+    [
+        Column::new("Name", 220.0, 80.0, Align::Start, false).fill(),
+        Column::new("Size", 90.0, 60.0, Align::End, false),
+    ],
+    move || listed.get().clone(),
+    |file| file.name.clone(),
+    |file, column_index| {
+        if column_index == 0 {
+            label(file.name.clone()).max_lines(Some(1))
+        } else {
+            label(format!("{} kB", file.size / 1024))
+        }
+    },
+)
+.header(false)
+.on_activate(|name| println!("opens {name}"))
+.height(px(400.0));
+```
+
+### The focused row
 
 `view.focused()` holds the key of the row the keyboard focus sits on. Write `Some(key)` to move the focus to a row, however far away it is:
 
@@ -171,6 +202,8 @@ focused.set(Some(String::from("guide.md")));
 ```
 
 Each write scrolls the row into view and focuses it once, so the user can scroll away afterwards. A write made before the first layout waits for it. The newest write or user move of the focus wins, and an open dialog that traps the focus keeps it. Writing `None` cancels a request that is still waiting and leaves the focus where it is. A key that no row has asks for nothing, and a request ends when its row is removed, so a row added later under that key does not take the focus. The signal keeps its key after the focus leaves the table, but only as a record. A row that scrolls away and back does not take the focus, and Tab enters at the selected row, or else at the row that had the focus last, or else at the first row that shows. A selected or last focused row that has scrolled far away does not count.
+
+### A table to read
 
 A table that only shows data needs no selection. Turn it off, and make the rows as tall as their cells or a finger need:
 

@@ -15,6 +15,7 @@ use smudge_core::semantics::Role;
 use smudge_core::style::{Direction, Length};
 use smudge_core::widget::{Panel, panel};
 
+use crate::activation::Activation;
 use crate::signal;
 use crate::virtual_list_keyed::{RowFocus, ViewMemo, keyed, view_effect};
 
@@ -107,6 +108,8 @@ pub struct TreeView<K: Eq + Hash + Clone> {
     expanded: RwSignal<HashSet<K>>,
     /// The key of the node the user picked.
     selected: RwSignal<Option<K>>,
+    /// What the app does with a row that the person opens.
+    activation: Rc<Activation<K>>,
     /// The tree's element.
     content: Element<Panel>,
 }
@@ -122,6 +125,13 @@ impl<K: Eq + Hash + Clone + 'static> TreeView<K> {
     /// application can pick one or read the pick.
     pub fn selected(&self) -> RwSignal<Option<K>> {
         self.selected.clone()
+    }
+
+    /// Runs `activate` with the key of a row that the person opens with Enter or
+    /// a double click. Enter then picks the row as well, as it does without this.
+    pub fn on_activate(self, activate: impl Fn(&K) + 'static) -> TreeView<K> {
+        self.activation.set(hot::wrap1_ref(activate));
+        self
     }
 
     /// Sets the height, which the scroll view inside needs to virtualize.
@@ -166,8 +176,9 @@ impl<K: Eq + Hash + Clone + 'static> IntoElement for TreeView<K> {
 ///
 /// The view keeps its own state, which [`TreeView::expanded`] and
 /// [`TreeView::selected`] hand back to the application: a press on a row
-/// picks it, the forward arrow opens a closed row or moves to its first
-/// child, and the backward arrow closes an open row or moves to its parent.
+/// picks it, and so does a move to it with the keys. The forward arrow opens
+/// a closed row or moves to its first child, and the backward arrow closes an
+/// open row or moves to its parent.
 /// These are Right and Left respectively in a left-to-right tree and swap
 /// in a right-to-left tree. Up, Down, Home and End walk the mounted rows.
 /// The whole tree takes one Tab stop, which lands on the row with the
@@ -265,6 +276,7 @@ where
     let expanded = signal(HashSet::new());
     let selected = signal(None::<K>);
     let focus = Rc::new(RowFocus::new());
+    let activation = Rc::new(Activation::new());
 
     let flat = {
         let expanded = expanded.clone();
@@ -287,6 +299,7 @@ where
     let rows_expanded = expanded.clone();
     let rows_selected = selected.clone();
     let rows_focus = Rc::clone(&focus);
+    let rows_activation = Rc::clone(&activation);
     let rows = move |visible: &Visible<T, K>| {
         let item_key = visible.key.clone();
         let content = {
@@ -305,6 +318,11 @@ where
         let move_focus = Rc::clone(&rows_focus);
         let press_key = item_key.clone();
         let press_selected = rows_selected.clone();
+        let (down, press) = (Rc::clone(&rows_activation), Rc::clone(&rows_activation));
+        let down_key = item_key.clone();
+        let enter = Rc::clone(&rows_activation);
+        let (move_key, move_selected) = (item_key.clone(), rows_selected.clone());
+        let key_selected = rows_selected.clone();
         let (reader_expanded, reader_key) = (rows_expanded.clone(), item_key.clone());
         let arrow_key = item_key.clone();
         let arrow_expanded = rows_expanded.clone();
@@ -325,8 +343,15 @@ where
                 move || take_focus.claim(&take_key),
             )
             .on_focus_within(move |_| move_focus.cancel())
-            .activate_on_keys()
-            .on_press(move || press_selected.set(Some(press_key.clone())))
+            .on_arrow_focus(move || move_selected.set(Some(move_key.clone())))
+            .on_button_down(move |event| {
+                down.press(&down_key, &event);
+                Handled::No
+            })
+            .on_press(move || {
+                press_selected.set(Some(press_key.clone()));
+                press.release(&press_key);
+            })
             .on_expand(move |open| {
                 reader_expanded.update(|set| {
                     if open {
@@ -342,6 +367,13 @@ where
                 }
                 let item_key = &arrow_key;
                 match crate::reading_key(&event.key, direction) {
+                    Key::Enter | Key::Space if !event.repeat => {
+                        key_selected.set(Some(item_key.clone()));
+                        if event.key == Key::Enter {
+                            enter.run(item_key);
+                        }
+                        Handled::Yes
+                    }
                     Key::ArrowRight => {
                         let was_open = arrow_expanded.with(|set| set.contains(item_key));
                         if !was_open {
@@ -368,6 +400,7 @@ where
                         });
                         match child {
                             Some(child) => {
+                                key_selected.set(Some(child.clone()));
                                 arrow_focus.request(child);
                                 Handled::Yes
                             }
@@ -385,6 +418,7 @@ where
                             let row = flat.0.iter().find(|row| &row.key == item_key)?;
                             row.parent.clone()
                         }) {
+                            key_selected.set(Some(parent.clone()));
                             arrow_focus.request(parent);
                             Handled::Yes
                         } else {
@@ -418,6 +452,7 @@ where
     TreeView {
         expanded: expanded.clone(),
         selected: selected.clone(),
+        activation,
         content: panel()
             .style_name("tree")
             .default_stylesheet(crate::default_stylesheet())

@@ -176,6 +176,11 @@ fn a_list_of_ten_thousand_lines_answers_with_the_rows_chosen() {
     accepts(&["--list"], &lines, press, "line 0\n");
     let steps = format!("wait text:line 3\n{press}");
     accepts(&["--list", "--multiple"], &lines, &steps, "");
+    let steps = format!("press text:line 3\n{press}");
+    accepts(&["--list"], &lines, &steps, "line 3\n");
+    let steps = "press text:line 1\npress text:line 3\nkey Enter";
+    accepts(&["--list", "--multiple"], &lines, steps, "line 1\nline 3\n");
+    accepts(&["--list"], &lines, "key End\nkey Enter", "line 9999\n");
 }
 
 #[test]

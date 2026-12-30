@@ -1739,13 +1739,13 @@ fn keyboard_selection_stays_single_in_the_reordered_table() {
     harness.press_key_with(Key::ArrowDown, shift());
     harness.settle();
     assert_eq!(focused.get(), Some(3));
-    assert_eq!(selection.get(), HashSet::from([1]));
-    harness.press_key(Key::Space);
-    harness.settle();
     assert_eq!(selection.get(), HashSet::from([3]));
     harness.press_key(Key::Space);
     harness.settle();
     assert!(selection.get().is_empty());
+    harness.press_key(Key::Space);
+    harness.settle();
+    assert_eq!(selection.get(), HashSet::from([3]));
 }
 
 #[test]

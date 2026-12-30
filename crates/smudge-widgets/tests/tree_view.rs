@@ -998,3 +998,52 @@ fn tab_enters_a_scrolled_tree_at_the_first_row_that_shows() {
         .expect("a row has the focus");
     assert_eq!(row.bounds.y0, top, "the tree does not scroll");
 }
+
+#[test]
+fn enter_and_a_double_click_open_a_row_and_the_arrows_pick() {
+    TextSystem::bundled_only().install();
+    let opened = RwSignal::new(Vec::new());
+    let picked: Rc<RefCell<Option<RwSignal<Option<u64>>>>> = Rc::default();
+    let (opens, stash) = (opened.clone(), Rc::clone(&picked));
+    let mut harness = Harness::new(300.0, 220.0, 1.0, move || {
+        let opens = opens.clone();
+        let view = tree_view(
+            model,
+            |node| Rc::from(node.children.as_slice()),
+            |node| node.id,
+            24.0,
+            |node, _| label(node.name),
+        )
+        .on_activate(move |key| opens.update(|all| all.push(*key)))
+        .height(px(200.0));
+        stash.replace(Some(view.selected()));
+        panel().align_items(Align::Start).child(view)
+    });
+    harness.settle();
+    let picked = picked.borrow().clone().expect("the tree was built");
+
+    harness.press_key(Key::Tab);
+    for (key, row) in [
+        (Key::ArrowDown, 2),
+        (Key::ArrowUp, 1),
+        (Key::ArrowRight, 1),
+        (Key::ArrowRight, 11),
+        (Key::ArrowLeft, 1),
+    ] {
+        harness.press_key(key);
+        harness.settle();
+        assert_eq!(picked.get(), Some(row));
+    }
+    harness.press_key(Key::Space);
+    assert_eq!(opened.get(), [] as [u64; 0]);
+    harness.press_key(Key::Enter);
+    assert_eq!(opened.get(), [1]);
+
+    let beta = middle(&item_named(&mut harness, "Beta"));
+    harness.click(beta);
+    assert_eq!((opened.get(), picked.get()), (vec![1], Some(2)));
+    harness.click(beta);
+    assert_eq!(opened.get(), [1, 2]);
+    harness.press("text:Alpha").expect("a row takes a press");
+    assert_eq!((opened.get(), picked.get()), (vec![1, 2], Some(1)));
+}

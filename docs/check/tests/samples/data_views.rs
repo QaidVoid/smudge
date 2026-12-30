@@ -215,6 +215,43 @@ fn files_table() {
 }
 
 #[test]
+fn table_of_a_dialog() {
+    use std::rc::Rc;
+    use smudge::prelude::*;
+
+    #[derive(Clone)]
+    struct File {
+        name: String,
+        size: u64,
+    }
+
+    let files: RwSignal<Rc<[File]>> = RwSignal::new(Rc::from(vec![
+        File { name: String::from("main.rs"), size: 4096 },
+        File { name: String::from("guide.md"), size: 512 },
+    ]));
+
+    let listed = files.clone();
+    let view = table(
+        [
+            Column::new("Name", 220.0, 80.0, Align::Start, false).fill(),
+            Column::new("Size", 90.0, 60.0, Align::End, false),
+        ],
+        move || listed.get().clone(),
+        |file| file.name.clone(),
+        |file, column_index| {
+            if column_index == 0 {
+                label(file.name.clone()).max_lines(Some(1))
+            } else {
+                label(format!("{} kB", file.size / 1024))
+            }
+        },
+    )
+    .header(false)
+    .on_activate(|name| println!("opens {name}"))
+    .height(px(400.0));
+}
+
+#[test]
 fn table_state() {
     let view = file_table();
     
