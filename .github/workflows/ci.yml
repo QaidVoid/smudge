@@ -15,7 +15,7 @@ jobs:
   gates:
     name: Validation gates
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: 0
     steps:
@@ -34,10 +34,6 @@ jobs:
           cargo clippy --locked --all-targets --no-default-features --features smudge/wayland,smudge/gpu,smudge/a11y,smudge/embed,smudge/bundled-fonts -p smudge-platform -p smudge -- -D warnings
           cargo clippy --locked --all-targets --no-default-features --features smudge/x11,smudge/gpu,smudge/a11y,smudge/embed,smudge/bundled-fonts -p smudge-platform -p smudge -- -D warnings
           cargo clippy --locked --all-targets --no-default-features --features smudge/kms,smudge/bundled-fonts -p smudge-platform -p smudge -- -D warnings
-      - name: Test
-        run: |
-          cargo test --locked --no-fail-fast --workspace --all-features --exclude cargo-smudge
-          cargo test --locked --no-fail-fast -p cargo-smudge --all-features --bins --test new
       - name: Test release frame contracts
         run: cargo test --locked --no-fail-fast --release -p smudge-core --test frame
       - name: Document
@@ -59,6 +55,40 @@ jobs:
         run: df -h . && rm -rf target/debug && df -h .
       - name: Check feature consumers
         run: tests/consumers/check.sh
+
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown,aarch64-linux-android,x86_64-unknown-freebsd && rustup default stable
+      - name: Test
+        run: |
+          cargo test --locked --no-fail-fast --workspace --all-features --exclude cargo-smudge --exclude smudge-test
+          cargo test --locked --no-fail-fast -p cargo-smudge --all-features --bins --test new
+
+  repaint-tests:
+    name: Tests of whole frames
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Test
+        run: cargo test --locked --no-fail-fast -p smudge-test --all-features
 
   hot-reload:
     name: Hot reload suite
