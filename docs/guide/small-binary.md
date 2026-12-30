@@ -34,7 +34,7 @@ strip = true
 | `panic = "abort"` | Ends the process at once when a panic happens, and drops the unwinding landing pads from the application's own code. | A panic cannot be recovered from, so [`catch_error`](./dynamic-content#when-part-of-the-view-fails) has no effect, and destructors on the panicking call stack do not run. |
 | `strip = true` | Removes symbol tables and debug information from the binary. | Backtraces lose their symbol names. |
 
-On the `lists` example (see [Measured sizes](#measured-sizes)), these settings took the stripped binary from 15,072,160 to 8,699,072 bytes.
+On the `lists` example (see [Measured sizes](#measured-sizes)), these settings took the stripped binary from 13,547,200 to 8,441,624 bytes.
 
 ### Android
 
@@ -140,8 +140,8 @@ These are the sizes of the dialog of [Size budgets](#size-budgets) with the defa
 
 | Build | `x86_64` bytes | `aarch64` bytes |
 |---|---:|---:|
-| `--static`, with the size profile | 9,586,632 | 8,191,792 |
-| `--static --profile minimal` | 7,816,960 | 6,519,752 |
+| `--static`, with the size profile | 8,319,400 | 7,248,080 |
+| `--static --profile minimal` | 6,812,576 | 5,838,448 |
 
 The first window shows as fast as in the dynamic build, and the app takes about as much memory. Frames that change a lot of text take longer, because the memory allocator of musl is slower. In six scenes of the repository's benchmark, the median frame took between the same time and 1.5 times as long. A label grid whose texts all change went from 2.9 to 3.2 ms, and a growing transcript in Markdown from 0.12 to 0.18 ms. An app that needs the speed sets an allocator of its own, here the one of the crate `mimalloc`. It is written in C, so the build needs a C compiler for musl:
 
@@ -272,7 +272,7 @@ The windows of `window`, on Linux and the BSDs for X11 alone, new in 0.8. The ap
 
 ### `a11y`
 
-The accessibility projection that screen readers read. Without it, the build drops the stack that talks to the platform's accessibility APIs. The feature costs 3,896,808 bytes on the default release profile and 1,539,992 on the size profile, the largest single opt-out. What is lost: a screen reader can no longer see, read or operate the interface. Keyboard navigation still works, without narration. Leave it off only where no assistive tool will ever connect, such as a dedicated appliance build.
+The accessibility projection that screen readers read. Without it, the build drops the code that talks to the platform's accessibility APIs. On Linux, the feature costs 549,584 bytes on the default release profile and 260,720 on the size profile. On the BSDs it costs more, because it brings a D-Bus client of its own there. What is lost: a screen reader can no longer see, read or operate the interface. Keyboard navigation still works, without narration. Leave it off only where no assistive tool will ever connect, such as a dedicated appliance build.
 
 On Android it costs less: 348,744 bytes in the arm64 library of the app that `cargo smudge android new` makes, measured on 2026-12-24 in its release build.
 
@@ -280,13 +280,13 @@ On Android it costs less: 348,744 bytes in the arm64 library of the app that `ca
 
 The five embedded font faces, Noto Sans in regular, bold, italic and bold italic, and Noto Sans Mono, that make text layout produce the same result on every machine. With the feature off, the application needs another font source: the machine's fonts through `system-fonts`, or its own through `app-fonts`.
 
-Replacing the embedded faces with system font discovery saves 1,826,576 bytes on the default release profile and 1,847,696 on the size profile. What is lost: determinism. Layout wraps and breaks lines for whichever faces the host has, so text settles differently on machines with different fonts, and a machine without a face that covers the application's text draws missing glyphs.
+Replacing the embedded faces with system font discovery saves 1,823,232 bytes on the default release profile and 1,843,448 on the size profile. What is lost: determinism. Layout wraps and breaks lines for whichever faces the host has, so text settles differently on machines with different fonts, and a machine without a face that covers the application's text draws missing glyphs.
 
 System fonts are found on Linux, FreeBSD, Windows, Android and Apple platforms. Elsewhere, the web included, `system-fonts` finds nothing. A [static program](#fonts-of-the-machine) on Linux only looks for what its own fonts lack. An application there keeps `bundled-fonts` or `app-fonts` on, and a build that relies on system fonts alone fails.
 
 ### `system-fonts`
 
-Discovery for the fonts installed on the machine. Adding it on top of the bundled faces costs 127,600 bytes on the default release profile and 88,560 on the size profile, a small fraction of what the five embedded faces cost. Turn it on together with `bundled-fonts` when the application should use the fonts the user has installed, with the bundled faces as the fallback. Discovery only makes the installed fonts available: text keeps the bundled sans by default, and uses the host's interface font where its style names the `SystemUi` family, as [Text and input](./text-and-input#fonts) describes. Turn it on instead of `bundled-fonts` only when the host is known to carry suitable faces.
+Discovery for the fonts installed on the machine. Adding it on top of the bundled faces costs 128,048 bytes on the default release profile and 93,544 on the size profile, a small fraction of what the five embedded faces cost. Turn it on together with `bundled-fonts` when the application should use the fonts the user has installed, with the bundled faces as the fallback. Discovery only makes the installed fonts available: text keeps the bundled sans by default, and uses the host's interface font where its style names the `SystemUi` family, as [Text and input](./text-and-input#fonts) describes. Turn it on instead of `bundled-fonts` only when the host is known to carry suitable faces.
 
 ### `app-fonts`
 
@@ -302,15 +302,15 @@ An app that `cargo smudge android new` makes leaves it out, which takes 160,248 
 
 ## Measured sizes
 
-The numbers above are stripped release binaries of the repository's `lists` example, drawn by the CPU renderer and built as an application of its own that depends on `smudge`. They were measured on 2026-12-22 for `x86_64-unknown-linux-gnu`, with Rust 1.100.1 (`20ddd0171`) and the mold 2.40.4 linker. Every row has grid layout.
+The numbers above are stripped release binaries of the repository's `lists` example, drawn by the CPU renderer and built as an application of its own that depends on `smudge`. They were measured on 2026-12-30 for `x86_64-unknown-linux-gnu`, with Rust 1.101.0 (`4fe83d837`) and the mold 2.40.4 linker. No row has grid layout, which the example does without.
 
 | Feature set | Flags | Default release profile | Size profile |
 |---|---|---:|---:|
-| Defaults (`a11y` and `bundled-fonts` on) | none | 15,072,160 | 8,699,072 |
-| `a11y` off | `--no-default-features --features bundled-fonts` | 11,175,352 | 7,159,080 |
-| `bundled-fonts` off, `system-fonts` on | `--no-default-features --features a11y,system-fonts` | 13,245,584 | 6,851,376 |
-| Both off, `system-fonts` on | `--no-default-features --features system-fonts` | 9,348,840 | 5,311,576 |
-| Defaults and `system-fonts` | `--features system-fonts` | 15,199,760 | 8,787,632 |
+| Defaults (`a11y` and `bundled-fonts` on) | none | 13,547,200 | 8,441,624 |
+| `a11y` off | `--no-default-features --features bundled-fonts` | 12,997,616 | 8,180,904 |
+| `bundled-fonts` off, `system-fonts` on | `--no-default-features --features a11y,system-fonts` | 11,723,968 | 6,598,176 |
+| Both off, `system-fonts` on | `--no-default-features --features system-fonts` | 11,174,400 | 6,337,440 |
+| Defaults and `system-fonts` | `--features system-fonts` | 13,675,248 | 8,535,168 |
 
 Build the example this way rather than with `cargo build --example lists` inside the repository. An example also gets the development dependencies of its package, and those of `smudge` turn `bundled-fonts` on, whatever features the command names.
 
@@ -324,7 +324,7 @@ cp -r ../smudge/crates/smudge/examples/lists src/
 cp ../smudge/Cargo.lock .
 ```
 
-Add the `[dependencies]` and `[features]` of the forwarding manifest [above](#the-opt-out-features) to its `Cargo.toml`, with `path = "../smudge/crates/smudge"` in place of the version. Then check the features a row resolves to, and build it with the same flags. This is the row with both off:
+Add the `[dependencies]` and `[features]` of the forwarding manifest [above](#the-opt-out-features) to its `Cargo.toml`, with `path = "../smudge/crates/smudge"` in place of the version and without `grid` in `default`. Then check the features a row resolves to, and build it with the same flags. This is the row with both off:
 
 ```sh
 cargo tree -e normal -f '{p} {f}' --no-default-features --features system-fonts | grep -E 'smudge-(text|platform) '
@@ -434,12 +434,12 @@ Smudge builds a small dialog with a label, a text input and two buttons for ever
 
 | Feature set | Bytes | Gzip bytes |
 |---|---:|---:|
-| Defaults (`a11y`, `bundled-fonts` and `grid` on) | 9,798,888 | 4,634,279 |
-| `system-fonts` alone | 6,234,872 | 2,902,779 |
-| Defaults, with [`--profile minimal`](#the-smallest-build) | 7,956,808 | 3,966,660 |
-| `system-fonts` alone, with `--profile minimal` | 4,741,408 | 2,362,908 |
-| Defaults, with [`--static`](#one-file-for-any-linux) | 9,586,632 | 4,681,952 |
-| Defaults, with `--static --profile minimal` | 7,816,960 | 4,006,846 |
+| Defaults (`a11y`, `bundled-fonts` and `grid` on) | 8,506,032 | 4,105,171 |
+| `system-fonts` alone | 6,242,384 | 2,904,880 |
+| Defaults, with [`--profile minimal`](#the-smallest-build) | 6,938,768 | 3,538,226 |
+| `system-fonts` alone, with `--profile minimal` | 4,747,488 | 2,366,853 |
+| Defaults, with [`--static`](#one-file-for-any-linux) | 8,319,400 | 4,148,096 |
+| Defaults, with `--static --profile minimal` | 6,812,576 | 3,572,555 |
 
 This command, run in a checkout of the repository, prints the numbers of the current code, except for the third row, which has no limit:
 
@@ -451,24 +451,22 @@ The dialog with the default features splits into these crates, in bytes of their
 
 | Crate | Bytes |
 |---|---:|
-| `smudge-core` | 597,219 |
-| `smudge-platform` | 462,483 |
-| `core` | 460,748 |
-| `zbus` | 344,065 |
+| `smudge-core` | 614,644 |
+| `smudge-platform` | 523,392 |
+| `core` | 406,504 |
 | `harfrust` | 332,476 |
-| `accesskit_unix` | 291,704 |
 | `tiny-skia` | 251,637 |
-| `kbvm` | 250,391 |
-| `wayland-client` | 220,314 |
-| `read-fonts` | 210,685 |
-| `std` | 204,005 |
-| `taffy` | 183,848 |
-| `smudge-text` | 171,025 |
-| `alloc` | 163,952 |
-| `skrifa` | 159,797 |
+| `kbvm` | 250,099 |
+| `wayland-client` | 221,266 |
+| `read-fonts` | 210,615 |
+| `taffy` | 183,843 |
+| `std` | 180,210 |
+| `smudge-text` | 170,901 |
+| `skrifa` | 159,803 |
 | `encoding_rs` | 154,267 |
-| `hashbrown` | 120,323 |
-| `smudge-cpu` | 107,381 |
+| `alloc` | 120,961 |
+| `smudge-cpu` | 119,236 |
+| `hashbrown` | 102,855 |
 
 On Linux the application talks to Wayland and X11 itself and loads no library of either. That is why the crates for their protocols and for keymaps are in the table. An application for one of the two leaves out what only the other needs, as [`wayland`](#wayland) and [`x11`](#x11) describe. With the feature `gpu` the application uses `libwayland-client.so.0` on Wayland and `libxcb.so.1` for a window on X11 that the GPU draws, because graphics drivers ask for them.
 
@@ -504,31 +502,31 @@ These are its sizes for `x86_64`, measured on 2026-12-30. The repository checks 
 
 | Build | Bytes | Gzip bytes |
 |---|---:|---:|
-| `cargo build --release`, with the size profile | 10,185,248 | 4,789,842 |
-| `--static`, with the size profile | 9,923,464 | 4,837,289 |
-| The same with `system-fonts` beside the bundled fonts | 9,976,200 | 4,863,619 |
-| `--static --profile minimal` | 8,045,120 | 4,124,964 |
-| The same with `system-fonts` beside the bundled fonts | 8,081,088 | 4,145,565 |
+| `cargo build --release`, with the size profile | 8,892,232 | 4,261,640 |
+| `--static`, with the size profile | 8,656,424 | 4,305,569 |
+| The same with `system-fonts` beside the bundled fonts | 8,709,160 | 4,332,279 |
+| `--static --profile minimal` | 7,038,880 | 3,691,271 |
+| The same with `system-fonts` beside the bundled fonts | 7,075,136 | 3,710,909 |
 
-The calendar has its names and its order in English. With the feature `locale` and five languages it follows the language of the user, which adds 13,312 bytes to the smallest build and 15,232 to the static one with the size profile.
+The calendar has its names and its order in English. With the feature `locale` and five languages it follows the language of the user, which adds 13,472 bytes to the smallest build and 15,520 to the static one with the size profile.
 
-On a virtual screen, the smallest build showed the first frame of a message or a text input 5 to 6 ms after its start on Wayland, and 7 to 13 ms on X11. A list of 10,000 lines from the standard input, the calendar and the color chooser took 8 to 16 ms. A shown dialog uses between 5 and 8.5 MB of memory, of which 1.3 to 4.4 MB are its own and the rest is the program file. It has nine threads on Wayland and seven on X11, and takes no processor time while nothing changes.
+On a virtual screen, the smallest build showed the first frame of a message or a text input 5 to 6 ms after its start on Wayland, and 7 to 13 ms on X11. A list of 10,000 lines from the standard input, the calendar and the color chooser took 8 to 16 ms. A shown dialog uses between 4.5 and 8 MB of memory, of which 1.1 to 4.5 MB are its own and the rest is the program file. It has four threads on Wayland and three on X11, and takes no processor time while nothing changes.
 
 This is what the bytes of the smallest build are. The first rows were measured by building the tool without the part, and the rest by adding up the symbols:
 
 | Part | Bytes |
 |---|---:|
 | The five bundled font faces | 1,928,832 |
-| Screen reader support (`a11y`) | 1,208,160 |
-| Windows on Wayland | 828,192 |
-| Windows on X11 | 474,496 |
-| `smudge-core` | 709,344 |
-| `core`, `alloc`, `std` and `hashbrown` | 768,669 |
-| Shaping and reading fonts: `harfrust`, `read-fonts`, `skrifa`, `parley` and `fontique` | 853,576 |
-| `smudge-text`, `smudge-cpu` and `smudge-widgets` | 418,327 |
+| Windows on Wayland | 839,136 |
+| Windows on X11 | 511,040 |
+| Screen reader support (`a11y`) | 196,128 |
+| `smudge-core` | 710,446 |
+| `core`, `alloc`, `std` and `hashbrown` | 648,796 |
+| Shaping and reading fonts: `harfrust`, `read-fonts`, `skrifa`, `parley` and `fontique` | 853,803 |
+| `smudge-text`, `smudge-cpu` and `smudge-widgets` | 418,527 |
 | `tiny-skia` | 268,951 |
-| Relocations | 2,752 |
-| The dialog tool itself | 28,932 |
+| Relocations | 2,528 |
+| The dialog tool itself | 29,051 |
 
 The rows overlap in places, because the standard library also counts in the first four, so they do not add up to the whole.
 

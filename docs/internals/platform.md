@@ -248,13 +248,39 @@ The backend for X11 is in `x11.rs` and the files in `x11/`. One connection in pl
 
 **The GPU renderer.** A graphics driver wants a connection of the C library `libxcb`, which the backend does without. The first window that the GPU draws therefore opens one that all windows share, in `lent.rs`, and each such window one more, because the type that knows its handle wants to own a connection. Nothing reads events there. Without the library the app draws on the CPU, or fails when it asked for the GPU. The driver keeps no pixels that the backend can send again, so what the server lost needs a new frame.
 
-**Assistive technology.** `reader.rs` holds the connection of a window to the message bus for this backend and the one for Wayland. On X11 it also tells where the window is on the desktop.
+**Assistive technology.** `reader.rs` holds what a screen reader sees of a window, for this backend and the one for Wayland, and hands it to [the message bus](#the-message-bus). On X11 it also tells where the window is on the desktop.
 
 **Input methods.** The backend talks to the input method that `XMODIFIERS` names, over the protocol XIM. `xim.rs` reads and writes the messages, and `ime.rs` decides what to say. The search starts with the first text field that has the keyboard, and again when the root window tells of a new input method. Keys go to the input method first, which hands back those it has no use for. Nothing waits for it: keys type by themselves until it has introduced itself, and up to 64 of them wait while it makes a context for a field. A field that gets the focus gets a new context, so late text for the field before it is dropped. A window that only loses the keyboard keeps its context, because many input methods remember there which language was chosen. A password field has none. The input method never learns the text around the cursor, since hardly any asks for it here.
 
 **Handles for dialogs.** In a build without the feature `gpu` no other library can use the connection of the backend. `NumberedWindow`, in `raw_handle.rs`, then lends the number of the window and that of its screen, which is all that a dialog library needs to name a parent. With the feature, the handles come from `lent.rs` and have the connection of the C library too.
 
 Properties and messages can come from any program. Every read has a limit, numbers are cut to what the protocol can hold, and what makes no sense is ignored.
+
+## The message bus
+
+On Linux and the BSDs the desktop's colors, its reduced-motion setting and, on Linux, screen readers come over D-Bus. `bus.rs` speaks it itself, on one thread with the name `smudge-bus`. The thread starts with the first service that needs it, and sleeps in one call of `poll` until a bus or the app has news. It ends when nothing needs it any more, and also without a session bus, where the app goes on without one. The first window waits only for the thread to say that there are no colors.
+
+`bus/connection.rs` lets the user in at the socket and never blocks afterwards. What the socket does not take yet waits in memory, and a bus that takes nothing while more than two of the longest messages wait counts as gone. `bus/wire.rs` reads and writes the messages. Nothing that arrives is trusted: every length is held against what is there before anything uses it, types nest only 64 deep, and a message that makes no sense ends the connection. The fuzz targets `bus_message` and `portal_settings` read whatever comes.
+
+The thread keeps a second connection, to the bus of assistive technology, only while the desktop says that accessibility is on. `bus/reader.rs` decides that, `bus/atspi.rs` knows the names, types and paths of the protocol AT-SPI, and the crate `accesskit_atspi_common` turns the tree of a window into its terms.
+
+```text
+ UI thread                                   smudge-bus
+ ---------                                   ----------
+                                             accessibility is on
+ the whole tree of the window    <--------   somebody reads
+ an update, held against the tree
+   what changed, in order        -------->   signals
+                                             a question from a reader
+                                             the answer, from the tree
+ the action runs in the app      <--------   an action from a reader
+```
+
+The UI thread compares an update with the tree before it, so the events keep the order in which things happened. The bus thread answers a question from the tree that was shown last and waits for no code of the app, so a busy app can still be read. An action travels to the UI thread like any other message.
+
+When the registry of the desktop starts again, the app introduces itself once more. When a bus ends, the windows forget their readers, and an app whose accessibility is turned on later hands its tree over then.
+
+`src/reader_tests.rs` runs apps on a private bus. It records what the `form` and `editor` examples read as, and holds the answers and signals of four examples against those of the adapter that AccessKit has for Linux. The BSDs use that adapter in the app as well.
 
 ## The Android window
 
