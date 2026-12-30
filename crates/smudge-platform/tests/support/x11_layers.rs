@@ -137,6 +137,14 @@ fn set_monitors(bare: &Bare, sizes: [(u16, u16); 2]) {
     let old = old.expect("the server listens").reply();
     let old = old.expect("the server has monitors").monitors;
     let outputs: Vec<_> = old.iter().flat_map(|one| one.outputs.clone()).collect();
+    // Some servers refuse a monitor whose name another one has.
+    for one in old.iter().filter(|one| !one.automatic) {
+        connection
+            .randr_delete_monitor(bare.root, one.name)
+            .expect("the server listens")
+            .check()
+            .expect("the monitor is there");
+    }
     let mut x = 0;
     for (name, (width, height)) in ["left", "right"].into_iter().zip(sizes) {
         let one = MonitorInfo {
