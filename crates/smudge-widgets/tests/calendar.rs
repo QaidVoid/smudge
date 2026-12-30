@@ -490,3 +490,42 @@ fn a_finger_picks_a_day_from_a_sheet_in_a_narrow_window() {
     harness.settle();
     harness.assert_matches_full_repaint();
 }
+
+#[test]
+fn the_days_take_the_first_focus_when_the_app_says_so_and_only_once() {
+    TextSystem::bundled_only().install();
+    let day = RwSignal::new(date(2026, 3, 9));
+    let bound = day.clone();
+    let mut harness = Harness::new(300.0, 400.0, 1.0, move || {
+        panel()
+            .column()
+            .autofocus_first()
+            .child(calendar(bound).autofocus_days())
+            .child(button("OK"))
+    });
+    harness.settle();
+    assert_eq!(active(&mut harness), "Monday 9 March 2026");
+    press(&mut harness, Key::ArrowRight);
+    press(&mut harness, Key::Enter);
+    assert_eq!(day.get(), date(2026, 3, 10));
+
+    press(&mut harness, Key::Tab);
+    day.set(date(2026, 4, 1));
+    harness.settle();
+    let nodes = harness.app().semantics_nodes();
+    let focused = nodes.into_iter().find(|node| node.focused);
+    let focused = focused.and_then(|node| node.label);
+    assert_eq!(focused.as_deref(), Some("OK"), "it does not come back");
+}
+
+#[test]
+fn an_autofocus_around_a_calendar_finds_the_first_button_otherwise() {
+    TextSystem::bundled_only().install();
+    let mut harness = Harness::new(300.0, 400.0, 1.0, || {
+        panel()
+            .autofocus_first()
+            .child(calendar(RwSignal::new(date(2026, 3, 9))))
+    });
+    harness.settle();
+    assert!(named(&mut harness, "Previous month").focused);
+}

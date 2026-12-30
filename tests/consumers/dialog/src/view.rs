@@ -12,16 +12,13 @@ use smudge::core::channel::channel;
 use smudge::core::element::AnyElement;
 use smudge::core::input::{Handled, Key, PointerButton};
 use smudge::core::path::{LineCap, LineJoin};
-use smudge::core::semantics::Role;
 use smudge::core::stylesheet::Stylesheet;
 use smudge::core::timer;
 use smudge::core::window::{SurfaceRole, ToplevelKind};
 use smudge::prelude::*;
-#[cfg(feature = "locale")]
-use smudge::widgets::CalendarExt as _;
 use smudge::widgets::{
-    Date, ROW_HEIGHT, calendar, checkbox, color_panel, date_field, dropdown, number_field, slider,
-    window_frame,
+    CalendarExt as _, Date, ROW_HEIGHT, calendar, checkbox, color_panel, date_field, dropdown,
+    number_field, slider, window_frame,
 };
 
 use crate::args::{Call, Field, FieldKind, Kind, List, Scale, Sign, write_date};
@@ -130,8 +127,7 @@ pub fn window(call: &Call, size: &Rc<Cell<Size>>) -> WindowOptions {
     options
 }
 
-/// Gives `app`, which shows `call`, its look, the size of its content and the
-/// focus.
+/// Gives `app`, which shows `call`, its look and the size of its content.
 pub fn prepare(app: &mut App, call: &Call, size: &Cell<Size>) {
     if call.theme.is_some() {
         app.set_color_scheme(call.theme);
@@ -147,12 +143,6 @@ pub fn prepare(app: &mut App, call: &Call, size: &Cell<Size>) {
         call.height.unwrap_or(wanted.height.ceil()),
     ));
     commands::set_size(size.get());
-    if matches!(call.kind, Kind::Calendar(_)) {
-        let nodes = app.semantics_nodes();
-        if let Some(days) = nodes.iter().find(|node| node.role == Role::Table) {
-            app.request_focus(days.id);
-        }
-    }
 }
 
 /// Builds the dialog for `call`, which leaves its ending in `answer`. A dialog
@@ -561,7 +551,10 @@ fn today() -> Option<Date> {
 /// Builds a calendar that starts with a day.
 fn days(start: Option<Date>, name: &str) -> Part {
     let day = RwSignal::new(start.or_else(today));
-    let content = calendar(day.clone()).accessible_label(name);
+    let content = calendar(day.clone())
+        .today(today)
+        .autofocus_days()
+        .accessible_label(name);
     #[cfg(feature = "locale")]
     let content = content.locale(|| crate::languages::texts::formats().calendar());
     Part::new(content, move || {

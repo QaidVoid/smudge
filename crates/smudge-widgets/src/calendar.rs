@@ -32,6 +32,8 @@ pub(crate) struct Config {
     locale: RwSignal<Option<Rc<dyn Fn() -> CalendarLocale>>>,
     today: RwSignal<Option<Today>>,
     allowed: RwSignal<Option<Allowed>>,
+    /// Whether the days take the first focus.
+    wants_focus: RwSignal<bool>,
 }
 
 impl Config {
@@ -40,6 +42,7 @@ impl Config {
             locale: crate::signal(None),
             today: crate::signal(None),
             allowed: crate::signal(None),
+            wants_focus: crate::signal(false),
         }
     }
 
@@ -135,6 +138,20 @@ pub trait CalendarExt: Sized {
     /// let start = date_field(RwSignal::new(None)).allowed(move |date| date >= first);
     /// ```
     fn allowed(self, allowed: impl Fn(Date) -> bool + 'static) -> Self;
+
+    /// Gives the days the keyboard focus when the calendar first shows, for a
+    /// dialog around one calendar. An
+    /// [`autofocus_first`](Element::autofocus_first) around it finds the button
+    /// for the month before otherwise. A field ignores this, because its
+    /// calendar opens that way anyway.
+    ///
+    /// ```
+    /// use smudge_core::reactive::RwSignal;
+    /// use smudge_widgets::{CalendarExt, calendar};
+    ///
+    /// let days = calendar(RwSignal::new(None)).autofocus_days();
+    /// ```
+    fn autofocus_days(self) -> Self;
 }
 
 macro_rules! calendar_ext {
@@ -163,6 +180,11 @@ macro_rules! calendar_ext {
                 configure(self, Allows, move |config| {
                     config.allowed.set(Some(Rc::clone(&allowed)));
                 })
+            }
+
+            fn autofocus_days(self) -> Self {
+                struct Focuses;
+                configure(self, Focuses, |config| config.wants_focus.set(true))
             }
         }
     )*};
@@ -328,7 +350,9 @@ pub(crate) fn build(
         .child(step(Shape::Back, -1))
         .child(title)
         .child(step(Shape::Forward, 1));
-    let mut grid = grid(&state, picked, !autofocus);
+    let wants_focus = config.wants_focus.clone();
+    let mut grid =
+        grid(&state, picked, !autofocus).focus_on_request(move || wants_focus.get(), || true);
     if autofocus {
         grid = grid.autofocus();
     }
