@@ -15,6 +15,9 @@ const PREEDIT_NONE: u32 = 1 << 4;
 const STATUS_NOTHING: u32 = 1 << 10;
 const STATUS_NONE: u32 = 1 << 11;
 
+/// The looks of a character that stands out, which are reversed colors and a highlight.
+const STANDS_OUT: u32 = 1 | 1 << 2;
+
 /// The styles that an app can work with, the best one first.
 const STYLES: [u32; 4] = [
     PREEDIT_CALLBACKS | STATUS_NOTHING,
@@ -55,13 +58,15 @@ pub(super) enum Said {
         keysym: Option<u32>,
     },
     CompositionStarts(u16),
-    /// `text` comes in place of `count` characters from `first` on.
+    /// `text` comes in place of `count` characters from `first` on. `marks` says which of
+    /// its characters stand out, and can be shorter.
     Composed {
         context: u16,
         caret: i32,
         first: i32,
         count: i32,
         text: Vec<u8>,
+        marks: Vec<bool>,
     },
     Caret {
         context: u16,
@@ -163,6 +168,14 @@ impl<'a> Reader<'a> {
         Some(taken)
     }
 
+    /// Returns which characters stand out, from the looks of each one.
+    fn marks(&mut self) -> Option<Vec<bool>> {
+        let (length, _filler) = (self.short()?, self.short()?);
+        let (looks, _) = self.bytes(length.into())?.as_chunks();
+        let stands_out = |look: &[u8; 4]| u32::from_ne_bytes(*look) & STANDS_OUT != 0;
+        Some(looks.iter().map(stands_out).collect())
+    }
+
     /// Returns the number of each name in a list of `length` bytes.
     fn names(&mut self, length: u16) -> Option<Vec<(u16, &'a [u8])>> {
         let mut list = Reader::new(self.bytes(length.into())?);
@@ -257,14 +270,20 @@ pub(super) fn read(message: &[u8]) -> Option<Said> {
         73 => Said::CompositionStarts(context),
         75 => {
             let (caret, first, count) = (body.number()?, body.number()?, body.number()?);
-            let has_text = body.long()? & 1 == 0;
-            let text = if has_text { body.counted()? } else { &[] };
+            let missing = body.long()?;
+            let text = if missing & 1 == 0 {
+                body.counted()?
+            } else {
+                &[]
+            };
+            let marks = if missing == 0 { body.marks() } else { None };
             Said::Composed {
                 context,
                 caret,
                 first,
                 count,
                 text: text.to_vec(),
+                marks: marks.unwrap_or_default(),
             }
         }
         76 => Said::Caret {

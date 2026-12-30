@@ -90,19 +90,22 @@ struct Context {
 /// The text that is being composed.
 #[derive(Debug, Default, PartialEq)]
 struct Composed {
-    text: Vec<char>,
+    /// The characters, and whether each one stands out, as those do that are converted.
+    text: Vec<(char, bool)>,
     caret: usize,
     hides_caret: bool,
 }
 
 impl Composed {
-    /// Puts `new` in place of `count` characters from `first` on, and the caret at
-    /// `caret`.
-    fn replace(&mut self, first: i32, count: i32, new: &str, caret: i32) {
+    /// Puts `new` with its `marks` in place of `count` characters from `first` on, and the
+    /// caret at `caret`.
+    fn replace(&mut self, first: i32, count: i32, new: &str, marks: &[bool], caret: i32) {
         let length = self.text.len();
         let first = at(first).min(length);
         let end = first.saturating_add(at(count)).min(length);
-        self.text.splice(first..end, new.chars().take(COMPOSED));
+        let marks = marks.iter().copied().chain(std::iter::repeat(false));
+        let new = new.chars().take(COMPOSED).zip(marks);
+        self.text.splice(first..end, new);
         self.text.truncate(COMPOSED);
         self.caret = at(caret).min(self.text.len());
     }
@@ -121,12 +124,28 @@ impl Composed {
         self.caret as u32
     }
 
+    /// Returns the range that stands out, or where the caret is without one.
+    fn cursor(&self) -> Option<(usize, usize)> {
+        let mut parts = self.text.chunk_by(|(_, one), (_, next)| one == next);
+        let bytes = |part: &[(char, bool)]| part.iter().map(|(one, _)| one.len_utf8()).sum();
+        let mut start = 0;
+        let marked = parts.find_map(|part| {
+            let length: usize = bytes(part);
+            let range = (start, start + length);
+            start = range.1;
+            part[0].1.then_some(range)
+        });
+        let caret = || {
+            let shows = !self.text.is_empty() && !self.hides_caret;
+            shows.then(|| bytes(&self.text[..self.caret]))
+        };
+        marked.or_else(|| caret().map(|caret| (caret, caret)))
+    }
+
     fn input(&self) -> InputEvent {
-        let before = self.text[..self.caret].iter();
-        let caret = before.map(|one| one.len_utf8()).sum();
         InputEvent::ImePreedit {
-            text: self.text.iter().collect(),
-            cursor: (!self.text.is_empty() && !self.hides_caret).then_some((caret, caret)),
+            text: self.text.iter().map(|(one, _)| one).collect(),
+            cursor: self.cursor(),
         }
     }
 }
@@ -375,11 +394,13 @@ impl Shell {
                 first,
                 count,
                 text,
+                marks,
             } => {
                 if let Some(context) = method.heard(context)
                     && let Some(text) = decode(&text)
                 {
-                    context.composed.replace(first, count, &text, caret);
+                    let composed = &mut context.composed;
+                    composed.replace(first, count, &text, &marks, caret);
                     self.tell(context.window, context.composed.input());
                 }
             }

@@ -13,7 +13,7 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::wrapper::ConnectionExt as _;
 use xim_parser::{
-    Attr, AttrType, Attribute, AttributeName, CommitData, ForwardEventFlag, InputStyle,
+    Attr, AttrType, Attribute, AttributeName, CommitData, Feedback, ForwardEventFlag, InputStyle,
     InputStyleList, Point, PreeditDrawStatus, Request, XEvent, read, write_to_vec,
 };
 
@@ -26,6 +26,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "an_input_method_composes_text_in_an_x11_window",
         an_input_method_composes_text_in_an_x11_window,
+    ),
+    (
+        "an_x11_window_marks_the_part_that_is_converted",
+        an_x11_window_marks_the_part_that_is_converted,
     ),
     (
         "an_x11_input_method_follows_the_field_and_gets_no_password",
@@ -321,15 +325,25 @@ impl<'a> Method<'a> {
 
     /// Composes `text` instead of the `count` characters there are.
     fn compose(&self, text: &str, count: i32) {
+        self.compose_with(text, count, Vec::new());
+    }
+
+    /// Does what [`compose`](Self::compose) does, with how each character looks.
+    fn compose_with(&self, text: &str, count: i32, feedbacks: Vec<Feedback>) {
+        let status = if feedbacks.is_empty() {
+            PreeditDrawStatus::NO_FEEDBACK
+        } else {
+            PreeditDrawStatus::empty()
+        };
         self.say(&Request::PreeditDraw {
             input_method_id: METHOD,
             input_context_id: self.contexts,
             caret: text.chars().count() as i32,
             chg_first: 0,
             chg_length: count,
-            status: PreeditDrawStatus::NO_FEEDBACK,
+            status,
             preedit_string: xim_ctext::utf8_to_compound_text(text),
-            feedbacks: Vec::new(),
+            feedbacks,
         });
     }
 
@@ -444,6 +458,34 @@ fn an_input_method_composes_text_in_an_x11_window() -> Result<(), String> {
     skip_to(&client, "a かなa");
     method.give_back(XEvent { time: 0, ..used });
     skip_to(&client, "a かなas");
+    assert!(client.finish(), "the client ended with an error");
+    Ok(())
+}
+
+/// The caret blinks, and has fewer pixels than the mark.
+fn an_x11_window_marks_the_part_that_is_converted() -> Result<(), String> {
+    let bare = Bare::start("marks-x11")?;
+    let mut method = Method::start(&bare);
+    let (client, window) = start(&bare);
+    method.open();
+    method.context();
+    let empty = pixels(&bare, window, FIELD);
+    method.compose_with("mmmmmmmm", 0, vec![Feedback::UNDERLINE; 8]);
+    assert!(shows(&bare, window, &empty, true), "the text does not show");
+    let plain = pixels(&bare, window, FIELD);
+    let looks_marked = || {
+        let now = pixels(&bare, window, FIELD);
+        let pairs = now.chunks(4).zip(plain.chunks(4));
+        pairs.filter(|(now, plain)| now != plain).count() > 200
+    };
+    let mut parts = vec![Feedback::UNDERLINE; 4];
+    parts.extend([Feedback::REVERSE | Feedback::UNDERLINE; 4]);
+    method.compose_with("mmmmmmmm", 8, parts);
+    let marked = wait_for(|| looks_marked().then_some(()));
+    assert!(marked.is_some(), "the part looks like the rest");
+    method.compose_with("mmmmmmmm", 8, vec![Feedback::UNDERLINE; 8]);
+    let same = wait_for(|| (!looks_marked()).then_some(()));
+    assert!(same.is_some(), "the mark stays");
     assert!(client.finish(), "the client ended with an error");
     Ok(())
 }

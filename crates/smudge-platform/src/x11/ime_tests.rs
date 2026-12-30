@@ -29,23 +29,36 @@ fn the_variable_names_the_input_method() {
 #[test]
 fn composed_text_changes_by_characters() {
     let mut composed = Composed::default();
-    composed.replace(0, 0, "かな", 1);
+    composed.replace(0, 0, "かな", &[], 1);
     assert_eq!(preedit(&composed), ("かな".into(), Some((3, 3))));
-    composed.replace(1, 1, "んa", 3);
+    composed.replace(1, 1, "んa", &[], 3);
     assert_eq!(preedit(&composed), ("かんa".into(), Some((7, 7))));
     assert_eq!(composed.move_caret(0, Step::Backward), 2);
     assert_eq!(preedit(&composed), ("かんa".into(), Some((6, 6))));
-    composed.replace(0, 3, "", 0);
+    composed.replace(0, 3, "", &[], 0);
     assert_eq!(preedit(&composed), (String::new(), None));
+}
+
+#[test]
+fn the_cursor_is_around_the_first_part_that_stands_out() {
+    let mut composed = Composed::default();
+    composed.replace(0, 0, "かなab", &[false, true, true], 0);
+    assert_eq!(preedit(&composed), ("かなab".into(), Some((3, 7))));
+    composed.replace(0, 1, "", &[true], 1);
+    assert_eq!(preedit(&composed), ("なab".into(), Some((0, 4))));
+    composed.hides_caret = true;
+    assert_eq!(preedit(&composed), ("なab".into(), Some((0, 4))));
+    composed.replace(0, 2, "", &[], 0);
+    assert_eq!(preedit(&composed), ("b".into(), None));
 }
 
 #[test]
 fn a_change_outside_of_the_composed_text_stays_inside() {
     let mut composed = Composed::default();
-    composed.replace(i32::MAX, i32::MAX, "ab", i32::MAX);
-    composed.replace(-5, i32::MIN, "c", -1);
+    composed.replace(i32::MAX, i32::MAX, "ab", &[], i32::MAX);
+    composed.replace(-5, i32::MIN, "c", &[], -1);
     assert_eq!(preedit(&composed), ("cab".into(), Some((0, 0))));
-    composed.replace(1, i32::MAX, &"é".repeat(COMPOSED * 2), i32::MAX);
+    composed.replace(1, i32::MAX, &"é".repeat(COMPOSED * 2), &[], i32::MAX);
     assert_eq!(composed.text.len(), COMPOSED);
     assert_eq!(composed.move_caret(i32::MAX, Step::Forward), 4096);
 }
