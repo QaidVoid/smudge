@@ -13,12 +13,12 @@ use crate::reader::Reader;
 #[derive(Default)]
 pub(super) struct Read {
     reader: Option<Reader>,
-    /// The corner, the size and the frame that it knows.
+    /// The corner and the size that it knows.
     place: Option<Place>,
 }
 
-/// The corner, the size and the frame of a window.
-type Place = ((i32, i32), (u32, u32), [u32; 4]);
+/// The corner and the size of a window.
+type Place = ((i32, i32), (u32, u32));
 
 impl Shown {
     /// Tells assistive technology where the window is, if it moved.
@@ -27,16 +27,14 @@ impl Shown {
         let Some(reader) = &mut read.reader else {
             return;
         };
-        let place = (self.corner.get(), self.size(), self.frame.get());
+        let place = (self.corner.get(), self.size());
         if read.place.replace(place) == Some(place) {
             return;
         }
-        let ((x, y), (width, height), frame) = place;
+        let ((x, y), (width, height)) = place;
         let (x, y) = (f64::from(x), f64::from(y));
         let (right, bottom) = (x + f64::from(width), y + f64::from(height));
-        let [before, after, above, below] = frame.map(f64::from);
-        let outer = Rect::new(x - before, y - above, right + after, bottom + below);
-        reader.tell_place(outer, Rect::new(x, y, right, bottom));
+        reader.tell_place(Rect::new(x, y, right, bottom));
     }
 }
 

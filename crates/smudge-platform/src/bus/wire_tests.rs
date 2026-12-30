@@ -193,6 +193,32 @@ proptest! {
         prop_assert!(body.is_done());
     }
 
+    #[cfg(all(feature = "a11y", target_os = "linux"))]
+    #[test]
+    fn a_list_is_read_to_its_end(items: Vec<(i32, f64, bool)>) {
+        let mut out = Out::default();
+        out.array(8, |out| {
+            for (number, float, is) in &items {
+                out.align(8);
+                out.i32(*number);
+                out.f64(*float);
+                out.bool(*is);
+            }
+        });
+        let mut body = In::new(&out.0, false);
+        let end = body.array(8).expect("an array");
+        let mut read = vec![];
+        while body.is_before(end) {
+            body.align(8);
+            read.push((body.i32(), body.f64().map(f64::to_bits), body.u32()));
+        }
+        let items = items.iter().map(|(number, float, is)| {
+            (Some(*number), Some(float.to_bits()), Some(u32::from(*is)))
+        });
+        prop_assert_eq!(read, items.collect::<Vec<_>>());
+        prop_assert!(body.is_done());
+    }
+
     #[test]
     fn a_part_of_a_message_waits_for_the_rest(cut: prop::sample::Index) {
         let fields = [(3, Field::Str("Told")), (8, Field::Signature("s"))];

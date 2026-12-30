@@ -293,7 +293,7 @@ refuse_crates() {
         exit 1
     fi
 }
-libraries='^(accesskit_winit|arboard|smithay-[a-z-]+|softbuffer|tiny-xlib|winit|x11-dl) v'
+libraries='^(accesskit_unix|accesskit_winit|arboard|smithay-[a-z-]+|softbuffer|tiny-xlib|winit|x11-dl|zbus) v'
 refuse_crates 'an app on Linux' "$libraries"
 refuse_crates 'an app for Wayland alone' "$libraries|^x11rb v" --no-default-features --features wayland,a11y
 refuse_crates 'an app for X11 alone' "$libraries|^wayland-[a-z-]+ v" --no-default-features --features x11,a11y

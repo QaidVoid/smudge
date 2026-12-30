@@ -1632,16 +1632,13 @@ fn shelf(there: &RwSignal<bool>, home: &RwSignal<bool>) -> WindowHandle {
 }
 
 /// Prints how many descriptors and threads of the last run are left, once they
-/// had the time to go. The library that talks to the message bus for screen readers
-/// keeps one thread with one descriptor for the whole process, which do not count.
+/// had the time to go.
 fn print_rest() {
     let is_ring =
         |fd: &Path| std::fs::read_link(fd).is_ok_and(|to| to.to_string_lossy().contains("eventfd"));
     let left = || {
-        let kept = count("/proc/self/task", |task| is_thread(task, "async-io")).min(1);
-        let rings = count("/proc/self/fd", is_ring).saturating_sub(kept);
         (
-            rings,
+            count("/proc/self/fd", is_ring),
             count("/proc/self/task", |task| is_thread(task, "smudge-")),
         )
     };

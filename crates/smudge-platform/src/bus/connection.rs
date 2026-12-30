@@ -39,6 +39,12 @@ impl Connection {
         Connection::first(session(address.as_deref(), runtime.as_deref()))
     }
 
+    /// Connects to the first bus of `addresses` that lets this side in.
+    #[cfg(all(feature = "a11y", target_os = "linux"))]
+    pub(super) fn open(addresses: &str) -> Option<Connection> {
+        Connection::first(sockets(addresses))
+    }
+
     fn first(sockets: Vec<SocketAddr>) -> Option<Connection> {
         sockets.iter().find_map(|socket| {
             let stream = UnixStream::connect_addr(socket).ok()?;

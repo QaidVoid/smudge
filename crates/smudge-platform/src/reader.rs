@@ -9,10 +9,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
 use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
-use accesskit_unix::Adapter;
 
 use crate::a11y_delivery::ReaderLink;
 use crate::backend::Waker;
+use crate::bus::reader::Adapter;
 
 /// What assistive technology reads of one window.
 pub(crate) struct Reader {
@@ -26,7 +26,7 @@ impl Reader {
     /// the count of its readers, which wake the run through `waker`.
     pub(crate) fn new(waker: &Waker, focused: bool) -> (Reader, Arc<AtomicUsize>) {
         let (link, readers) = ReaderLink::new(waker);
-        let mut adapter = Adapter::new(link.clone(), link.clone(), link);
+        let mut adapter = Adapter::new(link);
         adapter.update_window_focus_state(focused);
         let root = None;
         (Reader { adapter, root }, readers)
@@ -47,11 +47,10 @@ impl Reader {
         self.adapter.update_window_focus_state(focused);
     }
 
-    /// Tells where the window is on the desktop, with its frame and without it, in
-    /// physical pixels.
+    /// Tells where the window is on the desktop, without its frame, in physical pixels.
     #[cfg(feature = "x11")]
-    pub(crate) fn tell_place(&mut self, outer: accesskit::Rect, inner: accesskit::Rect) {
-        self.adapter.set_root_window_bounds(outer, inner);
+    pub(crate) fn tell_place(&mut self, inner: accesskit::Rect) {
+        self.adapter.set_root_window_bounds(inner);
     }
 }
 

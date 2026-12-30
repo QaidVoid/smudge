@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -38,6 +39,7 @@ const BUS: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus C
 "#;
 
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
+const CACHE: &str = "/org/a11y/atspi/cache";
 const NODES: &str = "/org/a11y/atspi/accessible/";
 const NODE: &str = "org.a11y.atspi.Accessible";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
@@ -120,12 +122,18 @@ pub(super) struct Desk {
     /// What every object was called when it was read last.
     names: HashMap<String, usize>,
     objects: Vec<(String, Vec<String>)>,
+    plugs: Receiver<Address>,
     signals: Receiver<Message>,
+    /// How long nothing comes once everything is told.
+    quiet: Duration,
     bus: Connection,
+    /// Tells the session whether accessibility is on.
+    switch: Connection,
     says: ChildStdin,
     answers: Receiver<String>,
-    _shows: Process,
-    _daemon: Process,
+    shows: Process,
+    session: Option<Process>,
+    access: Option<Process>,
     _place: Place,
 }
 
@@ -133,38 +141,37 @@ impl Desk {
     /// Starts the app `name` on a desktop that has accessibility on. Nothing comes back
     /// on a machine without a message bus.
     pub(super) fn start(name: &str) -> Option<Desk> {
-        let place = std::env::temp_dir().join(format!("bus-{name}-{}", std::process::id()));
+        Desk::with(name, "own", true)
+    }
+
+    /// Starts the app `name` with the adapter that `adapter` names, on a desktop that has
+    /// accessibility on or not.
+    pub(super) fn with(name: &str, adapter: &str, on: bool) -> Option<Desk> {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let place = format!("bus-{name}-{}-{number}", std::process::id());
+        let place = std::env::temp_dir().join(place);
         std::fs::create_dir_all(&place).expect("the directory is writable");
         let place = Place(place);
-        let (socket, config) = (place.0.join("bus"), place.0.join("bus.conf"));
-        let text = BUS.replace("@SOCKET@", &socket.to_string_lossy());
-        std::fs::write(&config, text).expect("the directory is writable");
-        let mut daemon = Command::new("dbus-daemon");
-        daemon.arg("--nofork").arg("--config-file").arg(&config);
-        let daemon = match daemon.stdin(Stdio::null()).stderr(Stdio::null()).spawn() {
-            Ok(daemon) => Process(daemon),
-            Err(error) => {
-                let required = std::env::var_os("SMUDGE_REQUIRE_SERVERS");
-                assert!(required.is_none_or(|value| value != "1"), "{error}");
-                eprintln!("skipped, because dbus-daemon does not start: {error}");
-                return None;
-            }
-        };
-        wait_for("the bus", || socket.exists().then_some(()));
-
-        let address = format!("unix:path={}", socket.display());
-        let (sender, plugs) = channel();
-        let bus = Builder::address(address.as_str())
+        let (session, address) = daemon(&place.0, "session")?;
+        let (access, reached) = daemon(&place.0, "access")?;
+        let switch = Builder::address(address.as_str())
             .and_then(|bus| {
-                bus.method_timeout(PATIENCE)
-                    .serve_at("/org/a11y/bus", Bus(address.clone()))?
-                    .serve_at("/org/a11y/bus", Status(true))?
-                    .serve_at(ROOT, Registry(sender))?
+                bus.serve_at("/org/a11y/bus", Bus(reached.clone()))?
+                    .serve_at("/org/a11y/bus", Status(on))?
                     .name("org.a11y.Bus")?
-                    .name("org.a11y.atspi.Registry")?
                     .build()
             })
             .expect("the bus takes the services");
+        let (sender, plugs) = channel();
+        let bus = Builder::address(reached.as_str())
+            .and_then(|bus| {
+                bus.method_timeout(PATIENCE)
+                    .serve_at(ROOT, Registry(sender))?
+                    .name("org.a11y.atspi.Registry")?
+                    .build()
+            })
+            .expect("the bus takes the registry");
         let rule = MatchRule::builder()
             .msg_type(message::Type::Signal)
             .path_namespace("/org/a11y/atspi")
@@ -193,6 +200,7 @@ impl Desk {
             .env("XDG_RUNTIME_DIR", &place.0)
             .env("DBUS_SESSION_BUS_ADDRESS", &address)
             .env(SHOWS, name)
+            .env(super::app::ADAPTER, adapter)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         let mut shows = shows.spawn().expect("this program starts again");
@@ -205,28 +213,274 @@ impl Desk {
             }
         });
         let shows = Process(shows);
-        let app = plugs.recv_timeout(PATIENCE).expect("the app comes");
         let mut desk = Desk {
-            app,
+            app: (
+                String::new(),
+                OwnedObjectPath::try_from(ROOT).expect("a path"),
+            ),
+            plugs,
+            quiet: if adapter == "own" { QUIET } else { 2 * QUIET },
             names: HashMap::new(),
             objects: Vec::new(),
             signals,
             bus,
             says,
             answers,
-            _shows: shows,
-            _daemon: daemon,
+            shows,
+            switch,
+            session: Some(session),
+            access: Some(access),
             _place: place,
         };
-        wait_for("a window", || {
-            (!desk.children(ROOT).is_empty()).then_some(())
-        });
-        desk.hear();
+        if on {
+            desk.meet();
+        }
         Some(desk)
     }
 
+    /// Waits until the app came to the registry and shows a window.
+    pub(super) fn meet(&mut self) {
+        let plug = self.plugs.recv_timeout(PATIENCE);
+        self.app = plug.expect("the app comes");
+        wait_for("a window", || (self.windows() > 0).then_some(()));
+        self.hear();
+    }
+
+    /// Counts the windows of the app.
+    pub(super) fn windows(&self) -> usize {
+        self.children(ROOT).len()
+    }
+
+    /// Waits until the app shows `count` windows.
+    pub(super) fn await_windows(&self, count: usize) {
+        wait_for("the windows", || (self.windows() == count).then_some(()));
+    }
+
+    /// Focuses the first text of the last reading that can be edited.
+    pub(super) fn focus_text(&mut self) {
+        let mut all = self.objects.iter();
+        let text = all.find(|(_, has)| has.iter().any(|one| one.ends_with("EditableText")));
+        let (path, _) = text.expect("the app has a text");
+        let answer = self.answer(path, "org.a11y.atspi.Component", "GrabFocus", &[]);
+        assert_eq!(answer, "true");
+        self.hear();
+    }
+
+    /// Turns the accessibility of the desktop on or off.
+    pub(super) fn turn(&mut self, on: bool) {
+        let server = self.switch.object_server();
+        let status = server.interface::<_, Status>("/org/a11y/bus");
+        let status = status.expect("the service is there");
+        status.get_mut().0 = on;
+        let told = zbus::block_on(status.get().is_enabled_changed(status.signal_emitter()));
+        told.expect("the bus takes the signal");
+    }
+
+    /// Ends the registry and starts another one.
+    pub(super) fn restart_registry(&mut self) {
+        for change in [
+            Connection::release_name::<&str>,
+            |bus: &Connection, name| bus.request_name(name).map(|()| true),
+        ] {
+            change(&self.bus, "org.a11y.atspi.Registry").expect("the bus changes the name");
+        }
+    }
+
+    /// Ends the bus of assistive technology under everybody.
+    pub(super) fn end_access(&mut self) {
+        self.access = None;
+    }
+
+    /// Ends the bus of the session under everybody.
+    pub(super) fn end_session(&mut self) {
+        self.session = None;
+    }
+
+    /// Returns how many hundredths of a second the app has worked.
+    pub(super) fn worked(&self) -> u64 {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", self.shows.0.id()));
+        let stat = stat.expect("the app runs");
+        let (_, fields) = stat.rsplit_once(')').expect("a name in brackets");
+        let times = fields.split_whitespace().skip(11).take(2);
+        times.map(|time| time.parse::<u64>().expect("a time")).sum()
+    }
+
+    /// Lets the app do what `line` says, without waiting for it.
+    pub(super) fn tell_app(&mut self, line: &str) {
+        writeln!(self.says, "{line}").expect("the app listens");
+    }
+
+    /// Returns the names of the members that came until nothing is left to tell.
+    pub(super) fn told(&mut self) -> Vec<String> {
+        let heard = self.hear();
+        let member = |one: &Message| one.header().member().map(ToString::to_string);
+        heard.iter().filter_map(member).collect()
+    }
+
+    /// Asks the app for everything it holds and returns how many objects that is.
+    pub(super) fn cached(&self) -> usize {
+        let answer = self.ask(CACHE, "org.a11y.atspi.Cache", "GetItems", &[]);
+        let items = answer.map(|answer| {
+            let body = answer.body();
+            let items = body.deserialize::<Structure<'_>>();
+            match items.expect("a body").fields() {
+                [Value::Array(items)] => items.len(),
+                _ => 0,
+            }
+        });
+        items.unwrap_or(0)
+    }
+
+    /// Returns the interfaces, methods and properties that an object describes. Signals are
+    /// left out, because readers follow them without a description.
+    fn described(&self, path: &str) -> String {
+        let answer = self.ask(
+            path,
+            "org.freedesktop.DBus.Introspectable",
+            "Introspect",
+            &[],
+        );
+        let text = answer.and_then(|answer| answer.body().deserialize::<String>());
+        let text = text.expect("the object describes itself");
+        let named = text.split('<').filter_map(|tag| {
+            let (kind, rest) = tag.split_once(" name=\"")?;
+            let member = matches!(kind, "interface" | "method" | "property");
+            member.then(|| rest.split('"').next().unwrap_or_default())
+        });
+        let mut named: Vec<_> = named.collect();
+        named.sort_unstable();
+        named.join(" ")
+    }
+
+    /// Returns the objects of the last reading with their numbers, at most `most` of each
+    /// role.
+    fn some(&self, most: usize) -> Vec<(usize, String, Vec<String>)> {
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        let mut some = Vec::new();
+        for (number, (path, interfaces)) in self.objects.iter().enumerate() {
+            let role = self.answer(path, NODE, "GetRole", &[]);
+            let seen = seen.entry(role).or_default();
+            *seen += 1;
+            if *seen <= most {
+                some.push((number, path.clone(), interfaces.clone()));
+            }
+        }
+        some
+    }
+
+    /// Asks objects of every role in the last reading for all that its interfaces have, also with
+    /// arguments that make no sense.
+    pub(super) fn question(&self) -> Vec<String> {
+        let mut record = Vec::new();
+        let i = |number: i32| Value::I32(number);
+        let u = |number: u32| Value::U32(number);
+        for (number, path, interfaces) in &self.some(2) {
+            record.push(format!("#{number} has {}", self.described(path)));
+            let mut ask = |interface: &str, member: &str, arguments: &[Value<'static>]| {
+                let answer = self.answer(path, interface, member, arguments);
+                let with: Vec<_> = arguments.iter().map(|one| self.show(one)).collect();
+                let short = interface.rsplit('.').next().unwrap_or_default();
+                let with = with.join(", ");
+                record.push(format!("#{number} {short}.{member}({with}) {answer}"));
+            };
+            for member in ["GetRole", "GetChildren", "GetApplication", "GetInterfaces"] {
+                ask(NODE, member, &[]);
+            }
+            for member in ["GetLocalizedRoleName", "GetAttributes", "Nothing"] {
+                ask(NODE, member, &[]);
+            }
+            for index in [0, 1, 1000, -1] {
+                ask(NODE, "GetChildAtIndex", &[i(index)]);
+            }
+            ask(NODE, "GetChildAtIndex", &["0".into()]);
+            ask("org.example.Nothing", "Nothing", &[]);
+            ask("org.freedesktop.DBus.Peer", "Ping", &[]);
+            for name in ["Name", "Parent", "Nothing"] {
+                ask(PROPERTIES, "Get", &[NODE.into(), name.into()]);
+            }
+            let name = Value::Value(Box::new("new".into()));
+            ask(PROPERTIES, "Set", &[NODE.into(), "Name".into(), name]);
+            for interface in interfaces {
+                let points = [(0, 0), (30, 90), (-5, 5000)];
+                match interface.rsplit('.').next().unwrap_or_default() {
+                    "Component" => {
+                        for space in 0..4 {
+                            ask(interface, "GetExtents", &[u(space)]);
+                            for (x, y) in points {
+                                let at = [i(x), i(y), u(space)];
+                                ask(interface, "Contains", &at);
+                                ask(interface, "GetAccessibleAtPoint", &at);
+                            }
+                        }
+                        ask(interface, "GetLayer", &[]);
+                    }
+                    "Action" => {
+                        for member in [
+                            "GetName",
+                            "GetLocalizedName",
+                            "GetDescription",
+                            "GetKeyBinding",
+                        ] {
+                            ask(interface, member, &[i(0)]);
+                            ask(interface, member, &[i(1)]);
+                        }
+                        ask(interface, "DoAction", &[i(1)]);
+                    }
+                    "Image" => {
+                        for space in 0..3 {
+                            ask(interface, "GetImageExtents", &[u(space)]);
+                            ask(interface, "GetImagePosition", &[u(space)]);
+                        }
+                        ask(interface, "GetImageSize", &[]);
+                    }
+                    "Selection" => {
+                        for index in [0, 1, 1000, -1] {
+                            ask(interface, "GetSelectedChild", &[i(index)]);
+                            ask(interface, "IsChildSelected", &[i(index)]);
+                        }
+                        ask(interface, "SelectAll", &[]);
+                        ask(interface, "ClearSelection", &[]);
+                    }
+                    "Text" => {
+                        for offset in [0, 1, 4, 7, 40, 100_000, -1] {
+                            for unit in 0..6 {
+                                ask(interface, "GetStringAtOffset", &[i(offset), u(unit)]);
+                            }
+                            ask(interface, "GetText", &[i(offset), i(offset + 3)]);
+                            ask(interface, "GetText", &[i(offset), i(-1)]);
+                            ask(interface, "GetAttributes", &[i(offset)]);
+                            ask(interface, "GetAttributeRun", &[i(offset), true.into()]);
+                            ask(interface, "GetAttributeValue", &[i(offset), "size".into()]);
+                            for space in 0..3 {
+                                let at = [i(offset), u(space)];
+                                ask(interface, "GetCharacterExtents", &at);
+                                let range = [i(0), i(offset), u(space)];
+                                ask(interface, "GetRangeExtents", &range);
+                            }
+                        }
+                        for (x, y) in points {
+                            ask(interface, "GetOffsetAtPoint", &[i(x), i(y), u(1)]);
+                        }
+                        ask(interface, "GetDefaultAttributes", &[]);
+                        for index in [0, 1, -1] {
+                            ask(interface, "GetSelection", &[i(index)]);
+                        }
+                        ask(interface, "SetCaretOffset", &[i(100_000)]);
+                        ask(interface, "RemoveSelection", &[i(1)]);
+                    }
+                    "EditableText" => {
+                        ask(interface, "CopyText", &[i(0), i(1)]);
+                        ask(interface, "DeleteText", &[i(0), i(1)]);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        record
+    }
+
     /// Waits until the app did everything it heard of.
-    fn settle(&mut self) {
+    pub(super) fn settle(&mut self) {
         writeln!(self.says, "answer").expect("the app listens");
         loop {
             let line = self.answers.recv_timeout(PATIENCE);
@@ -241,7 +495,7 @@ impl Desk {
         self.settle();
         let mut heard = Vec::new();
         loop {
-            match self.signals.recv_timeout(QUIET) {
+            match self.signals.recv_timeout(self.quiet) {
                 Ok(message) => heard.push(message),
                 Err(RecvTimeoutError::Timeout) => return heard,
                 Err(RecvTimeoutError::Disconnected) => panic!("the bus ended"),
@@ -414,12 +668,12 @@ impl Desk {
         record
     }
 
-    /// Returns what a reader can do to the objects of the last reading. Only the roles
+    /// Returns what a reader can do to `most` objects of each role in the last reading. Only the roles
     /// that are known to stay within the app are operated.
-    pub(super) fn steps(&self) -> Vec<Step> {
+    pub(super) fn steps(&self, most: usize) -> Vec<Step> {
         let mut steps = Vec::new();
-        for (object, (path, interfaces)) in self.objects.iter().enumerate() {
-            let role = self.answer(path, NODE, "GetRole", &[]);
+        for (object, path, interfaces) in self.some(most) {
+            let role = self.answer(&path, NODE, "GetRole", &[]);
             let operated = OPERATED.contains(&role.as_str());
             let mut step = |interface, member, arguments| {
                 steps.push(Step {
@@ -483,22 +737,29 @@ impl Desk {
     /// Records the signals that follow what `title` names.
     ///
     /// The focus and the windows are told of in order, and so is all of one object. The
-    /// objects of a change are in no order, and neither are the children of one.
+    /// objects of a change are in no order, and neither are the children of one, so they
+    /// are ordered by what is told of them.
     fn follow(&mut self, title: &str) -> String {
         let heard = self.hear();
-        let told = heard.iter().map(|one| {
+        let heard = heard.iter().map(|one| {
             let header = one.header();
-            let path = header.path().map(|path| self.name(path.as_str()));
-            let path = path.unwrap_or_default();
+            let path = header.path().map(ToString::to_string).unwrap_or_default();
             let member = header.member().map(ToString::to_string).unwrap_or_default();
-            let text = format!("{path} {member} {}", self.tell(one));
+            let text = format!("{} {member} {}", self.name(&path), self.tell(one));
+            (path, member, text)
+        });
+        let heard: Vec<_> = heard.collect();
+        let told = heard.iter().map(|(path, member, text)| {
             let key = match member.as_str() {
                 "Activate" | "Deactivate" => (0, String::new()),
                 "StateChanged" if text.contains("\"focused\"") || text.contains("\"active\"") => {
                     (0, String::new())
                 }
                 "ChildrenChanged" | "AddAccessible" | "RemoveAccessible" => (2, text.clone()),
-                _ => (1, path),
+                _ => {
+                    let own = heard.iter().filter(|(other, ..)| other == path);
+                    (1, own.map(|(.., text)| text.as_str()).collect())
+                }
             };
             (key, text)
         });
@@ -510,6 +771,27 @@ impl Desk {
         }
         record
     }
+}
+
+/// Starts the bus `name` in `place` and returns it with its address. Nothing comes back
+/// on a machine without a message bus.
+fn daemon(place: &Path, name: &str) -> Option<(Process, String)> {
+    let (socket, config) = (place.join(name), place.join(format!("{name}.conf")));
+    let text = BUS.replace("@SOCKET@", &socket.to_string_lossy());
+    std::fs::write(&config, text).expect("the directory is writable");
+    let mut daemon = Command::new("dbus-daemon");
+    daemon.arg("--nofork").arg("--config-file").arg(&config);
+    let daemon = match daemon.stdin(Stdio::null()).stderr(Stdio::null()).spawn() {
+        Ok(daemon) => Process(daemon),
+        Err(error) => {
+            let required = std::env::var_os("SMUDGE_REQUIRE_SERVERS");
+            assert!(required.is_none_or(|value| value != "1"), "{error}");
+            eprintln!("skipped, because dbus-daemon does not start: {error}");
+            return None;
+        }
+    };
+    wait_for("the bus", || socket.exists().then_some(()));
+    Some((daemon, format!("unix:path={}", socket.display())))
 }
 
 /// Waits until `found` finds something.

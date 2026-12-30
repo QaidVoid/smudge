@@ -59,7 +59,7 @@ gpu = ["dep:smudge-gpu", "dep:futures-executor", "wayland-backend?/client_system
 # the screen reader, and with `embed` the host program does. On Linux and the
 # BSDs the adapter needs no window system. `accesskit_winit` would bring the
 # windowing library, which does not compile there without one.
-a11y = ["dep:smudge-a11y", "dep:accesskit", "dep:accesskit_unix", "dep:accesskit_winit"]
+a11y = ["dep:smudge-a11y", "dep:accesskit", "dep:accesskit_atspi_common", "dep:accesskit_unix", "dep:accesskit_winit"]
 # The `embed` module, which runs an app inside a host program that draws its
 # surfaces. It has no effect on the web and on Android.
 embed = []
@@ -98,12 +98,12 @@ wasm-bindgen = "0.2.129"
 web-sys = { version = "0.3.106", default-features = false, features = ["std", "Window", "MediaQueryList", "MediaQueryListEvent", "HtmlCanvasElement", "Event", "EventTarget", "KeyboardEvent", "ClipboardEvent", "DataTransfer", "Document", "Element", "Navigator", "Clipboard", "DragEvent", "CssStyleDeclaration", "File", "FileList", "Blob"] }
 
 [target.'cfg(all(unix, not(any(target_os = "redox", target_family = "wasm", target_os = "android", target_os = "ios", target_os = "macos"))))'.dependencies]
-accesskit_unix = { version = "0.24.1", default-features = false, features = ["async-io"], optional = true }
 rustix = { version = "1.1.5", default-features = false, features = ["event", "fs", "process", "std"], optional = true }
 wayland-protocols = { version = "0.32.13", default-features = false, features = ["client", "staging", "unstable"], optional = true }
 wayland-protocols-wlr = { version = "0.3.12", default-features = false, features = ["client"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+accesskit_atspi_common = { version = "0.21.1", default-features = false, optional = true }
 bytemuck = { version = "1.25.2", default-features = false, optional = true }
 kbvm = { version = "0.2.0", default-features = false, features = ["compose"], optional = true }
 subsecond = { version = "=0.7.10", default-features = false, optional = true }
@@ -114,6 +114,7 @@ xcursor = { version = "0.3.11", optional = true }
 xim-ctext = { version = "0.5", default-features = false, optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+accesskit_unix = { version = "0.24.1", default-features = false, features = ["async-io"] }
 insta = { version = "1.49.0", default-features = false }
 rustix = { version = "1.1.5", default-features = false, features = ["fs", "net", "std"] }
 smudge = { path = "../smudge", default-features = false, features = ["grid", "bundled-fonts"] }
@@ -151,6 +152,7 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06"], opt
 arboard = { version = "3.7.0", default-features = false, optional = true }
 
 [target.'cfg(all(unix, not(any(target_os = "linux", target_os = "redox", target_family = "wasm", target_os = "android", target_os = "ios", target_os = "macos"))))'.dependencies]
+accesskit_unix = { version = "0.24.1", default-features = false, features = ["async-io"], optional = true }
 wayland-client = { version = "0.31.15", default-features = false, features = ["system"], optional = true }
 
 # Tests alone use the windowing library on Linux. It loads libraries, which

@@ -9,6 +9,10 @@ pub(super) const RETURN: u8 = 2;
 pub(super) const ERROR: u8 = 3;
 pub(super) const SIGNAL: u8 = 4;
 
+/// The flag of a call that wants no answer.
+#[cfg(all(feature = "a11y", target_os = "linux"))]
+pub(super) const NO_REPLY: u8 = 1;
+
 /// The longest message of the protocol.
 pub(super) const LONGEST: usize = 128 << 20;
 
@@ -60,6 +64,23 @@ impl Out {
         items(self);
         let bytes = (self.0.len() - start) as u32;
         self.0[length..length + 4].copy_from_slice(&bytes.to_le_bytes());
+    }
+}
+
+/// The types that only the tree of a window has.
+#[cfg(all(feature = "a11y", target_os = "linux"))]
+impl Out {
+    pub(super) fn i32(&mut self, value: i32) {
+        self.u32(value.cast_unsigned());
+    }
+
+    pub(super) fn bool(&mut self, value: bool) {
+        self.u32(value.into());
+    }
+
+    pub(super) fn f64(&mut self, value: f64) {
+        self.align(8);
+        self.0.extend_from_slice(&value.to_le_bytes());
     }
 }
 
@@ -191,6 +212,19 @@ impl<'a> In<'a> {
             _ => return None,
         }
         Some(rest)
+    }
+}
+
+/// The types that only the tree of a window has.
+#[cfg(all(feature = "a11y", target_os = "linux"))]
+impl In<'_> {
+    pub(super) fn i32(&mut self) -> Option<i32> {
+        self.u32().map(u32::cast_signed)
+    }
+
+    /// Returns whether the reading is before `end`.
+    pub(super) fn is_before(&self, end: usize) -> bool {
+        self.at < end
     }
 }
 

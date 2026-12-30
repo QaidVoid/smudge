@@ -3496,6 +3496,7 @@ name = "smudge-platform"
 version = "0.8.0-alpha.1"
 dependencies = [
  "accesskit",
+ "accesskit_atspi_common",
  "accesskit_unix",
  "accesskit_winit",
  "arboard",

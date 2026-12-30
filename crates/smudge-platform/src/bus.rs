@@ -13,7 +13,11 @@ use rustix::event::{PollFd, PollFlags, poll};
 
 use crate::color_scheme::Appearance;
 
+#[cfg(all(feature = "a11y", target_os = "linux"))]
+mod atspi;
 mod connection;
+#[cfg(all(feature = "a11y", target_os = "linux"))]
+pub(crate) mod reader;
 mod settings;
 mod wire;
 
@@ -48,6 +52,9 @@ pub(crate) enum Wish {
     /// Ends the reports of that number.
     #[cfg(target_os = "linux")]
     End(u64),
+    /// Tells of the windows that assistive technology reads.
+    #[cfg(all(feature = "a11y", target_os = "linux"))]
+    Reader(reader::Wish),
 }
 
 impl Wish {
@@ -56,6 +63,8 @@ impl Wish {
         match self {
             #[cfg(target_os = "linux")]
             Wish::End(_) => true,
+            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            Wish::Reader(reader::Wish::Remove(_)) => true,
             _ => false,
         }
     }
@@ -140,12 +149,20 @@ struct Ask {
 /// What the answer to a call is for.
 enum Asked {
     Setting(Ask),
+    /// Whether accessibility is on.
+    #[cfg(all(feature = "a11y", target_os = "linux"))]
+    Enabled,
+    /// Where the bus of assistive technology is.
+    #[cfg(all(feature = "a11y", target_os = "linux"))]
+    Address,
 }
 
 impl Asked {
     fn setting(&mut self) -> Option<&mut Ask> {
         match self {
             Asked::Setting(ask) => Some(ask),
+            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            _ => None,
         }
     }
 }
@@ -160,6 +177,8 @@ struct Loop {
     palettes: Vec<(u64, Deliver<Appearance>)>,
     motions: Vec<(u64, Deliver<bool>)>,
     appearance: Appearance,
+    #[cfg(all(feature = "a11y", target_os = "linux"))]
+    readers: reader::Readers,
 }
 
 impl Loop {
@@ -174,6 +193,8 @@ impl Loop {
             palettes: Vec::new(),
             motions: Vec::new(),
             appearance: Appearance::default(),
+            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            readers: reader::Readers::default(),
         }
     }
 
@@ -189,16 +210,22 @@ impl Loop {
             if self.session.as_mut().is_some_and(|bus| !bus.flush()) {
                 self.lose();
             }
+            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            self.readers.flush();
             if done || !self.sleep() {
                 return;
             }
             self.hear();
+            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            self.readers.hear();
         }
     }
 
     /// Whether there is no session bus or nobody to report to.
     fn is_done(&self) -> bool {
         let idle = self.palettes.is_empty() && self.motions.is_empty();
+        #[cfg(all(feature = "a11y", target_os = "linux"))]
+        let idle = idle && self.readers.is_empty();
         idle || self.session.is_none()
     }
 
@@ -224,7 +251,12 @@ impl Loop {
     fn sleep(&mut self) -> bool {
         let own = PollFd::from_borrowed_fd(self.woken.as_fd(), PollFlags::IN);
         let idle = self.woken.as_fd();
-        let mut fds = [own, watch(self.session.as_ref(), idle)];
+        let mut fds = [
+            own,
+            watch(self.session.as_ref(), idle),
+            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            watch(self.readers.bus(), idle),
+        ];
         let slept = poll(&mut fds, None);
         while self.woken.read(&mut [0; 64]).is_ok_and(|count| count == 64) {}
         matches!(slept, Ok(_) | Err(rustix::io::Errno::INTR))
@@ -257,6 +289,16 @@ impl Loop {
             Wish::End(id) => {
                 self.palettes.retain(|(own, _)| *own != id);
                 self.motions.retain(|(own, _)| *own != id);
+            }
+            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            Wish::Reader(wish) => {
+                if self.readers.grant(wish)
+                    && !self.with_session(|this, bus| {
+                        this.asked.push((reader::ask_enabled(bus), Asked::Enabled));
+                    })
+                {
+                    self.readers.lose();
+                }
             }
         }
     }
@@ -315,6 +357,8 @@ impl Loop {
         self.follows_settings = false;
         let waited = !self.is_settled();
         self.asked.clear();
+        #[cfg(all(feature = "a11y", target_os = "linux"))]
+        self.readers.lose();
         if waited {
             self.report_palette();
         }
@@ -343,7 +387,26 @@ impl Loop {
                     self.change(setting);
                 }
             }
+            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            SIGNAL if message.member == "PropertiesChanged" => {
+                if let Some(on) = reader::enabled(message) {
+                    self.turn(bus, on);
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// Connects to the bus of assistive technology, or leaves it.
+    #[cfg(all(feature = "a11y", target_os = "linux"))]
+    fn turn(&mut self, bus: &mut Connection, on: bool) {
+        self.asked
+            .retain(|(_, asked)| !matches!(asked, Asked::Address));
+        let named = std::env::var("AT_SPI_BUS_ADDRESS").ok();
+        match named.filter(|address| !address.is_empty()) {
+            _ if !on => self.readers.turn(None),
+            Some(address) => self.readers.turn(Some(&address)),
+            None => self.asked.push((reader::ask_address(bus), Asked::Address)),
         }
     }
 
@@ -363,6 +426,18 @@ impl Loop {
     fn learn(&mut self, bus: &mut Connection, message: &Message<'_>, asked: Asked) {
         match asked {
             Asked::Setting(ask) => self.learn_setting(bus, message, ask),
+            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            Asked::Enabled => {
+                let mut body = message.body();
+                let on = message.kind == RETURN && body.signature() == Some("b");
+                if on && body.u32() == Some(1) {
+                    self.turn(bus, true);
+                }
+            }
+            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            Asked::Address if message.kind == RETURN => self.readers.turn(message.body().str()),
+            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            Asked::Address => {}
         }
     }
 
