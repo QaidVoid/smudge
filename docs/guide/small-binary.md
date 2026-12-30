@@ -123,7 +123,7 @@ Together with `--profile minimal`, it builds [the smallest program](#the-smalles
 cargo smudge build --static --target aarch64-unknown-linux-musl
 ```
 
-The linker comes with the Rust toolchain, so a build for another processor needs no more than its target. Smudge has no C code. The machine you build on still needs its own linker, `cc`, as for every Rust program, because cargo runs build scripts and macros there. When a dependency of your app compiles C code for the program, it needs a C compiler for musl and says so. The command takes no compiler flags from the configuration files of cargo, which are often for another linker. Flags in `RUSTFLAGS` count, and `RUSTFLAGS="-Clinker=my-linker"` chooses another linker.
+The linker comes with the Rust toolchain, so a build for another processor needs no more than its target. It packs the addresses that a program for `x86_64` corrects in itself at its start, which takes three to four percent from the file. Smudge has no C code. The machine you build on still needs its own linker, `cc`, as for every Rust program, because cargo runs build scripts and macros there. When a dependency of your app compiles C code for the program, it needs a C compiler for musl and says so. The command takes no compiler flags from the configuration files of cargo, which are often for another linker. Flags in `RUSTFLAGS` count, and `RUSTFLAGS="-Clinker=my-linker"` chooses another linker, which then packs nothing.
 
 What a static program cannot do follows from one rule: it cannot load a library while it runs.
 
@@ -136,12 +136,12 @@ What a static program cannot do follows from one rule: it cannot load a library 
 
 The clipboard, input methods, screen readers, and the colors and settings of the desktop work as in every other build.
 
-These are the sizes of the dialog of [Size budgets](#size-budgets) with the default features, measured on 2026-12-29:
+These are the sizes of the dialog of [Size budgets](#size-budgets) with the default features, measured on 2026-12-30:
 
 | Build | `x86_64` bytes | `aarch64` bytes |
 |---|---:|---:|
-| `--static`, with the size profile | 9,864,648 | 8,131,504 |
-| `--static --profile minimal` | 7,983,616 | 6,473,800 |
+| `--static`, with the size profile | 9,586,632 | 8,191,792 |
+| `--static --profile minimal` | 7,816,960 | 6,519,752 |
 
 The first window shows as fast as in the dynamic build, and the app takes about as much memory. Frames that change a lot of text take longer, because the memory allocator of musl is slower. In six scenes of the repository's benchmark, the median frame took between the same time and 1.5 times as long. A label grid whose texts all change went from 2.9 to 3.2 ms, and a growing transcript in Markdown from 0.12 to 0.18 ms. An app that needs the speed sets an allocator of its own, here the one of the crate `mimalloc`. It is written in C, so the build needs a C compiler for musl:
 
@@ -431,16 +431,16 @@ load alignment: 0x1000 (every PT_LOAD)
 
 ## Size budgets
 
-Smudge builds a small dialog with a label, a text input and two buttons for every change, with the size profile above. The repository keeps its source in `tests/consumers/entry-dialog`. It refuses a change that makes the dialog more than 2 percent larger, or that makes it reach another library, unless the new numbers are recorded with a reason in `tests/consumers/size-budget.toml`. These are the sizes for `x86_64-unknown-linux-gnu`, and for `x86_64-unknown-linux-musl` in the static rows, measured on 2026-12-29 with its own linker and Rust 1.101.0, or `nightly-2026-11-14` for the minimal profile:
+Smudge builds a small dialog with a label, a text input and two buttons for every change, with the size profile above. The repository keeps its source in `tests/consumers/entry-dialog`. It refuses a change that makes the dialog more than 2 percent larger, or that makes it reach another library, unless the new numbers are recorded with a reason in `tests/consumers/size-budget.toml`. These are the sizes for `x86_64-unknown-linux-gnu`, and for `x86_64-unknown-linux-musl` in the static rows, measured on 2026-12-30 with its own linker and Rust 1.101.0, or `nightly-2026-11-14` for the minimal profile:
 
 | Feature set | Bytes | Gzip bytes |
 |---|---:|---:|
-| Defaults (`a11y`, `bundled-fonts` and `grid` on) | 9,719,912 | 4,591,647 |
-| `system-fonts` alone | 6,158,432 | 2,863,641 |
-| Defaults, with [`--profile minimal`](#the-smallest-build) | 7,897,408 | 3,953,757 |
-| `system-fonts` alone, with `--profile minimal` | 4,682,080 | 2,330,319 |
-| Defaults, with [`--static`](#one-file-for-any-linux) | 9,864,648 | 4,674,659 |
-| Defaults, with `--static --profile minimal` | 7,983,616 | 3,992,352 |
+| Defaults (`a11y`, `bundled-fonts` and `grid` on) | 9,798,888 | 4,634,279 |
+| `system-fonts` alone | 6,234,872 | 2,902,779 |
+| Defaults, with [`--profile minimal`](#the-smallest-build) | 7,956,808 | 3,966,660 |
+| `system-fonts` alone, with `--profile minimal` | 4,741,408 | 2,362,908 |
+| Defaults, with [`--static`](#one-file-for-any-linux) | 9,586,632 | 4,681,952 |
+| Defaults, with `--static --profile minimal` | 7,816,960 | 4,006,846 |
 
 This command, run in a checkout of the repository, prints the numbers of the current code, except for the third row, which has no limit:
 
@@ -505,31 +505,31 @@ These are its sizes for `x86_64`, measured on 2026-12-30. The repository checks 
 
 | Build | Bytes | Gzip bytes |
 |---|---:|---:|
-| `cargo build --release`, with the size profile | 10,164,000 | 4,780,570 |
-| `--static`, with the size profile | 10,312,072 | 4,867,418 |
-| The same with `system-fonts` beside the bundled fonts | 10,365,064 | 4,894,483 |
-| `--static --profile minimal` | 8,306,112 | 4,144,367 |
-| The same with `system-fonts` beside the bundled fonts | 8,342,976 | 4,165,398 |
+| `cargo build --release`, with the size profile | 10,185,248 | 4,789,842 |
+| `--static`, with the size profile | 9,923,464 | 4,837,289 |
+| The same with `system-fonts` beside the bundled fonts | 9,976,200 | 4,863,619 |
+| `--static --profile minimal` | 8,045,120 | 4,124,964 |
+| The same with `system-fonts` beside the bundled fonts | 8,081,088 | 4,145,565 |
 
-The calendar has its names and its order in English. With the feature `locale` and five languages it follows the language of the user, which adds 14,592 bytes to the smallest build and 16,256 to the static one with the size profile.
+The calendar has its names and its order in English. With the feature `locale` and five languages it follows the language of the user, which adds 13,312 bytes to the smallest build and 15,232 to the static one with the size profile.
 
-On a virtual screen, with a busy processor, the smallest build showed the first frame of a message or a text input 7 to 10 ms after its start on Wayland, and 8 to 17 ms on X11. A list of 10,000 lines from the standard input, the calendar and the color chooser took 11 to 22 ms. A shown dialog uses between 5.5 and 8.5 MB of memory, of which 1.3 to 4.2 MB are its own and the rest is the program file. It has eight threads on Wayland and six on X11, and takes no processor time while nothing changes.
+On a virtual screen, the smallest build showed the first frame of a message or a text input 5 to 6 ms after its start on Wayland, and 7 to 13 ms on X11. A list of 10,000 lines from the standard input, the calendar and the color chooser took 8 to 16 ms. A shown dialog uses between 5 and 8.5 MB of memory, of which 1.3 to 4.4 MB are its own and the rest is the program file. It has nine threads on Wayland and seven on X11, and takes no processor time while nothing changes.
 
 This is what the bytes of the smallest build are. The first rows were measured by building the tool without the part, and the rest by adding up the symbols:
 
 | Part | Bytes |
 |---|---:|
-| The five bundled font faces | 1,930,368 |
-| Screen reader support (`a11y`) | 1,229,536 |
-| Windows on Wayland | 913,184 |
-| Windows on X11 | 471,552 |
-| `smudge-core` | 707,569 |
-| `core`, `alloc`, `std` and `hashbrown` | 771,005 |
+| The five bundled font faces | 1,928,832 |
+| Screen reader support (`a11y`) | 1,208,160 |
+| Windows on Wayland | 828,192 |
+| Windows on X11 | 474,496 |
+| `smudge-core` | 709,344 |
+| `core`, `alloc`, `std` and `hashbrown` | 768,669 |
 | Shaping and reading fonts: `harfrust`, `read-fonts`, `skrifa`, `parley` and `fontique` | 853,576 |
-| `smudge-text`, `smudge-cpu` and `smudge-widgets` | 420,055 |
+| `smudge-text`, `smudge-cpu` and `smudge-widgets` | 418,327 |
 | `tiny-skia` | 268,951 |
-| Relocations | 277,320 |
-| The dialog tool itself | 30,104 |
+| Relocations | 2,752 |
+| The dialog tool itself | 28,932 |
 
 The rows overlap in places, because the standard library also counts in the first four, so they do not add up to the whole.
 

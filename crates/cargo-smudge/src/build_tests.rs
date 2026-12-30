@@ -140,16 +140,26 @@ fn the_flags_of_whoever_builds_win_over_those_of_a_static_build() {
     assert!(own.contains(&String::from("-Clinker=rust-lld")), "{own:?}");
     assert!(own.contains(&String::from("-Lnative=/a b")), "{own:?}");
     assert_eq!(flags(Some(""), None), own);
-    let with = |more: &[&str]| -> Vec<String> {
+    let with = |own: &[String], more: &[&str]| -> Vec<String> {
         let more = more.iter().map(|flag| String::from(*flag));
         own.iter().cloned().chain(more).collect()
     };
-    let both = ["-Clinker=cc", "-Cdebuginfo=1"];
+    let packed = "-Clink-arg=--pack-dyn-relocs=relr";
+    assert_eq!(own.last().map(String::as_str), Some(packed));
     assert_eq!(
-        flags(None, Some(" -Clinker=cc  -Cdebuginfo=1")),
-        with(&both)
+        flags(None, Some(" -g  -Cdebuginfo=1")),
+        with(&own, &["-g", "-Cdebuginfo=1"])
     );
-    assert_eq!(flags(Some("-Clinker=cc"), Some("-g")), with(&both[..1]));
+    let unpacked = &own[..own.len() - 1];
+    assert_eq!(
+        flags(Some("-Clinker=cc"), Some("-g")),
+        with(unpacked, &["-Clinker=cc"]),
+        "another linker may not know the flag"
+    );
+    assert_eq!(
+        flags(None, Some("-C linker=cc")),
+        with(unpacked, &["-C", "linker=cc"])
+    );
 }
 
 #[test]

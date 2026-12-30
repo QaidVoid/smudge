@@ -17,6 +17,11 @@ pub(crate) const NIGHTLY: &str = "nightly-2026-11-14";
 /// the toolchain brings, so a build for another processor needs no other.
 const STATIC_FLAGS: [&str; 2] = ["-Ctarget-feature=+crt-static", "-Clinker=rust-lld"];
 
+/// Writes the addresses that the program corrects in itself at its start as a bitmap,
+/// which the musl of every supported toolchain reads. The flag is one of the linker
+/// in [`STATIC_FLAGS`], and a compiler as the linker would refuse it.
+const PACKED: &str = "-Clink-arg=--pack-dyn-relocs=relr";
+
 /// The libraries of C that are parts of musl itself. Crates name them for the
 /// linker all the same, as they must for other C libraries, and the toolchain
 /// has no files for them.
@@ -186,6 +191,11 @@ fn static_flags(libraries: &Path, encoded: Option<OsString>, plain: Option<OsStr
         let words: Vec<_> = plain.split_whitespace().collect();
         Some(words.join(BETWEEN).into())
     });
+    let names_a_linker = |own: &OsString| own.to_string_lossy().contains("linker=");
+    if !own.as_ref().is_some_and(names_a_linker) {
+        flags.push(BETWEEN);
+        flags.push(PACKED);
+    }
     if let Some(own) = own.filter(|own| !own.is_empty()) {
         flags.push(BETWEEN);
         flags.push(own);
