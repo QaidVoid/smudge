@@ -695,7 +695,7 @@ impl Widget for Caret {
             Length::Px(width) => Some(width),
             _ => None,
         };
-        let width = pixels(layout.width).unwrap_or(0.0);
+        let width = pixels(layout.width).unwrap_or(1.0);
         let width = width.min(pixels(layout.max_width).unwrap_or(f32::INFINITY));
         let width = width.max(pixels(layout.min_width).unwrap_or(0.0));
         if self.chrome.caret_width.replace(width) != width {

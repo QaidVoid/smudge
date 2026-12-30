@@ -85,6 +85,15 @@ fn a_desktop_theme_widens_the_caret_with_a_minimum() {
 }
 
 #[test]
+fn a_width_that_is_no_length_leaves_the_caret_at_one_pixel() {
+    for width in ["initial", "auto", "5%"] {
+        let css = format!("text-caret {{ width: {width}; }}");
+        let window = field(&css, "", WritingDirection::LeftToRight, TextAlign::Start);
+        assert_eq!(caret(&window), Some([0, 1]), "{width}");
+    }
+}
+
+#[test]
 fn typing_goes_on_without_a_caret_and_under_a_huge_one() {
     for (rule, expected) in [
         ("width: 0;", None),
