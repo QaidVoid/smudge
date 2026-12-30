@@ -272,8 +272,10 @@ box of the element. One unit is one logical pixel at the default size of a
   `fill` or `stroke` after the path to choose. A stroke follows the stroke
   properties, and in place of a filled shape it is 1.5 logical pixels wide
   with round ends and corners. A fill uses the nonzero rule.
-- A right-to-left layout mirrors the shape of a closed `disclosure`, so draw
-  the one that points right.
+- A right-to-left layout mirrors the shapes that point along the line, so draw
+  them for left to right. These are a closed `disclosure`, which points right,
+  the `mark` of a `calendar-step`, which points left in `.previous` and right
+  in `.next`, and the `mark` of `menu-item.back`, which points left.
 - Data of more than 4,096 bytes, or with a point more than 1,000,000 units
   from the origin, is an error like any other wrong value.
 
@@ -363,8 +365,9 @@ on its own, while a slower blink and `0s` still apply.
 
 `fade` fades an element and its content in when it mounts and out when it is
 removed. Menus, dropdown lists, tooltips and toasts take it, and so do the
-`backdrop` of a dialog and what `show` and `for_each` mount. Nothing fades
-without a rule or a fade in code.
+`backdrop` of a dialog and what `show` and `for_each` mount. A virtual list, a
+table and a tree mount their rows as a person scrolls, so a `fade` on a row
+starts again each time. Nothing fades without a rule or a fade in code.
 
 From the moment it closes, an element that fades out takes no input, gives
 the focus back and is gone for assistive technology. When it opens again
