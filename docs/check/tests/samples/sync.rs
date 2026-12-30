@@ -170,6 +170,11 @@ const PAGES: &[(&str, &str, &str)] = &[
         include_str!("../../../guide/widgets.md"),
         include_str!("widgets.rs"),
     ),
+    (
+        "docs/guide/windows.md",
+        include_str!("../../../guide/windows.md"),
+        include_str!("windows.rs"),
+    ),
 ];
 
 /// The non-blank lines of `text`, without their indentation.
@@ -415,6 +420,65 @@ fn the_small_binary_samples_for_one_window_system_name_its_feature_alone() {
             .expect("the page shows how to build for one window system");
         let expected = smudge_dependency(consumer).replace('[', &format!("[\"{system}\", "));
         assert_eq!(smudge_dependency(sample), expected);
+    }
+}
+
+/// What stands in `text` between `from` and the next `to`.
+fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
+    let rest = text.split_once(from).map(|(_, rest)| rest);
+    let part = rest.and_then(|rest| rest.split_once(to));
+    part.expect("the source still has the part to compare").0
+}
+
+#[test]
+fn the_table_of_what_works_where_matches_the_code() {
+    let core = include_str!("../../../../crates/smudge-core/src/window/attributes.rs");
+    let wayland = concat!(
+        include_str!("../../../../crates/smudge-platform/src/wayland.rs"),
+        include_str!("../../../../crates/smudge-platform/src/wayland/toplevel.rs")
+    );
+    let x11 = include_str!("../../../../crates/smudge-platform/src/x11/manager.rs");
+    let winit = include_str!("../../../../crates/smudge-platform/src/backend/winit.rs");
+    let winit = between(winit, "fn capabilities(", "\n    }\n");
+    let mut lists = winit.split("&[\n").skip(1).filter_map(|list| {
+        let (names, _) = list.split_once(']')?;
+        Some(names)
+    });
+    let windows = lists.next().expect("the list for Windows");
+    let macos = lists.nth(1).expect("the list for macOS");
+    let backend = include_str!("../../../../crates/smudge-platform/src/backend.rs");
+    let android = between(backend, "if window.has_input_method() => {", "}");
+    let systems = [
+        ("Wayland", wayland),
+        ("X11", x11),
+        ("Windows", windows),
+        ("macOS", macos),
+        ("Android", android),
+    ];
+
+    let page = include_str!("../../../reference/limits.md");
+    let table = between(page, "## What works where", "These have no `Capability`");
+    let rows = table.lines().filter(|line| line.starts_with('|'));
+    let rows: Vec<Vec<&str>> = rows
+        .map(|line| line.trim_matches('|').split('|').map(str::trim).collect())
+        .collect();
+    let names = between(core, "pub enum Capability {", "\n}").lines();
+    for name in names.filter_map(|line| line.trim().strip_suffix(',')) {
+        if name.contains(' ') {
+            continue;
+        }
+        let row = rows
+            .iter()
+            .find(|row| row[0].contains(&format!("`{name}`")))
+            .unwrap_or_else(|| panic!("the table has no row for {name}"));
+        let named = format!("Capability::{name}");
+        let ends = |rest: &str| !rest.starts_with(|next: char| next.is_alphanumeric());
+        for (system, source) in systems {
+            let column = rows[0].iter().position(|title| *title == system);
+            let cell = row[column.expect("the table has a column for each system")];
+            let has = source.split(&named).skip(1).any(ends);
+            assert_eq!(cell != "No", has, "{name} on {system}: {cell}");
+        }
     }
 }
 

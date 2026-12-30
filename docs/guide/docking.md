@@ -65,7 +65,7 @@ Selecting or opening a tab brings it into view in its strip on the same frame, w
 
 ## Save and restore
 
-Enable `smudge`'s `serde` feature to serialize the layout. The app chooses the format, where to save it, and which panel keys should be open on restore. See [Saving a dock layout](/guide/rendering#saving-a-dock-layout) for a versioned JSON recipe that reconciles old saves before mounting.
+Enable `smudge`'s `serde` feature to serialize the layout. The app chooses the format, where to save it, and which panel keys should be open on restore. See [Saving a dock layout](/guide/windows#saving-a-dock-layout) for a versioned JSON recipe that reconciles old saves before mounting.
 
 Try the desktop example:
 

@@ -127,7 +127,7 @@ A token names a stylesheet custom property. `ColorToken::SURFACE` names
 `--surface`, `RadiusToken::MEDIUM` names `--radius-medium`, and
 `SpaceToken::LARGE` names `--space-large`. Rust token strings omit the
 leading `--`. The core stylesheet supplies the light and dark palettes,
-including `--window`, the default [window clear color](./rendering#windowoptions).
+including `--window`, the default [window clear color](./windows#the-settings-of-a-window).
 If a clear-color token resolves to a translucent color, the app draws it
 opaque and reports a diagnostic once per distinct value.
 
@@ -783,7 +783,7 @@ let plain = Stylesheet::parse(
   window or the edge of the screen has no shadow and no round corners.
 - **`WindowOptions::client_frame` decides** which frame such a window gets. Call
   `floating()` on your own one to keep the corners and the shadow, as
-  [A frame that the app draws](./shells#a-frame-that-the-app-draws) shows.
+  [A frame that the app draws](./windows#a-frame-that-the-app-draws) shows.
 
 ### Limits of the frame
 

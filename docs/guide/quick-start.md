@@ -70,7 +70,7 @@ Set `show_damage: true` in `WindowOptions`, with the attributes in its field `wi
 
 ## The window's settings
 
-`WindowAttributes` describe a window, with a method for each setting, as the counter uses them. `WindowOptions` hold the settings of the run, with the attributes of its first window in the field `window`. The functions that open a window take either type. [Windows and renderers](./rendering) describes them all. The ones you will change most:
+`WindowAttributes` describe a window, with a method for each setting, as the counter uses them. `WindowOptions` hold the settings of the run, with the attributes of its first window in the field `window`. The functions that open a window take either type. [Windows](./windows) describes them all. The ones you will change most:
 
 | Setting | Part of | What it does |
 |---|---|---|

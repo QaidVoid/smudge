@@ -277,7 +277,7 @@ let delete = column()
     }));
 ```
 
-The application starts with one window, and everything above lives inside it. `run_with` takes window options, a build closure and an app configuration closure. It runs the interface in that window until it closes. There is no per-window loop to feed. A floating panel can dock into the window, as [Docking](/guide/docking) shows, and a handler can [open more windows](/guide/rendering#opening-more-windows):
+The application starts with one window, and everything above lives inside it. `run_with` takes window options, a build closure and an app configuration closure. It runs the interface in that window until it closes. There is no per-window loop to feed. A floating panel can dock into the window, as [Docking](/guide/docking) shows, and a handler can [open more windows](/guide/windows#opening-more-windows):
 
 ```rust
 fn main() -> Result<(), PlatformError> {

@@ -66,7 +66,7 @@ pub fn main() -> Result<(), PlatformError> {
 
 `android_main!` lets Android find that function, and does nothing on other systems. The function takes no arguments and returns a `Result`. On Android, `run_view` and the other `run` functions hand the app over to the activity and return at once, so what follows them in `main` runs before the first frame.
 
-The options for the window's size, position and decorations have no effect on Android, where the app fills the screen. The app has [one window](/guide/rendering#opening-more-windows). When the app closes its window, the activity finishes.
+The options for the window's size, position and decorations have no effect on Android, where the app fills the screen. The app has [one window](/guide/windows#opening-more-windows). When the app closes its window, the activity finishes.
 
 The binary in `src/main.rs` only calls it, by the name of the package with underscores:
 
@@ -1157,7 +1157,7 @@ fn read(copy: &Path, table: &RwSignal<String>, name: &str) -> String {
 }
 ```
 
-`Export::file` takes the path of a file instead, for content that is too large to hold in memory. `files::share_text` sends a text of up to 64 KiB, which is as much as Android takes. A longer one gets `FileError::TooLarge`, so share it as a file, with `files::share` and `Export::bytes("notes.txt", "text/plain", text)`. `folder` is [the app's own](#the-apps-own-files).
+`Export::file` takes the path of a file instead, for content that is too large to hold in memory. `files::share_text` sends a text of up to 64 KiB, which is as much as Android takes. A longer one gets `FileError::TooLarge`, so share it as a file, with `files::share` and `Export::bytes("notes.txt", "text/plain", text)`. `folder` is [the app's own](#the-app-s-own-files).
 
 Reading and writing happen on threads of their own. The answer comes after the call, and not at all when the part of the app that asked is gone. One request waits for the person at a time, and a second one meanwhile fails with `FileError::Busy`. The same happens to a save to a file that an earlier save still writes.
 

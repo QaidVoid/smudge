@@ -64,3 +64,5 @@ mod themes;
 mod web;
 #[rustfmt::skip]
 mod widgets;
+#[rustfmt::skip]
+mod windows;

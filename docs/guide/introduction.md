@@ -23,7 +23,7 @@ A frame that changes one small box rasterizes and presents one small box, and an
 
 Many machines that run desktop software have no usable GPU: virtual machines, remote desktops, thin clients and older laptops. There, a renderer that redraws the whole window every frame spends its time drawing pixels that did not change. Smudge's CPU renderer keeps the last frame and only touches the damage, so a typical interaction costs microseconds instead of milliseconds.
 
-The optional GPU renderer is faster when large parts of the window change at once. An app that asks for `RendererChoice::Auto` gets it where a real GPU is present. When the only adapter is a software rasterizer, Smudge stays on the CPU renderer. [Windows and renderers](./rendering) covers the choice.
+The optional GPU renderer is faster when large parts of the window change at once. An app that asks for `RendererChoice::Auto` gets it where a real GPU is present. When the only adapter is a software rasterizer, Smudge stays on the CPU renderer. [Renderers](./rendering) covers the choice.
 
 ## What is in it
 
@@ -34,7 +34,7 @@ The optional GPU renderer is faster when large parts of the window change at onc
 - Messages from other threads, timers, and window commands and cursors for a custom title bar.
 - A CPU renderer, and a GPU renderer behind the `gpu` feature.
 - Screen reader support on the desktop and on Android.
-- Several windows on the desktop, and the surfaces of [desktop shells](./shells) on Linux.
+- [Several windows](./windows) on the desktop, and the surfaces of [desktop shells](./shells) on Linux.
 - A web build that runs the CPU renderer in a browser canvas.
 - Apps for [Android](./android), and apps [inside another program](./embedding).
 
@@ -44,4 +44,5 @@ Smudge is young. The API will change between minor versions while it settles, an
 
 - [Quick start](./quick-start) builds and runs a first window.
 - [Signals](./signals) explains how state reaches the screen.
+- [Windows](./windows) opens, moves and closes them, and [Desktop shells](./shells) puts a bar at the edge of the screen.
 - [Anatomy of a frame](/internals/frame) follows one frame from a signal write to the present.

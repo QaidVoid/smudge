@@ -2,6 +2,55 @@
 
 <p class="lead">What Smudge does not do yet, so you can decide before you build on it.</p>
 
+## What works where
+
+Each name in this table is a value of `Capability`, and `commands::supports` tells an app whether it has it. A cell that names a protocol or a condition depends on the desktop. Ask in a binding, because the answer can change while the app runs. On the web `supports` is always `false`, also where the table has more.
+
+| Ability | Wayland | X11 | Windows | macOS | Web | Android |
+|---|---|---|---|---|---|---|
+| Several windows, `SeveralWindows` | Yes | Yes | Yes | Yes | No | No |
+| An ordinary window, `Toplevel` | Yes | Yes | Yes | Yes | The canvas | Yes |
+| A dialog stays above its parent, `DialogParent` | Yes | With a window manager | Yes | No | No | No |
+| `Maximize`, `Minimize`, `Fullscreen` | If the compositor does it | If the window manager does it | Yes | Yes | No | No |
+| The menu of the window, `WindowMenu` | If the compositor has one | If the window manager has one | Yes | No | No | No |
+| Hide and show a window, `Hide` | Yes | Yes | Yes | Yes | No | No |
+| Choose the monitor, `OutputPlacement` | Layer surfaces, and windows that cover the screen | Yes | Yes | Yes | No | No |
+| Choose the place, `Position` | No | Yes | Yes | Yes | No | No |
+| Above or below other windows, `Level` | No | If the window manager does it | Yes | Yes | No | No |
+| Leave the taskbar, `TaskbarExclusion` | No | If the window manager does it | Yes | No | No | No |
+| Menus and popups that leave the window, `Popup` | Yes | Yes | No | No | No | No |
+| Bars, launchers and wallpapers, `LayerShell` | `zwlr_layer_shell_v1` | Yes | No | No | No | No |
+| Show what is behind the window, `Transparency` | Yes | With a compositing manager | No | No | No | No |
+| Blur what is behind the window, `BackgroundBlur` | `ext_background_effect_manager_v1` | No | No | No | No | No |
+| Let clicks through, `InputRegion` | Yes | Yes | No | No | No | No |
+| Compose text with an input method, `InputMethod` | `zwp_text_input_manager_v3` | With an input method that speaks XIM | Yes | Yes | Yes | Yes |
+| Pass the front on with a token, `Activate` | `xdg_activation_v1` | No | No | No | No | No |
+| Lock the session, `SessionLock` | `ext_session_lock_manager_v1` | No | No | No | No | No |
+| Drag content into other apps, `DragOut` | Yes | Yes | No | No | No | No |
+| Drag a link to the original, `DragLink` | No | Yes | No | No | No | No |
+
+These have no `Capability`:
+
+| Ability | Wayland | X11 | Windows | macOS | Web | Android |
+|---|---|---|---|---|---|---|
+| [A window as large as its content](/guide/windows#a-window-as-large-as-its-content) | Yes | Yes | Yes | Yes | No | No |
+| [Round corners and a shadow](/guide/styling#round-corners-and-the-shadow) around a frame of Smudge | Where the compositor leaves the frame to the app | No | No | No | No | No |
+| [The icon of the window](/guide/windows#window-commands-and-cursors) from code | `xdg_toplevel_icon_manager_v1` | Yes | Yes | No | No | No |
+| [Lock the pointer](/guide/text-and-input#locking-the-pointer) | `zwp_pointer_constraints_v1` | Yes | Yes | Yes | During a press | No |
+| [Pens with pressure and tilt](/guide/text-and-input#touch-pens-and-gestures) | `zwp_tablet_manager_v2` | Yes | As a finger | As the mouse | As the mouse | Yes |
+| Files dropped into the app | Yes | Yes | Yes | Yes | Yes | No |
+| Paste the last selection with a middle click | If the compositor keeps it | Yes | No | No | No | No |
+| Pictures on the clipboard | No | No | No | No | No | No |
+| [One instance per app](/guide/windows#one-instance-per-app) | Yes | Yes | Yes | Yes | No | The system does it |
+| [The GPU renderer](/guide/rendering) | Yes | Yes | Yes | Yes | No | The system's canvas draws |
+| [Screen readers](/guide/accessibility) | Yes | Yes | Yes | Yes | No | Yes |
+| [Notifications](/guide/android#notifications), open a link, keep the screen on | No | No | No | No | No | Yes |
+| An icon in the tray, shortcuts for the whole desktop | No | No | No | No | No | No |
+
+On the BSDs another library opens the windows. They have what the column of macOS has, except on Wayland, where they choose no monitor, place or level but have the window menu.
+
+An app for the desktop takes another crate for the last two rows, such as one that speaks D-Bus on Linux.
+
 ## Widgets
 
 - **Rich text is read-only and per paragraph.** `rich_text` shows mixed bold, italic, monospace, colored and link runs in one paragraph, and a selection scope selects and copies it with the mouse, a finger and the keyboard. `text_area` edits plain text only.
@@ -38,21 +87,19 @@
 
 ## Platforms
 
-- **Tested on Linux.** The window layer supports Windows, macOS and the BSDs, but Smudge is built and tested on Linux, under Wayland and X11. The entries about Wayland and X11 describe Linux. On the BSDs the windows come from another library, which knows no layer surfaces, no pens and no popups.
+- **Tested on Linux.** The window layer supports Windows, macOS and the BSDs, but Smudge is built and tested on Linux, under Wayland and X11. The entries about Wayland and X11 describe Linux.
 - **[Desktop themes](/guide/desktop-themes) are watched on Linux and checked on focus on every desktop.** Linux follows theme files and imports, including missing paths and directory replacements. Each window watches up to 1,024 distinct directories per load, sharing watches for aliases. Old and new sets can overlap during a reload. The watches see edits made through the names the theme uses. An edit through another hard link of a file shows when the window regains focus, because every desktop system then checks the whole set. If a watch fails or the set reaches its limit, all files still load and that check covers them. It compares modification times and lengths, so an edit that preserves both can go unnoticed there. Web apps have no desktop origin and use app stylesheets instead.
 - **Touch has only one press at a time.** A second finger scrolls or joins a gesture, and presses nothing while the first is down. Content stops at its end under a finger and does not stretch. See [Touch, pens and gestures](/guide/text-and-input#touch-pens-and-gestures).
 - **Touch selects without a magnifier.** A handle keeps the text above the finger that drags it, but nothing enlarges that text. The caret moves with a tap or with its handle, and a sideways drag in the text scrolls and does not move it. See [Selecting by touch](/guide/text-and-input#selecting-by-touch).
 - **Only Android has a menu for text that a finger selected.** On other systems nothing offers to cut, copy or paste after that, in a text field or in a selection scope. The keyboard's shortcuts work there.
-- **Most systems do not report a pen as a pen.** Android does, and so do X11 and a Wayland compositor with `zwp_tablet_manager_v2`. On another compositor a pen does nothing unless the compositor makes a mouse of it. Windows reports it as a finger, and macOS as the mouse. The buttons, rings and strips beside a tablet reach no app. See [what reaches the app](/guide/text-and-input#touch-pens-and-gestures).
-- **Web and Android apps have one window.** `commands::open` fails there with `SurfaceError::Unsupported`, and `commands::supports(Capability::SeveralWindows)` is false. Show the content in a `modal` or an overlay instead. See [Opening more windows](/guide/rendering#opening-more-windows).
+- **Most systems do not report a pen as a pen.** On a Wayland compositor without `zwp_tablet_manager_v2` a pen does nothing unless the compositor makes a mouse of it. The buttons, rings and strips beside a tablet and the wheel on the side of a pen reach no app. See [what reaches the app](/guide/text-and-input#touch-pens-and-gestures).
+- **Web and Android apps have one window.** `commands::open` fails there with `SurfaceError::Unsupported`. Show the content in a `modal` or an overlay instead. See [Opening more windows](/guide/windows#opening-more-windows).
 - **Android's keyboard cannot do everything.** The parts of a Japanese or Chinese composition are underlined alike, without the styles the keyboard gives them. Suggestions and spelling marks that a keyboard attaches to text do not show, and pictures from the keyboard, handwriting in a field and autofill do not reach the app.
 - **Android's menu over text has four items at most.** It cuts, copies, pastes and selects everything in a text field, and only copies and selects everything in a selection scope. Sharing, autofill and the items of other apps, such as a translation, are missing, and an app cannot add its own. See [Text input and the keyboard](/guide/android#text-input-and-the-keyboard).
-- **[Layer surfaces](/guide/shells) are for Linux only.** On Wayland they need a compositor with `zwlr_layer_shell_v1` in version 4. On X11 [the window manager decides](/guide/shells#on-x11) how much of it counts, and a surface at an edge between two monitors reserves no space. Where a session has two seats, both mice share one pointer ID.
+- **A desktop decides how much of a [layer surface](/guide/shells) counts.** On Wayland it needs `zwlr_layer_shell_v1` in version 4. On X11 [the window manager decides](/guide/shells#on-x11) how much of it counts, and a surface at an edge between two monitors reserves no space. It keeps the size it was opened with, unless the window system changes it. Where a session has two seats, both mice share one pointer ID.
 - **A window chooses its monitor on Wayland only when it covers the screen.** The compositor places every other ordinary window. A [layer surface](/guide/shells) always chooses its monitor.
-- **Nobody has tried one instance per app on macOS yet.** On Windows only the hand-over between processes is tested, and not whether a window comes to the front.
-- **A dialog can end up below its parent.** Windows and Wayland keep it above, and so does X11 with a window manager. macOS does not hear whose dialog it is. `commands::supports(Capability::DialogParent)` tells whether a dialog stays above. A modal dialog keeps input from its parent everywhere.
 - **A frame that the app draws has a shadow only where the compositor stretches pictures.** On Wayland it needs `wp_viewporter` and `wl_subcompositor`, which the common desktops have. Without them the window has [round corners](/guide/styling#round-corners-and-the-shadow) and no shadow, and only its edge resizes it. The shadow reaches at most 256 pixels out of the window, and it has one radius for all corners, the largest one. Where the graphics driver cannot show what is behind a window, a window with such a frame draws on the CPU, also with `RendererChoice::Gpu`. On X11 the window manager draws the frame.
-- **Few compositors on Wayland show the icon of a window.** `WindowAttributes::icon` and `set_icon` reach a compositor that has `xdg_toplevel_icon_manager_v1`. Every other one shows the icon of the `.desktop` file that the window's `app_id` names.
+- **Few compositors on Wayland show the icon of a window.** One without `xdg_toplevel_icon_manager_v1` shows the icon of the `.desktop` file that the window's `app_id` names.
 - **Password fields keep the input method on macOS.** The window cannot tell the input method that a field is a password there, and turning it off would stop accents typed with dead keys. An input method that composes text, such as one for Chinese or Japanese, may show what it composes in a window of its own. The field itself and screen readers only ever get bullets. See [Text and input](/guide/text-and-input#passwords).
 - **Raster loads have separate input, decode, and retained pixel limits.** Encoded raster data is limited to 64 MiB and source sides to 16,384 pixels. Full-resolution loads reject images that would retain more than 64 MiB of RGBA pixels. Opt-in previews reduce the stored dimensions to fit and keep the original dimensions for layout. Formats that need a full source buffer are limited to 256 MiB of source pixels, measured as RGBA8. Non-interlaced still PNGs can be scaled row by row. Animations are limited to 16,384 frames and 1 GiB of total source-canvas work, measured as RGBA8. The retained budget covers every composited frame and any separate default image. Delays shorter than 10 ms, including zero, play as 10 ms. Frame disposal to the background clears the affected rectangle to transparent.
 - **Display-sized images decode one size at a time for each view.** A `DisplayImage` never has more decodes running than it has views. A resize during a decode waits until that decode returns, because a running decode cannot be stopped. The limits of raster loads hold for them too, and the retained pixels are those of the chosen step. PNG images without interlacing are scaled row by row. Interlaced PNG, JPEG, WebP, ICO and GIF images are decoded to their full canvas first, so their peak memory is that canvas plus the scaled pixels, and an animation adds the scaled pixels of every frame.
@@ -61,11 +108,11 @@
 - **Only short labels share their text layout.** Labels with the same text, up to 256 bytes, and the same text style share one layout. Each thread keeps at most about 512 KiB of these layouts and drops those that no label asked for in a while. Rich text, text fields and longer labels each lay out their own text, and so does every label on the web, to keep the download small.
 - **The image cache does not watch files.** Paths must name regular files. Each load opens the file and then checks the open handle. A target that opens but is not a regular file reports `Unreadable`, and a missing one reports `NotFound`. On Unix the open does not wait for a named pipe's writer, while on other systems an open can block a loader worker. On Unix an unusual clock change or coarse filesystem timestamps can still hide a same-size edit with indistinguishable timestamps. Other systems, such as Windows, compare only size and modification time, so preserving both can reuse old pixels. The 64 MiB default budget does not limit pixels held by active sources or renderers. On the web, pass encoded bytes instead of a filesystem path.
 - **File dialogs on the desktop are the app's.** The library opens no native dialog there. On Android it shows [the screens of the system](/guide/android#saving-sharing-and-opening-files). A synchronous dialog on the window's thread pauses repaints, timers and input until it closes. A dialog on a thread of its own keeps the window running when the picker does not block the window's event loop. Such a dialog has no parent. The window's handles are lent on the window's thread and only until the closure returns, so a dialog that took them must not move to another thread. On Wayland a build without the feature `gpu` has no handle for another library. rfd then opens its dialog without a parent, also through the desktop portal, because it takes only handles. Code that asks the portal itself passes on what [`portal_parent`](/guide/drag-and-drop#opening-a-file-picker) returns. On macOS, even when called from another thread, rfd runs the panel as a modal on the main thread, preventing normal interaction with the window until the panel closes. See [Opening a file picker](/guide/drag-and-drop#opening-a-file-picker).
-- **Only Wayland and X11 drag content out of the app.** On Windows, macOS and the web a drag stays in its window, and so does one with a finger everywhere. A drag with a pen leaves the app only where the compositor takes a drag from a pen. `commands::supports(Capability::DragOut)` tells whether it can leave. The preview is a still picture while the window system runs the drag. See [Dragging out of the app](/guide/drag-and-drop#dragging-out-of-the-app).
+- **A drag with a finger stays in its window everywhere.** A drag with a pen leaves the app only where the compositor takes a drag from a pen. Other apps can drop only files into an app, no text and no other content. The preview is a still picture while the window system runs the drag. See [Dragging out of the app](/guide/drag-and-drop#dragging-out-of-the-app).
 - **Windows and macOS use the last reported cursor position.** They provide file events without coordinates. A window that has received no cursor position uses its origin.
 - **Web clipboard access is limited to plain text.** Copy, cut and paste use browser clipboard events while the canvas has focus. When the listeners are active, a cut removes text only after the event accepts the transfer. That does not confirm a system clipboard write. If listener installation fails, clipboard actions use an in-memory clipboard instead. A copy outside those events, such as from a button press, asks the browser's asynchronous clipboard API to write the text. The browser allows that only during a user gesture on a secure page, and the write counts as done once it is requested, so a rejection is not reported to the app. The app cannot read the clipboard outside a paste event. See [On the web](/guide/web).
 - **No screen readers on the web.** Smudge does not expose the canvas widgets to the browser's accessibility tree.
-- **Window geometry is best effort.** Wayland leaves placement to the compositor, and a tiling compositor can override the requested size. The web reports the canvas size without a desktop position or maximized state. See [Remembering state between runs](/guide/rendering#remembering-state-between-runs).
+- **Window geometry is best effort.** Wayland leaves placement to the compositor, and a tiling compositor can override the requested size. The web reports the canvas size without a desktop position or maximized state. See [Remembering state between runs](/guide/windows#remembering-state-between-runs).
 - **A change of the monitors shows late.** On Windows and macOS the window layer reports none, so `commands::outputs()` is read again when a window opens, moves, changes its size or scale, or gains or loses the focus. On Linux an app hears of every change at once. A compositor on Wayland without `xdg-output` tells a fractional scale as the next whole number, which makes the size of the monitor too small. On X11 and Windows the positions of monitors with different scales can overlap or leave gaps in logical pixels. X11 adds a title bar after it placed the window, so a centered window can sit a little low.
 - **Windows can end the app when a monitor goes at the wrong moment.** The window layer panics when it is asked about a monitor that disconnected an instant after it was listed. Smudge reads each monitor right after the list to keep that moment short.
 - **The scale on X11 comes from the desktop.** The settings of the desktop count first, then `Xft.dpi` in the resources of the server, and otherwise the size of each monitor. An environment variable does not change it.

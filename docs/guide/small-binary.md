@@ -300,11 +300,9 @@ Grid layout: the `grid` container, `Display::Grid`, and `display: grid` in style
 
 An app that `cargo smudge android new` makes leaves it out, which takes 160,248 bytes from its `arm64` library, measured on 2026-12-24 with the [profile it gets](#android). Its `Cargo.toml` says how to turn it on.
 
-In Smudge 0.6 and before, grid layout was always on.
-
 ## Measured sizes
 
-The numbers above are stripped release binaries of the repository's `lists` example, drawn by the CPU renderer and built as an application of its own that depends on `smudge`. They were measured on 2026-12-22 for `x86_64-unknown-linux-gnu`, with Rust 1.100.1 (`20ddd0171`) and the mold 2.40.4 linker. Every row has grid layout, which could not be left out then.
+The numbers above are stripped release binaries of the repository's `lists` example, drawn by the CPU renderer and built as an application of its own that depends on `smudge`. They were measured on 2026-12-22 for `x86_64-unknown-linux-gnu`, with Rust 1.100.1 (`20ddd0171`) and the mold 2.40.4 linker. Every row has grid layout.
 
 | Feature set | Flags | Default release profile | Size profile |
 |---|---|---:|---:|

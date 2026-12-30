@@ -313,7 +313,7 @@ fn editor_button() -> impl IntoElement {
 
 ## Ordinary windows
 
-A shell opens its settings like any other window, with `commands::open` and without the `layer` role:
+A shell opens its settings like any other window, with `commands::open` and without the `layer` role. What this section says of Wayland holds for the windows of every app there, and [Windows](./windows) has the rest:
 
 ```rust
 fn settings_button() -> impl IntoElement {
@@ -338,21 +338,21 @@ fn settings_button() -> impl IntoElement {
 - **It closes with the code that opened it.** A window that a button of a strip opens goes with that strip. Open it from the first window of the app when it has to outlive the strip, and choose `RunUntil::LastWindowCloses` when the app ends with its windows.
 - **The compositor chooses the place,** and may choose the size. Without a wish of its own it takes the `size`, `min_size` and `max_size` of the app. `output` counts only for a window that starts with `fullscreen(true)`.
 - **A dialog names its parent.** `ToplevelKind::Dialog` stays above the window whose code opened it, and closes with it. One that a layer surface opens stands alone, because a layer surface cannot be the parent of a window.
-- **The compositor draws the frame** where it offers `zxdg_decoration_manager_v1`. With `decorations(false)` it draws none. Where the compositor lacks the protocol or leaves the frame to the app, the app [draws the frame](#a-frame-that-the-app-draws).
+- **The compositor draws the frame** where it offers `zxdg_decoration_manager_v1`. With `decorations(false)` it draws none. Where the compositor lacks the protocol or leaves the frame to the app, the app [draws the frame](/guide/windows#a-frame-that-the-app-draws).
 - **The window commands work as in any window.** `start_move`, `start_resize` and `show_menu` need something that is pressed, so call them in the handler of the press. Without one nothing happens, and a line on the standard error output says so. `commands::supports` tells whether the compositor maximizes, minimizes, lets a window cover the screen and has a menu, which a tiling window manager may not do.
 - **`set_size` counts at once** while the window stands on its own. One that is maximized, covers the screen or touches an edge takes the size when it stands on its own again.
 - **The compositor decides who has the keyboard after a window closed.** A strip with `KeyboardInteractivity::OnDemand` may get it only with the next click on it.
 - **`WindowHandle::focus` asks for the front,** as the button does here for settings that are open behind another window. Call it in the handler of the click or the key. The compositor hears of that press and decides. In a timer or a task there is no press, and many compositors then leave the window where it is. Without `xdg_activation_v1` nothing happens.
 - **`request_attention` marks a window** without bringing it to the front, where the compositor has `xdg_activation_v1` and shows such marks.
 - **The first ordinary window uses the token that the app was started with,** once.
-- **`wayland::focus_with` uses the token of another program.** An app with [one instance](/guide/rendering#one-instance-per-app) gets the token of each later start in `Activation::token`, and hands it over together with the window that comes to the front. It counts for a window that shows, and for one that the same handler opens or shows. A layer surface has no use for a token, and gets the keyboard by its `KeyboardInteractivity`.
+- **`wayland::focus_with` uses the token of another program.** An app with [one instance](/guide/windows#one-instance-per-app) gets the token of each later start in `Activation::token`, and hands it over together with the window that comes to the front. It counts for a window that shows, and for one that the same handler opens or shows. A layer surface has no use for a token, and gets the keyboard by its `KeyboardInteractivity`.
 - **`commands::tiled()` names the edges that touch something,** such as another window or the edge of the screen. A header can leave out its round corners there.
 - **A window that nobody sees draws nothing** where the compositor says so, and shows the newest state once it is seen again.
 - Without `xdg-shell` in the compositor, the window fails with `SurfaceError::Unsupported(Capability::Toplevel)`.
 
 ### Hiding a window
 
-A shell can take its windows and layer surfaces off the screen and show them again, as [any app can](/guide/rendering#hiding-a-window). This button shows and hides a window with notes:
+A shell can take its windows and layer surfaces off the screen and show them again, as [any app can](/guide/windows#hiding-a-window). This button shows and hides a window with notes:
 
 ```rust
 fn notes_button() -> impl IntoElement {
@@ -438,35 +438,6 @@ fn open_blurred_bar(attributes: WindowAttributes) -> WindowHandle {
 - **`BlurRegion::Parts` names single parts** in the logical pixels of the window, each with its corners, for a bar of several islands. Set it again when they move, in an effect as for the [clicks](#letting-clicks-through). `None` ends the blur.
 - A region and a color that change in the same event show in the same frame.
 - How strong the blur is, the compositor decides.
-
-### A frame that the app draws
-
-Some compositors draw no frames, or leave the frame of a window to the app. There, an ordinary window gets a [`window_frame`](./styling#window-frames) without code of your own. `WindowOptions::client_frame` puts another one in its place, such as one with a title bar without buttons:
-
-```rust
-use std::rc::Rc;
-
-use smudge::commands;
-use smudge::widgets::{title_area, window_frame};
-
-let options = WindowOptions {
-    window: WindowAttributes::new().layer(LayerAttributes::new()).visible(false),
-    client_frame: Some(Rc::new(|content| {
-        let bar = title_area().child(label(commands::title));
-        window_frame(content).title_bar(bar).floating().into_any()
-    })),
-    ..WindowOptions::default()
-};
-```
-
-- **`floating()` gives the window round corners and a shadow,** which [Round corners and the shadow](./styling#round-corners-and-the-shadow) describes. Without it the window is square.
-- **The frame takes its room from the `size`,** also when it comes later. A window of 800 by 600 stays that large, and its content gets what the frame leaves.
-- **The content looks as it does without a frame.** It fills what the frame leaves, over the `clear_color` of the window or, in a [transparent window](./rendering#transparent-windows), over what is behind it.
-- **The window is measured with its frame.** `commands::size` counts the frame in, and the parts for [clicks](#letting-clicks-through) and [blur](#blurring-what-is-behind) start at its corner.
-- **The compositor can change its mind** while the window is open. The frame comes or goes then, and the content keeps its state, its focus and what is pressed in it.
-- **Windows with `decorations(false)`, layer surfaces and popups have none.** For an app whose windows never have one, return the content as it is, with `Rc::new(|content| content)`.
-- **A dialog with `modal: true` also blocks the frame of its parent,** so nobody moves or closes the parent meanwhile.
-- **An app that runs through `smudge-platform` alone** gets no frame unless it sets one, because that crate has no widgets.
 
 ## Clipboard and dropped files
 
@@ -763,6 +734,7 @@ fn taskbar() -> Element<Panel> {
 
 ## What does not work yet
 
-- **The buttons, rings and strips beside a tablet do nothing.** The wheel on the side of some pens does nothing either.
+[What works where](/reference/limits#what-works-where) compares Wayland and X11 with the other systems. In a shell, these matter too:
+
 - **The cursor needs `cursor-shape-v1` or a cursor theme.** Without the protocol, Smudge reads the theme that `XCURSOR_THEME` and `XCURSOR_SIZE` name, or the one called `default`, and shows the first picture of an animated cursor. Without either, the compositor decides what the cursor looks like, and `Cursor::Hidden` does not hide it.
-- **A layer surface keeps the size it was opened with.** Only the compositor changes it.
+- **A layer surface keeps the size it was opened with.** Only the compositor changes it. Open another one for another size.

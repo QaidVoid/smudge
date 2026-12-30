@@ -80,7 +80,8 @@ export default defineConfig({
         {
           text: 'Running',
           items: [
-            { text: 'Windows and renderers', link: '/guide/rendering' },
+            { text: 'Windows', link: '/guide/windows' },
+            { text: 'Renderers', link: '/guide/rendering' },
             { text: 'On the web', link: '/guide/web' },
             { text: 'On Android', link: '/guide/android' },
             { text: 'Ads', link: '/guide/ads' },

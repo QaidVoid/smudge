@@ -102,7 +102,7 @@ Add `--features devtools` and press Ctrl+Shift+D in the window for the devtools 
 
 ## Status
 
-Smudge is young. Minor versions still change the API, and the changelog marks every breaking change. It is built and tested on Linux under Wayland, and the window layer supports Windows and macOS. Android support is not finished. The [known limits](docs/reference/limits.md) list what is not there yet, such as screen readers on the web.
+Smudge is young. Minor versions still change the API, and the changelog marks every breaking change. It is built and tested on Linux under Wayland and X11, and the window layer supports Windows and macOS. Android support is not finished. The [known limits](docs/reference/limits.md) list what is not there yet, such as screen readers on the web.
 
 ## Documentation
 
@@ -114,7 +114,7 @@ bun install
 bun run dev
 ```
 
-It covers signals, layout, styling, widgets, text and input, rendering, markdown, the web build, Android, ads, desktop shells, embedding, accessibility, hot reload, devtools, headless testing, and how a frame works inside. The API reference is on [docs.rs](https://docs.rs/smudge).
+It covers signals, layout, styling, widgets, text and input, windows, rendering, markdown, the web build, Android, ads, desktop shells, embedding, accessibility, hot reload, devtools, headless testing, and how a frame works inside. The API reference is on [docs.rs](https://docs.rs/smudge).
 
 ## Crates
 

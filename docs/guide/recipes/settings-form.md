@@ -136,4 +136,4 @@ let actions = row()
     }));
 ```
 
-The snapshot is plain values, so writing it to a configuration file or to browser storage is the same job as saving the app state in [Remembering state between runs](/guide/rendering#remembering-state-between-runs). That guide observes a snapshot with an effect and writes it on close or on change. A toast after the save is the last section of [Dialogs and menus](/guide/recipes/dialogs-and-menus).
+The snapshot is plain values, so writing it to a configuration file or to browser storage is the same job as saving the app state in [Remembering state between runs](/guide/windows#remembering-state-between-runs). That guide observes a snapshot with an effect and writes it on close or on change. A toast after the save is the last section of [Dialogs and menus](/guide/recipes/dialogs-and-menus).

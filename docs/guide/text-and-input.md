@@ -417,7 +417,7 @@ A field does not wait for the text of a paste. On Wayland another program sends 
 
 In your own handlers, `smudge::core::clipboard::read` does the same and calls you with the text. `clipboard::with(|clipboard| clipboard.get())` returns it directly, and stops the app for up to a second when the other program does not answer.
 
-On Wayland, a middle click pastes what was selected last in any program, if the compositor keeps that. A text field, a text area and a `selection_scope` tell it what the person selected, once the drag ends or the key comes up. A password never does, and an empty selection leaves the last one as it is. The click puts the caret where the pointer is, gives the field the focus and pastes there. An `on_button_down` of your own on the field takes the place of all this. On other systems and in X11 sessions a middle click on a field does nothing. `Clipboard::selection` and `clipboard::read_selection` reach the same text from your own code.
+On X11, and on Wayland if the compositor keeps it, a middle click pastes what was selected last in any program. A text field, a text area and a `selection_scope` tell the system what the person selected, once the drag ends or the key comes up. A password never does, and an empty selection leaves the last one as it is. The click puts the caret where the pointer is, gives the field the focus and pastes there. An `on_button_down` of your own on the field takes the place of all this. On other systems a middle click on a field does nothing. `Clipboard::selection` and `clipboard::read_selection` reach the same text from your own code.
 
 Two calls of `Clipboard` differ between the systems. `try_set_sensitive` copies a secret and asks the system not to show or keep it, and `has_text` tells whether there is text to paste:
 
@@ -941,7 +941,7 @@ What reaches the app depends on the system:
 
 `InputEvent::Pan` is for systems that report a pan apart from the wheel, as an app on Wayland hears of a swipe with three fingers. Many compositors keep such a swipe for themselves. Only Android and Linux report a pen as a pen. Elsewhere `PointerKind::Pen` reaches an app only from events that it or its [host program](./embedding#input-and-focus) builds.
 
-**Moving from an earlier version.** Every pointer variant of `InputEvent` has a `pointer` field, and `PointerLeft` has fields where it had none. Code that builds events of the mouse calls `InputEvent::pointer_moved`, `pointer_down`, `pointer_up` and `pointer_left`. Code that matches them adds `..`:
+Every pointer variant of `InputEvent` has a `pointer` field. Code that builds events of the mouse calls `InputEvent::pointer_moved`, `pointer_down`, `pointer_up` and `pointer_left`. Code that matches them ends the pattern with `..`:
 
 ```rust
 use smudge::core::input::{InputEvent, Pointer, PointerButton, PointerId};
@@ -1006,7 +1006,7 @@ On Android the [system's menu](/guide/android#text-input-and-the-keyboard) copie
 
 ### Locking the pointer
 
-A view that flies a camera, or drags a value past the window's edge, locks the pointer with `lock_pointer(signal)`. While the signal reads `true`, the pointer hides and stays where it was, and its raw motion reaches the node's `on_pointer_motion` as a delta in the device's own units, about a pixel each on most platforms, not clamped to the window. Escape and the window losing the focus end the lock and write `false` to the signal, so the app sees it end, and that Escape reaches no key handler. Where the window system cannot hold the pointer still, it keeps it inside the window, hidden, and the motion still arrives. The signal says what the app wants. [An app beside a desktop shell](shells.md) gets motion only while the compositor holds the pointer, which it can end and resume at any time, and the pointer shows meanwhile. A browser grants the lock only during a user gesture, so turn the signal on from a press handler, as the `pointer` example does with a held right button.
+A view that flies a camera, or drags a value past the window's edge, locks the pointer with `lock_pointer(signal)`. While the signal reads `true`, the pointer hides and stays where it was, and its raw motion reaches the node's `on_pointer_motion` as a delta in the device's own units, about a pixel each on most platforms, not clamped to the window. Escape and the window losing the focus end the lock and write `false` to the signal, so the app sees it end, and that Escape reaches no key handler. Where the window system cannot hold the pointer still, it keeps it inside the window, hidden, and the motion still arrives. The signal says what the app wants. On Wayland motion arrives only while the compositor holds the pointer, which it can end and resume at any time, and the pointer shows meanwhile. A browser grants the lock only during a user gesture, so turn the signal on from a press handler, as the `pointer` example does with a held right button.
 
 ### Keyboard focus
 
