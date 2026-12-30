@@ -3331,6 +3331,7 @@ dependencies = [
  "smudge-text",
  "smudge-widgets",
  "wasm-bindgen",
+ "wayland-backend",
 ]
 
 [[package]]

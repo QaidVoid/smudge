@@ -293,10 +293,22 @@ refuse_crates() {
         exit 1
     fi
 }
-libraries='^(accesskit_winit|arboard|smithay-[a-z-]+|softbuffer|tiny-xlib|winit|x11-dl) v|^wayland-backend feature "client_system"'
+libraries='^(accesskit_winit|arboard|smithay-[a-z-]+|softbuffer|tiny-xlib|winit|x11-dl) v'
 refuse_crates 'an app on Linux' "$libraries"
 refuse_crates 'an app for Wayland alone' "$libraries|^x11rb v" --no-default-features --features wayland,a11y
 refuse_crates 'an app for X11 alone' "$libraries|^wayland-[a-z-]+ v" --no-default-features --features x11,a11y
+# A tree lists the features that a feature passes on only when it is inverted.
+wayland_library() {
+    linux_tree --invert wayland-sys "$@"
+}
+if wayland_library | grep '^wayland-sys feature "client"'; then
+    echo 'an app on Linux links the Wayland library' >&2
+    exit 1
+fi
+if ! wayland_library --features smudge/gpu | grep -q '^wayland-sys feature "dlopen"'; then
+    echo 'an app with the GPU renderer links the Wayland library instead of loading it' >&2
+    exit 1
+fi
 if [ "$(linux_tree | sed -n 's/^x11rb v\([0-9.]*\).*/\1/p' | sort -u | wc -l)" != 1 ]; then
     echo 'an app on Linux needs exactly one version of x11rb' >&2
     exit 1

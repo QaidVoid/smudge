@@ -52,7 +52,7 @@ _window = ["dep:arboard", "dep:dpi", "dep:objc2-app-kit", "dep:raw-window-handle
 # It presents to the windows of this crate, so without one of the features
 # above it adds nothing. A graphics driver wants the connections of the C
 # libraries of Wayland and X11, which only this feature loads on Linux.
-gpu = ["dep:smudge-gpu", "dep:futures-executor", "wayland-backend?/client_system", "wayland-backend?/rwh_06", "x11rb?/allow-unsafe-code", "x11rb?/dl-libxcb", "x11rb?/raw-window-handle"]
+gpu = ["dep:smudge-gpu", "dep:futures-executor", "wayland-backend?/client_system", "wayland-backend?/dlopen", "wayland-backend?/rwh_06", "x11rb?/allow-unsafe-code", "x11rb?/dl-libxcb", "x11rb?/raw-window-handle"]
 # The accessibility projection, fed to AccessKit's adapters. The
 # dependencies live in the non-wasm target table, so this feature is a no-op
 # on wasm, which has no accessibility backend. A window hands the projection to
