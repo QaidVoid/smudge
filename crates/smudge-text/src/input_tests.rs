@@ -750,3 +750,193 @@ fn the_caret_after_a_tab_stands_where_the_text_goes_on() {
     assert!((tabbed - caret("a    b", 5)).abs() < 0.01);
     assert!(tabbed > caret("a\tb", 1), "the tab has a width");
 }
+
+/// Pieces of text and of edits, so that ranges land inside characters and
+/// line breaks go in and out.
+fn wide_text() -> impl Strategy<Value = String> {
+    proptest::collection::vec(prop_oneof!["a", "\u{e9}", "\u{1f600}", "\n"], 0..10)
+        .prop_map(|pieces| pieces.concat())
+}
+
+/// Edits whose offsets can lie anywhere, also outside the text.
+fn loose_edits() -> impl Strategy<Value = Vec<(std::ops::Range<usize>, String)>> {
+    let edit = (0usize..30, 0usize..30, wide_text()).prop_map(|(a, b, new)| (a..b, new));
+    proptest::collection::vec(edit, 0..5)
+}
+
+/// Returns `text` with `edits` in it, one string cut and pasted from left to
+/// right, and the ranges they really have.
+fn replaced(text: &str, edits: &[(std::ops::Range<usize>, String)]) -> String {
+    let mut ordered: Vec<_> = edits
+        .iter()
+        .map(|(range, new)| (boundary(text, range.start), boundary(text, range.end), new))
+        .collect();
+    ordered.sort_by_key(|(start, ..)| *start);
+    let (mut out, mut read) = (String::new(), 0);
+    for (start, end, new) in ordered {
+        let start = start.max(read);
+        out.push_str(&text[read..start]);
+        out.push_str(new);
+        read = end.max(start);
+    }
+    out + &text[read..]
+}
+
+fn borrowed(edits: &[(std::ops::Range<usize>, String)]) -> Vec<(std::ops::Range<usize>, &str)> {
+    let edits = edits.iter();
+    edits
+        .map(|(range, new)| (range.clone(), new.as_str()))
+        .collect()
+}
+
+proptest! {
+    #[test]
+    fn replacing_several_ranges_is_one_step_that_undo_and_redo_carry_whole(
+        initial in wide_text(),
+        selected in (0usize..30, 0usize..30),
+        edits in loose_edits(),
+        (anchor, caret) in (0usize..60, 0usize..60),
+        composing in any::<bool>(),
+    ) {
+        crate::TextSystem::bundled_only().install();
+        let value = smudge_core::reactive::RwSignal::new(String::new());
+        let editor = Editor::new(value.clone());
+        editor.set_style(&crate::TextStyle::default());
+        editor.set_text(&initial);
+        editor.set_caret_range(super::CaretRange::new(selected.0, selected.1));
+        let before = editor.caret_range();
+        if composing && before.anchor == before.caret {
+            editor.compose("xy", Some((1, 1)));
+        }
+
+        let after = super::CaretRange::new(anchor, caret);
+        editor.replace_ranges(&borrowed(&edits), after);
+
+        let expected = replaced(&initial, &edits);
+        let ends = (boundary(&expected, anchor), boundary(&expected, caret));
+        prop_assert!(!editor.is_composing());
+        prop_assert_eq!(editor.text(), expected.as_str());
+        prop_assert_eq!(value.get(), expected.as_str());
+        let range = editor.caret_range();
+        prop_assert_eq!((range.anchor, range.caret), ends);
+
+        if expected != initial {
+            editor.undo();
+            prop_assert_eq!(editor.text(), initial.as_str());
+            prop_assert_eq!(value.get(), initial.as_str());
+            let range = editor.caret_range();
+            prop_assert_eq!((range.anchor, range.caret), (before.anchor, before.caret));
+            editor.redo();
+            prop_assert_eq!(editor.text(), expected.as_str());
+            let range = editor.caret_range();
+            prop_assert_eq!((range.anchor, range.caret), ends);
+        }
+    }
+
+    #[test]
+    fn replacing_ranges_of_bullets_replaces_the_text_they_hide(
+        initial in "[a\u{e9}\u{1f600}]{0,8}",
+        edits in proptest::collection::vec((0usize..10, 0usize..10, "[a\u{e9}\u{1f600}]{0,3}"), 0..4),
+        (anchor, caret) in (0usize..16, 0usize..16),
+    ) {
+        crate::TextSystem::bundled_only().install();
+        let bullet = MASK.len_utf8();
+        let place = |text: &str, index: usize| {
+            text.char_indices().nth(index).map_or(text.len(), |(at, _)| at)
+        };
+        let (masked, value) = line_editor(true);
+        masked.set_text(&initial);
+        let hidden: Vec<_> = edits
+            .iter()
+            .map(|(a, b, new)| (a * bullet..b * bullet, new.clone()))
+            .collect();
+        let shown: Vec<_> = edits
+            .iter()
+            .map(|(a, b, new)| (place(&initial, *a)..place(&initial, *b), new.clone()))
+            .collect();
+
+        masked.replace_ranges(
+            &borrowed(&hidden),
+            super::CaretRange::new(anchor * bullet, caret * bullet),
+        );
+
+        let expected = replaced(&initial, &shown);
+        prop_assert_eq!(value.get(), expected.as_str());
+        prop_assert_eq!(masked.raw_text().chars().count(), expected.chars().count());
+        prop_assert!(masked.raw_text().chars().all(|c| c == MASK));
+        let most = expected.chars().count();
+        let range = masked.caret_range();
+        prop_assert_eq!(
+            (range.anchor, range.caret),
+            (anchor.min(most) * bullet, caret.min(most) * bullet)
+        );
+    }
+}
+
+#[test]
+fn a_replacement_of_ranges_joins_no_typing_around_it() {
+    let editor = editor_with("");
+    editor.insert("a");
+    editor.insert("b");
+    editor.replace_ranges(&[(0..0, "- ")], super::CaretRange::at(4));
+    editor.insert("c");
+    assert_eq!(editor.text(), "- abc");
+    editor.undo();
+    assert_eq!(editor.text(), "- ab");
+    editor.undo();
+    assert_eq!(editor.text(), "ab");
+    editor.undo();
+    assert_eq!(editor.text(), "");
+}
+
+#[test]
+fn a_replacement_of_ranges_stops_at_the_longest_text() {
+    let editor = editor_with("one\ntwo");
+    editor.set_max_length(10);
+    editor.replace_ranges(&[(0..0, "--"), (4..4, "--")], super::CaretRange::at(11));
+    assert_eq!(editor.text(), "--one\n-two");
+    assert_eq!(editor.caret_range().caret, 10);
+
+    editor.set_max_length(3);
+    editor.replace_ranges(&[(0..2, ""), (6..7, "+")], super::CaretRange::at(0));
+    assert_eq!(
+        editor.text(),
+        "one\ntwo",
+        "a text that is too long only gets shorter"
+    );
+}
+
+#[test]
+fn a_selection_alone_makes_no_step_to_undo() {
+    let editor = editor_with("");
+    editor.insert("word");
+    editor.replace_ranges(&[], super::CaretRange::new(0, 2));
+    assert_eq!(editor.selection(), 0..2);
+    editor.undo();
+    assert_eq!(editor.text(), "");
+}
+
+#[test]
+fn a_one_line_editor_flattens_the_replaced_ranges() {
+    crate::TextSystem::bundled_only().install();
+    let (editor, value) = line_editor(false);
+    editor.set_text("ab");
+    editor.replace_ranges(&[(1..1, "\r\n")], super::CaretRange::at(9));
+    assert_eq!(value.get(), "a b");
+    assert_eq!(editor.caret_range().caret, 3);
+}
+
+#[test]
+fn paragraphs_are_found_by_offset_and_by_index() {
+    let editor = editor_with("ab\n\u{e9}d\n");
+    assert_eq!(editor.paragraph_count(), 3);
+    let indices: Vec<_> = [0, 2, 3, 6, 7, 99]
+        .iter()
+        .map(|at| editor.paragraph_at(*at))
+        .collect();
+    assert_eq!(indices, [0, 0, 1, 1, 2, 2]);
+    assert_eq!(editor.paragraph_range(1), 3..6);
+    assert_eq!(editor.text_in(3..6), "\u{e9}d");
+    assert_eq!(editor.text_in(4..99), "\u{e9}d\n", "inside a character");
+    assert_eq!(editor.paragraph_range(9), 7..7);
+}

@@ -106,6 +106,9 @@ enum Op {
     Paste(String),
     /// An external selection at arbitrary offsets and visual affinity.
     SetCaret(CaretRange),
+    /// Replaces ranges at arbitrary offsets and selects another, as an app's
+    /// key handler does.
+    ReplaceRanges(Vec<(Range<usize>, String)>, CaretRange),
     /// Undoes the last step.
     Undo,
     /// Redoes the last undone step.
@@ -141,6 +144,18 @@ fn decode(bytes: &[u8]) -> Vec<Op> {
                 usize::from(caret),
                 affinity,
             )));
+            continue;
+        }
+        if command == 254 {
+            let count = take_byte(&mut rest) % 4;
+            let edits = (0..count)
+                .map(|_| {
+                    let range = take_byte(&mut rest)..take_byte(&mut rest);
+                    (range, take_multiline(&mut rest))
+                })
+                .collect();
+            let selection = CaretRange::new(take_byte(&mut rest), take_byte(&mut rest));
+            ops.push(Op::ReplaceRanges(edits, selection));
             continue;
         }
         let op = match command % 37 {
@@ -230,6 +245,15 @@ fn single_line(ops: Vec<Op>) -> Vec<Op> {
             )
         })
         .collect()
+}
+
+/// Takes one byte as an offset or a count.
+fn take_byte(rest: &mut &[u8]) -> usize {
+    let Some((&byte, tail)) = rest.split_first() else {
+        return 0;
+    };
+    *rest = tail;
+    usize::from(byte)
 }
 
 /// Takes one byte as a coordinate that reaches before the start of the text
@@ -333,6 +357,13 @@ fn apply(editor: &Editor, value: &RwSignal<String>, op: &Op) {
         Op::Commit(text) => editor.commit(text),
         Op::Paste(text) => editor.paste(text),
         Op::SetCaret(range) => editor.set_caret_range(*range),
+        Op::ReplaceRanges(edits, selection) => {
+            let edits: Vec<_> = edits
+                .iter()
+                .map(|(range, new)| (range.clone(), new.as_str()))
+                .collect();
+            editor.replace_ranges(&edits, *selection);
+        }
         Op::Undo => editor.undo(),
         Op::Redo => editor.redo(),
         Op::Mask(on) => editor.set_masked(*on),

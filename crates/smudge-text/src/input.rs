@@ -321,6 +321,16 @@ impl Step {
     }
 }
 
+/// What came of an edit of several ranges.
+struct PutIn<'a> {
+    deltas: Vec<Delta>,
+    /// Where each text was asked to start, the text, and how many bytes of it
+    /// the editor took.
+    taken: Vec<(usize, &'a str, usize)>,
+    /// Whether the longest text of the field cut one of them.
+    cut: bool,
+}
+
 /// What kind of change an edit made, which decides the edits it groups with.
 #[derive(Clone, Copy, PartialEq)]
 enum EditKind {
@@ -970,6 +980,48 @@ impl Editor {
         self.buffer.borrow().to_string()
     }
 
+    /// Returns the part `range` of [`Editor::raw_text`], without copying the
+    /// rest. Both ends clamp to the text and down to character boundaries.
+    ///
+    /// ```
+    /// use smudge_core::reactive::RwSignal;
+    /// use smudge_text::Editor;
+    ///
+    /// let editor = Editor::new(RwSignal::new(String::new()));
+    /// editor.set_text("one\ntwo");
+    /// assert_eq!(editor.paragraph_count(), 2);
+    /// assert_eq!(editor.paragraph_at(5), 1);
+    /// assert_eq!(editor.text_in(editor.paragraph_range(1)), "two");
+    /// ```
+    pub fn text_in(&self, range: Range<usize>) -> String {
+        let buffer = self.buffer.borrow();
+        let end = rope_boundary(&buffer, range.end);
+        let start = rope_boundary(&buffer, range.start).min(end);
+        slice_text(buffer.byte_slice(start..end)).into_owned()
+    }
+
+    /// Returns how many paragraphs the text has. Each line break ends one, so
+    /// there is always at least one.
+    pub fn paragraph_count(&self) -> usize {
+        self.paragraphs.borrow().paragraphs.len()
+    }
+
+    /// Returns the index of the paragraph that holds the byte `offset` of
+    /// [`Editor::raw_text`], or of the last one for an offset past the text.
+    pub fn paragraph_at(&self, offset: usize) -> usize {
+        self.paragraphs.borrow().index_at(offset)
+    }
+
+    /// Returns where the paragraph `index` stands in [`Editor::raw_text`],
+    /// without its line break. An index past the last paragraph gives the
+    /// last one.
+    pub fn paragraph_range(&self, index: usize) -> Range<usize> {
+        let table = self.paragraphs.borrow();
+        let index = index.min(table.paragraphs.len().saturating_sub(1));
+        let start = table.start(index);
+        start..start + table.paragraphs[index].len
+    }
+
     /// Compares displayed text, including preedit or masking bullets, without copying.
     pub(crate) fn has_raw_text(&self, text: &str) -> bool {
         *self.buffer.borrow() == text
@@ -1040,19 +1092,7 @@ impl Editor {
         self.change(EditorChangeKind::Selection, || {
             self.cancel_compose();
             self.caret_move(|session| {
-                let anchor = rope_boundary(session.buffer, range.anchor);
-                let caret = rope_boundary(session.buffer, range.caret);
-                let focus = session.anchor_at(caret, range.affinity == TextAffinity::Upstream);
-                session.selection = Selection {
-                    anchor: if anchor == caret {
-                        focus
-                    } else {
-                        session.anchor_at(anchor, anchor_affinity == TextAffinity::Upstream)
-                    },
-                    focus,
-                    base: Base::Cluster,
-                    h_pos: None,
-                };
+                session.select(range, anchor_affinity);
             });
         });
     }
@@ -1498,42 +1538,8 @@ impl Editor {
             let previous_len = self.committed_len();
             let marked = self.mark.take();
 
-            let mut cut = false;
-            let mut taken = Vec::with_capacity(edit.replace.len());
-            let deltas = self.session(|session| {
-                let mut deltas = Vec::new();
-                let new = edit.replace.iter().map(|(_, new)| new.len()).sum();
-                let mut room =
-                    session.room(edit.replace.iter().map(|(range, _)| range.clone()), new);
-                let (mut asked, mut landed, mut kept) = (0, 0, 0);
-                for (range, new) in &edit.replace {
-                    asked += range.start - kept;
-                    landed += range.start - kept;
-                    kept = range.end;
-                    let incoming = self.incoming(new);
-                    let text = fitting(&incoming, room);
-                    cut |= text.len() < incoming.len();
-                    if room < usize::MAX {
-                        room -= text.chars().count();
-                    }
-                    deltas.extend(session.replace_text(landed..landed + range.len(), text));
-                    taken.push((asked, new.as_str(), text.len()));
-                    asked += new.len();
-                    landed += text.len();
-                }
-                deltas
-            });
-            let place = |at: usize| {
-                taken.iter().fold(at, |placed, &(start, new, len)| {
-                    let inside = at.saturating_sub(start).min(new.len());
-                    let kept = if inside == new.len() {
-                        len
-                    } else {
-                        self.incoming(&new[..inside]).len().min(len)
-                    };
-                    placed - inside + kept
-                })
-            };
+            let PutIn { deltas, taken, cut } = self.put_in_all(&edit.replace);
+            let place = |at| self.placed(&taken, at);
             let mark = edit
                 .composing
                 .as_ref()
@@ -1598,6 +1604,155 @@ impl Editor {
             *self.mark.borrow_mut() = mark;
             self.sync_text();
         });
+    }
+
+    /// Puts as much of each text as the editor still takes in the place of its
+    /// range. The ranges are of the text itself, in order and without overlap.
+    fn put_in_all<'a>(&self, replace: &'a [(Range<usize>, impl AsRef<str>)]) -> PutIn<'a> {
+        let mut cut = false;
+        let mut taken = Vec::with_capacity(replace.len());
+        let deltas = self.session(|session| {
+            let mut deltas = Vec::new();
+            let new = replace.iter().map(|(_, new)| new.as_ref().len()).sum();
+            let mut room = session.room(replace.iter().map(|(range, _)| range.clone()), new);
+            let (mut asked, mut landed, mut kept) = (0, 0, 0);
+            for (range, new) in replace {
+                let new = new.as_ref();
+                asked += range.start - kept;
+                landed += range.start - kept;
+                kept = range.end;
+                let incoming = self.incoming(new);
+                let text = fitting(&incoming, room);
+                cut |= text.len() < incoming.len();
+                if room < usize::MAX {
+                    room -= text.chars().count();
+                }
+                deltas.extend(session.replace_text(landed..landed + range.len(), text));
+                taken.push((asked, new, text.len()));
+                asked += new.len();
+                landed += text.len();
+            }
+            deltas
+        });
+        PutIn { deltas, taken, cut }
+    }
+
+    /// Returns where the byte `at` of the text that was asked for stands in
+    /// the text that came of it.
+    fn placed(&self, taken: &[(usize, &str, usize)], at: usize) -> usize {
+        taken.iter().fold(at, |placed, &(start, new, len)| {
+            let inside = at.saturating_sub(start).min(new.len());
+            let kept = if inside == new.len() {
+                len
+            } else {
+                let before = &new[..char_boundary(new, inside)];
+                self.incoming(before).len().min(len)
+            };
+            placed - inside + kept
+        })
+    }
+
+    /// Replaces several ranges of the text at once and then selects
+    /// `selection`, as one undo step of its own.
+    ///
+    /// The ranges count in [`Editor::raw_text`] as it is before the call, and
+    /// the selection in the text as it is with all of `edits` in it. Undo
+    /// brings back the text and the selection from before.
+    ///
+    /// The other rules are those of every edit. A composing preedit goes
+    /// first, so the ranges count without it. Line breaks are kept as
+    /// [`Editor::insert`] keeps them. A field with a longest text takes the
+    /// texts in order, as far as they fit, and the selection keeps its place
+    /// beside what came of them. In a masked editor all offsets count bytes
+    /// of the bullets.
+    ///
+    /// No range is invalid. Offsets clamp to the text and down to character
+    /// boundaries, the order of the ranges does not matter, and one that
+    /// begins inside another begins where that one ends. Texts that go to the
+    /// same place keep the order of `edits`.
+    ///
+    /// ```
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_text::{CaretRange, Editor};
+    ///
+    /// let list = RwSignal::new(String::new());
+    /// let editor = Editor::new(list.clone());
+    /// editor.set_text("milk\nbread");
+    /// editor.replace_ranges(&[(0..0, "- "), (5..5, "- ")], CaretRange::new(0, 6));
+    /// assert_eq!(list.get(), "- milk\n- bread");
+    /// assert_eq!(editor.selected_text().as_deref(), Some("- milk"));
+    ///
+    /// editor.undo();
+    /// assert_eq!(list.get(), "milk\nbread");
+    /// ```
+    pub fn replace_ranges(&self, edits: &[(Range<usize>, &str)], selection: CaretRange) {
+        let kind = if edits.is_empty() {
+            EditorChangeKind::Selection
+        } else {
+            EditorChangeKind::Text
+        };
+        self.change(kind, || {
+            self.cancel_compose();
+            let before = self.history_selection();
+            let previous_len = self.committed_len();
+            let edits = self.edits_of_text(edits);
+            let ends = self.ends_in_text(&edits, selection);
+            let PutIn { deltas, taken, .. } = self.put_in_all(&edits);
+            let [anchor, caret] = ends.map(|at| self.shown_offset(self.placed(&taken, at)));
+            let selection = CaretRange::with_affinity(anchor, caret, selection.affinity);
+            self.session(|session| session.select(selection, TextAffinity::Downstream));
+            for delta in &deltas {
+                self.move_mark(delta, true);
+                self.report(delta, true);
+            }
+            let changed = !deltas.is_empty();
+            let mut history = self.history.borrow_mut();
+            if changed {
+                let after = self.history_selection();
+                history.record(deltas, before, after, false, previous_len);
+            }
+            history.close();
+            drop(history);
+            if changed {
+                self.sync_text();
+            }
+        });
+    }
+
+    /// Returns `edits` of the buffer as edits of the text itself, in order
+    /// and without overlap.
+    fn edits_of_text<'a>(&self, edits: &[(Range<usize>, &'a str)]) -> Vec<(Range<usize>, &'a str)> {
+        self.session(|session| {
+            let mut edits: Vec<_> = edits
+                .iter()
+                .map(|(range, new)| {
+                    let start = rope_boundary(session.buffer, range.start);
+                    let end = rope_boundary(session.buffer, range.end);
+                    (start..end, *new)
+                })
+                .collect();
+            edits.sort_by_key(|(range, _)| range.start);
+            let mut kept = 0;
+            for (range, _) in &mut edits {
+                let start = range.start.max(kept);
+                kept = range.end.max(start);
+                *range = session.real_range(start..kept);
+            }
+            edits
+        })
+    }
+
+    /// Returns the ends of `selection` as bytes of the text itself with
+    /// `edits` in it. The selection of a masked editor counts in bullets.
+    fn ends_in_text(&self, edits: &[(Range<usize>, &str)], selection: CaretRange) -> [usize; 2] {
+        let ends = [selection.anchor, selection.caret];
+        let Some(mut text) = self.secret.borrow().clone() else {
+            return ends;
+        };
+        for (range, new) in edits.iter().rev() {
+            text.replace_range(range.clone(), new);
+        }
+        ends.map(|at| grapheme_offset(&text, at / MASK.len_utf8()))
     }
 
     /// Selects from the first to the second byte of `selection` in the text.
@@ -3002,6 +3157,23 @@ impl Session<'_> {
     /// parley builds from the upstream side.
     fn cursor_anchor(&self, byte: usize) -> Anchor {
         self.anchor_at(byte, false)
+    }
+
+    /// Selects `range` of the buffer, clamped to its character boundaries.
+    fn select(&mut self, range: CaretRange, anchor_affinity: TextAffinity) {
+        let anchor = rope_boundary(self.buffer, range.anchor);
+        let caret = rope_boundary(self.buffer, range.caret);
+        let focus = self.anchor_at(caret, range.affinity == TextAffinity::Upstream);
+        self.selection = Selection {
+            anchor: if anchor == caret {
+                focus
+            } else {
+                self.anchor_at(anchor, anchor_affinity == TextAffinity::Upstream)
+            },
+            focus,
+            base: Base::Cluster,
+            h_pos: None,
+        };
     }
 
     fn anchor_at(&self, byte: usize, upstream: bool) -> Anchor {
