@@ -16,8 +16,9 @@ use smudge_core::theme::ColorScheme;
 use std::time::Duration;
 
 use insta::assert_binary_snapshot;
+use smudge::core::clipboard::{Clipboard, MemoryClipboard};
 use smudge::core::element::TOOLTIP_DELAY;
-use smudge::core::input::Key;
+use smudge::core::input::{InputEvent, Key, PointerButton};
 use smudge::core::semantics::{Checked, Role, SemanticsNode};
 use smudge::prelude::*;
 use smudge::widgets::{Toast, ToastKind};
@@ -475,6 +476,41 @@ fn the_text_section_in_the_right_to_left_dark_theme() {
         .set_writing_direction(WritingDirection::RightToLeft);
     harness.frame();
     assert_binary_snapshot!(".png", harness.png());
+}
+
+#[test]
+fn the_menu_of_the_card_copies_and_pastes_the_name() {
+    let state = Gallery::new();
+    let mut harness = first_frame(
+        &state,
+        ColorScheme::Light,
+        SECTION_WIDTH,
+        541.0,
+        view::overlays_section,
+    );
+    let mut clipboard = MemoryClipboard::default();
+    harness.app().set_clipboard(Box::new(clipboard.clone()));
+    let mut choose = |entry: &str| {
+        let nodes = harness.app().semantics_nodes();
+        let card = nodes
+            .iter()
+            .find(|node| node.value.as_deref().map(str::trim) == Some("Right click this card"))
+            .expect("the card is there");
+        let at = Point {
+            x: card.bounds.x0 + 4.0,
+            y: card.bounds.y0 + 4.0,
+        };
+        harness.event(InputEvent::pointer_down(at, PointerButton::Secondary));
+        harness.event(InputEvent::pointer_up(at, PointerButton::Secondary));
+        harness.settle();
+        harness.press(entry).expect("the menu has it");
+        harness.settle();
+    };
+    choose("role:menu-item[Copy the name]");
+    assert_eq!(clipboard.get(), Some(state.name.get()));
+    clipboard.set(String::from("Grace"));
+    choose("role:menu-item[Paste as the name]");
+    assert_eq!(state.name.get(), "Grace");
 }
 
 #[test]

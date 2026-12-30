@@ -11,6 +11,7 @@
 
 use std::rc::Rc;
 
+use smudge::core::clipboard;
 use smudge::core::image::Image;
 use smudge::core::theme::ColorValue;
 use smudge::prelude::*;
@@ -858,8 +859,24 @@ pub(crate) fn overlays_section(g: &Gallery) -> Element<Panel> {
                                     .text_color(ColorToken::TEXT_MUTED),
                             ),
                     )
-                    .context_menu(move || {
-                        vec![menu_item("Copy", || {}), menu_item("Paste", || {})]
+                    .context_menu({
+                        let name = g.name.clone();
+                        move || {
+                            let (copied, pasted) = (name.clone(), name.clone());
+                            vec![
+                                menu_item("Copy the name", move || {
+                                    clipboard::with(|slot| slot.set(copied.get()));
+                                }),
+                                menu_item("Paste as the name", move || {
+                                    let pasted = pasted.clone();
+                                    clipboard::read(move |text| {
+                                        if let Some(text) = text {
+                                            pasted.set(text);
+                                        }
+                                    });
+                                }),
+                            ]
+                        }
                     }),
             ),
             group(
