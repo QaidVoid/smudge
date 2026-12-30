@@ -1,0 +1,75 @@
+//! The desktop as the tools of the system see and move it, through the script
+//! `desktop.ps1` on Windows and `desktop.swift` on macOS.
+
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use crate::program::Program;
+
+/// How long one call of a tool may take. The first one compiles its script.
+const LIMIT: Duration = Duration::from_secs(120);
+
+/// What the system tells about the window of a program.
+pub struct Shown {
+    /// Whether the window is on a desktop that a screen shows.
+    pub visible: bool,
+    /// The middle of the window, in the units the pointer moves in.
+    pub center: Option<(i32, i32)>,
+    /// The session, the screen and the window in words.
+    pub about: String,
+}
+
+/// Asks the system for the window of the program `id`.
+pub fn window(id: u32) -> Result<Shown, String> {
+    let lines = script(&["window", &id.to_string()])?;
+    let value = |name: &str| {
+        let mut values = lines.iter().filter_map(|line| line.strip_prefix(name));
+        values.next().map(str::trim)
+    };
+    let center = value("center ").and_then(|center| {
+        let (x, y) = center.split_once(' ')?;
+        Some((x.parse().ok()?, y.parse().ok()?))
+    });
+    Ok(Shown {
+        visible: value("visible ") == Some("yes"),
+        center,
+        about: value("about ").unwrap_or("the tool told nothing").into(),
+    })
+}
+
+/// Presses and releases the primary button of the mouse at a point.
+pub fn press((x, y): (i32, i32)) -> Result<(), String> {
+    script(&["press", &x.to_string(), &y.to_string()]).map(drop)
+}
+
+/// Presses and releases the key A.
+pub fn key() -> Result<(), String> {
+    script(&["key"]).map(drop)
+}
+
+/// Writes the whole screen into the PNG file `path`.
+pub fn screenshot(path: &Path) -> Result<(), String> {
+    if cfg!(windows) {
+        let path = path.to_str().ok_or("the path is no text")?;
+        return script(&["screenshot", path]).map(drop);
+    }
+    let mut command = Command::new("screencapture");
+    command.args(["-x", "-m", "-t", "png"]).arg(path);
+    Program::start(&mut command)?.finish(LIMIT).map(drop)
+}
+
+fn script(arguments: &[&str]) -> Result<Vec<String>, String> {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut command = if cfg!(windows) {
+        let mut command = Command::new("pwsh");
+        command.args(["-NoProfile", "-NonInteractive", "-File"]);
+        command.arg(directory.join("desktop.ps1"));
+        command
+    } else {
+        let mut command = Command::new("swift");
+        command.arg(directory.join("desktop.swift"));
+        command
+    };
+    Program::start(command.args(arguments))?.finish(LIMIT)
+}

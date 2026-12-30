@@ -30,7 +30,8 @@
 # application crate, which must reach the runtime and the text system through
 # calls into the core and the text crate and never address their thread-locals,
 # because a hot patch built from that crate would otherwise carry empty copies
-# of its own. Run it from anywhere.
+# of its own. Only `runner-probe` is not built here, because it runs on Windows and
+# macOS alone, where a workflow of its own starts it. Run it from anywhere.
 set -e
 # A relative target directory would resolve inside each consumer, so make
 # it absolute against the caller's directory first.

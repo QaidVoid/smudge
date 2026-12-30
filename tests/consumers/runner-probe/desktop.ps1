@@ -1,0 +1,80 @@
+# Shows the desktop to the probe and moves it, with what Windows brings along.
+#   window <process>    tells about the window of a process
+#   screenshot <file>   writes the screen into a PNG file
+#   press <x> <y>       presses the primary button of the mouse
+#   key                 presses the key A
+param([string]$Action, [string]$First, [string]$Second)
+$ErrorActionPreference = 'Stop'
+
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public struct Bounds { public int Left, Top, Right, Bottom; }
+
+public static class Native {
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Bounds bounds);
+    [DllImport("user32.dll")] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr window, uint attribute, out int value, int size);
+}
+'@
+[void][Native]::SetProcessDPIAware()
+$width = [Native]::GetSystemMetrics(0)
+$height = [Native]::GetSystemMetrics(1)
+
+switch ($Action) {
+    'window' {
+        $process = Get-Process -Id ([int]$First)
+        $window = $process.MainWindowHandle
+        $interactive = [Environment]::UserInteractive
+        $receives = [Native]::OpenInputDesktop(0, $false, 1) -ne [IntPtr]::Zero
+        $about = "session $($process.SessionId), interactive $interactive, input desktop $receives, screen $width by $height"
+        $visible = $false
+        if ($window -ne [IntPtr]::Zero) {
+            $bounds = New-Object Bounds
+            [void][Native]::GetWindowRect($window, [ref]$bounds)
+            $cloaked = 0
+            $dwmCloaked = 14
+            [void][Native]::DwmGetWindowAttribute($window, $dwmCloaked, [ref]$cloaked, 4)
+            $visible = [Native]::IsWindowVisible($window) -and $cloaked -eq 0 -and $interactive -and $receives
+            $x = [Math]::Floor(($bounds.Left + $bounds.Right) / 2)
+            $y = [Math]::Floor(($bounds.Top + $bounds.Bottom) / 2)
+            "center $x $y"
+            $about += ", window $($bounds.Left) $($bounds.Top) to $($bounds.Right) $($bounds.Bottom), cloaked $cloaked"
+        } else {
+            $about += ', no window'
+        }
+        "visible $(if ($visible) { 'yes' } else { 'no' })"
+        "about $about"
+    }
+    'screenshot' {
+        Add-Type -AssemblyName System.Drawing
+        $bitmap = New-Object System.Drawing.Bitmap $width, $height
+        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+        $graphics.CopyFromScreen(0, 0, 0, 0, $bitmap.Size)
+        $bitmap.Save($First, [System.Drawing.Imaging.ImageFormat]::Png)
+    }
+    'press' {
+        if (-not [Native]::SetCursorPos([int]$First, [int]$Second)) { throw 'the pointer does not move' }
+        Start-Sleep -Milliseconds 200
+        $down = 2
+        $up = 4
+        [Native]::mouse_event($down, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 50
+        [Native]::mouse_event($up, 0, 0, 0, [UIntPtr]::Zero)
+    }
+    'key' {
+        $a = 0x41
+        $release = 2
+        [Native]::keybd_event($a, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 50
+        [Native]::keybd_event($a, 0, $release, [UIntPtr]::Zero)
+    }
+    default { throw "no action '$Action'" }
+}

@@ -1,0 +1,22 @@
+[package]
+name = "consumer-runner-probe"
+description = "Asks a Windows or macOS machine what tests with real windows can do on it"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+png = { version = "0.18.1", default-features = false }
+smudge = { path = "../../../crates/smudge", default-features = false, features = ["window", "bundled-fonts"] }
+softbuffer = { version = "0.4.8", default-features = false }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
+
+# Standalone, so the crates that only this program names stay out of the
+# workspace.
+[workspace]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFData"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColorSpace", "CGDataProvider", "CGImage", "objc2"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CATransaction", "objc2-core-foundation"] }
