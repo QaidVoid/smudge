@@ -92,8 +92,8 @@ The prelude's `FontFamily` has `Serif`, `SansSerif`, `Monospace` and
 For a fallback, use `FontFamilies::from([FontFamily::named("Brand"), FontFamily::SansSerif])`.
 
 For custom widgets, `Style::text` holds the `TextProps` declarations, including
-`style.text.color`. If you construct a `Style` directly, set `font_size_in_em`
-when `text.size` is a multiplier rather than a pixel size.
+`style.text.color`. A `Style` of your own starts from `Style::default()`. Set its
+`font_size_in_em` when `text.size` is a multiplier rather than a pixel size.
 `Widget::text_changed` receives the computed properties
 at mount and when they change. During paint, `cx.text()` reads the same
 `ComputedText`. Use `TextStyle::from(cx.text())` for shaping. A `TextStyle`

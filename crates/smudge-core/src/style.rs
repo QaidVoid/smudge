@@ -649,7 +649,11 @@ impl PropSet {
 /// [`Length`] describes for lengths. A number that is not a number lays out
 /// as its default: zero for [`LayoutProps::grow`], the gap and the border
 /// width, and one for [`LayoutProps::shrink`].
+///
+/// Start from the default and set the fields that differ, as with
+/// [`PaintProps`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct LayoutProps {
     /// Which layout algorithm arranges this node's children.
     pub display: Display,
@@ -1382,7 +1386,11 @@ impl From<FontFamily> for FontFamilies {
 
 /// Inherited text properties. A missing value takes the parent's computed
 /// value. A root with no parent starts from the core stylesheet.
+///
+/// Start from the default and set the fields that differ, as with
+/// [`PaintProps`].
 #[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct TextProps {
     /// Text color, resolved against this node's theme.
     pub color: Option<ColorValue>,
@@ -1531,7 +1539,17 @@ impl Default for ComputedText {
 }
 
 /// The complete style of one node.
+///
+/// Start from the default and set the fields that differ:
+///
+/// ```
+/// use smudge_core::style::{Length, Style};
+///
+/// let mut style = Style::default();
+/// style.layout.width = Length::Px(120.0);
+/// ```
 #[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct Style {
     /// Properties that take part in layout.
     pub layout: LayoutProps,
