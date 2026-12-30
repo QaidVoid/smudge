@@ -304,3 +304,22 @@ fn rows_that_return_while_others_fade_keep_their_order() {
         }
     }
 }
+
+#[test]
+fn a_fade_out_that_swings_past_nothing_ends_there() {
+    let rule = "square { fade: spring(bouncy); }";
+    for by in [By::Show, By::Overlay, By::List] {
+        for (css, own) in [(rule, None), ("", Some(Spring::BOUNCY))] {
+            let mut scene = scene(by, css, own);
+            scene.set(true);
+            scene.play();
+            scene.set(false);
+            let inks = scene.play();
+            assert!(inks.is_sorted_by(|a, b| a >= b), "{inks:?}");
+            let gone = inks.iter().filter(|ink| **ink == 0).count();
+            assert!(gone <= 2, "it leaves once it shows nothing: {inks:?}");
+            assert_eq!(scene.ink(), 0);
+            scene.window.assert_matches_full_repaint();
+        }
+    }
+}

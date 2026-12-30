@@ -886,7 +886,9 @@ impl Presence {
     /// set, the factor is at its target at once.
     ///
     /// The first update starts at 0.0 when the node fades in, unless
-    /// [`Presence::begin_at`] names another start, and at 1.0 otherwise.
+    /// [`Presence::begin_at`] names another start, and at 1.0 otherwise. A
+    /// fade out ends the first time it reaches 0.0, because a spring that
+    /// swings back would show the node again.
     pub(crate) fn update(&mut self, now: Instant, jump: bool) -> (f32, bool) {
         let spring = self.exiting.or(self.enter).or(self.exit);
         let spring = spring.unwrap_or(Spring::SMOOTH);
@@ -896,6 +898,10 @@ impl Presence {
             .factor
             .get_or_insert_with(|| Motion::rest(spring, [start], now, VALUE));
         let ([factor], _, settled) = motion.step([target], now, jump, spring);
+        if self.exiting.is_some() && factor <= 0.0 {
+            *motion = Motion::rest(spring, [0.0], now, VALUE);
+            return (0.0, false);
+        }
         (factor.clamp(0.0, 1.0) as f32, !settled)
     }
 }
