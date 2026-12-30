@@ -30,35 +30,35 @@ growth_percent = 2
 # libraries of the machine.
 
 [linux-default]
-bytes = 8506032
+bytes = 8537000
 growth_percent = 2
 compiler = "rustc 1.101.0 (4fe83d837 2026-12-22)"
 needed = "libc.so.6 libgcc_s.so.1 libm.so.6"
 embedded = ""
 
 [linux-system-fonts]
-bytes = 6242384
+bytes = 6272584
 growth_percent = 2
 compiler = "rustc 1.101.0 (4fe83d837 2026-12-22)"
 needed = "libc.so.6 libgcc_s.so.1 libm.so.6"
 embedded = "libfontconfig.so.1"
 
 [linux-minimal]
-bytes = 4747488
+bytes = 4657968
 growth_percent = 2
 compiler = "nightly-2026-11-14"
 needed = "libc.so.6 libm.so.6"
 embedded = "libfontconfig.so.1"
 
 [linux-static]
-bytes = 8319400
+bytes = 8349192
 growth_percent = 2
 compiler = "rustc 1.101.0 (4fe83d837 2026-12-22)"
 needed = ""
 embedded = ""
 
 [linux-static-minimal]
-bytes = 6812576
+bytes = 6713664
 growth_percent = 2
 compiler = "nightly-2026-11-14"
 needed = ""
@@ -68,21 +68,21 @@ embedded = ""
 # with the same three builds as the default and static rows above.
 
 [linux-dialog]
-bytes = 8892232
+bytes = 8922912
 growth_percent = 2
 compiler = "rustc 1.101.0 (4fe83d837 2026-12-22)"
 needed = "libc.so.6 libgcc_s.so.1 libm.so.6"
 embedded = ""
 
 [linux-dialog-static]
-bytes = 8656424
+bytes = 8685960
 growth_percent = 2
 compiler = "rustc 1.101.0 (4fe83d837 2026-12-22)"
 needed = ""
 embedded = ""
 
 [linux-dialog-static-minimal]
-bytes = 7038880
+bytes = 6944704
 growth_percent = 2
 compiler = "nightly-2026-11-14"
 needed = ""
