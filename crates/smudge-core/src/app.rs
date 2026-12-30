@@ -2506,6 +2506,38 @@ impl App {
         self.surface.tree.wanted_size(room, &late)
     }
 
+    /// Returns the size of a window that is as large as its content, in whole
+    /// logical pixels: at least `least`, at most `most`, and never larger than its
+    /// monitor, or than the smallest one while it is on none.
+    ///
+    /// # Panics
+    ///
+    /// Panics like [`App::wanted_size`].
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)]
+    pub fn fitted_size(&mut self, least: Size, most: Size) -> Size {
+        let smaller = |one: Size, other: Size| Size {
+            width: one.width.min(other.width),
+            height: one.height.min(other.height),
+        };
+        let own = crate::window::output_size(&self.surface.window.borrow());
+        let monitor = own.or_else(|| {
+            let shared = self.shared.borrow();
+            let outputs = shared.outputs.as_ref()?;
+            outputs.read(|outputs| outputs.iter().map(|output| output.size).reduce(smaller))
+        });
+        let is_known = |size: &Size| size.width > 0.0 && size.height > 0.0;
+        let room = monitor
+            .filter(is_known)
+            .map_or(most, |monitor| smaller(most, monitor));
+        let wanted = self.wanted_size(room);
+        let size = Size {
+            width: wanted.width.max(least.width),
+            height: wanted.height.max(least.height),
+        };
+        smaller(size, room)
+    }
+
     /// Returns where a popup goes now, and the size that its content would like
     /// to have in this `room`. A surface that is no popup returns `None`.
     ///

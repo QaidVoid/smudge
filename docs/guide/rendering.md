@@ -46,6 +46,7 @@ run_with(options, build, |app| {
 | `resizable` | Whether the user can resize the window. Defaults to `true`. |
 | `min_size` | The smallest content area the user can resize the window to, in logical pixels. |
 | `max_size` | The largest content area the user can resize the window to, in logical pixels. |
+| `fit_content` | Makes the window [as large as its content](#a-window-as-large-as-its-content), at the start or always. Defaults to `None`. The web and Android ignore it. |
 | `app_id` | The identifier desktop environments use to group and pin the window. It applies on Linux and the BSDs, as the Wayland app id and the X11 class, and has no effect elsewhere. |
 | `icon` | The icon the window opens with, an `Image`. See [below](#window-commands-and-cursors) for where it shows. |
 | `clear_color` | The color behind everything. It defaults to `ColorToken::WINDOW`, which follows the root's `--window` property. A translucent literal fails before an ordinary window opens, so use `transparent` there. The [surfaces of a desktop shell](/guide/shells#where-a-surface-sits) and popups take one and show what is behind them. If a token resolves to a translucent color, the app draws it opaque and reports a diagnostic once per distinct value. |
@@ -83,6 +84,23 @@ let options = WindowOptions {
 ```
 
 In Smudge 0.6 every setting was a field of `WindowOptions`. To move to 0.7, put `title`, `size`, `min_size`, `position`, `maximized`, `decorations`, `app_id`, `icon` and `clear_color` into the attributes. `WindowOptions::new(title, size)` still sets the two. A literal that names every field of the options also needs `run_until`, whose default is `RunUntil::FirstWindowCloses`. An app that matches on `PlatformError` handles `Backend` where it handled `EventLoop`, `Window` and `Surface`, and `Disconnected` when the connection to the window system breaks. It also needs a wildcard arm.
+
+### A window as large as its content
+
+A dialog does not know how large its text is in the language and the font of the user. With `fit_content` it does not have to:
+
+```rust
+use smudge::commands::FitContent;
+
+let question = WindowAttributes::new()
+    .title("Delete the backups?")
+    .size(Size::new(480.0, 600.0))
+    .min_size(Size::new(240.0, 100.0))
+    .resizable(false)
+    .fit_content(FitContent::AtStart);
+```
+
+`size` is then the most that the content gets. A line that is longer wraps, and what is still too high needs a `scroll`. `min_size` is the least, and the window is never larger than its monitor. The first frame has the right size already, on every desktop and at every scale. With `FitContent::Always` the window takes a new size each time that its content wants another one, for a dialog that shows more details on a press. `commands::set_size` ends it. A frame that the app draws itself counts as content.
 
 ### Transparent windows
 

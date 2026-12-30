@@ -19,6 +19,11 @@ use smudge_core::window::{
 use smudge_core::window::{SurfaceRole, ToplevelKind};
 use web_time::Instant;
 
+#[cfg(all(
+    any(feature = "_window", feature = "embed"),
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+use super::fit::Fit;
 #[cfg(feature = "_devtools")]
 use super::frame_record;
 use super::{
@@ -58,6 +63,12 @@ pub(crate) struct Pane {
     pub(crate) id: SurfaceId,
     /// Whether this is the first window, whose frames run the app's tick.
     first: bool,
+    /// How the window follows the size of its content.
+    #[cfg(all(
+        any(feature = "_window", feature = "embed"),
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(super) fit: Option<Fit>,
     /// Whether the window opened hidden and has not shown since.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) unseen: bool,
@@ -258,6 +269,11 @@ impl Pane {
         Pane {
             id,
             first: id == app.root_surface(),
+            #[cfg(all(
+                any(feature = "_window", feature = "embed"),
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ))]
+            fit: Fit::new(&options.window),
             #[cfg(not(target_arch = "wasm32"))]
             unseen: !options.window.visible,
             geometry,
@@ -1139,6 +1155,25 @@ impl Pane {
             }
             // A command added after this layer is not applied.
             _ => {}
+        }
+    }
+
+    /// Asks for the size of the content, if the window follows it and it is another
+    /// one than before.
+    #[cfg(all(
+        any(feature = "_window", feature = "embed"),
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(super) fn fit_content(&mut self, app: &mut App) {
+        if !self.is_shown() && !self.backend.keeps_its_place() {
+            return;
+        }
+        if self.rendered {
+            self.fit.take_if(|fit| !fit.lasts());
+        }
+        let size = self.fit.as_mut().and_then(|fit| fit.ask(app));
+        if let Some(size) = size {
+            self.apply_command(app, WindowCommand::SetSize(size));
         }
     }
 

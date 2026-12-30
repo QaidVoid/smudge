@@ -18,8 +18,9 @@ use smudge_core::theme::{ColorScheme, ColorToken};
 use smudge_core::timer;
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window::{
-    self, Activity, Capability, LayerAttributes, Output, OutputId, SurfaceError, SurfaceId,
-    SurfaceRole, SurfaceState, ToplevelKind, WindowAttributes, WindowCommand, WindowHandle,
+    self, Activity, Capability, FitContent, LayerAttributes, Output, OutputId, SurfaceError,
+    SurfaceId, SurfaceRole, SurfaceState, ToplevelKind, WindowAttributes, WindowCommand,
+    WindowHandle,
 };
 
 use crate::backend::fake::{FakeLoop, Screen};
@@ -718,6 +719,58 @@ fn commands_and_titles_reach_the_window_they_are_for() {
         assert!(asked.iter().any(|asked| asked == request), "{asked:?}");
     }
     assert!(system.screen.requests.borrow().is_empty());
+}
+
+/// Returns the sizes that `screen` was asked to have since the last call.
+fn sizes(screen: &Screen) -> Vec<String> {
+    let mut requests = screen.requests.take();
+    requests.retain(|text| text.contains("SetSize"));
+    requests
+}
+
+#[test]
+fn a_window_that_fits_its_content_is_no_larger_than_its_monitor() {
+    let mut system = FakeLoop::new();
+    let mut monitor = Output::new(OutputId::unique());
+    monitor.size = Size::new(100.0, 90.0);
+    system.outputs = vec![monitor];
+    let width = RwSignal::new(60.0);
+    let shown = width.clone();
+    let attributes = small("Fits")
+        .size(Size::new(400.0, 300.0))
+        .min_size(Size::new(0.0, 200.0));
+    let options = WindowOptions {
+        window: attributes.fit_content(FitContent::AtStart),
+        ..WindowOptions::default()
+    };
+    let mut driver = system.start_with(options, move || bar(&shown), |_| {});
+    width.set(150.5);
+    system.create(&mut driver, 400, 300, 1.0);
+    let wanted = WindowCommand::SetSize(Size::new(100.0, 90.0));
+    assert_eq!(sizes(&system.screen), [format!("Command({wanted:?})")]);
+    width.set(20.0);
+    system.settle(&mut driver);
+    assert!(sizes(&system.screen).is_empty(), "it drew a frame before");
+}
+
+#[test]
+fn a_window_that_fits_its_content_opens_so_and_follows_it() {
+    let (mut system, mut driver) = start(RunUntil::default(), pad);
+    let width = RwSignal::new(33.2);
+    let shown = width.clone();
+    let attributes = small("Fits").fit_content(FitContent::Always);
+    let window = open(&mut system, &mut driver, attributes, move || bar(&shown));
+    let screen = system.screen_of(window.id());
+    let size = |driver: &mut Driver| {
+        let app = driver.app.surface_mut(window.id());
+        app.expect("it is open").surface_size()
+    };
+    assert_eq!(size(&mut driver), (34, 10));
+    assert!(sizes(&screen).is_empty(), "it opened with its size");
+    width.set(50.2);
+    system.settle(&mut driver);
+    let wanted = WindowCommand::SetSize(Size::new(51.0, 10.0));
+    assert_eq!(sizes(&screen), [format!("Command({wanted:?})")]);
 }
 
 /// Returns what `screen` was asked about staying on since the last call.

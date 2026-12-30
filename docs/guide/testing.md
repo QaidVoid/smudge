@@ -352,7 +352,7 @@ The environment asks for such a run, so the app sees the arguments it was given 
 | `SMUDGE_HEADLESS_TREE` | Writes what a screen reader finds in each window to this path, as JSON. |
 | `SMUDGE_HEADLESS_AUDIT` | Writes what is wrong with it for a screen reader, a keyboard, a finger or weak eyes to this path, as JSON. |
 | `SMUDGE_HEADLESS_SCRIPT` | Runs the [script](#scripts) in this file first. |
-| `SMUDGE_HEADLESS_SIZE` | The size of the first window as `WIDTHxHEIGHT`, in logical pixels. By default it is that of the window options. |
+| `SMUDGE_HEADLESS_SIZE` | The size of the first window as `WIDTHxHEIGHT`, in logical pixels. By default it is that of the window options, or [that of the content](./rendering#a-window-as-large-as-its-content). |
 | `SMUDGE_HEADLESS_SCALE` | The physical pixels for each logical one, 1 by default. |
 
 ```sh

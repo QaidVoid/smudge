@@ -1,6 +1,6 @@
 //! What the dialogs show, and the answers that they give.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::io::Read;
 use std::rc::Rc;
@@ -13,11 +13,11 @@ use smudge::core::input::{Handled, Key};
 use smudge::core::path::{LineCap, LineJoin};
 use smudge::core::stylesheet::Stylesheet;
 use smudge::core::timer;
-use smudge::core::window::{SurfaceRole, ToplevelKind};
+use smudge::core::window::{FitContent, SurfaceRole, ToplevelKind};
 use smudge::prelude::*;
 use smudge::widgets::{
     CalendarExt as _, Date, ROW_HEIGHT, calendar, checkbox, color_panel, date_field, dropdown,
-    number_field, slider, window_frame,
+    number_field, slider,
 };
 
 use crate::args::{Call, Field, FieldKind, Kind, List, Scale, Sign, write_date};
@@ -32,9 +32,6 @@ const LINE: f32 = 440.0;
 
 /// How many rows a list shows before it scrolls.
 const ROWS: usize = 12;
-
-/// What a frame that the app draws itself takes beside the content.
-const FRAME: Size = Size::new(2.0, 32.0);
 
 /// The width of a letter in a list, about, and what a cell has beside its text.
 const LETTER: f32 = 9.0;
@@ -96,49 +93,35 @@ impl Part {
     }
 }
 
-/// Returns the options of the window for `call`. Its size is that of the
-/// content once [`prepare`] ran with the same `size`.
-pub fn window(call: &Call, size: &Rc<Cell<Size>>) -> WindowOptions {
-    let resizable = matches!(call.kind, Kind::List(_));
-    let content = Rc::clone(size);
-    let options = WindowOptions {
-        window: WindowAttributes::new()
+/// Returns the options of the window for `call`, which is as large as its content
+/// unless the call says how large it is.
+pub fn window(call: &Call) -> WindowOptions {
+    let least = Size::new(call.width.unwrap_or(0.0), call.height.unwrap_or(0.0));
+    let most = Size::new(
+        call.width.unwrap_or(ROOM.width),
+        call.height.unwrap_or(ROOM.height),
+    );
+    let options = WindowOptions::from(
+        WindowAttributes::new()
             .title(&*call.title)
             .app_id("smudge-dialog")
-            .size(size.get())
-            .resizable(resizable)
+            .size(most)
+            .min_size(least)
+            .fit_content(FitContent::AtStart)
+            .resizable(matches!(call.kind, Kind::List(_)))
             .role(SurfaceRole::Toplevel(ToplevelKind::Dialog { modal: false })),
-        client_frame: Some(Rc::new(move |root| {
-            let content = content.get();
-            commands::set_size(Size::new(
-                content.width + FRAME.width,
-                content.height + FRAME.height,
-            ));
-            window_frame(root).floating().into_any()
-        })),
-        ..WindowOptions::default()
-    };
+    );
     #[cfg(feature = "locale")]
     let options = options.languages(crate::languages::texts::LANGUAGES);
     options
 }
 
-/// Gives `app`, which shows `call`, its look and the size of its content.
-pub fn prepare(app: &mut App, call: &Call, size: &Cell<Size>) {
+/// Gives `app`, which shows `call`, its look.
+pub fn prepare(app: &mut App, call: &Call) {
     if call.theme.is_some() {
         app.set_color_scheme(call.theme);
     }
     app.add_stylesheet(Stylesheet::parse("dialog.css", include_str!("dialog.css")));
-    let room = Size::new(
-        call.width.unwrap_or(ROOM.width),
-        call.height.unwrap_or(ROOM.height),
-    );
-    let wanted = app.wanted_size(room);
-    size.set(Size::new(
-        call.width.unwrap_or(wanted.width.ceil()),
-        call.height.unwrap_or(wanted.height.ceil()),
-    ));
-    commands::set_size(size.get());
 }
 
 /// Builds the dialog for `call`, which leaves its ending in `answer`. A dialog

@@ -79,8 +79,18 @@ use crate::{present::PresentStatsHandle, window::FrameHook};
 ))]
 use smudge_core::app::FrameOutput;
 
+#[cfg(all(
+    any(feature = "_window", feature = "embed"),
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+pub(crate) mod fit;
 pub(crate) mod pane;
 
+#[cfg(all(
+    any(feature = "_window", feature = "embed"),
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+use fit::Fit;
 pub(crate) use pane::Pane;
 use pane::{Drawn, Pace};
 
@@ -750,6 +760,12 @@ pub(crate) struct Wanted {
         expect(dead_code, reason = "no backend there opens a second window")
     )]
     pub(crate) later: [Option<WindowCommand>; 4],
+    /// How it follows its content.
+    #[cfg(all(
+        any(feature = "_window", feature = "embed"),
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    fit: Option<Fit>,
 }
 
 /// The options of the run that hold for every window.
@@ -977,6 +993,11 @@ impl Driver {
             }
         }
         driver.run_requests();
+        #[cfg(all(
+            any(feature = "_window", feature = "embed"),
+            not(any(target_arch = "wasm32", target_os = "android"))
+        ))]
+        driver.on(driver.root(), Pane::fit_content);
         Ok(driver)
     }
 
@@ -1364,6 +1385,11 @@ impl Driver {
     /// next event reaches the app.
     pub(crate) fn settle(&mut self, surface: SurfaceId) {
         self.run_requests();
+        #[cfg(all(
+            any(feature = "_window", feature = "embed"),
+            not(any(target_arch = "wasm32", target_os = "android"))
+        ))]
+        self.on(surface, Pane::fit_content);
         self.on(surface, Pane::apply_look);
     }
 
@@ -1463,6 +1489,9 @@ impl Driver {
                         self.wanted[at].later[kind] = Some(command);
                         continue;
                     }
+                    if matches!(command, WindowCommand::SetSize(_)) {
+                        self.wanted[at].fit = None;
+                    }
                     if !opens_so(&mut self.wanted[at].attributes, &command) {
                         continue;
                     }
@@ -1479,7 +1508,16 @@ impl Driver {
                     {
                         self.turns |= matches!(command, WindowCommand::SetVisible(_));
                     }
-                    self.on(surface, |pane, app| pane.apply_command(app, command));
+                    self.on(surface, |pane, app| {
+                        #[cfg(all(
+                            any(feature = "_window", feature = "embed"),
+                            not(any(target_arch = "wasm32", target_os = "android"))
+                        ))]
+                        if matches!(command, WindowCommand::SetSize(_)) {
+                            pane.fit = None;
+                        }
+                        pane.apply_command(app, command);
+                    });
                     #[cfg(not(target_arch = "wasm32"))]
                     {
                         let mut panes = self.panes.iter();
@@ -1589,8 +1627,24 @@ impl Driver {
                 WindowChange::Open {
                     surface,
                     parent,
-                    attributes,
+                    #[cfg_attr(
+                        any(
+                            target_os = "android",
+                            not(any(feature = "_window", feature = "embed"))
+                        ),
+                        expect(unused_mut, reason = "no backend there opens a second window")
+                    )]
+                    mut attributes,
                 } => {
+                    #[cfg(all(
+                        any(feature = "_window", feature = "embed"),
+                        not(any(target_arch = "wasm32", target_os = "android"))
+                    ))]
+                    let fit = Fit::new(&attributes).and_then(|mut fit| {
+                        let mut app = self.app.surface_mut(surface)?;
+                        attributes.size = fit.ask(&mut app)?;
+                        Some(fit)
+                    });
                     #[cfg(all(
                         feature = "embed",
                         not(any(target_arch = "wasm32", target_os = "android"))
@@ -1607,6 +1661,11 @@ impl Driver {
                         parent,
                         attributes,
                         later: [const { None }; 4],
+                        #[cfg(all(
+                            any(feature = "_window", feature = "embed"),
+                            not(any(target_arch = "wasm32", target_os = "android"))
+                        ))]
+                        fit,
                     });
                 }
                 WindowChange::Closed(surface) => self.end(surface, SurfaceState::Closed),
@@ -1732,6 +1791,7 @@ impl Driver {
                 #[cfg(feature = "_devtools")]
                 info.is_some(),
             );
+            pane.fit = wanted.fit;
             if let Some(info) = info {
                 pane.surface_event(&mut app, BackendEvent::SurfaceCreated(info))?;
             }

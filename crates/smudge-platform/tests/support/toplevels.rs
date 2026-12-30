@@ -18,8 +18,8 @@ use smudge_core::style::{Shadow, pct, px};
 use smudge_core::timer::after;
 use smudge_core::widget::panel;
 use smudge_core::window::{
-    self, Capability, Cursor, KeyboardInteractivity, PopupPlace, ResizeEdge, SurfaceRole,
-    ToplevelKind, WindowAttributes, WindowHandle,
+    self, Capability, Cursor, FitContent, KeyboardInteractivity, PopupPlace, ResizeEdge,
+    SurfaceRole, ToplevelKind, WindowAttributes, WindowHandle,
 };
 use smudge_platform::handle::raw_window_handle::HasWindowHandle;
 use smudge_platform::handle::{portal_parent, with_window_handles};
@@ -90,6 +90,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_window_takes_the_size_that_code_gives_it",
         a_window_takes_the_size_that_code_gives_it,
+    ),
+    (
+        "a_window_opens_as_large_as_its_content_and_follows_it",
+        a_window_opens_as_large_as_its_content_and_follows_it,
     ),
     (
         "a_size_from_code_waits_for_the_first_answer",
@@ -525,6 +529,42 @@ fn a_window_takes_the_size_that_code_gives_it() -> Result<(), String> {
     compositor.with(|desk| desk.tell(1, (0, 0), &[]));
     wait_for_size(&compositor, 1, (320, 240));
     assert!(client.finish());
+    Ok(())
+}
+
+fn a_window_opens_as_large_as_its_content_and_follows_it() -> Result<(), String> {
+    for (name, bar) in [
+        ("first-fits", 0),
+        ("first-fits-framed", 20),
+        ("opens", 0),
+        ("opens-framed", 20),
+    ] {
+        let offer = Offer {
+            decorations: false,
+            ..offer(&[PLAIN])
+        };
+        let compositor = Scripted::start("fits", offer);
+        let mut client = start_with(&compositor, name, |_| {});
+        let at = usize::from(name.starts_with("opens"));
+        if at == 1 {
+            shown(&compositor, 0);
+            client.say("open fits");
+        }
+        let trace = shown(&compositor, at);
+        let first = trace.iter().find(|line| line.starts_with("attach"));
+        let wanted = format!("attach 230 {}", 15 + bar);
+        assert_eq!(first, Some(&wanted), "{name}: {trace:?}");
+        client.say("dot fits 280");
+        wait_for_size(&compositor, at, (280, 15 + bar));
+        client.say("dot fits 5000");
+        wait_for_size(&compositor, at, (300, 15 + bar));
+        client.say("size fits 150 90");
+        wait_for_size(&compositor, at, (150, 90));
+        client.say("dot fits 200");
+        settle(&compositor, &mut client);
+        wait_for_size(&compositor, at, (150, 90));
+        assert!(client.finish());
+    }
     Ok(())
 }
 
@@ -2238,6 +2278,7 @@ fn attributes(name: &str) -> WindowAttributes {
         "bare" => plain.decorations(false),
         "icon" => plain.icon(stripes("red", "red")),
         "fixed" => plain.resizable(false),
+        "fits" => plain.fit_content(FitContent::Always),
         "wrong" => plain.min_size(Size::new(400.0, 100.0)).max_size(least),
         "maximized" => plain.maximized(true),
         "covers" => plain.fullscreen(true).output(monitor("WIDE-1")),
@@ -2306,7 +2347,7 @@ fn content(name: String) -> impl IntoElement {
     });
     let color = RwSignal::new(Color::rgb(0, 0, 255));
     COLORS.with_borrow_mut(|all| all.insert(types.clone(), color.clone()));
-    let dot = RwSignal::new(0.0);
+    let dot = RwSignal::new(if types == "fits" { 230.0 } else { 0.0 });
     DOTS.with_borrow_mut(|all| all.insert(types.clone(), dot.clone()));
     let cursor = RwSignal::new(None);
     CURSORS.with_borrow_mut(|all| all.insert(types.clone(), cursor.clone()));
@@ -2520,6 +2561,10 @@ fn follow(line: &str) -> bool {
             CURSORS.with_borrow(|all| all[name].set(Some(Cursor::Pointer)));
         }
         ["paint", name] => COLORS.with_borrow(|all| all[name].set(Color::rgb(255, 0, 0))),
+        ["dot", name, width] => {
+            let width = width.parse().expect("a width");
+            DOTS.with_borrow(|all| all[name].set(width));
+        }
         ["dot", name] => DOTS.with_borrow(|all| all[name].set(25.0)),
         ["shade", name, green] => {
             let green = green.parse().expect("a shade");
@@ -2567,6 +2612,7 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
         | "first-hides-covers"
         | "first-covers-hides" => "plain",
         "first-bare-framed" => "bare",
+        "first-fits" | "first-fits-framed" => "fits",
         "first-maximized" => "maximized",
         "first-fixed" | "first-hidden-fixed" => "fixed",
         "first-icon" | "first-icon-hidden" => "icon",

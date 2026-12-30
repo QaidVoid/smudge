@@ -106,7 +106,7 @@ mod shape;
 mod shared;
 
 pub use attributes::{
-    Capability, SurfaceError, SurfaceRole, SurfaceState, ToplevelKind, WindowAttributes,
+    Capability, FitContent, SurfaceError, SurfaceRole, SurfaceState, ToplevelKind, WindowAttributes,
 };
 pub use layer::{ExclusiveZone, KeyboardInteractivity, LayerAttributes, ShellLayer, update_layer};
 pub use locale::{Locale, language, locale};

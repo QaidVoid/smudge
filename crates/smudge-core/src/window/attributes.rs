@@ -32,6 +32,14 @@ pub struct WindowAttributes {
     /// The largest content size the user can resize the window to, in
     /// logical pixels. `None`, the default, puts no limit on the resize.
     pub max_size: Option<Size>,
+    /// Whether an ordinary window is as large as its content, and for how long.
+    /// `None`, the default, opens it with its [`size`](Self::size).
+    ///
+    /// The content then gets at most that size and [`max_size`](Self::max_size), and
+    /// never more than the monitor. The window is at least as large as
+    /// [`min_size`](Self::min_size). [`set_size`](super::set_size) ends it.
+    /// The web and Android ignore this.
+    pub fit_content: Option<FitContent>,
     /// The initial top-left corner in logical desktop pixels.
     ///
     /// An off-screen or ambiguous position is ignored, as is any position on
@@ -132,6 +140,24 @@ impl WindowAttributes {
     /// Returns these attributes with the largest content size set to `size`.
     pub fn max_size(mut self, size: Size) -> Self {
         self.max_size = Some(size);
+        self
+    }
+
+    /// Returns these attributes with the window as large as its content, for as long
+    /// as `fit` says.
+    ///
+    /// ```
+    /// use smudge_core::geometry::Size;
+    /// use smudge_core::window::{FitContent, WindowAttributes};
+    ///
+    /// // A question that grows with its text, up to a width of 480.
+    /// let question = WindowAttributes::new()
+    ///     .size(Size::new(480.0, 600.0))
+    ///     .min_size(Size::new(240.0, 100.0))
+    ///     .fit_content(FitContent::AtStart);
+    /// ```
+    pub fn fit_content(mut self, fit: FitContent) -> Self {
+        self.fit_content = Some(fit);
         self
     }
 
@@ -238,6 +264,7 @@ impl Default for WindowAttributes {
             size: Size::new(1024.0, 768.0),
             min_size: None,
             max_size: None,
+            fit_content: None,
             position: None,
             output: None,
             visible: true,
@@ -261,6 +288,7 @@ impl std::fmt::Debug for WindowAttributes {
             .field("size", &self.size)
             .field("min_size", &self.min_size)
             .field("max_size", &self.max_size)
+            .field("fit_content", &self.fit_content)
             .field("position", &self.position)
             .field("output", &self.output)
             .field("visible", &self.visible)
@@ -275,6 +303,18 @@ impl std::fmt::Debug for WindowAttributes {
             .field("role", &self.role)
             .finish()
     }
+}
+
+/// For how long a window is as large as its content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FitContent {
+    /// Until its first frame, which has the right size already. Then the user can
+    /// resize it.
+    AtStart,
+    /// As long as it is open. Each time that the content wants another size the
+    /// window takes it, also after the user resized it.
+    Always,
 }
 
 /// What a surface is for, which decides what the window system makes of it.

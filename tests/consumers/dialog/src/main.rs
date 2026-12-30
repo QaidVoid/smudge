@@ -1,13 +1,12 @@
 //! Reads the command line, shows the dialog and prints its answer.
 
-use std::cell::Cell;
 use std::io::{self, IsTerminal, Read, Write};
 use std::process::ExitCode;
 use std::rc::Rc;
 
 use dialog::args::{Call, HELP, Kind, Request, parse};
 use dialog::view::{self, Answer, Ending};
-use smudge::prelude::{Size, run_with};
+use smudge::prelude::run_with;
 
 /// The exit codes, as the help lists them.
 const CANCELED: u8 = 1;
@@ -26,13 +25,12 @@ fn main() -> ExitCode {
     }
     let call = Rc::new(call);
     let answer = Answer::default();
-    let size = Rc::new(Cell::new(Size::new(400.0, 200.0)));
     let (shown, ending) = (Rc::clone(&call), answer.clone());
     let prepared = Rc::clone(&call);
     let ended = run_with(
-        view::window(&call, &size),
+        view::window(&call),
         move || view::dialog(&shown, io::stdin(), &ending),
-        move |app| view::prepare(app, &prepared, &size),
+        move |app| view::prepare(app, &prepared),
     );
     match (answer.get(), ended) {
         (Some(Ending::Accepted(values)), _) => print(&written(&call, &values)),

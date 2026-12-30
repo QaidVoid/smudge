@@ -44,6 +44,18 @@ fn both_kinds_of_settings() {
     };
 }
 
+#[test]
+fn a_window_as_large_as_its_content() {
+    use smudge::commands::FitContent;
+
+    let question = WindowAttributes::new()
+        .title("Delete the backups?")
+        .size(Size::new(480.0, 600.0))
+        .min_size(Size::new(240.0, 100.0))
+        .resizable(false)
+        .fit_content(FitContent::AtStart);
+}
+
 use smudge::commands::{self, WindowHandle};
 
 fn open_player() -> WindowHandle {

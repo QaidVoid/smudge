@@ -966,13 +966,20 @@ impl Shown {
         self.redraw.get()
     }
 
-    /// Returns whether to draw a frame at `now`, which answers the wish for one.
+    /// Returns whether to draw a frame at `now`, which answers the wish for one. It
+    /// waits until the app knows the size that the window has, so no frame has another
+    /// one.
     pub(super) fn take_redraw(&self, now: Instant) -> bool {
-        let draws = self.draws(now) && self.redraw.take();
+        let draws = self.draws(now) && !self.is_outdated() && self.redraw.take();
         if draws {
             self.rhythm.begin(now);
         }
         draws
+    }
+
+    /// Returns whether the window has another size or scale than the app knows.
+    fn is_outdated(&self) -> bool {
+        self.outdated.get() && self.logical.get().0 > 0
     }
 
     /// Returns `heard`, unless it comes too early for the window, because its first
@@ -1066,12 +1073,8 @@ impl Shown {
 
     /// Returns whether the run loop has something to do for the window at once.
     pub(super) fn is_busy(&self) -> bool {
-        let is_outdated = self.outdated.get() && self.logical.get().0 > 0;
-        self.draws(Instant::now())
-            || self.turns()
-            || self.reopens()
-            || self.closed.get()
-            || is_outdated
+        let is_ending = self.reopens() || self.closed.get();
+        self.draws(Instant::now()) || self.turns() || is_ending || self.is_outdated()
     }
 
     /// Hands what was asked of the surface to the compositor as one change.

@@ -8,12 +8,12 @@ use std::process::ExitCode;
 
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::image::Image;
-use smudge_core::reactive::{Owner, RenderEffect};
+use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::style::{pct, px};
 use smudge_core::widget::panel;
 use smudge_core::window::{
-    self, Capability, PopupPlace, ResizeEdge, SurfaceRole, ToplevelKind, WindowAttributes,
-    WindowLevel,
+    self, Capability, FitContent, PopupPlace, ResizeEdge, SurfaceRole, ToplevelKind,
+    WindowAttributes, WindowLevel,
 };
 use smudge_platform::handle::raw_window_handle::{
     HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
@@ -53,6 +53,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_dialog_library_gets_the_number_of_an_x11_window",
         a_dialog_library_gets_the_number_of_an_x11_window,
+    ),
+    (
+        "an_x11_window_opens_as_large_as_its_content_and_follows_it",
+        an_x11_window_opens_as_large_as_its_content_and_follows_it,
     ),
     (
         "an_x11_window_obeys_the_app_without_a_window_manager",
@@ -428,6 +432,52 @@ fn a_window_manager_knows_an_x11_window_before_it_shows() -> Result<(), String> 
     Ok(())
 }
 
+fn an_x11_window_opens_as_large_as_its_content_and_follows_it() -> Result<(), String> {
+    let bare = Bare::start("fits-x11")?;
+    let mut client = Client::start(bare.command("fits"));
+    let size = |window: Window| {
+        let place = bare.connection.get_geometry(window);
+        let place = place.expect("the server listens").reply();
+        let place = place.expect("the window is there");
+        (place.width, place.height)
+    };
+    let window = window_on(&bare);
+    assert_eq!(size(window), (90, 50), "as it shows for the first time");
+    client.say("120");
+    let grown = wait_for(|| (size(window) == (120, 50)).then_some(()));
+    assert!(grown.is_some(), "{:?}", size(window));
+    client.say("5000");
+    let grown = wait_for(|| (size(window) == (200, 50)).then_some(()));
+    assert!(grown.is_some(), "{:?}", size(window));
+
+    client.say("open");
+    let second = wait_for(|| bare.windows().into_iter().find(|one| *one != window));
+    assert_eq!(size(second.expect("it opens")), (60, 40));
+    assert!(client.finish(), "the client ended with an error");
+    Ok(())
+}
+
+/// Shows a window that is as large as a box, whose width the lines of the check give.
+fn fits() -> ExitCode {
+    let width = RwSignal::new(90.0);
+    let shown = width.clone();
+    let attributes = WindowAttributes::new()
+        .size(Size::new(200.0, 100.0))
+        .app_id("fits")
+        .fit_content(FitContent::Always);
+    let second = attributes.clone();
+    let build = move || panel().width(move || px(shown.get())).height(px(50.0));
+    let set = move |line: &str| {
+        if line == "open" {
+            let build = || panel().size(Size::new(60.0, 40.0));
+            let _ = window::open(second.clone(), build);
+            return true;
+        }
+        line.parse().map(|wanted| width.set(wanted)).is_ok()
+    };
+    exit(run_with(attributes, build, |_| listen_for(set)))
+}
+
 fn an_x11_window_obeys_the_app_without_a_window_manager() -> Result<(), String> {
     let bare = Bare::start("obeys-x11")?;
     let mut client = Client::start(bare.command("obeys"));
@@ -738,5 +788,9 @@ fn tell_parent(name: &str) {
 
 /// Runs the client `name`, if it is one of these.
 pub(crate) fn client(name: &str) -> Option<ExitCode> {
-    (name == "obeys").then(obeys)
+    match name {
+        "obeys" => Some(obeys()),
+        "fits" => Some(fits()),
+        _ => None,
+    }
 }

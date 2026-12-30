@@ -68,6 +68,8 @@ use crate::a11y_delivery::ReaderLink;
     ))
 ))]
 use crate::driver::FIRST_FRAME_HOLD;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+use crate::driver::fit::Fit;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::driver::logical_size;
 #[cfg(not(target_arch = "wasm32"))]
@@ -351,8 +353,23 @@ impl Platform {
     fn open(
         &mut self,
         event_loop: &ActiveEventLoop,
-        setup: Setup,
+        #[cfg_attr(
+            target_arch = "wasm32",
+            expect(unused_mut, reason = "a page sizes its canvas")
+        )]
+        mut setup: Setup,
     ) -> Result<Driver, PlatformError> {
+        // The size of the content is known only once the app is there, so the window
+        // shows after that.
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        if setup.options.window.visible && Fit::new(&setup.options.window).is_some() {
+            setup.options.window.visible = false;
+            let configure = setup.configure;
+            setup.configure = Box::new(|app| {
+                smudge_core::window::set_visible(true);
+                configure(app);
+            });
+        }
         #[cfg(all(
             unix,
             not(any(

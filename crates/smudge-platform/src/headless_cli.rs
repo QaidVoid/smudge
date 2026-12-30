@@ -22,6 +22,7 @@ use smudge_core::window::{
 };
 use smudge_cpu::CpuRenderer;
 
+use crate::driver::fit::Fit;
 use crate::driver::{FrameScript, Setup, is_translucent};
 use crate::error::PlatformError;
 use crate::window::RunUntil;
@@ -125,7 +126,7 @@ impl Request {
                 size.width, size.height
             )));
         }
-        let (mut run, frames) = Run::open(setup, size, scale);
+        let (mut run, frames) = Run::open(setup, size, self.size.is_some(), scale);
         let mut outcome = Ok(());
         if let Some((path, script)) = script {
             let Run { app, windows } = &mut run;
@@ -325,6 +326,7 @@ struct Window {
     title: String,
     renderer: CpuRenderer,
     woken: Rc<Cell<bool>>,
+    fit: Option<Fit>,
 }
 
 impl Window {
@@ -344,6 +346,14 @@ impl Window {
             title: attributes.title.clone(),
             renderer: CpuRenderer::new(width, height),
             woken,
+            fit: Fit::new(attributes),
+        }
+    }
+
+    /// Gives the window the size of its content, if it follows it.
+    fn fit(&mut self, app: &mut App, scale: f32) {
+        if let Some(size) = self.fit.as_mut().and_then(|fit| fit.ask(app)) {
+            resize(app, size, scale);
         }
     }
 
@@ -354,10 +364,17 @@ impl Window {
             self.renderer.resize(width, height);
         }
         self.renderer.render(&app.frame());
+        self.fit.take_if(|fit| !fit.lasts());
         if let Some(title) = app.take_window_title() {
             self.title = title;
         }
     }
+}
+
+/// Gives the window that `app` acts on another size.
+fn resize(app: &mut App, size: Size, scale: f32) {
+    app.set_viewport(size, scale);
+    app.set_window_state(WindowState::default().with_size(size));
 }
 
 /// The app of a run and its windows.
@@ -379,7 +396,9 @@ impl Run {
     /// Creates the app and lets its first window come to rest.
     ///
     /// Animations end at once, so no picture depends on when it was taken.
-    fn open(setup: Setup, size: Size, scale: f32) -> (Run, Option<FrameScript>) {
+    ///
+    /// With `is_sized` the first window keeps its `size` whatever its content wants.
+    fn open(setup: Setup, size: Size, is_sized: bool, scale: f32) -> (Run, Option<FrameScript>) {
         let options = setup.options;
         let config = AppConfig {
             viewport: size,
@@ -394,7 +413,8 @@ impl Run {
             app.set_window_state(WindowState::default().with_size(size));
             app.set_system_reduced_motion(true);
         });
-        let first = Window::new(&app, app.root_surface(), &options.window);
+        let mut first = Window::new(&app, app.root_surface(), &options.window);
+        first.fit.take_if(|_| is_sized);
         app.configure(setup.configure);
         let mut windows = Windows {
             shown: vec![first],
@@ -462,7 +482,10 @@ impl Windows {
         let mut any = false;
         for window in &mut self.shown {
             if let Some(mut surface) = app.surface_mut(window.id)
-                && wants(window, &surface)
+                && {
+                    window.fit(&mut surface, self.scale);
+                    wants(window, &surface)
+                }
             {
                 window.frame(&mut surface);
                 any = true;
@@ -491,8 +514,10 @@ impl Windows {
                     WindowCommand::Quit => self.end(),
                     WindowCommand::SetSize(size) => {
                         if let Some(mut window) = app.surface_mut(surface) {
-                            window.set_viewport(size, self.scale);
-                            window.set_window_state(WindowState::default().with_size(size));
+                            resize(&mut window, size, self.scale);
+                        }
+                        for window in &mut self.shown {
+                            window.fit.take_if(|_| window.id == surface);
                         }
                     }
                     _ => {}

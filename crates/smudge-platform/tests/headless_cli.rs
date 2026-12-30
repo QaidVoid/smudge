@@ -24,7 +24,7 @@ use smudge_core::semantics::Role;
 use smudge_core::style::px;
 use smudge_core::timer::after;
 use smudge_core::widget::panel;
-use smudge_core::window::{SurfaceRole, ToplevelKind, WindowAttributes, open};
+use smudge_core::window::{FitContent, SurfaceRole, ToplevelKind, WindowAttributes, open};
 use smudge_platform::{
     PlatformError, RunUntil, WindowOptions, run_view_with, run_with_frame_script,
 };
@@ -113,6 +113,7 @@ fn app() {
     TextSystem::bundled_only().install();
     let ended = match app.as_str() {
         "windows" => several_windows(RunUntil::FirstWindowCloses),
+        "fits" => fits(),
         "last-window" => several_windows(RunUntil::LastWindowCloses),
         "faulty" => run_view_with(window("Faulty"), (), faulty, |_| {}),
         "sound" => run_view_with(window("Sound"), (), sound, |_| {}),
@@ -159,6 +160,38 @@ fn several_windows(run_until: RunUntil) -> Result<(), PlatformError> {
                     .to_owned()
                 }))
                 .child(button("Close").on_press(smudge_core::window::close))
+                .into_any()
+        },
+        |_| {},
+    )
+}
+
+/// Shows a window that opens as large as its content, and one that follows it.
+fn fits() -> Result<(), PlatformError> {
+    let fits = |title| window(title).fit_content(FitContent::AtStart);
+    let wide = RwSignal::new(false);
+    run_view_with(
+        fits("Main").min_size(Size::new(0.0, 40.0)),
+        wide,
+        move |wide| {
+            let (grow, shown, other) = (wide.clone(), wide.clone(), wide.clone());
+            let bar = move |wide: RwSignal<bool>| {
+                panel()
+                    .width(move || px(if wide.get() { 110.0 } else { 70.2 }))
+                    .height(px(30.0))
+            };
+            bar(shown)
+                .role(Role::Button)
+                .accessible_label("Open")
+                .on_press(move || {
+                    let (other, grow) = (other.clone(), grow.clone());
+                    let _ = open(
+                        window("Second")
+                            .max_size(Size::new(100.0, 500.0))
+                            .fit_content(FitContent::Always),
+                        move || bar(other).child(button("Grow").on_press(move || grow.set(true))),
+                    );
+                })
                 .into_any()
         },
         |_| {},
@@ -346,6 +379,26 @@ fn the_next_window_is_the_first_once_the_first_has_closed() {
     files.passes("last-window", script, &[]);
     assert_eq!(files.size("app.png"), (90, 60));
     assert_eq!(files.size("app.1.png"), (120, 70));
+}
+
+#[test]
+fn a_window_that_fits_its_content_has_its_size() {
+    let files = Files::new("fits");
+    files.passes("fits", "press role:button[Open]", &[]);
+    assert_eq!(files.size("app.png"), (71, 40));
+    assert_eq!(files.size("app.1.png"), (71, 30));
+    let script = "press role:button[Open]\npress role:button[Grow]";
+    files.passes("fits", script, &[]);
+    assert_eq!(
+        files.size("app.png"),
+        (71, 40),
+        "it fits at the start alone"
+    );
+    assert_eq!(files.size("app.1.png"), (100, 30), "at most its largest");
+    files.passes("fits", "", &[("SMUDGE_HEADLESS_SCALE", "2")]);
+    assert_eq!(files.size("app.png"), (142, 80), "whole logical pixels");
+    files.passes("fits", "", &[("SMUDGE_HEADLESS_SIZE", "150x100")]);
+    assert_eq!(files.size("app.png"), (150, 100));
 }
 
 #[test]

@@ -1,13 +1,13 @@
 //! The dialogs by keyboard and mouse, and the room they take.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::io::Read;
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use dialog::args::{Call, Request, parse};
-use dialog::view::{Answer, Ending, dialog, prepare};
+use dialog::view::{Answer, Ending, dialog, prepare, window};
 use smudge::core::input::{Key, Modifiers};
 use smudge::prelude::*;
 use smudge_test::Harness;
@@ -37,12 +37,15 @@ fn show_with(arguments: &[&str], input: impl Read + Send + 'static) -> Shown {
         let input = input.take().expect("the dialog is built once");
         dialog(&built, input, &ending)
     });
-    let size = Rc::new(Cell::new(Size::default()));
-    let fitted = Rc::clone(&size);
-    harness
-        .app()
-        .configure(move |app| prepare(app, &call, &fitted));
-    let size = size.get();
+    let options = window(&call);
+    let app = harness.app();
+    app.configure(move |app| prepare(app, &call));
+    let wanted = app.wanted_size(options.window.size);
+    let least = options.window.min_size.unwrap_or_default();
+    let size = Size::new(
+        wanted.width.max(least.width),
+        wanted.height.max(least.height),
+    );
     harness.app().set_viewport(size, 1.0);
     harness.settle();
     Shown {
