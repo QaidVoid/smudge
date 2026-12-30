@@ -90,6 +90,16 @@ fn new_window(bare: &Bare, before: &[Window]) -> Window {
     window.expect("the surface shows")
 }
 
+/// Waits until the surface `name`, which `client` just opened, has the keyboard.
+///
+/// Its content says that it has it already while it is built, before its first size,
+/// because it has not heard otherwise yet.
+#[track_caller]
+fn skip_to_keys(client: &Client, name: &str) {
+    skip_to(client, &format!("{name} is 0 0"));
+    skip_to(client, &format!("{name} focused true"));
+}
+
 /// Returns the place and the size of `window`.
 fn place(bare: &Bare, window: Window) -> Option<[i32; 4]> {
     let place = bare.connection.get_geometry(window).ok()?.reply().ok()?;
@@ -285,7 +295,7 @@ fn an_overlay_on_x11_takes_the_keys_and_closes_with_escape() -> Result<(), Strin
     skip_to(&other, "root focused true");
     let mut client = start(&bare);
     client.say("open launcher");
-    skip_to(&client, "launcher focused true");
+    skip_to_keys(&client, "launcher");
     let launcher = new_window(&bare, &[window]);
     assert_place(&bare, launcher, [250, 250, 300, 100]);
     bare.key(A);
@@ -325,7 +335,7 @@ fn an_overlay_on_x11_waits_for_a_keyboard_that_is_taken() -> Result<(), String> 
     client.say("open launcher");
     new_window(&bare, &[]);
     free_keyboard(&bare);
-    skip_to(&client, "launcher focused true");
+    skip_to_keys(&client, "launcher");
     bare.key(A);
     skip_to(&client, "launcher key 'a'");
     assert!(client.finish(), "the client ended with an error");
@@ -385,7 +395,7 @@ fn a_menu_of_a_strip_on_x11_takes_the_keys_and_gives_them_back() -> Result<(), S
     client.say("menu on press");
     skip_to(&client, "waits");
     bare.click(1);
-    skip_to(&client, "menu focused true");
+    skip_to_keys(&client, "menu");
     let menu = new_window(&bare, &[window, strip]);
     assert_place(&bare, menu, [4, 34, 100, 60]);
     assert_eq!(bare.windows().last(), Some(&menu), "it is not above");
