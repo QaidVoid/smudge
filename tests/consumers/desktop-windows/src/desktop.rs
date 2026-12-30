@@ -85,6 +85,21 @@ pub fn set_clipboard(text: &str) -> Result<(), String> {
     script(&["write-clipboard", text]).map(drop)
 }
 
+/// Writes the PNG on the clipboard into the file `path`.
+pub fn save_picture(path: &str) -> Result<(), String> {
+    script(&["read-picture", path]).map(drop)
+}
+
+/// Puts the bytes of the file `path` on the clipboard as a PNG.
+pub fn copy_picture(path: &str) -> Result<(), String> {
+    script(&["write-picture", path]).map(drop)
+}
+
+/// Puts the picture in the file `path` on the clipboard, but not as a PNG.
+pub fn copy_bitmap(path: &str) -> Result<(), String> {
+    script(&["write-bitmap", path]).map(drop)
+}
+
 /// Closes the window of the program `id` as a person does.
 pub fn close(id: u32) -> Result<(), String> {
     script(&["close", &id.to_string()]).map(drop)

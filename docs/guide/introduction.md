@@ -31,7 +31,7 @@ The optional GPU renderer is faster when large parts of the window change at onc
 - Form controls, menus, dialogs and tooltips, a [combobox and a command palette](./widgets#comboboxes-and-the-command-palette), [date and time fields](./widgets#dates-and-times), [trees, tables and charts](./data-views), and a [terminal](./widgets#terminals) behind a feature.
 - Flexbox, block and grid layout, with lengths in pixels or percent, children that stay in view while the rest scrolls, and [styles that follow the size](./styling#responsive-layouts) of the window or of a part of it.
 - Styling with colors, borders, corner radii, theme tokens, and hover, focus, pressed and disabled variants. [Gradients](./styling#gradients), [transforms](./styling#transforms), [blur and color filters](./styling#blur-and-filters), and springs that move between two looks.
-- Keyboard focus with autofocus and focus traps, app-wide key handlers, pointer and wheel input, input methods for composing languages, and the system clipboard with text and, on Linux and the web, [images](./text-and-input#images-on-the-clipboard).
+- Keyboard focus with autofocus and focus traps, app-wide key handlers, pointer and wheel input, input methods for composing languages, and the system clipboard with text and [images](./text-and-input#images-on-the-clipboard).
 - [Async work](./signals#async-work) and [loading states](./signals#loading-data) that end with the view, messages from other threads, timers, and window commands and cursors for a custom title bar.
 - A CPU renderer, and a GPU renderer behind the `gpu` feature.
 - Screen reader support on the desktop and on Android.

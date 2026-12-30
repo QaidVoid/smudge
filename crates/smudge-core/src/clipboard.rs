@@ -98,8 +98,8 @@ pub trait Clipboard {
     /// Copies an image, and the text beside it if there is one, in place of what the
     /// clipboard holds. Returns whether the clipboard takes them.
     ///
-    /// The clipboard calls [`CopiedImage::encode`] on a thread of its own once another
-    /// program wants the image. The default takes no image and leaves the clipboard
+    /// The clipboard calls [`CopiedImage::encode`] on a thread of its own, at once or when
+    /// another program wants the image. The default takes no image and leaves the clipboard
     /// alone.
     fn try_set_image(&mut self, copy: CopiedImage) -> bool {
         let _ = copy;

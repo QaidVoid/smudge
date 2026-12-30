@@ -208,6 +208,8 @@ An event must never lead to a question that changes the window. On macOS the lib
 
 What another app drags in arrives some time after the drag entered the window. The backend asks for the files, or else for a link or a text if the app takes text, and refuses a drag without any of them. `drag_in.rs` keeps the drag until the content is there, and a drop that came first waits for it. The library has a name for files and for text but none for a link. On macOS the backend asks for the type of the system, and on Windows the library passes on no other types, so a link is a text there.
 
+Images go through the clipboard of the library, in `backend/winit/clipboard.rs`, and only on Windows and macOS. It hands over the bytes of a PNG as they are and copies no more than the other program put there, so the limits of `smudge-image` hold before anything is decoded. Only the running loop reaches it, so copies and pastes wait for the next turn of the loop. macOS takes all bytes of a copy at once, and Windows would ask for them on the thread of the window, so a thread encodes the image right after the copy. Text goes through arboard, because the library cannot mark a secret on Windows and reads every type there for each paste.
+
 ## The clipboard and drops on Wayland
 
 `wayland_data_device.rs` holds the clipboard and the file drags of a connection, for the backend on Wayland and for the windowing library on the BSDs. There it holds only the clipboard, because the library runs the drags. It has an event queue of its own. A copy and a drag need the serial of a press, and the text counts only while the app has the keyboard. On Linux the backend tells it what its keyboards, pointers and touch screens hear, so each device is bound once. On the BSDs it binds them a second time, because the windowing library keeps the serials to itself.
@@ -482,13 +484,14 @@ cp Cargo.lock tests/consumers/desktop-windows/
 cargo run --manifest-path tests/consumers/desktop-windows/Cargo.toml -- target/desktop-windows
 ```
 
-It moves the pointer, types and replaces the clipboard, and expects a screen without scaling. So run it only on a machine that nobody works at, such as a virtual one. It starts one app for each of its 18 checks, does what a person would do, and compares pictures of the screen and what the app printed with what should be there. A check that fails leaves a picture and a text in the folder that the command names, and CI keeps them.
+It moves the pointer, types and replaces the clipboard, and expects a screen without scaling. So run it only on a machine that nobody works at, such as a virtual one. It starts one app for each of its 21 checks, does what a person would do, and compares pictures of the screen and what the app printed with what should be there. A check that fails leaves a picture and a text in the folder that the command names, and CI keeps them.
 
 The checks are in `CHECKS` of `checks.rs`:
 
 - A window opens, draws, takes a new size, is maximized and comes back, hides and shows again.
 - A window at rest costs nearly no processor time.
-- A press and typed text arrive, and text goes through the clipboard both ways.
+- A press and typed text arrive, and text and a picture go through the clipboard both ways.
+- A PNG that lies about its size and a picture without a PNG paste nothing.
 - A second window opens and closes, and closing the first one ends the app.
 - A transparent window shows what is behind it.
 - Menus leave their window, take the keys, and close with their window.

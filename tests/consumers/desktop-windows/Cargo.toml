@@ -7,7 +7,7 @@ publish = false
 
 [dependencies]
 png = { version = "0.18.1", default-features = false }
-smudge = { path = "../../../crates/smudge", default-features = false, features = ["window", "bundled-fonts"] }
+smudge = { path = "../../../crates/smudge", default-features = false, features = ["window", "bundled-fonts", "image"] }
 
 # Standalone, so the crates that only this program names stay out of the
 # workspace.

@@ -97,6 +97,8 @@ use crate::renderer::RendererChoice;
 ))]
 use crate::wayland_data_device::WaylandDataDevice;
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod clipboard;
 #[cfg(not(target_arch = "wasm32"))]
 mod drag;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -231,6 +233,8 @@ impl Prepared {
         #[cfg(not(target_arch = "wasm32"))]
         let lets_through = cfg!(any(target_os = "windows", target_os = "macos"))
             && self.setup.renderer != RendererChoice::Gpu;
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let images = clipboard::Images::new(self.waker.clone());
         // The web loop takes the state by value, so nothing mutates it here.
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut platform = Platform {
@@ -242,6 +246,8 @@ impl Prepared {
             monitors: Rc::default(),
             #[cfg(not(target_arch = "wasm32"))]
             drag: Rc::default(),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            images,
             #[cfg(not(target_arch = "wasm32"))]
             monitors_may_change: false,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -368,6 +374,9 @@ struct Platform {
     /// The drag that left a window.
     #[cfg(not(target_arch = "wasm32"))]
     drag: drag::SharedDrag,
+    /// The images on their way to and from the clipboard.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    images: clipboard::SharedImages,
     /// Whether an event since the loop last slept can have changed the
     /// monitors or the one a window is on.
     #[cfg(not(target_arch = "wasm32"))]
@@ -484,6 +493,10 @@ impl Platform {
         #[cfg(not(target_arch = "wasm32"))]
         {
             window.drag = Rc::clone(&self.drag);
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            window.images = Some(Rc::clone(&self.images));
         }
         #[cfg(all(
             feature = "wayland",
@@ -612,6 +625,8 @@ impl Platform {
             }
         }
         if driver.closing() {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            self.images.borrow_mut().finish(event_loop);
             event_loop.exit();
         }
     }
@@ -917,6 +932,8 @@ fn open_window(
         monitors: Rc::clone(monitors),
         #[cfg(not(target_arch = "wasm32"))]
         drag: Rc::default(),
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        images: None,
         #[cfg(not(target_arch = "wasm32"))]
         mouse_is_down: false,
         #[cfg(not(target_arch = "wasm32"))]
@@ -1099,6 +1116,10 @@ pub(crate) struct WinitWindow {
     /// The drag that left a window of the run.
     #[cfg(not(target_arch = "wasm32"))]
     drag: drag::SharedDrag,
+    /// The images on their way to and from the clipboard, which the first window
+    /// hands to the app.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    images: Option<clipboard::SharedImages>,
     /// Whether the primary button of the mouse went down here last, and not a finger.
     #[cfg(not(target_arch = "wasm32"))]
     mouse_is_down: bool,
@@ -1860,7 +1881,7 @@ impl WinitWindow {
         #[cfg(target_arch = "wasm32")]
         return Box::new(self.browser_clipboard.clone());
         #[cfg(not(target_arch = "wasm32"))]
-        crate::clipboard::open(|| {
+        let system = crate::clipboard::open(|| {
             #[cfg(all(
                 feature = "wayland",
                 unix,
@@ -1885,8 +1906,16 @@ impl WinitWindow {
                 ))
             )))]
             None
-        })
-        .unwrap_or_else(|| Box::new(MemoryClipboard::default()))
+        });
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let system = match (system, self.images.clone()) {
+            (Some(text), Some(images)) => {
+                Some(Box::new(clipboard::SystemClipboard { text, images }) as Box<dyn Clipboard>)
+            }
+            (system, _) => system,
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        system.unwrap_or_else(|| Box::new(MemoryClipboard::default()))
     }
 
     /// Hands the desktop's or the page's colors to `app`, now or as soon as
@@ -1943,6 +1972,12 @@ impl ApplicationHandler for Platform {
     /// Hands `event` to the window it is for. What still arrives for a hidden window
     /// changes only the state of the keyboard.
     fn window_event(&mut self, event_loop: &dyn ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if let WindowEvent::DataTransferReceived { serial, value, .. } = &event
+            && self.images.borrow_mut().hear(*serial, &**value)
+        {
+            return;
+        }
         let Some(driver) = self.driver.as_mut() else {
             return;
         };
@@ -2115,6 +2150,8 @@ impl ApplicationHandler for Platform {
     /// other work of the system comes before it.
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.proxy_wake_up(event_loop);
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        self.images.borrow_mut().serve(event_loop);
         let Some(driver) = self.driver.as_mut() else {
             return;
         };

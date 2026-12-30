@@ -75,6 +75,18 @@ pub const CHECKS: &[(&str, Check)] = &[
         "a_text_without_a_taker_is_refused",
         a_text_without_a_taker_is_refused,
     ),
+    (
+        "a_picture_goes_through_the_clipboard",
+        a_picture_goes_through_the_clipboard,
+    ),
+    (
+        "a_picture_that_lies_about_its_size_pastes_nothing",
+        a_picture_that_lies_about_its_size_pastes_nothing,
+    ),
+    (
+        "a_picture_without_a_png_pastes_nothing",
+        a_picture_without_a_png_pastes_nothing,
+    ),
 ];
 
 /// Where a check runs. Its app ends with it.
@@ -107,6 +119,14 @@ impl<'a> Stage<'a> {
             Ok(lines) => lines.iter().for_each(|line| println!("        {line}")),
             Err(error) => println!("        no state of the app: {error}"),
         }
+    }
+
+    /// Returns the path of a file beside the screenshot.
+    fn file(&self, name: &str) -> Result<String, String> {
+        let path = self.scratch.with_file_name(name);
+        path.into_os_string()
+            .into_string()
+            .map_err(|_| String::from("the path is no text"))
     }
 
     /// Asks the app for something.
@@ -382,6 +402,65 @@ fn drag_words(stage: &mut Stage, kind: &str) -> Result<Program, String> {
     stage.shows(app::SECOND, Some(app::SECOND_SIZE))?;
     desktop::drag((640, 170), (102, 250))?;
     Ok(words)
+}
+
+fn a_picture_goes_through_the_clipboard(stage: &mut Stage) -> Result<(), String> {
+    desktop::set_clipboard("nothing yet")?;
+    let file = stage.file("picture.png")?;
+    let app = stage.start("picture")?;
+    press_window(app)?;
+    desktop::shortcut('c')?;
+    app.wait_for("copied true", PATIENCE)?;
+    let end = Instant::now() + PATIENCE;
+    while desktop::clipboard()? != app::CAPTION {
+        if Instant::now() >= end {
+            return Err("the caption is not on the clipboard after the copy".into());
+        }
+    }
+    desktop::save_picture(&file)?;
+    let copied = shot::read_picture(&file)
+        .map_err(|error| format!("the copied picture is unreadable: {error}"))?;
+    if copied != (2, app::PICTURE.to_vec()) {
+        return Err(format!("the other program got the pixels {copied:?}"));
+    }
+    let mut pixels = app::PICTURE;
+    pixels.rotate_left(4);
+    pastes(stage, 2, &pixels, desktop::copy_picture)?;
+    let app = stage.app.as_mut().ok_or("the app is gone")?;
+    app.wait_for(&app::pasted(2, &pixels), PATIENCE)
+}
+
+fn a_picture_that_lies_about_its_size_pastes_nothing(stage: &mut Stage) -> Result<(), String> {
+    press_window(stage.start("picture")?)?;
+    for side in [16_000, 60_000] {
+        pastes(stage, side, &app::PICTURE, desktop::copy_picture)?;
+        let app = stage.app.as_mut().ok_or("the app is gone")?;
+        app.wait_for("pasted nothing", PATIENCE)?;
+    }
+    pastes(stage, 2, &app::PICTURE, desktop::copy_picture)?;
+    let app = stage.app.as_mut().ok_or("the app is gone")?;
+    app.wait_for(&app::pasted(2, &app::PICTURE), PATIENCE)
+}
+
+fn a_picture_without_a_png_pastes_nothing(stage: &mut Stage) -> Result<(), String> {
+    press_window(stage.start("picture")?)?;
+    pastes(stage, 2, &app::PICTURE, desktop::copy_bitmap)?;
+    let app = stage.app.as_mut().ok_or("the app is gone")?;
+    app.wait_for("pasted nothing", PATIENCE)
+}
+
+/// Lets another program `copy` a square picture, and the app paste it.
+fn pastes(
+    stage: &Stage,
+    side: u32,
+    pixels: &[u8],
+    copy: fn(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let file = stage.file("picture.png")?;
+    shot::write_picture(&file, side, pixels)
+        .map_err(|error| format!("the picture was not written: {error}"))?;
+    copy(&file)?;
+    desktop::shortcut('v')
 }
 
 /// Opens a menu beside a window and one beside that.

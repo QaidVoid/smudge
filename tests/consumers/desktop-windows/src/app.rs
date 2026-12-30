@@ -9,8 +9,11 @@ use std::rc::Rc;
 use smudge::commands::{self, WindowHandle, WindowLevel};
 use smudge::core::channel::channel;
 use smudge::core::drag::{DragActions, DragPayload};
+use smudge::core::image::Image;
+use smudge::core::input::{ClipboardAction, Handled};
 use smudge::core::reactive::Owner;
 use smudge::core::window::{PopupPlace, PopupSide, SurfaceRole};
+use smudge::image::{copy_image_with_text, paste_image};
 use smudge::prelude::*;
 
 use crate::shot::Rgb;
@@ -47,13 +50,21 @@ pub const TEXT: &str = "copied text";
 /// The text that the kind `words` gives away.
 pub const WORDS: &str = "dropped words ";
 
+/// The pixels of a square picture, with straight alpha.
+pub const PICTURE: [u8; 16] = [
+    250, 20, 30, 255, 20, 250, 30, 255, 20, 30, 250, 255, 0, 0, 0, 0,
+];
+/// The text beside the picture that the kind `picture` copies.
+pub const CAPTION: &str = "a small picture";
+
 /// Shows an app of the kind `kind` until its window closes.
 ///
 /// `plain`, `framed` and `fixed` have a window of one color, the last two with a frame
 /// of the system, and `fixed` keeps its size. `empty` and `filled` hold a text field.
 /// `behind` has two colors and stands behind the translucent window that the line
 /// `glass` opens. `source` has a file to drag away, and `target` takes files. `words`
-/// has a text to drag away.
+/// has a text to drag away. `picture` copies a picture and tells the pixels of a pasted
+/// one.
 pub fn run(kind: &str) -> Result<(), PlatformError> {
     let shown = Cell::new(false);
     let options = WindowOptions {
@@ -72,10 +83,11 @@ pub fn run(kind: &str) -> Result<(), PlatformError> {
         ..WindowOptions::default()
     };
     let behind = kind == "behind";
-    let drags = match kind {
+    let content = match kind {
         "source" => Some(source as fn() -> Element<Panel>),
         "target" => Some(target as fn() -> Element<Panel>),
         "words" => Some(words as fn() -> Element<Panel>),
+        "picture" => Some(picture as fn() -> Element<Panel>),
         _ => None,
     };
     let field = match kind {
@@ -92,7 +104,7 @@ pub fn run(kind: &str) -> Result<(), PlatformError> {
         RenderEffect::new(|| println!("maximized {}", smudge::core::window::maximized()));
         RenderEffect::new(|| println!("focus {}", smudge::core::window::focused()));
         RenderEffect::new(|| println!("active {}", smudge::core::window::active()));
-        if let Some(content) = drags {
+        if let Some(content) = content {
             return content().into_any();
         }
         match field {
@@ -152,6 +164,28 @@ fn words() -> Element<Panel> {
         .drag_source(|| 8_u8)
         .drag_out(|| DragPayload::Text(String::from(WORDS)), DragActions::COPY)
         .on_drag_end(|taken| println!("end {taken}"))
+}
+
+fn picture() -> Element<Panel> {
+    let image = Image::from_straight_rgba(2, 2, PICTURE.to_vec()).expect("the pixels fill it");
+    pane(FIRST).focusable().on_clipboard(move |action| {
+        match action {
+            ClipboardAction::Copy => {
+                println!("copied {}", copy_image_with_text(&image, CAPTION));
+            }
+            ClipboardAction::Paste => paste_image(|image| match image {
+                Some(image) => println!("{}", pasted(image.width(), image.pixels())),
+                None => println!("pasted nothing"),
+            }),
+            ClipboardAction::Cut => return Handled::No,
+        }
+        Handled::Yes
+    })
+}
+
+/// Returns what the kind `picture` prints about a pasted picture.
+pub fn pasted(width: u32, pixels: &[u8]) -> String {
+    format!("pasted {width} {pixels:?}")
 }
 
 fn target() -> Element<Panel> {

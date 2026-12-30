@@ -433,7 +433,7 @@ The mark never hides the text from an app that pastes it.
 
 ### Images on the clipboard
 
-With the `image` feature an app copies and pastes images on Wayland, on X11 and on the web. `copy_image` puts an `Image` on the clipboard, and `copy_image_with_text` adds a text for programs that take no images. `paste_image` calls you with the image, or with `None` if there is none that the app can decode.
+With the `image` feature an app copies and pastes images on Linux, on Windows, on macOS and on the web. `copy_image` puts an `Image` on the clipboard, and `copy_image_with_text` adds a text for programs that take no images. `paste_image` calls you with the image, or with `None` if there is none that the app can decode.
 
 ```rust
 use smudge::core::image::Image;
@@ -469,10 +469,10 @@ let frame = panel()
     .child(image(move || shown.get()));
 ```
 
-- **Formats.** Other programs get a PNG. A paste takes a PNG, and WebP, JPEG, GIF or ICO where the app has the feature with that decoder.
-- **Nothing waits for a paste.** The bytes come and are decoded beside the app, and the callback runs in a later frame. An image that the app itself copied comes back at once. In a browser the decoding runs on the page's only thread.
+- **Formats.** Other programs get a PNG. A paste takes a PNG, and WebP, JPEG, GIF or ICO where the app has the feature with that decoder. On Windows and macOS it takes only a PNG, and a program that copies no PNG pastes nothing.
+- **Nothing waits for a paste.** The bytes come and are decoded beside the app, and the callback runs in a later frame. An image that the app itself copied comes back at once. On Windows and macOS it does so only until the system has it, and then it is decoded like any other one. In a browser the decoding runs on the page's only thread.
 - **A pasted image comes from a stranger.** It may have 64 MiB of encoded bytes, 16,384 pixels on a side and 256 MiB of decoded pixels. Smudge checks the size that the image claims before it reserves memory. An image that is damaged, too large, or stops halfway for five seconds gives `None`.
-- **A copy is encoded when another program asks for it,** on a thread of its own. The other program waits until the whole PNG is there and never gets a part of it as if it were all. An app that ends first stays for up to two seconds for those who already asked. After that they get no image. In a browser the copy encodes the image at once, which holds up the page for a large one.
+- **A copy is encoded when another program asks for it,** on a thread of its own. The other program waits until the whole PNG is there and never gets a part of it as if it were all. An app that ends first stays for up to two seconds for those who already asked. After that they get no image. Windows and macOS keep the image after the app ended, so there the encoding starts with the copy, on a thread of its own too, and other programs see the image once it is done. An app that ends before that waits up to two seconds for it. In a browser the copy encodes the image at once, which holds up the page for a large one.
 
 `copy_image` returns `false` where the system has no way for it, and `paste_image` then gives `None`. See [Known limits](/reference/limits#platforms).
 

@@ -36,8 +36,11 @@ const TYPES: &[&str] = &[
 /// Call it in an event handler. Other programs get the pixels of the image as a PNG,
 /// which is made on a thread of its own once one of them asks. That program waits until
 /// all of it is there. An app that ends gives those who already asked up to two seconds to
-/// take the image. The app itself pastes the same [`Image`] back. A web page encodes the
-/// image at once instead, which holds the page up for a large one.
+/// take the image. The app itself pastes the same [`Image`] back.
+///
+/// Windows and macOS keep the image themselves. Its PNG is made right after the copy
+/// there, on a thread too, and other programs see the image once it is done. A web page
+/// encodes the image at once, which holds the page up for a large one.
 ///
 /// ```
 /// use smudge_core::image::Image;
@@ -96,8 +99,9 @@ fn copy(image: &Image, text: Option<String>) -> bool {
 /// is none that the app can decode.
 ///
 /// Call it in an event handler. A PNG always works, and the other formats with the
-/// features that turn on their decoders. `done` runs before this function returns if the
-/// app itself copied the image. Else it runs in a later frame, in the owner that calls
+/// features that turn on their decoders. On Windows and macOS only a PNG works. `done`
+/// runs before this function returns if the clipboard still has the image of the app
+/// itself. Else it runs in a later frame, in the owner that calls
 /// this function, and never if that owner goes first.
 ///
 /// The image comes from another program, so it has limits: 64 MiB of encoded bytes,

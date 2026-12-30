@@ -8,6 +8,9 @@
 //   shortcut <letter>   presses a letter with Command
 //   read-clipboard      prints the text on the clipboard
 //   write-clipboard <text>
+//   read-picture <file>   writes the PNG on the clipboard into a file
+//   write-picture <file>  puts the bytes of a file on the clipboard as a PNG
+//   write-bitmap <file>   puts a picture on the clipboard as a TIFF alone
 //   state <process>     tells whether a process is the active app
 //   close <process>     presses the close button of the window of a process
 import AppKit
@@ -157,6 +160,16 @@ case "read-clipboard":
 case "write-clipboard":
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text(2), forType: .string)
+case "read-picture":
+    guard let png = NSPasteboard.general.data(forType: .png) else { fail("the clipboard has no PNG") }
+    try png.write(to: URL(fileURLWithPath: text(2)))
+case "write-picture":
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setData(try Data(contentsOf: URL(fileURLWithPath: text(2))), forType: .png)
+case "write-bitmap":
+    guard let tiff = NSImage(contentsOfFile: text(2))?.tiffRepresentation else { fail("the file has no picture") }
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setData(tiff, forType: .tiff)
 case "close":
     guard let window = bounds(of: number(2)) else { fail("the process has no window") }
     press(CGPoint(x: window.minX + 17, y: window.minY + 15))

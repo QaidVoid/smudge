@@ -1,10 +1,10 @@
 //! Screenshots and the colors in them.
 
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Write};
 use std::path::Path;
 
-use png::{Decoder, Transformations};
+use png::{BitDepth, ColorType, Decoder, Encoder, Transformations};
 
 use crate::desktop;
 
@@ -56,6 +56,32 @@ impl Shot {
         let row = self.pixels.chunks_exact(self.width).nth(y)?;
         row.get(x).copied()
     }
+}
+
+/// Returns the width of the PNG file `path` and its pixels with their alpha.
+pub fn read_picture(path: &str) -> Result<(u32, Vec<u8>), Box<dyn std::error::Error>> {
+    let mut reader = Decoder::new(BufReader::new(File::open(path)?)).read_info()?;
+    let mut bytes = vec![0; reader.output_buffer_size().ok_or("it is too large")?];
+    let info = reader.next_frame(&mut bytes)?;
+    bytes.truncate(info.buffer_size());
+    Ok((info.width, bytes))
+}
+
+/// Writes a square picture into the PNG file `path`, with the `pixels` that are there
+/// even if that is not all of them.
+pub fn write_picture(
+    path: &str,
+    side: u32,
+    pixels: &[u8],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut encoder = Encoder::new(File::create(path)?, side, side);
+    encoder.set_color(ColorType::Rgba);
+    encoder.set_depth(BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    let mut rows = writer.stream_writer()?;
+    rows.write_all(pixels)?;
+    let _ = rows.finish();
+    Ok(())
 }
 
 /// Returns whether no channel of the two colors is more than `tolerance` apart.

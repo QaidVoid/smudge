@@ -9,6 +9,9 @@
 #   shortcut <letter>   presses a letter with Control
 #   read-clipboard      prints the text on the clipboard
 #   write-clipboard <text>
+#   read-picture <file>   writes the PNG on the clipboard into a file
+#   write-picture <file>  puts the bytes of a file on the clipboard as a PNG
+#   write-bitmap <file>   puts a picture on the clipboard as a bitmap alone
 #   close <process>     asks the window of a process to close
 param([string]$Action, [string]$First, [string]$Second, [string]$Third, [string]$Fourth)
 $ErrorActionPreference = 'Stop'
@@ -121,6 +124,24 @@ switch ($Action) {
     }
     'read-clipboard' { Get-Clipboard -Raw }
     'write-clipboard' { Set-Clipboard -Value $First }
+    'read-picture' {
+        Add-Type -AssemblyName System.Windows.Forms
+        $png = [System.Windows.Forms.Clipboard]::GetData('PNG')
+        if ($null -eq $png) { throw 'the clipboard has no PNG' }
+        [System.IO.File]::WriteAllBytes($First, $png.ToArray())
+    }
+    'write-picture' {
+        Add-Type -AssemblyName System.Windows.Forms
+        $png = New-Object System.IO.MemoryStream (, [System.IO.File]::ReadAllBytes($First))
+        $data = New-Object System.Windows.Forms.DataObject
+        $data.SetData('PNG', $false, $png)
+        [System.Windows.Forms.Clipboard]::SetDataObject($data, $true)
+    }
+    'write-bitmap' {
+        Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+        $bitmap = New-Object System.Drawing.Bitmap $First
+        [System.Windows.Forms.Clipboard]::SetImage($bitmap)
+    }
     'computed' {
         $seconds = (Get-Process -Id ([int]$First)).TotalProcessorTime.TotalSeconds
         $seconds.ToString([Globalization.CultureInfo]::InvariantCulture)
