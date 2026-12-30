@@ -457,7 +457,7 @@ The answer is an error whenever the person would not see the notification:
 
 **Channels.** Android lets the person turn off each kind of notifications without the others. An app with more than one kind declares them with `notify::channels` when it starts, and puts a notification into one with `Notification::channel`. A channel needs an id and a name. Android's log names one that lacks either, and the others are declared all the same. One without a channel belongs to a kind that has the name of the app.
 
-On the desktop and in the web each request fails with `NotifyError::Unsupported`, and `notify::supported()` is false.
+Android shows no buttons of a notification. A desktop on Linux or a BSD [posts at once](/guide/windows#notifications), and answers a schedule with `NotifyError::Unsupported`. Elsewhere each request gets that error, and `notify::supported()` is false.
 
 ## Android views in a Smudge app
 

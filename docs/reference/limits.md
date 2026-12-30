@@ -46,7 +46,8 @@ These have no `Capability`:
 | [One instance per app](/guide/windows#one-instance-per-app) | Yes | Yes | Yes | Yes | No | The system does it |
 | [The GPU renderer](/guide/rendering) | Yes | Yes | Yes | Yes | No | The system's canvas draws |
 | [Screen readers](/guide/accessibility) | Yes | Yes | Yes | Yes | No | Yes |
-| [Notifications](/guide/android#notifications), open a link, keep the screen on | No | No | No | No | No | Yes |
+| [Notifications](/guide/windows#notifications) | Through the notification server | Through the notification server | No | No | No | Yes |
+| Open a link, keep the screen on | No | No | No | No | No | Yes |
 | An icon in the tray, shortcuts for the whole desktop | No | No | No | No | No | No |
 
 On the BSDs another library opens the windows. They have what the column of macOS has, but show nothing behind a window and keep every menu inside of it. On Wayland they choose no monitor, place or level but have the window menu.

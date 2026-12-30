@@ -97,6 +97,11 @@ impl<'a> In<'a> {
         In { bytes, at: 0, big }
     }
 
+    /// Returns whether the reading is before `end`.
+    pub(super) fn is_before(&self, end: usize) -> bool {
+        self.at < end
+    }
+
     /// Returns whether everything is read.
     pub(super) fn is_done(&self) -> bool {
         self.at >= self.bytes.len()
@@ -220,11 +225,6 @@ impl<'a> In<'a> {
 impl In<'_> {
     pub(super) fn i32(&mut self) -> Option<i32> {
         self.u32().map(u32::cast_signed)
-    }
-
-    /// Returns whether the reading is before `end`.
-    pub(super) fn is_before(&self, end: usize) -> bool {
-        self.at < end
     }
 }
 

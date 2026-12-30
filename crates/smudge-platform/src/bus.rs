@@ -20,6 +20,7 @@ mod connection;
 mod files;
 #[cfg(all(feature = "kms", target_os = "linux"))]
 pub(crate) mod login;
+pub(crate) mod notices;
 #[cfg(all(feature = "a11y", target_os = "linux"))]
 pub(crate) mod reader;
 mod settings;
@@ -56,6 +57,8 @@ pub(crate) enum Wish {
     /// Ends the reports of that number.
     #[cfg(target_os = "linux")]
     End(u64),
+    /// Posts a notification, or takes one away.
+    Notice(Box<notices::Wish>, NewNotices),
     /// Tells of the windows that assistive technology reads.
     #[cfg(all(feature = "a11y", target_os = "linux"))]
     Reader(reader::Wish),
@@ -67,12 +70,33 @@ impl Wish {
         match self {
             #[cfg(target_os = "linux")]
             Wish::End(_) => true,
+            Wish::Notice(wish, _) => matches!(**wish, notices::Wish::Cancel(_)),
             #[cfg(all(feature = "a11y", target_os = "linux"))]
             Wish::Reader(reader::Wish::Remove(_)) => true,
             _ => false,
         }
     }
 }
+
+/// The part of the thread that serves the notifications.
+///
+/// The thread knows it only through this trait, and a wish brings the way to make it, so
+/// a program that sends no notification does not contain the code.
+trait Notify {
+    /// Whether nothing shows and nobody waits.
+    fn is_idle(&self) -> bool;
+
+    /// Does what the app wants, or refuses it without a session bus.
+    fn grant(&mut self, bus: Option<&mut Connection>, wish: notices::Wish);
+
+    fn hear(&mut self, bus: &mut Connection, message: &Message<'_>);
+
+    /// Goes on without a session bus.
+    fn lose(&mut self);
+}
+
+/// Makes what serves the notifications.
+pub(crate) struct NewNotices(fn() -> Box<dyn Notify>);
 
 /// What waits for the thread, and the socket that wakes it.
 struct Post {
@@ -181,6 +205,7 @@ struct Loop {
     palettes: Vec<(u64, Deliver<Appearance>)>,
     motions: Vec<(u64, Deliver<bool>)>,
     appearance: Appearance,
+    notices: Option<Box<dyn Notify>>,
     #[cfg(all(feature = "a11y", target_os = "linux"))]
     readers: reader::Readers,
 }
@@ -197,6 +222,7 @@ impl Loop {
             palettes: Vec::new(),
             motions: Vec::new(),
             appearance: Appearance::default(),
+            notices: None,
             #[cfg(all(feature = "a11y", target_os = "linux"))]
             readers: reader::Readers::default(),
         }
@@ -227,7 +253,12 @@ impl Loop {
 
     /// Whether there is no session bus or nobody to report to.
     fn is_done(&self) -> bool {
-        let idle = self.palettes.is_empty() && self.motions.is_empty();
+        let idle = self.palettes.is_empty()
+            && self.motions.is_empty()
+            && self
+                .notices
+                .as_ref()
+                .is_none_or(|notices| notices.is_idle());
         #[cfg(all(feature = "a11y", target_os = "linux"))]
         let idle = idle && self.readers.is_empty();
         idle || self.session.is_none()
@@ -293,6 +324,12 @@ impl Loop {
             Wish::End(id) => {
                 self.palettes.retain(|(own, _)| *own != id);
                 self.motions.retain(|(own, _)| *own != id);
+            }
+            Wish::Notice(wish, new) => {
+                let mut bus = self.session.take().or_else(self.open);
+                let notices = self.notices.get_or_insert_with(new.0);
+                notices.grant(bus.as_mut(), *wish);
+                self.session = bus;
             }
             #[cfg(all(feature = "a11y", target_os = "linux"))]
             Wish::Reader(wish) => {
@@ -361,6 +398,9 @@ impl Loop {
         self.follows_settings = false;
         let waited = !self.is_settled();
         self.asked.clear();
+        if let Some(notices) = &mut self.notices {
+            notices.lose();
+        }
         #[cfg(all(feature = "a11y", target_os = "linux"))]
         self.readers.lose();
         if waited {
@@ -378,6 +418,8 @@ impl Loop {
                 if let Some(at) = at {
                     let (_, asked) = self.asked.swap_remove(at);
                     self.learn(bus, message, asked);
+                } else if let Some(notices) = &mut self.notices {
+                    notices.hear(bus, message);
                 }
             }
             // The portal only broadcasts, so a signal that names this side as its
@@ -397,7 +439,11 @@ impl Loop {
                     self.turn(bus, on);
                 }
             }
-            _ => {}
+            _ => {
+                if let Some(notices) = &mut self.notices {
+                    notices.hear(bus, message);
+                }
+            }
         }
     }
 

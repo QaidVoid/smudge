@@ -538,6 +538,42 @@ mod app_state {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+mod notifying {
+    use smudge::commands::current_handle;
+    use smudge::notify::{self, Notification, NotifyError};
+    use smudge::prelude::*;
+
+    fn inbox(open: WriteSignal<bool>) -> impl IntoElement {
+        let own = current_handle();
+        notify::on_click(move |click| {
+            notify::cancel(&click.notification);
+            if click.action.as_deref() == Some("later") {
+                return;
+            }
+            open.set(true);
+            if let Some(own) = &own {
+                own.focus();
+            }
+        });
+        let problem = RwSignal::new(String::new());
+        let told = problem.clone();
+        column()
+            .child(button("Check for mail").on_press(move || tell(told.clone())))
+            .child(label(move || problem.get()))
+    }
+
+    fn tell(problem: RwSignal<String>) {
+        let note = Notification::new("mail", "New message", "Ada wrote to you.")
+            .action("read", "Read")
+            .action("later", "Later");
+        notify::send(note, move |answer| {
+            let text = answer.err().as_ref().map(NotifyError::to_string);
+            problem.set(text.unwrap_or_default());
+        });
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 mod one_instance {
     use smudge::commands::{self, LayerAttributes, WindowHandle};
     use smudge::core::app::on_activate;

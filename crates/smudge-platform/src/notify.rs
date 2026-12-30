@@ -1,8 +1,9 @@
 //! Notifications that an app posts by itself, at once or every day at a time.
 //!
-//! No network and no server takes part. Only Android does this here. Elsewhere
-//! [`supported`] is false and each request fails with
-//! [`NotifyError::Unsupported`], so shared code needs no `cfg`.
+//! No network takes part. Android does all of it. A desktop on Linux or a BSD posts
+//! at once through its notification server, and has no schedule. Elsewhere
+//! [`supported`] is false and each request fails with [`NotifyError::Unsupported`],
+//! so shared code needs no `cfg`.
 //!
 //! # Examples
 //!
@@ -29,6 +30,35 @@ use smudge_core::reactive::Owner;
 #[cfg(not(target_os = "android"))]
 use smudge_core::timer;
 
+#[cfg(all(
+    feature = "_window",
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+#[path = "notify/desktop.rs"]
+pub(crate) mod system;
+#[cfg(not(any(
+    target_os = "android",
+    all(
+        feature = "_window",
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    )
+)))]
+#[path = "notify/none.rs"]
+mod system;
+
 /// A notification of the app.
 ///
 /// Its text can be read by whoever sees the lock screen, and a scheduled one
@@ -47,6 +77,9 @@ pub struct Notification {
     pub title: String,
     /// The text below, which can be empty.
     pub body: String,
+    /// The buttons below the text. Android shows none of them, and neither does a
+    /// desktop whose [`Capabilities`] have no actions.
+    pub actions: Vec<Action>,
 }
 
 impl Notification {
@@ -61,7 +94,28 @@ impl Notification {
             channel: None,
             title: title.into(),
             body: body.into(),
+            actions: Vec::new(),
         }
+    }
+
+    /// Adds a button that says `label`. A press on it gives `id` to [`on_click`].
+    ///
+    /// The id `default` stands for a click on the notification itself, so a button
+    /// takes another one.
+    ///
+    /// ```
+    /// use smudge_platform::notify::Notification;
+    ///
+    /// let note = Notification::new("mail", "New message", "From Ada")
+    ///     .action("read", "Mark as read")
+    ///     .action("answer", "Answer");
+    /// ```
+    pub fn action(mut self, id: impl Into<String>, label: impl Into<String>) -> Notification {
+        self.actions.push(Action {
+            id: id.into(),
+            label: label.into(),
+        });
+        self
     }
 
     /// Puts it into the [`Channel`] with this id.
@@ -76,6 +130,67 @@ impl fmt::Debug for Notification {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("Notification")
     }
+}
+
+/// A button of a notification.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Action {
+    /// What tells it apart, which nobody sees.
+    pub id: String,
+    /// What it says.
+    pub label: String,
+}
+
+/// Shows no text, which can belong to the person.
+impl fmt::Debug for Action {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Action")
+    }
+}
+
+/// A click on a notification of the app, which [`on_click`] receives.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Click {
+    /// The id of the [`Notification`].
+    pub notification: String,
+    /// The id of the [`Action`] whose button was pressed, or none for a click on the
+    /// notification itself.
+    pub action: Option<String>,
+    /// What lets a window of the app come to the front on Wayland, if the server gave
+    /// it. `wayland::focus_with` takes it.
+    pub token: Option<String>,
+}
+
+impl Click {
+    /// Describes a click on the notification itself.
+    pub fn new(notification: impl Into<String>) -> Click {
+        Click {
+            notification: notification.into(),
+            action: None,
+            token: None,
+        }
+    }
+}
+
+/// Shows no id and no token, which can belong to the person.
+impl fmt::Debug for Click {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Click")
+    }
+}
+
+/// What the system does with a notification.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Capabilities {
+    /// It shows the buttons. A desktop without this tells of no clicks either.
+    pub actions: bool,
+    /// It shows the text below the first line.
+    pub body: bool,
+    /// It keeps the notification until the person has seen it.
+    pub persistence: bool,
 }
 
 /// When a scheduled notification appears.
@@ -177,11 +292,13 @@ impl fmt::Display for NotifyError {
 
 impl Error for NotifyError {}
 
-/// Whether this system posts notifications through this module, which only
-/// Android does.
+/// Whether this system posts notifications through this module.
+///
+/// It is true on a desktop of Linux and the BSDs, also for one without a notification
+/// server, which [`capabilities`] tells apart.
 #[cfg(not(target_os = "android"))]
 pub fn supported() -> bool {
-    false
+    system::SUPPORTED
 }
 
 /// Declares the kinds of notifications that the app has. It does nothing here,
@@ -191,22 +308,36 @@ pub fn channels(channels: &[Channel]) {
     let _ = channels;
 }
 
+/// Asks what the system does with a notification, and calls `on_result` once.
+///
+/// `on_result` runs later in the scope that asked, and goes away with it. It gets
+/// [`NotifyError::Unavailable`] on a desktop without a notification server, and after
+/// 25 seconds without an answer. While no app runs, it is called at once.
+#[cfg(not(target_os = "android"))]
+pub fn capabilities(on_result: impl FnOnce(Result<Capabilities, NotifyError>) + 'static) {
+    system::capabilities(on_result);
+}
+
 /// Posts a notification now, and calls `on_result` once.
 ///
-/// It always gets [`NotifyError::Unsupported`] here, because only Android posts
-/// one this way. `on_result` runs later in the scope that asked, and goes away
-/// with it. While no app runs, it is called at once.
+/// One with an id that shows already takes its place. `on_result` runs later in the
+/// scope that asked, and goes away with it. It gets [`NotifyError::Unavailable`] on a
+/// desktop without a notification server, and after 25 seconds without an answer.
+/// While no app runs, it is called at once.
+///
+/// The server decides how long the notification shows, and the channel does not
+/// matter there. The notification stays when the app ends, but its clicks go nowhere
+/// then.
 #[cfg(not(target_os = "android"))]
 pub fn send(notification: Notification, on_result: impl FnOnce(Result<(), NotifyError>) + 'static) {
-    drop(notification);
-    unsupported(on_result);
+    system::send(notification, on_result);
 }
 
 /// Has a notification posted at the times of `when`, also while the app does not
 /// run, and calls `on_result` once.
 ///
-/// It always gets [`NotifyError::Unsupported`] here, because only Android posts
-/// one this way. `on_result` runs later in the scope that asked, and goes away
+/// It always gets [`NotifyError::Unsupported`] here, because only Android has
+/// schedules. `on_result` runs later in the scope that asked, and goes away
 /// with it. While no app runs, it is called at once.
 #[cfg(not(target_os = "android"))]
 pub fn schedule(
@@ -218,30 +349,44 @@ pub fn schedule(
     unsupported(on_result);
 }
 
-/// Ends the schedule of the notification with this id, and takes it away where
-/// it shows. It does nothing here, because only Android has any.
+/// Takes the notification with this id away where it shows. One that waits for its
+/// turn does not show any more, and its `on_result` gets [`NotifyError::Unavailable`].
 #[cfg(not(target_os = "android"))]
 pub fn cancel(id: &str) {
-    let _ = id;
+    system::cancel(id);
 }
 
-/// Calls `on_tap` with the id of each notification that the person taps. It does
-/// nothing here, because only Android has any.
+/// Calls `on_click` with each click on a notification or one of its buttons, in the
+/// scope that called this.
+///
+/// Clicks wait while nothing listens, up to 64, and each arrives once. A new
+/// `on_click` takes the place of the one before it, and of the one that [`on_tap`]
+/// set. While no app runs, this drops `on_click`.
+#[cfg(not(target_os = "android"))]
+pub fn on_click(on_click: impl Fn(Click) + 'static) {
+    system::on_click(on_click);
+}
+
+/// Calls `on_tap` with the id of each notification that the person clicks, and leaves
+/// out the clicks on buttons. [`on_click`] hears those as well.
 #[cfg(not(target_os = "android"))]
 pub fn on_tap(on_tap: impl Fn(&str) + 'static) {
-    drop(on_tap);
+    on_click(move |click| {
+        if click.action.is_none() {
+            on_tap(&click.notification);
+        }
+    });
 }
 
 #[cfg(not(target_os = "android"))]
-fn unsupported(on_result: impl FnOnce(Result<(), NotifyError>) + 'static) {
-    let answer = Err(NotifyError::Unsupported);
+fn unsupported<T: 'static>(on_result: impl FnOnce(Result<T, NotifyError>) + 'static) {
     if Owner::app_scope().is_none() {
-        return on_result(answer);
+        return on_result(Err(NotifyError::Unsupported));
     }
     let mut on_result = Some(on_result);
     timer::after(Duration::ZERO, move || {
         if let Some(on_result) = on_result.take() {
-            on_result(answer);
+            on_result(Err(NotifyError::Unsupported));
         }
     });
 }

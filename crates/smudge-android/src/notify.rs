@@ -13,7 +13,9 @@ use std::time::Duration;
 
 use smudge_core::reactive::{Owner, WeakOwner, provide_context};
 use smudge_core::timer;
-use smudge_platform::notify::{Channel, Importance, Notification, NotifyError, Schedule};
+use smudge_platform::notify::{
+    Capabilities, Channel, Click, Importance, Notification, NotifyError, Schedule,
+};
 
 use crate::bridge::{Bridge, Reply, bridge};
 
@@ -53,6 +55,16 @@ pub fn channels(channels: &[Channel]) {
         write_text(&mut message, &channel.name);
     }
     notify.call("channels", &message, |_| {});
+}
+
+/// Tells what Android does with a notification, and calls `on_result` once, at once.
+///
+/// It shows the text and keeps the notification until the person has seen it. It shows
+/// none of the [`actions`](Notification::actions).
+pub fn capabilities(on_result: impl FnOnce(Result<Capabilities, NotifyError>) + 'static) {
+    let mut can = Capabilities::default();
+    (can.body, can.persistence) = (true, true);
+    on_result(Ok(can));
 }
 
 /// Posts a notification now, and calls `on_result` once.
@@ -121,6 +133,12 @@ pub fn cancel(id: &str) {
     if let Some((notify, _)) = Notify::here() {
         notify.call("cancel", id.as_bytes(), |_| {});
     }
+}
+
+/// Calls `on_click` with each tap on a notification, as [`on_tap`] does, whose place it
+/// takes. No click has an action or a token here.
+pub fn on_click(on_click: impl Fn(Click) + 'static) {
+    on_tap(move |id| on_click(Click::new(id)));
 }
 
 /// Calls `on_tap` with the id of each notification that the person taps, in the

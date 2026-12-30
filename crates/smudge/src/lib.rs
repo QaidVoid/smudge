@@ -256,12 +256,16 @@ pub use smudge_platform::files;
 
 /// Notifications that an app posts by itself, at once or every day at a time.
 ///
-/// Only Android does this through these functions. Elsewhere each request fails,
-/// so shared code needs no `cfg`.
+/// Android does all of it, and a desktop of Linux or a BSD posts at once. Elsewhere
+/// each request fails, so shared code needs no `cfg`.
 #[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "android"))]
 pub mod notify {
-    pub use smudge_android::notify::{cancel, channels, on_tap, schedule, send, supported};
-    pub use smudge_platform::notify::{Channel, Importance, Notification, NotifyError, Schedule};
+    pub use smudge_android::notify::{
+        cancel, capabilities, channels, on_click, on_tap, schedule, send, supported,
+    };
+    pub use smudge_platform::notify::{
+        Action, Capabilities, Channel, Click, Importance, Notification, NotifyError, Schedule,
+    };
 }
 
 #[cfg(all(any(feature = "wayland", feature = "x11"), not(target_os = "android")))]

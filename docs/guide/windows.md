@@ -499,6 +499,55 @@ An id is good as long as the monitor is connected. To find the monitor again in 
 
 On Wayland an ordinary window can choose its monitor only when it covers the screen, and `commands::supports(Capability::OutputPlacement)` is `false` in an app that starts with an ordinary one. A [layer surface](/guide/shells#where-a-surface-sits) chooses its monitor in any case. Some desktops take the wish only when the window opens. The web and Android list no monitors. [Known limits](/reference/limits) has what the window system does not tell.
 
+## Notifications
+
+`smudge::notify` posts a notification through the notification server of a Linux or BSD desktop. This app tells of a new message, and opens it when the person clicks:
+
+```rust
+use smudge::commands::current_handle;
+use smudge::notify::{self, Notification, NotifyError};
+use smudge::prelude::*;
+
+fn inbox(open: WriteSignal<bool>) -> impl IntoElement {
+    let own = current_handle();
+    notify::on_click(move |click| {
+        notify::cancel(&click.notification);
+        if click.action.as_deref() == Some("later") {
+            return;
+        }
+        open.set(true);
+        if let Some(own) = &own {
+            own.focus();
+        }
+    });
+    let problem = RwSignal::new(String::new());
+    let told = problem.clone();
+    column()
+        .child(button("Check for mail").on_press(move || tell(told.clone())))
+        .child(label(move || problem.get()))
+}
+
+fn tell(problem: RwSignal<String>) {
+    let note = Notification::new("mail", "New message", "Ada wrote to you.")
+        .action("read", "Read")
+        .action("later", "Later");
+    notify::send(note, move |answer| {
+        let text = answer.err().as_ref().map(NotifyError::to_string);
+        problem.set(text.unwrap_or_default());
+    });
+}
+```
+
+- **The id tells notifications apart.** `send` with an id that shows takes its place, and `cancel` takes it away. An app that posts often with one id leaves one notification and not a pile.
+- **A click** comes with the id of the notification and the one of the button, which is missing for a click on the notification itself. Clicks wait until the app calls `on_click`, up to 64. `on_tap` is the short form for an app without buttons.
+- **Coming to the front is up to the system.** On Wayland, give `click.token` to [`wayland::focus_with`](/guide/shells#ordinary-windows) in place of `focus`. Not every server hands a token over.
+- **What the server can do** differs. `notify::capabilities` tells whether it shows buttons and the text below the title, and whether it keeps a notification that nobody saw. Without buttons there are no clicks either.
+- **An error** is `NotifyError::Unavailable` on a desktop without a server, or with one that does not answer within 25 seconds. Say it in the window then.
+- **The app has to run** to hear a click. A notification stays when the app ends, and its buttons do nothing any more.
+- **Nothing private.** Other people can read the screen. The text is shown as it is, also where the server knows markup.
+
+Windows, macOS and the web answer `NotifyError::Unsupported`, and `notify::supported()` is false there. [Android](/guide/android#notifications) has schedules and channels besides, which the desktop does without, and shows no buttons.
+
 ## Remembering state between runs
 
 Keep settings and layout in values the app owns. Save logical sizes, not the display's scale factor. `commands::size()` keeps the unmaximized content size even while the window is maximized. `commands::position()` reports the top-left corner when the window system exposes it. Wayland does not report or restore a position, and a tiling compositor can override the saved size. On the web, the window is a canvas. The web version below saves settings and layout without saving desktop geometry.
