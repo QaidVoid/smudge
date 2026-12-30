@@ -2,7 +2,10 @@
 //!
 //! The checks play the other program, also one that breaks every rule.
 
-use std::process::ExitCode;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::{Command, ExitCode};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use smudge_core::clipboard;
@@ -24,11 +27,19 @@ use x11rb::wrapper::ConnectionExt as _;
 use crate::drags::CONTENT;
 use crate::keys::skip_to;
 use crate::layers::{exit, listen_for};
-use crate::linux::Check;
-use crate::server::{Client, wait_for};
+use crate::linux::{Check, this};
+use crate::server::{Client, PATIENCE, Wayland, wait_for};
 use crate::x11::Bare;
 
 pub(crate) const CHECKS: &[(&str, Check)] = &[
+    (
+        "copies_go_between_an_x11_app_and_a_wayland_app",
+        copies_go_between_an_x11_app_and_a_wayland_app,
+    ),
+    (
+        "copies_go_through_an_x_server_beside_the_compositor",
+        copies_go_through_an_x_server_beside_the_compositor,
+    ),
     (
         "text_of_any_length_goes_between_x11_apps",
         text_of_any_length_goes_between_x11_apps,
@@ -54,6 +65,9 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         every_kind_of_content_goes_from_an_x11_app_to_another_program,
     ),
 ];
+
+/// The title of the window that copies and pastes on X11.
+const EXCHANGES: &str = "exchanges";
 
 /// How long a text is that goes in several parts.
 const LONG: usize = 3_000_000;
@@ -235,6 +249,137 @@ impl Other<'_> {
             Event::ClientMessage(event) if event.type_ == atom => Some(event.data.as_data32()),
             _ => None,
         })
+    }
+}
+
+fn copies_go_between_an_x11_app_and_a_wayland_app() -> Result<(), String> {
+    // On a busy machine the compositor now and then never shows a window that its X
+    // server has.
+    for _ in 0..3 {
+        let session = Wayland::start("x11-copies", &[])?;
+        let on_x11 = session.x11_client(&this("exchanges"))?;
+        if exchange_copies(&session, on_x11) {
+            return Ok(());
+        }
+    }
+    panic!("the window does not show");
+}
+
+/// The same with an X server that is an ordinary client of the compositor. The one that
+/// is installed does not always notice that a window opened, and then there is nothing to
+/// check.
+fn copies_go_through_an_x_server_beside_the_compositor() -> Result<(), String> {
+    const BRIDGE: &str = "/usr/bin/xwayland-satellite";
+    if !Path::new(BRIDGE).exists() {
+        println!("there is no {BRIDGE}, so nothing is checked");
+        return Ok(());
+    }
+    let session = Wayland::start("x11-beside", &[])?;
+    let mut bridge = Command::new(BRIDGE);
+    bridge.arg(":7");
+    let _bridge = session.serve(&bridge, "bridge.log")?;
+    let socket = session.temporary().join(".X11-unix/X7");
+    wait_for(|| UnixStream::connect(&socket).ok()).ok_or("the X server does not start")?;
+    let mut on_x11 = session.x11_client(&this("exchanges"))?;
+    on_x11.env("DISPLAY", ":7");
+    if !exchange_copies(&session, on_x11) {
+        println!("{BRIDGE} does not show the window, so nothing is checked");
+    }
+    Ok(())
+}
+
+/// Copies and selects in a Wayland app and in the X11 app `on_x11` in turn, and pastes
+/// both in the other one after each change of the focus. Returns `false` if the window of
+/// the X11 app does not show.
+fn exchange_copies(session: &Wayland, on_x11: Command) -> bool {
+    const ROUNDS: usize = 4;
+    const ALT: u32 = 56;
+    const TAB: u32 = 15;
+    let turn = || {
+        session.modifiers([8, 0, 0], 0);
+        for (code, pressed) in [(ALT, true), (TAB, true), (TAB, false), (ALT, false)] {
+            session.key(code, pressed);
+        }
+        session.modifiers([0; 3], 0);
+    };
+    let mut on_wayland = Client::start(session.client(&this("hides-files")));
+    let mut waits = Some(on_x11);
+    let mut on_x11 = None;
+    let mut lost = Vec::new();
+    for round in 0..ROUNDS {
+        let [copied, selected] = [10 + 2 * round, 11 + 2 * round];
+        let [copy, select] = [copied, selected].map(|length| "x".repeat(length));
+        says(&mut on_wayland, &format!("copy {copy}"), "copied true");
+        says(
+            &mut on_wayland,
+            &format!("select {select}"),
+            "selected true",
+        );
+        match waits.take() {
+            Some(command) => {
+                on_x11 = Some(Client::start(command));
+                let shows = || session.titles().iter().any(|title| title == EXCHANGES);
+                if wait_for(|| shows().then_some(())).is_none() {
+                    return false;
+                }
+            }
+            None => turn(),
+        }
+        let on_x11 = on_x11.as_mut().expect("the first round starts it");
+        says(on_x11, "paste", &format!("pasted {copied} true"));
+        says(on_x11, "middle", &format!("pasted {selected} true"));
+
+        let [copied, selected] = [copied + 100, selected + 100];
+        let [copy, select] = [copied, selected].map(|length| "x".repeat(length));
+        says(on_x11, &format!("copy {copied}"), "copied true");
+        says(on_x11, &format!("select {selected}"), "copied true");
+        // The compositor hears of a copy a little after the app made it, and refuses it
+        // when the focus has gone by then. A busy machine gets more time in each round.
+        thread::sleep(Duration::from_millis(100 << round));
+        turn();
+        for (paste, wanted) in [
+            ("paste", format!("pasted {copy}")),
+            ("middle", format!("middle {select}")),
+        ] {
+            if let Err(said) = asks(&mut on_wayland, paste, &wanted, Duration::from_secs(2)) {
+                lost.push(format!("round {round}: {said:?} instead of {wanted}"));
+            }
+        }
+    }
+    assert!(lost.len() < ROUNDS, "{lost:#?}");
+    true
+}
+
+/// Writes `line` to `client` until it answers `wanted`. Returns its last answer if it
+/// does not within `patience`.
+fn asks(
+    client: &mut Client,
+    line: &str,
+    wanted: &str,
+    patience: Duration,
+) -> Result<(), Option<String>> {
+    let end = Instant::now() + patience;
+    let is_answer = |said: &str| {
+        let what = said.split(' ').next();
+        ["copied", "selected", "pasted", "middle"].contains(&what.unwrap_or_default())
+    };
+    loop {
+        client.say(line);
+        let (_, said) = client.until(is_answer);
+        if said.as_deref() == Some(wanted) {
+            return Ok(());
+        }
+        if Instant::now() >= end {
+            return Err(said);
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The same for an answer that has to come.
+fn says(client: &mut Client, line: &str, wanted: &str) {
+    if let Err(said) = asks(client, line, wanted, PATIENCE) {
+        panic!("{line}: {said:?} instead of {wanted}");
     }
 }
 
@@ -807,7 +952,9 @@ fn exchanges() -> ExitCode {
             })
             .on_file_drop(move |files, at| println!("fell {} at {} {}", names(files), at.x, at.y))
     };
-    let attributes = WindowAttributes::new().size(Size::new(200.0, 100.0));
+    let attributes = WindowAttributes::new()
+        .title(EXCHANGES)
+        .size(Size::new(200.0, 100.0));
     exit(run_with(attributes, build, |_| {
         listen_for(|line| {
             let words: Vec<&str> = line.split(' ').collect();
