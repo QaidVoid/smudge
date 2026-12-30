@@ -177,7 +177,8 @@ const ROUNDING: f32 = 0.01;
 /// Build one with [`image`], which binds its source. The widget measures as
 /// the source's natural size over the scale factor. A source that appears,
 /// disappears or changes natural size triggers layout. A swap between
-/// images of the same natural size only repaints the widget.
+/// images of the same natural size only repaints the widget. Like the app it
+/// belongs to, it stays on the thread that built it.
 pub struct ImageView {
     /// The pixels to draw, or `None` while there is nothing to show.
     source: Option<Image>,

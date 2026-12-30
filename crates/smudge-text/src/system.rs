@@ -25,7 +25,8 @@ use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 ///
 /// One system per thread keeps parley's non-`Send` contexts out of shared
 /// state. The system is inert state: creating, replacing or dropping one
-/// touches nothing but this thread.
+/// touches nothing but this thread. It cannot move to another thread, which
+/// makes a system of its own.
 pub struct TextSystem {
     /// The registered fonts and the queries against them.
     pub(crate) fonts: parley::FontContext,
