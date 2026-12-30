@@ -51,6 +51,10 @@ const MOST: usize = 4000;
 /// The checks of this module by their names.
 pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
+        "composed_text_that_comes_again_is_no_news",
+        composed_text_that_comes_again_is_no_news,
+    ),
+    (
         "composed_text_shows_and_only_the_finished_one_counts",
         composed_text_shows_and_only_the_finished_one_counts,
     ),
@@ -1132,6 +1136,24 @@ fn the_panel_of_the_devtools_takes_the_keys_from_the_input_method() -> Result<()
     talk.answer(0, commit("y"), before);
     talk.answer(0, commit("z"), before + 1);
     assert_eq!(talk.said(), [""; 0]);
+    talk.finish();
+    Ok(())
+}
+
+/// An input method that answers each commit with the text it composes would never stop.
+fn composed_text_that_comes_again_is_no_news() -> Result<(), String> {
+    let mut talk = Talk::start("again");
+    talk.reply(preedit("ka"));
+    let commits = talk.serial(0);
+    talk.reply(preedit("ka"));
+    assert_eq!(talk.serial(0), commits, "the same text is news");
+    talk.reply(preedit("kan"));
+    assert!(talk.serial(0) > commits, "another text is no news");
+
+    talk.say("a text other");
+    let commits = talk.serial(0);
+    talk.reply(preedit("kan"));
+    assert!(talk.serial(0) > commits, "the text does not show again");
     talk.finish();
     Ok(())
 }

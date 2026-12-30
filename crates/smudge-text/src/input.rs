@@ -1346,7 +1346,8 @@ impl Editor {
     /// The preedit is not the editor's text: [`Editor::text`] leaves it out
     /// and the bound signal is not written, so a canceled or lost
     /// composition leaves the value as it was. Only [`Editor::commit`] makes
-    /// composing text stick.
+    /// composing text stick. A preedit that is shown already changes nothing, because
+    /// an input method can send it again after every change that it hears of.
     ///
     /// Cursor offsets past the end of `text`, or inside one of its
     /// characters, which a broken input method could report, are clamped or
@@ -1356,12 +1357,43 @@ impl Editor {
             self.cancel_compose();
             return;
         }
+        let (text, cursor) = self.shown_preedit(text, cursor);
+        if self.shows_preedit(&text, cursor) {
+            return;
+        }
         let kind = if self.is_composing() || self.selection().is_empty() {
             EditorChangeKind::Selection
         } else {
             EditorChangeKind::Text
         };
-        self.change(kind, || self.show_preedit(text, cursor));
+        self.change(kind, || self.show_preedit(&text, cursor));
+    }
+
+    /// Returns `text` as the editor shows it while it is composed, with `cursor` on
+    /// whole characters of that. A masked editor shows a bullet for each grapheme.
+    fn shown_preedit<'a>(
+        &self,
+        text: &'a str,
+        cursor: Option<(usize, usize)>,
+    ) -> (Cow<'a, str>, Option<(usize, usize)>) {
+        let cursor =
+            cursor.map(|(anchor, focus)| (char_boundary(text, anchor), char_boundary(text, focus)));
+        if !self.is_masked() {
+            return (Cow::Borrowed(text), cursor);
+        }
+        let bullets = |byte| grapheme_index(text, byte) * MASK.len_utf8();
+        (
+            Cow::Owned(mask_of(text)),
+            cursor.map(|(anchor, focus)| (bullets(anchor), bullets(focus))),
+        )
+    }
+
+    /// Returns whether the composition already shows `text` and `cursor`.
+    fn shows_preedit(&self, text: &str, cursor: Option<(usize, usize)>) -> bool {
+        self.compose.borrow().as_ref().is_some_and(|compose| {
+            let buffer = self.buffer.borrow();
+            compose.cursor == cursor && buffer.byte_slice(compose.range.clone()) == *text
+        })
     }
 
     fn show_preedit(&self, text: &str, cursor: Option<(usize, usize)>) {
@@ -1375,20 +1407,6 @@ impl Editor {
             // committed text.
             self.delete_selection();
         }
-        let cursor =
-            cursor.map(|(anchor, focus)| (char_boundary(text, anchor), char_boundary(text, focus)));
-        // A masked editor shows the preedit as bullets too, one for each of
-        // its graphemes, with the cursor on the bullet of its grapheme.
-        let (text, cursor) = if self.is_masked() {
-            let bullets = |byte| grapheme_index(text, byte) * MASK.len_utf8();
-            (
-                Cow::Owned(mask_of(text)),
-                cursor.map(|(anchor, focus)| (bullets(anchor), bullets(focus))),
-            )
-        } else {
-            (Cow::Borrowed(text), cursor)
-        };
-        let text = text.as_ref();
         self.session(|session| {
             let (replaced, start, insertion_affinity) =
                 if let Some(previous) = self.compose.borrow_mut().as_ref() {
