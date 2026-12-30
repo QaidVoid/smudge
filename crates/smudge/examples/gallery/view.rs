@@ -14,7 +14,11 @@ use std::rc::Rc;
 use smudge::core::image::Image;
 use smudge::core::theme::ColorValue;
 use smudge::prelude::*;
-use smudge::widgets::chart::{Axis, Chart, ChartExt, ChartKind, Series, chart};
+use smudge::widgets::chart::{
+    Axis, Chart, ChartExt, ChartKind, LiveSeries, Series, chart, live_line,
+};
+#[cfg(feature = "terminal")]
+use smudge::widgets::terminal::{TerminalIo, terminal};
 use smudge::widgets::{
     CalendarExt, Command, CommandPaletteExt, ContextMenuExt, Date, Time, TooltipExt, autocomplete,
     checkbox, combobox, command, command_palette, date_field, dropdown, menu, menu_check_item,
@@ -1309,7 +1313,138 @@ pub(crate) fn charts_section(_g: &Gallery) -> Element<Panel> {
                     ),
                 ]),
             ),
+            group("Live", live_specimen()),
         ]),
+    )
+}
+
+/// A live chart of a pulse that lost its signal for a moment.
+fn live_specimen() -> Element<Panel> {
+    let pulse = LiveSeries::new(240);
+    for sample in 0..240_u16 {
+        let beat = f32::from(sample % 40);
+        let value = match sample {
+            130..150 => None,
+            _ if beat < 8.0 => Some(70.0 + 6.0 * (4.0 - (beat - 4.0).abs())),
+            _ => Some(70.0),
+        };
+        pulse.push(value);
+    }
+    column().child(live_line(&pulse).accessible_label("Pulse").height(px(80.0)))
+}
+
+/// Gradients, transforms and filters, which change how a node is drawn and
+/// not how it is laid out.
+pub(crate) fn effects_section(_g: &Gallery) -> Element<Panel> {
+    let sky = || {
+        BoxGradient::linear(160.0)
+            .with_color(ColorToken::ACCENT)
+            .with_color_at(Color::rgb(120, 70, 220), pct(70.0))
+            .with_color(Color::rgb(230, 90, 140))
+    };
+    let tile = |name: &str| {
+        panel()
+            .padding_xy(Size::new(16.0, 12.0))
+            .corner_radius(RadiusToken::MEDIUM)
+            .child(label(name).font_weight(600))
+    };
+    let filtered = |name: &str, filter: Filter| {
+        tile(name)
+            .background_gradient(sky())
+            .text_color(Color::WHITE)
+            .filter(filter)
+    };
+    card(
+        "Effects",
+        stack_of([
+            group(
+                "Gradients",
+                spread([
+                    tile("Linear")
+                        .background_gradient(sky())
+                        .text_color(Color::WHITE),
+                    tile("Radial")
+                        .background_gradient(
+                            BoxGradient::radial()
+                                .with_color(Color::rgb(230, 90, 140))
+                                .with_color(Color::rgb(120, 70, 220)),
+                        )
+                        .text_color(Color::WHITE),
+                    tile("Border").border(3.0).border_gradient(
+                        BoxGradient::conic(90.0)
+                            .with_color(Color::rgb(64, 176, 255))
+                            .with_color(Color::rgb(128, 64, 255))
+                            .with_color(Color::rgb(64, 176, 255)),
+                    ),
+                    column().child(
+                        label("Text")
+                            .font_size(28.0)
+                            .font_weight(700)
+                            .text_gradient(sky()),
+                    ),
+                ]),
+            ),
+            group(
+                "Transforms",
+                spread(
+                    [
+                        ("Rotated", Transform::new().rotate(-8.0)),
+                        ("Scaled", Transform::new().scale(0.8)),
+                        ("Skewed", Transform::new().skew(-12.0, 0.0)),
+                        ("Moved", Transform::new().translate(0.0, 6.0)),
+                    ]
+                    .map(|(name, transform)| {
+                        tile(name)
+                            .border(1.0)
+                            .border_color(ColorToken::BORDER)
+                            .transform(transform)
+                    }),
+                ),
+            ),
+            group(
+                "Filters",
+                spread([
+                    filtered("Blurred", Filter::new().blur(2.0)),
+                    filtered("Gray", Filter::new().grayscale(1.0)),
+                    filtered("Bright", Filter::new().brightness(1.4)),
+                    filtered("Vivid", Filter::new().contrast(1.3).saturate(1.6)),
+                ]),
+            ),
+            group(
+                "Glass",
+                panel()
+                    .padding(px(16.0))
+                    .background_gradient(
+                        BoxGradient::linear(90.0)
+                            .repeating()
+                            .with_color_at(Color::rgb(64, 176, 255), px(0.0))
+                            .with_color_at(Color::rgb(64, 176, 255), px(16.0))
+                            .with_color_at(Color::rgb(230, 90, 140), px(16.0))
+                            .with_color_at(Color::rgb(230, 90, 140), px(32.0)),
+                    )
+                    .child(
+                        tile("Now playing")
+                            .background(Color::rgba(255, 255, 255, 150))
+                            .text_color(Color::BLACK)
+                            .backdrop_filter(Filter::new().blur(5.0).saturate(1.4)),
+                    ),
+            ),
+        ]),
+    )
+}
+
+/// A terminal with the end of a recorded session.
+#[cfg(feature = "terminal")]
+pub(crate) fn terminal_section(_g: &Gallery) -> Element<Panel> {
+    let io = TerminalIo::new();
+    io.feed(
+        b"\x1b[1;32mada@engine\x1b[m \x1b[34m~/notes\x1b[m $ ls\r\n\
+          \x1b[1;34mdrafts\x1b[m  letter.md  \x1b[1;32mpublish\x1b[m\r\n\
+          \x1b[1;32mada@engine\x1b[m \x1b[34m~/notes\x1b[m $ ",
+    );
+    card(
+        "Terminal",
+        column().child(terminal(io).width(pct(100.0)).height(px(96.0))),
     )
 }
 
@@ -1441,6 +1576,26 @@ fn top_bar(g: &Gallery, theme: Option<Element<Panel>>) -> Element<Panel> {
 /// the built-in color scheme switch without changing the gallery controls.
 pub(crate) fn gallery_page(g: &Gallery, theme: Option<Element<Panel>>) -> Element<Panel> {
     let direction = g.rtl.clone();
+    let sections = column()
+        .width(pct(100.0))
+        .padding(px(20.0))
+        .gap(Size {
+            width: 0.0,
+            height: 20.0,
+        })
+        .child(text_section(g))
+        .child(buttons_section(g))
+        .child(toggles_section(g))
+        .child(values_section(g))
+        .child(choosers_section(g))
+        .child(overlays_section(g))
+        .child(lists_section(g))
+        .child(layout_section(g))
+        .child(charts_section(g))
+        .child(effects_section(g))
+        .child(images_section(g));
+    #[cfg(feature = "terminal")]
+    let sections = sections.child(terminal_section(g));
     panel()
         .width(pct(100.0))
         .height(pct(100.0))
@@ -1457,27 +1612,6 @@ pub(crate) fn gallery_page(g: &Gallery, theme: Option<Element<Panel>>) -> Elemen
                 .width(pct(100.0))
                 .height(pct(100.0))
                 .child(top_bar(g, theme))
-                .child(
-                    scroll(
-                        column()
-                            .width(pct(100.0))
-                            .padding(px(20.0))
-                            .gap(Size {
-                                width: 0.0,
-                                height: 20.0,
-                            })
-                            .child(text_section(g))
-                            .child(buttons_section(g))
-                            .child(toggles_section(g))
-                            .child(values_section(g))
-                            .child(choosers_section(g))
-                            .child(overlays_section(g))
-                            .child(lists_section(g))
-                            .child(layout_section(g))
-                            .child(charts_section(g))
-                            .child(images_section(g)),
-                    )
-                    .grow(1.0),
-                ),
+                .child(scroll(sections).grow(1.0)),
         )
 }
