@@ -409,7 +409,7 @@ While an input method composes, for example typing pinyin for Chinese or romaji 
 
 ### Clipboard
 
-Copy, cut and paste use the system clipboard on the desktop. Wayland uses the compositor's data-control protocol when available. Otherwise, a Wayland window uses its core data device, including on GNOME. Copy on that route needs keyboard focus and a recent input event on the current seat. If neither route is available, Smudge falls back to an in-memory clipboard inside the application. In a browser, copy, cut and paste use the browser’s plain-text clipboard events while the canvas has focus. Custom widgets can handle the same actions with `Element::on_clipboard`. Outside a clipboard event, a copy such as one from a button press asks the browser to write the text during the press, and reading the clipboard is unavailable. On Android the app can read the clipboard only while the person pastes, as [On Android](/guide/android#platform-services) describes.
+Copy, cut and paste use the system clipboard on the desktop. Wayland uses the compositor's data-control protocol when available. Otherwise, a Wayland window uses its core data device, including on GNOME. Copy on that route needs keyboard focus and a recent input event on the current seat. If neither route is available, Smudge falls back to an in-memory clipboard inside the application. In a browser, copy, cut and paste use the browser’s clipboard events while the canvas has focus. Custom widgets can handle the same actions with `Element::on_clipboard`. Outside a clipboard event, a copy such as one from a button press asks the browser to write the text during the press, and reading the clipboard is unavailable. On Android the app can read the clipboard only while the person pastes, as [On Android](/guide/android#platform-services) describes.
 
 A single-line input flattens line breaks into spaces, so multi-line clipboard content, an input method commit or a write to the signal stays one line, and the input writes that line back to the signal. A paste into a text area keeps the breaks.
 
@@ -430,6 +430,51 @@ Two calls of `Clipboard` differ between the systems. `try_set_sensitive` copies 
 | Web | Nothing, because browsers have no such mark. | Answers during a paste, and is `false` at any other time. |
 
 The mark never hides the text from an app that pastes it.
+
+### Images on the clipboard
+
+With the `image` feature an app copies and pastes images on Wayland, on X11 and on the web. `copy_image` puts an `Image` on the clipboard, and `copy_image_with_text` adds a text for programs that take no images. `paste_image` calls you with the image, or with `None` if there is none that the app can decode.
+
+```rust
+use smudge::core::image::Image;
+use smudge::core::input::{ClipboardAction, Handled};
+use smudge::image::{copy_image_with_text, paste_image};
+use smudge::prelude::*;
+
+let picture = RwSignal::new(None::<Image>);
+let shown = picture.clone();
+
+let frame = panel()
+    .size(Size::new(320.0, 200.0))
+    .focusable()
+    .on_clipboard(move |action| {
+        match action {
+            ClipboardAction::Copy => {
+                if let Some(image) = picture.get() {
+                    copy_image_with_text(&image, "A pasted picture");
+                }
+            }
+            ClipboardAction::Paste => {
+                let picture = picture.clone();
+                paste_image(move |image| {
+                    if image.is_some() {
+                        picture.set(image);
+                    }
+                });
+            }
+            ClipboardAction::Cut => return Handled::No,
+        }
+        Handled::Yes
+    })
+    .child(image(move || shown.get()));
+```
+
+- **Formats.** Other programs get a PNG. A paste takes a PNG, and WebP, JPEG, GIF or ICO where the app has the feature with that decoder.
+- **Nothing waits for a paste.** The bytes come and are decoded beside the app, and the callback runs in a later frame. An image that the app itself copied comes back at once. In a browser the decoding runs on the page's only thread.
+- **A pasted image comes from a stranger.** It may have 64 MiB of encoded bytes, 16,384 pixels on a side and 256 MiB of decoded pixels. Smudge checks the size that the image claims before it reserves memory. An image that is damaged, too large, or stops halfway for five seconds gives `None`.
+- **A copy is encoded when another program asks for it,** on a thread of its own. The other program waits until the whole PNG is there and never gets a part of it as if it were all. An app that ends first stays for up to two seconds for those who already asked. After that they get no image. In a browser the copy encodes the image at once, which holds up the page for a large one.
+
+`copy_image` returns `false` where the system has no way for it, and `paste_image` then gives `None`. See [Known limits](/reference/limits#platforms).
 
 ### Passwords
 

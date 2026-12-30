@@ -98,6 +98,7 @@ bundled-fonts = ["smudge/bundled-fonts"]
 | `gpu` | no | The GPU renderer. It draws in the windows of this crate, so without them it adds nothing. It does not imply `window`. The `smudge` feature of the same name turns this on. |
 | `hot-reload` | no | The hot reload receiver behind `run_view` and `run_view_with`, on Linux, which exist only with a window. It does not imply `window`. The `smudge` feature of the same name turns this on. See [Hot reload](/guide/hot-reload). |
 | `headless-cli` | no | Runs without a window that the environment asks for. It turns on the `devtools` feature of `smudge-core`, which tells what a window shows. The `smudge` feature of the same name turns this on. New in 0.8. |
+| `web-images` | no | Images on the clipboard of a web page, which `copy_image` and `paste_image` need there. The `smudge` feature `image` turns this on. It has no effect elsewhere. New in 0.8. |
 | `_devtools` | no | The devtools overlay a key shows over the window. The `smudge` feature `devtools` turns this on. |
 
 ## Runtime switches

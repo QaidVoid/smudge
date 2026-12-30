@@ -446,7 +446,7 @@ Copy and paste work in the text fields of a surface without code of your own, an
 - **Where the compositor has a data control protocol,** the app reaches the clipboard at any time.
 - **Elsewhere the surface needs the keyboard,** because the compositor takes a copy only from the program that has it. A button on a strip that never gets the keyboard cannot copy there, and `try_set` returns `false`.
 
-Files drop onto strips, popups and ordinary windows. See [File drops](./drag-and-drop#file-drops).
+Files and text drop onto strips, popups and ordinary windows. See [File drops](./drag-and-drop#file-drops) and [Text and links from other programs](./drag-and-drop#text-and-links-from-other-programs).
 
 ## Locking the session
 

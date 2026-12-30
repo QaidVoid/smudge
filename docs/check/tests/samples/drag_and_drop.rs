@@ -137,3 +137,30 @@ fn the_parent_for_the_portal() {
 
     assert_eq!(parent_window(), "");
 }
+
+#[test]
+fn text_and_links_from_other_programs() {
+    use smudge::core::theme::ColorValue;
+use smudge::prelude::*;
+
+let over = RwSignal::new(false);
+let highlight = over.clone();
+let notes = RwSignal::new(Vec::<String>::new());
+
+let zone = panel()
+    .size(Size::new(280.0, 96.0))
+    .background(move || {
+        if highlight.get() {
+            ColorValue::from(ColorToken::SURFACE_HOVER)
+        } else {
+            ColorValue::from(ColorToken::SURFACE)
+        }
+    })
+    .on_text_hover(move |hovers| over.set(hovers))
+    .on_text_drop(move |dropped, _at| match dropped.links() {
+        [] => notes.update(|notes| notes.push(dropped.text().to_owned())),
+        links => notes.update(|notes| notes.extend_from_slice(links)),
+    });
+
+    drop(zone);
+}

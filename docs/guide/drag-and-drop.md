@@ -47,6 +47,43 @@ let zone = panel()
 
 See [Known limits](/reference/limits#platforms) for how desktop backends report positions.
 
+## Text and links from other programs
+
+A text field takes text that another program drops on it. The text goes to the place under the pointer, the field gets the focus, and one undo takes the whole drop back. A disabled field takes nothing, and a password field takes a drop like a paste.
+
+An element of your own takes it with `on_text_drop`. The handler receives a `DroppedText` and the position relative to the element's top left. `text()` is all of it, and `links()` has the links if the other program dragged those. `on_text_hover` hears `true` while such a drag is over the element and `false` when it ends.
+
+```rust
+use smudge::core::theme::ColorValue;
+use smudge::prelude::*;
+
+let over = RwSignal::new(false);
+let highlight = over.clone();
+let notes = RwSignal::new(Vec::<String>::new());
+
+let zone = panel()
+    .size(Size::new(280.0, 96.0))
+    .background(move || {
+        if highlight.get() {
+            ColorValue::from(ColorToken::SURFACE_HOVER)
+        } else {
+            ColorValue::from(ColorToken::SURFACE)
+        }
+    })
+    .on_text_hover(move |hovers| over.set(hovers))
+    .on_text_drop(move |dropped, _at| match dropped.links() {
+        [] => notes.update(|notes| notes.push(dropped.text().to_owned())),
+        links => notes.update(|notes| notes.extend_from_slice(links)),
+    });
+```
+
+- **Files win.** A drag that has files and text drops only the files, on the elements with `on_file_drop`. Links win over the text beside them.
+- **A dropped link comes from a stranger.** Smudge never opens it, so check it before your app does. `links()` leaves out what does not have the form of a link and every `file:` address.
+- **A drop has the limits of a paste.** A text over 64 MiB, or one that does not come in time, drops nothing.
+- **An app that takes no text refuses the drag.** The other program then shows that nothing can fall there.
+
+This works on Wayland, on X11 and on the web. Windows and macOS report only files to an app.
+
 ## Drags within an app
 
 `drag_source` builds a typed payload when a held primary press moves four logical pixels. `drop_target` accepts payloads of the same type when its predicate returns `true`. The deepest accepting target under the pointer shows its `drop_style`. A release there delivers the payload and a position relative to the target's content box.

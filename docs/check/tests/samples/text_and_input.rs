@@ -793,3 +793,40 @@ fn enter_in_a_dialog() {
             .child(label("Delete this map?"))
     });
 }
+
+#[test]
+fn images_on_the_clipboard() {
+    use smudge::core::image::Image;
+use smudge::core::input::{ClipboardAction, Handled};
+use smudge::image::{copy_image_with_text, paste_image};
+use smudge::prelude::*;
+
+let picture = RwSignal::new(None::<Image>);
+let shown = picture.clone();
+
+let frame = panel()
+    .size(Size::new(320.0, 200.0))
+    .focusable()
+    .on_clipboard(move |action| {
+        match action {
+            ClipboardAction::Copy => {
+                if let Some(image) = picture.get() {
+                    copy_image_with_text(&image, "A pasted picture");
+                }
+            }
+            ClipboardAction::Paste => {
+                let picture = picture.clone();
+                paste_image(move |image| {
+                    if image.is_some() {
+                        picture.set(image);
+                    }
+                });
+            }
+            ClipboardAction::Cut => return Handled::No,
+        }
+        Handled::Yes
+    })
+    .child(image(move || shown.get()));
+
+    drop(frame);
+}

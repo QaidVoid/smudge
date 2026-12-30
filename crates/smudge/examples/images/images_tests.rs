@@ -2,6 +2,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use smudge::core::app::{App, AppConfig, RepaintMode};
+use smudge::core::clipboard::{Clipboard as _, CopiedImage, MemoryClipboard};
 use smudge::core::input::{GesturePhase, InputEvent, Pointer, PointerButton, PointerId};
 use smudge::core::paint::{DisplayItem, PaintOp};
 use smudge::core::semantics::Role;
@@ -187,4 +188,52 @@ fn a_pinch_on_a_touchpad_zooms_a_picture_around_the_pointer() {
     app.frame();
     let zoomed = zoomed(&mut app);
     assert_eq!((zoomed.x0, zoomed.y0, zoomed.y1), (-60.0, -50.0, 150.0));
+}
+
+#[test]
+fn the_frame_shows_a_pasted_picture_and_copies_it() {
+    let mut app = App::new(
+        AppConfig {
+            viewport: WINDOW_SIZE,
+            scale: 1.0,
+            clear_color: CLEAR.into(),
+            repaint: RepaintMode::Damage,
+        },
+        || panel().child(clipboard_frame()),
+    );
+    let mut clipboard = MemoryClipboard::default();
+    app.set_clipboard(Box::new(clipboard.clone()));
+    let picture = Image::from_premultiplied_rgba(30, 20, vec![255; 30 * 20 * 4]);
+    let picture = picture.expect("a picture");
+    let copy = CopiedImage {
+        image: picture.clone(),
+        text: None,
+        encode: |_| None,
+    };
+    assert!(clipboard.try_set_image(copy));
+    app.frame();
+    assert!(painted_images(&mut app).is_empty());
+    for pressed in [true, false] {
+        let (position, button) = (Point { x: 20.0, y: 20.0 }, PointerButton::Primary);
+        let pointer = Pointer::MOUSE;
+        app.handle_event(if pressed {
+            InputEvent::PointerDown {
+                position,
+                button,
+                pointer,
+            }
+        } else {
+            InputEvent::PointerUp {
+                position,
+                button,
+                pointer,
+            }
+        });
+    }
+    app.handle_event(InputEvent::Clipboard(ClipboardAction::Paste));
+    app.frame();
+    assert_eq!(painted_images(&mut app), [(30, 20, picture.id())]);
+    app.handle_event(InputEvent::Clipboard(ClipboardAction::Copy));
+    let text = clipboard.get();
+    assert_eq!(text.as_deref(), Some("A picture from the Smudge gallery"));
 }

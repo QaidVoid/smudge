@@ -3,13 +3,19 @@
 //! Run on desktop with
 //! `cargo run -p smudge --example images --features image-gif,image-svg,markdown`.
 //! Move the window between displays with different scales to see the compass
-//! rasterize again. Pinch a picture on a touch screen to zoom it. The missing
-//! file is intentional.
+//! rasterize again. Pinch a picture on a touch screen to zoom it. Click the last
+//! frame to copy its picture and to paste one of another program. The missing file is
+//! intentional.
 
+use smudge::core::image::Image;
+use smudge::core::input::{ClipboardAction, Handled};
 use smudge::core::theme::ColorScheme;
 use std::path::{Path, PathBuf};
 
-use smudge::image::{ImageSource, LoadState, load_image, load_image_bytes, load_svg_bytes};
+use smudge::image::{
+    ImageSource, LoadState, copy_image_with_text, load_image, load_image_bytes, load_svg_bytes,
+    paste_image,
+};
 use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};
 use smudge::prelude::*;
 
@@ -94,6 +100,7 @@ fn gallery() -> impl IntoElement {
                         100.0,
                     )),
             )
+            .child(clipboard_frame())
             .child(label("Markdown field note").font_size(18.0))
             .child(field_note()),
     )
@@ -117,6 +124,53 @@ fn field_note() -> impl IntoElement {
                 .height(px(350.0))
                 .width(pct(100.0)),
         )
+}
+
+/// A frame whose picture goes to the clipboard and comes from there.
+fn clipboard_frame() -> impl IntoElement {
+    let picture = RwSignal::new(None::<Image>);
+    let (shown, hint) = (picture.clone(), picture.clone());
+    column()
+        .width(pct(100.0))
+        .padding(px(12.0))
+        .gap(Size {
+            width: 0.0,
+            height: 6.0,
+        })
+        .align_items(Align::Start)
+        .corner_radius(8.0)
+        .background(ColorToken::SURFACE)
+        .border(1.0)
+        .border_color(ColorToken::BORDER)
+        .focusable()
+        .accessible_label("Clipboard")
+        .on_clipboard(move |action| {
+            match action {
+                ClipboardAction::Copy => {
+                    if let Some(image) = picture.get() {
+                        copy_image_with_text(&image, "A picture from the Smudge gallery");
+                    }
+                }
+                ClipboardAction::Paste => {
+                    let picture = picture.clone();
+                    paste_image(move |image| {
+                        if image.is_some() {
+                            picture.set(image);
+                        }
+                    });
+                }
+                ClipboardAction::Cut => return Handled::No,
+            }
+            Handled::Yes
+        })
+        .child(label("Clipboard").font_weight(600))
+        .child(image(move || shown.get()).max_width(pct(100.0)))
+        .child(label(move || {
+            hint.with(|picture| match picture {
+                Some(picture) => format!("{} × {} px", picture.width(), picture.height()),
+                None => String::from("Click here and paste a picture."),
+            })
+        }))
 }
 
 /// A picture that two fingers zoom and move inside its own box, which keeps

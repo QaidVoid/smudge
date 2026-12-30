@@ -147,8 +147,8 @@ fn add_paths(paths: &RwSignal<Vec<PathBuf>>, fresh: &[PathBuf]) {
     });
 }
 
-/// The zone that highlights while files from the file manager hover over
-/// it, and adds their paths to the list when they land.
+/// The zone that highlights while files or text of another program hover over
+/// it. It adds the paths of the files to the list when they land, and shows the text.
 fn drop_zone(paths: RwSignal<Vec<PathBuf>>) -> impl IntoElement {
     let hovering = RwSignal::new(false);
     let (accent, enter) = (hovering.clone(), hovering.clone());
@@ -157,6 +157,7 @@ fn drop_zone(paths: RwSignal<Vec<PathBuf>>) -> impl IntoElement {
     let names = hover_names.clone();
     let last_read = RwSignal::new(String::new());
     let read_status = last_read.clone();
+    let (text_enter, text_status) = (hovering.clone(), last_read.clone());
     panel()
         .width(pct(100.0))
         .height(px(ZONE_HEIGHT))
@@ -207,11 +208,18 @@ fn drop_zone(paths: RwSignal<Vec<PathBuf>>) -> impl IntoElement {
                 });
             }
         })
+        .on_text_hover(move |over| text_enter.set(over))
+        .on_text_drop(move |dropped, _at| {
+            text_status.set(match dropped.links() {
+                [] => format!("Text: {}", dropped.text()),
+                links => format!("Links: {}", links.join(", ")),
+            });
+        })
         .child(label(move || {
             if shown.get() {
                 hover_names.with(|names| {
                     if names.is_empty() {
-                        String::from("Release to add the files")
+                        String::from("Release to drop here")
                     } else {
                         format!("Release to add: {names}")
                     }
@@ -219,7 +227,7 @@ fn drop_zone(paths: RwSignal<Vec<PathBuf>>) -> impl IntoElement {
             } else {
                 last_read.with(|status| {
                     if status.is_empty() {
-                        String::from("Drop files from the file manager here")
+                        String::from("Drop files, text or links here")
                     } else {
                         status.clone()
                     }
