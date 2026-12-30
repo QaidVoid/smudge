@@ -280,45 +280,58 @@ impl Hears {
     }
 }
 
-/// Returns what other apps get of `payload`, under the names of its types.
-pub(crate) fn types_of(payload: &DragPayload) -> Vec<Typed> {
-    let texts = |text: &str| {
-        let bytes: Arc<[u8]> = text.as_bytes().into();
-        let each = TEXT_MIMES.iter();
-        each.map(move |name| (String::from(*name), Arc::clone(&bytes)))
-            .collect::<Vec<_>>()
-    };
-    let list = |uris: &[String]| {
-        let lines: String = uris.iter().map(|uri| format!("{uri}\r\n")).collect();
-        (String::from(URI_LIST_MIME), Arc::from(lines.into_bytes()))
-    };
+/// What other apps get of a payload that has a type every system knows.
+pub(crate) struct Sent {
+    /// The links or the files.
+    pub(crate) uris: Vec<String>,
+    /// The text, which links have too.
+    pub(crate) text: Option<String>,
+}
+
+/// Returns what other apps get of `payload`, unless its type is one of the app or nothing
+/// of it can be sent.
+pub(crate) fn sent(payload: &DragPayload) -> Option<Sent> {
     match payload {
-        DragPayload::Text(text) => texts(text),
+        DragPayload::Text(text) => Some(Sent {
+            uris: Vec::new(),
+            text: Some(text.clone()),
+        }),
         DragPayload::Uris(uris) => {
             let is_whole = |uri: &&String| !uri.is_empty() && !uri.contains(['\r', '\n']);
             let uris: Vec<_> = uris.iter().filter(is_whole).cloned().collect();
-            if uris.is_empty() {
-                return Vec::new();
-            }
-            let mut types = vec![list(&uris)];
-            types.extend(texts(&uris.join("\n")));
-            types
+            let text = Some(uris.join("\n"));
+            (!uris.is_empty()).then_some(Sent { uris, text })
         }
         DragPayload::Files(paths) => {
             let paths = paths.iter().filter(|path| path.is_absolute());
             let uris: Vec<_> = paths.map(PathBuf::as_path).map(uri_of).collect();
-            if uris.is_empty() {
-                return Vec::new();
-            }
-            vec![list(&uris)]
+            (!uris.is_empty()).then_some(Sent { uris, text: None })
         }
-        DragPayload::Custom(name, bytes) => {
-            let fits = (1..=LONGEST_TYPE).contains(&name.len()) && !name.contains('\0');
-            let typed = || (name.clone(), Arc::from(bytes.as_slice()));
-            fits.then(typed).into_iter().collect()
-        }
-        _ => Vec::new(),
+        _ => None,
     }
+}
+
+/// Returns what other apps get of `payload`, under the names of its types.
+pub(crate) fn types_of(payload: &DragPayload) -> Vec<Typed> {
+    if let DragPayload::Custom(name, bytes) = payload {
+        let fits = (1..=LONGEST_TYPE).contains(&name.len()) && !name.contains('\0');
+        let typed = || (name.clone(), Arc::from(bytes.as_slice()));
+        return fits.then(typed).into_iter().collect();
+    }
+    let Some(Sent { uris, text }) = sent(payload) else {
+        return Vec::new();
+    };
+    let mut types = Vec::new();
+    if !uris.is_empty() {
+        let lines: String = uris.iter().map(|uri| format!("{uri}\r\n")).collect();
+        types.push((String::from(URI_LIST_MIME), Arc::from(lines.into_bytes())));
+    }
+    if let Some(text) = text {
+        let bytes: Arc<[u8]> = text.into_bytes().into();
+        let each = TEXT_MIMES.iter();
+        types.extend(each.map(|name| (String::from(*name), Arc::clone(&bytes))));
+    }
+    types
 }
 
 #[cfg(test)]

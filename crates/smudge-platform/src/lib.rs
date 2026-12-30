@@ -172,23 +172,9 @@ mod cursor_theme;
 mod desktop_theme;
 #[cfg(feature = "_devtools")]
 mod devtools;
-#[cfg(any(
-    all(
-        feature = "embed",
-        not(any(target_arch = "wasm32", target_os = "android"))
-    ),
-    all(feature = "x11", target_os = "linux"),
-    all(
-        feature = "wayland",
-        unix,
-        not(any(
-            target_os = "redox",
-            target_family = "wasm",
-            target_os = "android",
-            target_os = "ios",
-            target_os = "macos"
-        ))
-    )
+#[cfg(all(
+    any(feature = "_window", feature = "embed"),
+    not(any(target_arch = "wasm32", target_os = "android"))
 ))]
 mod drag_out;
 mod driver;
@@ -318,24 +304,9 @@ mod raw_handle;
 mod a11y_actions;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 mod a11y_delivery;
-#[cfg(any(
-    all(
-        feature = "embed",
-        unix,
-        not(any(target_family = "wasm", target_os = "android"))
-    ),
-    all(feature = "x11", target_os = "linux"),
-    all(
-        feature = "wayland",
-        unix,
-        not(any(
-            target_os = "redox",
-            target_family = "wasm",
-            target_os = "android",
-            target_os = "ios",
-            target_os = "macos"
-        ))
-    )
+#[cfg(all(
+    any(feature = "_window", feature = "embed"),
+    not(any(target_arch = "wasm32", target_os = "android"))
 ))]
 #[cfg_attr(
     not(any(

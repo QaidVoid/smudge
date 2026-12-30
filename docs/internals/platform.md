@@ -199,6 +199,8 @@ Windows, macOS, the BSDs and the web take their windows from winit, pinned to on
 
 A popup is a child window on macOS and an owned one on Windows. The library keeps it above its parent and moves it along, and the backend finds its place with `PopupPlace::place`, as on X11. A popup never takes the keyboard when it opens. The first window below it keeps it and hands the keys to the menu that opened last, and the input method writes in that window too, with the place of the text moved. Nothing grabs the pointer: a press on another window of the app closes the menus that are in its way, and the lost focus tells of a press on another program. The handle of the parent goes to the library in `popup_parent`, the one place there with `unsafe`. The popup holds the window of its parent, which therefore closes last.
 
+A drag out of the app waits in `backend/winit/drag.rs` for its preview, which the library takes only at the start. Until then, or for a quarter of a second, the pointer moves it inside of the app. After that every drag that enters a window is the one of the app, because the systems run only one at a time. Windows runs it in a loop of its own, and the library hands its events over but no redraw. When that loop fails, no event tells the end, so the next press ends the drag for the app.
+
 The loop is woken by a proxy that carries nothing. The events for it wait in a queue behind a lock, and `proxy_wake_up` takes them out in order.
 
 Files that another app drags in arrive as URIs, some time after the drag entered the window. `events.rs` keeps the drag until then, and a drop that came first waits for its files.

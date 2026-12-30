@@ -65,6 +65,11 @@ pub const CHECKS: &[(&str, Check)] = &[
         "a_window_closes_with_its_menus",
         a_window_closes_with_its_menus,
     ),
+    ("a_drag_reaches_another_app", a_drag_reaches_another_app),
+    (
+        "a_drag_reaches_another_window",
+        a_drag_reaches_another_window,
+    ),
 ];
 
 /// Where a check runs. Its app ends with it.
@@ -319,6 +324,33 @@ fn a_window_closes_with_its_menus(stage: &mut Stage) -> Result<(), String> {
     stage.ask("leave")?;
     let app = stage.app.take().ok_or("the app is gone")?;
     app.finish(PATIENCE).map(drop)
+}
+
+fn a_drag_reaches_another_app(stage: &mut Stage) -> Result<(), String> {
+    let mut target = Program::myself(&["app", "target"])?;
+    target.wait_for("shown", START)?;
+    stage.start("source")?;
+    stage.shows(app::SECOND, Some(app::SECOND_SIZE))?;
+    desktop::drag((300, 200), (640, 170))?;
+    target
+        .wait_for(&format!("dropped {}", app::FILE), PATIENCE)
+        .map_err(|error| format!("{error}, the other app printed {:?}", target.heard()))?;
+    let app = stage.app.as_mut().ok_or("the app is gone")?;
+    app.wait_for("taken Copy", PATIENCE)?;
+    app.wait_for("end true", PATIENCE)
+}
+
+fn a_drag_reaches_another_window(stage: &mut Stage) -> Result<(), String> {
+    stage.start("source")?;
+    stage.ask("catch")?;
+    stage.shows(app::SECOND, Some(app::SECOND_SIZE))?;
+    let app = stage.app.as_mut().ok_or("the app is gone")?;
+    for _ in 0..2 {
+        desktop::drag((300, 200), (640, 170))?;
+        app.wait_for("caught 7", PATIENCE)?;
+        app.wait_for("end true", PATIENCE)?;
+    }
+    Ok(())
 }
 
 /// Opens a menu beside a window and one beside that.

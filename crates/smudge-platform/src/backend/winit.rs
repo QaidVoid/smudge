@@ -34,6 +34,8 @@ use winit::data_transfer::{DataTransferId, TypeHint};
 use winit::error::EventLoopError;
 #[cfg(not(target_arch = "wasm32"))]
 use winit::error::NotSupportedError;
+#[cfg(not(target_arch = "wasm32"))]
+use winit::event::{ButtonSource, MouseButton};
 use winit::event::{DeviceEvent, DeviceId, Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::icon::{Icon, RgbaIcon};
@@ -95,6 +97,8 @@ use crate::renderer::RendererChoice;
 ))]
 use crate::wayland_data_device::WaylandDataDevice;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod drag;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod popup;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -237,6 +241,8 @@ impl Prepared {
             #[cfg(not(target_arch = "wasm32"))]
             monitors: Rc::default(),
             #[cfg(not(target_arch = "wasm32"))]
+            drag: Rc::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             monitors_may_change: false,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             focus: None,
@@ -359,6 +365,9 @@ struct Platform {
     /// The monitors that the windows can be on.
     #[cfg(not(target_arch = "wasm32"))]
     monitors: SharedMonitors,
+    /// The drag that left a window.
+    #[cfg(not(target_arch = "wasm32"))]
+    drag: drag::SharedDrag,
     /// Whether an event since the loop last slept can have changed the
     /// monitors or the one a window is on.
     #[cfg(not(target_arch = "wasm32"))]
@@ -442,18 +451,8 @@ impl Platform {
             self.hold = Some(Instant::now() + FIRST_FRAME_HOLD);
         }
         #[cfg_attr(
-            not(all(
-                feature = "wayland",
-                unix,
-                not(any(
-                    target_os = "redox",
-                    target_family = "wasm",
-                    target_os = "android",
-                    target_os = "ios",
-                    target_os = "macos"
-                ))
-            )),
-            expect(unused_mut, reason = "only a Wayland window has a data device")
+            target_arch = "wasm32",
+            expect(unused_mut, reason = "no drag leaves a page")
         )]
         let (mut window, surface) = open_window(
             event_loop,
@@ -482,6 +481,10 @@ impl Platform {
             #[cfg(target_arch = "wasm32")]
             self.canvas.take(),
         )?;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            window.drag = Rc::clone(&self.drag);
+        }
         #[cfg(all(
             feature = "wayland",
             unix,
@@ -590,7 +593,8 @@ impl Platform {
                 popup,
             );
             match opened {
-                Ok((window, surface)) => {
+                Ok((mut window, surface)) => {
+                    window.drag = Rc::clone(&self.drag);
                     #[cfg(any(target_os = "macos", target_os = "windows"))]
                     if let (Some(popup), Some(mut app)) =
                         (&window.popup, driver.app.surface_mut(wanted.surface))
@@ -912,6 +916,10 @@ fn open_window(
         #[cfg(not(target_arch = "wasm32"))]
         monitors: Rc::clone(monitors),
         #[cfg(not(target_arch = "wasm32"))]
+        drag: Rc::default(),
+        #[cfg(not(target_arch = "wasm32"))]
+        mouse_is_down: false,
+        #[cfg(not(target_arch = "wasm32"))]
         on: Cell::new(None),
         #[cfg(all(
             feature = "wayland",
@@ -1088,6 +1096,12 @@ struct Hidden {
 pub(crate) struct WinitWindow {
     #[cfg(not(target_arch = "wasm32"))]
     monitors: SharedMonitors,
+    /// The drag that left a window of the run.
+    #[cfg(not(target_arch = "wasm32"))]
+    drag: drag::SharedDrag,
+    /// Whether the primary button of the mouse went down here last, and not a finger.
+    #[cfg(not(target_arch = "wasm32"))]
+    mouse_is_down: bool,
     /// The monitor the window was on when [`WinitWindow::output`] last looked.
     #[cfg(not(target_arch = "wasm32"))]
     on: Cell<Option<OutputId>>,
@@ -1361,6 +1375,7 @@ impl WinitWindow {
         let data_device = self.data_device.take();
         *self = Self {
             shared,
+            drag: Rc::clone(&self.drag),
             #[cfg(all(
                 feature = "wayland",
                 unix,
@@ -1572,6 +1587,7 @@ impl WinitWindow {
                 Capability::TaskbarExclusion,
                 Capability::InputMethod,
                 Capability::Hide,
+                Capability::DragOut,
                 Capability::Transparency,
                 Capability::Popup,
             ]
@@ -1585,6 +1601,7 @@ impl WinitWindow {
                 Capability::WindowMenu,
                 Capability::InputMethod,
                 Capability::Hide,
+                Capability::DragOut,
             ]
         } else {
             &[
@@ -1598,6 +1615,7 @@ impl WinitWindow {
                 Capability::Level,
                 Capability::InputMethod,
                 Capability::Hide,
+                Capability::DragOut,
                 Capability::Transparency,
                 Capability::Popup,
             ]
@@ -1936,9 +1954,25 @@ impl ApplicationHandler for Platform {
             return;
         };
         let surface = pane.id;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let WindowEvent::PointerButton { state, button, .. } = &event {
+                pane.backend.winit().mouse_is_down =
+                    state.is_pressed() && *button == ButtonSource::Mouse(MouseButton::Left);
+            }
+            let window = (id, surface);
+            let heard = drag::follow(&self.drag, event_loop, window, pane.scale, &event);
+            if let Some(news) = heard.news {
+                driver.hear_of_drag(news);
+            }
+            if heard.taken {
+                self.follow(event_loop);
+                return;
+            }
+        }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let hears = {
-            if let Some(at) = popup::press(&event) {
+            if let (Some(at), Some(pane)) = (popup::press(&event), driver.pane(surface)) {
                 let at = crate::events::logical_point(at, pane.scale);
                 popup::close_menus(driver, surface, Some(at));
             }

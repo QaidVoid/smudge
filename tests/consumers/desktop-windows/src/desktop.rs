@@ -52,6 +52,13 @@ pub fn press((x, y): (i32, i32)) -> Result<(), String> {
     script(&["press", &x.to_string(), &y.to_string()]).map(drop)
 }
 
+/// Moves the mouse from one point to another with the primary button down.
+pub fn drag(from: (i32, i32), to: (i32, i32)) -> Result<(), String> {
+    let places = [from.0, from.1, to.0, to.1].map(|place| place.to_string());
+    let [x, y, to_x, to_y] = places.each_ref().map(String::as_str);
+    script(&["drag", x, y, to_x, to_y]).map(drop)
+}
+
 /// Types lowercase letters, of which `desktop.swift` knows a few.
 pub fn type_letters(letters: &str) -> Result<(), String> {
     script(&["type", letters]).map(drop)

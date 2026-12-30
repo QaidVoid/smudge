@@ -2,6 +2,7 @@
 //   window <process>    tells about the window of a process
 //   computed <process>  prints for how many seconds a process has computed
 //   press <x> <y>       presses the primary button of the mouse
+//   drag <x> <y> <to x> <to y>  moves the mouse with that button down
 //   type <letters>      types letters
 //   escape              presses the Escape key
 //   shortcut <letter>   presses a letter with Command
@@ -38,6 +39,24 @@ func press(_ point: CGPoint) {
     for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
         post(CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left))
     }
+}
+
+func drag(from start: CGPoint, to end: CGPoint) {
+    func send(_ type: CGEventType, _ point: CGPoint) {
+        guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+        else { fail("the system made no event") }
+        event.post(tap: .cghidEventTap)
+        usleep(30_000)
+    }
+    send(.mouseMoved, start)
+    send(.leftMouseDown, start)
+    let steps = 40
+    for step in 1...steps {
+        let part = Double(step) / Double(steps)
+        send(.leftMouseDragged, CGPoint(x: start.x + (end.x - start.x) * part, y: start.y + (end.y - start.y) * part))
+    }
+    usleep(300_000)
+    send(.leftMouseUp, end)
 }
 
 func key(_ code: CGKeyCode, down: Bool, command: Bool) {
@@ -120,6 +139,8 @@ case "computed":
     tellComputed(of: number(2))
 case "press":
     press(CGPoint(x: number(2), y: number(3)))
+case "drag":
+    drag(from: CGPoint(x: number(2), y: number(3)), to: CGPoint(x: number(4), y: number(5)))
 case "type":
     letters(text(2), command: false)
 case "escape":

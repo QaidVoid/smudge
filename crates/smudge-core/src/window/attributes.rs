@@ -425,8 +425,8 @@ pub enum Capability {
     SessionLock,
     /// Handing what is dragged to other apps, and to the other windows of this one.
     ///
-    /// X11 has it, and a Wayland compositor can offer it. Where it is missing, a drag
-    /// stays in its window.
+    /// X11, Windows and macOS have it, and a Wayland compositor can offer it. Where it is
+    /// missing, a drag stays in its window.
     DragOut,
     /// Letting another app refer to what is dragged, in place of a copy.
     ///

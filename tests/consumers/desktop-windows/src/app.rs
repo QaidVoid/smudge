@@ -3,10 +3,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::io::BufRead;
+use std::path::Path;
 use std::rc::Rc;
 
 use smudge::commands::{self, WindowHandle, WindowLevel};
 use smudge::core::channel::channel;
+use smudge::core::drag::{DragActions, DragPayload};
 use smudge::core::reactive::Owner;
 use smudge::core::window::{PopupPlace, PopupSide, SurfaceRole};
 use smudge::prelude::*;
@@ -38,19 +40,23 @@ pub const MENU_SIZE: (u16, u16) = (220, 160);
 pub const SUBMENU: Rgb = [32, 120, 128];
 /// The size of the submenu.
 pub const SUBMENU_SIZE: (u16, u16) = (150, 90);
+/// The name of the file that the kind `source` gives away.
+pub const FILE: &str = "Cargo.toml";
 /// The text the field of the kind `filled` starts with.
 pub const TEXT: &str = "copied text";
 
 /// Shows an app of the kind `kind` until its window closes.
 ///
 /// `plain`, `framed` and `fixed` have a window of one color, the last two with a frame
-/// of the system, and `fixed` keeps its size. `empty` and `filled` hold a text field. `behind` has two colors
-/// and stands behind the translucent window that the line `glass` opens.
+/// of the system, and `fixed` keeps its size. `empty` and `filled` hold a text field.
+/// `behind` has two colors and stands behind the translucent window that the line
+/// `glass` opens. `source` has a file to drag away, and `target` takes files.
 pub fn run(kind: &str) -> Result<(), PlatformError> {
     let shown = Cell::new(false);
     let options = WindowOptions {
         window: match kind {
             "behind" => window((100, 100), (480, 360), FIRST),
+            "target" => window((560, 100), SECOND_SIZE, SECOND),
             _ => window((100, 100), SIZE, FIRST)
                 .decorations(matches!(kind, "framed" | "fixed"))
                 .resizable(kind != "fixed"),
@@ -63,6 +69,11 @@ pub fn run(kind: &str) -> Result<(), PlatformError> {
         ..WindowOptions::default()
     };
     let behind = kind == "behind";
+    let drags = match kind {
+        "source" => Some(source as fn() -> Element<Panel>),
+        "target" => Some(target as fn() -> Element<Panel>),
+        _ => None,
+    };
     let field = match kind {
         "empty" => Some(""),
         "filled" => Some(TEXT),
@@ -77,6 +88,9 @@ pub fn run(kind: &str) -> Result<(), PlatformError> {
         RenderEffect::new(|| println!("maximized {}", smudge::core::window::maximized()));
         RenderEffect::new(|| println!("focus {}", smudge::core::window::focused()));
         RenderEffect::new(|| println!("active {}", smudge::core::window::active()));
+        if let Some(content) = drags {
+            return content().into_any();
+        }
         match field {
             Some(text) => text_field(text),
             None if behind => {
@@ -113,6 +127,29 @@ fn pane(color: Rgb) -> Element<Panel> {
         .width(pct(100.0))
         .height(pct(100.0))
         .background(rgb(color))
+}
+
+/// A file to drag to another app, and a number for the windows of this one.
+fn source() -> Element<Panel> {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(FILE);
+    pane(FIRST)
+        .drag_source(|| 7_u8)
+        .drag_out(
+            move || DragPayload::Files(vec![file.clone()]),
+            DragActions::COPY,
+        )
+        .on_drag_action(|action| println!("taken {action:?}"))
+        .on_drag_end(|taken| println!("end {taken}"))
+}
+
+fn target() -> Element<Panel> {
+    pane(SECOND)
+        .drop_target(|_: &u8| true, |number, _| println!("caught {number}"))
+        .on_file_drop(|files, _| {
+            for file in files {
+                println!("dropped {}", file.name());
+            }
+        })
 }
 
 fn text_field(text: &str) -> AnyElement {
@@ -191,6 +228,10 @@ fn follow_input() {
         "open" => {
             let attributes = window((560, 100), SECOND_SIZE, SECOND);
             *second.borrow_mut() = Some(commands::open(attributes, || pane(SECOND)));
+        }
+        "catch" => {
+            let attributes = window((560, 100), SECOND_SIZE, SECOND);
+            *second.borrow_mut() = Some(commands::open(attributes, target));
         }
         "glass" => {
             let attributes = window((220, 160), (240, 240), SECOND).transparent(true);

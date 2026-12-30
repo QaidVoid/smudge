@@ -76,20 +76,47 @@ fn percent_decode(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// Returns the URI of the file at `path`, whose bytes need not be UTF-8.
-#[cfg(all(unix, any(feature = "embed", not(target_os = "macos"))))]
 pub(crate) fn uri_of(path: &std::path::Path) -> String {
-    use std::fmt::Write as _;
-    use std::os::unix::ffi::OsStrExt as _;
+    #[cfg(windows)]
+    return windows_uri(&path.to_string_lossy());
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let mut uri = String::from("file://");
+        escape(&mut uri, path.as_os_str().as_bytes(), b"/-._~");
+        uri
+    }
+}
 
-    let mut uri = String::from("file://");
-    for &byte in path.as_os_str().as_bytes() {
-        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+/// Returns the URI of an absolute Windows path, also of one in its long form.
+#[cfg(any(windows, test))]
+fn windows_uri(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let (start, path) = match (path.strip_prefix("//?/UNC/"), path.strip_prefix("//?/")) {
+        (Some(shared), _) => ("file://", shared),
+        (_, Some(local)) => ("file:///", local),
+        _ => match path.strip_prefix("//") {
+            Some(shared) => ("file://", shared),
+            None => ("file:///", path.as_str()),
+        },
+    };
+    let mut uri = String::from(start);
+    escape(&mut uri, path.as_bytes(), b"/-._~:");
+    uri
+}
+
+/// Appends `bytes` to `uri`, with an escape for each that is neither a letter nor a
+/// digit nor one to `keep`.
+fn escape(uri: &mut String, bytes: &[u8], keep: &[u8]) {
+    use std::fmt::Write as _;
+
+    for &byte in bytes {
+        if byte.is_ascii_alphanumeric() || keep.contains(&byte) {
             uri.push(byte.into());
         } else {
             let _ = write!(uri, "%{byte:02X}");
         }
     }
-    uri
 }
 
 #[cfg(test)]

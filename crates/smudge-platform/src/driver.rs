@@ -1182,23 +1182,9 @@ impl Driver {
         if self.pane(surface).is_some_and(|pane| pane.draws(closing)) {
             self.watch_motion();
             let drawn = self.on(surface, draw).transpose()?;
-            #[cfg(any(
-                all(
-                    feature = "embed",
-                    not(any(target_arch = "wasm32", target_os = "android"))
-                ),
-                all(feature = "x11", target_os = "linux"),
-                all(
-                    feature = "wayland",
-                    unix,
-                    not(any(
-                        target_os = "redox",
-                        target_family = "wasm",
-                        target_os = "android",
-                        target_os = "ios",
-                        target_os = "macos"
-                    ))
-                )
+            #[cfg(all(
+                any(feature = "_window", feature = "embed"),
+                not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             self.show_drag_preview(surface);
             #[cfg(not(target_arch = "wasm32"))]

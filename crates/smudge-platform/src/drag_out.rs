@@ -36,10 +36,6 @@ pub(crate) enum DragNews {
 }
 
 /// The picture beside the pointer during a drag.
-#[cfg_attr(
-    not(any(target_os = "linux", feature = "embed")),
-    expect(dead_code, reason = "no drag leaves a window there")
-)]
 pub(crate) struct DragIcon {
     /// The premultiplied `0xAARRGGBB` pixels.
     pub(crate) pixels: Vec<u32>,
@@ -71,6 +67,40 @@ impl DragIcon {
             ),
         })
     }
+
+    /// Returns the premultiplied RGBA8 pixels for a screen of `scale`, and their size.
+    /// A pixel is the mean of those that it covers.
+    #[cfg(any(test, all(feature = "_window", not(target_os = "linux"))))]
+    pub(crate) fn at_scale(&self, scale: f32) -> (Vec<u8>, (u32, u32)) {
+        let ratio = f64::from(self.scale) / f64::from(scale.max(f32::MIN_POSITIVE));
+        let long = |side: u32| ((f64::from(side) / ratio).round() as u32).clamp(1, side.max(1));
+        let (width, height) = (long(self.size.0), long(self.size.1));
+        let covered = |at: u32, long: u32, side: u32| {
+            let [from, to] = [at, at + 1]
+                .map(|edge| (u64::from(edge) * u64::from(side) / u64::from(long)) as usize);
+            from..to
+        };
+        let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+        for y in 0..height {
+            for x in 0..width {
+                let mut sums = [0_u32; 4];
+                let mut count = 0;
+                for row in covered(y, height, self.size.1) {
+                    let start = row * self.size.0 as usize;
+                    for column in covered(x, width, self.size.0) {
+                        let pixel = self.pixels.get(start + column).copied().unwrap_or(0);
+                        let [alpha, red, green, blue] = pixel.to_be_bytes();
+                        for (sum, channel) in sums.iter_mut().zip([red, green, blue, alpha]) {
+                            *sum += u32::from(channel);
+                        }
+                        count += 1;
+                    }
+                }
+                rgba.extend(sums.map(|sum| (sum / count.max(1)) as u8));
+            }
+        }
+        (rgba, (width, height))
+    }
 }
 
 impl Backend {
@@ -78,6 +108,8 @@ impl Backend {
     /// whether it may.
     fn start_drag(&self, out: &DragOut) -> bool {
         match self {
+            #[cfg(all(feature = "_window", not(target_os = "linux")))]
+            Backend::Winit(window) => window.start_drag(out),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(window) => window.start_drag(out),
             #[cfg(all(feature = "x11", target_os = "linux"))]
@@ -96,6 +128,8 @@ impl Backend {
     /// Shows `icon` beside the pointer for as long as the drag goes on.
     fn show_drag(&self, icon: &DragIcon) {
         match self {
+            #[cfg(all(feature = "_window", not(target_os = "linux")))]
+            Backend::Winit(window) => window.show_drag(icon),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(window) => window.show_drag(icon),
             #[cfg(all(feature = "x11", target_os = "linux"))]
@@ -114,6 +148,8 @@ impl Backend {
     /// Takes the drag back from the window system.
     fn end_drag(&self) {
         match self {
+            #[cfg(all(feature = "_window", not(target_os = "linux")))]
+            Backend::Winit(window) => window.end_drag(),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(window) => window.end_drag(),
             #[cfg(all(feature = "x11", target_os = "linux"))]

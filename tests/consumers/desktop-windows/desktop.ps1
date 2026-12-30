@@ -3,13 +3,14 @@
 #   computed <process>  prints for how many seconds a process has computed
 #   screenshot <file>   writes the screen into a PNG file
 #   press <x> <y>       presses the primary button of the mouse
+#   drag <x> <y> <to x> <to y>  moves the mouse with that button down
 #   type <letters>      types letters
 #   escape              presses the Escape key
 #   shortcut <letter>   presses a letter with Control
 #   read-clipboard      prints the text on the clipboard
 #   write-clipboard <text>
 #   close <process>     asks the window of a process to close
-param([string]$Action, [string]$First, [string]$Second)
+param([string]$Action, [string]$First, [string]$Second, [string]$Third, [string]$Fourth)
 $ErrorActionPreference = 'Stop'
 
 Add-Type -TypeDefinition @'
@@ -86,6 +87,24 @@ switch ($Action) {
         $up = 4
         [Native]::mouse_event($down, 0, 0, 0, [UIntPtr]::Zero)
         Start-Sleep -Milliseconds 50
+        [Native]::mouse_event($up, 0, 0, 0, [UIntPtr]::Zero)
+    }
+    'drag' {
+        $from = [int]$First, [int]$Second
+        $to = [int]$Third, [int]$Fourth
+        $down = 2
+        $up = 4
+        [void][Native]::SetCursorPos($from[0], $from[1])
+        Start-Sleep -Milliseconds 200
+        [Native]::mouse_event($down, 0, 0, 0, [UIntPtr]::Zero)
+        $steps = 40
+        foreach ($step in 1..$steps) {
+            $x = $from[0] + [Math]::Round(($to[0] - $from[0]) * $step / $steps)
+            $y = $from[1] + [Math]::Round(($to[1] - $from[1]) * $step / $steps)
+            [void][Native]::SetCursorPos($x, $y)
+            Start-Sleep -Milliseconds 30
+        }
+        Start-Sleep -Milliseconds 300
         [Native]::mouse_event($up, 0, 0, 0, [UIntPtr]::Zero)
     }
     'type' { Send-Letters $First }

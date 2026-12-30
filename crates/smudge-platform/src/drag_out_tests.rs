@@ -172,3 +172,21 @@ fn escape_takes_the_drag_back_from_the_window_system() {
     hear(&mut system, &mut driver, &[DragNews::Ended(None)]);
     assert_eq!(log.take(), ["end false"]);
 }
+
+#[test]
+fn a_preview_shrinks_to_the_scale_of_the_screen() {
+    let [clear, red] = [0, 0xFFFF_0000];
+    let icon = super::DragIcon {
+        pixels: vec![red, red, clear, clear, red, red, clear, red],
+        size: (4, 2),
+        scale: 2,
+        at: (0, 0),
+    };
+    let (rgba, size) = icon.at_scale(1.0);
+    assert_eq!(size, (2, 1));
+    assert_eq!(rgba, [255, 0, 0, 255, 63, 0, 0, 63]);
+    let (rgba, size) = icon.at_scale(1.5);
+    assert_eq!(size, (3, 2));
+    assert_eq!(rgba.len(), 3 * 2 * 4);
+    assert_eq!(icon.at_scale(2.0).1, (4, 2));
+}
