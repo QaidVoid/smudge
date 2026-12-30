@@ -173,3 +173,11 @@ impl ApplicationHandler for WebPlatform {
         }
     }
 }
+
+/// The end of the loop drops the app, maybe in the middle of a DOM listener, which must
+/// then find no focus change left to deliver.
+impl Drop for WebPlatform {
+    fn drop(&mut self) {
+        self.nested.borrow_mut().clear();
+    }
+}

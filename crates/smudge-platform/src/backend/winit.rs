@@ -1796,17 +1796,12 @@ impl ApplicationHandler for Platform {
     }
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
-        loop {
-            let next = {
-                let mut posted = self.posted.lock().unwrap_or_else(PoisonError::into_inner);
-                std::mem::take(&mut *posted)
-            };
-            if next.is_empty() {
-                return;
-            }
-            for event in next {
-                self.take(event_loop, event);
-            }
+        let posted = {
+            let mut posted = self.posted.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut *posted)
+        };
+        for event in posted {
+            self.take(event_loop, event);
         }
     }
 
@@ -1945,7 +1940,10 @@ impl ApplicationHandler for Platform {
         }
     }
 
+    /// Handles what was posted here too. On macOS the loop leaves a wake-up out while
+    /// other work of the system comes before it.
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.proxy_wake_up(event_loop);
         let Some(driver) = self.driver.as_mut() else {
             return;
         };
