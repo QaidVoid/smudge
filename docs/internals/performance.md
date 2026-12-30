@@ -417,6 +417,28 @@ Without damage tracking, the medians of the whole frames were between 15 percent
 
 A build with timers inside the renderer gave the cost of single passes. The last pass on the GPU, which colors the pixels, grows with the surface. It took 260 µs of S30 on the GTX 1060 and 330 µs on the integrated GPU. Copying the finished picture to a second texture, as a window does for its surface, added about 0.1 ms and 0.25 ms at 1280 by 800.
 
+## What the renderers do, and what was not worth it
+
+These parts are in the renderers. The gains are medians from headless runs on the Ryzen 7 7700. The GPU rows name the adapter.
+
+| Part | Gain |
+|---|---|
+| The display list leaves out subtrees outside the view, for 16 bytes in each node | The list of S22 takes 354 instead of 4,296 µs while it scrolls |
+| The CPU renderer scrolls by moving pixels, when the key of the frame proves what the buffer holds | Raster of S5 from 94 to 15 µs, of S6 from 87 to 10 µs and of S21 from 425 to 66 µs |
+| The CPU renderer does [less work for each pixel](#less-work-for-each-pixel-headless) | Raster of S3 42 percent less, of S1 40 percent less and of S4 23 percent less |
+| The GPU renderer leaves out what lies outside the window or its clip | S33 from 10.9 to 1.0 ms on the GTX 1060 and from 18.8 to 2.0 ms on the integrated GPU |
+| wgpu is asked to [reserve little memory](#memory-of-the-gpu-renderer) | 195 instead of 456 MiB on the integrated GPU and 202 instead of 461 MiB on the GTX 1060 |
+
+These were tried or worked out, and left out:
+
+- **Drawing only the damage on the GPU.** It takes 19 to 29 percent off a caret and 10 to 18 percent off a letter in a text area, where 40 and 20 percent were the least that would pay for the second path. A caret took 5 to 17 percent more time on the processor, and scattered changes (S16) 39 to 96 percent more time in all. Text differed from a full redraw by up to 4 of 255. Every frame still copies and presents the whole picture, because wgpu 30 cannot present a part. [Renderers](/guide/rendering#choosing-one) has the numbers for each change.
+- **Scrolling by moving pixels on the GPU.** It needs the partial drawing above.
+- **Keeping the encoded parts of a GPU frame.** Encoding is less than 1 percent of a frame in which someone types.
+- **Leaving out what lies under opaque content.** No scene of the bench hides anything completely, so there was nothing to gain.
+- **A lighter GPU renderer.** A wgpu frame that draws a single pixel takes 257 µs with the steps of S5 and 107 µs with those of S9 on the integrated GPU. The CPU renderer draws the whole scenes in 198 and 52 µs. The probe did start in 35 instead of 141 ms and held 69 instead of 558 MB, before the memory setting above.
+
+Drawing only the damage is worth another look when wgpu can present a part of a window, or when the fixed passes of vello get cheaper.
+
 ## In a virtual machine without a GPU
 
 A virtual machine with 4 virtual CPUs and no GPU passthrough, running a compositor that renders in software. This is where a CPU renderer matters. The GPU renderer here runs on a software rasterizer, which is what an application gets when it asks for a GPU on such a machine.

@@ -18,7 +18,7 @@ Apps see only `run` and its options. The parts that [another crate's window](#a-
 
 `Backend` is an enum with one variant for each backend in the build. Linux has a backend for [Wayland](#the-clipboard-and-drops-on-wayland) and one for [X11](#windows-on-x11), which `smudge-platform` brings itself. Windows, macOS, the BSDs and the web share the winit backend. One variant holds a window that another crate provides. Test builds add a window system in memory, which runs on a virtual clock.
 
-On Linux, the session chooses the backend of the run, in `Prepared::new` of `window.rs`. Wayland comes first, where `WAYLAND_DISPLAY` or `WAYLAND_SOCKET` is set and not empty, and X11 where only `DISPLAY` is. When the compositor cannot be reached and `DISPLAY` names a server, the app opens its windows there and a warning says so. An app that starts with a layer surface does not fall back, because X11 has none. A build for one window system uses that one alone, and its error names the feature that the session needs. Only the chosen backend connects.
+On Linux, the session chooses the backend of the run, in `Prepared::new` of `window.rs`. Wayland comes first, where `WAYLAND_DISPLAY` or `WAYLAND_SOCKET` is set and not empty, and X11 where only `DISPLAY` is. When the compositor cannot be reached and `DISPLAY` names a server, the app opens its windows there and a warning says so. An app that starts with a layer surface does not fall back and ends with the error of the compositor. A build for one window system uses that one alone, and its error names the feature that the session needs. Only the chosen backend connects.
 
 Neither backend loads a library of the window system. Both speak its protocol over a socket, in plain Rust. Only the GPU renderer brings libraries along, because a graphics driver wants the pointer of a connection that the C library made. A build with `gpu` therefore uses `libwayland-client` for the connection on Wayland, and `libxcb` on X11 once a window draws on the GPU.
 
@@ -178,7 +178,7 @@ Every entry point holds a guard that notes a panic while the call unwinds. The s
 
 ## Input methods on Wayland
 
-Layer surfaces and their popups talk to the input method through `zwp_text_input_v3`, in `wayland/text_input.rs`. Each seat has one text input, which the compositor puts on a surface. What the compositor says to it waits in the same order as the keys, so a word and the key after it cannot change places.
+The windows of the Wayland backend talk to the input method through `zwp_text_input_v3`, in `wayland/text_input.rs`. Each seat has one text input, which the compositor puts on a surface. What the compositor says to it waits in the same order as the keys, so a word and the key after it cannot change places.
 
 Before the loop sleeps, it compares the focused field with what the compositor knows. A change goes out in one commit, and without one nothing is sent. Another field turns the text input off and on again, so every answer from before counts for the old one and is dropped. The text input is also off while the panel of the devtools has the keys. The protocol ends a text at its first zero byte, so a text with such a byte is not sent.
 
