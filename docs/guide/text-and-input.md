@@ -758,7 +758,7 @@ let view = text_area(log)
 
 `width` runs again after every edit and whenever a signal it reads changes. It gets the editor and the text style of the gutter, for a column that is as wide as its numbers. `Gutter::on_press` hears a press with the line beside it. A press that it answers with `Handled::No` goes on to the text. A stylesheet reaches the gutter as [`text-gutter`](/reference/style-names#text-and-painted-parts). Screen readers, the selection and a copy leave it out, so put nothing there that the text does not say as well.
 
-A drawing is made again after a change of the text, the selection, the scrolling, the focus or the theme. When it depends on another signal, let a binding of the area read that signal and return `Dirty::Paint`. `highlights` gets the whole text after every edit, which is the simplest way for a short one. For a long text, keep the colors by line with `on_paragraphs_changed` and hand them out with `paragraph_highlights`.
+A drawing is made again after a change of the text, the selection, the scrolling, the focus or the theme. When it depends on another signal, let a binding of the area read that signal and return `Dirty::Paint`. `highlights` gets the whole text after every edit, which is the simplest way for a short one. For a long text, keep the colors by line with `on_paragraphs_changed` and hand them out with `paragraph_highlights`. The [code editor](/guide/markdown#editing-code) is made of these parts alone.
 
 ## Your own editor
 

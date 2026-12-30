@@ -38,3 +38,7 @@ bundled-fonts = ["smudge-text/bundled-fonts", "smudge-widgets/bundled-fonts"]
 # feature of the same name in the text crate describes.
 app-fonts = ["smudge-text/app-fonts", "smudge-widgets/app-fonts"]
 syntax-highlighting = ["dep:syntect", "dep:two-face"]
+
+[[bench]]
+name = "code_editor"
+harness = false

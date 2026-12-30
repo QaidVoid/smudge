@@ -27,7 +27,7 @@ Smudge builds your interface once as a tree of widgets and keeps it. State lives
 - **Two renderers.** A CPU renderer that repaints only the damage, and a GPU renderer behind the `gpu` feature. An app can draw its own wgpu content, such as a 3D view, into the interface.
 - **Widgets.** Rows, columns, stacks, buttons, labels, images, scroll views, split panes and virtual lists with rows of any height. Trees, tables, charts and a terminal. Checkboxes, switches, sliders, number fields and tabs. Menus, menu bars, context menus, tooltips, dropdowns, comboboxes, date and time fields with a calendar, and a command palette, on an overlay layer that escapes every clip.
 - **Drawing.** Gradients, transforms, blur and color filters on any node. A canvas that strokes and fills paths, with curves, arcs, joins, caps and dashes, in its own coordinates.
-- **Text.** Shaped text with variable fonts at any weight, from the bundled fonts, the system's or the app's own. Rich text with links, text that selects and copies, a text input and a text area with undo and input method composition. Markdown rendered while it streams in.
+- **Text.** Shaped text with variable fonts at any weight, from the bundled fonts, the system's or the app's own. Rich text with links, text that selects and copies, a text input and a text area with undo and input method composition. Markdown rendered while it streams in, and an editor for source code.
 - **Motion.** Springs that move paint properties, and nodes that fade in and out as they mount and leave, following the system's reduced-motion setting.
 - **Input.** Every pointer button, pointer lock with raw motion, arrow-key navigation, focus traps, autofocus and app-wide shortcuts. Fingers scroll, pinch, press long and select text with handles.
 - **Clipboard and drags.** Text is copied and pasted everywhere. On the desktop and the web so are images, and files, text and links drop into an app. On the desktop, text and files also drag out into other apps.
@@ -99,6 +99,7 @@ cargo run --example scrolling -p smudge # views that scroll sideways and both wa
 cargo run --example tour -p smudge      # split panes, a log and the text widgets
 cargo run -p smudge --example terminal --features terminal # a recorded terminal session
 cargo run -p smudge --example images --features image-gif,image-svg,markdown
+cargo run -p smudge --example code_editor --features syntax-highlighting # an editor for source code
 ```
 
 Add `--features devtools` and press Ctrl+Shift+D in the window for the devtools panel.

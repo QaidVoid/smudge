@@ -12,6 +12,7 @@
 
 use smudge_core::stylesheet::Stylesheet;
 
+mod code_editor;
 mod code_view;
 mod diff_view;
 mod document;
@@ -22,6 +23,7 @@ mod split;
 mod unified_diff;
 mod view;
 
+pub use code_editor::{CodeEditor, code_editor};
 pub use code_view::{CodeView, code_view};
 pub use diff_view::{DiffView, diff_view, diff_view_from_unified};
 #[cfg(feature = "syntax-highlighting")]
@@ -38,7 +40,8 @@ pub use view::{MarkdownOptions, MathImage, markdown, markdown_blocks};
 #[cfg(feature = "syntax-highlighting")]
 pub use syntect;
 
-/// Returns the default stylesheet registered by Markdown, code and diff views.
+/// Returns the default stylesheet registered by Markdown, code and diff views
+/// and the code editor.
 ///
 /// The sheet is parsed once per thread. Its shared rules can be overridden
 /// with an app stylesheet.

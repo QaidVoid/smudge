@@ -167,6 +167,7 @@ separate child box.
 | `markdown-table`, `markdown-cell` | Table grid and cell | `.header` on the first row's cells |
 | `footnotes`, `footnote-list`, `footnote` | Notes section, list and entry. [`content`](/reference/stylesheets#marks-and-signs) replaces the link back to the reference | |
 | `code-view` | Code viewer | |
+| `code-editor` | Code editor, which is a `text-area` too. The token `--caret-line` is the background of the line with the caret, and the numbers are in its `text-gutter` | |
 | `diff-view`, `diff-line`, `diff-line-number` | Diff, line and number | `.added`, `.removed`, `.context`, `.hunk` or `.file` on the line |
 
 Headings use `rich-text.heading` with one of `.h1`, `.h2`, `.h3`, `.h4`,

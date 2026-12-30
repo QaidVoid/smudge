@@ -12,6 +12,8 @@ use smudge_core::theme::{ColorToken, ColorValue};
 #[cfg(feature = "syntax-highlighting")]
 use smudge_text::FontWeight;
 #[cfg(feature = "syntax-highlighting")]
+use std::ops::Range;
+#[cfg(feature = "syntax-highlighting")]
 use std::sync::{Arc, OnceLock};
 #[cfg(feature = "syntax-highlighting")]
 use syntect::highlighting::ScopeSelectors;
@@ -99,9 +101,9 @@ impl CodeSyntaxes {
     }
 }
 
-/// Provides the grammars that code blocks, [`code_view`](crate::code_view)
-/// and [`diff_view`](crate::diff_view) built under the current owner
-/// highlight with.
+/// Provides the grammars that code blocks, [`code_view`](crate::code_view),
+/// [`code_editor`](crate::code_editor) and [`diff_view`](crate::diff_view)
+/// built under the current owner highlight with.
 ///
 /// `syntaxes` replaces the bundled collection for those views: a language it
 /// lacks renders plain. Views built elsewhere keep the bundled collection.
@@ -321,9 +323,10 @@ impl CodeTheme {
     }
 }
 
-/// Provides the theme that code blocks, [`code_view`](crate::code_view) and
-/// [`diff_view`](crate::diff_view) built under the current owner are styled
-/// with.
+/// Provides the theme that code blocks, [`code_view`](crate::code_view),
+/// [`code_editor`](crate::code_editor) and [`diff_view`](crate::diff_view)
+/// built under the current owner are styled with. An editor takes the colors
+/// alone.
 ///
 /// `theme` replaces [`CodeTheme::bundled`] for those views. Views built
 /// elsewhere keep the bundled theme. A view reads the theme when it is
@@ -519,8 +522,9 @@ thread_local! {
     pub(crate) static HIGHLIGHTED_LINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// What the parser knows before a line, which decides how it reads the line.
 #[cfg(feature = "syntax-highlighting")]
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Checkpoint {
     parser: ParseState,
     scopes: ScopeStack,
@@ -528,69 +532,178 @@ struct Checkpoint {
 
 #[cfg(feature = "syntax-highlighting")]
 impl Checkpoint {
-    fn line(&mut self, text: &str, set: &SyntaxSet, theme: &CodeTheme) -> Option<CodeLine> {
+    /// Reads `text` as the next line and hands `piece` its parts with the
+    /// scopes that the grammar gives them. An empty line is one empty part.
+    fn read(
+        &mut self,
+        text: &str,
+        set: &SyntaxSet,
+        mut piece: impl FnMut(Range<usize>, &[Scope]),
+    ) -> Option<()> {
         let mut physical = String::with_capacity(text.len() + 1);
         physical.push_str(text);
         physical.push('\n');
         #[cfg(test)]
         HIGHLIGHTED_LINES.with(|count| count.set(count.get() + 1));
         let changes = self.parser.parse_line(&physical, set).ok()?;
-        let mut spans = Vec::<Span>::new();
-        let mut upright = Vec::new();
         let mut start = 0;
         for (offset, op) in changes {
-            if !physical.is_char_boundary(offset) {
+            let end = offset.min(text.len());
+            if !physical.is_char_boundary(offset) || end < start {
                 return None;
             }
-            let end = offset.min(text.len());
             if end != start {
-                self.add_span(&mut spans, &mut upright, text.get(start..end)?, theme);
+                piece(start..end, self.scopes.as_slice());
                 start = end;
             }
             self.scopes.apply(&op).ok()?;
         }
-        if start < text.len() || spans.is_empty() {
-            self.add_span(&mut spans, &mut upright, text.get(start..)?, theme);
+        if start < text.len() || text.is_empty() {
+            piece(start..text.len(), self.scopes.as_slice());
         }
+        Some(())
+    }
+
+    fn line(&mut self, text: &str, set: &SyntaxSet, theme: &CodeTheme) -> Option<CodeLine> {
+        let mut spans = Vec::<Span>::new();
+        let mut upright = Vec::new();
+        self.read(text, set, |range, scopes| {
+            let style = theme.resolve(scopes);
+            add_span(&mut spans, &mut upright, &text[range], style);
+        })?;
         Some(CodeLine {
             spans: spans.into(),
             upright: (!upright.is_empty()).then(|| upright.into()),
         })
     }
 
-    fn add_span(
-        &self,
-        spans: &mut Vec<Span>,
-        upright: &mut Vec<bool>,
-        text: &str,
-        theme: &CodeTheme,
-    ) {
-        let style = theme.resolve(self.scopes.as_slice());
-        let italic = style.italic.unwrap_or(false);
-        let force_upright = style.italic == Some(false);
-        if let Some(last) = spans.last_mut()
-            && last.style.color == style.color
-            && last.style.weight == style.weight
-            && last.style.italic == italic
-            && upright.last().copied().unwrap_or(false) == force_upright
-        {
-            last.text.push_str(text);
-        } else {
-            if force_upright || !upright.is_empty() {
-                upright.resize(spans.len(), false);
-                upright.push(force_upright);
+    /// Returns the colors of the next line, or `None` when it cannot be read.
+    fn colors(&mut self, text: &str, set: &SyntaxSet, theme: &CodeTheme) -> Option<Colors> {
+        let mut colors = Colors::new();
+        self.read(text, set, |range, scopes| {
+            let Some(color) = theme.resolve(scopes).color else {
+                return;
+            };
+            match colors.last_mut() {
+                Some((last, same)) if last.end == range.start && *same == color => {
+                    last.end = range.end;
+                }
+                _ => colors.push((range, color)),
             }
-            spans.push(Span::new(
-                text,
-                SpanStyle {
-                    monospace: true,
-                    color: style.color,
-                    weight: style.weight,
-                    italic,
-                    ..SpanStyle::default()
-                },
-            ));
+        })?;
+        Some(colors)
+    }
+}
+
+/// The colored byte ranges of one line.
+#[cfg(feature = "syntax-highlighting")]
+type Colors = Vec<(Range<usize>, ColorValue)>;
+
+/// The colors of a text that is edited, line by line.
+///
+/// A line is read when its colors are asked for. After an edit, the lines
+/// below it keep their colors from the first one on that the parser reaches
+/// in the state it was in before.
+#[cfg(feature = "syntax-highlighting")]
+pub(crate) struct LineColors {
+    set: Arc<SyntaxSet>,
+    theme: Arc<CodeTheme>,
+    start: Rc<Checkpoint>,
+    /// One entry per line, which is empty until the line is read.
+    lines: Vec<Option<ColoredLine>>,
+    /// How many lines from the first on have the colors of the present text.
+    current: usize,
+}
+
+#[cfg(feature = "syntax-highlighting")]
+struct ColoredLine {
+    before: Rc<Checkpoint>,
+    after: Rc<Checkpoint>,
+    colors: Colors,
+}
+
+#[cfg(feature = "syntax-highlighting")]
+impl LineColors {
+    /// Returns the colors of `language`, or `None` when no grammar is known
+    /// for it.
+    pub(crate) fn new(language: &str, syntaxes: &CodeSyntaxes) -> Option<LineColors> {
+        let highlighter = Highlighter::new(Some(language), syntaxes);
+        Some(LineColors {
+            set: highlighter.set?,
+            theme: highlighter.theme?,
+            start: Rc::new(highlighter.checkpoints.into_iter().next()?),
+            lines: Vec::new(),
+            current: 0,
+        })
+    }
+
+    /// Follows a text in which `inserted` lines stand in the place of the
+    /// `removed` ones from `first` on.
+    pub(crate) fn replace(&mut self, first: usize, removed: usize, inserted: usize) {
+        let first = first.min(self.lines.len());
+        let end = first.saturating_add(removed).min(self.lines.len());
+        self.lines
+            .splice(first..end, std::iter::repeat_with(|| None).take(inserted));
+        self.current = self.current.min(first);
+    }
+
+    /// Returns the colors of the line `index`, whose text and that of the
+    /// lines above it `text` returns.
+    pub(crate) fn line(&mut self, index: usize, text: impl Fn(usize) -> String) -> &Colors {
+        const NONE: &Colors = &Colors::new();
+        let end = self.lines.len().min(index.saturating_add(1));
+        while self.current < end {
+            let above = self.current.checked_sub(1);
+            let above = above.and_then(|above| self.lines[above].as_ref());
+            let before = Rc::clone(above.map_or(&self.start, |line| &line.after));
+            let line = &mut self.lines[self.current];
+            let same = |old: &Rc<Checkpoint>| Rc::ptr_eq(old, &before) || *old == before;
+            if !line.as_ref().is_some_and(|line| same(&line.before)) {
+                let mut next = (*before).clone();
+                let read = next.colors(&text(self.current), &self.set, &self.theme);
+                let after = match &read {
+                    Some(_) if next != *before => Rc::new(next),
+                    _ => Rc::clone(&before),
+                };
+                *line = Some(ColoredLine {
+                    before,
+                    after,
+                    colors: read.unwrap_or_default(),
+                });
+            }
+            self.current += 1;
         }
+        let line = self.lines.get(index).and_then(Option::as_ref);
+        line.map_or(NONE, |line| &line.colors)
+    }
+}
+
+#[cfg(feature = "syntax-highlighting")]
+fn add_span(spans: &mut Vec<Span>, upright: &mut Vec<bool>, text: &str, style: CodeStyle) {
+    let italic = style.italic.unwrap_or(false);
+    let force_upright = style.italic == Some(false);
+    if let Some(last) = spans.last_mut()
+        && last.style.color == style.color
+        && last.style.weight == style.weight
+        && last.style.italic == italic
+        && upright.last().copied().unwrap_or(false) == force_upright
+    {
+        last.text.push_str(text);
+    } else {
+        if force_upright || !upright.is_empty() {
+            upright.resize(spans.len(), false);
+            upright.push(force_upright);
+        }
+        spans.push(Span::new(
+            text,
+            SpanStyle {
+                monospace: true,
+                color: style.color,
+                weight: style.weight,
+                italic,
+                ..SpanStyle::default()
+            },
+        ));
     }
 }
 

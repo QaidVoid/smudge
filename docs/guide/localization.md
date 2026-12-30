@@ -212,6 +212,7 @@ Some widgets bring texts of their own, mostly names that only a screen reader sa
 | `smudge-chart`, `smudge-live-chart`, `smudge-chart-data`, `smudge-chart-series`, `smudge-chart-value`, `smudge-chart-share` | The names in a chart |
 | `smudge-terminal` | Terminal |
 | `smudge-copy`, `smudge-diff`, `smudge-old-line`, `smudge-new-line` | The names in Markdown and in a diff. The last two have `$line`. |
+| `smudge-code-editor-help` | Press Escape and then Tab to leave the editor |
 | `smudge-dock-…` | The commands and messages of a dock, with `$panel` and `$other` |
 
 [`WidgetText`](https://docs.rs/smudge-core/latest/smudge_core/widget_text/struct.WidgetText.html) lists them all with their values. The words of a calendar come with its `locale` instead.

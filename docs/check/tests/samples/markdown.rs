@@ -168,6 +168,23 @@ fn your_own_code_colors() {
 }
 
 #[test]
+fn editing_code() {
+    use smudge::markdown::code_editor;
+    use smudge::prelude::*;
+    use smudge::text::CaretRange;
+
+    let source = RwSignal::new(String::from("fn main() {\n    run();\n}\n"));
+    let selection = RwSignal::new(CaretRange::at(0));
+
+    let editor = code_editor(source, "rust")
+        .indent_width(4)
+        .into_area()
+        .selection(selection)
+        .accessible_label("Source of main.rs")
+        .height(px(320.0));
+}
+
+#[test]
 fn unified_diffs() {
     use smudge::markdown::{diff_view, diff_view_from_unified};
     use smudge::prelude::px;

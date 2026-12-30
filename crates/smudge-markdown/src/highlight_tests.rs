@@ -411,3 +411,82 @@ fn an_empty_selector_sets_a_default_that_other_rules_override() {
         Some(C::CODE_COMMENT.into())
     );
 }
+
+/// Lines that open and close what goes on over the end of a line.
+#[cfg(feature = "syntax-highlighting")]
+fn code_line() -> impl proptest::strategy::Strategy<Value = &'static str> {
+    use proptest::prelude::*;
+    prop_oneof![
+        Just("let a = 1;"),
+        Just("/* open"),
+        Just("*/ fn f() {}"),
+        Just("\""),
+        Just("r#\"raw"),
+        Just("\"# }"),
+        Just("struct S<T> {"),
+        Just(""),
+        Just("// \u{e9}\u{1f600} done"),
+    ]
+}
+
+#[cfg(feature = "syntax-highlighting")]
+proptest::proptest! {
+    #[test]
+    fn edited_lines_have_the_colors_of_a_text_read_from_the_top(
+        initial in proptest::collection::vec(code_line(), 1..12),
+        edits in proptest::collection::vec(
+            (0usize..12, 0usize..4, proptest::collection::vec(code_line(), 0..4), 0usize..16),
+            1..8,
+        ),
+    ) {
+        let syntaxes = CodeSyntaxes::default();
+        let mut text = initial;
+        let mut edited = LineColors::new("rust", &syntaxes).expect("a Rust grammar");
+        edited.replace(0, 0, text.len());
+        for (first, removed, new, seen) in edits {
+            let first = first.min(text.len());
+            let end = (first + removed).min(text.len());
+            edited.replace(first, end - first, new.len());
+            text.splice(first..end, new);
+
+            let mut fresh = LineColors::new("rust", &syntaxes).expect("a Rust grammar");
+            fresh.replace(0, 0, text.len());
+            for line in 0..seen.min(text.len()) {
+                let read = |line: usize| text[line].to_owned();
+                let colors = edited.line(line, read).clone();
+                proptest::prop_assert_eq!(&colors, fresh.line(line, read), "line {} of {:?}", line, &text);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "syntax-highlighting")]
+#[test]
+fn an_edit_reads_lines_until_the_parser_is_where_it_was() {
+    let mut text = vec![String::from("let n = 1; // one"); 1000];
+    let mut colors = LineColors::new("rust", &CodeSyntaxes::default()).expect("a Rust grammar");
+    colors.replace(0, 0, text.len());
+    let read_all = |colors: &mut LineColors, text: &[String]| {
+        let before = HIGHLIGHTED_LINES.with(std::cell::Cell::get);
+        for line in 0..text.len() {
+            colors.line(line, |line| text[line].clone());
+        }
+        HIGHLIGHTED_LINES.with(std::cell::Cell::get) - before
+    };
+    assert_eq!(read_all(&mut colors, &text), 1000);
+
+    text[2] = String::from("let nn = 1;");
+    colors.replace(2, 1, 1);
+    assert!(read_all(&mut colors, &text) <= 2, "the state is as before");
+
+    text.insert(2, String::new());
+    colors.replace(2, 0, 1);
+    assert!(read_all(&mut colors, &text) <= 2);
+
+    text[1] = String::from("/*");
+    text[500] = String::from("*/");
+    colors.replace(500, 1, 1);
+    colors.replace(1, 1, 1);
+    let read = read_all(&mut colors, &text);
+    assert!((499..=503).contains(&read), "{read} lines");
+}

@@ -241,6 +241,69 @@ let build = || -> Result<_, InvalidSelector> {
 };
 ```
 
+## Editing code
+
+`code_editor(source, language)` edits the source code in a
+`RwSignal<String>`. It is a [text area](/guide/text-and-input#text-area)
+with line numbers, a background behind the line with the caret and the same
+colors as `code_view`. Give it a height, so that a long file lays out and
+colors only the lines in sight.
+
+```rust
+use smudge::markdown::code_editor;
+use smudge::prelude::*;
+use smudge::text::CaretRange;
+
+let source = RwSignal::new(String::from("fn main() {\n    run();\n}\n"));
+let selection = RwSignal::new(CaretRange::at(0));
+
+let editor = code_editor(source, "rust")
+    .indent_width(4)
+    .into_area()
+    .selection(selection)
+    .accessible_label("Source of main.rs")
+    .height(px(320.0));
+```
+
+`into_area()` returns the text area, which takes a size, the signal of the
+selection and everything else a text area takes. Before it, `wrap(true)`
+wraps long lines, `line_numbers(false)` leaves the numbers out and
+`on_editor_key` handles keys of the app before those of the editor.
+
+| Input | Action |
+|---|---|
+| Tab, Shift+Tab | Indent the lines that the selection touches, or take one indent or one tab back. |
+| Enter | Start a line with the indent of the one above. |
+| Home | Go to the first character of the line that is no space, and from there to the start. |
+| Escape, then Tab or Shift+Tab | Leave the editor. |
+| Press on a line number | Select the line. |
+
+Tab indents, so it does not move the focus as it does elsewhere. A person
+who uses the keyboard gets out with Escape followed by Tab. Any other key in
+between takes that back. A screen reader says so when it reaches the
+editor, with a [text you can translate](/guide/localization#the-texts-of-the-widgets).
+Nothing on the screen does, so tell it to people who use the keyboard alone,
+for example in a status line. A second Escape reaches the parents, such as a
+dialog around the editor. With `indent_width(0)` Tab moves the focus as
+usual.
+
+An edit colors the lines below it again only as far as it changes how they
+are read. Colors are asked for as far down as the text shows, so a jump to
+the end of a file of many thousand lines takes longer than a frame once. A
+rule of a [code theme](#your-own-code-colors) can change the color of the
+text here, and not its weight or slant.
+
+The numbers are the `text-gutter` of the `code-editor` in a stylesheet, and
+the token `--caret-line` is the background of the line with the caret:
+
+```css
+code-editor { --caret-line: var(--surface-pressed); }
+code-editor > text-gutter { background-color: var(--surface); }
+```
+
+Run `cargo run -p smudge --example code_editor --features
+syntax-highlighting` for a small one with a status line.
+
 ## Diff views
 
 Use `diff_view(old, new)` to compare two source strings, or

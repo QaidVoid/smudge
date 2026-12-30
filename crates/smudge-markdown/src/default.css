@@ -67,6 +67,11 @@ code-view, diff-view {
     font-family: monospace;
     text-align: start;
 }
+code-editor {
+    font-family: monospace;
+    --caret-line: var(--surface-hover);
+}
+code-editor > text-gutter { padding: 0 12px 0 8px; }
 diff-line.added { background-color: var(--diff-added); }
 diff-line.removed { background-color: var(--diff-removed); }
 diff-line.context { background-color: var(--surface); }

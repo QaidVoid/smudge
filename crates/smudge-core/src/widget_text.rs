@@ -79,6 +79,9 @@ widget_texts! {
     TERMINAL = "smudge-terminal", "Terminal";
     /// The button above a block of code that copies it.
     COPY = "smudge-copy", "Copy";
+    /// How the keyboard leaves a code editor, where Tab indents.
+    CODE_EDITOR_HELP = "smudge-code-editor-help",
+        "Press Escape and then Tab to leave the editor";
     /// A view of the changes of a file.
     DIFF = "smudge-diff", "Unified diff";
     /// The number of a line in the file before the changes, `line`.

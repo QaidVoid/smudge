@@ -195,6 +195,10 @@ name = "gallery"
 required-features = ["window", "grid"]
 
 [[example]]
+name = "code_editor"
+required-features = ["window", "syntax-highlighting"]
+
+[[example]]
 name = "terminal"
 required-features = ["window", "terminal"]
 
