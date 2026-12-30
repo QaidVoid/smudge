@@ -1,8 +1,12 @@
-# Shows the desktop to the probe and moves it, with what Windows brings along.
+# Shows the desktop to the checks and moves it, with what Windows brings along.
 #   window <process>    tells about the window of a process
 #   screenshot <file>   writes the screen into a PNG file
 #   press <x> <y>       presses the primary button of the mouse
-#   key                 presses the key A
+#   type <letters>      types letters
+#   shortcut <letter>   presses a letter with Control
+#   read-clipboard      prints the text on the clipboard
+#   write-clipboard <text>
+#   close <process>     asks the window of a process to close
 param([string]$Action, [string]$First, [string]$Second)
 $ErrorActionPreference = 'Stop'
 
@@ -27,6 +31,19 @@ public static class Native {
 [void][Native]::SetProcessDPIAware()
 $width = [Native]::GetSystemMetrics(0)
 $height = [Native]::GetSystemMetrics(1)
+
+function Send-Key([int]$Key, [bool]$Down) {
+    $release = 2
+    [Native]::keybd_event($Key, 0, $(if ($Down) { 0 } else { $release }), [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 30
+}
+
+function Send-Letters([string]$Letters) {
+    foreach ($letter in $Letters.ToUpperInvariant().ToCharArray()) {
+        Send-Key ([int]$letter) $true
+        Send-Key ([int]$letter) $false
+    }
+}
 
 switch ($Action) {
     'window' {
@@ -69,12 +86,17 @@ switch ($Action) {
         Start-Sleep -Milliseconds 50
         [Native]::mouse_event($up, 0, 0, 0, [UIntPtr]::Zero)
     }
-    'key' {
-        $a = 0x41
-        $release = 2
-        [Native]::keybd_event($a, 0, 0, [UIntPtr]::Zero)
-        Start-Sleep -Milliseconds 50
-        [Native]::keybd_event($a, 0, $release, [UIntPtr]::Zero)
+    'type' { Send-Letters $First }
+    'shortcut' {
+        $control = 0x11
+        Send-Key $control $true
+        Send-Letters $First
+        Send-Key $control $false
+    }
+    'read-clipboard' { Get-Clipboard -Raw }
+    'write-clipboard' { Set-Clipboard -Value $First }
+    'close' {
+        if (-not (Get-Process -Id ([int]$First)).CloseMainWindow()) { throw 'no window took the request' }
     }
     default { throw "no action '$Action'" }
 }

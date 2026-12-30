@@ -39,11 +39,6 @@ impl Shot {
         Ok(Self(pixels.map(|p| [p[0], p[1], p[2]]).collect()))
     }
 
-    /// Returns how many pixels the screenshot has.
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
     /// Counts the pixels that have about the color `color`.
     pub fn count(&self, color: Rgb) -> usize {
         let near = |pixel: &&Rgb| {

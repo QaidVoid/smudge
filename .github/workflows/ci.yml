@@ -218,6 +218,41 @@ jobs:
       - name: Test
         run: cargo test --locked -p smudge-platform --test instance
 
+  desktop:
+    name: Windows on ${{ matrix.system }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: Windows
+            os: windows-latest
+          - system: macOS
+            os: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build
+        run: cp Cargo.lock tests/consumers/desktop-windows/ && cargo build --manifest-path tests/consumers/desktop-windows/Cargo.toml
+      - name: Check the windows
+        timeout-minutes: 10
+        run: cargo run --manifest-path tests/consumers/desktop-windows/Cargo.toml -- desktop-windows
+      - name: Keep the screenshots of what failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-windows-${{ matrix.system }}
+          path: desktop-windows
+          if-no-files-found: ignore
+
   native-size:
     name: Size of a Linux app
     runs-on: ubuntu-latest

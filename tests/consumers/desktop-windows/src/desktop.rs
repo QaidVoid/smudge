@@ -43,9 +43,30 @@ pub fn press((x, y): (i32, i32)) -> Result<(), String> {
     script(&["press", &x.to_string(), &y.to_string()]).map(drop)
 }
 
-/// Presses and releases the key A.
-pub fn key() -> Result<(), String> {
-    script(&["key"]).map(drop)
+/// Types lowercase letters, of which `desktop.swift` knows a few.
+pub fn type_letters(letters: &str) -> Result<(), String> {
+    script(&["type", letters]).map(drop)
+}
+
+/// Presses a letter with the key for shortcuts, which is Control on Windows and
+/// Command on macOS.
+pub fn shortcut(letter: char) -> Result<(), String> {
+    script(&["shortcut", &letter.to_string()]).map(drop)
+}
+
+/// Returns the text on the clipboard.
+pub fn clipboard() -> Result<String, String> {
+    Ok(script(&["read-clipboard"])?.join("\n"))
+}
+
+/// Puts a text on the clipboard.
+pub fn set_clipboard(text: &str) -> Result<(), String> {
+    script(&["write-clipboard", text]).map(drop)
+}
+
+/// Closes the window of the program `id` as a person does.
+pub fn close(id: u32) -> Result<(), String> {
+    script(&["close", &id.to_string()]).map(drop)
 }
 
 /// Writes the whole screen into the PNG file `path`.

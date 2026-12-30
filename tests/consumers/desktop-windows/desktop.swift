@@ -1,0 +1,110 @@
+// Shows the desktop to the checks and moves it, with what macOS brings along.
+//   window <process>    tells about the window of a process
+//   press <x> <y>       presses the primary button of the mouse
+//   type <letters>      types letters
+//   shortcut <letter>   presses a letter with Command
+//   read-clipboard      prints the text on the clipboard
+//   write-clipboard <text>
+//   close <process>     presses the close button of the window of a process
+import AppKit
+import CoreGraphics
+import Foundation
+
+func fail(_ reason: String) -> Never {
+    FileHandle.standardError.write((reason + "\n").data(using: .utf8)!)
+    exit(1)
+}
+
+func text(_ index: Int) -> String {
+    guard CommandLine.arguments.count > index else { fail("argument \(index) is missing") }
+    return CommandLine.arguments[index]
+}
+
+func number(_ index: Int) -> Int {
+    guard let value = Int(text(index)) else { fail("argument \(index) is no number") }
+    return value
+}
+
+func post(_ event: CGEvent?) {
+    guard let event = event else { fail("the system made no event") }
+    event.post(tap: .cghidEventTap)
+    usleep(100_000)
+}
+
+func press(_ point: CGPoint) {
+    for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+        post(CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left))
+    }
+}
+
+func key(_ code: CGKeyCode, down: Bool, command: Bool) {
+    let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+    event?.flags = command ? .maskCommand : []
+    post(event)
+}
+
+func letters(_ letters: String, command: Bool) {
+    let codes: [Character: CGKeyCode] = ["a": 0, "s": 1, "d": 2, "c": 8, "v": 9]
+    for letter in letters {
+        guard let code = codes[letter] else { fail("no key for \(letter)") }
+        key(code, down: true, command: command)
+        key(code, down: false, command: command)
+    }
+}
+
+func windows() -> [[String: Any]] {
+    let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+    return CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
+}
+
+func bounds(of process: Int) -> CGRect? {
+    let window = windows().first { ($0[kCGWindowOwnerPID as String] as? Int) == process }
+    guard let sides = window?[kCGWindowBounds as String] as? [String: Double],
+        let x = sides["X"], let y = sides["Y"], let width = sides["Width"], let height = sides["Height"]
+    else { return nil }
+    return CGRect(x: x, y: y, width: width, height: height)
+}
+
+func tellWindow(of process: Int) {
+    let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+    let console = session?["kCGSSessionOnConsoleKey"] as? Bool ?? false
+    let locked = session?["CGSSessionScreenIsLocked"] as? Bool ?? false
+    let screen = CGDisplayBounds(CGMainDisplayID())
+    var about = "session \(session != nil), on the console \(console), locked \(locked)"
+    about += ", may capture \(CGPreflightScreenCaptureAccess()), may post \(CGPreflightPostEventAccess())"
+    about += ", screen \(Int(screen.width)) by \(Int(screen.height))"
+
+    let window = bounds(of: process)
+    if let window = window {
+        print("center \(Int(window.midX)) \(Int(window.midY))")
+        about += ", window \(Int(window.minX)) \(Int(window.minY)) to \(Int(window.maxX)) \(Int(window.maxY))"
+    } else {
+        about += ", no window among \(windows().count)"
+    }
+    print("visible \(window != nil && console && !locked ? "yes" : "no")")
+    print("about \(about)")
+}
+
+switch CommandLine.arguments.dropFirst().first ?? "" {
+case "window":
+    tellWindow(of: number(2))
+case "press":
+    press(CGPoint(x: number(2), y: number(3)))
+case "type":
+    letters(text(2), command: false)
+case "shortcut":
+    let command: CGKeyCode = 55
+    key(command, down: true, command: true)
+    letters(text(2), command: true)
+    key(command, down: false, command: false)
+case "read-clipboard":
+    print(NSPasteboard.general.string(forType: .string) ?? "")
+case "write-clipboard":
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text(2), forType: .string)
+case "close":
+    guard let window = bounds(of: number(2)) else { fail("the process has no window") }
+    press(CGPoint(x: window.minX + 17, y: window.minY + 15))
+default:
+    fail("no such action")
+}

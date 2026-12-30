@@ -1,0 +1,14 @@
+[package]
+name = "consumer-desktop-windows"
+description = "Checks the windows of an app on a real desktop of Windows or macOS"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+png = { version = "0.18.1", default-features = false }
+smudge = { path = "../../../crates/smudge", default-features = false, features = ["window", "bundled-fonts"] }
+
+# Standalone, so the crates that only this program names stay out of the
+# workspace.
+[workspace]
