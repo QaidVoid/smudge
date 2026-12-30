@@ -1,5 +1,6 @@
 # Shows the desktop to the checks and moves it, with what Windows brings along.
 #   window <process>    tells about the window of a process
+#   computed <process>  prints for how many seconds a process has computed
 #   screenshot <file>   writes the screen into a PNG file
 #   press <x> <y>       presses the primary button of the mouse
 #   type <letters>      types letters
@@ -95,6 +96,10 @@ switch ($Action) {
     }
     'read-clipboard' { Get-Clipboard -Raw }
     'write-clipboard' { Set-Clipboard -Value $First }
+    'computed' {
+        $seconds = (Get-Process -Id ([int]$First)).TotalProcessorTime.TotalSeconds
+        $seconds.ToString([Globalization.CultureInfo]::InvariantCulture)
+    }
     'close' {
         if (-not (Get-Process -Id ([int]$First)).CloseMainWindow()) { throw 'no window took the request' }
     }

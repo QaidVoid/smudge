@@ -33,15 +33,17 @@ pub const TEXT: &str = "copied text";
 
 /// Shows an app of the kind `kind` until its window closes.
 ///
-/// `plain` and `framed` have a window of one color, the second one with a frame
-/// of the system. `empty` and `filled` hold a text field. `behind` has two colors
+/// `plain`, `framed` and `fixed` have a window of one color, the last two with a frame
+/// of the system, and `fixed` keeps its size. `empty` and `filled` hold a text field. `behind` has two colors
 /// and stands behind the translucent window that the line `glass` opens.
 pub fn run(kind: &str) -> Result<(), PlatformError> {
     let shown = Cell::new(false);
     let options = WindowOptions {
         window: match kind {
             "behind" => window((100, 100), (480, 360), FIRST),
-            _ => window((100, 100), SIZE, FIRST).decorations(kind == "framed"),
+            _ => window((100, 100), SIZE, FIRST)
+                .decorations(matches!(kind, "framed" | "fixed"))
+                .resizable(kind != "fixed"),
         },
         on_frame: Some(Rc::new(move |_, _| {
             if !shown.replace(true) {
@@ -62,6 +64,7 @@ pub fn run(kind: &str) -> Result<(), PlatformError> {
             let size = commands::size();
             println!("size {} {}", size.width, size.height);
         });
+        RenderEffect::new(|| println!("maximized {}", smudge::core::window::maximized()));
         RenderEffect::new(|| println!("focus {}", smudge::core::window::focused()));
         match field {
             Some(text) => text_field(text),
@@ -137,6 +140,7 @@ fn follow_input() {
     let step = RwSignal::new(0);
     let asked = channel(move |line: String| match line.as_str() {
         "grow" => commands::set_size(Size::new(520.0, 340.0)),
+        "maximize" => commands::toggle_maximize(),
         "hide" => commands::set_visible(false),
         "show" => commands::set_visible(true),
         "open" => {

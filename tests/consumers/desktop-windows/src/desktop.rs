@@ -38,6 +38,15 @@ pub fn window(id: u32) -> Result<Shown, String> {
     })
 }
 
+/// Returns how long the program `id` has computed since it started.
+pub fn computed(id: u32) -> Result<Duration, String> {
+    let lines = script(&["computed", &id.to_string()])?;
+    let seconds = lines.first().and_then(|line| line.trim().parse().ok());
+    seconds
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .ok_or_else(|| format!("the tool told no time but {lines:?}"))
+}
+
 /// Presses and releases the primary button of the mouse at a point.
 pub fn press((x, y): (i32, i32)) -> Result<(), String> {
     script(&["press", &x.to_string(), &y.to_string()]).map(drop)

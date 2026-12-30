@@ -141,7 +141,7 @@ windows-sys = { version = "0.61.2", default-features = false, features = ["Win32
 accesskit_macos = { version = "0.27.2", default-features = false, optional = true }
 bytemuck = { version = "1.25.2", default-features = false, optional = true }
 objc2 = { version = "0.6.5", default-features = false, features = ["std"], optional = true }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace", "NSAccessibility", "NSResponder", "NSView", "NSWindow", "objc2-core-foundation", "objc2-quartz-core"], optional = true }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace", "NSAccessibility", "NSResponder", "NSView", "NSWindow", "objc2-core-foundation", "objc2-quartz-core", "NSScreen"], optional = true }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFData"], optional = true }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColorSpace", "CGDataProvider", "CGImage", "objc2"], optional = true }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CATransaction", "objc2-core-foundation"], optional = true }

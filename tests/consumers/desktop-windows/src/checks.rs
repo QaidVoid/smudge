@@ -14,6 +14,11 @@ const START: Duration = Duration::from_secs(60);
 /// How long the app and the screen may take for anything else.
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// How long a window gets to come to rest, and how long it is watched then.
+const REST: Duration = Duration::from_secs(2);
+/// How long an app may compute while its window rests.
+const IDLE: Duration = Duration::from_millis(200);
+
 /// How far a channel may be off below a translucent window, whose shadow can
 /// reach there.
 const HAZE: u8 = 50;
@@ -24,6 +29,14 @@ type Check = fn(&mut Stage) -> Result<(), String>;
 pub const CHECKS: &[(&str, Check)] = &[
     ("a_window_opens_and_draws", a_window_opens_and_draws),
     ("a_window_takes_a_new_size", a_window_takes_a_new_size),
+    (
+        "a_resting_window_costs_nothing",
+        a_resting_window_costs_nothing,
+    ),
+    (
+        "a_window_fills_the_screen_and_shrinks_again",
+        a_window_fills_the_screen_and_shrinks_again,
+    ),
     ("a_press_arrives", a_press_arrives),
     ("typed_text_arrives", typed_text_arrives),
     (
@@ -147,6 +160,31 @@ fn a_window_takes_a_new_size(stage: &mut Stage) -> Result<(), String> {
     app.ask("grow")?;
     app.wait_for("size 520 340", PATIENCE)?;
     stage.shows(app::FIRST, Some((520, 340)))
+}
+
+fn a_resting_window_costs_nothing(stage: &mut Stage) -> Result<(), String> {
+    for kind in ["plain", "framed", "fixed"] {
+        let id = stage.start(kind)?.id();
+        sleep(REST);
+        let before = desktop::computed(id)?;
+        sleep(REST);
+        let computed = desktop::computed(id)?.saturating_sub(before);
+        if computed > IDLE {
+            return Err(format!(
+                "the app of the kind `{kind}` computed for {computed:?} in {REST:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn a_window_fills_the_screen_and_shrinks_again(stage: &mut Stage) -> Result<(), String> {
+    let app = stage.start("plain")?;
+    app.ask("maximize")?;
+    app.wait_for("maximized true", PATIENCE)?;
+    app.ask("maximize")?;
+    app.wait_for("maximized false", PATIENCE)?;
+    stage.shows(app::FIRST, Some(app::SIZE))
 }
 
 fn a_press_arrives(stage: &mut Stage) -> Result<(), String> {

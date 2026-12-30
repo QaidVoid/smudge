@@ -2535,6 +2535,44 @@ impl Deref for Window {
     }
 }
 
+#[cfg(target_os = "macos")]
+impl Window {
+    /// Returns whether the window is maximized, without a change to it.
+    ///
+    /// For a window without a frame or of a fixed size, the windowing library puts another
+    /// style on it for the moment of the question. That reports a new size, whose handler
+    /// asks again. Such a window is maximized while it fills the room that the menu bar
+    /// and the Dock leave on a monitor.
+    fn is_maximized(&self) -> bool {
+        if self.is_decorated() && self.is_resizable() {
+            return self.0.is_maximized();
+        }
+        let (Some(main_thread), Ok(corner)) =
+            (objc2::MainThreadMarker::new(), self.outer_position())
+        else {
+            return false;
+        };
+        let scale = self.scale_factor();
+        let corner = corner.to_logical::<f64>(scale);
+        let size = self.outer_size().to_logical::<f64>(scale);
+        let screens = objc2_app_kit::NSScreen::screens(main_thread);
+        // The system counts upwards from the bottom of the first screen.
+        let Some(top) = screens.iter().next().map(|first| first.frame().size.height) else {
+            return false;
+        };
+        screens.iter().any(|screen| {
+            let room = screen.visibleFrame();
+            let sides = [
+                (corner.x, room.origin.x),
+                (corner.y, top - room.origin.y - room.size.height),
+                (size.width, room.size.width),
+                (size.height, room.size.height),
+            ];
+            sides.iter().all(|(is, full)| (is - full).abs() <= 1.0)
+        })
+    }
+}
+
 impl HasWindowHandle for Window {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
         self.0.rwh_06_window_handle().window_handle()

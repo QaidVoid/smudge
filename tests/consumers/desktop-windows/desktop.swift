@@ -1,5 +1,6 @@
 // Shows the desktop to the checks and moves it, with what macOS brings along.
 //   window <process>    tells about the window of a process
+//   computed <process>  prints for how many seconds a process has computed
 //   press <x> <y>       presses the primary button of the mouse
 //   type <letters>      types letters
 //   shortcut <letter>   presses a letter with Command
@@ -86,6 +87,20 @@ func tellWindow(of process: Int) {
     print("about \(about)")
 }
 
+func tellComputed(of process: Int) {
+    var usage = rusage_info_v2()
+    let result = withUnsafeMutablePointer(to: &usage) {
+        $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+            proc_pid_rusage(pid_t(process), RUSAGE_INFO_V2, $0)
+        }
+    }
+    guard result == 0 else { fail("the system tells no times of the process") }
+    var base = mach_timebase_info_data_t()
+    mach_timebase_info(&base)
+    let ticks = Double(usage.ri_user_time + usage.ri_system_time)
+    print(ticks * Double(base.numer) / Double(base.denom) / 1_000_000_000)
+}
+
 func tellState(of process: Int) {
     let front = NSWorkspace.shared.frontmostApplication
     print("in front is \(front?.localizedName ?? "nothing"), process \(front?.processIdentifier ?? 0)")
@@ -100,6 +115,8 @@ case "window":
     tellWindow(of: number(2))
 case "state":
     tellState(of: number(2))
+case "computed":
+    tellComputed(of: number(2))
 case "press":
     press(CGPoint(x: number(2), y: number(3)))
 case "type":
