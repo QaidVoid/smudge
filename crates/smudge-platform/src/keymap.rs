@@ -109,8 +109,8 @@ impl Keymap {
         Ok(Keymap(keymap.to_builder().build_lookup_table()))
     }
 
-    /// Takes the keymap that an X11 server told.
-    #[cfg(feature = "x11")]
+    /// Takes a keymap that is read already.
+    #[cfg(any(feature = "x11", feature = "kms"))]
     pub(crate) fn of(keymap: &kbvm::xkb::Keymap) -> Keymap {
         Keymap(keymap.to_builder().build_lookup_table())
     }
@@ -130,7 +130,7 @@ impl Keymap {
         }
     }
 
-    #[cfg(feature = "wayland")]
+    #[cfg(any(feature = "wayland", feature = "kms"))]
     /// Returns whether the key that Linux numbers `code` repeats while it is
     /// held. A key that the keymap does not name never does.
     pub(crate) fn repeats(&self, code: u32) -> bool {
