@@ -49,3 +49,20 @@ print_stdout = "warn"
 # debug assertions keeps every sample in range.
 [profile.dev.package.proptest]
 debug-assertions = false
+
+# The tests draw whole frames many times over, which takes several times longer
+# without this. Debug assertions and overflow checks stay on.
+[profile.dev.package.smudge-core]
+opt-level = 1
+
+[profile.dev.package.smudge-cpu]
+opt-level = 1
+
+[profile.dev.package.smudge-test]
+opt-level = 1
+
+[profile.dev.package.tiny-skia]
+opt-level = 1
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 1
