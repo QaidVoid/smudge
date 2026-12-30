@@ -313,15 +313,30 @@ fn a_script_waits_while_time_goes_on() {
 }
 
 #[test]
-fn a_run_without_a_window_at_the_end_fails_and_writes_empty_lists() {
+fn an_app_that_closes_itself_leaves_empty_lists_and_only_misses_a_picture() {
     let files = Files::new("none");
     let audit = files.path("audit.json");
     let audit = ("SMUDGE_HEADLESS_AUDIT", audit.to_str().expect("a path"));
+    let no_picture = ("SMUDGE_HEADLESS_SNAP", "");
+    files.passes("windows", "press role:button[Close]", &[audit, no_picture]);
     let said = files.fails("windows", "press role:button[Close]", &[audit]);
-    assert!(said.contains("no window was open"), "{said}");
+    assert!(said.contains("so there is no picture"), "{said}");
+    let left = "press role:button[Close]\nkey Enter";
+    let said = files.fails("windows", left, &[no_picture]);
+    assert!(said.contains("line 2: `role:window` went away"), "{said}");
     assert_eq!(files.text("tree.json"), "[]");
     assert_eq!(files.text("audit.json"), "[]");
     assert!(!files.path("app.png").exists());
+}
+
+#[test]
+fn a_key_goes_to_the_window_that_opened_last_and_then_to_that_of_the_step_before() {
+    let files = Files::new("keys");
+    let script = "press role:button[Open]\nkey Tab\nkey Enter\nwait role:button[Open]\n\
+                  key Tab\nkey Tab\nkey Enter\nwait text:It is later";
+    files.passes("windows", script, &[]);
+    assert!(files.path("app.1.png").exists());
+    assert!(!files.path("app.2.png").exists(), "Enter closed the dialog");
 }
 
 #[test]

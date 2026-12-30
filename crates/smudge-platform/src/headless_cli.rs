@@ -130,7 +130,10 @@ impl Request {
         if let Some((path, script)) = script {
             let Run { app, windows } = &mut run;
             outcome = script
-                .run(app, |app| windows.wait(app))
+                .run_while(app, |app| {
+                    windows.wait(app);
+                    !windows.over
+                })
                 .map_err(|error| failed(format!("{}, {error}", path.display())));
         }
         if let Some(frames) = frames
@@ -149,7 +152,13 @@ impl Request {
     fn write(&self, run: &mut Run) -> Result<(), PlatformError> {
         let Run { app, windows } = run;
         let shown = &windows.shown;
+        let mut missing = Ok(());
         if let Some(path) = &self.snap {
+            if shown.is_empty() {
+                missing = Err(failed(
+                    "no window was open at the end of the run, so there is no picture",
+                ));
+            }
             for (at, window) in shown.iter().enumerate() {
                 let path = snapshot_path(path, at);
                 write_file(&path, &window.renderer.encode_png())?;
@@ -172,16 +181,13 @@ impl Request {
             });
             write_file(path, list(&entries, 0).as_bytes())?;
         }
-        if shown.is_empty() {
-            return Err(failed("no window was open at the end of the run"));
-        }
         if problems > 0 {
             let plural = if problems == 1 { "" } else { "s" };
             return Err(failed(format!(
                 "the accessibility audit found {problems} problem{plural}"
             )));
         }
-        Ok(())
+        missing
     }
 }
 

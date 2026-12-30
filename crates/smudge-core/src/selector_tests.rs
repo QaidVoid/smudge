@@ -2,6 +2,7 @@ use super::{ROLES, Script, Selector, SelectorError, parse_role, role_name};
 use crate::app::{App, AppConfig, RepaintMode};
 use crate::element::{Element, IntoElement};
 use crate::geometry::{Color, Size};
+use crate::input::{Handled, Key};
 use crate::reactive::{RwSignal, prelude::*};
 use crate::semantics::Role;
 use crate::widget::{Panel, panel};
@@ -161,9 +162,13 @@ fn a_press_on_what_takes_none_is_refused() {
 #[test]
 fn malformed_scripts_name_the_line() {
     for (source, message) in [
-        ("click text:A", "expected `press`, `type` or `wait`"),
+        ("click text:A", "expected `press`, `type`, `key` or `wait`"),
         ("press", "expected `role:` or `text:`"),
         ("type A into text:B", "expected a text in quotes"),
+        ("key", "there is no such key"),
+        ("key Return", "there is no such key"),
+        ("key F0", "there is no such key"),
+        ("key Hyper+A", "there is no such key"),
         ("type \"A into text:B", "expected a quote after the text"),
         ("type \"A\" text:B", "expected `into` after the text"),
         (
@@ -176,5 +181,85 @@ fn malformed_scripts_name_the_line() {
             panic!("{source} is no step");
         };
         assert_eq!(found, format!("line 4: {message}"));
+    }
+}
+
+#[test]
+fn a_press_on_a_text_reaches_what_is_around_it_as_under_a_pointer() {
+    let pressed = RwSignal::new(Vec::new());
+    let count = pressed.clone();
+    let mut app = app(move || {
+        let row = |name: &'static str, count: RwSignal<Vec<&'static str>>| {
+            panel()
+                .role(Role::Row)
+                .on_press(move || count.update(|count| count.push(name)))
+                .child(panel().role(Role::Cell).child(node(Role::Label, name)))
+        };
+        let off = row("Off", count.clone()).disabled(true);
+        row("Around", count.clone())
+            .child(row("On", count.clone()))
+            .child(off)
+    });
+    let mut press = |selector: &str| Selector::parse(selector).unwrap().press(&mut app);
+    assert!(press("text:On").is_ok());
+    let refused = press("text:Off");
+    assert!(matches!(refused, Err(SelectorError::Refused { .. })));
+    assert_eq!(pressed.get(), ["On"]);
+}
+
+#[test]
+fn a_key_goes_to_the_focus_with_its_modifiers_and_its_text() {
+    let heard = RwSignal::new(Vec::new());
+    let hears = heard.clone();
+    let mut app = app(move || {
+        let hears = hears.clone();
+        panel().focusable().autofocus().on_key(move |event| {
+            if event.pressed {
+                let held = event.modifiers;
+                let held = [held.shift, held.control, held.alt, held.meta];
+                hears.update(|all| all.push((event.key.clone(), held, event.text.clone())));
+            }
+            Handled::Yes
+        })
+    });
+    let script = "key a\nkey Ctrl+Shift+End\nkey Shift++\nkey Alt+Meta+x\nkey F12\nkey Space";
+    let script = Script::parse(script).unwrap();
+    script
+        .run(&mut app, |app| {
+            app.frame();
+        })
+        .unwrap();
+    let text = |text: &str| Some(text.to_owned());
+    let character = |text: &str| Key::Character(text.to_owned());
+    assert_eq!(
+        heard.get(),
+        [
+            (character("a"), [false; 4], text("a")),
+            (Key::End, [true, true, false, false], None),
+            (character("+"), [true, false, false, false], text("+")),
+            (character("x"), [false, false, true, true], None),
+            (Key::Function(12), [false; 4], None),
+            (Key::Space, [false; 4], text(" ")),
+        ]
+    );
+}
+
+#[test]
+fn a_step_after_the_app_ended_fails_and_none_that_ends_it() {
+    let mut app = app(|| node(Role::Button, "End").on_press(|| {}));
+    let run = |script: &str, app: &mut App| {
+        let mut frames = 0;
+        Script::parse(script).unwrap().run_while(app, |app| {
+            app.frame();
+            frames += 1;
+            frames < 2
+        })
+    };
+    assert_eq!(run("press text:End", &mut app), Ok(()));
+    for step in ["press text:End", "wait text:End", "key Enter"] {
+        let left = run(&format!("press text:End\n{step}"), &mut app);
+        let error = left.expect_err("nobody is left to hear it");
+        assert_eq!(error.line, 2);
+        assert!(matches!(error.error, SelectorError::Gone { .. }), "{error}");
     }
 }

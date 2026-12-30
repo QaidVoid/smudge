@@ -217,6 +217,8 @@ fn a_calendar_prints_the_day_that_was_pressed() {
     };
     let steps = format!("press role:cell[{day}]\npress role:button[OK]");
     accepts(&arguments, "", &steps, "2028-02-29\n");
+    let keys = "key ArrowRight\nkey Enter\nkey Enter";
+    accepts(&arguments, "", keys, "2028-02-29\n");
     let today = run(&["--calendar"], "", "press role:button[OK]");
     assert_eq!(today.said.len(), "2028-02-29\n".len(), "{today:?}");
 }

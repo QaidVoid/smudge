@@ -142,6 +142,7 @@ fn rename(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         press role:button[Rename]
         wait role:dialog[Rename]
         type "Valley" into role:text-input[Name]
+        key ArrowLeft
         press role:dialog[Rename] >> role:button[Save]
         "#,
     )?;
@@ -153,7 +154,16 @@ fn rename(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 A step that fails ends the script with a `ScriptError`, which names its line.
-`wait` gives up after 120 frames. Nothing closes a window in a test, so an app
+`wait` gives up after 120 frames.
+
+A press on something that takes none itself goes to the nearest node around it
+that does, so `press text:Alpine` presses the row of a table with that text.
+`key` presses a key where the focus is, in the window of the step before, or in
+the last one that opened since. The key is a character or a name such as `Enter`,
+`Escape`, `ArrowDown`, `PageUp`, `Space` or `F5`, with `Shift+`, `Ctrl+`, `Alt+`
+or `Meta+` before it, as in `key Ctrl+End`.
+
+Nothing closes a window in a test, so an app
 with several windows needs a closure that applies the
 [window commands](#window-commands) and runs a frame of each of
 `app.surfaces()`.
@@ -377,7 +387,7 @@ It covers what shows at the end of the script, so run it once for each state tha
 
 ### What makes it fail
 
-The run function returns `PlatformError::Headless` with the reason, and an app that returns it from `main` exits with an error. The reasons are a malformed variable, a script that cannot be read, a step that fails, a file that cannot be written, an audit with problems, and no open window at the end. After a step that fails the files are still written, and show the app as it was then.
+The run function returns `PlatformError::Headless` with the reason, and an app that returns it from `main` exits with an error. The reasons are a malformed variable, a script that cannot be read, a step that fails, a file that cannot be written, an audit with problems, and a picture that was asked for with no window left to take it of. An app that closes itself at the last step, as a dialog does after its answer, ends the run without an error. A step that comes after that fails. After a step that fails the files are still written, and show the app as it was then.
 
 An app started with `run_with_frame_script` runs its two callbacks after the script, with attempts from 0. The callback after a frame gets `None` for the present, because nothing is presented. The run fails when they have not stopped it after 10,000 attempts.
 

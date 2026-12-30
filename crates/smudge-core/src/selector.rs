@@ -335,12 +335,23 @@ impl Selector {
     /// Presses the node that it names, as Enter, Space and a screen reader do.
     /// The next frame shows what the press changed.
     ///
+    /// A node that takes no press itself, such as the text in the row of a table,
+    /// passes it to the nearest one around it that does, as under a pointer.
+    ///
     /// # Errors
     ///
     /// Returns what [`App::find`] returns, and [`SelectorError::Refused`] when
     /// the node is disabled or nothing happens on a press.
     pub fn press(&self, app: &mut App) -> Result<NodeRef, SelectorError> {
-        self.act(app, |app, node| app.press(node))
+        self.act(app, |app, node| {
+            let nodes = app.semantics_nodes();
+            let find = |id| nodes.iter().find(|node| node.id == id);
+            let mut at = find(node);
+            while let Some(node) = at.filter(|node| !node.pressable) {
+                at = node.parent.and_then(find);
+            }
+            at.is_some_and(|node| app.press(node.id))
+        })
     }
 
     /// Focuses the node that it names and types `text` there, a key for each
@@ -371,15 +382,11 @@ impl Selector {
                     selector: selector(),
                 });
             }
-            for pressed in [true, false] {
-                surface.handle_event(InputEvent::Key(KeyEvent {
-                    key: Key::Character(character.to_string()),
-                    pressed,
-                    repeat: false,
-                    modifiers: Modifiers::default(),
-                    text: pressed.then(|| character.to_string()),
-                }));
-            }
+            press_key(
+                &mut surface,
+                &Key::Character(character.to_string()),
+                Modifiers::default(),
+            );
         }
         Ok(at)
     }
@@ -404,6 +411,66 @@ impl Selector {
             Err(SelectorError::Refused { selector })
         }
     }
+}
+
+/// Presses and releases `key` in the surface that `app` acts on. A character
+/// without a modifier other than Shift comes with its text.
+fn press_key(app: &mut App, key: &Key, modifiers: Modifiers) {
+    let types = !(modifiers.control || modifiers.alt || modifiers.meta);
+    let text = match key {
+        Key::Character(text) if types => Some(text.as_str()),
+        Key::Space if types => Some(" "),
+        _ => None,
+    };
+    for pressed in [true, false] {
+        app.handle_event(InputEvent::Key(KeyEvent {
+            key: key.clone(),
+            pressed,
+            repeat: false,
+            modifiers,
+            text: text.filter(|_| pressed).map(str::to_owned),
+        }));
+    }
+}
+
+/// Reads a key with the modifiers before it, such as `Ctrl+Shift+End`.
+fn parse_key(source: &str) -> Option<(Key, Modifiers)> {
+    let mut modifiers = Modifiers::default();
+    let mut name = source;
+    while let Some((before, rest)) = name.split_once('+') {
+        match before {
+            "Shift" => modifiers.shift = true,
+            "Ctrl" => modifiers.control = true,
+            "Alt" => modifiers.alt = true,
+            "Meta" => modifiers.meta = true,
+            _ => break,
+        }
+        name = rest;
+    }
+    let mut characters = name.chars();
+    let key = match name {
+        "Enter" => Key::Enter,
+        "Tab" => Key::Tab,
+        "Escape" => Key::Escape,
+        "Backspace" => Key::Backspace,
+        "Delete" => Key::Delete,
+        "ArrowLeft" => Key::ArrowLeft,
+        "ArrowRight" => Key::ArrowRight,
+        "ArrowUp" => Key::ArrowUp,
+        "ArrowDown" => Key::ArrowDown,
+        "Home" => Key::Home,
+        "End" => Key::End,
+        "PageUp" => Key::PageUp,
+        "PageDown" => Key::PageDown,
+        "Space" => Key::Space,
+        "ContextMenu" => Key::ContextMenu,
+        _ => match (characters.next()?, characters.as_str()) {
+            (character, "") => Key::Character(character.into()),
+            ('F', number) => Key::Function(number.parse().ok().filter(|number| *number > 0)?),
+            _ => return None,
+        },
+    };
+    Some((key, modifiers))
 }
 
 /// Where the next part of a selector looks.
@@ -493,7 +560,7 @@ fn inside(nodes: &[SemanticsNode], around: WidgetId) -> HashSet<WidgetId> {
     inside
 }
 
-/// Steps of input, each on a node that a [`Selector`] names.
+/// Steps of input, most of them on a node that a [`Selector`] names.
 ///
 /// A script has a step on each line:
 ///
@@ -503,12 +570,16 @@ fn inside(nodes: &[SemanticsNode], around: WidgetId) -> HashSet<WidgetId> {
 /// wait role:dialog[Rename]
 /// type "Valley" into role:text-input[Name]
 /// press role:dialog[Rename] >> role:button[Save]
+/// key Ctrl+End
 /// ```
 ///
 /// `press` and `type` do what [`Selector::press`] and [`Selector::type_text`]
 /// do. The text is in quotes, where `\"` is a quote, `\\` a backslash and `\n`
-/// a line break. `wait` runs frames until the selector names a node, 120 at
-/// most. A line that starts with `#` is a comment.
+/// a line break. `key` presses a key where the focus is, in the window of the
+/// step before, or in the last one that opened since. The key is a character or
+/// has its name in [`Key`], such as `ArrowDown` or `F5`, and `Shift+`, `Ctrl+`,
+/// `Alt+` and `Meta+` can stand before it. `wait` runs frames until the selector
+/// names a node, 120 at most. A line that starts with `#` is a comment.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Script {
     /// The steps, each with its line.
@@ -519,6 +590,7 @@ pub struct Script {
 enum Step {
     Press(Selector),
     Type(String, Selector),
+    Key(Key, Modifiers),
     Wait(Selector),
 }
 
@@ -575,13 +647,17 @@ impl Step {
         match word {
             "press" => Selector::parse(rest).map(Step::Press),
             "wait" => Selector::parse(rest).map(Step::Wait),
+            "key" => {
+                let key = parse_key(rest.trim()).ok_or_else(|| error("there is no such key"))?;
+                Ok(Step::Key(key.0, key.1))
+            }
             "type" => {
                 let (text, rest) = parse_quoted(rest.trim_start()).map_err(error)?;
                 let target = rest.trim_start().strip_prefix("into ");
                 let target = target.ok_or_else(|| error("expected `into` after the text"))?;
                 Ok(Step::Type(text, Selector::parse(target)?))
             }
-            _ => Err(error("expected `press`, `type` or `wait`")),
+            _ => Err(error("expected `press`, `type`, `key` or `wait`")),
         }
     }
 }
@@ -622,26 +698,63 @@ impl Script {
     ///
     /// Returns the first step that fails, and does not run the ones after it.
     pub fn run(&self, app: &mut App, mut frame: impl FnMut(&mut App)) -> Result<(), ScriptError> {
-        frame(app);
+        self.run_while(app, |app| {
+            frame(app);
+            true
+        })
+    }
+
+    /// Runs the steps as [`Script::run`] does, as long as `frame` returns `true`.
+    /// After that the app is over, so a step that is left fails.
+    #[doc(hidden)]
+    pub fn run_while(
+        &self,
+        app: &mut App,
+        mut frame: impl FnMut(&mut App) -> bool,
+    ) -> Result<(), ScriptError> {
+        let newest = |app: &App| app.shown_trees().last().map(|(surface, ..)| surface);
+        let mut lives = frame(app);
+        let mut last = newest(app);
+        let mut at = last;
         for (line, step) in &self.steps {
             let done = match step {
-                Step::Press(target) => target.press(app),
-                Step::Type(text, target) => target.type_text(app, text),
+                _ if !lives => Err(SelectorError::Gone {
+                    selector: match step {
+                        Step::Press(target) | Step::Type(_, target) | Step::Wait(target) => {
+                            target.source.clone()
+                        }
+                        Step::Key(..) => "role:window".into(),
+                    },
+                }),
+                Step::Press(target) => target.press(app).map(Some),
+                Step::Type(text, target) => target.type_text(app, text).map(Some),
+                Step::Key(key, modifiers) => {
+                    let surface = at.filter(|at| app.surface_mut(*at).is_some()).or(last);
+                    if let Some(mut surface) = surface.and_then(|at| app.surface_mut(at)) {
+                        press_key(&mut surface, key, *modifiers);
+                    }
+                    Ok(None)
+                }
                 Step::Wait(target) => {
                     let mut left = WAIT_FRAMES;
                     loop {
                         match app.find(target) {
-                            Err(SelectorError::NotFound { .. }) if left > 0 => {
+                            Err(SelectorError::NotFound { .. }) if lives && left > 0 => {
                                 left -= 1;
-                                frame(app);
+                                lives = frame(app);
                             }
-                            found => break found,
+                            found => break found.map(Some),
                         }
                     }
                 }
             };
-            done.map_err(|error| ScriptError { line: *line, error })?;
-            frame(app);
+            let done = done.map_err(|error| ScriptError { line: *line, error })?;
+            at = done.map(|node| node.surface).or(at);
+            lives = lives && frame(app);
+            let now = newest(app);
+            if now != last {
+                (last, at) = (now, now);
+            }
         }
         Ok(())
     }

@@ -207,6 +207,7 @@ mod scripts {
             press role:button[Rename]
             wait role:dialog[Rename]
             type "Valley" into role:text-input[Name]
+            key ArrowLeft
             press role:dialog[Rename] >> role:button[Save]
             "#,
         )?;
