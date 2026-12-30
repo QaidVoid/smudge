@@ -1,4 +1,6 @@
 //! Reads the command line, shows the dialog and prints its answer.
+//!
+//! Run with `cargo run -- --help` in this folder.
 
 use std::io::{self, IsTerminal, Read, Write};
 use std::process::ExitCode;

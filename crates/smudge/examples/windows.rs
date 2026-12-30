@@ -1,4 +1,6 @@
 //! A main window that opens a tool window and a modal dialog.
+//!
+//! Run with `cargo run -p smudge --example windows`.
 use smudge::commands;
 use smudge::core::window::{SurfaceRole, ToplevelKind};
 use smudge::prelude::*;

@@ -12,3 +12,4 @@
 /docs/check/release/Cargo.lock
 /docs/check/release/target
 smudge-docking-layout.json
+smudge-window.json

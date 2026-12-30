@@ -386,9 +386,10 @@ pub enum Capability {
     /// Keeping a window above or below the others. Windows and macOS have it, and so
     /// do most window managers on X11.
     Level,
-    /// Leaving a window out of the taskbar and the pager.
+    /// Leaving a window out of the taskbar and the pager. Windows has it, and so do
+    /// most window managers on X11.
     TaskbarExclusion,
-    /// Showing a popup that extends past its window.
+    /// Showing a popup that extends past its window. Wayland and X11 have it.
     Popup,
     /// Showing surfaces of a desktop shell. A Wayland compositor can offer them, and
     /// Linux has them on X11, where the window manager decides how much of

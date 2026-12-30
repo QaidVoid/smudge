@@ -626,8 +626,8 @@ pub fn set_input_region(region: Option<Vec<Rect>>) {
 /// A window system without [`Capability::BackgroundBlur`] shows what is behind sharp,
 /// and text over it is hard to read. Read [`supports`] for the colors, and let them be
 /// more solid there. The call itself needs no such check. The window keeps the region,
-/// and it counts as soon as the window system blurs. Today that is a desktop shell on
-/// a Wayland compositor that offers it.
+/// and it counts as soon as the window system blurs. Only a Wayland compositor can
+/// offer that.
 ///
 /// The compositor takes whole logical pixels, so along a round corner the blur ends up
 /// to one pixel inside of it. A window can have hundreds of parts with round corners.
@@ -816,9 +816,9 @@ pub fn quit() {
 
 /// Returns whether the window system can do what `capability` names.
 ///
-/// A capability it has may still be denied by the desktop. A Wayland compositor
-/// can lack a window menu or a way to minimize, and then the call does
-/// nothing, because the app is not told.
+/// A desktop may still refuse what it can do in general. A capability can come and
+/// go while the app runs, and a binding that calls this reruns then. On the web the
+/// answer is always `false`.
 ///
 /// It is known while the first window is built already. An app in a headless
 /// test supports [`Capability::SeveralWindows`] and [`Capability::Toplevel`]

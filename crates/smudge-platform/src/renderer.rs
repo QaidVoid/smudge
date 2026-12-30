@@ -41,9 +41,8 @@ pub enum RendererChoice {
     /// machine whose only GPU driver is OpenGL has no such adapter, because
     /// the OpenGL backend is not compiled in.
     ///
-    /// On the Wayland backend that shows the surfaces of a desktop shell, a
-    /// window that shows what is behind it draws on the CPU where the adapter
-    /// cannot blend it.
+    /// On Linux a window that shows what is behind it, or whose frame has round
+    /// corners, draws on the CPU where the adapter cannot blend it.
     Gpu,
     /// The GPU renderer when the window's adapter is a real GPU, and the CPU
     /// renderer otherwise: when the adapter is a software rasterizer such as

@@ -1,7 +1,8 @@
 //! A strip along the top edge of every monitor, with a button that opens a
 //! panel below it.
 //!
-//! It needs a Wayland compositor with layer surfaces.
+//! Run with `cargo run -p smudge --example strip`. It needs X11, or a Wayland
+//! compositor with `zwlr_layer_shell_v1`.
 use std::collections::HashMap;
 use std::time::Duration;
 

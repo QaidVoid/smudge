@@ -1,4 +1,6 @@
 //! A dialog that asks for a line of text and prints it.
+//!
+//! Run with `cargo run` in this folder.
 
 use smudge::prelude::*;
 

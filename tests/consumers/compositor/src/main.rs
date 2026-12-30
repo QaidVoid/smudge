@@ -1,5 +1,7 @@
 //! Runs the compositor in a window on the desktop, for programs that connect
 //! to the display it names. The first argument is the input method to start.
+//!
+//! Run with `cargo run` in this folder.
 
 mod nested;
 

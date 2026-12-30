@@ -1,4 +1,6 @@
 //! A counter driven by one shared signal.
+//!
+//! Run with `cargo run -p smudge --example counter`.
 use smudge::core::theme::ColorScheme;
 use smudge::prelude::*;
 
