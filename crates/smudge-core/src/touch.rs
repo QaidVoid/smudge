@@ -347,6 +347,14 @@ impl Touch {
         self.spent
     }
 
+    /// Returns where the finger that holds the press came down. A finger
+    /// trembles, so its release counts there too, not only where it lifts.
+    pub(super) fn pressed_at(&self) -> Option<Point> {
+        let mut contacts = self.contacts.iter().filter(|_| self.pressing);
+        let contact = contacts.find(|contact| contact.hold == Hold::Pressing)?;
+        Some(contact.start)
+    }
+
     /// Returns the pointer that holds the primary press.
     pub(super) fn presser(&self) -> Option<PointerId> {
         self.presser

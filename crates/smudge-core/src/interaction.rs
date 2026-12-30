@@ -941,8 +941,12 @@ impl WidgetTree {
         // The release counts over the captured node by the hover target, which
         // passes over disabled content, so a press is not lost to a disabled
         // control inside the node it started on.
+        let is_over = |target: Option<WidgetId>| {
+            target.is_some_and(|target| self.chain(Some(target)).contains(&captured))
+        };
+        let came_down = || self.touch.pressed_at().map(|at| self.hover_pick(at));
         if !self.touch.spent()
-            && hovered.is_some_and(|hovered| self.chain(Some(hovered)).contains(&captured))
+            && (is_over(hovered) || came_down().is_some_and(|pick| is_over(pick.target)))
         {
             self.run_press(captured);
         }

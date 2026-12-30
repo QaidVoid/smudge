@@ -180,6 +180,26 @@ fn a_waiting_press_runs_when_the_finger_is_lifted() {
     assert_eq!(offset.get(), 0.0);
 }
 
+/// The finger rolls over the edge of what it presses, by less than it takes to scroll.
+#[test]
+fn a_tap_that_trembles_over_an_edge_presses_what_it_came_down_on() {
+    for scrolls in [true, false] {
+        let log = Log::default();
+        let offset = RwSignal::new(0.0);
+        let rows = panel().column().child(target(&log)).child(target(&log));
+        let mut harness = if scrolls {
+            harness(scroller(&offset, rows))
+        } else {
+            harness(rows)
+        };
+        down(&mut harness, finger(1), at(50.0, 97.0));
+        moved(&mut harness, finger(1), at(50.0, 102.0));
+        up(&mut harness, finger(1), at(50.0, 102.0));
+        assert_eq!(lines(&log), ["down", "press", "up"], "scrolls: {scrolls}");
+        assert_eq!(offset.get(), 0.0);
+    }
+}
+
 #[test]
 fn a_pan_takes_the_press_and_starts_at_the_slop() {
     let log = Log::default();
