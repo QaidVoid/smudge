@@ -1986,9 +1986,10 @@ impl ApplicationHandler<PlatformEvent> for Platform {
             let inputs = device.poll(|surface| {
                 let surface =
                     window_at(driver, wayland_client::Proxy::id(surface).as_ptr() as usize);
-                let wants =
-                    surface.and_then(|surface| driver.on(surface, |_, app| app.wants_file_hover()));
-                (surface, wants == Some(true))
+                let wants = surface.and_then(|surface| {
+                    driver.on(surface, |_, app| crate::exchange::Hears::of(app))
+                });
+                (surface, wants.unwrap_or_default())
             });
             device.conclude(|surface| driver.on(surface, |_, _| ()).is_some());
             for (surface, input) in inputs {

@@ -57,6 +57,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         files_of_another_program_fall_on_an_x11_window,
     ),
     (
+        "text_of_another_program_falls_on_an_x11_window",
+        text_of_another_program_falls_on_an_x11_window,
+    ),
+    (
         "a_drag_of_an_x11_app_reaches_its_windows_and_another_program",
         a_drag_of_an_x11_app_reaches_its_windows_and_another_program,
     ),
@@ -68,6 +72,9 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
 
 /// The title of the window that copies and pastes on X11.
 const EXCHANGES: &str = "exchanges";
+
+/// The same client, which takes text that is dropped on it too.
+const TAKES_TEXT: &str = "exchanges-text";
 
 /// How long a text is that goes in several parts.
 const LONG: usize = 3_000_000;
@@ -706,6 +713,77 @@ fn files_of_another_program_fall_on_an_x11_window() -> Result<(), String> {
     Ok(())
 }
 
+fn text_of_another_program_falls_on_an_x11_window() -> Result<(), String> {
+    let bare = Bare::start("text-drops-x11")?;
+    let client = Client::start(bare.command(TAKES_TEXT));
+    skip_to(&client, "ready");
+    let window = window_on(&bare);
+    let other = Other::new(&bare);
+    let own = other.window;
+    other.own("XdndSelection");
+    let copy = other.atom("XdndActionCopy");
+    let [list, text, incr] = ["text/uri-list", "text/plain", "INCR"].map(|name| other.atom(name));
+    let enter = |list: Atom| {
+        other.say(window, "XdndEnter", [own, 5 << 24, text, list, 0]);
+        other.say(window, "XdndPosition", [own, 0, 30 << 16 | 40, 1, copy]);
+        assert_eq!(other.hear("XdndStatus"), [window, 3, 0, 0, copy]);
+    };
+    let give = |kind: Atom, bytes: &[u8]| {
+        let asked = other.asked();
+        assert_eq!(asked.target, kind);
+        other.put(asked.requestor, asked.property, kind, bytes);
+        other.answer(&asked, true);
+    };
+    let falls = || other.say(window, "XdndDrop", [own, 0, 1, 0, 0]);
+    let ends = |how: u32| assert_eq!(other.hear("XdndFinished")[1], how);
+
+    enter(0);
+    skip_to(&client, "window is under a text true");
+    falls();
+    give(text, b"some words");
+    skip_to(&client, "window is under a text false");
+    skip_to(&client, "window takes 10 \"some words\" [] at 30 40");
+    ends(1);
+
+    enter(list);
+    give(list, b"https://example.org/\r\n");
+    skip_to(&client, "window is under a text true");
+    falls();
+    let link = "\"https://example.org/\"";
+    skip_to(
+        &client,
+        &format!("window takes 20 {link} [{link}] at 30 40"),
+    );
+    ends(1);
+
+    enter(list);
+    give(list, b"https://example.org/\r\nfile:///a\r\n");
+    skip_to(&client, "over /a");
+    falls();
+    skip_to(&client, "fell /a at 30 40");
+    ends(1);
+
+    // The list names nothing, so the text counts.
+    enter(list);
+    give(list, b"nothing\r\n");
+    skip_to(&client, "window is under a text true");
+    falls();
+    give(text, b"words");
+    skip_to(&client, "window takes 5 \"words\" [] at 30 40");
+    ends(1);
+
+    // The source stops halfway.
+    enter(0);
+    falls();
+    let asked = other.asked();
+    other.put_atoms(asked.requestor, asked.property, incr, &[LONG as u32]);
+    other.answer(&asked, true);
+    skip_to(&client, "window is under a text false");
+    ends(0);
+    assert!(client.finish(), "the client ended with an error");
+    Ok(())
+}
+
 /// Presses at `from` and moves to `to` as a hand does.
 fn pull(bare: &Bare, from: (i16, i16), to: (i16, i16)) {
     bare.point(from.0, from.1);
@@ -930,16 +1008,17 @@ fn pasted(text: Option<String>) {
     }
 }
 
-/// Copies and pastes as the lines of the check say, and tells of the files over it.
-fn exchanges() -> ExitCode {
-    let build = || {
+/// Copies and pastes as the lines of the check say, and tells of the files over it, and
+/// of the text if it `takes_text`.
+fn exchanges(takes_text: bool) -> ExitCode {
+    let build = move || {
         println!("ready");
         let names = |files: &[smudge_core::dropped_file::DroppedFile]| {
             let each = files.iter().filter_map(|file| file.path());
             let each = each.map(|path| path.display().to_string());
             each.collect::<Vec<_>>().join(" ")
         };
-        panel()
+        let zone = panel()
             .width(pct(100.0))
             .height(pct(100.0))
             .background(Color::WHITE)
@@ -948,7 +1027,12 @@ fn exchanges() -> ExitCode {
                 Some(files) => println!("over {}", names(files)),
                 None => println!("gone"),
             })
-            .on_file_drop(move |files, at| println!("fell {} at {} {}", names(files), at.x, at.y))
+            .on_file_drop(move |files, at| println!("fell {} at {} {}", names(files), at.x, at.y));
+        if takes_text {
+            crate::data::takes_text(zone, "window")
+        } else {
+            zone
+        }
     };
     let attributes = WindowAttributes::new()
         .title(EXCHANGES)
@@ -978,5 +1062,9 @@ fn exchanges() -> ExitCode {
 
 /// Runs the client `name`, if it is one of these.
 pub(crate) fn client(name: &str) -> Option<ExitCode> {
-    (name == "exchanges").then(exchanges)
+    match name {
+        EXCHANGES => Some(exchanges(false)),
+        TAKES_TEXT => Some(exchanges(true)),
+        _ => None,
+    }
 }

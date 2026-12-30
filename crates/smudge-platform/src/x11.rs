@@ -63,6 +63,7 @@ use crate::cursor_theme;
 use crate::driver::pane::Pane;
 use crate::driver::{Driver, FIRST_FRAME_HOLD, Setup, Wanted, earliest};
 use crate::error::{BackendError, PlatformError};
+use crate::exchange::Hears;
 
 mod atoms;
 mod control;
@@ -678,6 +679,15 @@ fn window_of(driver: &Driver, surface: SurfaceId) -> Option<Rc<Shown>> {
     }
 }
 
+/// Returns the surface that the window `id` shows.
+fn surface_of(driver: &Driver, id: Window) -> Option<SurfaceId> {
+    let mut panes = driver.panes.iter();
+    panes.find_map(|pane| match &pane.backend {
+        Backend::X11(window) if window.0.is(id) => Some(pane.id),
+        _ => None,
+    })
+}
+
 /// Returns whether the window that `wanted` asks for is a popup of one that opens now.
 fn waits(driver: &Driver, wanted: &Wanted) -> bool {
     matches!(wanted.attributes.role, SurfaceRole::Popup(_))
@@ -732,6 +742,7 @@ impl Run {
             self.read()?;
             self.shell.end_stalled();
             self.shell.end_late_drop();
+            self.answer_drag(driver);
             self.tell_news(driver);
             self.hand_over(driver);
             self.tell_drags(driver);
@@ -1049,24 +1060,20 @@ impl Run {
         });
     }
 
+    /// Tells another program whether the app takes what it drags over a window.
+    fn answer_drag(&mut self, driver: &mut Driver) {
+        if let Some(over) = self.shell.hovered() {
+            let over = surface_of(driver, over);
+            let hears = over.and_then(|over| driver.on(over, |_, app| Hears::of(app)));
+            self.shell.answer_drag(hears.unwrap_or_default());
+        }
+    }
+
     /// Hands to `driver` what became of the drags.
     fn tell_drags(&mut self, driver: &mut Driver) {
         let shell = Rc::clone(&self.shell);
         shell.follow_drag();
-        let surface = |driver: &Driver, id: Window| {
-            let mut panes = driver.panes.iter();
-            panes.find_map(|pane| match &pane.backend {
-                Backend::X11(window) if window.0.is(id) => Some(pane.id),
-                _ => None,
-            })
-        };
-        if let Some(over) = shell.wants_to_know_files()
-            && let Some(over) = surface(driver, over)
-            && driver.on(over, |_, app| app.wants_file_hover()) == Some(true)
-        {
-            shell.read_hovering_files();
-        }
-        for news in shell.drag_news(|id| surface(driver, id)) {
+        for news in shell.drag_news(|id| surface_of(driver, id)) {
             driver.hear_of_drag(news);
         }
     }

@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use smudge_core::clipboard;
+use smudge_core::dropped_text::DroppedText;
 use smudge_core::editor::{EditorEdit, EditorState};
 use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
@@ -1077,7 +1078,20 @@ pub(crate) fn handle_button(chrome: &Rc<InputChrome>, event: ButtonEvent) -> Han
     Handled::Yes
 }
 
-/// Gives `field` the focus after a [middle click](handle_button).
+/// Puts a text that was dropped on the field where it fell, as one step for undo.
+pub(crate) fn handle_drop(chrome: &InputChrome, dropped: &DroppedText, position: Point) {
+    if dropped.text().is_empty() || chrome.holds_press() {
+        return;
+    }
+    let (x, y) = layout_position(chrome, position);
+    chrome.editor.move_to_point(x, y);
+    chrome.editor.paste(dropped.text());
+    chrome.touched();
+    chrome.wants_focus.set(true);
+}
+
+/// Gives `field` the focus after a [middle click](handle_button) or a
+/// [drop](handle_drop).
 pub(crate) fn focus_by_click<W: Widget>(field: Element<W>, chrome: &InputChrome) -> Element<W> {
     let (wants, asked) = (chrome.wants_focus.clone(), chrome.wants_focus.clone());
     field.focus_on_request(

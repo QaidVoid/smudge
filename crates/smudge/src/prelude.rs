@@ -112,6 +112,7 @@
 pub use smudge_core::animation::Spring;
 pub use smudge_core::brush::{BoxGradient, Brush, Gradient};
 pub use smudge_core::dropped_file::DroppedFile;
+pub use smudge_core::dropped_text::DroppedText;
 pub use smudge_core::element::{
     AnyElement, Element, IntoElement, Slot, catch_error, for_each, show,
 };

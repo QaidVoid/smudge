@@ -11,6 +11,7 @@ use std::cell::Cell;
 use web_time::Instant;
 
 use crate::dropped_file::DroppedFile;
+use crate::dropped_text::DroppedText;
 use crate::editor::{EditorEdit, EditorKey};
 use crate::geometry::{Point, Rect};
 use crate::tree::WidgetId;
@@ -293,8 +294,25 @@ pub enum InputEvent {
         /// Where the pointer was, in logical pixels.
         position: Point,
     },
-    /// A file hover over the window was cancelled, as when the drag left
-    /// the window or the source cancelled it.
+    /// Text or links of another program hover over the window.
+    ///
+    /// The hover ends with [`InputEvent::TextDropped`] or
+    /// [`InputEvent::FileHoverCancelled`]. A drag that carries files too reports
+    /// [`InputEvent::FileHovered`] instead.
+    TextHovered {
+        /// Where the pointer is, in logical pixels.
+        position: Point,
+    },
+    /// Another program dropped text or links onto the window. This ends the hover, even
+    /// if nothing takes them.
+    TextDropped {
+        /// What was dropped.
+        text: DroppedText,
+        /// Where the pointer was, in logical pixels.
+        position: Point,
+    },
+    /// What hovered over the window from outside, files or text, went without a
+    /// drop, as when the drag left the window or the source cancelled it.
     FileHoverCancelled,
 }
 

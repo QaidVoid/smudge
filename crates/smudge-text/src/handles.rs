@@ -20,8 +20,8 @@ use web_time::Instant;
 
 use crate::CaretRange;
 use crate::chrome::{
-    InputChrome, distance_squared, handle_button, handle_release, handle_wheel, layout_position,
-    offer_selection, scroll_room,
+    InputChrome, distance_squared, handle_button, handle_drop, handle_release, handle_wheel,
+    layout_position, offer_selection, scroll_room,
 };
 use crate::input::Lead;
 
@@ -486,12 +486,14 @@ pub(crate) fn set<T: Copy + PartialEq + 'static>(signal: &RwSignal<T>, value: T)
     }
 }
 
-/// Lets a finger select in `field`, and hangs the handles off it.
+/// Lets a finger select in `field`, hangs the handles off it, and lets a text drop there.
 pub(crate) fn by_touch<W: Widget>(field: Element<W>, chrome: &Rc<InputChrome>) -> Element<W> {
     let (press, long, moves) = (Rc::clone(chrome), Rc::clone(chrome), Rc::clone(chrome));
     let (room, pan) = (Rc::clone(chrome), Rc::clone(chrome));
     let (touched, hung) = (Rc::clone(chrome), Rc::clone(chrome));
+    let drop = Rc::clone(chrome);
     field
+        .on_text_drop(move |dropped, position| handle_drop(&drop, dropped, position))
         .on_button_down(move |event| handle_button(&press, event))
         .on_long_press(move |position| long_press(&long, position))
         .on_drag(move |step| {

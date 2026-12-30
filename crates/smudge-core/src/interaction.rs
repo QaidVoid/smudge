@@ -17,6 +17,7 @@ use crate::animation::ClipCorners;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::drag::{DragAction, DragActions, DragPayload};
 use crate::dropped_file::DroppedFile;
+use crate::dropped_text::DroppedText;
 use crate::editor::EditorOrigin;
 use crate::element::GestureOrder;
 use crate::geometry::{Corners, Point, Rect, Size};
@@ -154,6 +155,9 @@ pub(crate) type FileHoverHandler = Box<dyn FnMut(Option<&[DroppedFile]>)>;
 /// and where they landed.
 pub(crate) type FileDropHandler = Box<dyn FnMut(&[DroppedFile], Point)>;
 
+/// Hears what text was dropped, and where on the node.
+pub(crate) type TextDropHandler = Box<dyn FnMut(&DroppedText, Point)>;
+
 /// The input handlers one node owns.
 ///
 /// The builder methods on [`Element`](crate::element::Element) set them, and
@@ -276,7 +280,8 @@ pub(crate) struct DragOverHandlers {
     pub(crate) leave: Option<Box<dyn FnMut()>>,
 }
 
-/// The file handlers a drop zone sets. Neither takes part in hit testing.
+/// The handlers a drop zone sets for what comes from outside the window. None takes part
+/// in hit testing.
 #[derive(Default)]
 pub(crate) struct FileHandlers {
     /// Runs when files from outside the window hover over the node: with
@@ -287,6 +292,12 @@ pub(crate) struct FileHandlers {
     /// Runs when files from outside the window are dropped on the node, with
     /// their paths and the position relative to the node's rectangle.
     pub(crate) drop: Option<FileDropHandler>,
+    /// Runs with `true` while text or links from outside hover over the node, and with
+    /// `false` once they do not anymore.
+    pub(crate) text_hover: Option<Box<dyn FnMut(bool)>>,
+    /// Runs when text or links from outside are dropped on the node, with the position
+    /// relative to the node's rectangle.
+    pub(crate) text_drop: Option<TextDropHandler>,
 }
 
 /// A payload builder: it builds what a drag of the node carries.
@@ -3972,6 +3983,7 @@ impl WidgetTree {
     /// tells the first `None` before it tells the second the files, and a
     /// hover that leaves every zone tells the zone it last hovered `None`.
     pub(crate) fn file_hover(&mut self, files: &[DroppedFile], position: Point) {
+        self.clear_text_hover();
         match self.file_target(position, |h| {
             h.file.as_ref().is_some_and(|f| f.hover.is_some())
         }) {
@@ -3996,7 +4008,7 @@ impl WidgetTree {
         let target = self.file_target(position, |h| {
             h.file.as_ref().is_some_and(|f| f.drop.is_some())
         });
-        self.clear_file_hover();
+        self.file_hover_cancel();
         let Some(id) = target else {
             return;
         };
@@ -4016,11 +4028,89 @@ impl WidgetTree {
         });
     }
 
-    /// Ends a file hover, as when the drag that carries the files left the
-    /// window or the source cancelled it. The zone that heard the hover is
-    /// told with `None`.
+    /// Ends the hover of files or text, as when the drag that carries them left the
+    /// window or the source cancelled it. The zone that heard the hover is told.
     pub(crate) fn file_hover_cancel(&mut self) {
         self.clear_file_hover();
+        self.clear_text_hover();
+    }
+
+    /// Whether any mounted element hears of text that hovers.
+    pub(crate) fn wants_text_hover(&self) -> bool {
+        let mut files = self
+            .nodes
+            .values()
+            .filter_map(|node| node.handlers.file.as_ref());
+        files.any(|file| file.text_hover.is_some())
+    }
+
+    /// Whether any mounted element takes a text that is dropped.
+    pub(crate) fn wants_text_drop(&self) -> bool {
+        let mut files = self
+            .nodes
+            .values()
+            .filter_map(|node| node.handlers.file.as_ref());
+        files.any(|file| file.text_drop.is_some())
+    }
+
+    /// Routes a hover of text at `position` as [`Self::file_hover`] does with files.
+    pub(crate) fn text_hover(&mut self, position: Point) {
+        self.clear_file_hover();
+        let target = self.file_target(position, |h| {
+            h.file.as_ref().is_some_and(|f| f.text_hover.is_some())
+        });
+        if self.text_hover != target {
+            self.clear_text_hover();
+            self.text_hover = target;
+        }
+        if let Some(id) = target {
+            self.run_text_hover(id, true);
+        }
+    }
+
+    /// Routes a drop of `text` at `position` as [`Self::file_drop`] does with files.
+    pub(crate) fn text_drop(&mut self, text: &DroppedText, position: Point) {
+        let target = self.file_target(position, |h| {
+            h.file.as_ref().is_some_and(|f| f.text_drop.is_some())
+        });
+        self.file_hover_cancel();
+        let Some(id) = target else {
+            return;
+        };
+        let local = self.local_position(id, position);
+        let Some(owner) = self.owner(id).cloned() else {
+            return;
+        };
+        owner.call(|| {
+            let node = self.nodes.get_mut(id);
+            if let Some(file) = node.and_then(|node| node.handlers.file.as_mut())
+                && let Some(on_text_drop) = file.text_drop.as_mut()
+            {
+                on_text_drop(text, local);
+            }
+        });
+    }
+
+    /// Tells the zone that hears a hover of text that it is over.
+    fn clear_text_hover(&mut self) {
+        if let Some(id) = self.text_hover.take() {
+            self.run_text_hover(id, false);
+        }
+    }
+
+    /// Runs `on_text_hover` of `id` inside the node's owner.
+    fn run_text_hover(&mut self, id: WidgetId, is_over: bool) {
+        let Some(owner) = self.owner(id).cloned() else {
+            return;
+        };
+        owner.call(|| {
+            let node = self.nodes.get_mut(id);
+            if let Some(file) = node.and_then(|node| node.handlers.file.as_mut())
+                && let Some(on_text_hover) = file.text_hover.as_mut()
+            {
+                on_text_hover(is_over);
+            }
+        });
     }
 
     /// Tells the zone that hears a file hover with `None` and forgets it.

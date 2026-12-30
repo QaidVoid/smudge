@@ -47,6 +47,7 @@ use crate::animation::Spring;
 use crate::brush::BoxGradient;
 use crate::drag::{DragAction, DragActions, DragPayload};
 use crate::dropped_file::DroppedFile;
+use crate::dropped_text::DroppedText;
 use crate::filter::Filter;
 use crate::geometry::{Color, Corners, Point, Rect, Size};
 use crate::input::{ButtonEvent, ClipboardAction, GestureEvent, Handled, KeyEvent};
@@ -3576,6 +3577,43 @@ impl<W: Widget> Element<W> {
     pub fn on_file_drop(mut self, handler: impl FnMut(&[DroppedFile], Point) + 'static) -> Self {
         let file = self.handlers.file.get_or_insert_with(Default::default);
         file.drop = Some(Box::new(crate::hot::wrap2_ref_mut(handler)));
+        self
+    }
+
+    /// Runs `handler` with `true` while text or links from another program hover over the
+    /// node, on every report of the platform, and with `false` once they left it, were
+    /// dropped or the drag ended.
+    ///
+    /// The node that hears it is the deepest enabled one under the pointer that sets the
+    /// handler. Setting it does not make the node respond to the pointer. What
+    /// carries files is no text, so [`on_file_hover`](Self::on_file_hover) hears that.
+    pub fn on_text_hover(mut self, handler: impl FnMut(bool) + 'static) -> Self {
+        let file = self.handlers.file.get_or_insert_with(Default::default);
+        file.text_hover = Some(Box::new(crate::hot::wrap1_mut(handler)));
+        self
+    }
+
+    /// Runs `handler` when another program drops text or links on the node, with them and
+    /// the position relative to the top left of the node's rectangle.
+    ///
+    /// The deepest enabled node under the position that sets the handler receives the
+    /// drop. Setting it does not make the node respond to the pointer. A drag that
+    /// carries files besides its text drops the files, which
+    /// [`on_file_drop`](Self::on_file_drop) receives.
+    ///
+    /// ```
+    /// use smudge_core::reactive::RwSignal;
+    /// use smudge_core::reactive::prelude::*;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let links = RwSignal::new(Vec::new());
+    /// panel().on_text_drop(move |dropped, _at| {
+    ///     links.update(|links| links.extend_from_slice(dropped.links()));
+    /// });
+    /// ```
+    pub fn on_text_drop(mut self, handler: impl FnMut(&DroppedText, Point) + 'static) -> Self {
+        let file = self.handlers.file.get_or_insert_with(Default::default);
+        file.text_drop = Some(Box::new(crate::hot::wrap2_ref_mut(handler)));
         self
     }
 

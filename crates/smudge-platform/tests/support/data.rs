@@ -136,6 +136,14 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     ),
     ("a_file_drops_onto_a_strip", a_file_drops_onto_a_strip),
     (
+        "a_dragged_text_falls_where_the_app_takes_text",
+        a_dragged_text_falls_where_the_app_takes_text,
+    ),
+    (
+        "links_are_told_from_files_and_text",
+        links_are_told_from_files_and_text,
+    ),
+    (
         "a_file_drops_onto_an_ordinary_window",
         a_file_drops_onto_an_ordinary_window,
     ),
@@ -1129,6 +1137,94 @@ fn a_drag_that_leaves_or_has_no_files_drops_nothing() -> Result<(), String> {
     Ok(())
 }
 
+/// Starts the clients of [`zones`] with a window that takes text too, the surface 3.
+fn text_zone(name: &str) -> (Scripted, Client) {
+    let (compositor, mut client) = zones(name);
+    client.say("text");
+    shown(&compositor, 3);
+    settle(&compositor, &mut client);
+    (compositor, client)
+}
+
+/// Answers the next question of the app with `bytes`.
+fn give(compositor: &Scripted, bytes: &[u8]) {
+    let mut writer = pipe(compositor);
+    writer.write_all(bytes).expect("the app reads");
+}
+
+fn a_dragged_text_falls_where_the_app_takes_text() -> Result<(), String> {
+    let (compositor, mut client) = text_zone("text-drop");
+    let plain = ["text/html", "text/plain", TEXT];
+    compositor.with(move |desk| desk.drag(3, &plain, (5.0, 6.0)));
+    assert_says(&client, &["text is under a text true"]);
+    settle(&compositor, &mut client);
+    let accepts = format!("accept 40 Some({TEXT:?})");
+    assert_eq!(said_of_drags(&compositor), [accepts.as_str(), "copies"]);
+    compositor.with(Desk::let_go);
+    give(&compositor, "https://one \u{1f642}".as_bytes());
+    let fell = "text takes 16 \"https://one \u{1f642}\" [] at 5 6";
+    assert_says(&client, &["text is under a text false", fell]);
+    settle(&compositor, &mut client);
+    assert_eq!(said_of_drags(&compositor), ["finish"]);
+    assert_eq!(compositor.with(|desk| desk.data.asked.clone()), [TEXT]);
+
+    compositor.with(move |desk| {
+        desk.drag(3, &plain, (5.0, 6.0));
+        desk.let_go();
+    });
+    let mut writer = pipe(&compositor);
+    writer.write_all(b"half").expect("the app reads");
+    assert_says(&client, &["text is under a text true"]);
+    settle(&compositor, &mut client);
+    let ended = wait_for(|| writer.write_all(b"x").is_err().then_some(()));
+    assert!(ended.is_some(), "the app reads for ever");
+    assert_says(&client, &["text is under a text false"]);
+    settle(&compositor, &mut client);
+    assert_eq!(said_of_drags(&compositor).len(), 2, "it did not take it");
+    assert!(client.finish());
+    Ok(())
+}
+
+fn links_are_told_from_files_and_text() -> Result<(), String> {
+    let (compositor, mut client) = text_zone("links");
+    let types = ["text/x-moz-url", FILES, "text/plain"];
+    compositor.with(move |desk| desk.drag(3, &types, (5.0, 6.0)));
+    assert_says(&client, &["text hears of []"]);
+    give(&compositor, b"#a page\r\nhttps://example.org/\r\n");
+    let over = ["text hears of nothing", "text is under a text true"];
+    assert_says(&client, &over);
+    compositor.with(Desk::let_go);
+    let fell = "text takes 20 \"https://example.org/\" [\"https://example.org/\"] at 5 6";
+    assert_says(&client, &["text is under a text false", fell]);
+    settle(&compositor, &mut client);
+    assert_eq!(said_of_drags(&compositor)[2..], ["finish"]);
+
+    // A file wins over the link and the text beside it.
+    compositor.with(move |desk| desk.drag(3, &types, (5.0, 6.0)));
+    assert_says(&client, &["text hears of []"]);
+    give(
+        &compositor,
+        b"https://example.org/\r\nfile:///tmp/a.txt\r\n",
+    );
+    assert_says(&client, &["text hears of [\"a.txt\"]"]);
+    compositor.with(Desk::let_go);
+    let fell = "text gets [\"a.txt\"] at 5 6";
+    assert_says(&client, &["text hears of nothing", fell]);
+
+    // A list that names nothing leaves the text.
+    compositor.with(move |desk| desk.drag(3, &types, (5.0, 6.0)));
+    assert_says(&client, &["text hears of []"]);
+    give(&compositor, b"file://elsewhere/a\r\n");
+    assert_says(&client, &over);
+    compositor.with(Desk::let_go);
+    give(&compositor, b"");
+    give(&compositor, b"words");
+    let fell = "text takes 5 \"words\" [] at 5 6";
+    assert_says(&client, &["text is under a text false", fell]);
+    assert!(client.finish());
+    Ok(())
+}
+
 fn a_list_that_never_ends_drops_nothing_and_holds_nothing_up() -> Result<(), String> {
     let (compositor, mut client) = zones("stuck-list");
     compositor.with(|desk| desk.drag(1, &[FILES], (5.0, 6.0)));
@@ -1363,6 +1459,10 @@ fn moves(line: &str) -> bool {
             });
             POPUP.set(Some(popup));
         }
+        "text" => {
+            let attributes = WindowAttributes::new().size(Size::new(200.0, 100.0));
+            in_scope(|| window::open(attributes, || takes_text(zone("text", true), "text")));
+        }
         "window" => {
             let attributes = WindowAttributes::new().size(Size::new(200.0, 100.0));
             in_scope(|| window::open(attributes, || zone("window", true)));
@@ -1399,6 +1499,19 @@ fn zone(name: &'static str, watches: bool) -> Element<Panel> {
         Some(files) => println!("{name} hears of {}", names(files)),
         None => println!("{name} hears of nothing"),
     })
+}
+
+/// Lets `zone` also say which text is dropped on it or over it.
+pub(crate) fn takes_text(zone: Element<Panel>, name: &'static str) -> Element<Panel> {
+    zone.on_text_hover(move |is_over| println!("{name} is under a text {is_over}"))
+        .on_text_drop(move |dropped, at| {
+            let (length, links) = (dropped.text().len(), dropped.links());
+            let text: String = dropped.text().chars().take(40).collect();
+            println!(
+                "{name} takes {length} {text:?} {links:?} at {} {}",
+                at.x, at.y
+            );
+        })
 }
 
 /// Runs as the client `name`, if it is one of this module.

@@ -8,7 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use smudge_core::App;
 use smudge_core::drag::DragPayload;
+use smudge_core::dropped_file::DroppedFile;
+use smudge_core::dropped_text::DroppedText;
+use smudge_core::geometry::Point;
+use smudge_core::input::InputEvent;
 
 /// The text types a copy offers and a paste accepts, best first.
 ///
@@ -79,6 +84,71 @@ pub(crate) fn decode(bytes: Vec<u8>) -> String {
     }
 }
 
+/// Which content of a drag is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// The list of files or links.
+    List,
+    /// The plain text.
+    Text,
+}
+
+impl Part {
+    /// Returns how many bytes it may have.
+    pub(crate) fn limit(self) -> usize {
+        match self {
+            Part::List => LIST_LIMIT,
+            Part::Text => READ_LIMIT,
+        }
+    }
+
+    /// Returns what the `bytes` that a program sent for it hold, if that is anything.
+    pub(crate) fn parse(self, bytes: Vec<u8>) -> Option<Dragged> {
+        match self {
+            Part::Text => text_of(Some(bytes)).map(|text| Dragged::Text(DroppedText::new(text))),
+            Part::List => {
+                let paths = paths_from_uri_list(&bytes);
+                if paths.is_empty() {
+                    let links = DroppedText::from_uri_list(&decode(bytes));
+                    return links.map(Dragged::Text);
+                }
+                let files = paths.into_iter().map(DroppedFile::from_path);
+                Some(Dragged::Files(files.collect()))
+            }
+        }
+    }
+}
+
+/// What a drag of another program carries.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Dragged {
+    /// Files, which count more than a text beside them.
+    Files(Vec<DroppedFile>),
+    /// Text or links.
+    Text(DroppedText),
+}
+
+impl Dragged {
+    /// Returns what the app hears while it is over `position`.
+    pub(crate) fn hovers(&self, position: Point) -> InputEvent {
+        match self {
+            Dragged::Files(files) => InputEvent::FileHovered {
+                files: files.clone(),
+                position,
+            },
+            Dragged::Text(_) => InputEvent::TextHovered { position },
+        }
+    }
+
+    /// Returns what the app hears once it falls at `position`.
+    pub(crate) fn falls(self, position: Point) -> InputEvent {
+        match self {
+            Dragged::Files(files) => InputEvent::FileDropped { files, position },
+            Dragged::Text(text) => InputEvent::TextDropped { text, position },
+        }
+    }
+}
+
 /// Parses the paths of a `text/uri-list`, the type a file manager offers.
 ///
 /// Every line is one URI. Lines that name no `file` URI, that name a file
@@ -134,6 +204,24 @@ fn percent_decode(bytes: &[u8]) -> Vec<u8> {
         index += 1;
     }
     decoded
+}
+
+/// What an app does with the drags of other programs.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Hears {
+    /// Whether it reacts before the drag falls, so that its list is read early.
+    pub(crate) hover: bool,
+    /// Whether it takes text.
+    pub(crate) text: bool,
+}
+
+impl Hears {
+    pub(crate) fn of(app: &App) -> Hears {
+        Hears {
+            hover: app.wants_file_hover() || app.wants_text_hover(),
+            text: app.wants_text_drop(),
+        }
+    }
 }
 
 /// Returns what other apps get of `payload`, under the names of its types.

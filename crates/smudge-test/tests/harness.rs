@@ -8,6 +8,7 @@ use std::marker::PhantomData;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use smudge_core::dropped_text::DroppedText;
 use smudge_core::element::Element;
 use smudge_core::geometry::{Color, PixelRect, Point, Size};
 use smudge_core::input::{InputEvent, Key, Modifiers};
@@ -561,4 +562,59 @@ fn the_root_that_a_harness_lends_shows_what_the_harness_shows() {
     drop(lent);
     width.set(20.0);
     assert!(harness.woken());
+}
+
+#[test]
+fn a_dragged_text_hovers_and_falls_on_the_deepest_zone() {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&heard);
+    let mut harness = Harness::new(100.0, 40.0, 1.0, move || {
+        let zone = |name: &'static str| {
+            let (hover, drop) = (Rc::clone(&log), Rc::clone(&log));
+            panel()
+                .width(px(50.0))
+                .height(px(40.0))
+                .on_text_hover(move |is_over| hover.borrow_mut().push(format!("{name} {is_over}")))
+                .on_text_drop(move |dropped, at| {
+                    let line = format!("{name} {} {}", dropped.text(), at.x);
+                    drop.borrow_mut().push(line);
+                })
+        };
+        let files = Rc::clone(&log);
+        panel()
+            .on_file_hover(move |over| {
+                files.borrow_mut().push(format!("files {}", over.is_some()));
+            })
+            .child(zone("left"))
+            .child(zone("right"))
+    });
+    harness.frame();
+    let mut hears = |act: &dyn Fn(&mut Harness)| {
+        act(&mut harness);
+        heard.take()
+    };
+    let at = |x| Point { x, y: 10.0 };
+    assert_eq!(hears(&|one| one.hover_text(at(10.0))), ["left true"]);
+    assert_eq!(
+        hears(&|one| one.hover_text(at(60.0))),
+        ["left false", "right true"]
+    );
+    assert_eq!(
+        hears(&|one| one.drop_text(DroppedText::new("a"), at(60.0))),
+        ["right false", "right a 10"]
+    );
+    hears(&|one| one.hover_text(at(10.0)));
+    assert_eq!(
+        hears(&|one| one.hover_files(vec!["/a".into()], at(10.0))),
+        ["left false", "files true"],
+        "one drag hovers at a time"
+    );
+    assert_eq!(
+        hears(&|one| one.hover_text(at(10.0))),
+        ["files false", "left true"]
+    );
+    assert_eq!(
+        hears(&|one| one.event(InputEvent::FileHoverCancelled)),
+        ["left false"]
+    );
 }

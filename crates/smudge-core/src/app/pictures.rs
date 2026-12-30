@@ -435,7 +435,10 @@ impl App {
                 let canvas = tree.pointer_canvas(canvas);
                 tree.pointer_on = (!tree.is_held()).then_some(canvas);
             }
-            InputEvent::FileHovered { .. } | InputEvent::FileDropped { .. } => {
+            InputEvent::FileHovered { .. }
+            | InputEvent::FileDropped { .. }
+            | InputEvent::TextHovered { .. }
+            | InputEvent::TextDropped { .. } => {
                 let tree = &mut surface.tree;
                 let canvas = tree.pointer_canvas(canvas);
                 tree.pointer_on = (!tree.is_held()).then_some(canvas);
@@ -716,7 +719,9 @@ impl InputEvent {
             | InputEvent::PointerUp { position, .. }
             | InputEvent::PointerHandedOver { position, .. }
             | InputEvent::FileHovered { position, .. }
-            | InputEvent::FileDropped { position, .. } => Some(position),
+            | InputEvent::FileDropped { position, .. }
+            | InputEvent::TextHovered { position }
+            | InputEvent::TextDropped { position, .. } => Some(position),
             _ => None,
         }
     }

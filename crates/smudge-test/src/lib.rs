@@ -46,6 +46,7 @@ use web_time::Instant;
 
 use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode, SurfaceMut};
 use smudge_core::dropped_file::DroppedFile;
+use smudge_core::dropped_text::DroppedText;
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, PixelRect, Point, Rect, Size};
 use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers, Pointer, PointerButton, PointerId};
@@ -760,6 +761,25 @@ impl Harness {
             files: paths.into_iter().map(DroppedFile::from_path).collect(),
             position,
         });
+    }
+
+    /// Injects a hover of text or links over the window at `position`, in logical pixels.
+    ///
+    /// The zone under the position hears it through
+    /// [`Element::on_text_hover`](smudge_core::element::Element::on_text_hover). Pair
+    /// with [`Harness::drop_text`](Self::drop_text) or a
+    /// [`InputEvent::FileHoverCancelled`] to end the gesture.
+    pub fn hover_text(&mut self, position: Point) {
+        self.event(InputEvent::TextHovered { position });
+    }
+
+    /// Injects a drop of `text` at `position`, in logical pixels.
+    ///
+    /// The zone under the position receives it through
+    /// [`Element::on_text_drop`](smudge_core::element::Element::on_text_drop), and the
+    /// hover ends.
+    pub fn drop_text(&mut self, text: DroppedText, position: Point) {
+        self.event(InputEvent::TextDropped { text, position });
     }
 
     /// Moves the app's clock forward by `by` and runs one frame, which is

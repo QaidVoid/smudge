@@ -26,8 +26,8 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use super::Shell;
 use crate::exchange::{
-    LATER_TIMEOUT, LIST_LIMIT, READ_LIMIT, READ_TIMEOUT, SECRET_MIME, SEND_STALL, TEXT_MIMES,
-    offered, text_of,
+    LATER_TIMEOUT, Part, READ_LIMIT, READ_TIMEOUT, SECRET_MIME, SEND_STALL, TEXT_MIMES, offered,
+    text_of,
 };
 
 /// The most bytes that one property carries. More of them go in parts.
@@ -123,15 +123,15 @@ enum Answer {
     Later(UiSender<Option<String>>),
     /// The app, which waits.
     Now,
-    /// The drag that is over the app.
-    Files,
+    /// The drag that is over the app, which has this part.
+    Drag(Part),
 }
 
 impl Read {
     /// Returns how many bytes it may have.
     fn limit(&self) -> usize {
         match self.answer {
-            Answer::Files => LIST_LIMIT,
+            Answer::Drag(part) => part.limit(),
             _ => READ_LIMIT,
         }
     }
@@ -390,19 +390,25 @@ impl Shell {
 
     /// Reads the text of `selection`, which another program has.
     fn read_text(&self, selection: Atom, answer: Answer) {
-        self.read(selection, Step::Types, answer, x11rb::CURRENT_TIME);
+        self.read(
+            selection,
+            Step::Types,
+            Vec::new(),
+            answer,
+            x11rb::CURRENT_TIME,
+        );
     }
 
-    /// Reads the list of files of the drag that is over the app. The server lets it do so
-    /// at `time`.
-    pub(super) fn read_files(&self, time: Timestamp) {
+    /// Reads the `part` of the drag that is over the app, which has it as `kinds`, the best
+    /// one last. The server lets it do so at `time`.
+    pub(super) fn read_drag(&self, part: Part, kinds: Vec<Atom>, time: Timestamp) {
         let selection = self.atoms.XdndSelection;
-        self.read(selection, Step::Content, Answer::Files, time);
+        self.read(selection, Step::Content, kinds, Answer::Drag(part), time);
     }
 
-    /// Stops reading the files of a drag that left.
-    pub(super) fn stop_reading_files(&self) {
-        self.forget_reads(|answer| matches!(answer, Answer::Files));
+    /// Stops reading a drag that left.
+    pub(super) fn stop_reading_drag(&self) {
+        self.forget_reads(|answer| matches!(answer, Answer::Drag(_)));
     }
 
     /// Ends the reads whose answer nobody waits for.
@@ -417,13 +423,13 @@ impl Shell {
         }
     }
 
-    fn read(&self, selection: Atom, step: Step, answer: Answer, time: Timestamp) {
+    fn read(&self, selection: Atom, step: Step, kinds: Vec<Atom>, answer: Answer, time: Timestamp) {
         let mut selections = self.selections.borrow_mut();
         selections.reads.push_back(Read {
             selection,
             property: NONE,
             step,
-            kinds: Vec::new(),
+            kinds,
             answer,
             time,
             bytes: Vec::new(),
@@ -459,7 +465,7 @@ impl Shell {
         });
         let target = match read.step {
             Step::Types => self.atoms.TARGETS,
-            _ => self.atoms.uri_list,
+            _ => read.kinds.pop().unwrap_or(NONE),
         };
         let connection = &self.connection;
         let _ = connection.delete_property(window, property);
@@ -530,16 +536,15 @@ impl Shell {
     /// Asks for the best type that is left. Some programs refuse a type that they list.
     fn ask_for_text(&self, window: Window, selection: Atom, property: Atom) {
         let mut selections = self.selections.borrow_mut();
-        let kind = selections
+        let next = selections
             .reads
             .front_mut()
-            .and_then(|read| read.kinds.pop());
+            .and_then(|read| Some((read.kinds.pop()?, read.time)));
         drop(selections);
-        let Some(kind) = kind else {
+        let Some((kind, time)) = next else {
             return self.finish_read(None);
         };
         let connection = &self.connection;
-        let time = x11rb::CURRENT_TIME;
         let _ = connection.convert_selection(window, selection, kind, property, time);
         let _ = connection.flush();
     }
@@ -631,7 +636,7 @@ impl Shell {
                 let _ = answer.send(text_of(bytes));
             }
             Some(Answer::Now) => self.selections.borrow_mut().kept = Some(bytes),
-            Some(Answer::Files) => self.take_files(&bytes.unwrap_or_default()),
+            Some(Answer::Drag(part)) => self.take_dragged(part, bytes),
             None => {}
         }
         self.begin_read();

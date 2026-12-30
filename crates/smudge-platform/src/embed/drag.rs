@@ -75,7 +75,10 @@ impl HostDragIcon {
 /// [`InputEvent::FileHovered`](smudge_core::input::InputEvent::FileHovered) and
 /// [`InputEvent::FileDropped`](smudge_core::input::InputEvent::FileDropped).
 ///
-/// Links to anything else and files of another computer are left out.
+/// Links to anything else and files of another computer are left out. A list without
+/// files can have links, which
+/// [`DroppedText::from_uri_list`](smudge_core::dropped_text::DroppedText::from_uri_list)
+/// returns.
 ///
 /// ```
 /// use smudge_platform::embed::dropped_files;

@@ -461,7 +461,7 @@ impl State {
         &mut self,
         name: u32,
         event: wl_data_device::Event,
-        target: &mut impl FnMut(&WlSurface) -> (Option<SurfaceId>, bool),
+        target: &mut impl FnMut(&WlSurface) -> (Option<SurfaceId>, crate::exchange::Hears),
     ) -> Option<wl_data_device::Event> {
         use wl_data_device::Event;
         let Some(outgoing) = self.outgoing.as_mut().filter(|out| out.seat == name) else {

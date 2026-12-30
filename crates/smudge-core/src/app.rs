@@ -1367,6 +1367,21 @@ impl App {
         self.window().tree.wants_file_hover()
     }
 
+    /// Whether a mounted element has a handler for text or links that hover over it.
+    ///
+    /// A platform can use this as [`Self::wants_file_hover`], because it has to read the
+    /// links of a drag to know that they name no files.
+    pub fn wants_text_hover(&self) -> bool {
+        self.window().tree.wants_text_hover()
+    }
+
+    /// Whether a mounted element takes text or links that another program drags.
+    ///
+    /// A platform can use this to refuse such a drag where nothing would take it.
+    pub fn wants_text_drop(&self) -> bool {
+        self.window().tree.wants_text_drop()
+    }
+
     /// Whether anything still moves, so the next frame has motion to
     /// paint: a spring that has not arrived, a scroll that a finger flung, or
     /// a widget whose [`animating`](crate::widget::Widget::animating) reports
@@ -2169,6 +2184,14 @@ impl App {
             InputEvent::FileDropped { files, position } => {
                 self.surface.window.borrow().pointer.set(position);
                 self.surface.tree.file_drop(&files, position);
+            }
+            InputEvent::TextHovered { position } => {
+                self.surface.window.borrow().pointer.set(position);
+                self.surface.tree.text_hover(position);
+            }
+            InputEvent::TextDropped { text, position } => {
+                self.surface.window.borrow().pointer.set(position);
+                self.surface.tree.text_drop(&text, position);
             }
             InputEvent::FileHoverCancelled => self.surface.tree.file_hover_cancel(),
             InputEvent::WindowFocus(focused) => {

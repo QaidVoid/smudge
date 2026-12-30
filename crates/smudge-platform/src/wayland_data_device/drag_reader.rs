@@ -1,11 +1,10 @@
-//! URI-list transfers multiplexed with the window's Wayland socket.
+//! The transfers of drags multiplexed with the window's Wayland socket.
 
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind, PipeReader, Read, Write};
 use std::net::Shutdown;
 use std::os::fd::BorrowedFd;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -13,7 +12,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 
 use super::READ_CHUNK;
-use crate::exchange::{LIST_LIMIT, paths_from_uri_list};
+use crate::exchange::{Dragged, Part};
 
 /// Identifies a transfer independently from its seat and the next drag there.
 pub(super) type ReadId = u64;
@@ -22,14 +21,14 @@ pub(super) type ReadId = u64;
 pub(super) struct Completion {
     /// Identifies the original receive.
     pub(super) id: ReadId,
-    /// Parsed local paths, or none if reading failed.
-    pub(super) paths: Option<Vec<PathBuf>>,
+    /// What was read, or none if reading failed or brought nothing.
+    pub(super) content: Option<Dragged>,
 }
 
 /// A request from the main queue to the reader thread.
 enum Command {
     /// Start polling this pipe, optionally with an absolute drop deadline.
-    Read(ReadId, PipeReader, Option<Instant>),
+    Read(ReadId, PipeReader, Part, Option<Instant>),
     /// Start the existing hover transfer's budget at the drop.
     FinishBy(ReadId, Instant),
     /// Discard this read. A completion already sent may still be in flight.
@@ -68,11 +67,17 @@ impl Transfers {
         ))
     }
 
-    /// Hands a new pipe to the reader without waiting for bytes.
-    pub(super) fn read(&mut self, pipe: PipeReader, deadline: Option<Instant>) -> Option<ReadId> {
+    /// Hands a new pipe, which brings `part`, to the reader without waiting for bytes.
+    pub(super) fn read(
+        &mut self,
+        pipe: PipeReader,
+        part: Part,
+        deadline: Option<Instant>,
+    ) -> Option<ReadId> {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
-        self.commands.send(Command::Read(id, pipe, deadline)).ok()?;
+        let command = Command::Read(id, pipe, part, deadline);
+        self.commands.send(command).ok()?;
         self.wake();
         Some(id)
     }
@@ -141,9 +146,10 @@ pub(super) struct Readiness {
     pub(super) transfers: bool,
 }
 
-/// Bytes accumulated for one URI list.
+/// Bytes accumulated for one part of a drag.
 struct ReadJob {
     pipe: PipeReader,
+    part: Part,
     deadline: Option<Instant>,
     bytes: Vec<u8>,
 }
@@ -156,11 +162,11 @@ impl ReadJob {
     }
 
     /// One nonblocking read, with a cap on total storage per offer.
-    fn step(&mut self) -> Option<Option<Vec<PathBuf>>> {
+    fn step(&mut self) -> Option<Option<Dragged>> {
         let mut chunk = [0; READ_CHUNK];
         match self.pipe.read(&mut chunk) {
-            Ok(0) => Some(Some(paths_from_uri_list(&self.bytes))),
-            Ok(count) if count <= LIST_LIMIT.saturating_sub(self.bytes.len()) => {
+            Ok(0) => Some(self.part.parse(std::mem::take(&mut self.bytes))),
+            Ok(count) if count <= self.part.limit().saturating_sub(self.bytes.len()) => {
                 self.bytes.extend_from_slice(&chunk[..count]);
                 None
             }
@@ -241,8 +247,8 @@ impl Reader {
                 } else {
                     job.step()
                 };
-                if let Some(paths) = outcome {
-                    replies |= self.complete(id, paths);
+                if let Some(content) = outcome {
+                    replies |= self.complete(id, content);
                 }
             }
         }
@@ -264,7 +270,7 @@ impl Reader {
     pub(super) fn fail_all(&mut self) {
         let _ = self.commands();
         for (id, _) in std::mem::take(&mut self.reads) {
-            let _ = self.replies.send(Completion { id, paths: None });
+            let _ = self.replies.send(Completion { id, content: None });
         }
     }
 
@@ -282,18 +288,20 @@ impl Reader {
         let mut failed = false;
         for command in self.inbox.try_iter() {
             match command {
-                Command::Read(id, pipe, deadline) => {
+                Command::Read(id, pipe, part, deadline) => {
                     if rustix::io::ioctl_fionbio(&pipe, true).is_ok() {
                         self.reads.insert(
                             id,
                             ReadJob {
                                 pipe,
+                                part,
                                 deadline,
                                 bytes: Vec::new(),
                             },
                         );
                     } else {
-                        failed |= self.replies.send(Completion { id, paths: None }).is_ok();
+                        let failure = Completion { id, content: None };
+                        failed |= self.replies.send(failure).is_ok();
                     }
                 }
                 Command::FinishBy(id, deadline) => {
@@ -310,8 +318,8 @@ impl Reader {
     }
 
     /// Closes one pipe and publishes its final result.
-    fn complete(&mut self, id: ReadId, paths: Option<Vec<PathBuf>>) -> bool {
+    fn complete(&mut self, id: ReadId, content: Option<Dragged>) -> bool {
         self.reads.remove(&id);
-        self.replies.send(Completion { id, paths }).is_ok()
+        self.replies.send(Completion { id, content }).is_ok()
     }
 }

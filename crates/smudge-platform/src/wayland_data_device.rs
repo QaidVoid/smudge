@@ -26,7 +26,6 @@ use std::time::{Duration, Instant};
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use smudge_core::clipboard::{Clipboard, Reading};
-use smudge_core::dropped_file::DroppedFile;
 use smudge_core::geometry::Point;
 use smudge_core::input::InputEvent;
 use smudge_core::window::SurfaceId;
@@ -54,8 +53,8 @@ use crate::clipboard::{
 };
 use crate::drag_out::DragNews;
 use crate::exchange::{
-    READ_LIMIT as TEXT_LIMIT, READ_TIMEOUT as TEXT_TIMEOUT, SECRET_MIME, TEXT_MIMES, URI_LIST_MIME,
-    offered, text_of,
+    Dragged, Hears, LATER_TIMEOUT, Part, READ_LIMIT as TEXT_LIMIT, READ_TIMEOUT as TEXT_TIMEOUT,
+    SECRET_MIME, TEXT_MIMES, URI_LIST_MIME, offered, text_of,
 };
 
 mod drag_out;
@@ -190,7 +189,7 @@ impl WaylandDataDevice {
     /// later window can get the address of a closed one.
     pub(crate) fn poll(
         &self,
-        target: impl FnMut(&wl_surface::WlSurface) -> (Option<SurfaceId>, bool),
+        target: impl FnMut(&wl_surface::WlSurface) -> (Option<SurfaceId>, Hears),
     ) -> Vec<(SurfaceId, InputEvent)> {
         let mut client = self.0.borrow_mut();
         client.dispatch();
@@ -695,7 +694,7 @@ impl State {
                 if let Some(transfers) = &self.transfers {
                     transfers.cancel(id);
                 }
-                dropping.offer.destroy();
+                dropping.offer.offer.destroy();
                 false
             } else {
                 true
@@ -896,21 +895,17 @@ impl State {
     /// Handles queued drags. Starting a receive just hands off a pipe.
     fn dispatch_drags(
         &mut self,
-        target: impl FnMut(&wl_surface::WlSurface) -> (Option<SurfaceId>, bool),
+        target: impl FnMut(&wl_surface::WlSurface) -> (Option<SurfaceId>, Hears),
     ) {
-        self.dispatch_drag_events(target, request_files);
+        self.dispatch_drag_events(target, request_part);
     }
 
     /// Keeps protocol receive separate from state so headless fixtures can
     /// supply private pipes without a compositor.
     fn dispatch_drag_events(
         &mut self,
-        mut target: impl FnMut(&wl_surface::WlSurface) -> (Option<SurfaceId>, bool),
-        mut request: impl FnMut(
-            &mut Transfers,
-            &wl_data_offer::WlDataOffer,
-            Option<Instant>,
-        ) -> Option<ReadId>,
+        mut target: impl FnMut(&wl_surface::WlSurface) -> (Option<SurfaceId>, Hears),
+        mut request: impl FnMut(&mut Transfers, &DragOffer, Part, Option<Instant>) -> Option<ReadId>,
     ) {
         for (name, event) in std::mem::take(&mut self.drags) {
             let Some(event) = self.carry(name, event, &mut target) else {
@@ -933,12 +928,13 @@ impl State {
                 &mut request,
                 &mut events,
             );
-            if let Some((id, offer)) = dropping {
+            if let Some((id, part, offer)) = dropping {
                 self.drops.insert(
                     id,
                     Dropping {
                         seat: name,
                         offer,
+                        part,
                         surface: seat.drag.surface,
                         position: seat.drag.position,
                     },
@@ -963,27 +959,39 @@ impl State {
         if !connected {
             self.transfers = None;
             for id in self.drops.keys().copied().collect::<Vec<_>>() {
-                self.complete_transfer(Completion { id, paths: None });
+                self.complete_transfer(Completion { id, content: None });
             }
             for seat in self.seats.values_mut() {
                 if let Some(offer) = &mut seat.drag.offer
-                    && matches!(offer.paths, DragPaths::Reading(_))
+                    && matches!(offer.content, DragContent::Reading(_))
                 {
-                    offer.paths = DragPaths::Failed;
+                    offer.content = DragContent::Failed;
                 }
             }
         }
     }
 
     /// Applies data only to the matching live offer or pending drop. A drop without
-    /// a surface ends like one without files. One that ends without files leaves the
-    /// hover alone that a later drag or drop of its seat shows.
+    /// a surface ends like one without content. One that ends without content leaves the
+    /// hover alone that a later drag or drop of its seat shows. A dropped list that names
+    /// nothing is followed by the text beside it.
     fn complete_transfer(&mut self, completion: Completion) {
-        let Completion { id, paths } = completion;
-        if let Some(drop) = self.drops.remove(&id) {
-            let files = drop.surface.and(paths).unwrap_or_default();
-            let files = files.into_iter().map(DroppedFile::from_path).collect();
-            let (event, offer) = finish_drop(drop.offer, files, drop.position);
+        let Completion { id, content } = completion;
+        if let Some(mut drop) = self.drops.remove(&id) {
+            if content.is_none()
+                && drop.surface.is_some()
+                && drop.part == Part::List
+                && drop.offer.text.is_some()
+                && let Some(transfers) = &mut self.transfers
+                && let Some(id) =
+                    request_part(transfers, &drop.offer, Part::Text, until(Part::Text))
+            {
+                drop.part = Part::Text;
+                self.drops.insert(id, drop);
+                return;
+            }
+            let content = drop.surface.and(content);
+            let (event, offer) = finish_drop(drop.offer.offer, content, drop.position);
             self.dropped
                 .extend(offer.map(|offer| (drop.surface, offer)));
             let hovers = self
@@ -999,13 +1007,11 @@ impl State {
         }
         for (&name, seat) in &mut self.seats {
             if let Some(drag) = &mut seat.drag.offer
-                && matches!(drag.paths, DragPaths::Reading(active) if active == id)
+                && matches!(drag.content, DragContent::Reading(active) if active == id)
             {
-                let complete = paths.as_ref().is_some_and(|paths| !paths.is_empty());
-                drag.paths = paths.map_or(DragPaths::Failed, |paths| {
-                    DragPaths::Ready(paths.into_iter().map(DroppedFile::from_path).collect())
-                });
-                if complete
+                let is_known = content.is_some() || drag.text.is_some();
+                drag.content = content.map_or(DragContent::Failed, DragContent::Ready);
+                if is_known
                     && self.hover_seat == Some(name)
                     && let Some(hover) = seat.drag.hover()
                 {
@@ -1026,7 +1032,7 @@ impl State {
     ) {
         for event in events {
             match event {
-                InputEvent::FileHovered { .. } => {
+                InputEvent::FileHovered { .. } | InputEvent::TextHovered { .. } => {
                     self.hover_order.retain(|&seat| seat != name);
                     self.hover_order.push(name);
                     self.hover_seat = Some(name);
@@ -1035,7 +1041,7 @@ impl State {
                     self.forget_hover(name);
                     continue;
                 }
-                InputEvent::FileDropped { .. } => {
+                InputEvent::FileDropped { .. } | InputEvent::TextDropped { .. } => {
                     if self
                         .seats
                         .get(&name)
@@ -1068,7 +1074,11 @@ impl State {
         if self.hover_surface.is_some() && self.hover_surface != surface {
             self.cancel_hover();
         }
-        self.hover_surface = surface.filter(|_| matches!(event, InputEvent::FileHovered { .. }));
+        let hovers = matches!(
+            event,
+            InputEvent::FileHovered { .. } | InputEvent::TextHovered { .. }
+        );
+        self.hover_surface = surface.filter(|_| hovers);
         self.events.push((surface, event));
     }
 
@@ -1559,9 +1569,9 @@ impl Dispatch<wl_data_device::WlDataDevice, u32> for State {
 /// The URI-list bit and text preference advertised on one offer.
 #[derive(Default)]
 struct OfferTypes {
-    /// Whether the offer carries file paths.
-    files: AtomicBool,
-    /// Preferred clipboard text MIME name, exactly as advertised.
+    /// Whether the offer carries a list of files or links.
+    list: AtomicBool,
+    /// Preferred text MIME name, exactly as advertised.
     text: BestMime,
     /// The opaque core copy tag, if present (never a preferred paste type).
     tag: Mutex<Option<String>>,
@@ -1571,7 +1581,7 @@ impl OfferTypes {
     /// Records the MIME as a file list, copy tag or recognized plain text.
     fn advertise(&self, mime: String) {
         if mime == URI_LIST_MIME {
-            self.files.store(true, Ordering::Relaxed);
+            self.list.store(true, Ordering::Relaxed);
         } else if mime.starts_with(COPY_TAG_PREFIX) {
             *self.tag.lock().unwrap_or_else(PoisonError::into_inner) = Some(mime);
         } else {
@@ -1603,49 +1613,79 @@ impl Dispatch<wl_data_offer::WlDataOffer, OfferTypes> for State {
     }
 }
 
-/// The state of the one optional prefetch for a file drag.
+/// The state of the one optional prefetch for a drag with a list.
 #[derive(Default)]
-enum DragPaths {
-    /// The app did not request paths during hover yet.
+enum DragContent {
+    /// The app did not request the list during hover yet.
     #[default]
     Unknown,
     /// This specific transfer may complete for hover or for a drop.
     Reading(ReadId),
-    /// File paths already available for all later reports.
-    Ready(Vec<DroppedFile>),
-    /// The transfer failed before drop, which may try again.
+    /// Files or links already available for all later reports.
+    Ready(Dragged),
+    /// The transfer failed before drop or brought nothing. The drop may try again.
     Failed,
 }
 
 /// What one drag over the window carries.
 struct DragOffer {
-    /// The offer the files come over.
+    /// The offer the content comes over.
     offer: wl_data_offer::WlDataOffer,
     /// The enter serial used to accept the offer.
     serial: u32,
-    /// Whether the drag carries a file list.
-    files: bool,
-    /// Its file list, if the app requested one.
-    paths: DragPaths,
+    /// Whether the drag carries a list of files or links.
+    list: bool,
+    /// The best type of its text, if it has one.
+    text: Option<String>,
+    /// What the list names, if the app requested it.
+    content: DragContent,
 }
 
 impl DragOffer {
     /// Retires a pending hover read when its offer is no longer in use.
     fn cancel_read(&self, transfers: Option<&Transfers>) {
-        if let (DragPaths::Reading(id), Some(transfers)) = (&self.paths, transfers) {
+        if let (DragContent::Reading(id), Some(transfers)) = (&self.content, transfers) {
             transfers.cancel(*id);
+        }
+    }
+
+    /// Returns the type of the first part to read, if the app takes any.
+    fn first(&self) -> Option<(Part, &str)> {
+        if self.list {
+            return Some((Part::List, URI_LIST_MIME));
+        }
+        self.text.as_deref().map(|text| (Part::Text, text))
+    }
+
+    /// Returns what the app hears while the drag is over `position`. A list counts as
+    /// files until it is known.
+    fn hover(&self, position: Point) -> Option<InputEvent> {
+        match &self.content {
+            DragContent::Ready(content) => Some(content.hovers(position)),
+            DragContent::Failed if self.text.is_some() => {
+                Some(InputEvent::TextHovered { position })
+            }
+            _ => self.first().map(|(part, _)| match part {
+                Part::List => InputEvent::FileHovered {
+                    files: Vec::new(),
+                    position,
+                },
+                Part::Text => InputEvent::TextHovered { position },
+            }),
         }
     }
 }
 
-/// A drop awaiting its file list after its seat's live drag was detached.
+/// A drop awaiting its content after its seat's live drag was detached.
 struct Dropping {
     /// The surface the drop is for, which may have closed since.
     surface: Option<SurfaceId>,
     /// The seat the drop came from.
     seat: u32,
     /// The offer is held through the final receive and finish request.
-    offer: wl_data_offer::WlDataOffer,
+    offer: DragOffer,
+    /// The part of it that is on its way.
+    part: Part,
     /// The last position reported before the drop.
     position: Point,
 }
@@ -1659,41 +1699,29 @@ struct DragState {
     offer: Option<DragOffer>,
     /// The pointer position in the window.
     position: Point,
-    /// The offer of a drop whose files were known before it, until the state takes
+    /// The offer of a drop whose content was known before it, until the state takes
     /// it.
     dropped: Option<wl_data_offer::WlDataOffer>,
 }
 
 impl DragState {
-    /// Reports the current hover and the paths already available (if any).
+    /// Reports the current hover and the files already available (if any).
     fn hover(&self) -> Option<InputEvent> {
-        let offer = self.offer.as_ref().filter(|offer| offer.files)?;
-        let paths = match &offer.paths {
-            DragPaths::Ready(paths) => paths.clone(),
-            _ => Vec::new(),
-        };
-        Some(InputEvent::FileHovered {
-            files: paths,
-            position: self.position,
-        })
+        self.offer.as_ref()?.hover(self.position)
     }
 
-    /// Starts a file hover. Path prefetch is opt-in by the mounted handlers.
+    /// Starts a hover. The prefetch of a list is opt-in by the mounted handlers.
     fn enter(
         &mut self,
         mut drag: DragOffer,
         wants_hover: bool,
         mut transfers: Option<&mut Transfers>,
-        request: &mut impl FnMut(
-            &mut Transfers,
-            &wl_data_offer::WlDataOffer,
-            Option<Instant>,
-        ) -> Option<ReadId>,
+        request: &mut impl FnMut(&mut Transfers, &DragOffer, Part, Option<Instant>) -> Option<ReadId>,
         events: &mut Vec<InputEvent>,
     ) {
         self.leave(transfers.as_deref(), events);
-        if drag.files {
-            drag.offer.accept(drag.serial, Some(URI_LIST_MIME.into()));
+        if let Some((part, kind)) = drag.first() {
+            drag.offer.accept(drag.serial, Some(kind.into()));
             if drag.offer.version() >= 3 {
                 drag.offer.set_actions(
                     wl_data_device_manager::DndAction::Copy,
@@ -1701,11 +1729,12 @@ impl DragState {
                 );
             }
             if wants_hover
+                && part == Part::List
                 && let Some(id) = transfers
                     .as_mut()
-                    .and_then(|link| request(link, &drag.offer, None))
+                    .and_then(|link| request(link, &drag, part, None))
             {
-                drag.paths = DragPaths::Reading(id);
+                drag.content = DragContent::Reading(id);
             }
         }
         self.offer = Some(drag);
@@ -1717,7 +1746,7 @@ impl DragState {
         if let Some(drag) = self.offer.take() {
             drag.cancel_read(transfers);
             drag.offer.destroy();
-            if drag.files {
+            if drag.first().is_some() {
                 events.push(InputEvent::FileHoverCancelled);
             }
         }
@@ -1727,15 +1756,11 @@ impl DragState {
     fn event(
         &mut self,
         event: wl_data_device::Event,
-        target: &mut impl FnMut(&wl_surface::WlSurface) -> (Option<SurfaceId>, bool),
+        target: &mut impl FnMut(&wl_surface::WlSurface) -> (Option<SurfaceId>, Hears),
         transfers: Option<&mut Transfers>,
-        request: &mut impl FnMut(
-            &mut Transfers,
-            &wl_data_offer::WlDataOffer,
-            Option<Instant>,
-        ) -> Option<ReadId>,
+        request: &mut impl FnMut(&mut Transfers, &DragOffer, Part, Option<Instant>) -> Option<ReadId>,
         events: &mut Vec<InputEvent>,
-    ) -> Option<(ReadId, wl_data_offer::WlDataOffer)> {
+    ) -> Option<(ReadId, Part, DragOffer)> {
         match event {
             wl_data_device::Event::Enter {
                 serial,
@@ -1744,24 +1769,27 @@ impl DragState {
                 y,
                 id,
             } => {
-                let (surface, wants_hover) = target(&surface);
+                let (surface, hears) = target(&surface);
                 self.surface = surface;
                 self.position = Point {
                     x: x as f32,
                     y: y as f32,
                 };
                 if let Some(offer) = id {
-                    let files = offer
-                        .data::<OfferTypes>()
-                        .is_some_and(|types| types.files.load(Ordering::Relaxed));
+                    let types = offer.data::<OfferTypes>();
+                    let list = types.is_some_and(|types| types.list.load(Ordering::Relaxed));
+                    let text = types
+                        .filter(|_| hears.text)
+                        .and_then(|types| types.text.get());
                     self.enter(
                         DragOffer {
                             offer,
                             serial,
-                            files,
-                            paths: DragPaths::Unknown,
+                            list,
+                            text,
+                            content: DragContent::Unknown,
                         },
-                        wants_hover,
+                        hears.hover,
                         transfers,
                         request,
                         events,
@@ -1780,30 +1808,29 @@ impl DragState {
             wl_data_device::Event::Leave => self.leave(transfers.as_deref(), events),
             wl_data_device::Event::Drop => {
                 let drag = self.offer.take()?;
-                if !drag.files {
+                let Some((part, _)) = drag.first() else {
                     drag.offer.destroy();
-                } else {
-                    let deadline = Instant::now() + READ_TIMEOUT;
-                    match drag.paths {
-                        DragPaths::Ready(paths) => {
-                            let (event, offer) = finish_drop(drag.offer, paths, self.position);
-                            events.push(event);
-                            self.dropped = offer;
+                    return None;
+                };
+                match drag.content {
+                    DragContent::Ready(content) => {
+                        let (event, offer) = finish_drop(drag.offer, Some(content), self.position);
+                        events.push(event);
+                        self.dropped = offer;
+                    }
+                    DragContent::Reading(id) => {
+                        if let (Some(link), Some(deadline)) = (transfers, until(part)) {
+                            link.finish_by(id, deadline);
                         }
-                        DragPaths::Reading(id) => {
-                            if let Some(link) = transfers {
-                                link.finish_by(id, deadline);
-                            }
-                            return Some((id, drag.offer));
+                        return Some((id, part, drag));
+                    }
+                    DragContent::Unknown | DragContent::Failed => {
+                        if let Some(id) =
+                            transfers.and_then(|link| request(link, &drag, part, until(part)))
+                        {
+                            return Some((id, part, drag));
                         }
-                        DragPaths::Unknown | DragPaths::Failed => {
-                            if let Some(id) = transfers
-                                .and_then(|link| request(link, &drag.offer, Some(deadline)))
-                            {
-                                return Some((id, drag.offer));
-                            }
-                            events.push(finish_drop(drag.offer, Vec::new(), self.position).0);
-                        }
+                        events.push(finish_drop(drag.offer, None, self.position).0);
                     }
                 }
             }
@@ -1813,30 +1840,46 @@ impl DragState {
     }
 }
 
+/// Returns until when a `part` that is dropped now has to be there.
+fn until(part: Part) -> Option<Instant> {
+    let most = match part {
+        Part::List => READ_TIMEOUT,
+        Part::Text => LATER_TIMEOUT,
+    };
+    Some(Instant::now() + most)
+}
+
 /// Issues a Wayland receive and gives the reader thread the other pipe end.
-fn request_files(
+fn request_part(
     transfers: &mut Transfers,
-    offer: &wl_data_offer::WlDataOffer,
+    drag: &DragOffer,
+    part: Part,
     deadline: Option<Instant>,
 ) -> Option<ReadId> {
+    let kind = match part {
+        Part::List => URI_LIST_MIME,
+        Part::Text => drag.text.as_deref()?,
+    };
     let (reader, writer) = std::io::pipe().ok()?;
-    let id = transfers.read(reader, deadline)?;
-    offer.receive(URI_LIST_MIME.into(), writer.as_fd());
+    let id = transfers.read(reader, part, deadline)?;
+    drag.offer.receive(kind.into(), writer.as_fd());
     Some(id)
 }
 
-/// Returns what the surface hears of a drop, and the offer when it has files, so it
-/// can be concluded. An offer without files is destroyed.
+/// Returns what the surface hears of a drop, and the offer when it has `content`, so it
+/// can be concluded. An offer without content is destroyed.
 fn finish_drop(
     offer: wl_data_offer::WlDataOffer,
-    files: Vec<DroppedFile>,
+    content: Option<Dragged>,
     position: Point,
 ) -> (InputEvent, Option<wl_data_offer::WlDataOffer>) {
-    if files.is_empty() {
-        offer.destroy();
-        return (InputEvent::FileHoverCancelled, None);
+    match content {
+        Some(content) => (content.falls(position), Some(offer)),
+        None => {
+            offer.destroy();
+            (InputEvent::FileHoverCancelled, None)
+        }
     }
-    (InputEvent::FileDropped { files, position }, Some(offer))
 }
 
 #[path = "wayland_data_device_tests.rs"]

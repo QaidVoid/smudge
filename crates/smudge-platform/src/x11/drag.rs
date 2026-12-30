@@ -4,10 +4,11 @@
 //! two programs tell each other how it goes in messages. The content is a selection like
 //! the clipboard. A drag of the app over its own windows needs no message.
 
+use std::mem;
+
 use smudge_core::app::DragOut;
 use smudge_core::diagnostics::warn;
 use smudge_core::drag::{DragAction, DragActions};
-use smudge_core::dropped_file::DroppedFile;
 use smudge_core::geometry::{PixelRect, Point};
 use smudge_core::input::InputEvent;
 use smudge_core::window::{Cursor, SurfaceId};
@@ -26,7 +27,7 @@ use x11rb::wrapper::ConnectionExt as _;
 use super::Shell;
 use super::present::put_strips;
 use crate::drag_out::{DragIcon, DragNews};
-use crate::exchange::{READ_TIMEOUT, SEND_STALL, paths_from_uri_list, types_of};
+use crate::exchange::{Dragged, Hears, Part, READ_TIMEOUT, SEND_STALL, TEXT_MIMES, types_of};
 
 /// The version of the messages, and the oldest one that this backend can talk to.
 const VERSION: u32 = 5;
@@ -45,23 +46,52 @@ const SHIFT: u32 = 1;
 pub(super) struct Incoming {
     source: Window,
     version: u32,
-    /// Whether it carries files, which is all that the app takes.
-    has_files: bool,
+    /// Whether it carries a list of files or links.
+    has_list: bool,
+    /// The types of its text, the best one first, unless the app takes none.
+    texts: Vec<Atom>,
+    /// Whether the source waits to hear if the app takes the drag.
+    is_asked: bool,
     /// The window that it is over, and where, once the source said so.
     over: Window,
     at: Option<Point>,
     /// The time that lets the app read it.
     time: Timestamp,
-    files: Files,
-    /// Whether it fell and waits for its files.
+    content: Content,
+    /// Whether it fell and waits for its content.
     is_dropped: bool,
 }
 
-/// How far the app is with the list of files.
-enum Files {
+impl Incoming {
+    /// Returns whether it has anything that the app takes.
+    fn is_wanted(&self) -> bool {
+        self.has_list || !self.texts.is_empty()
+    }
+
+    /// Returns what the app hears while it is over `position`.
+    fn hovers(&self, position: Point) -> Option<InputEvent> {
+        match &self.content {
+            Content::Known(content) => Some(content.hovers(position)),
+            Content::Unknown if !self.texts.is_empty() => {
+                Some(InputEvent::TextHovered { position })
+            }
+            _ if self.has_list => Some(InputEvent::FileHovered {
+                files: Vec::new(),
+                position,
+            }),
+            _ if self.is_wanted() => Some(InputEvent::TextHovered { position }),
+            _ => None,
+        }
+    }
+}
+
+/// How far the app is with what a drag carries.
+enum Content {
     Unread,
     Reading,
-    Known(Vec<DroppedFile>),
+    Known(Dragged),
+    /// The list was read and has neither files nor links.
+    Unknown,
 }
 
 /// A drag of the app.
@@ -183,23 +213,25 @@ impl Shell {
         if version < OLDEST || self.window(over).is_none() {
             return;
         }
-        let list = self.atoms.uri_list;
-        let has_files = if data[1] & 1 == 1 {
+        let types = if data[1] & 1 == 1 {
             self.types_in(source, self.atoms.XdndTypeList)
-                .contains(&list)
         } else {
-            data[2..].contains(&list)
+            data[2..].to_vec()
         };
+        let mut texts = self.intern(TEXT_MIMES.into_iter());
+        texts.retain(|kind| *kind != NONE && types.contains(kind));
         let hears = ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY);
         let _ = self.connection.change_window_attributes(source, &hears);
         self.incoming.replace(Some(Incoming {
             source,
             version: version.min(VERSION),
-            has_files,
+            has_list: types.contains(&self.atoms.uri_list),
+            texts,
+            is_asked: false,
             over,
             at: None,
             time: x11rb::CURRENT_TIME,
-            files: Files::Unread,
+            content: Content::Unread,
             is_dropped: false,
         }));
     }
@@ -222,9 +254,39 @@ impl Shell {
             });
         }
         drag.time = data[3];
+        drag.is_asked = true;
+    }
+
+    /// Returns the window that a drag is over, once it is known where.
+    pub(super) fn hovered(&self) -> Option<Window> {
+        let incoming = self.incoming.borrow();
+        let drag = incoming.as_ref().filter(|drag| drag.at.is_some())?;
+        Some(drag.over)
+    }
+
+    /// Answers the source and tells the app where the drag is. The app `hears` of it.
+    pub(super) fn answer_drag(&self, hears: Hears) {
+        let mut incoming = self.incoming.borrow_mut();
+        let Some(drag) = incoming.as_mut() else {
+            return;
+        };
+        if !hears.text {
+            drag.texts.clear();
+        }
+        if mem::take(&mut drag.is_asked) {
+            self.answer_place(drag);
+        }
+        if hears.hover && drag.has_list && matches!(drag.content, Content::Unread) {
+            drop(incoming);
+            self.read_incoming(Part::List);
+        }
+    }
+
+    /// Tells the source whether the app takes the drag, and the app where it is.
+    fn answer_place(&self, drag: &Incoming) {
         // The second bit asks for every place, not only for those outside of a part.
-        let answer = 2 | u32::from(drag.has_files);
-        let action = if drag.has_files {
+        let answer = 2 | u32::from(drag.is_wanted());
+        let action = if drag.is_wanted() {
             self.atoms.XdndActionCopy
         } else {
             NONE
@@ -234,14 +296,10 @@ impl Shell {
         self.tell_hover(drag);
     }
 
-    /// Tells the app where the files are.
+    /// Tells the app where the drag is.
     fn tell_hover(&self, drag: &Incoming) {
-        if let Some(position) = drag.at.filter(|_| drag.has_files) {
-            let files = match &drag.files {
-                Files::Known(files) => files.clone(),
-                _ => Vec::new(),
-            };
-            self.tell(drag.over, InputEvent::FileHovered { files, position });
+        if let Some(event) = drag.at.and_then(|position| drag.hovers(position)) {
+            self.tell(drag.over, event);
         }
     }
 
@@ -251,71 +309,69 @@ impl Shell {
             return;
         };
         drag.is_dropped = true;
-        if !drag.has_files {
-            drop(incoming);
-            return self.end_incoming();
-        }
-        match &drag.files {
-            Files::Known(files) => {
-                let files = files.clone();
+        drag.time = time;
+        match &drag.content {
+            Content::Known(content) => {
+                let content = content.clone();
                 drop(incoming);
-                self.finish_incoming(files);
+                self.finish_incoming(content);
             }
-            Files::Reading => {}
-            Files::Unread => {
-                drag.files = Files::Reading;
+            Content::Reading => {}
+            Content::Unread | Content::Unknown => {
+                let reads_list = drag.has_list && matches!(drag.content, Content::Unread);
                 drop(incoming);
-                self.read_files(time);
+                self.read_incoming(if reads_list { Part::List } else { Part::Text });
             }
         }
     }
 
-    /// Returns the window over which files are that nobody has read yet.
-    pub(super) fn wants_to_know_files(&self) -> Option<Window> {
-        let incoming = self.incoming.borrow();
-        let drag = incoming.as_ref()?;
-        let is_unread = drag.has_files && drag.at.is_some() && matches!(drag.files, Files::Unread);
-        is_unread.then_some(drag.over)
-    }
-
-    /// Reads which files are over the app, before they fall.
-    pub(super) fn read_hovering_files(&self) {
-        let time = self.incoming.borrow_mut().as_mut().map(|drag| {
-            drag.files = Files::Reading;
-            drag.time
-        });
-        if let Some(time) = time {
-            self.read_files(time);
-        }
-    }
-
-    /// Takes the `list` of files that the app asked for.
-    pub(super) fn take_files(&self, list: &[u8]) {
-        let files: Vec<_> = paths_from_uri_list(list)
-            .into_iter()
-            .map(DroppedFile::from_path)
-            .collect();
+    /// Reads a part of the drag over the app, or ends the drag if it does not have that.
+    fn read_incoming(&self, part: Part) {
         let mut incoming = self.incoming.borrow_mut();
         let Some(drag) = incoming.as_mut() else {
             return;
         };
-        if drag.is_dropped {
-            drop(incoming);
-            return self.finish_incoming(files);
-        }
-        drag.files = Files::Known(files);
-        self.tell_hover(drag);
-    }
-
-    /// Drops `files` on the app, and tells the source.
-    fn finish_incoming(&self, files: Vec<DroppedFile>) {
-        let mut incoming = self.incoming.borrow_mut();
-        let Some(drag) = incoming.as_mut().filter(|_| !files.is_empty()) else {
+        let mut kinds = match part {
+            Part::List => vec![self.atoms.uri_list],
+            Part::Text => drag.texts.clone(),
+        };
+        if kinds.is_empty() {
             drop(incoming);
             return self.end_incoming();
+        }
+        kinds.reverse();
+        drag.content = Content::Reading;
+        let time = drag.time;
+        drop(incoming);
+        self.read_drag(part, kinds, time);
+    }
+
+    /// Takes the `part` of the drag that the app asked for.
+    pub(super) fn take_dragged(&self, part: Part, bytes: Option<Vec<u8>>) {
+        let content = bytes.and_then(|bytes| part.parse(bytes));
+        let mut incoming = self.incoming.borrow_mut();
+        let Some(drag) = incoming.as_mut() else {
+            return;
         };
-        let position = drag.at.unwrap_or_default();
-        self.tell(drag.over, InputEvent::FileDropped { files, position });
+        if !drag.is_dropped {
+            drag.content = content.map_or(Content::Unknown, Content::Known);
+            return self.tell_hover(drag);
+        }
+        drop(incoming);
+        match content {
+            Some(content) => self.finish_incoming(content),
+            None if part == Part::List => self.read_incoming(Part::Text),
+            None => self.end_incoming(),
+        }
+    }
+
+    /// Drops `content` on the app, and tells the source.
+    fn finish_incoming(&self, content: Dragged) {
+        let mut incoming = self.incoming.borrow_mut();
+        let Some(drag) = incoming.as_ref() else {
+            return;
+        };
+        self.tell(drag.over, content.falls(drag.at.unwrap_or_default()));
         let (source, over) = (drag.source, drag.over);
         *incoming = None;
         drop(incoming);
@@ -324,13 +380,13 @@ impl Shell {
         self.stop_following(source);
     }
 
-    /// Ends the drag over the app, whose files it does not get.
+    /// Ends the drag over the app, whose content it does not get.
     fn end_incoming(&self) {
         let Some(drag) = self.incoming.take() else {
             return;
         };
-        self.stop_reading_files();
-        if drag.has_files && drag.at.is_some() {
+        self.stop_reading_drag();
+        if drag.is_wanted() && drag.at.is_some() {
             self.tell(drag.over, InputEvent::FileHoverCancelled);
         }
         if drag.is_dropped {

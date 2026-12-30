@@ -1326,6 +1326,8 @@ pub(crate) struct WidgetTree {
     /// The node that hears the hover of files from outside the window, until
     /// the files leave it or the hover is cancelled.
     file_hover: Option<WidgetId>,
+    /// The zone that a dragged text or link from outside is over.
+    text_hover: Option<WidgetId>,
     /// Whether a press was released without its release, so a primary
     /// release that arrives with no press held belongs to that press and
     /// reaches no handler. The next primary press clears it.
@@ -1640,6 +1642,7 @@ impl WidgetTree {
             #[cfg(not(target_arch = "wasm32"))]
             lifted: None,
             file_hover: None,
+            text_hover: None,
             early_release: EarlyRelease::None,
             touch: touch::Touch::default(),
             focused: None,

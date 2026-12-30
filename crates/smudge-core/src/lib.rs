@@ -21,6 +21,7 @@ mod damage;
 pub mod diagnostics;
 pub mod drag;
 pub mod dropped_file;
+pub mod dropped_text;
 pub mod editor;
 pub mod element;
 pub mod filter;

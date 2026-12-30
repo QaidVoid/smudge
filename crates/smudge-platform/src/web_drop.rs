@@ -1,14 +1,21 @@
-//! Browser file drag events from the window's own canvas.
+//! Browser drag events from the window's own canvas.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use smudge_core::dropped_file::DroppedFile;
+use smudge_core::dropped_text::DroppedText;
 use smudge_core::geometry::Point;
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
-use web_sys::{DragEvent, EventTarget, HtmlCanvasElement};
+use web_sys::{DataTransfer, DragEvent, EventTarget, HtmlCanvasElement};
 
 use crate::web_clipboard::Listener;
+
+/// The most bytes that a dropped text may have, as many as elsewhere.
+const TEXT_LIMIT: usize = 64 * 1024 * 1024;
+
+const LINKS: &str = "text/uri-list";
+const TEXT: &str = "text/plain";
 
 /// A canvas drag report in logical pixels of its content box.
 pub(super) enum FileDrag {
@@ -16,7 +23,11 @@ pub(super) enum FileDrag {
     Hover { at: Point },
     /// A completed drop with the actual browser file references.
     Drop { at: Point, files: Vec<DroppedFile> },
-    /// The drag moved off the canvas or delivered no usable files.
+    /// A drag of text or links, whose content the browser withholds until the drop.
+    HoverText { at: Point },
+    /// Text or links that were dropped.
+    DropText { at: Point, text: DroppedText },
+    /// The drag moved off the canvas or delivered nothing usable.
     Leave,
 }
 
@@ -64,20 +75,41 @@ pub(super) fn listen_for_files(
                     .collect();
                 if !files.is_empty() {
                     dispatch(FileDrag::Drop { at, files });
+                } else if let Some(text) = dropped_text(&data) {
+                    dispatch(FileDrag::DropText { at, text });
                 } else if was_hovering {
                     dispatch(FileDrag::Leave);
                 }
-            } else if data
-                .types()
-                .iter()
-                .any(|kind| kind.as_string().is_some_and(|kind| kind == "Files"))
-            {
-                hovering.set(true);
-                dispatch(FileDrag::Hover { at });
+            } else {
+                let kinds: Vec<_> = data
+                    .types()
+                    .iter()
+                    .filter_map(|kind| kind.as_string())
+                    .collect();
+                let has = |name: &str| kinds.iter().any(|kind| kind == name);
+                if has("Files") {
+                    hovering.set(true);
+                    dispatch(FileDrag::Hover { at });
+                } else if has(LINKS) || has(TEXT) {
+                    hovering.set(true);
+                    dispatch(FileDrag::HoverText { at });
+                }
             }
         })?);
     }
     Ok(listeners)
+}
+
+/// Returns the links of a drop, or its text if it has none.
+fn dropped_text(data: &DataTransfer) -> Option<DroppedText> {
+    let read = |kind: &str| data.get_data(kind).ok();
+    let links = read(LINKS).and_then(|list| DroppedText::from_uri_list(&list));
+    links.or_else(|| {
+        let text = read(TEXT)?;
+        (1..=TEXT_LIMIT)
+            .contains(&text.len())
+            .then(|| DroppedText::new(text))
+    })
 }
 
 /// DragEvent inherits MouseEvent's fractional CSS offsets. The generated

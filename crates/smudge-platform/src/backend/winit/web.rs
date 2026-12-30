@@ -124,6 +124,10 @@ impl ApplicationHandler<PlatformEvent> for WebPlatform {
                             files,
                             position: at,
                         },
+                        FileDrag::HoverText { at } => InputEvent::TextHovered { position: at },
+                        FileDrag::DropText { at, text } => {
+                            InputEvent::TextDropped { text, position: at }
+                        }
                         FileDrag::Leave => InputEvent::FileHoverCancelled,
                     };
                     driver.on(driver.root(), |pane, app| pane.dispatch(app, input));
