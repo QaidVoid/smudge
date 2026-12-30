@@ -1,0 +1,531 @@
+---
+source: crates/smudge-platform/src/reader_tests.rs
+expression: record
+---
+#0 role 75 is 
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": program, "Parent": (desk, #0)}
+        GetIndexInParent -1
+        GetRelationSet []
+        GetAttributes fails with UnknownMethod
+    Application {"AtspiVersion": "2.1", "Id": -1, "ToolkitName": "smudge", "Version": ""}
+#1 role 23 is active enabled focusable focused sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 11, "Description": "", "Locale": "", "Name": "Smudge form", "Parent": (app, #0)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 0, 0, 380, 455
+#2 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Name", "Parent": (app, #1)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 24, 24, 332, 18
+    Text {"CaretOffset": -1, "CharacterCount": 4}
+        GetText "Name"
+        GetNSelections 0
+        GetStringAtOffset "Name", 0, 4
+        GetStringAtOffset "Name", 0, 4
+        GetAttributes {}, 0, 4
+#3 role 79 is editable enabled focusable sensitive showing single-line visible selectable-text
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Name", "Parent": (app, #1)}
+        GetIndexInParent 1
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 24, 46, 332, 32
+    EditableText {}
+    Text {"CaretOffset": 0, "CharacterCount": 0}
+        GetText ""
+        GetNSelections 0
+        GetStringAtOffset fails with Failed
+        GetStringAtOffset fails with Failed
+        GetAttributes {}, 0, 0
+#4 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "", "Parent": (app, #1)}
+        GetIndexInParent 2
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 24, 82, 332, 19
+#5 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Email", "Parent": (app, #1)}
+        GetIndexInParent 3
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 24, 113, 332, 18
+    Text {"CaretOffset": -1, "CharacterCount": 5}
+        GetText "Email"
+        GetNSelections 0
+        GetStringAtOffset "Email", 0, 5
+        GetStringAtOffset "Email", 0, 5
+        GetAttributes {}, 0, 5
+#6 role 79 is editable enabled focusable sensitive showing single-line visible selectable-text
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "Use an address where we can reach you", "Locale": "", "Name": "Email", "Parent": (app, #1)}
+        GetIndexInParent 4
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 24, 135, 332, 32
+    EditableText {}
+    Text {"CaretOffset": 0, "CharacterCount": 0}
+        GetText ""
+        GetNSelections 0
+        GetStringAtOffset fails with Failed
+        GetStringAtOffset fails with Failed
+        GetAttributes {}, 0, 0
+#7 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Use an address where we can reach you", "Parent": (app, #1)}
+        GetIndexInParent 5
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 24, 171, 332, 19
+    Text {"CaretOffset": -1, "CharacterCount": 37}
+        GetText "Use an address where we can reach you"
+        GetNSelections 0
+        GetStringAtOffset "Use ", 0, 4
+        GetStringAtOffset "Use an address where we can reach you", 0, 37
+        GetAttributes {}, 0, 37
+#8 role 39 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 2, "Description": "", "Locale": "", "Name": "Plan", "Parent": (app, #1)}
+        GetIndexInParent 6
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 24, 215, 61, 57
+#9 role 44 is checked enabled focusable selectable selected sensitive showing visible checkable
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": "Free", "Parent": (app, #8)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {"posinset": "1", "setsize": "2"}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 24, 215, 61, 27
+#10 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Free", "Parent": (app, #9)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {"setsize": "2"}
+    Component {}
+        GetExtents 52, 219, 29, 19
+    Text {"CaretOffset": -1, "CharacterCount": 4}
+        GetText "Free"
+        GetNSelections 0
+        GetStringAtOffset "Free", 0, 4
+        GetStringAtOffset "Free", 0, 4
+        GetAttributes {}, 0, 4
+#11 role 44 is enabled focusable selectable sensitive showing visible checkable
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": "Pro", "Parent": (app, #8)}
+        GetIndexInParent 1
+        GetRelationSet []
+        GetAttributes {"posinset": "2", "setsize": "2"}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 24, 246, 61, 26
+#12 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Pro", "Parent": (app, #11)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {"setsize": "2"}
+    Component {}
+        GetExtents 52, 250, 22, 18
+    Text {"CaretOffset": -1, "CharacterCount": 3}
+        GetText "Pro"
+        GetNSelections 0
+        GetStringAtOffset "Pro", 0, 3
+        GetStringAtOffset "Pro", 0, 3
+        GetAttributes {}, 0, 3
+#13 role 43 is enabled focusable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": "Submit", "Parent": (app, #1)}
+        GetIndexInParent 7
+        GetRelationSet []
+        GetAttributes {}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 24, 284, 75, 34
+#14 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Submit", "Parent": (app, #13)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 38, 292, 47, 18
+    Text {"CaretOffset": -1, "CharacterCount": 6}
+        GetText "Submit"
+        GetNSelections 0
+        GetStringAtOffset "Submit", 0, 6
+        GetStringAtOffset "Submit", 0, 6
+        GetAttributes {}, 0, 6
+#15 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Type a name and an email", "Parent": (app, #1)}
+        GetIndexInParent 8
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 24, 330, 172, 18
+    Text {"CaretOffset": -1, "CharacterCount": 24}
+        GetText "Type a name and an email"
+        GetNSelections 0
+        GetStringAtOffset "Type ", 0, 5
+        GetStringAtOffset "Type a name and an email", 0, 24
+        GetAttributes {}, 0, 24
+#16 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Nothing submitted yet", "Parent": (app, #1)}
+        GetIndexInParent 9
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 24, 360, 148, 18
+    Text {"CaretOffset": -1, "CharacterCount": 21}
+        GetText "Nothing submitted yet"
+        GetNSelections 0
+        GetStringAtOffset "Nothing ", 0, 8
+        GetStringAtOffset "Nothing submitted yet", 0, 21
+        GetAttributes {}, 0, 21
+#17 role 88 is enabled focusable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Compare the plans", "Parent": (app, #1)}
+        GetIndexInParent 10
+        GetRelationSet []
+        GetAttributes {}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 24, 390, 125, 19
+
+#1 GrabFocus() true
+
+#2 GrabFocus() true
+
+#3 GrabFocus() true
+    #3 StateChanged "focused", 1, 0, 0, {}
+    #1 StateChanged "focused", 0, 0, 0, {}
+    #1 StateChanged "focusable", 0, 0, 0, {}
+    #3 TextCaretMoved "", 0, 0, 0, {}
+
+#3 SetTextContents("naïve 👩\u{200d}🚀 words") true
+    #15 TextChanged "delete", 0, 24, "Type a name and an email", {}
+    #15 TextChanged "insert", 0, 44, "Preview: naïve 👩\u{200d}🚀 words <> on the Free plan", {}
+    #15 PropertyChange "accessible-name", 0, 0, "Preview: naïve 👩\u{200d}🚀 words <> on the Free plan", {}
+    #15 BoundsChanged "", 0, 0, (24, 330, 288, 18), {}
+    #3 TextChanged "insert", 0, 15, "naïve 👩\u{200d}🚀 words", {}
+    #3 TextCaretMoved "", 15, 0, 0, {}
+
+#3 SetCaretOffset(3) true
+    #3 TextCaretMoved "", 3, 0, 0, {}
+
+#3 SetSelection(0, 2, 6) true
+    #3 TextSelectionChanged "", 0, 0, 0, {}
+    #3 TextCaretMoved "", 6, 0, 0, {}
+
+#4 GrabFocus() true
+
+#5 GrabFocus() true
+
+#6 GrabFocus() true
+    #6 StateChanged "focused", 1, 0, 0, {}
+    #3 StateChanged "focused", 0, 0, 0, {}
+    #6 TextCaretMoved "", 0, 0, 0, {}
+
+#6 SetTextContents("naïve 👩\u{200d}🚀 words") true
+    #15 TextChanged "insert", 26, 15, "naïve 👩\u{200d}🚀 words", {}
+    #15 PropertyChange "accessible-name", 0, 0, "Preview: naïve 👩\u{200d}🚀 words <naïve 👩\u{200d}🚀 words> on the Free plan", {}
+    #15 BoundsChanged "", 0, 0, (24, 330, 323, 36), {}
+    #16 BoundsChanged "", 0, 0, (24, 378, 148, 19), {}
+    #17 BoundsChanged "", 0, 0, (24, 409, 125, 18), {}
+    #6 TextChanged "insert", 0, 15, "naïve 👩\u{200d}🚀 words", {}
+    #6 PropertyChange "accessible-description", 0, 0, "Enter an email address with @", {}
+    #6 TextCaretMoved "", 15, 0, 0, {}
+    #7 TextChanged "delete", 0, 37, "Use an address where we can reach you", {}
+    #7 TextChanged "insert", 0, 29, "Enter an email address with @", {}
+    #7 PropertyChange "accessible-name", 0, 0, "Enter an email address with @", {}
+
+#6 SetCaretOffset(3) true
+    #6 TextCaretMoved "", 3, 0, 0, {}
+
+#6 SetSelection(0, 2, 6) true
+    #6 TextSelectionChanged "", 0, 0, 0, {}
+    #6 TextCaretMoved "", 6, 0, 0, {}
+
+#7 GrabFocus() true
+
+#8 GrabFocus() true
+
+#9 DoAction(0) true
+
+#9 GrabFocus() true
+    #9 StateChanged "focused", 1, 0, 0, {}
+    #6 StateChanged "focused", 0, 0, 0, {}
+
+#10 GrabFocus() true
+
+#11 DoAction(0) true
+    #11 StateChanged "checked", 1, 0, 0, {}
+    #11 StateChanged "selected", 1, 0, 0, {}
+    #15 TextChanged "delete", 50, 4, "Free", {}
+    #15 TextChanged "insert", 50, 3, "Pro", {}
+    #15 PropertyChange "accessible-name", 0, 0, "Preview: naïve 👩\u{200d}🚀 words <naïve 👩\u{200d}🚀 words> on the Pro plan", {}
+    #9 StateChanged "checked", 0, 0, 0, {}
+    #9 StateChanged "selected", 0, 0, 0, {}
+
+#11 GrabFocus() true
+    #11 StateChanged "focused", 1, 0, 0, {}
+    #9 StateChanged "focused", 0, 0, 0, {}
+
+#12 GrabFocus() true
+
+#13 DoAction(0) true
+    #16 TextChanged "delete", 0, 21, "Nothing submitted yet", {}
+    #16 TextChanged "insert", 0, 59, "Submitted naïve 👩\u{200d}🚀 words <naïve 👩\u{200d}🚀 words> on the Pro plan", {}
+    #16 PropertyChange "accessible-name", 0, 0, "Submitted naïve 👩\u{200d}🚀 words <naïve 👩\u{200d}🚀 words> on the Pro plan", {}
+    #16 BoundsChanged "", 0, 0, (24, 378, 311, 37), {}
+    #17 BoundsChanged "", 0, 0, (24, 427, 125, 18), {}
+
+#13 GrabFocus() true
+    #13 StateChanged "focused", 1, 0, 0, {}
+    #11 StateChanged "focused", 0, 0, 0, {}
+
+#14 GrabFocus() true
+
+#15 GrabFocus() true
+
+#16 GrabFocus() true
+
+#17 GrabFocus() true
+    #17 StateChanged "focused", 1, 0, 0, {}
+    #13 StateChanged "focused", 0, 0, 0, {}
+
+tab
+    #3 StateChanged "focused", 1, 0, 0, {}
+    #17 StateChanged "focused", 0, 0, 0, {}
+    #3 TextSelectionChanged "", 0, 0, 0, {}
+    #3 TextCaretMoved "", 6, 0, 0, {}
+
+tab
+    #6 StateChanged "focused", 1, 0, 0, {}
+    #3 StateChanged "focused", 0, 0, 0, {}
+    #6 TextSelectionChanged "", 0, 0, 0, {}
+    #6 TextCaretMoved "", 6, 0, 0, {}
+
+type été
+    #15 TextChanged "delete", 28, 4, "ïve ", {}
+    #15 TextChanged "insert", 28, 3, "été", {}
+    #15 PropertyChange "accessible-name", 0, 0, "Preview: naïve 👩\u{200d}🚀 words <naété👩\u{200d}🚀 words> on the Pro plan", {}
+    #15 BoundsChanged "", 0, 0, (24, 330, 322, 36), {}
+    #6 TextChanged "delete", 2, 4, "ïve ", {}
+    #6 TextChanged "insert", 2, 3, "été", {}
+    #6 TextSelectionChanged "", 0, 0, 0, {}
+    #6 TextCaretMoved "", 5, 0, 0, {}
+
+focus off
+    #1 Deactivate "", 0, 0, "Smudge form", {}
+    #1 StateChanged "active", 0, 0, 0, {}
+    #6 StateChanged "focused", 0, 0, 0, {}
+
+focus on
+    #1 Activate "", 0, 0, "Smudge form", {}
+    #1 StateChanged "active", 1, 0, 0, {}
+    #6 StateChanged "focused", 1, 0, 0, {}
+    #0 ActiveDescendantChanged "", 0, 0, (app, #1), {}
+    #6 TextCaretMoved "", 5, 0, 0, {}
+
+#0 role 75 is 
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": program, "Parent": (desk, #0)}
+        GetIndexInParent -1
+        GetRelationSet []
+        GetAttributes fails with UnknownMethod
+    Application {"AtspiVersion": "2.1", "Id": -1, "ToolkitName": "smudge", "Version": ""}
+#1 role 23 is active enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 11, "Description": "", "Locale": "", "Name": "Smudge form", "Parent": (app, #0)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 0, 0, 380, 455
+#2 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Name", "Parent": (app, #1)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 24, 24, 332, 18
+    Text {"CaretOffset": -1, "CharacterCount": 4}
+        GetText "Name"
+        GetNSelections 0
+        GetStringAtOffset "Name", 0, 4
+        GetStringAtOffset "Name", 0, 4
+        GetAttributes {}, 0, 4
+#3 role 79 is editable enabled focusable sensitive showing single-line visible selectable-text
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Name", "Parent": (app, #1)}
+        GetIndexInParent 1
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 24, 46, 332, 32
+    EditableText {}
+    Text {"CaretOffset": 6, "CharacterCount": 15}
+        GetText "naïve 👩\u{200d}🚀 words"
+        GetNSelections 1
+        GetStringAtOffset "naïve ", 0, 6
+        GetStringAtOffset "naïve 👩\u{200d}🚀 words", 0, 15
+        GetAttributes {}, 0, 15
+#4 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "", "Parent": (app, #1)}
+        GetIndexInParent 2
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 24, 82, 332, 19
+#5 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Email", "Parent": (app, #1)}
+        GetIndexInParent 3
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 24, 113, 332, 18
+    Text {"CaretOffset": -1, "CharacterCount": 5}
+        GetText "Email"
+        GetNSelections 0
+        GetStringAtOffset "Email", 0, 5
+        GetStringAtOffset "Email", 0, 5
+        GetAttributes {}, 0, 5
+#6 role 79 is editable enabled focusable focused sensitive showing single-line visible selectable-text
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "Enter an email address with @", "Locale": "", "Name": "Email", "Parent": (app, #1)}
+        GetIndexInParent 4
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 24, 135, 332, 32
+    EditableText {}
+    Text {"CaretOffset": 5, "CharacterCount": 14}
+        GetText "naété👩\u{200d}🚀 words"
+        GetNSelections 0
+        GetStringAtOffset "naété👩\u{200d}🚀 ", 0, 9
+        GetStringAtOffset "naété👩\u{200d}🚀 words", 0, 14
+        GetAttributes {}, 0, 14
+#7 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Enter an email address with @", "Parent": (app, #1)}
+        GetIndexInParent 5
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 24, 171, 332, 19
+    Text {"CaretOffset": -1, "CharacterCount": 29}
+        GetText "Enter an email address with @"
+        GetNSelections 0
+        GetStringAtOffset "Enter ", 0, 6
+        GetStringAtOffset "Enter an email address with @", 0, 29
+        GetAttributes {}, 0, 29
+#8 role 39 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 2, "Description": "", "Locale": "", "Name": "Plan", "Parent": (app, #1)}
+        GetIndexInParent 6
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 24, 215, 61, 57
+#9 role 44 is enabled focusable selectable sensitive showing visible checkable
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": "Free", "Parent": (app, #8)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {"posinset": "1", "setsize": "2"}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 24, 215, 61, 27
+#10 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Free", "Parent": (app, #9)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {"setsize": "2"}
+    Component {}
+        GetExtents 52, 219, 29, 19
+    Text {"CaretOffset": -1, "CharacterCount": 4}
+        GetText "Free"
+        GetNSelections 0
+        GetStringAtOffset "Free", 0, 4
+        GetStringAtOffset "Free", 0, 4
+        GetAttributes {}, 0, 4
+#11 role 44 is checked enabled focusable selectable selected sensitive showing visible checkable
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": "Pro", "Parent": (app, #8)}
+        GetIndexInParent 1
+        GetRelationSet []
+        GetAttributes {"posinset": "2", "setsize": "2"}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 24, 246, 61, 26
+#12 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Pro", "Parent": (app, #11)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {"setsize": "2"}
+    Component {}
+        GetExtents 52, 250, 22, 18
+    Text {"CaretOffset": -1, "CharacterCount": 3}
+        GetText "Pro"
+        GetNSelections 0
+        GetStringAtOffset "Pro", 0, 3
+        GetStringAtOffset "Pro", 0, 3
+        GetAttributes {}, 0, 3
+#13 role 43 is enabled focusable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": "Submit", "Parent": (app, #1)}
+        GetIndexInParent 7
+        GetRelationSet []
+        GetAttributes {}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 24, 284, 75, 34
+#14 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Submit", "Parent": (app, #13)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 38, 292, 47, 18
+    Text {"CaretOffset": -1, "CharacterCount": 6}
+        GetText "Submit"
+        GetNSelections 0
+        GetStringAtOffset "Submit", 0, 6
+        GetStringAtOffset "Submit", 0, 6
+        GetAttributes {}, 0, 6
+#15 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Preview: naïve 👩\u{200d}🚀 words <naété👩\u{200d}🚀 words> on the Pro plan", "Parent": (app, #1)}
+        GetIndexInParent 8
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 24, 330, 322, 36
+    Text {"CaretOffset": -1, "CharacterCount": 57}
+        GetText "Preview: naïve 👩\u{200d}🚀 words <naété👩\u{200d}🚀 words> on the Pro plan"
+        GetNSelections 0
+        GetStringAtOffset "Preview: ", 0, 9
+        GetStringAtOffset "Preview: naïve 👩\u{200d}🚀 words <naété👩\u{200d}🚀 words> on the ", 0, 49
+        GetAttributes {}, 0, 57
+#16 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Submitted naïve 👩\u{200d}🚀 words <naïve 👩\u{200d}🚀 words> on the Pro plan", "Parent": (app, #1)}
+        GetIndexInParent 9
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 24, 378, 311, 37
+    Text {"CaretOffset": -1, "CharacterCount": 59}
+        GetText "Submitted naïve 👩\u{200d}🚀 words <naïve 👩\u{200d}🚀 words> on the Pro plan"
+        GetNSelections 0
+        GetStringAtOffset "Submitted ", 0, 10
+        GetStringAtOffset "Submitted naïve 👩\u{200d}🚀 words <naïve 👩\u{200d}🚀 words> on ", 0, 47
+        GetAttributes {}, 0, 59
+#17 role 88 is enabled focusable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Compare the plans", "Parent": (app, #1)}
+        GetIndexInParent 10
+        GetRelationSet []
+        GetAttributes {}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 24, 427, 125, 18

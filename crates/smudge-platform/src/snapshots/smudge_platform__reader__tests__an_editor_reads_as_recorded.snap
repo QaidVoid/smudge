@@ -1,0 +1,818 @@
+---
+source: crates/smudge-platform/src/reader_tests.rs
+expression: record
+---
+#0 role 75 is 
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": program, "Parent": (desk, #0)}
+        GetIndexInParent -1
+        GetRelationSet []
+        GetAttributes fails with UnknownMethod
+    Application {"AtspiVersion": "2.1", "Id": -1, "ToolkitName": "smudge", "Version": ""}
+#1 role 23 is active enabled focusable focused sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 4, "Description": "", "Locale": "", "Name": "Editor", "Parent": (app, #0)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 0, 0, 900, 600
+#2 role 34 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 2, "Description": "", "Locale": "", "Name": "", "Parent": (app, #1)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 0, 0, 900, 32
+    Selection {"NSelectedChildren": 0}
+        GetSelectedChild "", null
+#3 role 35 is enabled focusable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": "File", "Parent": (app, #2)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 2, 2, 42, 28
+#4 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "File", "Parent": (app, #3)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 12, 7, 22, 18
+    Text {"CaretOffset": -1, "CharacterCount": 4}
+        GetText "File"
+        GetNSelections 0
+        GetStringAtOffset "File", 0, 4
+        GetStringAtOffset "File", 0, 4
+        GetAttributes {}, 0, 4
+#5 role 35 is enabled focusable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": "View", "Parent": (app, #2)}
+        GetIndexInParent 1
+        GetRelationSet []
+        GetAttributes {}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 46, 2, 51, 28
+#6 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "View", "Parent": (app, #5)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 56, 7, 31, 18
+    Text {"CaretOffset": -1, "CharacterCount": 4}
+        GetText "View"
+        GetNSelections 0
+        GetStringAtOffset "View", 0, 4
+        GetStringAtOffset "View", 0, 4
+        GetAttributes {}, 0, 4
+#7 role 38 is enabled horizontal sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 2, "Description": "", "Locale": "", "Name": "", "Parent": (app, #1)}
+        GetIndexInParent 1
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 641, 32, 259, 33
+    Selection {"NSelectedChildren": 1}
+        GetSelectedChild app, #8
+#8 role 37 is enabled focusable selectable selected sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": "Brush", "Parent": (app, #7)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {"posinset": "1", "setsize": "2"}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 641, 32, 63, 32
+#9 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Brush", "Parent": (app, #8)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {"setsize": "2"}
+    Component {}
+        GetExtents 653, 38, 39, 18
+    Text {"CaretOffset": -1, "CharacterCount": 5}
+        GetText "Brush"
+        GetNSelections 0
+        GetStringAtOffset "Brush", 0, 5
+        GetStringAtOffset "Brush", 0, 5
+        GetAttributes {}, 0, 5
+#10 role 37 is enabled focusable selectable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": "Settings", "Parent": (app, #7)}
+        GetIndexInParent 1
+        GetRelationSet []
+        GetAttributes {"posinset": "2", "setsize": "2"}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 704, 32, 77, 32
+#11 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Settings", "Parent": (app, #10)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {"setsize": "2"}
+    Component {}
+        GetExtents 716, 38, 53, 18
+    Text {"CaretOffset": -1, "CharacterCount": 8}
+        GetText "Settings"
+        GetNSelections 0
+        GetStringAtOffset "Settings", 0, 8
+        GetStringAtOffset "Settings", 0, 8
+        GetAttributes {}, 0, 8
+#12 role 49 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 6, "Description": "", "Locale": "", "Name": "Brush", "Parent": (app, #1)}
+        GetIndexInParent 2
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 641, 65, 259, 209
+#13 role 11 is enabled focusable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": "Brush", "Parent": (app, #12)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 653, 77, 235, 31
+    Selection {"NSelectedChildren": 0}
+        GetSelectedChild "", null
+#14 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Round", "Parent": (app, #13)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 664, 83, 193, 19
+    Text {"CaretOffset": -1, "CharacterCount": 5}
+        GetText "Round"
+        GetNSelections 0
+        GetStringAtOffset "Round", 0, 5
+        GetStringAtOffset "Round", 0, 5
+        GetAttributes {}, 0, 5
+#15 role 43 is enabled focusable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Brush color", "Parent": (app, #12)}
+        GetIndexInParent 1
+        GetRelationSet []
+        GetAttributes {}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 653, 118, 32, 32
+#16 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Color", "Parent": (app, #12)}
+        GetIndexInParent 2
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 693, 124, 35, 19
+    Text {"CaretOffset": -1, "CharacterCount": 5}
+        GetText "Color"
+        GetNSelections 0
+        GetStringAtOffset "Color", 0, 5
+        GetStringAtOffset "Color", 0, 5
+        GetAttributes {}, 0, 5
+#17 role 51 is enabled focusable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Size", "Parent": (app, #12)}
+        GetIndexInParent 3
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 653, 160, 235, 24
+    Value {"CurrentValue": 8.0, "MaximumValue": 32.0, "MinimumIncrement": 0.0, "MinimumValue": 2.0}
+#18 role 51 is enabled focusable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Opacity", "Parent": (app, #12)}
+        GetIndexInParent 4
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 653, 194, 235, 24
+    Value {"CurrentValue": 0.8, "MaximumValue": 1.0, "MinimumIncrement": 0.0, "MinimumValue": 0.0}
+#19 role 43 is enabled focusable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "Clear every mark", "Locale": "", "Name": "Clear", "Parent": (app, #12)}
+        GetIndexInParent 5
+        GetRelationSet []
+        GetAttributes {}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 653, 228, 235, 34
+#20 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Clear", "Parent": (app, #19)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 667, 236, 34, 18
+    Text {"CaretOffset": -1, "CharacterCount": 5}
+        GetText "Clear"
+        GetNSelections 0
+        GetStringAtOffset "Clear", 0, 5
+        GetStringAtOffset "Clear", 0, 5
+        GetAttributes {}, 0, 5
+#21 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Ready", "Parent": (app, #1)}
+        GetIndexInParent 3
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 0, 570, 900, 30
+    Text {"CaretOffset": -1, "CharacterCount": 5}
+        GetText "Ready"
+        GetNSelections 0
+        GetStringAtOffset "Ready", 0, 5
+        GetStringAtOffset "Ready", 0, 5
+        GetAttributes {}, 0, 5
+
+#1 GrabFocus() true
+
+#2 GrabFocus() true
+
+#2 SelectChild(1) false
+
+#3 DoAction(0) true
+    #new StateChanged "focused", 1, 0, 0, {}
+    #1 StateChanged "focused", 0, 0, 0, {}
+    #1 StateChanged "focusable", 0, 0, 0, {}
+    #1 ChildrenChanged "add", 4, 0, (app, #new), {}
+    cache AddAccessible (app, #new), (app, #0), (app, #1), 4, 4, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.Selection"], "", 33, "", [1124075776, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 0, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.Text"], "New", 29, "", [1124073728, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 0, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.Text"], "Open", 29, "", [1124073728, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 0, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.Text"], "Quit", 29, "", [1124073728, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 0, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.Text"], "Recent", 29, "", [1124073728, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 0, 2, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Action", "org.a11y.atspi.Component"], "New", 35, "", [1124079872, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 1, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.Text"], "Ctrl+N", 29, "", [1124073728, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 1, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.Text"], "Ctrl+O", 29, "", [1124073728, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 1, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.Text"], "›", 29, "", [1124073728, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 1, 2, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Action", "org.a11y.atspi.Component"], "Open", 35, "", [1124075776, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 2, 2, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Action", "org.a11y.atspi.Component"], "Recent", 35, "", [1124075776, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 3, 1, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Action", "org.a11y.atspi.Component"], "Quit", 35, "", [1124075776, 0]
+
+#3 GrabFocus() true
+    #3 StateChanged "focused", 1, 0, 0, {}
+    #new StateChanged "focused", 0, 0, 0, {}
+
+#4 GrabFocus() true
+
+#5 DoAction(0) true
+    #new StateChanged "focused", 1, 0, 0, {}
+    #3 StateChanged "focused", 0, 0, 0, {}
+    #1 ChildrenChanged "add", 5, 0, (app, #new), {}
+    cache AddAccessible (app, #new), (app, #0), (app, #1), 5, 2, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.Selection"], "", 33, "", [1124075776, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 0, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.Text"], "Grid", 29, "", [1124073728, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 0, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.Text"], "Zoom to fit", 29, "", [1124073728, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 0, 1, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Action", "org.a11y.atspi.Component"], "Grid", 8, "", [1124079888, 512]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 1, 1, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Action", "org.a11y.atspi.Component"], "Zoom to fit", 35, "", [1107298304, 0]
+
+#5 GrabFocus() true
+    #5 StateChanged "focused", 1, 0, 0, {}
+    #new StateChanged "focused", 0, 0, 0, {}
+
+#6 GrabFocus() true
+
+#7 GrabFocus() true
+
+#7 SelectChild(1) true
+    #10 StateChanged "selected", 1, 0, 0, {}
+    #12 StateChanged "defunct", 1, 0, 0, {}
+    #13 StateChanged "defunct", 1, 0, 0, {}
+    #14 StateChanged "defunct", 1, 0, 0, {}
+    #15 StateChanged "defunct", 1, 0, 0, {}
+    #16 StateChanged "defunct", 1, 0, 0, {}
+    #17 StateChanged "defunct", 1, 0, 0, {}
+    #18 StateChanged "defunct", 1, 0, 0, {}
+    #19 StateChanged "defunct", 1, 0, 0, {}
+    #20 StateChanged "defunct", 1, 0, 0, {}
+    #7 SelectionChanged "", 0, 0, 0, {}
+    #8 StateChanged "selected", 0, 0, 0, {}
+    #1 ChildrenChanged "add", 2, 0, (app, #new), {}
+    #1 ChildrenChanged "remove", -1, 0, (app, #12), {}
+    cache AddAccessible (app, #new), (app, #0), (app, #1), 2, 3, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component"], "Settings", 49, "", [1124073728, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 0, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.Text"], "Show the grid", 29, "", [1124073728, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 0, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.Text"], "Snap to grid", 29, "", [1124073728, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 0, 1, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Action", "org.a11y.atspi.Component"], "Show the grid", 7, "", [1124075792, 512]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 1, 1, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Action", "org.a11y.atspi.Component"], "Snap to grid", 62, "", [1124075776, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 2, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.EditableText", "org.a11y.atspi.Text", "org.a11y.atspi.Value"], "Mark size", 52, "", [1191184768, 64]
+    cache RemoveAccessible app, #12
+    cache RemoveAccessible app, #13
+    cache RemoveAccessible app, #14
+    cache RemoveAccessible app, #15
+    cache RemoveAccessible app, #16
+    cache RemoveAccessible app, #17
+    cache RemoveAccessible app, #18
+    cache RemoveAccessible app, #19
+    cache RemoveAccessible app, #20
+
+#8 DoAction(0) true
+    #10 StateChanged "selected", 0, 0, 0, {}
+    #7 SelectionChanged "", 0, 0, 0, {}
+    #8 StateChanged "selected", 1, 0, 0, {}
+    #new StateChanged "defunct", 1, 0, 0, {}
+    #new StateChanged "defunct", 1, 0, 0, {}
+    #new StateChanged "defunct", 1, 0, 0, {}
+    #new StateChanged "defunct", 1, 0, 0, {}
+    #new StateChanged "defunct", 1, 0, 0, {}
+    #new StateChanged "defunct", 1, 0, 0, {}
+    #1 ChildrenChanged "add", 2, 0, (app, #12), {}
+    #1 ChildrenChanged "remove", -1, 0, (app, #new), {}
+    cache AddAccessible (app, #12), (app, #0), (app, #1), 2, 6, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component"], "Brush", 49, "", [1124073728, 0]
+    cache AddAccessible (app, #13), (app, #0), (app, #12), 0, 1, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Action", "org.a11y.atspi.Component", "org.a11y.atspi.Selection"], "Brush", 11, "", [1124075776, 0]
+    cache AddAccessible (app, #14), (app, #0), (app, #13), 0, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.Text"], "Round", 29, "", [1124073728, 0]
+    cache AddAccessible (app, #15), (app, #0), (app, #12), 1, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Action", "org.a11y.atspi.Component"], "Brush color", 43, "", [1124075776, 0]
+    cache AddAccessible (app, #16), (app, #0), (app, #12), 2, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.Text"], "Color", 29, "", [1124073728, 0]
+    cache AddAccessible (app, #17), (app, #0), (app, #12), 3, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.Value"], "Size", 51, "", [1124075776, 0]
+    cache AddAccessible (app, #18), (app, #0), (app, #12), 4, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.Value"], "Opacity", 51, "", [1124075776, 0]
+    cache AddAccessible (app, #19), (app, #0), (app, #12), 5, 1, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Action", "org.a11y.atspi.Component"], "Clear", 43, "Clear every mark", [1124075776, 0]
+    cache AddAccessible (app, #20), (app, #0), (app, #19), 0, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.Text"], "Clear", 29, "", [1124073728, 0]
+    cache RemoveAccessible app, #new
+    cache RemoveAccessible app, #new
+    cache RemoveAccessible app, #new
+    cache RemoveAccessible app, #new
+    cache RemoveAccessible app, #new
+    cache RemoveAccessible app, #new
+
+#8 GrabFocus() true
+    #8 StateChanged "focused", 1, 0, 0, {}
+    #5 StateChanged "focused", 0, 0, 0, {}
+
+#9 GrabFocus() true
+
+#10 DoAction(0) true
+    #10 StateChanged "selected", 1, 0, 0, {}
+    #12 StateChanged "defunct", 1, 0, 0, {}
+    #13 StateChanged "defunct", 1, 0, 0, {}
+    #14 StateChanged "defunct", 1, 0, 0, {}
+    #15 StateChanged "defunct", 1, 0, 0, {}
+    #16 StateChanged "defunct", 1, 0, 0, {}
+    #17 StateChanged "defunct", 1, 0, 0, {}
+    #18 StateChanged "defunct", 1, 0, 0, {}
+    #19 StateChanged "defunct", 1, 0, 0, {}
+    #20 StateChanged "defunct", 1, 0, 0, {}
+    #7 SelectionChanged "", 0, 0, 0, {}
+    #8 StateChanged "selected", 0, 0, 0, {}
+    #1 ChildrenChanged "add", 2, 0, (app, #new), {}
+    #1 ChildrenChanged "remove", -1, 0, (app, #12), {}
+    cache AddAccessible (app, #new), (app, #0), (app, #1), 2, 3, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component"], "Settings", 49, "", [1124073728, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 0, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.Text"], "Show the grid", 29, "", [1124073728, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 0, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.Text"], "Snap to grid", 29, "", [1124073728, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 0, 1, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Action", "org.a11y.atspi.Component"], "Show the grid", 7, "", [1124075792, 512]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 1, 1, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Action", "org.a11y.atspi.Component"], "Snap to grid", 62, "", [1124075776, 0]
+    cache AddAccessible (app, #new), (app, #0), (app, #new), 2, 0, ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component", "org.a11y.atspi.EditableText", "org.a11y.atspi.Text", "org.a11y.atspi.Value"], "Mark size", 52, "", [1191184768, 64]
+    cache RemoveAccessible app, #12
+    cache RemoveAccessible app, #13
+    cache RemoveAccessible app, #14
+    cache RemoveAccessible app, #15
+    cache RemoveAccessible app, #16
+    cache RemoveAccessible app, #17
+    cache RemoveAccessible app, #18
+    cache RemoveAccessible app, #19
+    cache RemoveAccessible app, #20
+
+#10 GrabFocus() true
+    #10 StateChanged "focused", 1, 0, 0, {}
+    #8 StateChanged "focused", 0, 0, 0, {}
+
+#11 GrabFocus() true
+
+#12 GrabFocus() fails with UnknownObject
+
+#13 DoAction(0) fails with UnknownObject
+
+#13 GrabFocus() fails with UnknownObject
+
+#13 SelectChild(1) fails with UnknownObject
+
+#14 GrabFocus() fails with UnknownObject
+
+#15 DoAction(0) fails with UnknownObject
+
+#15 GrabFocus() fails with UnknownObject
+
+#16 GrabFocus() fails with UnknownObject
+
+#17 GrabFocus() fails with UnknownObject
+
+#17 Set("org.a11y.atspi.Value", "CurrentValue", 5.0) fails with UnknownObject
+
+#18 GrabFocus() fails with UnknownObject
+
+#18 Set("org.a11y.atspi.Value", "CurrentValue", 5.0) fails with UnknownObject
+
+#19 DoAction(0) fails with UnknownObject
+
+#19 GrabFocus() fails with UnknownObject
+
+#20 GrabFocus() fails with UnknownObject
+
+#21 GrabFocus() true
+
+tab
+    #new StateChanged "focused", 1, 0, 0, {}
+    #10 StateChanged "focused", 0, 0, 0, {}
+
+tab
+    #new StateChanged "focused", 1, 0, 0, {}
+    #new StateChanged "focused", 0, 0, 0, {}
+
+type été
+
+focus off
+    #1 Deactivate "", 0, 0, "Editor", {}
+    #1 StateChanged "active", 0, 0, 0, {}
+    #new StateChanged "focused", 0, 0, 0, {}
+
+focus on
+    #1 Activate "", 0, 0, "Editor", {}
+    #1 StateChanged "active", 1, 0, 0, {}
+    #new StateChanged "focused", 1, 0, 0, {}
+    #0 ActiveDescendantChanged "", 0, 0, (app, #1), {}
+
+#0 role 75 is 
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": program, "Parent": (desk, #0)}
+        GetIndexInParent -1
+        GetRelationSet []
+        GetAttributes fails with UnknownMethod
+    Application {"AtspiVersion": "2.1", "Id": -1, "ToolkitName": "smudge", "Version": ""}
+#1 role 23 is active enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 6, "Description": "", "Locale": "", "Name": "Editor", "Parent": (app, #0)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 0, 0, 900, 600
+#2 role 34 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 2, "Description": "", "Locale": "", "Name": "", "Parent": (app, #1)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 0, 0, 900, 32
+    Selection {"NSelectedChildren": 0}
+        GetSelectedChild "", null
+#3 role 35 is enabled focusable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": "File", "Parent": (app, #2)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 2, 2, 42, 28
+#4 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "File", "Parent": (app, #3)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 12, 7, 22, 18
+    Text {"CaretOffset": -1, "CharacterCount": 4}
+        GetText "File"
+        GetNSelections 0
+        GetStringAtOffset "File", 0, 4
+        GetStringAtOffset "File", 0, 4
+        GetAttributes {}, 0, 4
+#5 role 35 is enabled focusable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": "View", "Parent": (app, #2)}
+        GetIndexInParent 1
+        GetRelationSet []
+        GetAttributes {}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 46, 2, 51, 28
+#6 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "View", "Parent": (app, #5)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 56, 7, 31, 18
+    Text {"CaretOffset": -1, "CharacterCount": 4}
+        GetText "View"
+        GetNSelections 0
+        GetStringAtOffset "View", 0, 4
+        GetStringAtOffset "View", 0, 4
+        GetAttributes {}, 0, 4
+#7 role 38 is enabled horizontal sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 2, "Description": "", "Locale": "", "Name": "", "Parent": (app, #1)}
+        GetIndexInParent 1
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 641, 32, 259, 33
+    Selection {"NSelectedChildren": 1}
+        GetSelectedChild app, #10
+#8 role 37 is enabled focusable selectable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": "Brush", "Parent": (app, #7)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {"posinset": "1", "setsize": "2"}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 641, 32, 63, 32
+#9 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Brush", "Parent": (app, #8)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {"setsize": "2"}
+    Component {}
+        GetExtents 653, 38, 39, 18
+    Text {"CaretOffset": -1, "CharacterCount": 5}
+        GetText "Brush"
+        GetNSelections 0
+        GetStringAtOffset "Brush", 0, 5
+        GetStringAtOffset "Brush", 0, 5
+        GetAttributes {}, 0, 5
+#10 role 37 is enabled focusable selectable selected sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": "Settings", "Parent": (app, #7)}
+        GetIndexInParent 1
+        GetRelationSet []
+        GetAttributes {"posinset": "2", "setsize": "2"}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 704, 32, 77, 32
+#11 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Settings", "Parent": (app, #10)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {"setsize": "2"}
+    Component {}
+        GetExtents 716, 38, 53, 18
+    Text {"CaretOffset": -1, "CharacterCount": 8}
+        GetText "Settings"
+        GetNSelections 0
+        GetStringAtOffset "Settings", 0, 8
+        GetStringAtOffset "Settings", 0, 8
+        GetAttributes {}, 0, 8
+#12 role 49 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 3, "Description": "", "Locale": "", "Name": "Settings", "Parent": (app, #1)}
+        GetIndexInParent 2
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 641, 65, 259, 125
+#13 role 7 is checked enabled focusable sensitive showing visible checkable
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": "Show the grid", "Parent": (app, #12)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 653, 77, 235, 27
+#14 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Show the grid", "Parent": (app, #13)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 681, 81, 91, 19
+    Text {"CaretOffset": -1, "CharacterCount": 13}
+        GetText "Show the grid"
+        GetNSelections 0
+        GetStringAtOffset "Show ", 0, 5
+        GetStringAtOffset "Show the grid", 0, 13
+        GetAttributes {}, 0, 13
+#15 role 62 is enabled focusable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": "Snap to grid", "Parent": (app, #12)}
+        GetIndexInParent 1
+        GetRelationSet []
+        GetAttributes {}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 653, 114, 235, 26
+#16 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Snap to grid", "Parent": (app, #15)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 697, 118, 80, 18
+    Text {"CaretOffset": -1, "CharacterCount": 12}
+        GetText "Snap to grid"
+        GetNSelections 0
+        GetStringAtOffset "Snap ", 0, 5
+        GetStringAtOffset "Snap to grid", 0, 12
+        GetAttributes {}, 0, 12
+#17 role 52 is editable enabled focusable sensitive showing single-line visible selectable-text
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Mark size", "Parent": (app, #12)}
+        GetIndexInParent 2
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 662, 155, 199, 18
+    EditableText {}
+    Text {"CaretOffset": 1, "CharacterCount": 1}
+        GetText "8"
+        GetNSelections 0
+        GetStringAtOffset "8", 0, 1
+        GetStringAtOffset "8", 0, 1
+        GetAttributes {}, 0, 1
+    Value {"CurrentValue": 8.0, "MaximumValue": 32.0, "MinimumIncrement": 0.0, "MinimumValue": 2.0}
+#18 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Ready", "Parent": (app, #1)}
+        GetIndexInParent 3
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 0, 570, 900, 30
+    Text {"CaretOffset": -1, "CharacterCount": 5}
+        GetText "Ready"
+        GetNSelections 0
+        GetStringAtOffset "Ready", 0, 5
+        GetStringAtOffset "Ready", 0, 5
+        GetAttributes {}, 0, 5
+#19 role 33 is enabled focusable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 4, "Description": "", "Locale": "", "Name": "", "Parent": (app, #1)}
+        GetIndexInParent 4
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 2, 30, 160, 132
+    Selection {"NSelectedChildren": 0}
+        GetSelectedChild "", null
+#20 role 35 is enabled focusable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 2, "Description": "", "Locale": "", "Name": "New", "Parent": (app, #19)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 7, 35, 150, 28
+#21 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "New", "Parent": (app, #20)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 34, 40, 68, 18
+    Text {"CaretOffset": -1, "CharacterCount": 3}
+        GetText "New"
+        GetNSelections 0
+        GetStringAtOffset "New", 0, 3
+        GetStringAtOffset "New", 0, 3
+        GetAttributes {}, 0, 3
+#22 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Ctrl+N", "Parent": (app, #20)}
+        GetIndexInParent 1
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 110, 40, 42, 18
+    Text {"CaretOffset": -1, "CharacterCount": 6}
+        GetText "Ctrl+N"
+        GetNSelections 0
+        GetStringAtOffset "Ctrl+N", 0, 6
+        GetStringAtOffset "Ctrl+N", 0, 6
+        GetAttributes {}, 0, 6
+#23 role 35 is enabled focusable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 2, "Description": "", "Locale": "", "Name": "Open", "Parent": (app, #19)}
+        GetIndexInParent 1
+        GetRelationSet []
+        GetAttributes {}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 7, 63, 150, 28
+#24 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Open", "Parent": (app, #23)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 34, 68, 68, 18
+    Text {"CaretOffset": -1, "CharacterCount": 4}
+        GetText "Open"
+        GetNSelections 0
+        GetStringAtOffset "Open", 0, 4
+        GetStringAtOffset "Open", 0, 4
+        GetAttributes {}, 0, 4
+#25 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Ctrl+O", "Parent": (app, #23)}
+        GetIndexInParent 1
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 110, 68, 42, 18
+    Text {"CaretOffset": -1, "CharacterCount": 6}
+        GetText "Ctrl+O"
+        GetNSelections 0
+        GetStringAtOffset "Ctrl+O", 0, 6
+        GetStringAtOffset "Ctrl+O", 0, 6
+        GetAttributes {}, 0, 6
+#26 role 35 is enabled focusable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 2, "Description": "", "Locale": "", "Name": "Recent", "Parent": (app, #19)}
+        GetIndexInParent 2
+        GetRelationSet []
+        GetAttributes {}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 7, 91, 150, 29
+#27 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Recent", "Parent": (app, #26)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 34, 96, 106, 19
+    Text {"CaretOffset": -1, "CharacterCount": 6}
+        GetText "Recent"
+        GetNSelections 0
+        GetStringAtOffset "Recent", 0, 6
+        GetStringAtOffset "Recent", 0, 6
+        GetAttributes {}, 0, 6
+#28 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "›", "Parent": (app, #26)}
+        GetIndexInParent 1
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 148, 96, 4, 19
+    Text {"CaretOffset": -1, "CharacterCount": 1}
+        GetText "›"
+        GetNSelections 0
+        GetStringAtOffset "›", 0, 1
+        GetStringAtOffset "›", 0, 1
+        GetAttributes {}, 0, 1
+#29 role 35 is enabled focusable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": "Quit", "Parent": (app, #19)}
+        GetIndexInParent 3
+        GetRelationSet []
+        GetAttributes {}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 7, 129, 150, 28
+#30 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Quit", "Parent": (app, #29)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 34, 134, 118, 18
+    Text {"CaretOffset": -1, "CharacterCount": 4}
+        GetText "Quit"
+        GetNSelections 0
+        GetStringAtOffset "Quit", 0, 4
+        GetStringAtOffset "Quit", 0, 4
+        GetAttributes {}, 0, 4
+#31 role 33 is enabled focusable sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 2, "Description": "", "Locale": "", "Name": "", "Parent": (app, #1)}
+        GetIndexInParent 5
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 46, 30, 160, 66
+    Selection {"NSelectedChildren": 0}
+        GetSelectedChild "", null
+#32 role 8 is checked enabled focusable focused sensitive showing visible checkable
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": "Grid", "Parent": (app, #31)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 51, 35, 150, 28
+#33 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Grid", "Parent": (app, #32)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 78, 40, 118, 18
+    Text {"CaretOffset": -1, "CharacterCount": 4}
+        GetText "Grid"
+        GetNSelections 0
+        GetStringAtOffset "Grid", 0, 4
+        GetStringAtOffset "Grid", 0, 4
+        GetAttributes {}, 0, 4
+#34 role 35 is focusable showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 1, "Description": "", "Locale": "", "Name": "Zoom to fit", "Parent": (app, #31)}
+        GetIndexInParent 1
+        GetRelationSet []
+        GetAttributes {}
+    Action {"NActions": 1}
+        GetActions [("click", "", "")]
+    Component {}
+        GetExtents 51, 63, 150, 28
+#35 role 29 is enabled sensitive showing visible
+    Accessible {"AccessibleId": "", "ChildCount": 0, "Description": "", "Locale": "", "Name": "Zoom to fit", "Parent": (app, #34)}
+        GetIndexInParent 0
+        GetRelationSet []
+        GetAttributes {}
+    Component {}
+        GetExtents 78, 68, 118, 18
+    Text {"CaretOffset": -1, "CharacterCount": 11}
+        GetText "Zoom to fit"
+        GetNSelections 0
+        GetStringAtOffset "Zoom ", 0, 5
+        GetStringAtOffset "Zoom to fit", 0, 11
+        GetAttributes {}, 0, 11

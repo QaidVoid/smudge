@@ -320,6 +320,7 @@ To reproduce a row, create the application next to a checkout of the repository,
 cargo new lists-size
 cd lists-size
 cp ../smudge/crates/smudge/examples/lists.rs src/main.rs
+cp -r ../smudge/crates/smudge/examples/lists src/
 cp ../smudge/Cargo.lock .
 ```
 
