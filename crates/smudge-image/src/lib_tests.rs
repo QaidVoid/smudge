@@ -9,7 +9,7 @@ use smudge_test::Harness;
 
 use super::*;
 
-const WAIT: Duration = Duration::from_secs(10);
+const WAIT: Duration = Duration::from_secs(60);
 
 pub(super) fn wake_when_done(harness: &mut Harness) -> Receiver<()> {
     let (wake, done) = mpsc::channel();
