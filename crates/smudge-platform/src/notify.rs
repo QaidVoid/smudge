@@ -30,16 +30,19 @@ use smudge_core::reactive::Owner;
 #[cfg(not(target_os = "android"))]
 use smudge_core::timer;
 
-#[cfg(all(
-    feature = "_window",
-    unix,
-    not(any(
-        target_os = "redox",
-        target_family = "wasm",
-        target_os = "android",
-        target_os = "ios",
-        target_os = "macos"
-    ))
+#[cfg(any(
+    all(
+        feature = "_window",
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ),
+    all(feature = "kms", target_os = "linux")
 ))]
 #[path = "notify/desktop.rs"]
 pub(crate) mod system;
@@ -54,7 +57,8 @@ pub(crate) mod system;
             target_os = "ios",
             target_os = "macos"
         ))
-    )
+    ),
+    all(feature = "kms", target_os = "linux")
 )))]
 #[path = "notify/none.rs"]
 mod system;

@@ -193,7 +193,7 @@ proptest! {
         prop_assert!(body.is_done());
     }
 
-    #[cfg(all(feature = "a11y", target_os = "linux"))]
+    #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
     #[test]
     fn a_list_is_read_to_its_end(items: Vec<(i32, f64, bool)>) {
         let mut out = Out::default();

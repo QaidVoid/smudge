@@ -60,7 +60,7 @@ impl Connection {
     }
 
     /// Connects to the first bus of `addresses` that lets this side in.
-    #[cfg(all(feature = "a11y", target_os = "linux"))]
+    #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
     pub(super) fn open(addresses: &str) -> Option<Connection> {
         Connection::first(sockets(addresses))
     }

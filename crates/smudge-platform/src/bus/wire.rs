@@ -10,7 +10,7 @@ pub(super) const ERROR: u8 = 3;
 pub(super) const SIGNAL: u8 = 4;
 
 /// The flag of a call that wants no answer.
-#[cfg(all(feature = "a11y", target_os = "linux"))]
+#[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
 pub(super) const NO_REPLY: u8 = 1;
 
 /// The longest message of the protocol.
@@ -68,7 +68,7 @@ impl Out {
 }
 
 /// The types that only the tree of a window has.
-#[cfg(all(feature = "a11y", target_os = "linux"))]
+#[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
 impl Out {
     pub(super) fn i32(&mut self, value: i32) {
         self.u32(value.cast_unsigned());
@@ -221,7 +221,7 @@ impl<'a> In<'a> {
 }
 
 /// The types that only the tree of a window has.
-#[cfg(all(feature = "a11y", target_os = "linux"))]
+#[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
 impl In<'_> {
     pub(super) fn i32(&mut self) -> Option<i32> {
         self.u32().map(u32::cast_signed)

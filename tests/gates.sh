@@ -296,8 +296,10 @@ lint() {
             CARGO_TARGET_DIR="$target/gate-lint" CARGO_BUILD_JOBS=4 \
                 cargo clippy --all-targets --no-default-features --features "smudge/$system,smudge/gpu,smudge/a11y,smudge/embed,smudge/bundled-fonts" -p smudge-platform -p smudge -- -D warnings || return 1
         done
-        CARGO_TARGET_DIR="$target/gate-lint" CARGO_BUILD_JOBS=4 \
-            cargo clippy --all-targets --no-default-features --features smudge/kms,smudge/bundled-fonts -p smudge-platform -p smudge -- -D warnings || return 1
+        for system in kms kms,smudge/a11y; do
+            CARGO_TARGET_DIR="$target/gate-lint" CARGO_BUILD_JOBS=4 \
+                cargo clippy --all-targets --no-default-features --features "smudge/$system,smudge/bundled-fonts" -p smudge-platform -p smudge -- -D warnings || return 1
+        done
     fi
     CARGO_TARGET_DIR="$target/gate-lint" CARGO_BUILD_JOBS=4 RUSTDOCFLAGS="-D warnings" \
         cargo doc --workspace --no-deps --all-features

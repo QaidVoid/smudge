@@ -13,7 +13,7 @@ use rustix::event::{PollFd, PollFlags, poll};
 
 use crate::color_scheme::Appearance;
 
-#[cfg(all(feature = "a11y", target_os = "linux"))]
+#[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
 mod atspi;
 mod connection;
 #[cfg(all(feature = "kms", target_os = "linux"))]
@@ -21,7 +21,7 @@ mod files;
 #[cfg(all(feature = "kms", target_os = "linux"))]
 pub(crate) mod login;
 pub(crate) mod notices;
-#[cfg(all(feature = "a11y", target_os = "linux"))]
+#[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
 pub(crate) mod reader;
 mod settings;
 mod wire;
@@ -60,7 +60,7 @@ pub(crate) enum Wish {
     /// Posts a notification, or takes one away.
     Notice(Box<notices::Wish>, NewNotices),
     /// Tells of the windows that assistive technology reads.
-    #[cfg(all(feature = "a11y", target_os = "linux"))]
+    #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
     Reader(reader::Wish),
 }
 
@@ -71,7 +71,7 @@ impl Wish {
             #[cfg(target_os = "linux")]
             Wish::End(_) => true,
             Wish::Notice(wish, _) => matches!(**wish, notices::Wish::Cancel(_)),
-            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
             Wish::Reader(reader::Wish::Remove(_) | reader::Wish::Leave) => true,
             _ => false,
         }
@@ -178,10 +178,10 @@ struct Ask {
 enum Asked {
     Setting(Ask),
     /// Whether accessibility is on.
-    #[cfg(all(feature = "a11y", target_os = "linux"))]
+    #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
     Enabled,
     /// Where the bus of assistive technology is.
-    #[cfg(all(feature = "a11y", target_os = "linux"))]
+    #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
     Address,
 }
 
@@ -189,7 +189,7 @@ impl Asked {
     fn setting(&mut self) -> Option<&mut Ask> {
         match self {
             Asked::Setting(ask) => Some(ask),
-            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
             _ => None,
         }
     }
@@ -206,7 +206,7 @@ struct Loop {
     motions: Vec<(u64, Deliver<bool>)>,
     appearance: Appearance,
     notices: Option<Box<dyn Notify>>,
-    #[cfg(all(feature = "a11y", target_os = "linux"))]
+    #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
     readers: reader::Readers,
 }
 
@@ -223,7 +223,7 @@ impl Loop {
             motions: Vec::new(),
             appearance: Appearance::default(),
             notices: None,
-            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
             readers: reader::Readers::default(),
         }
     }
@@ -240,13 +240,13 @@ impl Loop {
             if self.session.as_mut().is_some_and(|bus| !bus.flush()) {
                 self.lose();
             }
-            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
             self.readers.flush();
             if done || !self.sleep() {
                 return;
             }
             self.hear();
-            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
             self.readers.hear();
         }
     }
@@ -259,7 +259,7 @@ impl Loop {
                 .notices
                 .as_ref()
                 .is_none_or(|notices| notices.is_idle());
-        #[cfg(all(feature = "a11y", target_os = "linux"))]
+        #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
         let idle = idle && self.readers.is_empty();
         idle || self.session.is_none()
     }
@@ -289,7 +289,7 @@ impl Loop {
         let mut fds = [
             own,
             watch(self.session.as_ref(), idle),
-            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
             watch(self.readers.bus(), idle),
         ];
         let slept = poll(&mut fds, None);
@@ -331,7 +331,7 @@ impl Loop {
                 notices.grant(bus.as_mut(), *wish);
                 self.session = bus;
             }
-            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
             Wish::Reader(wish) => {
                 if self.readers.grant(wish)
                     && !self.with_session(|this, bus| {
@@ -401,7 +401,7 @@ impl Loop {
         if let Some(notices) = &mut self.notices {
             notices.lose();
         }
-        #[cfg(all(feature = "a11y", target_os = "linux"))]
+        #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
         self.readers.lose();
         if waited {
             self.report_palette();
@@ -433,7 +433,7 @@ impl Loop {
                     self.change(setting);
                 }
             }
-            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
             SIGNAL if message.member == "PropertiesChanged" => {
                 if let Some(on) = reader::enabled(message) {
                     self.turn(bus, on);
@@ -448,7 +448,7 @@ impl Loop {
     }
 
     /// Connects to the bus of assistive technology, or leaves it.
-    #[cfg(all(feature = "a11y", target_os = "linux"))]
+    #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
     fn turn(&mut self, bus: &mut Connection, on: bool) {
         self.asked
             .retain(|(_, asked)| !matches!(asked, Asked::Address));
@@ -476,7 +476,7 @@ impl Loop {
     fn learn(&mut self, bus: &mut Connection, message: &Message<'_>, asked: Asked) {
         match asked {
             Asked::Setting(ask) => self.learn_setting(bus, message, ask),
-            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
             Asked::Enabled => {
                 let mut body = message.body();
                 let on = message.kind == RETURN && body.signature() == Some("b");
@@ -484,9 +484,9 @@ impl Loop {
                     self.turn(bus, true);
                 }
             }
-            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
             Asked::Address if message.kind == RETURN => self.readers.turn(message.body().str()),
-            #[cfg(all(feature = "a11y", target_os = "linux"))]
+            #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
             Asked::Address => {}
         }
     }
