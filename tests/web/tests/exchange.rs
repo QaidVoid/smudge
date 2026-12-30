@@ -24,12 +24,24 @@ use support::{wait_for, wait_for_present};
 
 wasm_bindgen_test_configure!(run_in_browser);
 
+/// Gives `target` the property `key` with this `value`.
+fn define(target: &JsValue, key: &str, value: &JsValue) {
+    let property = Object::new();
+    Reflect::set(&property, &"value".into(), value).expect("set a field");
+    Reflect::set(&property, &"configurable".into(), &JsValue::TRUE).expect("set a field");
+    let is_defined =
+        Reflect::define_property(target.unchecked_ref::<Object>(), &key.into(), &property);
+    assert!(is_defined.expect("define a property"));
+}
+
+/// Firefox leaves the data out of an event that a page makes, but not out of its own.
 fn clipboard(canvas: &HtmlCanvasElement, kind: &str, data: &DataTransfer) -> bool {
     let init = ClipboardEventInit::new();
     init.set_bubbles(true);
     init.set_cancelable(true);
     init.set_clipboard_data(Some(data));
     let event = ClipboardEvent::new_with_event_init_dict(kind, &init).expect(kind);
+    define(&event, "clipboardData", data);
     canvas.dispatch_event(&event).expect("dispatch the event");
     event.default_prevented()
 }
@@ -57,14 +69,7 @@ fn keep_writes(window: &Window) -> Array {
     let clipboard = Object::new();
     Reflect::set(&clipboard, &"kept".into(), &kept).expect("set a field");
     Reflect::set(&clipboard, &"write".into(), &write).expect("set a field");
-    let property = Object::new();
-    Reflect::set(&property, &"value".into(), &clipboard).expect("set a field");
-    Reflect::set(&property, &"configurable".into(), &JsValue::TRUE).expect("set a field");
-    Object::<JsValue>::define_property(
-        window.navigator().unchecked_ref(),
-        &"clipboard".into(),
-        &property,
-    );
+    define(&window.navigator(), "clipboard", &clipboard);
     kept
 }
 
