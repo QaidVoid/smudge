@@ -8,7 +8,7 @@ Markdown lives behind the `markdown` feature of `smudge`:
 
 ```toml
 [dependencies]
-smudge = { version = "0.7", features = ["markdown"] }
+smudge = { version = "0.8", features = ["markdown"] }
 ```
 
 That is enough for the first example below. Some later sections need more:

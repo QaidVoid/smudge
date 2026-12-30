@@ -78,7 +78,7 @@ const features = [
         </div>
         <div class="install">
           <span class="prompt">$</span>
-          <code>cargo add smudge@0.7</code>
+          <code>cargo add smudge@0.8</code>
         </div>
       </div>
       <div class="visual">

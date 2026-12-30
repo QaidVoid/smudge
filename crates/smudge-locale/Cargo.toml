@@ -9,8 +9,8 @@ repository.workspace = true
 version.workspace = true
 
 [dependencies]
-smudge-core = { version = "0.8.0-alpha.2", path = "../smudge-core", default-features = false }
-smudge-widgets = { version = "0.8.0-alpha.2", path = "../smudge-widgets", default-features = false }
+smudge-core = { version = "0.8.0", path = "../smudge-core", default-features = false }
+smudge-widgets = { version = "0.8.0", path = "../smudge-widgets", default-features = false }
 
 [lints]
 workspace = true

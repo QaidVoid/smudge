@@ -36,7 +36,7 @@
 
 ```toml
 [dependencies]
-smudge = { version = "0.7", features = ["gpu"] }
+smudge = { version = "0.8", features = ["gpu"] }
 ```
 
 ## `smudge-widgets`
@@ -70,7 +70,7 @@ An application that depends on `smudge` turns these on through the `smudge` feat
 
 ```toml
 [dependencies]
-smudge = { version = "0.7", default-features = false, features = ["window", "a11y", "system-fonts"] }
+smudge = { version = "0.8", default-features = false, features = ["window", "a11y", "system-fonts"] }
 ```
 
 One font source must reach `smudge-text`, through whichever dependency carries the feature. Only `bundled-fonts`, `system-fonts` and `app-fonts` count as sources, so system font discovery is turned on through `system-fonts`, not through the font crates underneath. A build in which none does fails to compile, because nothing could draw text. The check sees cargo's unified features, so a `smudge` with its defaults off builds when another dependency in the graph enables a font feature on `smudge-text`.
@@ -79,7 +79,7 @@ A library built on Smudge leaves the font choice to the application the way `smu
 
 ```toml
 [dependencies]
-smudge = { version = "0.7", default-features = false }
+smudge = { version = "0.8", default-features = false }
 
 [features]
 default = ["bundled-fonts"]
