@@ -199,9 +199,6 @@ fn closing_the_window_ends_the_app(stage: &mut Stage) -> Result<(), String> {
 /// The upper window begins at 220, 160, and what is behind it changes its color at
 /// 340 across.
 fn a_translucent_window_shows_what_is_behind(stage: &mut Stage) -> Result<(), String> {
-    if !cfg!(windows) {
-        return Ok(());
-    }
     let [left, right] = app::HALVES;
     let [before, after] = app::TOP;
     let blend = [((280, 280), [120, 120, 0]), ((400, 280), [0, 120, 120])];

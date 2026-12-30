@@ -77,6 +77,8 @@ use crate::driver::opens_so;
 use crate::driver::{DEFAULT_PERIOD, Driver, Setup, observe_size, opening_size, require_ordinary};
 use crate::error::{BackendError, PlatformError};
 use crate::events::EventTranslator;
+#[cfg(target_os = "macos")]
+use crate::layer_present::LayerSurface;
 use crate::present::{CpuFrames, PresentStats, PresentedFrame, Presenter};
 use crate::renderer::RendererChoice;
 #[cfg(all(
@@ -196,8 +198,8 @@ impl Prepared {
         // No adapter there offers the GPU renderer a surface with the colors
         // multiplied by the alpha.
         #[cfg(not(target_arch = "wasm32"))]
-        let lets_through =
-            cfg!(target_os = "windows") && self.setup.renderer != RendererChoice::Gpu;
+        let lets_through = cfg!(any(target_os = "windows", target_os = "macos"))
+            && self.setup.renderer != RendererChoice::Gpu;
         // The web loop takes the state by value, so nothing mutates it here.
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut platform = Platform {
@@ -1447,6 +1449,7 @@ impl WinitWindow {
                 Capability::Level,
                 Capability::InputMethod,
                 Capability::Hide,
+                Capability::Transparency,
             ]
         };
         let mut all = known.to_vec();
@@ -2153,10 +2156,43 @@ fn presentation(error: SoftBufferError) -> PlatformError {
     BackendError::new("the presentation surface failed", error).into()
 }
 
+/// What holds the pixels that a window shows.
+enum Canvas {
+    /// The surface of the presentation library.
+    Shared(Surface<SharedWindow, SharedWindow>),
+    /// A layer that keeps the alpha, of a window that shows what is behind it.
+    #[cfg(target_os = "macos")]
+    Layer(LayerSurface),
+}
+
+impl Canvas {
+    fn new(
+        window: &Arc<Window>,
+        #[cfg_attr(
+            not(target_os = "macos"),
+            expect(unused_variables, reason = "the library keeps the alpha elsewhere")
+        )]
+        see_through: bool,
+        width: u32,
+        height: u32,
+    ) -> Result<Canvas, PlatformError> {
+        #[cfg(target_os = "macos")]
+        if see_through {
+            return LayerSurface::new(window, (width, height)).map(Canvas::Layer);
+        }
+        let shared = SharedWindow(Arc::clone(window));
+        let context = Context::new(shared.clone()).map_err(presentation)?;
+        let mut surface = Surface::new(&context, shared).map_err(presentation)?;
+        if let (Some(width), Some(height)) = (NonZeroU32::new(width), NonZeroU32::new(height)) {
+            surface.resize(width, height).map_err(presentation)?;
+        }
+        Ok(Canvas::Shared(surface))
+    }
+}
+
 /// The CPU renderer and the software surface it presents through.
 pub(crate) struct CpuPresenter {
-    /// The surface that holds the pixels the window shows.
-    pub(crate) surface: Surface<SharedWindow, SharedWindow>,
+    canvas: Canvas,
     /// The window whose frames are presented, notified before every present.
     pub(crate) window: SharedWindow,
     /// The renderer and what it knows about the window buffers.
@@ -2182,20 +2218,13 @@ impl CpuPresenter {
         height: u32,
         show_damage: bool,
     ) -> Result<CpuPresenter, PlatformError> {
-        let shared = SharedWindow(Arc::clone(window));
-        let context = Context::new(shared.clone()).map_err(presentation)?;
-        let mut surface = Surface::new(&context, shared).map_err(presentation)?;
-        drop(context);
-        if let (Some(width), Some(height)) = (NonZeroU32::new(width), NonZeroU32::new(height)) {
-            surface.resize(width, height).map_err(presentation)?;
-        }
         let frames = if see_through && cfg!(not(target_arch = "wasm32")) {
             CpuFrames::with_alpha(width, height, show_damage)
         } else {
             CpuFrames::new(width, height, show_damage)
         };
         Ok(CpuPresenter {
-            surface,
+            canvas: Canvas::new(window, see_through, width, height)?,
             window: SharedWindow(Arc::clone(window)),
             frames,
             width,
@@ -2210,7 +2239,11 @@ impl CpuPresenter {
         width: NonZeroU32,
         height: NonZeroU32,
     ) -> Result<(), PlatformError> {
-        self.surface.resize(width, height).map_err(presentation)?;
+        match &mut self.canvas {
+            Canvas::Shared(surface) => surface.resize(width, height).map_err(presentation)?,
+            #[cfg(target_os = "macos")]
+            Canvas::Layer(layer) => layer.resize((width.get(), height.get())),
+        }
         self.width = width.get();
         self.height = height.get();
         self.frames.resize(self.width, self.height);
@@ -2247,30 +2280,46 @@ impl CpuPresenter {
         if width == 0 || height == 0 || self.frames.skips(frame, over, driven) {
             return Ok(None);
         }
-        let acquire_start = Instant::now();
-        let mut buffer = self.surface.buffer_mut().map_err(presentation)?;
-        let acquire = acquire_start.elapsed();
-        let age = buffer.age();
-        let drawn = self.frames.draw(frame, over, age, &mut buffer);
-        let present_start = Instant::now();
-        self.window.0.pre_present_notify();
-        if drawn.with_damage {
-            self.reported.clear();
-            self.reported
-                .extend(self.frames.region().iter().filter_map(|rect| {
-                    Some(softbuffer::Rect {
-                        x: rect.x,
-                        y: rect.y,
-                        width: NonZeroU32::new(rect.width)?,
-                        height: NonZeroU32::new(rect.height)?,
-                    })
-                }));
-            buffer
-                .present_with_damage(&self.reported)
-                .map_err(presentation)?;
-        } else {
-            buffer.present().map_err(presentation)?;
-        }
+        let (drawn, age, acquire, present_start) = match &mut self.canvas {
+            Canvas::Shared(surface) => {
+                let acquire_start = Instant::now();
+                let mut buffer = surface.buffer_mut().map_err(presentation)?;
+                let acquire = acquire_start.elapsed();
+                let age = buffer.age();
+                let drawn = self.frames.draw(frame, over, age, &mut buffer);
+                let present_start = Instant::now();
+                self.window.0.pre_present_notify();
+                if drawn.with_damage {
+                    self.reported.clear();
+                    self.reported
+                        .extend(self.frames.region().iter().filter_map(|rect| {
+                            Some(softbuffer::Rect {
+                                x: rect.x,
+                                y: rect.y,
+                                width: NonZeroU32::new(rect.width)?,
+                                height: NonZeroU32::new(rect.height)?,
+                            })
+                        }));
+                    buffer
+                        .present_with_damage(&self.reported)
+                        .map_err(presentation)?;
+                } else {
+                    buffer.present().map_err(presentation)?;
+                }
+                (drawn, age, acquire, present_start)
+            }
+            #[cfg(target_os = "macos")]
+            Canvas::Layer(layer) => {
+                let (buffer, age) = layer.buffer();
+                let mut drawn = self.frames.draw(frame, over, age, buffer);
+                // A layer takes the whole frame at every present.
+                drawn.with_damage = false;
+                let present_start = Instant::now();
+                self.window.0.pre_present_notify();
+                layer.present(self.window.0.scale_factor())?;
+                (drawn, age, Duration::ZERO, present_start)
+            }
+        };
         self.frames.presented(frame);
         let stats = PresentStats {
             buffer_age: age,

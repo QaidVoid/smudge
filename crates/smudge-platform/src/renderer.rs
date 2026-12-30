@@ -42,8 +42,8 @@ pub enum RendererChoice {
     /// the OpenGL backend is not compiled in.
     ///
     /// On Linux a window that shows what is behind it, or whose frame has round
-    /// corners, draws on the CPU where the adapter cannot blend it. On Windows no
-    /// window shows what is behind it with this choice.
+    /// corners, draws on the CPU where the adapter cannot blend it. On Windows and
+    /// macOS no window shows what is behind it with this choice.
     Gpu,
     /// The GPU renderer when the window's adapter is a real GPU, and the CPU
     /// renderer otherwise: when the adapter is a software rasterizer such as
@@ -51,7 +51,8 @@ pub enum RendererChoice {
     /// when the window surface cannot present GPU frames, while the damage
     /// overlay is on, or in a build without the `gpu` feature.
     ///
-    /// On Windows a window that shows what is behind it takes the CPU renderer.
+    /// On Windows and macOS a window that shows what is behind it takes the CPU
+    /// renderer.
     ///
     /// This is how an app that wants the GPU renderer where it runs well asks
     /// for it without failing elsewhere.
