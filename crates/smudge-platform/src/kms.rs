@@ -66,8 +66,9 @@ pub struct Mode {
 #[derive(Debug, Default)]
 pub struct KmsOptions {
     /// The connector of the monitor to show the app on, by the name the kernel has for it,
-    /// such as `HDMI-A-1`. By default that is the first one with a monitor. Without a
-    /// monitor on it the app runs and shows nothing until there is one.
+    /// such as `HDMI-A-1`. By default that is the first one with a monitor. The
+    /// monitors are looked up once, at the start, so an app whose connector has none
+    /// then shows nothing.
     pub connector: Option<String>,
     /// The mode to set. By default, and where the monitor has no such mode, that is the one
     /// the monitor prefers.
