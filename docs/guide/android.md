@@ -1249,7 +1249,7 @@ unset SMUDGE_ANDROID_KEY_PASSWORD
 
 The command opens the key and signs an empty file with it before it builds, so a wrong password or a key that cannot sign shows at once. It hands the password only to the tools that open the key, through their standard input. No argument, file or message holds it. Cargo and the build scripts of your dependencies get neither the password nor the path of the key. They run as the same user, though, so a malicious one could still look for the variable in the command that started it. When the command asks for the password, no variable holds it.
 
-An APK goes through the same checks as every other one. For a bundle, the command has `bundletool` validate the bundle, makes the APKs that come from it, and checks the [pages](#16-kb-pages) of their libraries. For both it checks that the signature is whole and comes from the key that it opened. When something is wrong, the last good file stays as it was.
+An APK goes through the same checks as every other one. For a bundle, the command has `bundletool` validate the bundle, makes the APKs that come from it, and checks the [pages](#_16-kb-pages) of their libraries. For both it checks that the signature is whole and comes from the key that it opened. When something is wrong, the last good file stays as it was.
 
 Raise the [`version-code`](#set-up-an-app-you-have) with every release. Google Play takes each number only once, and a phone does not go back to a lower one.
 

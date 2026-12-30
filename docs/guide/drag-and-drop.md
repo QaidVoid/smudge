@@ -80,7 +80,7 @@ let zone = panel()
 - **A drop has the limits of a paste.** A text over 64 MiB, or one that does not come in time, drops nothing.
 - **An app that takes no text refuses the drag.** The other program then shows that nothing can fall there.
 
-This works on Wayland, on X11 and on the web. Windows and macOS report only files to an app.
+This works on Wayland, on X11 and on the web. On Windows and macOS only files drop into an app.
 
 ## Drags within an app
 
