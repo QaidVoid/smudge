@@ -34,7 +34,7 @@ Smudge builds your interface once as a tree of widgets and keeps it. State lives
 - **Accessibility.** The widget tree reaches screen readers on the desktop and on Android with roles, names, states, values and announcements, and works from the keyboard.
 - **Hot reload and devtools.** On x86-64 Linux, `cargo smudge dev` patches a running app on every save. A devtools panel over the app shows what each frame cost, what repainted, why a binding reran, the focus order and the accessibility tree.
 - **Desktop and web.** One window API for the desktop, and the CPU renderer in a browser canvas.
-- **Several windows.** An app opens tool windows and dialogs on the desktop. They share its signals, timers and styles. A window can be transparent, and a menu can reach past its edge.
+- **Several windows.** An app opens tool windows and dialogs on the desktop. They share its signals, timers and styles. A window can be transparent, and a menu can reach past its edge. On Linux, an app also sends notifications with buttons.
 - **Android.** `cargo smudge android` makes an app, packs it into an APK or an app bundle, and runs it on a phone. The phone's keyboard, permissions, notifications, files and views of Android work in it. The separate crate `smudge-ads` shows ads from AdMob, after it asked for consent.
 - **Desktop shells.** On Linux, an app shows bars, launchers and wallpapers, and on Wayland a lock screen, with menus, popups and ordinary windows beside them.
 - **Kiosks.** On Linux, an app fills a monitor without a window system.

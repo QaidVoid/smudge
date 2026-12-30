@@ -995,7 +995,7 @@ fn patches_a_function_body() {
     let millis = total_millis(&line);
     assert!(
         millis < 600,
-        "the patch took {millis} ms, over the 0.6 s the story promises: {line}"
+        "the patch took {millis} ms, over the limit of 600 ms: {line}"
     );
     let out = session.wait("fixture alpha=alpha-2", 1, STEP_TIMEOUT);
     assert!(
