@@ -6,12 +6,13 @@ use std::thread;
 use std::time::Duration;
 
 use smudge_core::element::Element;
-use smudge_core::geometry::Point;
+use smudge_core::geometry::{Point, Size};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{pct, px};
 use smudge_core::widget::{Panel, panel};
+use smudge_core::window::WindowAttributes;
 use smudge_platform::run_with;
-use smudge_widgets::{ScrollAxis, ScrollExt, ScrollView, scroll};
+use smudge_widgets::{ScrollAxis, ScrollExt, ScrollView, button, scroll};
 use wayland_server::protocol::wl_seat::Capability;
 use wayland_server::protocol::wl_surface::WlSurface;
 use wayland_server::protocol::wl_touch::WlTouch;
@@ -36,6 +37,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
     (
         "a_finger_scrolls_a_strip_and_flings_it",
         a_finger_scrolls_a_strip_and_flings_it,
+    ),
+    (
+        "a_finger_scrolls_a_list_of_buttons_and_presses_none",
+        a_finger_scrolls_a_list_of_buttons_and_presses_none,
     ),
     ("two_fingers_zoom", two_fingers_zoom),
     (
@@ -248,6 +253,64 @@ fn a_finger_scrolls_a_strip_and_flings_it() -> Result<(), String> {
     let flung = place(&client) - dragged;
     let far = "2000 pixels in a second come to a stop after about 650";
     assert!((500.0..800.0).contains(&flung), "{flung}, but {far}");
+    assert!(client.finish());
+    Ok(())
+}
+
+/// Every finger goes down on a button. A slow one stops before it lifts, so the list
+/// stays where it is then.
+fn a_finger_scrolls_a_list_of_buttons_and_presses_none() -> Result<(), String> {
+    let compositor = Scripted::start("button-list", offer(&[PLAIN]));
+    let mut client = start(&compositor, "button-list");
+    let mut place = |heard: &mut Vec<String>| {
+        settle(&compositor, &mut client);
+        client.say("where");
+        let (before, line) = client.until(|line| line.starts_with("at "));
+        heard.extend(before.into_iter().filter(|line| line.contains("pressed")));
+        let line = line.expect("the client answers");
+        line[3..].parse::<f32>().expect("a number")
+    };
+    let mut clock = 0;
+    let swipes = [
+        ("slow", 1, 40, 0.0, 200.0),
+        ("fast", 1, 5, 0.0, 200.0),
+        ("slanted", 1, 20, 50.0, 200.0),
+        ("short", 1, 6, 0.0, 12.0),
+        ("two fingers", 2, 20, 0.0, 200.0),
+    ];
+    for (name, fingers, steps, slant, way) in swipes {
+        let mut heard = Vec::new();
+        let before = place(&mut heard);
+        let from = clock;
+        clock += 5000;
+        compositor.with(move |desk| {
+            let x = |id: i32| 60.0 + 100.0 * f64::from(id);
+            for id in 0..fingers {
+                desk.touch(0, down(from, id, x(id), 260.0));
+            }
+            for step in 1..=steps {
+                let part = f64::from(step) / f64::from(steps);
+                for id in 0..fingers {
+                    let to = (x(id) + slant * part, 260.0 - way * part);
+                    desk.touch(0, drag(from + 10 * step, id, to.0, to.1));
+                }
+            }
+            let rest = if name == "slow" { 500 } else { 0 };
+            for id in 0..fingers {
+                desk.touch(0, up(from + 10 * steps + rest, id));
+            }
+        });
+        let after = place(&mut heard);
+        assert!(after > before, "{name}: {before} to {after}");
+        thread::sleep(Duration::from_millis(1500));
+        let rested = place(&mut heard);
+        if name == "slow" {
+            assert_eq!(after, rested, "a finger that stopped flings nothing");
+        }
+        assert_eq!(heard, [""; 0], "{name}");
+    }
+    compositor.with(move |desk| tap(desk, 0, 60.0, clock));
+    skip_to(&client, "pressed");
     assert!(client.finish());
     Ok(())
 }
@@ -859,6 +922,21 @@ fn scrolls(offset: RwSignal<f32>) -> Element<ScrollView> {
         .height(pct(100.0))
 }
 
+/// A list of buttons, which tell when they are pressed, and scrolls to `offset`.
+fn button_list(offset: RwSignal<f32>) -> Element<ScrollView> {
+    let rows = (0..200).map(|_| {
+        let row = button("A row").width(pct(100.0)).height(px(40.0));
+        row.on_press(|| println!("pressed"))
+    });
+    let list = rows.fold(panel().column().width(pct(100.0)), |list, row| {
+        list.child(row)
+    });
+    scroll(list)
+        .offset(offset)
+        .width(pct(100.0))
+        .height(pct(100.0))
+}
+
 /// A strip that tells how two fingers zoom it.
 fn zooms() -> Element<Panel> {
     panel()
@@ -873,7 +951,7 @@ fn zooms() -> Element<Panel> {
 /// Runs the client `name`, if it is one of this file.
 pub(crate) fn client(name: &str) -> Option<ExitCode> {
     let ended = match name {
-        "wide-strip" => {
+        "wide-strip" | "button-list" | "button-window" => {
             let offset = RwSignal::new(0.0);
             let place = offset.clone();
             let tells = move |line: &str| {
@@ -883,7 +961,16 @@ pub(crate) fn client(name: &str) -> Option<ExitCode> {
                 }
                 asks
             };
-            run_with(strip(), move || scrolls(offset), |_| listen_for(tells))
+            if name == "wide-strip" {
+                run_with(strip(), move || scrolls(offset), |_| listen_for(tells))
+            } else {
+                let tall = if name == "button-list" {
+                    strip().size(Size::new(0.0, 300.0))
+                } else {
+                    WindowAttributes::new().size(Size::new(300.0, 400.0))
+                };
+                run_with(tall, move || button_list(offset), |_| listen_for(tells))
+            }
         }
         "zooms" => run_with(strip(), zooms, |_| listen_for(|_| false)),
         _ => return None,
