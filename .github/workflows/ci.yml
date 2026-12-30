@@ -139,7 +139,7 @@ jobs:
       # Xwayland loads libegl1 at its start and crashes without it, but its
       # package does not ask for it.
       - name: Install the message bus, the sandbox and strace
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap dbus-daemon strace xwayland libegl1
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap dbus-daemon musl-tools strace xwayland libegl1
       # Ubuntu lets only programs with a profile of their own create the
       # namespace that the sandbox needs. The profile of bwrap lets no sandbox
       # start inside another one, which the second compositor does.
