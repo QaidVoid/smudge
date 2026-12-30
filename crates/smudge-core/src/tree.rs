@@ -3511,7 +3511,7 @@ impl WidgetTree {
             Dirty::Clean
         };
         let requested = if content_changed {
-            let content = node.resolved.paint.content();
+            let content = node.resolved.paint.shared_content();
             requested.max(node.owner.with(|| node.widget.content_changed(content)))
         } else {
             requested

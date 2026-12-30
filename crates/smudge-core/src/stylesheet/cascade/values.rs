@@ -302,7 +302,7 @@ pub(super) fn apply(
         }
         Content => {
             let content = match (from, value) {
-                (Some((source, _)), _) => source.paint.content().cloned(),
+                (Some((source, _)), _) => source.paint.shared_content().cloned(),
                 (None, CssValue::Text(content)) => Some(content.clone()),
                 _ => return,
             };

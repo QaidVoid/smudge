@@ -1195,14 +1195,20 @@ impl PaintProps {
     }
 
     /// Returns the shape a stylesheet sets with `mark-path`, or `None` for
-    /// the one the widget has of its own.
+    /// the one the widget has of its own. [`PaintProps::styled_mark`] draws it.
+    #[doc(hidden)]
     pub fn mark_path(&self) -> Option<&Rc<MarkPath>> {
         self.rare.as_ref()?.mark.as_ref()
     }
 
     /// Returns the text a stylesheet sets with `content`, or `None` for the
     /// sign the widget has of its own.
-    pub fn content(&self) -> Option<&Rc<str>> {
+    pub fn content(&self) -> Option<&str> {
+        self.shared_content().map(|content| &**content)
+    }
+
+    /// Returns [`PaintProps::content`] as the nodes of a rule share it.
+    pub(crate) fn shared_content(&self) -> Option<&Rc<str>> {
         self.rare.as_ref()?.content.as_ref()
     }
 
@@ -1217,6 +1223,7 @@ impl PaintProps {
 
     /// Returns the spring a stylesheet fades the node in and out under with
     /// `fade`, or `None` when it sets none.
+    #[doc(hidden)]
     pub fn fade(&self) -> Option<crate::animation::Spring> {
         self.rare.as_ref()?.fade
     }
@@ -1277,6 +1284,7 @@ const MARK_BOX: f32 = 12.0;
 
 /// The shape a stylesheet sets with `mark-path`, which every node with the
 /// same declaration shares. [`PaintProps::styled_mark`] draws it.
+#[doc(hidden)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct MarkPath {
     /// The path in a box of 12 by 12.
